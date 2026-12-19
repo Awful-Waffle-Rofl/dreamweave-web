@@ -115,7 +115,7 @@ import { setAnimQuantum, animQuantumEnabled, setAnimQuantumAll, animQuantumAll, 
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven, forcedStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController } from './animation/CharacterAnimController.js';
-import { jumpStatsFrom, modeVelocity, launchUp } from './agent/jumpCalc.js';
+import { jumpLaunchFor } from './agent/jumpCalc.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -19845,9 +19845,9 @@ async function main() {
           // value and the load into getJumpVelocity; the held keys' state velocity forward
           // (get_leave_ground_velocity). `walk` is the jump's pace (the agent maps it to the hold-run key
           // through RunAsDefaultMovement: AgentApi.paceShift), so a walking jump is a walk in either setting.
-          // The numbers are agent/jumpCalc.ts's: this is its forward mode ('F') at the player's own stats.
+          // The numbers are agent/jumpCalc.ts's (jumpLaunchFor): its forward mode at the player's own stats.
           const SKILL_ID_JUMP = 22;
-          const stats = jumpStatsFrom({
+          return jumpLaunchFor({
             jumpSkillCurrent: playerSkillTable
               ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
               : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)),
@@ -19855,12 +19855,7 @@ async function main() {
             burden: getPlayerBurdenRatio(),
             runRate: cameraController.runRate,
             stanceId: animController?.stanceId ?? MotionStance.NonCombat,
-          });
-          return {
-            forward: modeVelocity({ dir: 'F', pace: walk ? 'walk' : 'run' }, stats.runRate).forward,
-            up: launchUp(stats, power),
-            chargeSeconds: stats.chargeSeconds,
-          };
+          }, power, walk);
         },
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.

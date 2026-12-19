@@ -326,7 +326,9 @@ describe('solveJump: every mode\'s least extent, found in closed form', () => {
       for (const cand of r.candidates) {
         solved++;
         const t = jumpTrajectory(s, cand.mode, cand.extent, rise, noDamage);
-        expect(t, `${distance}/${rise} ${cand.mode.pace} ${cand.mode.dir}`).toEqual(cand);
+        const { minExtent: least, ...flight } = cand;
+        expect(t, `${distance}/${rise} ${cand.mode.pace} ${cand.mode.dir}`).toEqual(flight);
+        expect(least, 'no slop: the extent to hold is the least that reaches').toBe(cand.extent);
         expect(satisfies(t, gap), `${distance}/${rise} ${cand.mode.pace} ${cand.mode.dir} extent ${cand.extent}`).toBe(true);
         expect(cand.extent).toBeLessThanOrEqual(1);
         if (cand.extent > 0.0011) {
@@ -409,21 +411,55 @@ describe('solveJump: every mode\'s least extent, found in closed form', () => {
     expect(r2.ok && r2.best.extent).toBe(0.02);
   });
 
-  it('the extent slop: a hold that may overshoot by the slop must still be within full power', () => {
-    // The least extent for a walking forward jump of this gap is just under 1.
+  it('the extent slop: extent = the least that reaches + slop, so a hold a frame short still reaches (minExtent is the least)', () => {
+    const slop = 0.03;
+    let checked = 0;
+    for (const [distance, rise] of [[3, 0], [5, 0], [4, 1], [9, -2], [2, 2.5], [14, 0.4], [12, 0]] as const) {
+      const gap: Gap = { distance, rise };
+      const plain = solveJump(s, gap, OPTS);
+      const padded = solveJump(s, gap, { ...OPTS, extentSlop: slop });
+      expect(plain.ok).toBe(true);
+      if (!plain.ok || !padded.ok) continue;
+      for (const c of padded.candidates) {
+        const base = plain.candidates.find((p) => p.mode.dir === c.mode.dir && p.mode.pace === c.mode.pace);
+        if (!base) continue;
+        checked++;
+        const label = `${distance}/${rise} ${c.mode.pace} ${c.mode.dir}`;
+        expect(c.minExtent, label).toBe(base.extent);
+        expect(c.extent, label).toBeCloseTo(c.minExtent + slop, 12);
+        expect(c.holdMs, label).toBeCloseTo(c.extent * s.chargeSeconds * 1000, 9);
+        // A hold anywhere in [extent - slop, extent + slop] reaches (the high end clamps at 1) ...
+        for (const e of [c.extent - slop, c.extent - slop / 2, c.extent, Math.min(1, c.extent + slop)]) {
+          expect(satisfies(jumpTrajectory(s, c.mode, e, rise, noDamage), gap), `${label} held ${e}`).toBe(true);
+        }
+        // ... and a hold more than the slop short does not (the least extent is tight).
+        if (c.minExtent > 0.0011) expect(satisfies(jumpTrajectory(s, c.mode, c.minExtent * (1 - 1e-6), rise, noDamage), gap), label).toBe(false);
+        expect(c.extent).toBeLessThanOrEqual(1);
+      }
+    }
+    expect(checked).toBeGreaterThan(40);
+  });
+
+  it('no hold margin: a gap a full-power jump reaches, but not with room for the slop, is its own refusal (not out of reach)', () => {
     const gap: Gap = { distance: 5.72, rise: 0 };
     const walkF: JumpMode[] = [{ dir: 'F', pace: 'walk' }];
     const none = solveJump(s, gap, { ...OPTS, modes: walkF });
     expect(none.ok).toBe(true);
     if (!none.ok) return;
-    expect(none.best.extent).toBeGreaterThan(0.97);
-    expect(none.best.extent).toBeLessThan(1);
-    expect(solveJump(s, gap, { ...OPTS, modes: walkF, extentSlop: 1 - none.best.extent - 1e-6 }).ok).toBe(true);
-    const tight = solveJump(s, gap, { ...OPTS, modes: walkF, extentSlop: 1 - none.best.extent + 1e-6 });
-    expect(tight.ok).toBe(false);
-    // The slop moves no answer: the extent stays the least that works.
-    const loose = solveJump(s, gap, { ...OPTS, modes: walkF, extentSlop: 1 - none.best.extent - 1e-6 });
-    if (loose.ok) expect(loose.best.extent).toBe(none.best.extent);
+    const room = 1 - none.best.minExtent;
+    expect(room).toBeGreaterThan(0.01);
+    expect(solveJump(s, gap, { ...OPTS, modes: walkF, extentSlop: room - 1e-6 }).ok).toBe(true);
+    const tight = solveJump(s, gap, { ...OPTS, modes: walkF, extentSlop: room + 1e-6 });
+    expect(tight).toEqual({ ok: false, why: WHY.noHoldMargin });
+    // Beyond a full-power jump it is still out of reach, with the nearest flight, slop or not.
+    for (const extentSlop of [0, 0.05]) {
+      const far = solveJump(s, { distance: 6, rise: 0 }, { ...OPTS, modes: walkF, extentSlop });
+      expect(far.ok).toBe(false);
+      if (!far.ok) { expect(far.why).toBe(WHY.outOfReach); expect(far.nearest).toBeDefined(); }
+    }
+    // A later check outranks it: another mode that has margin but hits the ceiling reports the ceiling.
+    const mixed = solveJump(s, { distance: 5.72, rise: 0, headroom: 0.5 }, { ...OPTS, modes: [...walkF, { dir: 'F', pace: 'run' }], extentSlop: room + 1e-6 });
+    expect(mixed).toEqual({ ok: false, why: WHY.headroom });
   });
 
   it('the slop moves the far-limit check to the hard end: the overshoot is measured at extent + slop', () => {
@@ -538,6 +574,26 @@ describe('solveJump: the refusals, each with its reason', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.why).toBe(WHY.outOfReach);
     expect(solveJump(s, { distance: 1, rise: 4.1 }, OPTS).ok).toBe(true);
+  });
+
+  it('the nearest miss is the same every time: the farthest landing; when the rise is above every apex, the highest apex then the fastest mode', () => {
+    const far = solveJump(s, { distance: 60, rise: 0 }, OPTS);
+    expect(far.ok).toBe(false);
+    if (far.ok) return;
+    expect(far.nearest!.mode).toEqual({ dir: 'F', pace: 'run' });
+    // 5 m up: no mode reaches (the apex at full power is 4.2125 m), so no mode lands.
+    const high = solveJump(s, { distance: 1, rise: 5 }, OPTS);
+    expect(high.ok).toBe(false);
+    if (high.ok) return;
+    expect(high.why).toBe(WHY.outOfReach);
+    expect(high.nearest!.landing).toBeNull();
+    at4(high.nearest!.apex, 4.2125);
+    expect(high.nearest!.mode).toEqual({ dir: 'F', pace: 'run' });
+    expect(high.nearest!.extent).toBe(1);
+    // Whatever the order the modes are searched in.
+    const reversed = solveJump(s, { distance: 1, rise: 5 }, { ...OPTS, modes: [...JUMP_MODES].reverse() });
+    expect(reversed.ok).toBe(false);
+    if (!reversed.ok) expect(reversed.nearest!.speed).toBe(high.nearest!.speed);
   });
 
   it('exhausted (the 0.35 m floor, run rate 1.0): 2.0 m crosses at the floor, 2.2 m does not', () => {

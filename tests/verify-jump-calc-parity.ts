@@ -9,8 +9,8 @@
  * (tests/_harness/movement-sim.ts: the real CameraController, CharacterAnimController, motion table and
  * stepPlayerMovement's airborne step) and must land within one frame's travel of jumpTrajectory's prediction.
  *
- * The last block is the no-change proof for main.ts's `jumpLaunch` callback: it now composes jumpStatsFrom +
- * modeVelocity + launchUp, and must return exactly what its former inline body returned (written out below as the
+ * The last block is the no-change proof for main.ts's `jumpLaunch` callback: it now returns jumpCalc's jumpLaunchFor (jumpStatsFrom +
+ * modeVelocity + launchUp), and must return exactly what its former inline body returned (written out below as the
  * expected values' source).
  */
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -24,7 +24,7 @@ import { stateVelocity as remoteStateVelocity } from '../packages/renderer/src/w
 import { jumpChargeSeconds } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
 import {
-  JUMP_MODES, jumpStatsFrom, jumpTrajectory, launchUp, modeAngle, modeVelocity, type JumpDir, type JumpMode,
+  JUMP_MODES, jumpLaunchFor, jumpStatsFrom, jumpTrajectory, modeAngle, modeVelocity, type JumpDir, type JumpMode,
 } from '../packages/renderer/src/agent/jumpCalc.js';
 import type { MovementCollider, MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -141,10 +141,9 @@ describe('main.ts jumpLaunch: the same numbers as before it delegated to jumpCal
       chargeSeconds: jumpChargeSeconds(stanceId),
     };
   }
-  /** The callback's body now (main.ts). */
+  /** The callback's body now: main.ts returns jumpLaunchFor(state, power, walk), the function called here. */
   function now(skillCurrent: number, stamina: number, burden: number, runRate: number, stanceId: number, power: number, walk: boolean) {
-    const stats = jumpStatsFrom({ jumpSkillCurrent: skillCurrent, staminaCurrent: stamina, burden, runRate, stanceId });
-    return { forward: modeVelocity({ dir: 'F', pace: walk ? 'walk' : 'run' }, stats.runRate).forward, up: launchUp(stats, power), chargeSeconds: stats.chargeSeconds };
+    return jumpLaunchFor({ jumpSkillCurrent: skillCurrent, staminaCurrent: stamina, burden, runRate, stanceId }, power, walk);
   }
 
   it('over skills, stamina, loads (including 2+ and the exhausted), run rates, stances, powers and both paces: identical, bit for bit', () => {
@@ -158,6 +157,16 @@ describe('main.ts jumpLaunch: the same numbers as before it delegated to jumpCal
       }
     }
     expect(n).toBeGreaterThan(10000);
+  });
+
+  it('the walking forward speed (3.12) is never capped: the run rate is never under 1, so 4 x run rate never drops below it', () => {
+    // modeVelocity caps a state velocity at 4 x run rate, as get_state_velocity does; the former body did not cap the walk. The two
+    // agree whenever 4 x run rate >= 3.12, i.e. run rate >= 0.78, and the run rate formula is (loadMod x skill term + 4) / 4 >= 1.
+    for (const burden of [0, 0.5, 1, 1.5, 1.99, 2, 5]) for (const run of [0, 1, 50, 300, 800, 15000]) for (const exhausted of [false, true]) {
+      const rr = getPlayerRunRate(burden, run, exhausted);
+      expect(rr).toBeGreaterThanOrEqual(1);
+      expect(jumpLaunchFor({ jumpSkillCurrent: 100, staminaCurrent: 10, burden, runRate: rr, stanceId: 0 }, 0.5, true).forward).toBe(WALK_ANIM_SPEED);
+    }
   });
 
   it('the run rate the host reads when out of stamina (getPlayerRunRate) flows through unchanged', () => {
@@ -231,7 +240,7 @@ describe.skipIf(!haveDat)('a flat-ground flight of every mode through the moveme
     const launch = sim.jumps[0].local;
     expect(launch.x).toBeCloseTo(pred.v.side, 9);
     expect(launch.y).toBeCloseTo(pred.v.forward, 9);
-    expect(launch.z).toBe(pred.v.up);
+    // (The launch's z is the sim's own input, jumpVz: pred.v.up, so it is not asserted; the flight below checks it through the landing.)
 
     // The body's flight: the frame the jump left in to the frame it landed in.
     const iLaunch = sim.frames.findIndex((f) => f.t > sim.jumps[0].t + 1e-9);

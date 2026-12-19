@@ -30,7 +30,7 @@
  * Heights are metres above the take-off feet, distances metres along the horizontal travel direction.
  */
 import {
-  getJumpHeight, getJumpVelocity, jumpSkillWithStamina, getBurdenMod,
+  getJumpHeight, getJumpVelocity, jumpSkillWithStamina,
   RUN_ANIM_SPEED, WALK_ANIM_SPEED, SIDESTEP_ANIM_SPEED, SIDESTEP_FACTOR, BACKWARDS_FACTOR, MAX_SIDESTEP_ANIM_RATE,
 } from '@ac/shared';
 import { coastDistance } from '../player/LandingCoast.js';
@@ -123,6 +123,26 @@ export function modeVelocity(mode: JumpMode, runRate: number): { side: number; f
  */
 export function launchUp(stats: JumpStats, extent: number): number {
   return getJumpVelocity(stats.burden, stats.jumpSkill, clampExtent(extent));
+}
+
+/**
+ * What the agent's `jumpLaunch` host callback returns for a standing long jump (forward key, at the walking or running pace):
+ * the forward speed, the upward speed at `power` and the charge time, from the character's state. main.ts returns this
+ * and tests/verify-jump-calc-parity.ts calls it, so the wiring that runs live is the one pinned.
+ */
+export function jumpLaunchFor(
+  state: { jumpSkillCurrent: number; staminaCurrent: number; burden: number; runRate: number; stanceId: number },
+  power: number,
+  walk: boolean,
+): { forward: number; up: number; chargeSeconds: number } {
+  const stats = jumpStatsFrom(state);
+  return {
+    // The walking forward speed is capped at 4 x run rate like every state velocity; a run rate under 0.78 would bite, and the
+    // run rate formula never gives under 1.0 (the old inline body, which never capped it, is identical for every reachable rate).
+    forward: modeVelocity({ dir: 'F', pace: walk ? 'walk' : 'run' }, stats.runRate).forward,
+    up: launchUp(stats, power),
+    chargeSeconds: stats.chargeSeconds,
+  };
 }
 
 /** CanJump: a load of 2.0 or more refuses the jump. */
@@ -218,7 +238,12 @@ export interface SolveOptions {
   /** The most fall damage a landing may cost. */
   maxDamage: number;
   damageAt: (vz: number) => number;
-  /** How far above the needed extent the key hold may land (hold-time error), checked at its hard end. Default 0. */
+  /**
+   * The hold-time error to tolerate, in extent (default 0). The answer's `extent` is the least that reaches PLUS this
+   * (`minExtent` + slop), so a hold anywhere in [extent - slop, extent + slop] reaches; the headroom, far-limit and damage
+   * checks run at the hard end, min(1, extent + slop). A gap that needs `minExtent + slop > 1` has no hold margin
+   * (WHY.noHoldMargin).
+   */
   extentSlop?: number;
   /** The smallest extent to use (default 0.001: DoJump's floor). */
   minExtent?: number;
@@ -228,8 +253,11 @@ export interface SolveOptions {
   rank?: 'slowest' | 'forwardFirst';
 }
 
+/** An answer: the flight at `extent` (the extent to hold: the least that reaches plus the slop) and the least that reaches. */
+export type JumpCandidate = Trajectory & { minExtent: number };
+
 export type SolveResult =
-  | { ok: true; best: Trajectory; candidates: Trajectory[] }
+  | { ok: true; best: JumpCandidate; candidates: JumpCandidate[] }
   | { ok: false; why: string; nearest?: Trajectory };
 
 /** Why a search failed, from the furthest check any mode got through. */
@@ -238,16 +266,17 @@ export const WHY = Object.freeze({
   overloaded: 'overloaded: a load of 2.0 or more cannot jump',
   noModes: 'no-modes: none of the modes has horizontal speed',
   outOfReach: 'out-of-reach: every mode needs more than a full-power jump',
+  noHoldMargin: 'no-hold-margin: a full-power jump reaches, but not with room for the hold-time slop',
   headroom: 'headroom: the jump rises into the ceiling in every mode that reaches',
   overshoot: 'overshoot: the jump lands beyond the far limit in every mode that reaches',
   damage: 'damage: the landing costs more than the budget in every mode that reaches',
 });
 
 /**
- * The jump(s) that cross `gap`: for each mode, the least extent that lands at or beyond `gap.distance` (and clears the
- * lip); a mode is a candidate when that extent (plus the slop) is within full power and the headroom, far limit and
- * damage budget hold at the hard end of the slop. The returned `extent` is the least that works: hold at least it, and
- * anything up to `extent + extentSlop` is still inside the checks.
+ * The jump(s) that cross `gap`: for each mode, the least extent `minExtent` that lands at or beyond `gap.distance` (and
+ * clears the lip). The returned `extent` is `minExtent + extentSlop`, so a hold that runs short by up to the slop still
+ * reaches and one that runs long by up to the slop is still inside the checks. A mode is a candidate when `extent` is within
+ * full power and the headroom, far limit and damage budget hold at the hard end, min(1, extent + slop).
  *
  * Closed form per mode, with s the horizontal speed, g = 9.8, k = g * distance / s, R the rise, c the lip clearance and
  * L the lip distance. The launch speed must be at least the largest of
@@ -257,6 +286,18 @@ export const WHY = Object.freeze({
  *   - reaching the height:      sqrt(2 g (R + c)),
  * and then the extent is h / GetJumpHeight(load, skill, 1) with h = vz^2 / 19.6 (the minimum extent when h is under the 0.35 m floor).
  */
+/**
+ * The closer of two full-power misses: the one that lands farther; when neither lands (the rise is above every mode's apex),
+ * the higher apex (the same for every mode at full power), then the faster mode. Ties keep the first, so the answer is the
+ * same on every run.
+ */
+function closer(a: Trajectory, b: Trajectory): boolean {
+  const da = a.landing?.distance ?? -Infinity, db = b.landing?.distance ?? -Infinity;
+  if (da !== db) return da > db;
+  if (a.apex !== b.apex) return a.apex > b.apex;
+  return a.speed > b.speed;
+}
+
 export function solveJump(stats: JumpStats, gap: Gap, o: SolveOptions): SolveResult {
   const D = gap.distance, R = gap.rise;
   if (!(D > 0) || !Number.isFinite(D) || !Number.isFinite(R)) return { ok: false, why: WHY.badGap };
@@ -268,8 +309,8 @@ export function solveJump(stats: JumpStats, gap: Gap, o: SolveOptions): SolveRes
   const fullHeight = getJumpHeight(stats.burden, stats.jumpSkill, 1);
   const c = gap.lip !== undefined ? Math.max(0, gap.lipClearance ?? 0) : 0;
 
-  const candidates: Trajectory[] = [];
-  /** The furthest check a mode failed: 1 reach, 2 headroom, 3 overshoot, 4 damage. */
+  const candidates: JumpCandidate[] = [];
+  /** The furthest check a mode failed: 1 reach, 2 hold margin, 3 headroom, 4 overshoot, 5 damage. */
   let furthest = 1;
   let nearest: Trajectory | undefined;
   for (const mode of modes) {
@@ -283,21 +324,23 @@ export function solveJump(stats: JumpStats, gap: Gap, o: SolveOptions): SolveRes
       vz = Math.max(vz, (R + c + 0.5 * G * tl * tl) / tl);
     }
     const h = (vz * vz) / (2 * G);
-    const extent = h <= MIN_JUMP_HEIGHT ? minExtent : Math.max(minExtent, h / fullHeight);
-    if (extent + slop > 1 + 1e-12) {
-      // Keep the closest miss: the full-power flight of the mode that lands farthest.
+    const needed = h <= MIN_JUMP_HEIGHT ? minExtent : Math.max(minExtent, h / fullHeight);
+    if (needed > 1 + 1e-12) {
+      // Beyond a full-power jump. Keep the closest miss (see `closer`).
       const full = jumpTrajectory(stats, mode, 1, R, o.damageAt);
-      if (!nearest || (full.landing?.distance ?? -Infinity) > (nearest.landing?.distance ?? -Infinity)) nearest = full;
+      if (!nearest || closer(full, nearest)) nearest = full;
       continue;
     }
+    if (needed + slop > 1 + 1e-12) { furthest = Math.max(furthest, 2); continue; }
+    const extent = needed + slop;
     const hard = jumpTrajectory(stats, mode, Math.min(1, extent + slop), R, o.damageAt);
-    if (gap.headroom !== undefined && hard.apex > gap.headroom) { furthest = Math.max(furthest, 2); continue; }
-    if (gap.maxDistance !== undefined && (hard.landing?.distance ?? Infinity) > gap.maxDistance) { furthest = Math.max(furthest, 3); continue; }
-    if (hard.damage > o.maxDamage) { furthest = Math.max(furthest, 4); continue; }
-    candidates.push(jumpTrajectory(stats, mode, extent, R, o.damageAt));
+    if (gap.headroom !== undefined && hard.apex > gap.headroom) { furthest = Math.max(furthest, 3); continue; }
+    if (gap.maxDistance !== undefined && (hard.landing?.distance ?? Infinity) > gap.maxDistance) { furthest = Math.max(furthest, 4); continue; }
+    if (hard.damage > o.maxDamage) { furthest = Math.max(furthest, 5); continue; }
+    candidates.push({ ...jumpTrajectory(stats, mode, extent, R, o.damageAt), minExtent: needed });
   }
   if (candidates.length === 0) {
-    const why = [WHY.outOfReach, WHY.outOfReach, WHY.headroom, WHY.overshoot, WHY.damage][furthest];
+    const why = [WHY.outOfReach, WHY.outOfReach, WHY.noHoldMargin, WHY.headroom, WHY.overshoot, WHY.damage][furthest];
     return nearest && furthest === 1 ? { ok: false, why, nearest } : { ok: false, why };
   }
   const order = (m: JumpMode) => JUMP_MODES.findIndex((x) => x.dir === m.dir && x.pace === m.pace);
