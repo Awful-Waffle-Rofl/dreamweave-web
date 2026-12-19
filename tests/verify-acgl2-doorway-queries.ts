@@ -1,0 +1,249 @@
+/**
+ * The GPU half of the hidden-doorway rule (acgl2 draw/DoorwayQueries.ts) on a fake query GL: the issue / read cycle (a result is read only once QUERY_RESULT_AVAILABLE, never
+ * stalled on), unknown = open, a stale answer = open, the read-cost probe (a dear browser builds no manager), another tool's query, the watchdog and a lost context.
+ * A simulated clock only: a frame is one `beginFrame`.
+ */
+import { describe, expect, it } from 'vitest';
+import { MAX_AGE_FRAMES, WATCHDOG_FRAMES, buildingGateKey } from '@ac/world-geom';
+import { ANY, CONS, FakeQueryGL } from './_harness/fakeQueryGl.ts';
+import { DoorwayQueries, IDLE_FREE_FRAMES, QUERY_RING, READ_COST_LIMIT_US, READ_PROBE_CALLS, chooseDoorwayQueries, doorwayQueryReadsCheap, probeQueryReadCost } from '../packages/acgl2/src/draw/DoorwayQueries.js';
+
+const KEY = buildingGateKey(0x0102, 3, 1);
+const POSE = [0, 0, 0, 0, 0, -1];
+
+/** One frame the way the host and the world drive it: poll, probe note, hide test, then (after the opaque list) one query around the doorway's draws. */
+function frame(dq: DoorwayQueries, key = KEY): boolean {
+  dq.beginFrame(POSE);
+  dq.note(key);
+  const opened = dq.begin(key);
+  if (opened) dq.end();
+  return opened;
+}
+
+describe('doorway queries: the issue / read cycle', () => {
+  it('a result is read only once it is available, a frame or more later, and two zeros in a row hide the doorway', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    expect(frame(dq)).toBe(true);
+    expect(dq.hidden(KEY)).toBe(false);
+    frame(dq); // the first query is still on the GPU: asked, not ready, not read
+    expect(gl.availableReads).toBeGreaterThan(0);
+    expect(gl.resultReads).toBe(0);
+    expect(dq.book.stats.reads).toBe(0);
+    gl.finish(0);
+    frame(dq); // both finished with no samples: read now, a frame late
+    expect(dq.book.stats.reads).toBe(2);
+    expect(dq.book.stats.zeroResults).toBe(2);
+    expect(gl.resultReads).toBe(2);
+    expect(gl.resultReadsBeforeReady).toBe(0); // never stalled on a result
+    expect(dq.hidden(KEY)).toBe(true);
+    gl.finish(7); // the doorway comes back into view: a nonzero answer reopens it at once
+    frame(dq);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('a hidden doorway keeps issuing its query every frame (that is how it is seen coming back)', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    expect(dq.hidden(KEY)).toBe(true);
+    const before = dq.book.stats.issued;
+    gl.finish(0);
+    expect(frame(dq)).toBe(true);
+    expect(dq.book.stats.issued).toBe(before + 1);
+    expect(dq.hidden(KEY)).toBe(true);
+  });
+
+  it('unknown = open: a query that never finishes never hides the doorway, and the ring bounds what is in flight', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    const opened: boolean[] = [];
+    for (let i = 0; i < QUERY_RING + 3; i++) opened.push(frame(dq));
+    expect(opened.slice(0, QUERY_RING).every(Boolean)).toBe(true);
+    expect(opened.slice(QUERY_RING).some(Boolean)).toBe(false);
+    expect(dq.glStats.skippedBusy).toBe(3);
+    expect(dq.hidden(KEY)).toBe(false);
+    expect(gl.queries.length).toBe(QUERY_RING); // ring entries are reused, never grown
+  });
+
+  it('a finished query is reused for the next draw (no query object is created per frame)', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    for (let i = 0; i < 20; i++) { frame(dq); gl.finish(1); }
+    expect(gl.queries.length).toBeLessThanOrEqual(QUERY_RING);
+    expect(gl.queries.every((q) => !q.deleted)).toBe(true);
+  });
+
+  it('a stale answer is open: one read more than MAX_AGE_FRAMES after its draw is dropped', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); // issued at frame 1
+    for (let i = 0; i < MAX_AGE_FRAMES + 1; i++) { dq.beginFrame(POSE); dq.note(KEY); } // the GPU is slow: no answer for 7 frames
+    gl.finish(0);
+    dq.beginFrame(POSE); dq.note(KEY);
+    expect(dq.book.stats.reads).toBe(1);
+    expect(dq.book.stats.droppedStale).toBe(1);
+    expect(dq.book.stats.zeroResults).toBe(0);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('shared doorways: queries are per key, and an answer for one key says nothing of another', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    const other = buildingGateKey(0x0102, 3, 2);
+    for (let i = 0; i < 3; i++) {
+      dq.beginFrame(POSE); dq.note(KEY); dq.note(other);
+      if (dq.begin(KEY)) dq.end();
+      if (dq.begin(other)) dq.end();
+      for (const q of gl.queries) if (q.ended && !q.ready) { q.ready = true; q.samples = gl.queries.indexOf(q) % 2 === 0 ? 0 : 3; }
+    }
+    dq.beginFrame(POSE);
+    // queries alternate key, other (created in that order): even-numbered ones answered 0, odd ones answered 3
+    expect(dq.hidden(KEY)).toBe(true);
+    expect(dq.hidden(other)).toBe(false);
+  });
+});
+
+describe('doorway queries: another tool\'s query, the watchdog, switches and a lost context', () => {
+  it('another tool\'s occlusion query on either target: no query begins, none is counted, nothing is hidden', () => {
+    for (const target of [ANY, CONS]) {
+      const gl = new FakeQueryGL(); gl.foreign = target;
+      const dq = new DoorwayQueries(gl);
+      expect(frame(dq)).toBe(false);
+      expect(gl.begins).toBe(0);
+      expect(dq.glStats.skippedForeign).toBe(1);
+      expect(dq.book.stats.issued).toBe(0);
+    }
+  });
+
+  it('a begin that did not become current (a GL error, no throw) is never counted', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    gl.foreign = 12345; // not a target we check first, but beginQuery then fails to make ours current
+    const orig = gl.getQuery.bind(gl);
+    gl.getQuery = (t: number, p: number) => (gl.begins === 0 ? null : orig(t, p));
+    expect(frame(dq)).toBe(false);
+    expect(gl.begins).toBe(1);
+    expect(dq.glStats.skippedForeign).toBe(1);
+    expect(dq.book.stats.issued).toBe(0);
+  });
+
+  it('watchdog: queries that are never answered latch the rule off for the session (enough doorways asked, no answer ever read)', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    const keys = [0, 1, 2, 3, 4].map((i) => buildingGateKey(0x0102, i, 0)); // 5 doorways x QUERY_RING = 15 issued, over WATCHDOG_ISSUED
+    for (let i = 0; i < WATCHDOG_FRAMES + 5 && dq.active; i++) {
+      dq.beginFrame(POSE);
+      for (const k of keys) { dq.note(k); if (dq.begin(k)) dq.end(); }
+    }
+    expect(dq.book.stats.issued).toBe(5 * QUERY_RING);
+    expect(dq.book.stats.watchdog).toBe(true);
+    expect(dq.active).toBe(false);
+    expect(keys.some((k) => dq.hidden(k))).toBe(false);
+    expect(frame(dq, keys[0])).toBe(false); // latched: nothing more is issued
+  });
+
+  it('a doorway that was answered and then goes silent (the GPU stalls) reopens after MAX_AGE_FRAMES, with no watchdog involved', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    dq.beginFrame(POSE); dq.note(KEY);
+    expect(dq.hidden(KEY)).toBe(true);
+    for (let i = 0; i < MAX_AGE_FRAMES + 1; i++) { dq.beginFrame(POSE); dq.note(KEY); } // the GPU answers nothing more
+    expect(dq.hidden(KEY)).toBe(false);
+    expect(dq.book.stats.watchdog).toBe(false);
+  });
+
+  it('switching the rule off drops every verdict at once and issues nothing; on again starts from unknown', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    expect(dq.hidden(KEY)).toBe(true);
+    dq.setEnabled(false);
+    expect(dq.hidden(KEY)).toBe(false);
+    const issued = dq.book.stats.issued;
+    expect(frame(dq)).toBe(false);
+    expect(dq.book.stats.issued).toBe(issued);
+    dq.setEnabled(true);
+    frame(dq);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('DRY mode (the pixel twin\'s control arm) keeps issuing, reading and keeping verdicts but hides nothing', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    expect(dq.hidden(KEY)).toBe(true);
+    dq.dry = true;
+    expect(dq.hidden(KEY)).toBe(false);
+    expect(dq.book.hiddenCount()).toBe(1); // the verdict is still there
+    const issued = dq.book.stats.issued;
+    gl.finish(0); frame(dq);
+    expect(dq.book.stats.issued).toBe(issued + 1); // and the queries keep running
+    dq.dry = false;
+    expect(dq.hidden(KEY)).toBe(true); // the same state, applied
+  });
+
+  it('a lost context frees nothing it cannot own (no deleteQuery) and forgets every verdict; restored, it starts over', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0); frame(dq); gl.finish(0); frame(dq);
+    expect(dq.hidden(KEY)).toBe(true);
+    dq.contextLost();
+    expect(dq.hidden(KEY)).toBe(false);
+    expect(gl.queries.some((q) => q.deleted)).toBe(false);
+    dq.contextRestored();
+    expect(frame(dq)).toBe(true);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('a doorway nobody probes any more frees its queries', () => {
+    const gl = new FakeQueryGL();
+    const dq = new DoorwayQueries(gl);
+    frame(dq); gl.finish(0);
+    for (let i = 0; i < IDLE_FREE_FRAMES + 70; i++) dq.beginFrame(POSE);
+    expect(gl.queries.every((q) => q.deleted)).toBe(true);
+  });
+});
+
+describe('doorway queries: where a read is dear (Firefox) no manager is built', () => {
+  /** A clock that advances `msPerCall` on every read of it. */
+  const clock = (msPerCall: number): (() => number) => { let t = 0; return () => (t += msPerCall); };
+
+  it('the probe times the reads: a cheap clock is cheap, a clock whose reads cost 110 us each is dear', () => {
+    const cheap = probeQueryReadCost(new FakeQueryGL(), clock(0.0001));
+    expect(cheap).toBe(true);
+    // two clock reads bracket READ_PROBE_CALLS reads: ms per bracket = 2 * 0.0001 -> well under the limit
+    const perReadMs = (110 / 1000);
+    const dear = probeQueryReadCost(new FakeQueryGL(), clock(perReadMs * READ_PROBE_CALLS));
+    expect(dear).toBe(false);
+    expect(READ_COST_LIMIT_US).toBeLessThan(110);
+  });
+
+  it('a dear context gets a manager with no GL: it issues nothing and hides nothing, however many frames', () => {
+    const gl = new FakeQueryGL();
+    const dq = chooseDoorwayQueries(gl, false, () => false);
+    expect(dq.usesGl).toBe(false);
+    for (let i = 0; i < 10; i++) expect(frame(dq)).toBe(false);
+    expect(gl.begins).toBe(0);
+    expect(dq.hidden(KEY)).toBe(false);
+  });
+
+  it('a cheap context gets the GL, and `forced` (?doorwayquery=1) overrides a dear probe', () => {
+    const gl = new FakeQueryGL();
+    expect(chooseDoorwayQueries(gl, false, () => true).usesGl).toBe(true);
+    expect(chooseDoorwayQueries(gl, true, () => false).usesGl).toBe(true);
+  });
+
+  it('the probe runs once per context and its answer is remembered; a probe that could not run (another query open) is treated as cheap and not remembered', () => {
+    const gl = new FakeQueryGL();
+    const slow = clock(110 / 1000 * READ_PROBE_CALLS);
+    expect(doorwayQueryReadsCheap(gl, slow)).toBe(false);
+    expect(doorwayQueryReadsCheap(gl, clock(0.0001))).toBe(false); // remembered: the second clock is not consulted
+    const busy = new FakeQueryGL(); busy.foreign = ANY;
+    expect(probeQueryReadCost(busy)).toBeNull();
+    expect(doorwayQueryReadsCheap(busy, slow)).toBe(true);
+    busy.foreign = null;
+    expect(doorwayQueryReadsCheap(busy, slow)).toBe(false); // asked again now that it can run
+  });
+});

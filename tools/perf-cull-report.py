@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """perf-cull-report: paired off-minus-on table for perf-ablate runs of the cull rows (tools/lib/ablations.ts: doorway.cull.off, doorway.planes.off,
-backdrop.clip.off, interiors.far.off, dungeoncells.flood.off).
+backdrop.clip.off, interiors.far.off, doorway.query.off, dungeoncells.flood.off).
 
   python3 tools/perf-cull-report.py <run dir> [<run dir> ...] [--json out.json]
 

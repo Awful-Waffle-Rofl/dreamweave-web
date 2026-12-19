@@ -138,6 +138,24 @@ export interface Acgl2Handle {
   debugInstance?(): unknown;
   /** Debug (tools/acgl2-feed-reject-probe.ts): the host's object feed (`traceWhy`, `whyOf`, `counts.declined`), null while the host feeds no objects. A debug page only; nothing in the host reads it. */
   objectFeed?(): unknown;
+  /** The hidden-doorway rule's host surface (acgl2 `DoorwayQueries`), set when the instance is built; absent before the first enable. */
+  doorwayQuery?: DoorwayQueryHandle;
+}
+
+/** What the host's gate pass needs of the hidden-doorway rule (install.ts builds it over the Acgl2 instance). */
+export interface DoorwayQueryHandle {
+  /** Once per frame before the gate rule: the camera pose (position, unit view direction in one space). Reads finished answers and advances the verdicts. */
+  begin(cam: ArrayLike<number>): void;
+  /** The doorway `key` drew no samples last frame (its gate stays closed). */
+  hidden(key: number): boolean;
+  /** Switch the rule on or off (off drops every verdict). */
+  setOn(on: boolean): void;
+  /** DRY mode: queries run and verdicts are kept, but no gate is closed and no pass is skipped (the pixel twin's control arm). */
+  setDry(on: boolean): void;
+  /** Whether the manager issues queries (false where a read is dear and the page does not force it). */
+  readonly usesGl: boolean;
+  /** Counters for the live report. */
+  report(): { usesGl: boolean; active: boolean; issued: number; reads: number; results: number; zeroResults: number; hiddenDoorways: number; keys: number; skippedBusy: number; skippedForeign: number; droppedStale: number; droppedMoved: number; droppedGap: number; droppedEpoch: number; reopenedMoved: number; expired: number; fastFrames: number; resets: number; watchdog: boolean; closedGates: number; closedCells: number };
 }
 
 export interface Acgl2Knobs {

@@ -20,6 +20,7 @@
 
 import type { DegradeChain } from './degrade.js';
 import { makeGatePortalPoly, type GatePlane, type GatePortalPoly, type Vec3Like } from './gatePortalPoly.js';
+import { gateQueryStats } from './gateQuery.js';
 
 /** Minimal shape of a building as parsed from LandblockInfo (BuildInfo). */
 export interface BuildingPortalRef {
@@ -146,6 +147,13 @@ export interface BuildingGate {
    * (null / undefined) leaves the gate to the side + frustum test alone.
    */
   interiorLod?: BuildingInteriorLod | null;
+  /** This gate's portal index in its building's CBldPortal list (buildBuildingGates sets it; a gate drops out of the list when it opens no cell, so it is not the array index). */
+  portalIndex?: number;
+  /**
+   * The hidden-doorway rule's key (gateQuery.ts): block key, building index in the landblock's list and portal index packed into one int, the same int acgl2 files its
+   * doorway probe under (WorldLoader `buildingGateKey`). Absent: the gate is never judged by it.
+   */
+  queryKey?: number;
 }
 
 /**
@@ -201,6 +209,11 @@ export interface SurfaceView {
    * contributes only its `entryCells`. Absent leaves the rule off.
    */
   closedDoorGates?: ReadonlySet<object>;
+  /**
+   * The hidden-doorway rule (gateQuery.ts): true = the gate's doorway drew no samples last frame, so it stays closed this frame. Absent leaves the rule off. It runs after
+   * the side, frustum and far-interior tests and is asked only for a gate that carries a `queryKey`.
+   */
+  gateHidden?: (queryKey: number) => boolean;
 }
 
 /** The last applySurfaceCellVisibility's doorway gates: `gates` open by side and frustum, of which `closedGates` (and their `closedCells`) the far-interior rule closed (always 0 with the rule off). Debug / ablation control. */
@@ -304,7 +317,7 @@ export function buildBuildingGates(
     const punchComplete = punch !== null && polys.length > 0 && polys.length === resolved
       && (punchedPolyCount?.(i) ?? 0) === resolved;
     const entryCells = isInteriorIndex(portal.otherCellId, numCells) ? [portal.otherCellId] : [];
-    gates.push({ cells: [...cellSet], entryCells, polys, punch, punchComplete });
+    gates.push({ cells: [...cellSet], entryCells, polys, punch, punchComplete, portalIndex: i });
   }
   return gates;
 }
@@ -380,6 +393,7 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   interiorLodPass++;
   interiorLodStats.gates = 0; interiorLodStats.closedGates = 0; interiorLodStats.closedCells = 0;
   closedDoorStats.narrowedGates = 0; closedDoorStats.droppedCells = 0;
+  gateQueryStats.closedGates = 0; gateQueryStats.closedCells = 0;
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
     if (view && block.gates) {
@@ -392,6 +406,11 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
             open = false;
             interiorLodStats.closedGates++;
             interiorLodStats.closedCells += gate.cells.length;
+          } else if (view.gateHidden && gate.queryKey !== undefined && view.gateHidden(gate.queryKey)) {
+            // The hidden-doorway rule (gateQuery.ts): the doorway drew no samples last frame. Its gate closes like the far-interior rule's; another open gate reaching the same cell keeps it.
+            open = false;
+            gateQueryStats.closedGates++;
+            gateQueryStats.closedCells += gate.cells.length;
           }
         }
         if (open) {

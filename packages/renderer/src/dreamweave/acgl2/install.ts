@@ -23,7 +23,10 @@ import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, typ
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { doorwayQueryForced } from '../perf/perfSwitch.js';
+import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import { gateQueryStats } from '@ac/world-geom';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -35,6 +38,37 @@ export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the pag
 export const SHADOW_IDLE_FRAMES = 300;
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
+/** The slice of acgl2's `DoorwayQueries` the report reads. */
+export interface DoorwayQueriesLike {
+  readonly usesGl: boolean;
+  readonly active: boolean;
+  readonly glStats: { skippedBusy: number; skippedForeign: number; skippedOff: number };
+  readonly book: { readonly stats: { issued: number; reads: number; results: number; zeroResults: number; droppedStale: number; droppedMoved: number; droppedGap: number; droppedEpoch: number; reopenedMoved: number; expired: number; fastFrames: number; resets: number; watchdog: boolean }; hiddenCount(): number; readonly keyCount: number };
+}
+
+/** The host's surface over an instance's hidden-doorway rule: builds its manager (a cheap-read browser gets the context, a dear one does not) and relays the calls. Inert on a core without the rule. */
+export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): DoorwayQueryHandle {
+  const usesGl = a.enableDoorwayQueries?.(forced) === true;
+  return {
+    usesGl,
+    begin: (cam) => a.beginDoorwayQueries?.(cam),
+    hidden: (key) => a.doorwayHidden?.(key) === true,
+    setOn: (on) => a.setDoorwayQueriesOn?.(on),
+    setDry: (on) => a.setDoorwayQueriesDry?.(on),
+    report: () => {
+      const q = a.doorwayQueries, st = q?.book.stats;
+      return {
+        usesGl, active: q?.active === true, issued: st?.issued ?? 0, reads: st?.reads ?? 0, results: st?.results ?? 0, zeroResults: st?.zeroResults ?? 0,
+        hiddenDoorways: q?.book.hiddenCount() ?? 0, keys: q?.book.keyCount ?? 0, skippedBusy: q?.glStats.skippedBusy ?? 0, skippedForeign: q?.glStats.skippedForeign ?? 0,
+        droppedStale: st?.droppedStale ?? 0, droppedMoved: st?.droppedMoved ?? 0, droppedGap: st?.droppedGap ?? 0, droppedEpoch: st?.droppedEpoch ?? 0,
+        reopenedMoved: st?.reopenedMoved ?? 0, expired: st?.expired ?? 0, fastFrames: st?.fastFrames ?? 0, resets: st?.resets ?? 0, watchdog: st?.watchdog === true,
+        closedGates: gateQueryStats.closedGates, closedCells: gateQueryStats.closedCells,
+        gateKeyedParts: a.world?.gateKeyedParts ?? -1, probeCount: a.world?.probeCount ?? -1, probeBooks: a.world?.probeBooks ?? null, sinkSet: a.world?.doorwayProbes != null,
+      };
+    },
+  };
+}
+
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
@@ -55,7 +89,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   unloadBlock(landblockId: number): void;
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** Debug report only (optional: a fake has none): the world model's block and part counts. */
-  readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
+  readonly world?: { readonly liveBlocks: number; readonly partLimit: number; readonly gateKeyedParts?: number; readonly probeCount?: number; readonly probeBooks?: Readonly<Record<string, number>>; readonly doorwayProbes?: unknown } | null;
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
   readonly textures?: { summary(): Acgl2TextureSummary; readonly coverageMips?: boolean; readonly cutoutLayers?: number; readonly coverageQueued?: number; readonly coverageStats?: Readonly<Record<string, number>> } | null;
@@ -78,6 +112,13 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setCellFrame?(frame: CellFrame): void;
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
+  /** The hidden-doorway rule (acgl2 `DoorwayQueries`; optional: an older core lacks it and every doorway stays open). */
+  enableDoorwayQueries?(forced?: boolean): boolean;
+  setDoorwayQueriesOn?(on: boolean): void;
+  setDoorwayQueriesDry?(on: boolean): void;
+  beginDoorwayQueries?(cam: ArrayLike<number>): void;
+  doorwayHidden?(key: number): boolean;
+  readonly doorwayQueries?: DoorwayQueriesLike | null;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
   readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
@@ -510,6 +551,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.forceAllObjects = () => hub.forceObjects();
     handle.worldParticles = () => deps.worldParticles?.adoptedCount ?? 0;
     handle.debugInstance = () => instance;
+    handle.doorwayQuery = makeDoorwayQueryHandle(a, doorwayQueryForced(deps.search, urlOverridesEnabled()));
     handle.objectFeed = () => deps.objects?.feed ?? null;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     feedState = 'attached';

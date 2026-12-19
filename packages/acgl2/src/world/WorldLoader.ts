@@ -16,7 +16,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
-import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
+import { acFrameMatrix, buildingCellMask, eraLightColor, generateScenery, makeTerrainSampler, getPartPlacements, buildingGateKey, retailLightRange, sceneryPlacementMatrix, type AcQuat } from '@ac/world-geom';
 import type { MeshArena, MeshGeometryInput } from '../gl/MeshArena.js';
 import { ModelLib, type ObjectRec } from './ModelLib.js';
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
@@ -372,9 +372,14 @@ export class WorldLoader {
           }
         }
       }
-      for (const b of li.buildings) {
+      for (let bi = 0; bi < li.buildings.length; bi++) {
+        const b = li.buildings[bi];
         if (!b.modelId) continue;
-        if (placeFrame(b.modelId, b.frame, PART_BUILDING, li.numCells > 0, b.portals.map((p) => p.flags))) info.buildings++;
+        // The hidden-doorway rule's key (world-geom gateQuery.ts): the host builds the same key for the gate of this building's portal (LandblockObjectStreamer, same list order).
+        world.gateBase = buildingGateKey((bx << 8) | by, bi, 0);
+        try {
+          if (placeFrame(b.modelId, b.frame, PART_BUILDING, li.numCells > 0, b.portals.map((p) => p.flags))) info.buildings++;
+        } finally { world.gateBase = -1; }
       }
     }
     // Scenery.
@@ -430,6 +435,7 @@ export class WorldLoader {
         const idx: number[] = [];
         const refs: Array<{ portalIndex: number; polygonId: number }> = [];
         const sides: number[] = [];
+        const portals: number[] = []; // the portal index of each side polygon (the hidden-doorway rule's key)
         const walk = (n: { inPortals?: Array<{ portalIndex: number; polygonId: number }>; posNode?: unknown; negNode?: unknown } | null | undefined): void => {
           if (!n) return;
           if (n.inPortals) for (const r of n.inPortals) refs.push(r);
@@ -451,6 +457,7 @@ export class WorldLoader {
           for (const v of vs) pos.push(v.x, v.z, v.y);
           for (let k = 1; k + 1 < vs.length; k++) { idx.push(base, base + k, base + k + 1); idx.push(base, base + k + 1, base + k); }
           sides.push(...doorwaySide(vs, portalFlags[ref.portalIndex], off, idx.length - off));
+          portals.push(ref.portalIndex);
         }
         if (idx.length > 0) {
           const n = pos.length / 3;
@@ -459,7 +466,7 @@ export class WorldLoader {
             indices: Uint32Array.from(idx), surfaceIndices: new Uint8Array(idx.length / 3),
           };
           const rec = this.arena.add(geom, () => ({ slot: 0, list: 'opaque' }));
-          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount, Float64Array.from(sides));
+          id = this.world.addPunchMesh(rec.firstIndex, rec.indexCount, Float64Array.from(sides), portals);
           this.punchGeoms[id] = geom;
         }
       }

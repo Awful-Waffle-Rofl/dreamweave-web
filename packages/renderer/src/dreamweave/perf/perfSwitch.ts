@@ -96,6 +96,19 @@ export const blackFrameOn: () => boolean = pagePerfSwitch('blackframe', BLACK_FR
 export const DOORWAY_CULL_DREAMWEAVE_DEFAULT = true;
 const doorwayCullPage: () => boolean = pagePerfSwitch('doorwaycull', DOORWAY_CULL_DREAMWEAVE_DEFAULT);
 let doorwayCullOverride: boolean | null = null;
+
+/**
+ * The hidden-doorway rule (world-geom gateQuery.ts, acgl2 DoorwayQueries): a building doorway that drew no samples last frame keeps its gate closed. On in DreamWeave (a new setting defaults on);
+ * `?doorwayquery=0` stands it down. Where a query read is dear (Firefox) no manager is built whatever this says, unless `?doorwayquery=1` forces it where URL overrides are honoured.
+ */
+export const DOORWAY_QUERY_DREAMWEAVE_DEFAULT = true;
+const doorwayQueryPage: () => boolean = pagePerfSwitch('doorwayquery', DOORWAY_QUERY_DREAMWEAVE_DEFAULT);
+let doorwayQueryOverride: boolean | null = null;
+export function setDoorwayQueryOverride(on: boolean | null): void { doorwayQueryOverride = on; }
+export const doorwayQueryOverrideValue = (): boolean | null => doorwayQueryOverride;
+export const doorwayQueryOn: () => boolean = () => doorwayQueryOverride ?? doorwayQueryPage();
+/** Whether the page forces the rule's manager on whatever the read-cost probe says (`?doorwayquery=1` where URL overrides are honoured). */
+export function doorwayQueryForced(search: string, urlOverrides: boolean): boolean { return perfSwitchExplicitOn('doorwayquery', search, urlOverrides); }
 /** Tools: force the cull on or off at runtime (null: the page's switch). `acDebug.setDoorwayCull` calls it; the same-frame doorway A/B (tools/acgl2-doorway-twin.ts) flips it between captures of one frame. */
 export function setDoorwayCullOverride(on: boolean | null): void { doorwayCullOverride = on; }
 export const doorwayCullOverrideValue = (): boolean | null => doorwayCullOverride;
