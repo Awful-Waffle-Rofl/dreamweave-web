@@ -520,7 +520,7 @@ export interface AgentHost {
   /** Appraisal text once the server has answered, else null. */
   appraisal(guid: number): string | null;
   /** The appraisal's property maps and spell names (loot rules on item properties), when one arrived. */
-  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number } | null;
+  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** When it arrived, on the host clock (now()); the loot of a locked chest reads only a record newer than its own ask. */ at?: number } | null;
   /** A character option as the server last sent it (CharacterOptions1/2 by PlayerOption code, e.g. UseFastMissiles 0x2B); undefined: not known. */
   playerOption?(code: number): boolean | undefined;
   /**
@@ -1350,7 +1350,7 @@ export interface LootOptions {
   expectItem?: boolean;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
-  /** A locked chest is worked on: the keys in the pack in order, then a lockpick (the doors' ladder), then it is used again to open it. The lock is learned from the container's appraisal (ACE says nothing on a Use of a locked chest by default) or from the server's "is locked" line. Off by default: a loot spends a key or a pick only when the caller asks, so a routine's loot of a locked chest answers `locked: true` and uses nothing. */
+  /** A locked chest is worked on: the keys in the pack in order, then a lockpick (the doors' ladder), then it is used again to open it. The lock is learned from the container's appraisal (ACE says nothing on a Use of a locked chest by default) or from the server's "is locked" line. Where the quiet appraisal is refused (the AC1999 server, or the Examine window open), a silent locked chest still ends as "never opened". Off by default: a loot spends a key or a pick only when the caller asks, so a routine's loot of a locked chest answers `locked: true` and uses nothing. */
   unlock?: boolean;
 }
 
@@ -16511,6 +16511,14 @@ export class AgentApi {
     let ladders = 0;
     // `unlock` only: the container's appraisal is asked for (alongside the peace wait) and read once before the first Use; a silent locked chest (ACE's default) is known only by it.
     const lockLook: { at: number | null; asked: boolean; done: boolean } = { at: null, asked: false, done: false };
+    // The appraisal this loot may read the lock from. Once this loot has asked for a fresh one, a held record counts only if it arrived at or after the ask: the cached record is
+    // never updated by an unlock (ACE's public Locked broadcast reaches only the object, not the appraisal), so a chest the last loot unlocked would read "locked" for ever.
+    // A record with no arrival time is no fresh one. Where nothing was asked (the host refuses a quiet look), whatever is held is read, as before.
+    const lockRecord = (): ReturnType<AgentApi['itemData']> => {
+      const d = this.itemData(guid);
+      if (!d || !lockLook.asked) return d;
+      return d.at !== undefined && d.at >= lockLook.at! ? d : null;
+    };
     let limitMs = 90_000;
     let uses = 0;
     // The event seq when the opening Use went out: a refusal after it is the answer (no second Use, no 20 s wait).
@@ -16635,7 +16643,7 @@ export class AgentApi {
         // `unlock`: a locked chest tells nothing on a Use (ACE's default), so its lock is read before the Use: from the appraisal, waited for LOOT_LOCK_LOOK_MS at most when none is held yet.
         // Locked: straight to the ladder, no Use first. Unlocked, or no appraisal in time: the Use goes out as it always did.
         if (opts.unlock === true && !lockLook.done) {
-          const data = this.itemData(guid);
+          const data = lockRecord();
           if (!data && lockLook.asked && now - lockLook.at! < AgentApi.LOOT_LOCK_LOOK_MS) return null;
           lockLook.done = true;
           if (doorLock(data).locked && ladders < AgentApi.LOOT_UNLOCK_LADDERS) { beginLadder('appraises as locked'); return null; }
@@ -16713,9 +16721,9 @@ export class AgentApi {
           beginLadder('is locked');
           return null;
         }
-        // A locked chest that said nothing (ACE's default: the lock sound and a bare UseDone), its appraisal arriving after the first Use or held from before: the first ladder
-        // only (a later one needs the server's own line, so a stale appraisal cannot send the loot round again).
-        if (opts.unlock === true && ladders === 0 && !refusal && !takenItems.length && doorLock(this.itemData(guid)).locked) {
+        // A locked chest that said nothing (ACE's default: the lock sound and a bare UseDone), its fresh appraisal (one that arrived after this loot asked) coming after the first
+        // Use: the first ladder only (a later one needs the server's own line, so a chest that relocks after our unlock is not worked on again from the appraisal).
+        if (opts.unlock === true && ladders === 0 && !refusal && !takenItems.length && doorLock(lockRecord()).locked) {
           beginLadder('appraises as locked');
           return null;
         }

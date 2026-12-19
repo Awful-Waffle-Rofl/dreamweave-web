@@ -132,11 +132,17 @@ export class FakeHost implements AgentHost {
   appraisals = new Map<number, string>();
   /** Every appraise call, with whether it was quiet (the automation's own looks: no Examine window). */
   appraiseCalls: Array<{ guid: number; quiet: boolean }> = [];
-  appraise = (g: number, quiet?: boolean) => { this.appraised.push(g); this.appraiseCalls.push({ guid: g, quiet: !!quiet }); };
+  appraise = (g: number, quiet?: boolean) => { this.appraised.push(g); this.appraisedAt.set(g, this.t); this.appraiseCalls.push({ guid: g, quiet: !!quiet }); };
   appraisal = (g: number) => (this.appraised.includes(g) ? this.appraisals.get(g) ?? null : null);
   /** Identify data by guid (int/float/… properties and spell names), shown once appraised. */
-  appraisalDatas = new Map<number, { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; spellIds?: number[]; activeSpellIds?: number[]; maxVelocity?: number }>();
-  appraisalData = (g: number) => (this.appraised.includes(g) ? this.appraisalDatas.get(g) ?? null : null);
+  appraisalDatas = new Map<number, { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; spellIds?: number[]; activeSpellIds?: number[]; maxVelocity?: number; at?: number }>();
+  /** When each guid was last appraised (host.t): the `at` a record without its own carries, as the page stamps an identify response. */
+  appraisedAt = new Map<number, number>();
+  appraisalData = (g: number) => {
+    if (!this.appraised.includes(g)) return null;
+    const d = this.appraisalDatas.get(g);
+    return d ? (d.at !== undefined ? d : { ...d, at: this.appraisedAt.get(g) ?? this.t }) : null;
+  };
   /** Palettes by id (0xRRGGBB entries); a missing one reads as not loaded yet. */
   palettes = new Map<number, number[]>();
   paletteColor = (id: number, index: number) => this.palettes.get(id)?.[index] ?? null;

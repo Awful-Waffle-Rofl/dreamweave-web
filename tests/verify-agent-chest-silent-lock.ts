@@ -152,7 +152,7 @@ describe('loot of a locked chest that says nothing', () => {
   it('the first Use waits for a slow appraisal (inside the short wait) and then goes to the key without it', async () => {
     key();
     unlocks.add(KEY);
-    host.appraisalData = () => (host.t >= 1000 ? lockData(true) : null);
+    host.appraisalData = () => (host.t >= 1000 ? { ...lockData(true), at: host.t } : null);
     const { r } = await loot();
     expect(verbs()[0]).toBe(`usewith ${hex(KEY)} ${hex(CHEST)}`);
     expect(r).toMatchObject({ ok: true, taken: [ITEM] });
@@ -161,9 +161,39 @@ describe('loot of a locked chest that says nothing', () => {
   it('an appraisal that arrives after the first Use (late) and says locked still starts the ladder, once', async () => {
     key();
     unlocks.add(KEY);
-    host.appraisalData = () => (host.t >= 4000 ? lockData(true) : null);
+    host.appraisalData = () => (host.t >= 4000 ? { ...lockData(true), at: host.t } : null);
     const { r } = await loot();
     expect(host.sent.filter((x) => x.startsWith('usewith'))).toEqual([`usewith ${hex(KEY)} ${hex(CHEST)}`]);
+    expect(r).toMatchObject({ ok: true, taken: [ITEM] });
+  });
+
+  /**
+   * A record held from before this loot's ask (`at` earlier), then the fresh answer `afterMs` later: the cached record never changes when the chest is unlocked (ACE's public
+   * Locked broadcast reaches only the object), so the loot must read the answer to its own ask, not what was held.
+   */
+  const staleThenFresh = (staleLocked: boolean, freshLocked: boolean, afterMs: number): void => {
+    let askedAt: number | null = null;
+    const ask = host.appraise;
+    host.appraise = (g: number, quiet?: boolean) => { askedAt ??= host.t; ask(g, quiet); };
+    host.appraisalData = () => (askedAt !== null && host.t >= askedAt + afterMs ? { ...lockData(freshLocked), at: host.t } : { ...lockData(staleLocked), at: -5000 });
+  };
+
+  it('a stale locked record and a fresh unlocked answer 500 ms after the ask, empty pack: the chest opens, no key or pick is used, and it is not `locked`', async () => {
+    locked = false; // the last loot unlocked it with the last key
+    staleThenFresh(true, false, 500);
+    const { r } = await loot();
+    expect(host.sent.some((x) => x.startsWith('usewith'))).toBe(false);
+    expect(verbs()).toEqual([`use ${hex(CHEST)}`, `pickup ${hex(ITEM)}`]);
+    expect(r).toMatchObject({ ok: true, taken: [ITEM] });
+    expect(r).not.toHaveProperty('locked');
+  });
+
+  it('the mirror: a stale unlocked record and a fresh locked answer 500 ms after the ask: the ladder runs before the first Use', async () => {
+    key();
+    unlocks.add(KEY);
+    staleThenFresh(false, true, 500);
+    const { r } = await loot();
+    expect(verbs()).toEqual([`usewith ${hex(KEY)} ${hex(CHEST)}`, `use ${hex(CHEST)}`, `pickup ${hex(ITEM)}`]);
     expect(r).toMatchObject({ ok: true, taken: [ITEM] });
   });
 
