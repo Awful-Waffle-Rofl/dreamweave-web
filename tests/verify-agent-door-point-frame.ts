@@ -160,7 +160,8 @@ describe('the walker\'s door point (F18)', () => {
       const wall = host.wall!;
       host.wall = (x, y) => wall(x, y) || (inBand(x, DOOR_X, 3.1) && inBand(y, DOOR_Y, 3.1) && !(x > 77.5));
       vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch) {
-        if (!seen.has(this)) seen.set(this, { hasJumps: this.hasJumps, after: lines[lines.length - 1]?.text ?? '' });
+        // The walk-idle trace (F11) may print a line between the announcement and the first step; `after` is the announcement, so skip those.
+        if (!seen.has(this)) seen.set(this, { hasJumps: this.hasJumps, after: [...lines].reverse().find((l) => !/walk idle:/.test(l.text))?.text ?? '' });
         return null;
       });
     }
