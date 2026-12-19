@@ -90,8 +90,8 @@ describe('the surface indoor view hides the emitters of cells the frame does not
   });
 
   it('the emitters of every cell the frame draws stay: the viewer\'s, the player\'s, and another building\'s drawn cell (acgl2 draws it with the landscape)', () => {
-    const es = [serverObject(VIEWER_CELL), serverObject(PLAYER_CELL), serverObject(DRAWN_OTHER), stabAnchor(VIEWER_CELL), stabAnchor(DRAWN_OTHER)];
-    expect(drawSeen(gateOver(es, { playerCell: PLAYER_CELL }), es, true)).toEqual([true, true, true, true, true]);
+    const es = [serverObject(VIEWER_CELL), serverObject(PLAYER_CELL), serverObject(DRAWN_OTHER), stabAnchor(VIEWER_CELL), stabAnchor(PLAYER_CELL), stabAnchor(DRAWN_OTHER)];
+    expect(drawSeen(gateOver(es, { playerCell: PLAYER_CELL }), es, true)).toEqual([true, true, true, true, true, true]);
   });
 
   it('an emitter with no cell, in an outdoor land cell, or in a block the registry does not hold is never hidden', () => {
