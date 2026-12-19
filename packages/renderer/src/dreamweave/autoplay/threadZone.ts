@@ -71,6 +71,12 @@ export class ThreadZoneFeed {
     return true;
   }
 
+  /** Sends the Subscribe again (a session whose first one drew no answer): the state is left as it is. Whether a Subscribe went out. */
+  resubscribe(): boolean {
+    this.subscribed = false;
+    return this.subscribeOnce();
+  }
+
   /** Feed every connection event here; returns whether it was a zone update. */
   onConnectionEvent(e: { type: string; data?: unknown }): boolean {
     if (SESSION_END_EVENTS.has(e.type)) { this.reset(); return false; }

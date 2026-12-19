@@ -19731,6 +19731,7 @@ async function main() {
           ({ accept: cb.onAcceptTrade, decline: cb.onDeclineTrade, reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
           return true;
         },
+        cellGraphComplete: (cell) => agentCellGraph(cell).complete !== false,
         route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
@@ -20317,6 +20318,8 @@ async function main() {
           modal: () => gameUI.openBlockingWindow(),
           emit: (text) => agentApi.push('dialog', text),
         }, DW_AGENT_BUILD);
+        // The server's Thread zone as the feed holds it ('unknown' until the arrival's update after every portal): the playtest executor waits for it before a baked walk.
+        agentSurface.dwZoneState = () => threadZoneFeed.state;
         if (dialogPolicy) {
           agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
           agentSurface.dwPopupSweep = () => dialogPolicy.sweep();
@@ -20330,6 +20333,7 @@ async function main() {
         const agentAutoplay = guardAgentAutoplay(() => makeAgentAutoplay({
           controller: () => autoPlay,
           threadState: () => threadZoneFeed.state,
+          resubscribe: () => threadZoneFeed.resubscribe(),
           events: agentApi,
           log: (t) => console.log(`[AC:Agent] ${t}`),
           trace: (t) => console.log(`[AC:Agent] ${t}`),

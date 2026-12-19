@@ -529,6 +529,11 @@ export interface AgentHost {
    */
   route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
   /**
+   * Whether the landblock of `cell` has its whole cell graph (every EnvCell loaded): then a `route` of null means no walk joins the two rooms, and on a part-loaded graph it
+   * means nothing. Unset: the host can't say, so routeLengths reports no verdict (null) for a null route.
+   */
+  cellGraphComplete?(cell: number): boolean;
+  /**
    * When no doorway route joins two interior cells of one landblock: the floorless cells (a rift, a shaft) between the
    * part you can walk and the goal, each with the width across it at your height and the fall into it
    * (cellPath.ts routeBarrier). Landblock-local. Null: none (or unknown).
@@ -762,6 +767,9 @@ export const STRETCH_TURNS: readonly number[] = [0, -45, 45, -90, 90];
 const DEG = 180 / Math.PI;
 
 /** Landblock-local → AC global metres. */
+/** routeLengths' answer for a room no walk reaches: both ends interior, one landblock, a whole cell graph, no route (tools/playtest/spawn-walk.ts ROUTE_UNREACHABLE is the same value). */
+export const ROUTE_UNREACHABLE = -1;
+
 export function toGlobal(cell: number, x: number, y: number): { x: number; y: number } {
   return { x: ((cell >>> 24) & 0xff) * LANDBLOCK_SIZE + x, y: ((cell >>> 16) & 0xff) * LANDBLOCK_SIZE + y };
 }
@@ -14793,7 +14801,7 @@ export class AgentApi {
   /**
    * The walking length in metres from where you stand to each landblock-local point (`cell`, `x`, `y`, `z`), along the doorway route walk_to plans (host.route, with
    * the fall and leap limits of this body). Null for a point in another landblock, with no doorway
-   * route, with both ends on the landscape (a straight walk) or on a host with no cell graph. The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
+   * route on a part-loaded graph, with both ends on the landscape (a straight walk) or on a host with no cell graph. ROUTE_UNREACHABLE (-1): both ends are rooms of one landblock, the graph is whole and no route joins them. The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
    */
   routeLengths(points: ReadonlyArray<{ cell: number; x: number; y: number; z: number }>): Array<number | null> {
     const s = this.me()?.s ?? null;
@@ -14811,7 +14819,8 @@ export class AgentApi {
       const toCell = this.feetCell(p.cell >>> 0, to, s.z);
       if (!interior(fromCell) && !interior(toCell)) return null;
       const pts = this.host.route(fromCell, from, toCell, to, { maxDrop, ...(jumpAcross > 0 ? { jumpAcross } : {}) });
-      if (!pts) return null;
+      // No route between two rooms of one landblock whose graph is whole: no walk joins them (a part of a dungeon reached only through an in-dungeon portal, say).
+      if (!pts) return interior(fromCell) && interior(toCell) && this.host.cellGraphComplete?.(s.cell) === true ? ROUTE_UNREACHABLE : null;
       let len = 0;
       let at = from;
       for (const q of pts) { len += Math.hypot(q.x - at.x, q.y - at.y, q.z - at.z); at = q; }

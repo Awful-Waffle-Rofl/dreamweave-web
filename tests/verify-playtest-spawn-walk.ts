@@ -12,8 +12,8 @@ import { buildReport, computeTotals, renderSummary } from '../tools/playtest/rep
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { pointTarget, type LeverPoint } from '../tools/playtest/lever-doors.ts';
 import { bodyPointOf } from '../tools/playtest/session.ts';
-import { inArea, navtoNpcWcids, OUTDOOR_REACH_M, rankByRoute, realmAllowsSpawnWalk, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured } from '../tools/playtest/spawn-walk.ts';
-import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { inArea, navtoNpcWcids, OUTDOOR_REACH_M, rankByRoute, realmAllowsSpawnWalk, spawnsInArea, spawnWalkNote, straightM, ROUTE_UNREACHABLE, UNMEASURED_DZ_M, waitSettled, walkableUnmeasured } from '../tools/playtest/spawn-walk.ts';
+import { AgentApi, ROUTE_UNREACHABLE as PAGE_UNREACHABLE } from '../packages/renderer/src/agent/AgentApi.ts';
 import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import { FakeHost, run as tick } from './_harness/agentFake.ts';
 import { LeverWorld, hex } from './_harness/leverWorld.ts';
@@ -55,12 +55,18 @@ interface Rig {
   used: string[];
   bodyReads: number;
   routeAsks: LeverPoint[][];
+  /** Every call that matters to order, in order: settle, body, route, walk. */
+  order: string[];
+  walkOpts: Array<{ avoidMonsters?: boolean } | undefined>;
+  stops: number;
 }
 interface RigOpts {
   body?: LeverPoint | null;
   routes?: Array<number | null>;
   noRouteLengths?: boolean;
   noBodyAt?: boolean;
+  /** waitSettled's answer (a port without it when absent). */
+  settled?: { ready: true } | { ready: false; why: string };
   walkAnswers?: Array<{ ok: boolean; text: string }>;
   /** What the page sees around the body (observe's nearby, monsters and NPCs); absent: the port cannot say. */
   /** How long each walk takes on the fake clock (ms). */
@@ -73,7 +79,7 @@ interface RigOpts {
 function rig(o: RigOpts = {}): Rig {
   const shard = new Shard();
   let t = 0;
-  const r: Rig = { shard, ports: null as never, walks: [], trips: 0, used: [], bodyReads: 0, routeAsks: [] };
+  const r: Rig = { shard, ports: null as never, walks: [], trips: 0, used: [], bodyReads: 0, routeAsks: [], order: [], walkOpts: [], stops: 0 };
   const body = o.body === undefined ? { cell: ROOM_A, x: 10, y: -10, z: 0 } : o.body;
   const answers = [...(o.walkAnswers ?? [])];
   const trips = [...(o.travelAnswers ?? [])];
@@ -82,10 +88,12 @@ function rig(o: RigOpts = {}): Rig {
     use: async (t: string) => { r.used.push(t); shard.done.add('s0'); return { ok: true, text: 'done' }; },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
     travel: async () => { r.trips++; return trips.shift() ?? { ok: true, text: 'travel arrived after 1.0 s (3 steps)', elapsedMs: 1000 }; },
-    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number) => { r.walks.push({ point, within, timeoutMs }); t += o.walkMs ?? 0; return answers.shift() ?? { ok: true, text: 'arrived' }; },
-    ...(o.noBodyAt ? {} : { bodyAt: async () => { r.bodyReads++; return body; } }),
+    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number, opts?: { avoidMonsters?: boolean }) => { r.order.push('walk'); r.walkOpts.push(opts); r.walks.push({ point, within, timeoutMs }); t += o.walkMs ?? 0; return answers.shift() ?? { ok: true, text: 'arrived' }; },
+    ...(o.noBodyAt ? {} : { bodyAt: async () => { r.order.push('body'); r.bodyReads++; return body; } }),
+    ...(o.settled ? { waitSettled: async () => { r.order.push('settle'); return o.settled; } } : {}),
+    stopMoving: async () => { r.stops++; },
     ...(o.creatures ? { creaturesNear: async () => o.creatures } : {}),
-    ...(o.noRouteLengths ? {} : { routeLengths: async (pts: readonly LeverPoint[]) => { r.routeAsks.push([...pts]); return o.routes ?? pts.map(() => null); } }),
+    ...(o.noRouteLengths ? {} : { routeLengths: async (pts: readonly LeverPoint[]) => { r.order.push('route'); r.routeAsks.push([...pts]); return o.routes ?? pts.map((p) => Math.round(Math.hypot(p.x - body!.x, p.y - body!.y))); } }),
     pickUp: async () => ({ ok: true, text: 'ok' }), autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }), scene: async () => null, equip: async () => ({ ok: true, text: 'ok' }), characterSheet: async () => '',
   };
   r.ports = { control: shard, agent, log: () => undefined, now: () => t, sleep: async (ms: number) => { t += ms; }, dumpFailure: async () => null } as unknown as ExecPorts;
@@ -105,6 +113,7 @@ const targetActions = (navto: string): Action[] => [shardAct(navto), travel, { k
 type RunOpts = { spawns?: SpawnMap; guideRealm?: (id: string) => number | undefined; leverDoors?: LeverDoorMap; weenieName?: (wcid: number) => string | null };
 const run = (r: Rig, navto: string, o: RunOpts = {}) => runPlan(planOf(targetActions(navto)), r.ports, { strict: true, retries: 0, ...o });
 
+const LAND_BODY: LeverPoint = { cell: 0x72020001, x: 10, y: 10, z: 0 };
 const RAT: SpawnMap = { '1273': [sp('0x01E2012F', 77.68, -20.2, 0)] };
 const notes = (rec: { steps: Array<{ actions: string[] }> }): string[] => rec.steps[0].actions;
 
@@ -118,7 +127,7 @@ describe('executor: walking to a baked spawn', () => {
     expect(r.walks).toHaveLength(1);
     expect(r.walks[0].point).toEqual({ cell: ROOM_B, x: 77.68, y: -20.2, z: 0 });
     expect(r.walks[0].within).toBe(3);
-    expect(notes(rec).some((l) => /^walked to baked spawn 1273 at 0x01E2012F \(\d+\.\d m straight\)$/.test(l))).toBe(true);
+    expect(notes(rec).some((l) => /^walked to baked spawn 1273 at 0x01E2012F \(\d+\.\d m by route\)$/.test(l))).toBe(true);
     expect(rec.steps[0].travel).toEqual([{ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs: 0 }]);
   });
 
@@ -186,15 +195,24 @@ describe('executor: walking to a baked spawn', () => {
     expect(r.shard.navtos()).toEqual([]);
   });
 
-  it('several spawns and no route measured: the nearest in a straight line', async () => {
-    const r = rig({ noRouteLengths: true });
-    const spawns: SpawnMap = { '1273': [sp('0x01E20140', 100, -10), sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10)] };
+  it('on the landscape a spawn with no measured route is walked as a straight line: the nearest in a straight line', async () => {
+    const r = rig({ body: LAND_BODY, noRouteLengths: true });
+    const spawns: SpawnMap = { '1273': [sp('0x72020012', 100, 10), sp('0x72020010', 30, 10), sp('0x72020011', 60, 10)] };
     await run(r, 'navto npc 1273', { spawns });
     expect(r.walks.map((w) => w.point.x)).toEqual([30]);
+    expect(r.shard.navtos()).toEqual([]);
+  });
+
+  it('indoors a spawn with no measured route is left to the server', async () => {
+    const r = rig({ routes: [null] });
+    const rec = await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.walks).toEqual([]);
+    expect(r.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(notes(rec).some((l) => l.startsWith('server navto (no nearby baked spawn is reachable on foot'))).toBe(true);
   });
 
   it('a list: the spawns of every wcid count, and the pick is the one whose spawn is nearest', async () => {
-    const r = rig({ noRouteLengths: true });
+    const r = rig();
     const spawns: SpawnMap = { '1273': [sp('0x01E20140', 100, -10)], '555': [sp('0x01E2012F', 20, -10)] };
     const rec = await run(r, 'navto npc 1273,555', { spawns });
     expect(r.walks.map((w) => w.point.x)).toEqual([20]);
@@ -203,7 +221,7 @@ describe('executor: walking to a baked spawn', () => {
   });
 
   it('the pick stands in for the navto reply\'s wcid=: a writer with candidates is used on the spawn the client walked to', async () => {
-    const r = rig({ noRouteLengths: true });
+    const r = rig();
     const spawns: SpawnMap = { '1273': [sp('0x01E20140', 100, -10)], '555': [sp('0x01E2012F', 20, -10)] };
     const use: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 1273, name: 'Rat' }, candidates: [{ wcid: 1273, name: 'Rat' }, { wcid: 555, name: 'Owl' }] };
     const rec = await runPlan(planOf([shardAct('navto npc 1273,555'), travel, use]), r.ports, { strict: true, retries: 0, spawns });
@@ -263,7 +281,7 @@ describe('executor: walking to a baked spawn', () => {
   const useOwl: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 1273, name: 'Rat' }, candidates: [{ wcid: 1273, name: 'Rat' }, { wcid: 555, name: 'Owl' }] };
 
   it('two wcids share a spot and B is the one in view: B is the pick, not the first of the list', async () => {
-    const r = rig({ noRouteLengths: true, creatures: [{ name: 'Owl', kind: 'monster' }] });
+    const r = rig({ creatures: [{ name: 'Owl', kind: 'monster' }] });
     const rec = await runPlan(planOf([shardAct('navto npc 1273,555'), travel, useOwl]), r.ports, { strict: true, retries: 0, spawns: TWO_AT_ONE_SPOT, weenieName: NAMES });
     expect(rec.result).toBe('pass');
     expect(r.shard.navtos()).toEqual([]);
@@ -273,7 +291,7 @@ describe('executor: walking to a baked spawn', () => {
 
   it('two wcids share a spot and neither is in view (or the one is dying, or it is not a creature): the spawn pick stands, and the server is not asked', async () => {
     for (const creatures of [[], [{ name: 'Owl', kind: 'monster', dying: true }], [{ name: 'Owl', kind: 'item' }]]) {
-      const r = rig({ noRouteLengths: true, creatures });
+      const r = rig({ creatures });
       const rec = await runPlan(planOf([shardAct('navto npc 1273,555'), travel, useOwl]), r.ports, { strict: true, retries: 0, spawns: TWO_AT_ONE_SPOT, weenieName: NAMES });
       expect(rec.result).toBe('pass');
       expect(r.shard.navtos()).toEqual([]);
@@ -282,10 +300,10 @@ describe('executor: walking to a baked spawn', () => {
   });
 
   it('both in view: the spawn pick stands; a port that cannot list creatures keeps it too', async () => {
-    const both = rig({ noRouteLengths: true, creatures: [{ name: 'Owl', kind: 'monster' }, { name: 'Rat', kind: 'monster' }] });
+    const both = rig({ creatures: [{ name: 'Owl', kind: 'monster' }, { name: 'Rat', kind: 'monster' }] });
     await runPlan(planOf([shardAct('navto npc 1273,555'), travel, useOwl]), both.ports, { strict: true, retries: 0, spawns: TWO_AT_ONE_SPOT, weenieName: NAMES });
     expect(both.used).toEqual(['Rat']);
-    const blind = rig({ noRouteLengths: true });
+    const blind = rig();
     await runPlan(planOf([shardAct('navto npc 1273,555'), travel, useOwl]), blind.ports, { strict: true, retries: 0, spawns: TWO_AT_ONE_SPOT, weenieName: NAMES });
     expect(blind.used).toEqual(['Rat']);
   });
@@ -311,36 +329,36 @@ describe('executor: walking to a baked spawn', () => {
   });
 
   it('a walk to a spawn with no measured route gets the short timeout; a measured one keeps the long one, capped', async () => {
-    const unmeasured = rig({ noRouteLengths: true });
-    await runPlan(planOf([shardAct('navto npc 1273'), travel600]), unmeasured.ports, { strict: true, retries: 0, spawns: RAT });
+    const landRat: SpawnMap = { '1273': [sp('0x72020010', 40, 10)] };
+    const unmeasured = rig({ body: LAND_BODY, noRouteLengths: true });
+    await runPlan(planOf([shardAct('navto npc 1273'), travel600]), unmeasured.ports, { strict: true, retries: 0, spawns: landRat });
     expect(unmeasured.walks.map((w) => w.timeoutMs)).toEqual([60_000]);
     const measured = rig({ routes: [30] });
     await runPlan(planOf([shardAct('navto npc 1273'), travel600]), measured.ports, { strict: true, retries: 0, spawns: RAT });
-    expect(measured.walks.map((w) => w.timeoutMs)).toEqual([200_000]);
+    expect(measured.walks.map((w) => w.timeoutMs)).toEqual([140_000]);
     const shortTrip = rig({ routes: [30] });
     await run(shortTrip, 'navto npc 1273', { spawns: RAT });
     expect(shortTrip.walks.map((w) => w.timeoutMs)).toEqual([120_000]);
   });
 
-  it('an unmeasured spawn far above or below the body is left to the server, a measured one at the same height is walked', async () => {
-    const high: SpawnMap = { '1273': [sp('0x01E2012F', 40, -10, 25)] };
-    const r = rig({ noRouteLengths: true });
+  it('an unmeasured landscape spawn far above or below the body is left to the server, a measured one at the same height is walked', async () => {
+    const high: SpawnMap = { '1273': [sp('0x72020010', 40, 10, 25)] };
+    const r = rig({ body: LAND_BODY, noRouteLengths: true });
     const rec = await run(r, 'navto npc 1273', { spawns: high });
     expect(r.walks).toEqual([]);
     expect(r.shard.navtos()).toEqual(['navto npc 1273']);
-    expect(notes(rec).some((l) => l.startsWith('server navto (the nearby baked spawns have no measured route and stand more than 6 m above or below'))).toBe(true);
-    const measured = rig({ routes: [60] });
+    expect(notes(rec).some((l) => l.startsWith('server navto (no nearby baked spawn is reachable on foot') && l.includes('more than 6 m above or below'))).toBe(true);
+    const measured = rig({ body: LAND_BODY, routes: [60] });
     await run(measured, 'navto npc 1273', { spawns: high });
     expect(measured.walks).toHaveLength(1);
-    const near: SpawnMap = { '1273': [sp('0x01E2012F', 40, -10, 5.5)] };
-    const flat = rig({ noRouteLengths: true });
-    await run(flat, 'navto npc 1273', { spawns: near });
+    const flat = rig({ body: LAND_BODY, noRouteLengths: true });
+    await run(flat, 'navto npc 1273', { spawns: { '1273': [sp('0x72020010', 40, 10, 5.5)] } });
     expect(flat.walks).toHaveLength(1);
   });
 
   it('a walk that does not arrive: the next-ranked spawn is tried once, and the server is not asked when it arrives', async () => {
     const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10), sp('0x01E20140', 90, -10)] };
-    const r = rig({ noRouteLengths: true, walkAnswers: [{ ok: false, text: 'stuck 4.0 m short' }] });
+    const r = rig({ walkAnswers: [{ ok: false, text: 'stuck 4.0 m short' }] });
     const rec = await run(r, 'navto npc 1273', { spawns });
     expect(rec.result).toBe('pass');
     expect(r.walks.map((w) => w.point.x)).toEqual([30, 60]);
@@ -350,7 +368,7 @@ describe('executor: walking to a baked spawn', () => {
 
   it('both tries fail: exactly two walks, then the server navto and travel, with a failed entry for each walk', async () => {
     const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10), sp('0x01E20140', 90, -10)] };
-    const r = rig({ noRouteLengths: true, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
+    const r = rig({ walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
     const rec = await run(r, 'navto npc 1273', { spawns });
     expect(rec.result).toBe('pass');
     expect(r.walks).toHaveLength(2);
@@ -359,12 +377,12 @@ describe('executor: walking to a baked spawn', () => {
     expect(notes(rec).some((l) => l.startsWith('server navto (') && l.includes('stuck A') && l.includes('stuck B'))).toBe(true);
   });
 
-  it('both tries share one 200 s budget: the second walk gets what the first left, and none when nothing is left', async () => {
+  it('both tries share one 140 s budget: the second walk gets what the first left, and none when nothing is left', async () => {
     const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10)] };
-    const split = rig({ routes: [10, 20], walkMs: 150_000, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
+    const split = rig({ routes: [10, 20], walkMs: 100_000, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
     await runPlan(planOf([shardAct('navto npc 1273'), travel600]), split.ports, { strict: true, retries: 0, spawns, guideTimeoutMs: 10_000_000 });
-    expect(split.walks.map((w) => w.timeoutMs)).toEqual([200_000, 50_000]);
-    const spent = rig({ routes: [10, 20], walkMs: 200_000, walkAnswers: [{ ok: false, text: 'stuck A' }] });
+    expect(split.walks.map((w) => w.timeoutMs)).toEqual([140_000, 40_000]);
+    const spent = rig({ routes: [10, 20], walkMs: 140_000, walkAnswers: [{ ok: false, text: 'stuck A' }] });
     const rec = await runPlan(planOf([shardAct('navto npc 1273'), travel600]), spent.ports, { strict: true, retries: 0, spawns, guideTimeoutMs: 10_000_000 });
     expect(spent.walks).toHaveLength(1);
     expect(spent.shard.navtos()).toEqual(['navto npc 1273']);
@@ -373,7 +391,7 @@ describe('executor: walking to a baked spawn', () => {
 
   it('the run summary says a failed baked walk failed, without the goto fallback wording', async () => {
     const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10)] };
-    const r = rig({ noRouteLengths: true, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
+    const r = rig({ walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
     const rec = await run(r, 'navto npc 1273', { spawns });
     expect(computeTotals([rec]).travel).toEqual({ arrived: 1, failed: 2, bakedFailed: 2 });
     const head = { runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch' };
@@ -386,6 +404,53 @@ describe('executor: walking to a baked spawn', () => {
     // No baked failure: the old wording stays.
     const plain = { ...rec, steps: [{ ...rec.steps[0], travel: [{ outcome: 'failed' as const, reason: 'stuck', fallbackUsed: true, elapsedMs: 1 }] }] };
     expect(renderSummary(buildReport(head, [plain], null, [])).join('\n')).toContain('- travel: 0 arrived, 1 failed (the goto fallback ran)');
+  });
+
+  it('two components joined only by a portal: the spawn in the other component is dropped and the walk goes to the reachable one; with only the other one, the server\'s navto is used', async () => {
+    const both: SpawnMap = { '1273': [sp('0x01E2012F', 20, -10), sp('0x01E20140', 30, -10)] };
+    // The body stands in component A; the first spawn is in A (route 15 m), the second in B (the page says -1: no walk joins them).
+    const r = rig({ routes: [15, -1] });
+    await run(r, 'navto npc 1273', { spawns: both });
+    expect(r.walks.map((w) => w.point.x)).toEqual([20]);
+    expect(r.shard.navtos()).toEqual([]);
+    const onlyB: SpawnMap = { '1273': [sp('0x01E20140', 30, -10)] };
+    const b = rig({ routes: [-1] });
+    const rec = await run(b, 'navto npc 1273', { spawns: onlyB });
+    expect(b.walks).toEqual([]);
+    expect(b.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(b.trips).toBe(1);
+    expect(notes(rec).some((l) => l.startsWith('server navto (no nearby baked spawn is reachable on foot (1 with no route in the cell graph'))).toBe(true);
+  });
+
+  it('an answer of "still in progress" is not an arrival: the walk is stopped and the server\'s navto runs', async () => {
+    const r = rig({ walkAnswers: [{ ok: true, text: 'walkTo is still in progress after 240 s and keeps going: ac_wait types=task-done to hear when it finishes, or ac_observe to see where you are' }] });
+    const rec = await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.stops).toBe(1);
+    expect(r.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(notes(rec).some((l) => l.startsWith('walked to baked spawn'))).toBe(false);
+    expect(notes(rec).some((l) => l.startsWith('server navto (the walk to baked spawn 1273') && l.includes('still running'))).toBe(true);
+    expect(rec.steps[0].travel?.map((t) => [t.outcome, t.reason])).toEqual([['failed', 'bakedwalk'], ['arrived', null]]);
+  });
+
+  it('the world is waited for before anything is read or walked: settled first, then the body, the routes and the walk', async () => {
+    const r = rig({ settled: { ready: true } });
+    await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.order).toEqual(['settle', 'body', 'route', 'walk']);
+  });
+
+  it('the body still in portal space (or the zone unknown): no body read, no route read, no walk; the server\'s navto runs', async () => {
+    const r = rig({ settled: { ready: false, why: 'the screen is portal-space, not the world' } });
+    const rec = await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.order).toEqual(['settle']);
+    expect(r.walks).toEqual([]);
+    expect(r.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(notes(rec)).toContain('server navto (the world is not settled: the screen is portal-space, not the world)');
+  });
+
+  it('a baked walk to a creature does not stop short of a sleeping pack: avoidMonsters is off', async () => {
+    const r = rig();
+    await run(r, 'navto npc 1273', { spawns: RAT });
+    expect(r.walkOpts).toEqual([{ avoidMonsters: false }]);
   });
 
   it('only a `navto npc` is walked by spawn: a set, a step and an item keep the server', async () => {
@@ -455,20 +520,71 @@ describe('spawn-walk: the pure rules', () => {
     expect(spawnWalkNote({ ...rankByRoute(c, [3.04, null, null, null])[0] })).toBe('walked to baked spawn 7 at 0x01E20101 (3.0 m by route)');
   });
 
-  it('walkableUnmeasured: a measured route always passes, an unmeasured one only within 6 m of the body\'s height', () => {
-    const c = (z: number, routeM: number | null) => ({ wcid: 1, spawn: sp('0x01E20101', 0, 0, z), point: body(0x01e20101, 0, 0, z), straightM: 1, routeM });
-    expect(walkableUnmeasured(body(0x01e20101, 0, 0, 0), c(50, 70))).toBe(true);
-    expect(walkableUnmeasured(body(0x01e20101, 0, 0, 0), c(6, null))).toBe(true);
-    expect(walkableUnmeasured(body(0x01e20101, 0, 0, 0), c(-6, null))).toBe(true);
-    expect(walkableUnmeasured(body(0x01e20101, 0, 0, 0), c(6.1, null))).toBe(false);
-    expect(walkableUnmeasured(body(0x01e20101, 0, 0, 10), c(-1, null))).toBe(false);
+  it('walkableUnmeasured: a measured route always passes; an unmeasured one only on the landscape, within 6 m of the body\'s height', () => {
+    const c = (cell: number, z: number, routeM: number | null) => ({ wcid: 1, spawn: sp('0x01E20101', 0, 0, z), point: body(cell, 0, 0, z), straightM: 1, routeM });
+    const IN = 0x01e20101, OUT = 0x72020010;
+    expect(walkableUnmeasured(body(IN, 0, 0, 0), c(IN, 50, 70))).toBe(true);
+    expect(walkableUnmeasured(body(OUT, 0, 0, 0), c(OUT, 6, null))).toBe(true);
+    expect(walkableUnmeasured(body(OUT, 0, 0, 0), c(OUT, -6, null))).toBe(true);
+    expect(walkableUnmeasured(body(OUT, 0, 0, 0), c(OUT, 6.1, null))).toBe(false);
+    expect(walkableUnmeasured(body(OUT, 0, 0, 10), c(OUT, -1, null))).toBe(false);
+    // indoors, no verdict is not "no walls": the server decides
+    expect(walkableUnmeasured(body(IN, 0, 0, 0), c(IN, 0, null))).toBe(false);
+    expect(walkableUnmeasured(body(OUT, 0, 0, 0), c(IN, 0, null))).toBe(false);
+    expect(walkableUnmeasured(body(IN, 0, 0, 0), c(OUT, 0, null))).toBe(false);
     expect(UNMEASURED_DZ_M).toBe(6);
+  });
+
+  it('rankByRoute drops a spawn no walk reaches (ROUTE_UNREACHABLE), keeps the rest in order', () => {
+    const map: SpawnMap = { '7': [sp('0x01E20101', 5, 0), sp('0x01E20101', 10, 0), sp('0x01E20101', 15, 0)] };
+    const c = spawnsInArea(map, [7], body(0x01e20101));
+    expect(ROUTE_UNREACHABLE).toBe(-1);
+    expect(rankByRoute(c, [-1, 30, 20]).map((x) => x.point.x)).toEqual([15, 10]);
+    expect(rankByRoute(c, [-1, -1, -1])).toEqual([]);
+    expect(rankByRoute(c, [-1, null, undefined]).map((x) => x.point.x)).toEqual([10, 15]);
   });
 
   it('bodyPointOf turns the page\'s global `where` into the walker\'s landblock-local frame', () => {
     expect(bodyPointOf({ x: 0x01 * 192 + 12.5, y: 0xe2 * 192 + 3, z: -6, cell: 0x01e20101 })).toEqual({ cell: 0x01e20101, x: 12.5, y: 3, z: -6 });
     expect(bodyPointOf(null)).toBeNull();
     expect(bodyPointOf({ x: 1, y: 1, z: 1, cell: 0 })).toBeNull();
+  });
+});
+
+describe('waitSettled', () => {
+  const probe = (script: { screens: string[]; zones: string[]; wheres: Array<{ x: number; y: number; z: number; cell: number } | null> }) => {
+    let t = 0;
+    const log: string[] = [];
+    const next = <T,>(a: T[], i: { n: number }): T => a[Math.min(i.n++, a.length - 1)];
+    const si = { n: 0 }, zi = { n: 0 }, wi = { n: 0 };
+    return {
+      log,
+      p: {
+        screen: async () => { log.push('screen'); return next(script.screens, si); },
+        where: async () => { log.push('where'); return next(script.wheres, wi); },
+        zone: async () => { log.push('zone'); return next(script.zones, zi); },
+        sleep: async (ms: number) => { t += ms; },
+        now: () => t,
+      },
+    };
+  };
+  const at = (x: number, cell = 0x01e20101) => ({ x, y: 0, z: 0, cell });
+
+  it('portal space, then the world with a moving body, then still with the zone unknown, then ready', async () => {
+    const f = probe({ screens: ['portal-space', 'portal-space', 'world'], wheres: [at(0), at(5), at(5), at(5), at(5), at(5)], zones: ['unknown', 'outside'] });
+    expect(await waitSettled(f.p, 15_000)).toEqual({ ready: true });
+  });
+
+  it('the zone never answers: not ready, and it says why, after the budget', async () => {
+    const f = probe({ screens: ['world'], wheres: [at(1)], zones: ['unknown'] });
+    expect(await waitSettled(f.p, 3000)).toEqual({ ready: false, why: 'the server has not said which zone this is yet' });
+  });
+
+  it('stuck in portal space: not ready; a body that moves 0.5 m or less counts as still, one that changes cell does not', async () => {
+    expect(await waitSettled(probe({ screens: ['portal-space'], wheres: [at(1)], zones: ['outside'] }).p, 2000)).toEqual({ ready: false, why: 'the screen is portal-space, not the world' });
+    expect(await waitSettled(probe({ screens: ['world'], wheres: [at(1), at(1.4)], zones: ['outside'] }).p, 2000)).toEqual({ ready: true });
+    const f = probe({ screens: ['world'], wheres: [at(1, 0x01e20101), at(1, 0x01e20102)], zones: ['outside'] });
+    expect(await waitSettled(f.p, 300)).toMatchObject({ ready: false, why: 'the position is still changing' });
   });
 });
 
@@ -529,6 +645,25 @@ describe('AgentApi.routeLengths', () => {
     api.routeLengths([{ cell: LB + 0x12f, x: 18, y: -4, z: 0 }]);
     expect(asked).toHaveLength(1);
     expect(Number.isFinite(asked[0]?.maxDrop)).toBe(true);
+  });
+
+  it('no route between two rooms of one landblock on a whole graph is ROUTE_UNREACHABLE; on a part-loaded graph, or a host that cannot say, it is no verdict', () => {
+    host.routeTo = null;
+    const farRoom = [{ cell: LB + 0x140, x: 30, y: 10, z: 0 }];
+    host.cellGraphComplete = () => true;
+    expect(api.routeLengths(farRoom)).toEqual([ROUTE_UNREACHABLE]);
+    expect(ROUTE_UNREACHABLE).toBe(PAGE_UNREACHABLE);
+    host.cellGraphComplete = () => false;
+    expect(api.routeLengths(farRoom)).toEqual([null]);
+    host.cellGraphComplete = undefined;
+    expect(api.routeLengths(farRoom)).toEqual([null]);
+  });
+
+  it('two components joined only by a portal: the room of the body\'s component has a length, the other is unreachable', () => {
+    host.cellGraphComplete = () => true;
+    const A = LB + 0x12f, B = LB + 0x140;
+    (host as unknown as { route: (...a: unknown[]) => unknown }).route = (...a) => ((a[2] as number) === B ? null : [a[3]]);
+    expect(api.routeLengths([{ cell: A, x: 13, y: -6, z: 0 }, { cell: B, x: 30, y: 10, z: 0 }])).toEqual([5, ROUTE_UNREACHABLE]);
   });
 
   it('answers a list in order, one entry per point', () => {

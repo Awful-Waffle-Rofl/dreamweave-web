@@ -49,6 +49,8 @@ interface FakeOpts {
   walkImpl?: (n: number, opts: Record<string, unknown>) => Promise<{ ok: boolean; message: string; attacked?: boolean }>;
   /** The character's cell as the agent reports it (default 0x00000000). */
   cell?: string;
+  /** The page's screen (default world). */
+  screen?: string;
 }
 
 function fakeApi(o: FakeOpts = {}) {
@@ -62,7 +64,7 @@ function fakeApi(o: FakeOpts = {}) {
     self: () => ({ pos: o.posNow ? o.posNow() : pos, cell: o.cellNow ? o.cellNow() : (o.cell ?? '0x00000000'), combatMode: 'peace' }),
     nearby: () => o.nearby ?? [],
     inventory: () => o.inventory ?? [],
-    status: () => ({ screen: 'world' }),
+    status: () => ({ screen: o.screen ?? 'world' }),
     currentSeq: () => seq,
     eventsSince: (mark: number) => events.filter((e) => e.seq > mark),
     stopMoving: () => { calls.push('stop'); return { ok: true, message: '' }; },
@@ -85,6 +87,11 @@ const portalAction = (point = { x: here.x, y: here.y + 2, z: here.z }): PortalAc
 describe('travel host: where the character is', () => {
   it('position is the agent\'s own, with no realm', () => {
     expect(host().host.position()).toEqual({ ...here, realm: null });
+  });
+
+  it('landblock is null in portal space even when the cell is already the arrival\'s: an arriveIn trip is not done before the world is up', () => {
+    expect(host({ cell: '0x01E20103', screen: 'portal-space' }).host.landblock!()).toBeNull();
+    expect(host({ cell: '0x01E20103', screen: 'world' }).host.landblock!()).toBe(0x01e2);
   });
 
   it('landblock is the top 16 bits of the agent\'s cell (a dungeon cell and an outdoor cell alike); null when the agent has no usable cell', () => {

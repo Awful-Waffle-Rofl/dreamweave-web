@@ -53,6 +53,13 @@ export interface AgentAutoplayDeps {
   /** The auto-play controller, or null when the page has none. */
   controller(): AutoplayDriver | null;
   threadState(): 'unknown' | 'outside' | 'inside';
+  /**
+   * Resolves true once the zone is known (not 'unknown'), false when `timeoutMs` passes first. The zone feed answers only after a teleport completes, so a start right
+   * after a portal waits for it instead of refusing. Default: polls `threadState` every ZONE_POLL_MS.
+   */
+  zoneKnown?(timeoutMs: number): Promise<boolean>;
+  /** Sends the zone Subscribe again, when the zone stayed unknown the whole wait. Absent: nothing is re-sent. */
+  resubscribe?(): boolean;
   events: AutoplayEvents;
   /** A creature's name and weenie class id as the client knows them now; null for an unknown guid. */
   describe(guid: number): { name: string; wcid: number | null } | null;
@@ -64,6 +71,12 @@ export interface AgentAutoplayDeps {
   /** A millisecond clock for the first-blow trace; default Date.now. */
   now?(): number;
 }
+
+/** How long a start waits for the zone feed after a portal, and how long again after the Subscribe is re-sent. */
+export const ZONE_WAIT_MS = 15_000;
+export const ZONE_RESUBSCRIBE_WAIT_MS = 5_000;
+/** How often the default zoneKnown reads the zone. */
+export const ZONE_POLL_MS = 50;
 
 /** How often the deaths of a running run are read. */
 export const DEATH_POLL_MS = 500;
@@ -153,6 +166,13 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
     else startedAt = null;
     return { ok: true, held: mode === 'pause', targetDied: died.size, blows, message: mode === 'pause' ? 'Auto Fight held (the run keeps its weapon, targets and kill count)' : 'Auto Fight resumed' };
   };
+  const zoneKnown = d.zoneKnown ?? (async (timeoutMs: number): Promise<boolean> => {
+    for (let waited = 0; ; waited += ZONE_POLL_MS) {
+      if (d.threadState() !== 'unknown') return true;
+      if (waited >= timeoutMs) return false;
+      await new Promise<void>((r) => setTimeout(r, ZONE_POLL_MS));
+    }
+  });
   const run = async (opts: AgentAutoplayOptions): Promise<AgentAutoplayResult> => {
     const c = d.controller();
     if (c === null) return { ok: false, message: 'no auto-play controller on this page' };
@@ -172,6 +192,10 @@ export function makeAgentAutoplay(d: AgentAutoplayDeps): AgentAutoplayFn {
     if (list !== undefined) {
       rule = questTargetMatch(list, d.describe);
       if (rule === null) return { ok: false, message: 'questTarget is empty: leave it out to fight anything the engage rule allows' };
+    }
+    // Right after a portal the zone is unknown until the server's update for the arrival; wait for it rather than refuse. Still unknown: the Subscribe goes out again, once.
+    if (d.threadState() === 'unknown') {
+      if (!(await zoneKnown(ZONE_WAIT_MS)) && d.resubscribe?.() === true) { say('the zone stayed unknown: Subscribe sent again'); await zoneKnown(ZONE_RESUBSCRIBE_WAIT_MS); }
     }
     const wasActive = c.state.fight || c.state.patrol;
     if (!wasActive) { engaged = new Set(); died = new Set(); blows = 0; fought = new Set(); mark = d.events.currentSeq(); runStart = d.events.fightClock(); }
