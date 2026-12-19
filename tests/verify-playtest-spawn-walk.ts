@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
 import { parsePlaybook, PlaybookError, type LeverDoorMap, type PlaybookSpawn, type SpawnMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import { buildReport, computeTotals, renderSummary } from '../tools/playtest/report.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { pointTarget, type LeverPoint } from '../tools/playtest/lever-doors.ts';
 import { bodyPointOf } from '../tools/playtest/session.ts';
@@ -62,6 +63,8 @@ interface RigOpts {
   noBodyAt?: boolean;
   walkAnswers?: Array<{ ok: boolean; text: string }>;
   /** What the page sees around the body (observe's nearby, monsters and NPCs); absent: the port cannot say. */
+  /** How long each walk takes on the fake clock (ms). */
+  walkMs?: number;
   creatures?: Array<{ name: string; kind: string; dying?: boolean }>;
   /** The server travel's answers in order; once used up it arrives. */
   travelAnswers?: Array<Record<string, unknown>>;
@@ -69,6 +72,7 @@ interface RigOpts {
 
 function rig(o: RigOpts = {}): Rig {
   const shard = new Shard();
+  let t = 0;
   const r: Rig = { shard, ports: null as never, walks: [], trips: 0, used: [], bodyReads: 0, routeAsks: [] };
   const body = o.body === undefined ? { cell: ROOM_A, x: 10, y: -10, z: 0 } : o.body;
   const answers = [...(o.walkAnswers ?? [])];
@@ -78,13 +82,12 @@ function rig(o: RigOpts = {}): Rig {
     use: async (t: string) => { r.used.push(t); shard.done.add('s0'); return { ok: true, text: 'done' }; },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
     travel: async () => { r.trips++; return trips.shift() ?? { ok: true, text: 'travel arrived after 1.0 s (3 steps)', elapsedMs: 1000 }; },
-    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number) => { r.walks.push({ point, within, timeoutMs }); return answers.shift() ?? { ok: true, text: 'arrived' }; },
+    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number) => { r.walks.push({ point, within, timeoutMs }); t += o.walkMs ?? 0; return answers.shift() ?? { ok: true, text: 'arrived' }; },
     ...(o.noBodyAt ? {} : { bodyAt: async () => { r.bodyReads++; return body; } }),
     ...(o.creatures ? { creaturesNear: async () => o.creatures } : {}),
     ...(o.noRouteLengths ? {} : { routeLengths: async (pts: readonly LeverPoint[]) => { r.routeAsks.push([...pts]); return o.routes ?? pts.map(() => null); } }),
     pickUp: async () => ({ ok: true, text: 'ok' }), autoplay: async () => ({ ok: true }), loot: async () => ({ ok: true }), scene: async () => null, equip: async () => ({ ok: true, text: 'ok' }), characterSheet: async () => '',
   };
-  let t = 0;
   r.ports = { control: shard, agent, log: () => undefined, now: () => t, sleep: async (ms: number) => { t += ms; }, dumpFailure: async () => null } as unknown as ExecPorts;
   return r;
 }
@@ -354,6 +357,35 @@ describe('executor: walking to a baked spawn', () => {
     expect(r.shard.navtos()).toEqual(['navto npc 1273']);
     expect(rec.steps[0].travel?.map((t) => [t.outcome, t.reason])).toEqual([['failed', 'bakedwalk'], ['failed', 'bakedwalk'], ['arrived', null]]);
     expect(notes(rec).some((l) => l.startsWith('server navto (') && l.includes('stuck A') && l.includes('stuck B'))).toBe(true);
+  });
+
+  it('both tries share one 200 s budget: the second walk gets what the first left, and none when nothing is left', async () => {
+    const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10)] };
+    const split = rig({ routes: [10, 20], walkMs: 150_000, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
+    await runPlan(planOf([shardAct('navto npc 1273'), travel600]), split.ports, { strict: true, retries: 0, spawns, guideTimeoutMs: 10_000_000 });
+    expect(split.walks.map((w) => w.timeoutMs)).toEqual([200_000, 50_000]);
+    const spent = rig({ routes: [10, 20], walkMs: 200_000, walkAnswers: [{ ok: false, text: 'stuck A' }] });
+    const rec = await runPlan(planOf([shardAct('navto npc 1273'), travel600]), spent.ports, { strict: true, retries: 0, spawns, guideTimeoutMs: 10_000_000 });
+    expect(spent.walks).toHaveLength(1);
+    expect(spent.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(rec.steps[0].travel?.[0]).toMatchObject({ outcome: 'failed', reason: 'bakedwalk' });
+  });
+
+  it('the run summary says a failed baked walk failed, without the goto fallback wording', async () => {
+    const spawns: SpawnMap = { '1273': [sp('0x01E20101', 30, -10), sp('0x01E2012F', 60, -10)] };
+    const r = rig({ noRouteLengths: true, walkAnswers: [{ ok: false, text: 'stuck A' }, { ok: false, text: 'stuck B' }] });
+    const rec = await run(r, 'navto npc 1273', { spawns });
+    expect(computeTotals([rec]).travel).toEqual({ arrived: 1, failed: 2, bakedFailed: 2 });
+    const head = { runId: 'r', label: 'l', startedAt: 't', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: 'Ch' };
+    const summary = renderSummary(buildReport(head, [rec], null, [])).join('\n');
+    expect(summary).toContain('- travel: 1 arrived, 2 failed\n');
+    expect(summary).not.toContain('2 failed (the goto fallback ran)');
+    // A mix: one failed goto-fallback travel besides the baked ones names how many were baked.
+    const mixed = { ...rec, steps: [{ ...rec.steps[0], travel: [...rec.steps[0].travel!, { outcome: 'failed' as const, reason: 'stuck', fallbackUsed: true, elapsedMs: 1 }] }] };
+    expect(renderSummary(buildReport(head, [mixed], null, [])).join('\n')).toContain('- travel: 1 arrived, 3 failed (2 baked spawn walks; the goto fallback ran for the rest)');
+    // No baked failure: the old wording stays.
+    const plain = { ...rec, steps: [{ ...rec.steps[0], travel: [{ outcome: 'failed' as const, reason: 'stuck', fallbackUsed: true, elapsedMs: 1 }] }] };
+    expect(renderSummary(buildReport(head, [plain], null, [])).join('\n')).toContain('- travel: 0 arrived, 1 failed (the goto fallback ran)');
   });
 
   it('only a `navto npc` is walked by spawn: a set, a step and an item keep the server', async () => {

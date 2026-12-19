@@ -144,7 +144,7 @@ export const STRICT_LOCATE_MS = 120_000;
 const STRICT_LOCATE_POLL_MS = 3000;
 /** How long a `navto` waits for its reply: the server plans the route before it answers (more than a goto's instant teleport). */
 const NAVTO_REPLY_MS = 30_000;
-/** The longest one walk to a baked spawn may run (ms): the daemon answers an acting call after 240 s, so the walk stays under it. */
+/** The longest the whole baked attempt (both tries) may run (ms): the daemon answers an acting call after 240 s, so one walk stays under it. */
 const BAKED_WALK_MAX_MS = 200_000;
 /** The longest a walk to a spawn with no measured route may run (ms): a naive straight walk that is going to stall does so within a minute, and the server's route is then still in time. */
 const UNMEASURED_WALK_MS = 60_000;
@@ -763,9 +763,12 @@ class Attempt implements AttemptApi {
     const ranked = rankByRoute(near, routes).filter((c) => walkableUnmeasured(body, c));
     if (ranked.length === 0) return server(`the nearby baked spawns have no measured route and stand more than ${UNMEASURED_DZ_M} m above or below the body`);
     const failures: string[] = [];
+    // One budget for the whole baked attempt, both tries: the second try gets what the first left, and none when nothing is left.
+    const bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
     for (const best of ranked.slice(0, BAKED_TRIES)) {
+      if (failures.length > 0 && this.now() >= bakedDeadline) break;
       const cell = `0x${best.point.cell.toString(16).toUpperCase().padStart(8, '0')}`;
-      const walkMs = Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS);
+      const walkMs = Math.max(1000, Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS, bakedDeadline - this.now()));
       const tTry = this.now();
       for (;;) {
         const r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
