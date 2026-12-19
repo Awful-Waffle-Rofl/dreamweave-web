@@ -183,7 +183,8 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -3082,6 +3083,13 @@ async function main() {
       surfaceType: (id) => modelRenderer.getSurface(id)?.type ?? null,
     },
   });
+  // DreamWeave perf (hidden doorways, world-geom gateQuery.ts + acgl2 DoorwayQueries): a doorway that drew no samples last frame keeps its gate closed. `?doorwayquery=0` or acDebug.setDoorwayQuery.
+  const doorwayQueryPose = new Float64Array(6);
+  let doorwayQueryDry = false;
+  /** Whether the current `frameStep` draws (the background ticker steps with draw = false): the hidden-doorway book advances only on drawn frames, so a background tick cannot age answers. */
+  let doorwayQueryFrameDraws = true;
+  const doorwayQueryView = { size: -1, ratio: -1 };
+  const doorwayQueryHidden = (key: number): boolean => acgl2Handle?.doorwayQuery?.hidden(key) === true;
 
   /**
    * Per-frame surface interior visibility (retail CObjCell::draw_visible).
@@ -3095,7 +3103,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) return;
+    if (!landblockObjects.landscapeVisible) { acgl2Handle?.doorwayQuery?.setOn(false); return; } // sealed interior: nothing is probed, and the stale verdicts go
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3149,6 +3157,11 @@ async function main() {
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
+    const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
+    p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
+    p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+    const rend = sceneManager.renderer, el = rend?.domElement;
+    surfaceView.gateHidden = stepDoorwayQuery(acgl2Handle?.doorwayQuery, doorwayQueryOn(), doorwayQueryDry, doorwayQueryFrameDraws, p, el ? el.width * 65536 + el.height : -1, rend?.getPixelRatio() ?? -1, doorwayQueryView) ? doorwayQueryHidden : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }
@@ -18230,6 +18243,19 @@ async function main() {
         if (on !== undefined) setDoorwayCullOverride(on === null ? null : !!on);
         return { on: doorwayCullOn(), override: doorwayCullOverrideValue() };
       },
+      /**
+       * The hidden-doorway rule (world-geom gateQuery.ts, acgl2 DoorwayQueries; `?doorwayquery=0` is the page switch): a building doorway whose polygon drew no samples last frame keeps its gate closed.
+       * true / false force it, null hands it back to the page switch, no argument reports only. The report carries the manager's counters (queries issued, answers read, doorways hidden, gates closed).
+       */
+      setDoorwayQuery: (on?: boolean | null) => {
+        if (on !== undefined) setDoorwayQueryOverride(on === null ? null : !!on);
+        return { on: doorwayQueryOn(), override: doorwayQueryOverrideValue(), ...(acgl2Handle?.doorwayQuery?.report() ?? { usesGl: false, active: false, issued: 0, reads: 0, hiddenDoorways: 0, closedGates: 0, closedCells: 0 }) };
+      },
+      /** DRY mode of the hidden-doorway rule (the pixel twin's control arm): queries run and verdicts are kept, nothing is closed or skipped. true / false set it, no argument reports. */
+      setDoorwayQueryDry: (on?: boolean) => {
+        if (on !== undefined) { doorwayQueryDry = !!on; acgl2Handle?.doorwayQuery?.setDry(doorwayQueryDry); }
+        return { dry: doorwayQueryDry };
+      },
       /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
@@ -22315,6 +22341,7 @@ async function main() {
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
+    doorwayQueryFrameDraws = draw;
     const workStart = performance.now();
     framePhases.begin(workStart);
     compileTrace?.frameBegin();

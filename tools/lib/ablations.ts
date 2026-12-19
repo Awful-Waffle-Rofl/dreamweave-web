@@ -1387,6 +1387,20 @@ const doorwayDoorcloseOff = cullRuleOff({
   quantity: 'interior cells the closed-door rule kept shut per frame (acDebug.setClosedDoorGate().droppedCells: cells beyond the entry that no other open gate reaches)', observeValueJs: `(window.acDebug.setClosedDoorGate().droppedCells | 0)`, expect: { kind: 'zero' },
 });
 
+/**
+ * doorway.query.off: the hidden-doorway rule (world-geom gateQuery.ts, acgl2 DoorwayQueries; dreamweave-web W4). On by default, so the row stands it down (`acDebug.setDoorwayQuery(false)`): no doorway probe is drawn,
+ * no query is issued or read, and no gate is closed for a doorway that drew no samples last frame. The delta (off minus on) is the rule's NET effect: the probe draws and the query reads it costs against the
+ * cells (rooms, furniture, their parts) it saves by closing the gates of doorways nobody can see. Needs a pose with doorways hidden behind terrain or another building, or the control reads zero in the base arm
+ * and the row is refused as vacuous.
+ */
+const doorwayQueryOff = cullRuleOff({
+  name: 'doorway.query.off',
+  describe: 'stands the hidden-doorway rule down (acDebug.setDoorwayQuery(false); world-geom gateQuery.ts + acgl2 DoorwayQueries): no doorway probe is drawn, no occlusion query is issued or read, and the gate of a doorway that drew no samples last frame opens again, so its rooms are drawn; the delta is the rule\'s net saving, probe draws and query reads included. The control needs at least one doorway hidden at the pose',
+  getJs: `window.acDebug.setDoorwayQuery()`, setJs: (a) => `window.acDebug.setDoorwayQuery(${a})`, onOf: `cur.on`,
+  precheckJs: `{ const d = window.acDebug; if (!d || typeof d.setDoorwayQuery !== 'function') throw new Error('acDebug.setDoorwayQuery is missing'); }`,
+  quantity: 'gates the hidden-doorway rule closed per frame (acDebug.setDoorwayQuery().closedGates)', observeValueJs: `(window.acDebug.setDoorwayQuery().closedGates | 0)`, expect: { kind: 'zero' },
+});
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -1421,6 +1435,7 @@ export const ABLATIONS: readonly Ablation[] = [
   backdropClipOff,
   interiorsFarOff,
   doorwayDoorcloseOff,
+  doorwayQueryOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1458,6 +1473,7 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
+      'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) : 'none',
       // The perf-lab candidate switches (lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',

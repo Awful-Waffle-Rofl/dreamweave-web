@@ -19,7 +19,9 @@ import { fadeProgramSources, grassProgramSources, multiProgramSources, programSo
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
+export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
@@ -2150,6 +2152,82 @@ export class Acgl2 {
     return layer.start(emitterInfo, { matrix }, -1, offset, { inLandCell: false });
   }
 
+  // ---------------------------------------------------------------------------------------------------- the hidden-doorway rule
+  /** The rule's GPU half (`draw/DoorwayQueries.ts`); null until the host builds it with `enableDoorwayQueries`. */
+  doorwayQueries: DoorwayQueries | null = null;
+  private doorProbe: { mark: ExecPipeline; probe: ExecPipeline } | null = null;
+  private readonly probeCtx: ExecContext = { vao: null, pipelines: [], bucketTexture: () => null };
+
+  /**
+   * Build the rule's query manager for this context (call once, after construction): `forced` = a page that forces the rule on whatever the read-cost probe says. Where reading a query is dear (Firefox)
+   * the manager is built without the context and nothing is ever hidden. Returns whether the manager issues queries.
+   */
+  enableDoorwayQueries(forced = false): boolean {
+    this.doorwayQueries?.dispose();
+    this.doorwayQueries = chooseDoorwayQueries(this.gl as unknown as QueryGL & object, forced);
+    return this.doorwayQueries.usesGl;
+  }
+
+  /** Switch the rule on or off (off drops every verdict at once, and the world files no probes). */
+  setDoorwayQueriesOn(on: boolean): void {
+    const dq = this.doorwayQueries;
+    if (!dq) return;
+    dq.setEnabled(on);
+    if (!on && this.world) this.world.doorwayProbes = null;
+  }
+
+  /**
+   * The host calls this once per frame BEFORE its gate rule (applySurfaceCellVisibility), with the camera pose (position, unit view direction): it reads the answers that finished and
+   * advances the verdicts. The world then judges and files this frame's doorway probes against them.
+   */
+  beginDoorwayQueries(cam: ArrayLike<number>): void {
+    const dq = this.doorwayQueries;
+    if (!dq) return;
+    dq.beginFrame(cam);
+    if (this.world) this.world.doorwayProbes = dq.active ? dq : null;
+  }
+
+  /** The camera view changed shape (a canvas size or pixel-ratio change): every verdict is forgotten and the answers in flight are dropped. */
+  resetDoorwayQueries(): void { this.doorwayQueries?.book.reset(); }
+
+  /** DRY mode (`DoorwayQueries.dry`): the queries run and the verdicts are kept, but nothing is closed or skipped. */
+  setDoorwayQueriesDry(on: boolean): void { if (this.doorwayQueries) this.doorwayQueries.dry = on; }
+
+  /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
+  doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
+
+  /**
+   * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
+   * The state the probe leaves (colour mask, depth mask and func) is put back to the opaque list's defaults.
+   */
+  private runDoorwayProbes(w: World): void {
+    const dq = this.doorwayQueries;
+    if (dq === null || w.doorwayProbes === null || !dq.active || w.probeCount === 0 || !this.arena) return;
+    if (this.gl.isEnabled(0x8c89)) return; // RASTERIZER_DISCARD (the host's gpuProbe 'discard' arm): a probe would count zero samples and hide every doorway
+    const std = this.standardPipelines();
+    if (!std) return;
+    const mark = std[PIPE_PUNCH_MARK];
+    if (this.doorProbe === null || this.doorProbe.mark !== mark) { this.doorProbe = { mark, probe: doorProbeFrom(mark) }; this.probeCtx.pipelines = [this.doorProbe.probe]; }
+    const ctx = this.probeCtx;
+    ctx.vao = this.arena.vertexArray;
+    this.executor.partClip = null;
+    w.sortProbes();
+    const keys = w.probeKeys, n = w.probeCount;
+    try {
+      let i = 0;
+      while (i < n) {
+        let j = i + 1;
+        while (j < n && keys[j] === keys[i]) j++;
+        const opened = dq.begin(keys[i]);
+        try { this.executor.execute(w.probeRecs, j, ctx, i); } finally { if (opened) dq.end(); }
+        i = j;
+      }
+    } finally {
+      const c = this.cache;
+      c.colorMask(true, true, true, true); c.depthMask(true); c.depthFunc(this.gl.LESS);
+    }
+  }
+
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
   drawOpaque(t: DrawTarget): void {
     const w = this.world;
@@ -2157,6 +2235,7 @@ export class Acgl2 {
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
+    if (split < 0) this.runDoorwayProbes(w);
     if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
@@ -2202,6 +2281,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)

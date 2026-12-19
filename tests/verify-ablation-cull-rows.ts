@@ -13,17 +13,17 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { ABLATIONS, ablationBaseParams, CULL_METER, judgeControl, fingerprintTask, type Ablation } from '../tools/lib/ablations.ts';
 
-const ROWS = ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off', 'backdrop.clip.off'] as const;
+const ROWS = ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off', 'backdrop.clip.off', 'doorway.query.off'] as const;
 const row = (n: string): Ablation => { const a = ABLATIONS.find((x) => x.name === n); if (!a) throw new Error(n); return a; };
 
-interface Fake { ctx: vm.Context; state: { doorway: boolean | null; planes: boolean | null; far: boolean | null; door: boolean | null; backdrop: boolean }; run: <T>(src: string) => Promise<T> }
+interface Fake { ctx: vm.Context; state: { doorway: boolean | null; planes: boolean | null; far: boolean | null; door: boolean | null; query: boolean | null; backdrop: boolean }; run: <T>(src: string) => Promise<T> }
 
 /** A page whose switches behave like the real ones: an override (null: the page default, on) read by `on`, the rule's counter 0 while it is off. */
 function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake {
-  const state = { doorway: null as boolean | null, planes: null as boolean | null, far: null as boolean | null, door: null as boolean | null, backdrop: true, ...init };
+  const state = { doorway: null as boolean | null, planes: null as boolean | null, far: null as boolean | null, door: null as boolean | null, query: null as boolean | null, backdrop: true, ...init };
   const on = (o: boolean | null): boolean => o ?? true;
-  const pick = (k: 'doorway' | 'planes' | 'far' | 'door') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0, narrowedGates: on(state[k]) ? 3 : 0, droppedCells: on(state[k]) ? 8 : 0 }; };
-  const acDebug: Record<string, unknown> = { setDoorwayCull: pick('doorway'), setDoorwayPlanes: pick('planes'), setFarInterior: pick('far'), setClosedDoorGate: pick('door') };
+  const pick = (k: 'doorway' | 'planes' | 'far' | 'door' | 'query') => (v?: boolean | null) => { if (v !== undefined) state[k] = v === null ? null : !!v; return { on: on(state[k]), override: state[k], gates: 12, closedGates: on(state[k]) ? 9 : 0, narrowedGates: on(state[k]) ? 3 : 0, droppedCells: on(state[k]) ? 8 : 0 }; };
+  const acDebug: Record<string, unknown> = { setDoorwayCull: pick('doorway'), setDoorwayPlanes: pick('planes'), setFarInterior: pick('far'), setClosedDoorGate: pick('door'), setDoorwayQuery: pick('query') };
   for (const d of drop) delete acDebug[d];
   const world = {
     stats: { get doorwayCulled() { return on(state.doorway) ? 392 : 0; } },
@@ -39,11 +39,11 @@ function fakePage(init: Partial<Fake['state']> = {}, drop: string[] = []): Fake 
   return { ctx, state, run: <T>(src: string) => new Promise<T>((res) => res(vm.runInContext(src, ctx) as T)) };
 }
 
-type Key = 'doorway' | 'planes' | 'far' | 'door';
-const KEY: Record<string, Key> = { 'doorway.cull.off': 'doorway', 'doorway.planes.off': 'planes', 'interiors.far.off': 'far', 'doorway.doorclose.off': 'door' };
+type Key = 'doorway' | 'planes' | 'far' | 'door' | 'query';
+const KEY: Record<string, Key> = { 'doorway.cull.off': 'doorway', 'doorway.planes.off': 'planes', 'interiors.far.off': 'far', 'doorway.doorclose.off': 'door', 'doorway.query.off': 'query' };
 
 describe('cull rows: apply / revert / control against a fake page', () => {
-  for (const name of ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off']) {
+  for (const name of ['doorway.cull.off', 'doorway.planes.off', 'interiors.far.off', 'doorway.doorclose.off', 'doorway.query.off']) {
     const a = row(name), k = KEY[name];
     it(`${name}: apply turns the rule off, revert restores a prior true, false and null`, async () => {
       for (const prior of [true, false, null] as const) {
@@ -113,7 +113,7 @@ describe('cull rows: apply / revert / control against a fake page', () => {
     expect(await f.run<number>(a.control.observe)).toBe(0);
   });
 
-  it('all five rows add work, name the cull meter, and the fingerprint carries the three new switches', async () => {
+  it('all six rows add work, name the cull meter, and the fingerprint carries the three new switches', async () => {
     for (const n of ROWS) { expect(row(n).addsWork).toBe(true); expect(row(n).meter?.name).toBe('cull-rules'); }
     const f = fakePage();
     const c = f.ctx as Record<string, unknown>;
