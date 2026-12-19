@@ -27,7 +27,7 @@ import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
+import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
 import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
@@ -114,7 +114,8 @@ import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
 import { setAnimQuantum, animQuantumEnabled, setAnimQuantumAll, animQuantumAll, setAnimQuantumBlend, animQuantumBlend } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven, forcedStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
-import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
+import { CharacterAnimController, createLocalPlayerAnimController } from './animation/CharacterAnimController.js';
+import { jumpLaunchFor } from './agent/jumpCalc.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -19844,16 +19845,17 @@ async function main() {
           // value and the load into getJumpVelocity; the held keys' state velocity forward
           // (get_leave_ground_velocity). `walk` is the jump's pace (the agent maps it to the hold-run key
           // through RunAsDefaultMovement: AgentApi.paceShift), so a walking jump is a walk in either setting.
+          // The numbers are agent/jumpCalc.ts's (jumpLaunchFor): its forward mode at the player's own stats.
           const SKILL_ID_JUMP = 22;
-          const jumpSkill = jumpSkillWithStamina(playerSkillTable
-            ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
-            : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)), playerState.stamina.current);
-          const running = !walk;
-          return {
-            forward: running ? RUN_ANIM_SPEED * cameraController.runRate : WALK_ANIM_SPEED,
-            up: getJumpVelocity(getPlayerBurdenRatio(), jumpSkill, power),
-            chargeSeconds: jumpChargeSeconds(animController?.stanceId ?? MotionStance.NonCombat),
-          };
+          return jumpLaunchFor({
+            jumpSkillCurrent: playerSkillTable
+              ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
+              : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)),
+            staminaCurrent: playerState.stamina.current,
+            burden: getPlayerBurdenRatio(),
+            runRate: cameraController.runRate,
+            stanceId: animController?.stanceId ?? MotionStance.NonCombat,
+          }, power, walk);
         },
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
