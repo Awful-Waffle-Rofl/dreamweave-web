@@ -64,6 +64,11 @@ describe('acgl2 world: doorway probes (the hidden-doorway rule)', () => {
   });
 
   it('with reuseStatic on (H12) and a camera that stands still, the doorway is probed and judged again EVERY frame (a skipped visit would never file a probe or apply a verdict)', () => {
+    // The control first: the same still frames with the rule OFF reuse the visit (a part not revisited), so the rig really drives the reuse path.
+    const c = building(BASE);
+    c.w.reuseStatic = true;
+    for (let f = 0; f < 4; f++) c.w.cull(frame(IN_PLANE));
+    expect(c.w.reuseHits, 'the rig must reach the reuse path, or this test proves nothing').toBeGreaterThan(0);
     const r = building(BASE);
     r.w.reuseStatic = true;
     const hidden: number[] = [];
@@ -73,6 +78,7 @@ describe('acgl2 world: doorway probes (the hidden-doorway rule)', () => {
       expect(r.w.probeCount, `frame ${f}`).toBe(2);
       expect(passes(r), `frame ${f}`).toHaveLength(4);
     }
+    expect(r.w.reuseHits, 'the keyed doorway part is never reused').toBe(0);
     hidden.push(BASE); // the verdict turns while the camera has not moved
     r.w.cull(frame(IN_PLANE));
     expect(r.w.probeCount).toBe(2);

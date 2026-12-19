@@ -321,9 +321,6 @@ export class World implements GrassTerrainSource {
   probeRecs = new Int32Array(64 * REC_INTS);
   probeKeys = new Int32Array(64);
   probeCount = 0;
-  /** Cumulative books of the hidden-doorway rule (diagnostics): pushPunch visits, visits whose part has no side planes, probes filed, culls that reset the list. */
-  readonly probeBooks = { visits: 0, noPlanes: 0, filed: 0, culls: 0, withKey: 0 };
-  get gateKeyedParts(): number { return this.partGate.size; }
 
   // ------------------------------------------------------------------------------------------------------- frame
   private readonly frustum = new Frustum();
@@ -1451,7 +1448,7 @@ export class World implements GrassTerrainSource {
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     // The indoor view's backdrop clip: with the openings bounded, the landscape walks skip what lies wholly outside every opening (BackdropClip.ts).
     const bd = this.cellMode === 1 && this.landscapeDraws && this.backdrop.prepare(f.view, f.proj, f.cameraPos, this.cx, this.cy, this.cz, this.rad) ? this.backdrop : null;
-    this.probeCount = 0; this.probeBooks.culls++;
+    this.probeCount = 0;
     if (this.landscapeDraws) this.cullLandscape(stampNow, bd);
     if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
@@ -1654,18 +1651,16 @@ export class World implements GrassTerrainSource {
   private pushPunch(fill: ListFill, i: number, pun: number): void {
     const planes = this.partPunchPlanes.get(i);
     const first = this.punchFirst[pun];
-    this.probeBooks.visits++;
-    if (planes === undefined) { this.probeBooks.noPlanes++; this.pushPunchPasses(fill, i, first, this.punchCount[pun]); return; }
+    if (planes === undefined) { this.pushPunchPasses(fill, i, first, this.punchCount[pun]); return; }
     const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
     // The hidden-doorway rule: a building doorway polygon (a part with a key base, outdoors only) is probed this frame; one that drew no samples last frame pushes no pass.
     const dp = this.doorwayProbes, base = dp !== null && this.cellMode === 0 ? this.partGate.get(i) : undefined;
     const portals = base === undefined ? null : this.punchPortals[pun];
-    if (portals !== null) this.probeBooks.withKey++;
     for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
       if (!punchSideOpen(planes, k, cx, cy, cz)) continue;
       if (portals !== null) {
         const key = base! + portals[k / PUNCH_SIDE_STRIDE];
-        this.addProbe(key, i, first + planes[k], planes[k + 1]); this.probeBooks.filed++;
+        this.addProbe(key, i, first + planes[k], planes[k + 1]);
         dp!.note(key);
         if (dp!.hidden(key)) continue;
       }

@@ -81,17 +81,18 @@ export function sampleQueryTwinTask(warm: number, sleepMs: number, panSteps: num
       renders = 0; grab = buf; reseed();
       window.requestAnimationFrame = () => 0;
       try { T.loop(0); } finally { window.requestAnimationFrame = realRaf; grab = null; }
+      const drawn = renders; // counted BEFORE the sleep: the page's own frames that run while it sleeps are not this arm's render
       await sleep(${Math.max(1, Math.floor(sleepMs))});
-      return renders;
+      return drawn;
     };
     dbg.setDoorwayQuery(true); dbg.setDoorwayQueryDry(false);
     for (let i = 0; i < ${Math.max(0, Math.floor(warm))}; i++) await frame(null);
     const rep0 = dbg.setDoorwayQuery();
     const grabArm = async (name, dry) => { dbg.setDoorwayQueryDry(dry); const b = new Uint8Array(w * h * 4); out.renders[name] = await frame(b); T.bufs[name] = b; };
-    await grabArm('ON', false); await grabArm('DRY', true); await grabArm('ON2', false); await grabArm('DRY2', true);
+    await grabArm('ON', false); await grabArm('DRY', true); await grabArm('ON2', false); const repOn = dbg.setDoorwayQuery(); /* the gate counters are read with the rule ON (a DRY frame closes nothing) */ await grabArm('DRY2', true);
     out.still = { onVsDry: twinCompare(T.bufs.ON, T.bufs.DRY, w, h), on2VsDry2: twinCompare(T.bufs.ON2, T.bufs.DRY2, w, h), dryFloor: twinCompare(T.bufs.DRY, T.bufs.DRY2, w, h), onFloor: twinCompare(T.bufs.ON, T.bufs.ON2, w, h) };
     const rep1 = dbg.setDoorwayQuery();
-    out.report = { hiddenDoorways: rep1.hiddenDoorways | 0, closedGates: rep1.closedGates | 0, closedCells: rep1.closedCells | 0, issued: (rep1.issued | 0) - (rep0.issued | 0), reads: (rep1.reads | 0) - (rep0.reads | 0), usesGl: !!rep1.usesGl, active: !!rep1.active, droppedMoved: rep1.droppedMoved | 0, droppedStale: rep1.droppedStale | 0, fastFrames: rep1.fastFrames | 0, watchdog: !!rep1.watchdog, diag: { gateKeyedParts: rep1.gateKeyedParts, probeCount: rep1.probeCount, probeBooks: rep1.probeBooks, sinkSet: rep1.sinkSet, skippedBusy: rep1.skippedBusy, skippedForeign: rep1.skippedForeign, keys: rep1.keys } };
+    out.report = { hiddenDoorways: rep1.hiddenDoorways | 0, closedGates: repOn.closedGates | 0, closedCells: repOn.closedCells | 0, issued: (rep1.issued | 0) - (rep0.issued | 0), reads: (rep1.reads | 0) - (rep0.reads | 0), usesGl: !!rep1.usesGl, active: !!rep1.active, droppedMoved: rep1.droppedMoved | 0, droppedStale: rep1.droppedStale | 0, fastFrames: rep1.fastFrames | 0, watchdog: !!rep1.watchdog };
     if (${panSteps} > 0) {
       const perStep = []; let worstN = -1, worstStep = -1, stepsOver = 0;
       for (let k = 1; k <= ${panSteps}; k++) {

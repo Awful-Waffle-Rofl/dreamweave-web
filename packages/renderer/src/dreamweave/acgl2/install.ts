@@ -63,7 +63,6 @@ export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): Doorw
         droppedStale: st?.droppedStale ?? 0, droppedMoved: st?.droppedMoved ?? 0, droppedGap: st?.droppedGap ?? 0, droppedEpoch: st?.droppedEpoch ?? 0,
         reopenedMoved: st?.reopenedMoved ?? 0, expired: st?.expired ?? 0, fastFrames: st?.fastFrames ?? 0, resets: st?.resets ?? 0, watchdog: st?.watchdog === true,
         closedGates: gateQueryStats.closedGates, closedCells: gateQueryStats.closedCells,
-        gateKeyedParts: a.world?.gateKeyedParts ?? -1, probeCount: a.world?.probeCount ?? -1, probeBooks: a.world?.probeBooks ?? null, sinkSet: a.world?.doorwayProbes != null,
       };
     },
   };
@@ -89,7 +88,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   unloadBlock(landblockId: number): void;
   setObjectsLoaded(landblockId: number, on: boolean): void;
   /** Debug report only (optional: a fake has none): the world model's block and part counts. */
-  readonly world?: { readonly liveBlocks: number; readonly partLimit: number; readonly gateKeyedParts?: number; readonly probeCount?: number; readonly probeBooks?: Readonly<Record<string, number>>; readonly doorwayProbes?: unknown } | null;
+  readonly world?: { readonly liveBlocks: number; readonly partLimit: number } | null;
   /** Debug report only (optional): the model library's books and the texture arrays' (a texture that did not fit draws as a flat colour: `degradedBindings`). */
   readonly lib?: { readonly stats: Acgl2ModelStats; degradedList(max?: number): Array<{ surfaceId: number; textureId: number; clamp: boolean }> } | null;
   readonly textures?: { summary(): Acgl2TextureSummary; readonly coverageMips?: boolean; readonly cutoutLayers?: number; readonly coverageQueued?: number; readonly coverageStats?: Readonly<Record<string, number>> } | null;
