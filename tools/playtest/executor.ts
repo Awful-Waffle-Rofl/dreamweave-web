@@ -40,7 +40,7 @@ import { consoleText, recordsText, traceText, type PageEvidence } from './eviden
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
-import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, spawnsInArea, spawnWalkNote, UNMEASURED_DZ_M, walkableUnmeasured } from './spawn-walk.ts';
+import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnsInArea, spawnWalkNote, UNMEASURED_DZ_M, walkableUnmeasured } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { corpseName, CORPSE_GRACE_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, itemMatch, KillTally, LOOT_ATTEMPTS, sameName, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -144,8 +144,15 @@ export const STRICT_LOCATE_MS = 120_000;
 const STRICT_LOCATE_POLL_MS = 3000;
 /** How long a `navto` waits for its reply: the server plans the route before it answers (more than a goto's instant teleport). */
 const NAVTO_REPLY_MS = 30_000;
-/** The longest the whole baked attempt (both tries) may run (ms): the daemon answers an acting call after 240 s, so one walk stays under it. */
-const BAKED_WALK_MAX_MS = 200_000;
+/**
+ * The longest the whole baked attempt (both tries) may run (ms). The daemon answers an acting call after 240 s with "still in progress", and a walk's own timeout is extended by
+ * up to AgentApi.SEARCH_CREDIT_MS (90 s) while it searches, so 140 s plus that credit stays under 240 s.
+ */
+const BAKED_WALK_MAX_MS = 140_000;
+/** How long a baked walk waits for the world to settle after a portal (screen up, position still, zone known) before it leaves the walk to the server's navto. */
+const SETTLE_WAIT_MS = 15_000;
+/** The daemon's answer for an acting call that outlived its reply deadline: ok, but the walk has not ended (callDeadline.ts stillInProgressMessage). Never an arrival. */
+const STILL_RUNNING = /is still in progress after \d+ s and keeps going/;
 /** The longest a walk to a spawn with no measured route may run (ms): a naive straight walk that is going to stall does so within a minute, and the server's route is then still in time. */
 const UNMEASURED_WALK_MS = 60_000;
 /** How many ranked spawns a baked walk tries (the next-ranked once) before the server's navto runs. */
@@ -743,6 +750,16 @@ class Attempt implements AttemptApi {
     const realm = this.o.guideRealm?.(this.plan.guideId);
     if (!realmAllowsSpawnWalk(realm)) return server(`guide realm ${realm}: the client cannot know its own realm`);
     if (ag.bodyAt === undefined || ag.walkToPoint === undefined) return server('this agent port cannot read the body or walk to a point');
+    // Right after a portal the body is still in portal space or its zone is unknown: the position read then is stale (42 m off, 0.36 s "walks"), so wait for the world first.
+    if (ag.waitSettled !== undefined) {
+      let settled: Awaited<ReturnType<NonNullable<AgentPort['waitSettled']>>>;
+      try { settled = await ag.waitSettled(SETTLE_WAIT_MS); } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+        settled = { ready: false, why: msg.slice(0, 120) };
+      }
+      if (!settled.ready) return server(`the world is not settled: ${settled.why}`);
+    }
     const t0 = this.now();
     let body: Awaited<ReturnType<NonNullable<AgentPort['bodyAt']>>>;
     try { body = await ag.bodyAt(); } catch (e) {
@@ -761,7 +778,7 @@ class Attempt implements AttemptApi {
     }
     // A spawn with no measured route (a landscape pair, or no doorway route) is a naive straight walk: one on another floor or ledge is left out (spawn-walk.ts UNMEASURED_DZ_M).
     const ranked = rankByRoute(near, routes).filter((c) => walkableUnmeasured(body, c));
-    if (ranked.length === 0) return server(`the nearby baked spawns have no measured route and stand more than ${UNMEASURED_DZ_M} m above or below the body`);
+    if (ranked.length === 0) return server(`no nearby baked spawn is reachable on foot (${routes.filter((r) => r === ROUTE_UNREACHABLE).length} with no route in the cell graph; the rest unmeasured indoors, or more than ${UNMEASURED_DZ_M} m above or below the body on the landscape)`);
     const failures: string[] = [];
     // One budget for the whole baked attempt, both tries: the second try gets what the first left, and none when nothing is left.
     const bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
@@ -771,7 +788,13 @@ class Attempt implements AttemptApi {
       const walkMs = Math.max(1000, Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS, bakedDeadline - this.now()));
       const tTry = this.now();
       for (;;) {
-        const r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
+        // The target is a creature (a `navto npc`): a pack asleep round it must not stop the walk short (avoidMonsters off); a monster coming at the body still stops it.
+        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs, { avoidMonsters: false }));
+        if (r.ok && STILL_RUNNING.test(r.text)) {
+          // Not an arrival: the walk is running on. Stop it before anything else moves the body.
+          await ag.stopMoving?.().catch(() => undefined);
+          r = { ok: false, text: `the walk was still running when the daemon answered, and was stopped: ${r.text.slice(0, 120)}` };
+        }
         if (r.ok) {
           // The pick is the client's own now: a fight or writer with several candidates reads it where it would read the navto reply's wcid=. Spawns of several listed wcids
           // can share a spot (a generator's slot), so the wcid is the one actually in view there, the spawn's own only when none is.

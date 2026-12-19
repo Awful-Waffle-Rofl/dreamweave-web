@@ -278,8 +278,10 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return r;
   }
 
-  /** The landblock the character's cell (`0x01E20103`) is in. */
+  /** The landblock the character's cell (`0x01E20103`) is in, once the world screen is up (null in portal space). */
   const landblock = (): number | null => {
+    // In portal space the cell may already be the arrival's while the world is not: a trip for a set of landblocks is not done there.
+    if (api.status().screen === 'portal-space') return null;
     const m = /^0x([0-9a-f]{8})$/i.exec(api.self()?.cell ?? '');
     return m ? Number.parseInt(m[1]!, 16) >>> 16 : null;
   };

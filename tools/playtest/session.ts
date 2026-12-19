@@ -15,7 +15,8 @@ import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { pointTarget, type LeverPoint } from './lever-doors.ts';
-import { parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
+import { isStillInProgress, parseTravelText, TOOL_BY_NAME } from '../ac-agent/tools.ts';
+import { waitSettled } from './spawn-walk.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
@@ -128,13 +129,36 @@ export function makeAgentPort(profile: string): AgentPort {
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
-    walkToPoint: async (point, within, timeoutMs = 60_000) => {
+    walkToPoint: async (point, within, timeoutMs = 60_000, opts) => {
       const d = findDaemon(profile);
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
-      const r = await new AgentClient(d).call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs }], 320_000);
+      const client = new AgentClient(d);
+      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, ...(opts?.avoidMonsters === false ? { avoidMonsters: false } : {}) }], 320_000);
+      // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
+      if (isStillInProgress(r)) {
+        await client.call('stopMoving').catch(() => undefined);
+        return { ok: false, text: `the walk was still running when the daemon answered and was stopped: ${String(r.message ?? '').slice(0, 160)}` };
+      }
       const reason = stopReasonOf({ reason: r.reason });
       return { ok: r.ok === true, text: String(r.message ?? ''), ...(reason ? { reason } : {}) };
+    },
+    stopMoving: async () => {
+      const d = findDaemon(profile);
+      if (d) await new AgentClient(d).call('stopMoving').catch(() => undefined);
+    },
+    waitSettled: (timeoutMs) => {
+      const d = findDaemon(profile);
+      if (!d) return Promise.resolve({ ready: false, why: 'no agent daemon for this profile' });
+      const c = new AgentClient(d);
+      return waitSettled({
+        screen: async () => (await c.call<{ screen?: string }>('status').catch(() => null))?.screen ?? null,
+        where: async () => bodyGlobalOf(await c.call<WhereAnswer>('where').catch(() => null)),
+        // A page without the call (an older build) cannot say: the zone then counts as known.
+        zone: async () => { try { const z = await c.call<unknown>('dwZoneState'); return typeof z === 'string' ? z : null; } catch { return null; } },
+        sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+        now: () => Date.now(),
+      }, timeoutMs);
     },
     // Baked spawn walks (spawn-walk.ts): where the body stands (the page's `where` is global metres; the walker's frame is landblock-local), and the route lengths to a set of points.
     bodyAt: async () => {
@@ -191,6 +215,11 @@ export function bodyPointOf(w: WhereAnswer | undefined): LeverPoint | null {
   if (!w || ![w.x, w.y, w.z, w.cell].every((n) => typeof n === 'number' && Number.isFinite(n)) || w.cell === 0) return null;
   const cell = w.cell >>> 0;
   return { cell, x: w.x - ((cell >>> 24) & 0xff) * 192, y: w.y - ((cell >>> 16) & 0xff) * 192, z: w.z };
+}
+
+/** `where` with its fields checked, or null: the global position and cell as the settle wait compares them. */
+export function bodyGlobalOf(w: WhereAnswer | undefined): { x: number; y: number; z: number; cell: number } | null {
+  return w && [w.x, w.y, w.z, w.cell].every((n) => typeof n === 'number' && Number.isFinite(n)) ? { x: w.x, y: w.y, z: w.z, cell: w.cell >>> 0 } : null;
 }
 
 /** The slice of an observe answer the fight loop reads (AgentObservation: `me`, `target`, `nearby`). */
