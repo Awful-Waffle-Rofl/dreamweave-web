@@ -11395,6 +11395,10 @@ export class AgentApi {
     let noWay = false;
     // Take-off searches for the route's leap laid again from a step aside (LEAP_REGRID), this walk.
     let leapRegrids = 0;
+    // The leap leg whose take-off search ran its course and found none (the regrid ladder below is under way): remembered at a
+    // give-up, so the travel retry that follows routes round it. Cleared when a search finds a way, and at the take-off (a
+    // leap with a take-off found is not one your jump fails).
+    let leapNone: RouteStep | null = null;
     // The last search ended early because you were under attack (FLEE_SEARCH_MS), not because it found no way.
     let cutShortUnderAttack = false;
     // A closed door blocks the probe like a wall: with no way found, walk to the untried door nearest
@@ -12544,7 +12548,14 @@ export class AgentApi {
           opts.progress.routeLeftM = route.length ? pts.slice(1).reduce((sum, q, i) => sum + Math.hypot(q.x - pts[i]!.x, q.y - pts[i]!.y), 0) : null;
         }
         const why = opts.giveUp();
-        if (why) { release(); gaveUp = true; this.trace(`walk: giving up: ${why}`); return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` }; }
+        if (why) {
+          // The take-off search for the route's leap had run its course and found none: remembered, so the retry routes round it.
+          // Only a walk that stood in the ladder with no way found (no leg to walk): not one that has a take-off to walk to. A
+          // give-up (a stall, or a cancel the walk cannot tell from one) is not a whole search's verdict: the short time.
+          if (leapNone && route[0] === leapNone && !legs.length && !cutShortUnderAttack) this.noteLeapFailed(leapNone, 'no-takeoff', AgentApi.LEAP_FAILED_CAPPED_MS);
+          release(); gaveUp = true; this.trace(`walk: giving up: ${why}`);
+          return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` };
+        }
       }
       if (opts.stayWith) {
         // With a fellow: stand and wait while they are more than stayWithin BEHIND (farther from where you're going
@@ -13010,6 +13021,7 @@ export class AgentApi {
       if (jumping) {
         const j = jumping;
         if (j.phase === 'settle') {
+          leapNone = null;
           // Standing at the take-off with no key held: aim the jump from exactly here, face it, leap.
           if (now < j.until) return idle('jump settle');
           const kit = this.jumpKit();
@@ -13327,6 +13339,7 @@ export class AgentApi {
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
+        if (r.status === 'found') leapNone = null;
         // The wide search that went first for a stair: found the way, and the walk goes on by it, the route kept for its failing is not wanted
         // back (a stale one would also lift the last resort's longer wall); found none, the route's own ladder runs, below. The search for
         // "the way round is far longer" that found a way keeps its long route: a later leg that stalls, its wide search finding nothing,
@@ -13357,6 +13370,35 @@ export class AgentApi {
         // points (stream, 2026-10-18 03:21:02–03:22:46Z); offline the cell DAT gives the same from both spots.
         const leapAim = legAim();
         if (r.status === 'none' && sr.hasJumps && probe && !doorDetour && !directWide && route[0]?.leap !== undefined && leapAim === route[0] && !cutShortUnderAttack) {
+          // A way round the leap on foot (the planner with this leap left out) is taken before the take-off search is laid
+          // again: each of its six tries stands a search's wall (~6 s), and the walk's no-progress window (20 s) ended the walk
+          // in the middle of them, the leap never remembered, so the travel retry planned the same leap again (Holtburg's
+          // dungeon 0x01E0: a 10 m leap over an open pit, a 77 m way by the stairs and the lower hall, two strict runs
+          // 2026-12-18). The leap is the only way when none is found: the ladder below runs as before.
+          const leap0 = route[0];
+          // Asked once per leap leg (the regrid ladder's later nones are the same answer).
+          if (leapNone !== leap0) {
+            const savedNoRoute = this.lastNoRoute, savedLocked = this.lastLockedOnly;
+            const round = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, true, noDropFirst, [leap0]);
+            this.lastNoRoute = savedNoRoute; this.lastLockedOnly = savedLocked;
+            const along = (pts: ReadonlyArray<{ x: number; y: number }>): number => {
+              let len = 0, p0: { x: number; y: number } = here;
+              for (const q of pts) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
+              return len + Math.hypot(gl.x - p0.x, gl.y - p0.y);
+            };
+            if (round.length && !round.some((q) => q.leap !== undefined && Math.hypot(q.x - leap0.x, q.y - leap0.y) < 1)) {
+              const roundLen = along(round), leapLen = along(route);
+              // A way round far longer than the leap's own (a wide detour that outlasts the walk's time) is not taken on one search's none.
+              if (roundLen > AgentApi.LEAP_ROUND_FACTOR * leapLen + AgentApi.LEAP_ROUND_EXTRA_M) {
+                this.trace(`walk: no take-off found for the ${leap0.leap!.toFixed(1)} m leap; the way round is ${roundLen.toFixed(0)} m against ${leapLen.toFixed(0)} m by the leap, so the take-off search is laid again first`);
+              } else if (this.noteLeapFailed(leap0, 'no-takeoff', tierCapped ? AgentApi.LEAP_FAILED_CAPPED_MS : undefined)) {
+                this.trace(`walk: no take-off found for the ${leap0.leap!.toFixed(1)} m leap; walking round (${roundLen.toFixed(0)} m, ${round.length} doorway(s))`);
+                route = round; prev = null; noWay = false; leapNone = null; planLegs(); best = Infinity; bestAt = now;
+                return null;
+              }
+            }
+          }
+          leapNone = leap0;
           // The next spot a step aside the body can walk to straight (one by a wall is skipped).
           while (leapRegrids < AgentApi.LEAP_REGRID.length) {
             const [ox, oy] = AgentApi.LEAP_REGRID[leapRegrids++];
@@ -14673,7 +14715,7 @@ export class AgentApi {
    * only falls the player's health takes are routed (with no jump physics to
    * plan the drop, none).
    */
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = []): RouteStep[] {
     const s = (this.liveMe()?.s ?? null);
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -14715,7 +14757,8 @@ export class AgentApi {
     const shut = [...base, ...locked].map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
-    const noLeap = jumpAcross > 0 ? this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })) : [];
+    // `alsoNoLeap` (global metres): leaps left out of this one route without being remembered (walkTo asking whether a way round a leap exists).
+    const noLeap = jumpAcross > 0 ? [...this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })), ...alsoNoLeap.map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z ?? s.z }))] : [];
     const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, { x: s.x, y: s.y, z: s.z }, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
@@ -14794,12 +14837,17 @@ export class AgentApi {
    * 2026-10-17: the jump came down short at 04:22Z and no take-off search found it at 20:27:33Z (1566 points, 15 s,
    * then a 32 s wide search), and Arcanist's walk there set off on the same 101-doorway route at 20:29:44Z.
    */
-  private leapsFailed: Array<{ lb: number; x: number; y: number; z: number; width: number; at: number; how: 'no-takeoff' | 'short' }> = [];
+  private leapsFailed: Array<{ lb: number; x: number; y: number; z: number; width: number; at: number; how: 'no-takeoff' | 'short'; ttl?: number }> = [];
   /** How long a failed leap stays out of your routes (ms): your jump changes only with your buffs and your Jump skill. */
   static readonly LEAP_FAILED_MS = 30 * 60_000;
-  private noteLeapFailed(p: { x: number; y: number; z?: number; leap?: number }, how: 'no-takeoff' | 'short'): void {
+  /** How long a leap stays out when the take-off search that found none was cut at its rung's wall (ms): not a whole search's verdict. */
+  static readonly LEAP_FAILED_CAPPED_MS = 5 * 60_000;
+  /** A way round a leap whose take-off search found none is walked at once when it is at most this many times the leap route's length, plus LEAP_ROUND_EXTRA_M (m). */
+  static readonly LEAP_ROUND_FACTOR = 2.5;
+  static readonly LEAP_ROUND_EXTRA_M = 60;
+  private noteLeapFailed(p: { x: number; y: number; z?: number; leap?: number }, how: 'no-takeoff' | 'short', ttl?: number): boolean {
     const s = this.host.self();
-    if (!s?.cell || p.leap === undefined) return;
+    if (!s?.cell || p.leap === undefined) return false;
     const lb = (s.cell & 0xffff0000) >>> 0;
     const now = this.host.now();
     // No take-off found this time for a leap your own jump made here before: something stood in the run-up (a monster, the
@@ -14811,11 +14859,12 @@ export class AgentApi {
     if (made) {
       const ago = Math.max(1, Math.round((now - made.at) / 60_000));
       this.trace(`walk: no take-off found for the ${p.leap.toFixed(1)} m leap to (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) this time, but you made it ${ago} min ago from (${made.from.x.toFixed(1)}, ${made.from.y.toFixed(1)}): not left out (something stood in the run-up, or the search ran short)`);
-      return;
+      return false;
     }
-    this.leapsFailed = this.leapsFailed.filter((l) => now - l.at < AgentApi.LEAP_FAILED_MS && !(l.lb === lb && Math.hypot(l.x - p.x, l.y - p.y) < 1));
-    this.leapsFailed.push({ lb, x: p.x, y: p.y, z: p.z ?? s.z, width: p.leap, at: now, how });
-    this.trace(`walk: remembering the ${p.leap.toFixed(1)} m leap to (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) as one your jump doesn't make (${how === 'short' ? 'came down short' : 'no take-off found'}); later routes leave it out for ${Math.round(AgentApi.LEAP_FAILED_MS / 60_000)} min`);
+    this.leapsFailed = this.leapsFailed.filter((l) => now - l.at < (l.ttl ?? AgentApi.LEAP_FAILED_MS) && !(l.lb === lb && Math.hypot(l.x - p.x, l.y - p.y) < 1));
+    this.leapsFailed.push({ lb, x: p.x, y: p.y, z: p.z ?? s.z, width: p.leap, at: now, how, ...(ttl !== undefined ? { ttl } : {}) });
+    this.trace(`walk: remembering the ${p.leap.toFixed(1)} m leap to (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) as one your jump doesn't make (${how === 'short' ? 'came down short' : 'no take-off found'}); later routes leave it out for ${Math.round((ttl ?? AgentApi.LEAP_FAILED_MS) / 60_000)} min`);
+    return true;
   }
   /** Jumps your walks made and landed where planned this session (landblock, take-off, landing; global metres), newest last. */
   private leapsMade: Array<{ lb: number; from: { x: number; y: number; z: number }; to: { x: number; y: number; z: number }; at: number }> = [];
@@ -14841,7 +14890,7 @@ export class AgentApi {
   }
   private failedLeapsIn(lb: number): AgentApi['leapsFailed'] {
     const now = this.host.now();
-    return this.leapsFailed.filter((l) => l.lb === lb && now - l.at < AgentApi.LEAP_FAILED_MS);
+    return this.leapsFailed.filter((l) => l.lb === lb && now - l.at < (l.ttl ?? AgentApi.LEAP_FAILED_MS));
   }
 
   /** A follow that moved less than this in all (m) and ends away from the leader got nowhere. */
