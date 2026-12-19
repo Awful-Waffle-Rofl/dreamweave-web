@@ -321,6 +321,13 @@ describe('the gate pass: a blocked gate keeps the doorway and its entry cell, dr
     expect(closedDoorStats.narrowedGates).toBe(1);
     expect(closedDoorStats.droppedCells).toBe(0);
   });
+  it('the shared-cell union does not depend on gate order: the open doorway listed BEFORE the closed one still keeps the shared room', () => {
+    const closed = gateFor(doorwayAt(5), 0x0100, [0x0101, 0x0102]);
+    const other = gateFor(doorwayAt(-5), 0x0103, [0x0101]);
+    const { block: b, reg } = block([other, closed], [0x0100, 0x0101, 0x0102, 0x0103]);
+    applySurfaceCellVisibility(reg, -1, new Set(), { ...VIEW, closedDoorGates: new Set([closed]) });
+    expect(visibleOf(b)).toEqual([0x0100, 0x0101, 0x0103]);
+  });
   it('a blocked gate that is closed by side or frustum stays closed: the rule never opens anything', () => {
     const closed = gateFor(doorwayAt(5), 0x0100, [0x0101]);
     const { block: b, reg } = block([closed], [0x0100, 0x0101]);
@@ -433,6 +440,25 @@ describe('the host read of the doors: ServerObjectManager.collectDoors', () => {
     expect(doorRawClosed(by.get(21)!)).toBe(false);
     expect(doorRawClosed(by.get(22)!)).toBe(false);
     expect(doorRawClosed(by.get(23)!)).toBe(false); // no animated entity: unknown = open
+  });
+  it('a collision check holding the door open (CHECK_ETHEREAL, no Ethereal bit yet) reads open', () => {
+    const { som } = makeSom({ numParts: 1 });
+    create(som, 50, ObjectDescriptionFlag.Door);
+    som.registerAnimatedEntity(50, entity({ stance: 0x4000000c }));
+    som.getObject(50)!.checkEthereal = true;
+    const out: DoorProbe[] = [];
+    som.collectDoors(out, () => geom);
+    expect(out[0].ethereal).toBe(true);
+    expect(doorRawClosed(out[0])).toBe(false);
+  });
+  it('a guid that held a door and is reused by a non-door is not read as a door', () => {
+    const { som } = makeSom({ numParts: 1 });
+    create(som, 60, ObjectDescriptionFlag.Door);
+    som.deleteObject(60);
+    create(som, 60, 0);
+    const out: DoorProbe[] = [];
+    som.collectDoors(out, () => geom);
+    expect(out).toHaveLength(0);
   });
   it('a door that is deleted is gone from the next read, and probes are reused', () => {
     const { som } = makeSom({ numParts: 1 });
