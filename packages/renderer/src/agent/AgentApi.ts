@@ -12142,6 +12142,24 @@ export class AgentApi {
         // Never a door already behind the body (relative to the way on): the walk does not turn back for it.
         .find((dd) => (Math.hypot(dd.p.x - aim.x, dd.p.y - aim.y) < 2.5 && onStorey(dd.o, aim.z) && !AgentApi.doorBehind(from, aim, dd.p)) || (Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < 1.5 && onStorey(dd.o) && !AgentApi.doorBehind(from, aim, dd.p)));
     };
+    /**
+     * The nearest shut door (a hand-opened one) along the run `path` from `at`, within `reach` m of it and DOOR_LANE_M of its line, that the
+     * straight probe gets to (a door behind a wall or in a side room is the aim-door logic's), or undefined. The doors are listed at most
+     * every DOOR_SCAN_REFRESH_MS (door kind first: no describe and sort of every object each tick); one found unreachable is let be for 2 s.
+     */
+    const runDoorAhead = (at: { x: number; y: number; z: number }, path: ReadonlyArray<{ x: number; y: number; z?: number }>, reach: number): { o: AgentObject; x: number; y: number; z: number } | undefined => {
+      if (!probe) return undefined;
+      const t = this.host.now();
+      if (!doorScan || t - doorScan.at >= DOOR_SCAN_REFRESH_MS || t < doorScan.at) {
+        doorScan = { at: t, doors: this.nearby(DOOR_SCAN_M, undefined, undefined, 'door', true).filter((o) => o.kind === 'door' && !o.notByHand).map((o) => ({ o, ...doorPos(o) })) };
+      }
+      const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(t - (lookRejected.get(d.o.guid) ?? -Infinity) < 2000));
+      const hit = cands.length ? doorAlongRun(at, path, cands, reach, (dd, z) => onStorey(dd.o, z)) : undefined;
+      if (!hit) return undefined;
+      const stop = probe(at, hit);
+      if (stop && Math.hypot(stop.x - hit.x, stop.y - hit.y) > DOOR_LOOKAHEAD_STOP_M) { lookRejected.set(hit.o.guid, t); return undefined; }
+      return hit;
+    };
     const planLegs = (): void => {
       refreshTargetReach();
       legs = [];
@@ -12224,7 +12242,11 @@ export class AgentApi {
       // The next doorway on the route has a closed door in it: open it first, as a player does. The archmage's
       // tower door cost three searches (12,000 points) before the door detour, 2026-10-10.
       if (route.length && !doorDetour && aim === route[0]) {
-        const shut = shutDoorAhead(aim, from);
+        // Else a hand-opened shut door on the straight run toward it, or toward the doorways beyond it, that blocks the probe (the leg is blocked, so a way round is searched next).
+        const shut = shutDoorAhead(aim, from) ?? ((): { o: AgentObject; p: { x: number; y: number; z: number } } | undefined => {
+          const h = runDoorAhead(from, [aim, ...route.slice(1, 8)], Math.min(DOOR_LOOKAHEAD_MAX_M, Math.max(far, doorLookaheadReach(paceMps))));
+          return h ? { o: h.o, p: { x: h.x, y: h.y, z: h.z } } : undefined;
+        })();
         if (shut && shut.o.notByHand) {
           // A door only its lever or switch opens: no Use opens it (retail refuses it client-side). Route round it while
           // it stays shut; the walk's answer names it and the levers by it. Bulwark's walks used one ~60 times in an hour
@@ -14230,21 +14252,11 @@ export class AgentApi {
       // doorway the aim is at: the body at 12 m/s was on a door 10 m past the aim before the aim got there (run 8, 2026-12-20).
       // The nearest is opened first; a door only a lever opens is left to planLegs' own path when its doorway is the aim.
       if (!doorDetour && !search && probe && route.length && !legs.some((l) => l.jump) && route[0].drop === undefined) {
-        const reach = doorLookaheadReach(paceMps);
-        if (!doorScan || now - doorScan.at >= DOOR_SCAN_REFRESH_MS || now < doorScan.at) {
-          doorScan = { at: now, doors: this.nearby(DOOR_SCAN_M, undefined, undefined, 'door', true).filter((o) => o.kind === 'door' && !o.notByHand).map((o) => ({ o, ...doorPos(o) })) };
-        }
-        const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(now - (lookRejected.get(d.o.guid) ?? -Infinity) < 2000));
-        const hit = cands.length ? doorAlongRun({ x: me.g.x, y: me.g.y, z: me.s.z }, [...legs, ...route.slice(0, 8)], cands, reach, (dd, z) => onStorey(dd.o, z)) : undefined;
+        const hit = runDoorAhead({ x: me.g.x, y: me.g.y, z: me.s.z }, [...legs, ...route.slice(0, 8)], doorLookaheadReach(paceMps));
         if (hit) {
-          // A door behind something (a side room's, through a wall) is the aim-door logic's, if the way ever leads there: the straight probe must reach it.
-          const stop = probe({ x: me.g.x, y: me.g.y, z: me.s.z }, hit);
-          if (stop && Math.hypot(stop.x - hit.x, stop.y - hit.y) > DOOR_LOOKAHEAD_STOP_M) lookRejected.set(hit.o.guid, now);
-          else {
-            doorDetour = { guid: hit.o.guid, x: hit.x, y: hit.y, z: hit.z, wide: false };
-            this.trace(`walk: a closed door lies on the run ahead; going to open ${hit.o.name} #${hit.o.guid.toString(16)} first (door at (${hit.x.toFixed(1)}, ${hit.y.toFixed(1)}), z ${hit.z.toFixed(1)}, ${reach.toFixed(1)} m of run looked ahead)`);
-            best = Infinity; bestAt = now;
-          }
+          doorDetour = { guid: hit.o.guid, x: hit.x, y: hit.y, z: hit.z, wide: false };
+          this.trace(`walk: a closed door lies on the run ahead; going to open ${hit.o.name} #${hit.o.guid.toString(16)} first (door at (${hit.x.toFixed(1)}, ${hit.y.toFixed(1)}), z ${hit.z.toFixed(1)}, ${doorLookaheadReach(paceMps).toFixed(1)} m of run looked ahead)`);
+          best = Infinity; bestAt = now;
         }
       }
       const takeoff = legs[0]?.jump ? legs[0].jump.from : null;

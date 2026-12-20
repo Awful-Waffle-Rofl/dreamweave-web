@@ -247,7 +247,7 @@ describe('doorAlongRun: the nearest shut door on the run ahead', () => {
 describe('the walk opens a shut door two doorways on before the body reaches it', () => {
   let host: FakeHost;
   let api: AgentApi;
-  let usedAt: Array<{ guid: number; bodyX: number }>;
+  let usedAt: Array<{ guid: number; bodyX: number; traceAt: number }>;
   let trace: string[];
   const state = { open: false };
   beforeEach(() => {
@@ -268,7 +268,7 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     const off = host.add({ guid: OFF_DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x: 76, y: 46 });
     const use = host.use;
     host.use = (g: number) => {
-      usedAt.push({ guid: g, bodyX: host.me.x });
+      usedAt.push({ guid: g, bodyX: host.me.x, traceAt: trace.length });
       if (g === DOOR) { state.open = true; door.physicsState = 0x4; }
       if (g === OFF_DOOR) off.physicsState = 0x4;
       return use(g);
@@ -285,6 +285,8 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     expect(mine, trace.join('\n')).toHaveLength(1);
     // The leaf is a wall at x 76: a stall fallback opens it with the body against it (x about 75.5, the leaf at 76); the look-ahead sees it a second of run ahead.
     expect(mine[0].bodyX).toBeLessThan(75);
+    // The leaf blocks the straight leg to the doorway beyond it: the door is dealt with before any search round it finds a way.
+    expect(trace.slice(0, mine[0].traceAt).filter((l) => /walk search found/.test(l)), trace.join('\n')).toEqual([]);
     expect(usedAt.filter((u) => u.guid === OFF_DOOR)).toHaveLength(0);
   });
 });
