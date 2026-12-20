@@ -246,7 +246,7 @@ export function bodyGlobalOf(w: WhereAnswer | undefined): { x: number; y: number
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
   target?: { name?: string; dist?: number; health?: number } | null;
-  nearby?: Array<{ guid: number; name: string; kind: string; wcid?: number; dist?: number; dz?: number; dying?: boolean }>;
+  nearby?: Array<{ guid: number; name: string; kind: string; wcid?: number; dist?: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean }>;
 }
 const SCENE_RADIUS_M = 40;
 /** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */
@@ -256,10 +256,11 @@ const DOOR_MAX_OBJECTS = 300;
 const SCENE_MAX_OBJECTS = 200;
 
 /** The objects of an observe answer that have a distance, in the page's order (nearest first), with their guid and (when the client knows it) wcid: `AgentPort.objectsNear`. */
-export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dz?: number; dying?: boolean }> {
+export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean }> {
   return (o?.nearby ?? []).filter((x) => typeof x.dist === 'number' && Number.isFinite(x.dist)).map((x) => ({
     guid: x.guid, name: x.name, kind: x.kind, dist: x.dist as number,
-    ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(typeof x.dz === 'number' && Number.isFinite(x.dz) ? { dz: x.dz } : {}), ...(x.dying === true ? { dying: true } : {}),
+    ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(typeof x.bearing === 'number' && Number.isFinite(x.bearing) ? { bearing: x.bearing } : {}),
+    ...(typeof x.dz === 'number' && Number.isFinite(x.dz) ? { dz: x.dz } : {}), ...(x.dying === true ? { dying: true } : {}), ...(x.clearable === true ? { clearable: true } : {}),
   }));
 }
 

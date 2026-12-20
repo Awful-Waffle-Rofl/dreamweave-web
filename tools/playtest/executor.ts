@@ -42,7 +42,7 @@ import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { corpseName, CORPSE_GRACE_MS, FIGHT_CORPSE_POLL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, sameName, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -1339,7 +1339,10 @@ class Attempt implements AttemptApi {
     let seenKills = 0;
     let nav = false;
     let escalated = false;
-    const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [creatureWcid] });
+    // What Auto Fight is aimed at: the quest creature, or (while the body is held off it) the blocker being cleared. Every call that starts or re-asks the run uses it,
+    // so the 10 s status call and a resume after a loot never put the aim back on the target mid-clearing.
+    let aim: string | number = creatureWcid;
+    const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [aim] });
     const start = async (doing: string): Promise<void> => {
       const r = await this.autoplayCall(opts());
       tally.reading(r.targetDied);
@@ -1406,6 +1409,102 @@ class Attempt implements AttemptApi {
       const line = (): string => `step ${label}: loot #${lootRec.corpse} kill ${lootRec.kill} ${r.ok ? 'ok' : 'FAILED'} via ${mode}: pause ${lootRec.pauseMs} ms, loot ${lootMs} ms${r.phases ? ` [page: ${lootPhasesText(r.phases)}]` : ''}${lootRec.resumeMs !== undefined ? `, resume ${lootRec.resumeMs} ms` : ''}; reply: ${lootRec.reply.replace(/\s+/g, ' ').slice(0, 160)}`;
       return { held, rec: lootRec, line };
     };
+    // Creatures holding the body off the target (owner ruling 2026-12: a creature is never a route blocker, it is fought and killed, sleeping or not). When the target is selected
+    // and nothing has moved for FIGHT_HELD_MS, the clearable creatures between the body and the target are fought one by one, nearest first: Auto Fight is re-aimed at each
+    // (the same `questTarget` the fight starts with), then back at the target. Their deaths are not the quest creature's kills (KillTally.setAside) and their corpses are not
+    // its corpses (a blocker's corpse has its own name; a namesake's is kept out of the tally while aside). Capped by count and time, each blocker by its own no-progress clock.
+    interface Clearing { blocker: Blocker; clock: BlockerClock }
+    let lastEngaged = this.now();
+    let clearing: Clearing | null = null;
+    let clearingSince = 0;
+    let clearedMs = 0;
+    let begun = 0;
+    let lastBlockerRead = Number.NEGATIVE_INFINITY;
+    let capLogged = false;
+    const skipped = new Set<number>();
+    const readObjects = async (): Promise<NonNullable<Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>>> | null> => {
+      const list = this.ports.agent.objectsNear;
+      if (list === undefined) return null;
+      try { return (await list.call(this.ports.agent)) ?? null; } catch (e) {
+        if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+        this.log(`step ${label}: could not read the objects near (${msg.slice(0, 120)}): no blocker is looked for this poll`);
+        return null;
+      }
+    };
+    const aimAt = async (to: Blocker | null): Promise<void> => {
+      aim = to === null ? creatureWcid : to.aim;
+      if (to !== null) {
+        // Switching to a blocker: the count read here is the quest creature's up to now. Switching back: the count read here still holds the blocker's death.
+        const r = await this.autoplayCall(opts());
+        tally.reading(r.targetDied);
+        progress.blows(this.now(), r.blows);
+        tally.setAside(true);
+        if (!r.ok) throw this.autoFightFailure(label, r, 'when aiming at a blocker');
+      } else {
+        const r = await this.autoplayCall(opts());
+        tally.reading(r.targetDied);
+        tally.setAside(false);
+        progress.blows(this.now(), r.blows);
+        if (!r.ok) throw this.autoFightFailure(label, r, 'when aiming back at the target');
+      }
+    };
+    const beginBlocker = async (b: Blocker): Promise<void> => {
+      begun++;
+      if (clearing === null) clearingSince = this.now();
+      this.log(`step ${label}: clearing blocker ${b.name} ${b.dist.toFixed(1)} m between you and ${creature}`);
+      this.note(rec, `clearing blocker ${b.name} ${b.dist.toFixed(1)} m between you and ${creature}`);
+      clearing = { blocker: b, clock: new BlockerClock(this.now(), b.dist) };
+      await aimAt(b);
+    };
+    const endClearing = async (why: string): Promise<void> => {
+      clearedMs += this.now() - clearingSince;
+      clearing = null;
+      this.log(`step ${label}: ${why}; aiming at ${creature} again (${begun} blocker(s) fought so far)`);
+      this.note(rec, `${why}; aiming at ${creature} again`);
+      await aimAt(null);
+      // The approach is checked afresh: the stuck and engage clocks count from here, and the existing engage and escalation rules carry on (a target still held is looked at again after FIGHT_HELD_MS).
+      progress.restart(this.now());
+      lastEngaged = this.now();
+    };
+    const timeCapped = (): boolean => clearedMs + (clearing !== null ? this.now() - clearingSince : 0) >= FIGHT_BLOCKERS_TOTAL_MS;
+    const capReached = (): boolean => begun >= FIGHT_BLOCKERS_MAX || timeCapped();
+    const nextBlocker = async (): Promise<Blocker | null> => {
+      if (capReached()) return null;
+      const objs = await readObjects();
+      return objs === null ? null : pickBlockers(objs, { wcid: creatureWcid, name: creature }, skipped)[0] ?? null;
+    };
+    // The blocker being fought is over (dead, gone, or given up): the next one is aimed at, or the target again.
+    const nextOrBack = async (why: string): Promise<void> => {
+      const next = await nextBlocker();
+      if (next === null) { await endClearing(why); return; }
+      this.log(`step ${label}: ${why}`);
+      this.note(rec, why);
+      await beginBlocker(next);
+    };
+    const clearStep = async (sc: FightScene): Promise<void> => {
+      const c = clearing!;
+      const objs = await readObjects();
+      const now = this.now();
+      if (objs !== null) {
+        const cur = objs.find((o) => o.guid === c.blocker.guid);
+        if (cur === undefined || cur.dying === true) {
+          // Dead (its Dead motion) or gone from view: the page reads deaths every 500 ms, so wait before the aim moves, or the death is read after it and counts for the target.
+          await this.sleep(FIGHT_BLOCKER_SETTLE_MS);
+          await nextOrBack(`blocker ${c.blocker.name} ${cur === undefined ? 'gone' : 'dead'}`);
+          return;
+        }
+        c.clock.reading(now, cur.dist, sc.targetName !== null && sameName(sc.targetName, c.blocker.name), sc.targetHealth);
+      }
+      if (c.clock.idleMs(now) >= FIGHT_BLOCKER_STUCK_MS) {
+        skipped.add(c.blocker.guid);
+        await nextOrBack(`gave up on blocker ${c.blocker.name}: no blow, no change to its health and no nearer to it for ${Math.round(FIGHT_BLOCKER_STUCK_MS / 1000)} s`);
+      } else if (timeCapped()) {
+        skipped.add(c.blocker.guid);
+        await endClearing(`blocker cap reached (${begun} blocker(s), ${Math.round((clearedMs + (now - clearingSince)) / 1000)} s)`);
+      }
+    };
     // The respawn wait (see `respawnS`): decided once, the first time nothing has been engaged for the engage window.
     let respawnDecided = false;
     let waitEnd: number | null = null;
@@ -1423,7 +1522,7 @@ class Attempt implements AttemptApi {
         }
       }
       await start('at the start of the fight');
-      let lastEngaged = this.now();
+      lastEngaged = this.now();
       let lastStatus = this.now();
       let capAt: number | null = null;
       for (;;) {
@@ -1440,6 +1539,16 @@ class Attempt implements AttemptApi {
           if (fresh.length > 0) { lastEngaged = this.now(); progress.kill(this.now()); }
           if (tally.kills > seenKills) { seenKills = tally.kills; progress.kill(this.now()); }
           progress.reading(this.now(), engagedNow, sc);
+          // Held off the target: the clearable creatures between the body and it are fought first (see `clearing`). Nothing is done for a held fight with none in the way.
+          if (clearing !== null) {
+            lastEngaged = this.now();
+            if (this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) { lastBlockerRead = this.now(); await clearStep(sc); }
+          } else if (engagedNow && progress.stuckMs(this.now()) >= FIGHT_HELD_MS && this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) {
+            lastBlockerRead = this.now();
+            const first = await nextBlocker();
+            if (first !== null) await beginBlocker(first);
+            else if (capReached() && !capLogged) { capLogged = true; this.note(rec, `held off ${creature}, but the blocker cap is reached (${begun} blocker(s)); the fight runs on to ${Math.round(FIGHT_STUCK_MS / 1000)} s of no progress`); }
+          }
           // Before the escalation, engaged means PROGRESS (a blow, a health change, a nearer step within FIGHT_PROGRESS_WINDOW_MS), not selection: a target the engage filter
           // refuses (no line of fire) stays selected without ever being fought, and used to hold this clock at zero so the escalation to Attack plus Nav never fired. After the
           // escalation selection counts again, so a held character still ends as fight-stuck (runner), not nodropper (strict).

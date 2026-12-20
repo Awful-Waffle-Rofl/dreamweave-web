@@ -40,6 +40,11 @@ export interface AgentObject {
   notByHand?: boolean;
   /** Monsters only: its death has begun (the corpse follows); not a target. */
   dying?: boolean;
+  /**
+   * A creature a fight may kill to clear its way (AgentApi.clearableMonster: alive, no player, pet or vendor, the Attackable flag on the object itself). Awake or not: a creature that
+   * only stands or lies there, or sleeps, is as much in the way as one that attacks. Absent for everything else.
+   */
+  clearable?: boolean;
   /** Set on a remembered place that is out of view: seconds since it was last seen. */
   seenAgo?: number;
   /** Monsters only: how many of its attacks on you (hits, misses, evades) the last 10 s of combat lines named. */
