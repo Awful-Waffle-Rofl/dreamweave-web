@@ -24,7 +24,7 @@ import { EXIT, utcStamp } from './runner-core.ts';
 import { playtestUrlParams, openPlaytestSession } from './session.ts';
 import { makePageHost, type EvalPage } from './jump-bench-host.ts';
 import {
-  OwedLedger, USAGE, UsageError, doneKeys, padOf, runBenchGuarded, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
+  OwedLedger, USAGE, debtRefusal, findUnpaidDebts, installOwedSignalHandlers, UsageError, doneKeys, padOf, runBenchGuarded, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
 } from './jump-bench-lib.ts';
 
 const realClock = {
@@ -64,7 +64,7 @@ export function planLines(a: Args, cfg: BenchConfig): string[] {
   return L;
 }
 
-export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env, runsRoot: string = join(REPO, 'verification', 'jump-bench')): Promise<number> {
   let args: Args;
   try { args = parseArgs(argv, env); } catch (e) {
     if (!(e instanceof UsageError)) throw e;
@@ -79,6 +79,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   if (args.plan) { for (const l of planLines(args, cfg)) console.log(l); return 0; }
   if (!args.character) { console.error(`--character (or AC_CHARACTER) is required: an Admin character, @modifyskill needs it\n${USAGE}`); return EXIT.SETUP; }
   if (args.watch && !args.attach) console.warn('[jump-bench] --watch without --attach (or AC_ATTACH): a launched browser is headless, so nothing is visible. Attach to the owner\'s browser.');
+
+  // An earlier run that left the skill changed blocks this one (a resume too) until its debt is paid and acknowledged with --debt-settled.
+  const debts = findUnpaidDebts(runsRoot, args.debtSettled.map((d) => resolve(REPO, d)));
+  if (debts.length) { console.error(debtRefusal(debts)); return EXIT.SETUP; }
 
   const runDir = args.resume !== null ? resolve(REPO, args.resume) : args.out !== null ? resolve(REPO, args.out) : join(REPO, 'verification', 'jump-bench', `${utcStamp()}-${args.label}`);
   mkdirSync(runDir, { recursive: true });
@@ -101,15 +105,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     if (!opened.ok) return opened.exit;
     const session = opened.session;
     // A kill (the sim budget, Ctrl-C) leaves the skill changed: say how much, synchronously, before anything that could hang.
-    const onSignal = (sig: NodeJS.Signals): void => {
-      ledger.onSignal(sig);
+    const removeSignalHandlers = installOwedSignalHandlers(process, ledger, () => {
       const hard = setTimeout(() => process.exit(130), 10_000); hard.unref();
       void session.close().catch(() => undefined).finally(() => process.exit(130));
-    };
-    const onInt = (): void => onSignal('SIGINT');
-    const onTerm = (): void => onSignal('SIGTERM');
-    process.once('SIGINT', onInt);
-    process.once('SIGTERM', onTerm);
+    });
     try {
       const page = session.page as unknown as EvalPage & { evaluate(expression: string): Promise<unknown> };
       const ident = await session.readIdentity();
@@ -141,8 +140,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
       if (result.aborted) { console.error(`[jump-bench] ended early: ${result.aborted}`); return 1; }
       return judged === 0 ? EXIT.NOTHING_VERIFIED : 0;
     } finally {
-      process.off('SIGINT', onInt);
-      process.off('SIGTERM', onTerm);
+      removeSignalHandlers();
       await session.close();
     }
   };

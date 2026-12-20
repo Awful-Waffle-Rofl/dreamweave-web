@@ -2,7 +2,8 @@
  * jump-bench-lib: the pure parts of tools/playtest/jump-bench.ts (arguments, the config file, the pad's `@teleloc`, resuming from rows.jsonl, the
  * `sim submit` lines and the duration estimate). No page, no clock, no files except the two readers the tool hands a path to.
  */
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { launchUp } from '../../packages/renderer/src/agent/jumpCalc.ts';
 import { runBench, type BenchHost, type BenchOptions, type BenchPad, type BenchResult } from '../../packages/renderer/src/agent/jumpBench.ts';
 import { ALL_MODE_KEYS, DEFAULT_TIMING, DEFAULT_TOLERANCES, POWERS_FULL, QUICK, SKILLS_FULL, matrixCells, modeFromKey, type BenchRow, type BenchTiming, type BenchTolerances, type MatrixSpec } from '../../packages/renderer/src/agent/jumpBench.ts';
@@ -108,6 +109,8 @@ export interface Args {
   refill: 'jump' | 'skill';
   resume: string | null;
   out: string | null;
+  /** Earlier run dirs whose Jump skill debt the owner has paid: `--debt-settled <dir>`, repeatable (or comma-separated). */
+  debtSettled: string[];
   label: string;
   attach: string | undefined;
   port: number;
@@ -120,11 +123,12 @@ export interface Args {
 export const USAGE = [
   'usage: npx tsx tools/playtest/jump-bench.ts --character "<Developer/Admin character>" [--preset quick|full] [--skills 150,300] [--modes F-run,up] [--powers 0.3,1.0]',
   '         [--watch] [--pause-ms 1500] [--refill jump|skill] [--resume <verification/jump-bench/<stamp>>] [--out <dir>] [--label <name>] [--config <file>]',
+  '         [--debt-settled <run dir>]  (a run that left the Jump skill changed blocks the next one until its owed amount is paid and acknowledged here)',
   '         [--attach <cdp url>] [--port <vite port>] [--profile <ac-agent profile>] [--plan] [--help]',
   'This is a LIVE tool: it takes the live-stack lock, so it runs through `sim submit` only (--plan prints the lines).',
 ].join('\n');
 
-const VALUE = new Set(['character', 'config', 'preset', 'skills', 'modes', 'powers', 'pause-ms', 'refill', 'resume', 'out', 'label', 'attach', 'port', 'profile']);
+const VALUE = new Set(['character', 'config', 'preset', 'skills', 'modes', 'powers', 'pause-ms', 'refill', 'resume', 'out', 'debt-settled', 'label', 'attach', 'port', 'profile']);
 const BOOL = new Set(['watch', 'plan', 'help']);
 
 export const DEFAULT_CONFIG_PATH = 'tools/playtest/jump-bench.config.json';
@@ -132,6 +136,7 @@ export const DEFAULT_CONFIG_PATH = 'tools/playtest/jump-bench.config.json';
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): Args {
   const vals = new Map<string, string>();
   const bools = new Set<string>();
+  const settled: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith('--')) throw new UsageError(`unexpected argument ${a}`);
@@ -141,7 +146,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     if (!VALUE.has(name)) throw new UsageError(`unknown flag --${name}`);
     const v = eq >= 0 ? a.slice(eq + 1) : argv[++i];
     if (v === undefined || v.startsWith('--')) throw new UsageError(`--${name} needs a value`);
-    vals.set(name, v);
+    if (name === 'debt-settled') settled.push(...v.split(',').map((x) => x.trim()).filter(Boolean)); else vals.set(name, v);
   }
   const list = <T>(name: string, conv: (s: string) => T): T[] | null => { const v = vals.get(name); return v === undefined ? null : v.split(',').map((s) => s.trim()).filter(Boolean).map(conv); };
   const numOf = (name: string, s: string): number => { const n = Number(s); if (!Number.isFinite(n)) throw new UsageError(`--${name}: "${s}" is not a number`); return n; };
@@ -159,7 +164,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     preset: preset as Args['preset'],
     skills: list('skills', (s) => numOf('skills', s)), modes, powers: list('powers', (s) => numOf('powers', s)),
     watch, pauseMs: pause === undefined ? (watch ? 1500 : null) : numOf('pause-ms', pause), refill: refill as Args['refill'],
-    resume: vals.get('resume') ?? null, out: vals.get('out') ?? null, label: vals.get('label') ?? (preset ?? 'bench'),
+    resume: vals.get('resume') ?? null, out: vals.get('out') ?? null, debtSettled: settled, label: vals.get('label') ?? (preset ?? 'bench'),
     attach: vals.get('attach') ?? env.AC_ATTACH ?? undefined, port: vals.get('port') === undefined ? 3231 : numOf('port', vals.get('port')!),
     profile: vals.get('profile') ?? 'jump-bench', plan: bools.has('plan'), help: bools.has('help'),
   };
@@ -283,4 +288,64 @@ export async function runBenchGuarded(host: BenchHost, o: BenchOptions, ledger: 
     ledger.finish(`the run threw: ${(e as Error)?.message ?? String(e)}`);
     throw e;
   }
+}
+
+export interface UnpaidDebt {
+  dir: string;
+  /** The delta to apply (`@modifyskill Jump <owedDelta>`); null when the file could not be read (the amount is unknown). */
+  owedDelta: number | null;
+  unverified: string | null;
+  why: string;
+}
+
+/**
+ * Earlier runs that left the character's Jump skill changed: every `<root>/*\/owed.json` that shows a nonzero or an unverified debt (or cannot be
+ * read at all, which is a debt of unknown size). A dir listed in `settled` (by path or by its name) has been paid and acknowledged by the owner.
+ */
+export function findUnpaidDebts(root: string, settled: string[]): UnpaidDebt[] {
+  if (!existsSync(root)) return [];
+  const paid = new Set(settled.flatMap((d) => [resolve(d), basename(resolve(d))]));
+  const out: UnpaidDebt[] = [];
+  for (const name of readdirSync(root).sort()) {
+    const dir = join(root, name);
+    const file = join(dir, 'owed.json');
+    if (!existsSync(file)) continue;
+    if (paid.has(resolve(dir)) || paid.has(name)) continue;
+    try {
+      const j = JSON.parse(readFileSync(file, 'utf8')) as { owedDelta?: unknown; unverified?: unknown; why?: unknown };
+      const delta = typeof j.owedDelta === 'number' ? j.owedDelta : null;
+      const unverified = typeof j.unverified === 'string' ? j.unverified : null;
+      if (delta === null) out.push({ dir, owedDelta: null, unverified, why: 'owed.json has no owedDelta number' });
+      else if (delta !== 0 || unverified !== null) out.push({ dir, owedDelta: delta, unverified, why: typeof j.why === 'string' ? j.why : '' });
+    } catch (e) {
+      out.push({ dir, owedDelta: null, unverified: null, why: `owed.json cannot be read: ${(e as Error).message}` });
+    }
+  }
+  return out;
+}
+
+/** The refusal printed when an earlier run's debt is unpaid: the amount, the dir, and how to acknowledge it. */
+export function debtRefusal(debts: UnpaidDebt[]): string {
+  const L = ['[jump-bench] refusing to start: an earlier run left the Jump skill changed and nobody has paid it back:'];
+  for (const d of debts) {
+    const amount = d.owedDelta === null ? 'amount UNKNOWN' : d.owedDelta !== 0 ? `owed \`@modifyskill Jump ${d.owedDelta}\`` : 'the restore was never verified, so the amount is unknown';
+    L.push(`  - ${d.dir}: ${amount}${d.unverified ? ` (restore not verified: ${d.unverified})` : ''}${d.why ? ` [${d.why}]` : ''}`);
+  }
+  L.push('Pay it as the character (read the base Jump skill first), then re-run with `--debt-settled <run dir>` for each one.');
+  return L.join('\n');
+}
+
+/** The process seam the signal handlers need. */
+export interface SignalProc {
+  once(ev: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
+  off(ev: 'SIGINT' | 'SIGTERM', fn: () => void): unknown;
+}
+
+/** Register the SIGINT / SIGTERM handlers (each prints the debt through `ledger`, then calls `then`); the returned function removes both. */
+export function installOwedSignalHandlers(proc: SignalProc, ledger: OwedLedger, then: (sig: string) => void): () => void {
+  const onInt = (): void => { ledger.onSignal('SIGINT'); then('SIGINT'); };
+  const onTerm = (): void => { ledger.onSignal('SIGTERM'); then('SIGTERM'); };
+  proc.once('SIGINT', onInt);
+  proc.once('SIGTERM', onTerm);
+  return () => { proc.off('SIGINT', onInt); proc.off('SIGTERM', onTerm); };
 }

@@ -11,9 +11,12 @@
  *   - the report and the tool's library (arguments, config, `@teleloc`, sim line); the page host's commands;
  *   - the peak the drive adds to the record.
  */
-import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { main } from '../tools/playtest/jump-bench.js';
+import { EXIT } from '../tools/playtest/runner-core.js';
 import { JUMP_MODES, modeVelocity, type JumpMode } from '../packages/renderer/src/agent/jumpCalc.js';
 import { JumpDrive, type JumpControllerState, type JumpDriveIO, type JumpLaunchInfo, type JumpRecord, type JumpTouchdownInfo } from '../packages/renderer/src/agent/jumpDrive.js';
 import {
@@ -22,7 +25,7 @@ import {
 } from '../packages/renderer/src/agent/jumpBench.js';
 import { renderReport, summarize } from '../packages/renderer/src/agent/jumpBenchReport.js';
 import {
-  OwedLedger, doneKeys, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
+  OwedLedger, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
 } from '../tools/playtest/jump-bench-lib.js';
 import { makePageHost } from '../tools/playtest/jump-bench-host.js';
 
@@ -668,6 +671,69 @@ describe('the owed amount', () => {
     const pad = padOf(cfg);
     expect(pad.expect).toEqual({ cell: 0xf3da0025, z: 0.1, zTolM: 1.5 });
     expect(pad.headingDeg).toBe(0);
+  });
+});
+
+describe('an unpaid debt from an earlier run', () => {
+  function runsRoot(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), 'jb-debt-'));
+    for (const [dir, json] of Object.entries(files)) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, 'owed.json'), json); }
+    return root;
+  }
+  const owed = (delta: number, unverified: string | null = null): string => JSON.stringify({ owedDelta: delta, unverified, why: 'x' });
+
+  it('is refused with the amount and the run dir', () => {
+    const root = runsRoot({ 'a-paid': owed(0), 'b-owes': owed(-50), 'c-unverified': owed(0, 'the page is gone'), 'd-garbage': '{nope', 'e-no-number': '{}' });
+    const debts = findUnpaidDebts(root, []);
+    expect(debts.map((d) => basename(d.dir))).toEqual(['b-owes', 'c-unverified', 'd-garbage', 'e-no-number']);
+    const text = debtRefusal(debts);
+    expect(text).toContain(join(root, 'b-owes')); expect(text).toContain('@modifyskill Jump -50');
+    expect(text).toMatch(/c-unverified.*never verified.*the page is gone/); expect(text).toMatch(/d-garbage.*amount UNKNOWN/);
+    expect(text).toContain('--debt-settled');
+    expect(findUnpaidDebts(join(root, 'nothing-here'), [])).toEqual([]);
+  });
+
+  it('lets the run start once each dir is acknowledged (by path or by name), and a clean history never blocks', () => {
+    const root = runsRoot({ 'a-paid': owed(0), 'b-owes': owed(-50), 'c-unverified': owed(0, 'x') });
+    expect(findUnpaidDebts(root, [join(root, 'b-owes')]).map((d) => basename(d.dir))).toEqual(['c-unverified']);
+    expect(findUnpaidDebts(root, [join(root, 'b-owes'), 'c-unverified'])).toEqual([]);
+    expect(findUnpaidDebts(runsRoot({ 'a-paid': owed(0) }), [])).toEqual([]);
+  });
+
+  it('parses --debt-settled as a repeatable, comma-separated list', () => {
+    expect(parseArgs([], {}).debtSettled).toEqual([]);
+    expect(parseArgs(['--debt-settled', 'x/a', '--debt-settled', 'x/b,x/c'], {}).debtSettled).toEqual(['x/a', 'x/b', 'x/c']);
+    expect(() => parseArgs(['--debt-settled'], {})).toThrow(/needs a value/);
+  });
+
+  it('stops the tool before a run dir or a browser session exists, on a fresh start and on --resume', async () => {
+    const root = runsRoot({ 'a-owes': owed(-300) });
+    const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      const fresh = await main(['--character', 'Tester', '--preset', 'quick'], {}, root);
+      const resumed = await main(['--character', 'Tester', '--resume', join(root, 'a-owes')], {}, root);
+      expect(fresh).toBe(EXIT.SETUP); expect(resumed).toBe(EXIT.SETUP);
+      expect(errs.join('\n')).toMatch(/refusing to start.*a-owes.*@modifyskill Jump -300/s);
+      expect(readdirSync(root)).toEqual(['a-owes']); // no new run dir was made
+    } finally { spy.mockRestore(); }
+  });
+});
+
+describe('the signal handlers', () => {
+  it('are registered once each and removed again', () => {
+    const on = new Map<string, () => void>(); const log: string[] = [];
+    const proc = { once: (ev: string, fn: () => void) => { on.set(ev, fn); }, off: (ev: string, fn: () => void) => { if (on.get(ev) === fn) on.delete(ev); } };
+    const ledger = new OwedLedger({ writeFile: () => undefined, log: (l) => log.push(l), now: () => 't' });
+    ledger.update(-50, 'after @modifyskill Jump -50'); log.length = 0;
+    const ended: string[] = [];
+    const remove = installOwedSignalHandlers(proc, ledger, (sig) => ended.push(sig));
+    expect([...on.keys()].sort()).toEqual(['SIGINT', 'SIGTERM']);
+    on.get('SIGTERM')!();
+    expect(log[0]).toMatch(/SKILL RESTORE OWED \(SIGTERM\).*@modifyskill Jump -50/); expect(ended).toEqual(['SIGTERM']);
+    on.get('SIGINT')!();
+    expect(log[1]).toMatch(/SKILL RESTORE OWED \(SIGINT\).*@modifyskill Jump -50/); expect(ended).toEqual(['SIGTERM', 'SIGINT']);
+    remove();
+    expect(on.size).toBe(0);
   });
 });
 
