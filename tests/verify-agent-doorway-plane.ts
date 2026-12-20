@@ -327,6 +327,19 @@ describe('the door look-ahead\'s limits', () => {
     expect(looked(), lines.join('\n')).toEqual([]);
   });
 
+  it('a shut door on a clear straight run (the probe does not see it) is opened before the body reaches it', () => {
+    host.wall = (_x, y) => y > 200;
+    door(DOOR, 60, 40);
+    const use = host.use;
+    let bodyAtUse = -1;
+    host.use = (g: number) => { if (g === DOOR && bodyAtUse < 0) bodyAtUse = host.me.x; return use(g); };
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 150; k++) run(api, host, 100);
+    expect(looked(), lines.join('\n')).toHaveLength(1);
+    expect(uses(DOOR)).toBe(1);
+    expect(bodyAtUse).toBeLessThan(59);
+  });
+
   it('a door 1.3 m off the line, behind a wall (a side room\'s), is not opened and starts no search', () => {
     host.wall = (x, y) => x > 28 && x < 60 && y > 40.6 && y < 41;
     door(SIDE, 40, 41.3);
