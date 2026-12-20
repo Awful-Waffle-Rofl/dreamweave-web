@@ -660,6 +660,34 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
     expect(b.segments[1].b).toEqual(P(0, 30));
   });
 
+  it('re-lays out when the SAME plan object is mutated: epoch only, doneIdx only, a pushed leg', () => {
+    const { t, token } = started();
+    const p = plan([leg('walk', [0, 0, 5], [10, 0, 5]), leg('walk', [10, 0, 5], [20, 0, 5])], 1, 0);
+    t.observePlan(token, p);
+    let last = t.snapshot();
+    p.epoch = 2; t.observePlan(token, p);
+    expect(t.snapshot()).not.toBe(last); last = t.snapshot();
+    p.doneIdx = 1; t.observePlan(token, p);
+    expect(t.snapshot()).not.toBe(last); last = t.snapshot();
+    p.legs.push(leg('walk', [20, 0, 5], [30, 0, 5])); t.observePlan(token, p);
+    expect(t.snapshot()).not.toBe(last);
+    last = t.snapshot();
+    t.observePlan(token, p);
+    expect(t.snapshot()).toBe(last);
+  });
+
+  it('landed() while a plan is active keeps the plan and adds the landing', () => {
+    const { t, token } = started();
+    t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
+    const before = t.snapshot();
+    t.landed(token, 'jump', { x: 1, y: 1, z: 5 }, { x: 1, y: 1, z: 5 }, false);
+    const s = t.snapshot();
+    expect(s).not.toBe(before);
+    expect(s.landings).toHaveLength(1);
+    expect(s.segments).toHaveLength(before.segments.length);
+    expect(s.active).toBe(true);
+  });
+
   it('is ignored when off or for a stale token, and observe takes over from a plan', () => {
     const off = new WalkRouteTracker();
     const tk = off.begin();

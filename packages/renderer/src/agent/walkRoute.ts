@@ -140,7 +140,7 @@ export class WalkRouteTracker {
     const same = legs === this.legsRef && legs.length === this.legsLen && legs[0] === this.legsHead
       && route === this.routeRef && route.length === this.routeLen && route[0] === this.routeHead
       && goalSame && wantPortal === (this.portal !== null);
-    if (same && !this.dirty && this.planRef === null) return;
+    if (same && !this.dirty) return;
     this.planRef = null;
     this.legsRef = legs; this.legsLen = legs.length; this.legsHead = legs[0];
     this.routeRef = route; this.routeLen = route.length; this.routeHead = route[0];

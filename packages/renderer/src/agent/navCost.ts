@@ -21,16 +21,28 @@ export const MAX_DAMAGE_FRACTION = 0.25;
 export const DROP_STEP_OFF_S = 0.4;
 /** Take-off position error, metres (1 sigma). From jumpPlan's TAKEOFF_SLOP_M (0.15), which is not exported. */
 export const SIGMA_POS_M = 0.15;
-/** Hold-time error, ms (1 sigma): jumpPlan's POWER_SLOP (0.05) of the 1 s full charge. */
-export const SIGMA_HOLD_MS = 50;
+/** Mirror of jumpPlan's POWER_SLOP (0.05), which is not exported (jumpPlan.ts is off limits to this change). */
+export const POWER_SLOP = 0.05;
+/** Seconds of a full charge, the default scale of the hold error. */
+export const FULL_CHARGE_S = 1.0;
+/**
+ * The hold-time error, ms: POWER_SLOP of the charge time (`chargeSeconds`, default 1.0).
+ * TODO(calibration): jumpPlan's slop is a pass/fail bound the planner accepts, not a measured 1 sigma, so this over- or
+ * under-states the real spread until a calibration pass measures it.
+ */
+export const holdSigmaMs = (chargeSeconds: number = FULL_CHARGE_S): number => POWER_SLOP * chargeSeconds * 1000;
+/** The hold sigma at a full charge, ms (50). */
+export const SIGMA_HOLD_MS = holdSigmaMs();
 
-export const walkCost = (lengthM: number, speedMps: number): number => lengthM / speedMps;
+/** Seconds to walk `lengthM` at `speedMps`. Infinity when it cannot move (speed <= 0) and there is distance to cover. */
+export const walkCost = (lengthM: number, speedMps: number): number => (speedMps > 0 ? lengthM / speedMps : lengthM > 0 ? Infinity : 0);
 
 /** A walk through a closed door: the walk plus the door's own time. */
 export const doorCost = (lengthM: number, speedMps: number): number => walkCost(lengthM, speedMps) + DOOR_OPEN_S;
 
 /** The price in seconds of risking `damage` hit points of `maxHealth`. Infinity at or above `maxFraction` of max health. */
 export function damageCost(damage: number, maxHealth: number, maxFraction = MAX_DAMAGE_FRACTION): number {
+  if (Number.isNaN(damage)) return Infinity; // an unknown hit is not a free one
   if (!(damage > 0)) return 0;
   if (!(maxHealth > 0)) return Infinity;
   const f = damage / maxHealth;
@@ -38,15 +50,22 @@ export function damageCost(damage: number, maxHealth: number, maxFraction = MAX_
   return DAMAGE_S_PER_HEALTH_FRACTION * f;
 }
 
-export interface JumpCostIn { faceS: number; holdMs: number; flightS: number; settleS: number; pMiss: number; damage: number; maxHealth: number }
+const clamp01 = (p: number): number => (p > 0 ? (p < 1 ? p : 1) : 0);
+export interface JumpCostIn {
+  faceS: number; holdMs: number; flightS: number;
+  /** The coast after touchdown (`spec.settle - spec.flight`), NOT the full settle time of the jump spec. */
+  settleS: number;
+  /** Clamped to [0, 1]. */
+  pMiss: number; damage: number; maxHealth: number;
+}
 export function jumpCost(j: JumpCostIn): number {
-  return j.faceS + j.holdMs / 1000 + j.flightS + j.settleS + j.pMiss * MISS_COST_S + damageCost(j.damage, j.maxHealth);
+  return j.faceS + j.holdMs / 1000 + j.flightS + j.settleS + clamp01(j.pMiss) * MISS_COST_S + damageCost(j.damage, j.maxHealth);
 }
 
 export interface DropCostIn { stepOffS: number; heightM: number; pMiss: number; damage: number; maxHealth: number }
 export function dropCost(d: DropCostIn): number {
   const fallS = Math.sqrt((2 * Math.max(0, d.heightM)) / GRAVITY);
-  return d.stepOffS + fallS + d.pMiss * MISS_COST_S + damageCost(d.damage, d.maxHealth);
+  return d.stepOffS + fallS + clamp01(d.pMiss) * MISS_COST_S + damageCost(d.damage, d.maxHealth);
 }
 
 /** Standard normal CDF (Abramowitz and Stegun 7.1.26 erf, error under 1.5e-7). */
@@ -58,12 +77,14 @@ function phi(z: number): number {
   return z >= 0 ? 0.5 * (1 + erf) : 0.5 * (1 - erf);
 }
 /** P(|N(0, sigma)| <= half). */
-const within = (half: number, sigma: number): number => (sigma > 0 ? 2 * phi(half / sigma) - 1 : half >= 0 ? 1 : 0);
+const within = (half: number, sigma: number): number => (sigma > 0 ? 2 * phi(half / sigma) - 1 : half > 0 ? 1 : 0);
 
 export interface MissWindowIn {
   /** Width of the hold times that still land on the floor, ms (the window is centred on the planned hold). */
   holdWindowMs: number;
   sigmaHoldMs?: number;
+  /** Charge time in seconds that scales the default hold sigma (default 1.0). */
+  chargeSeconds?: number;
   /** Depth of the landing along the jump, metres (centred on the planned take-off error of zero). */
   landingDepthM: number;
   sigmaPosM?: number;
@@ -73,10 +94,17 @@ export interface MissWindowIn {
  * Falls as a window widens and rises as a sigma grows.
  */
 export function missRiskFromWindow(w: MissWindowIn): number {
-  const pHold = within(Math.max(0, w.holdWindowMs) / 2, w.sigmaHoldMs ?? SIGMA_HOLD_MS);
+  const pHold = within(Math.max(0, w.holdWindowMs) / 2, w.sigmaHoldMs ?? holdSigmaMs(w.chargeSeconds));
   const pPos = within(Math.max(0, w.landingDepthM) / 2, w.sigmaPosM ?? SIGMA_POS_M);
   return Math.min(1, Math.max(0, 1 - pHold * pPos));
 }
 
-/** The A* heuristic: the time to cover `horizDistM` flat out. Admissible when `maxHorizSpeedMps` is the fastest any leg moves horizontally. */
-export const heuristicS = (horizDistM: number, maxHorizSpeedMps: number): number => Math.max(0, horizDistM) / maxHorizSpeedMps;
+/**
+ * The A* heuristic: the time to cover `horizDistM` flat out; 0 when `maxHorizSpeedMps <= 0` (no information, still admissible).
+ * Admissible only under these preconditions:
+ *  - `maxHorizSpeedMps >= RUN_ANIM_SPEED * runRate`, the fastest any leg moves horizontally;
+ *  - a drop's step-off is at least 1/ln 20 s (about 0.334 s), the time the coast after a stop (distance v/ln 20) takes at that
+ *    speed, so a leg whose distance includes the coast still costs at least distance / vmax.
+ */
+export const heuristicS = (horizDistM: number, maxHorizSpeedMps: number): number =>
+  maxHorizSpeedMps > 0 ? Math.max(0, horizDistM) / maxHorizSpeedMps : 0;

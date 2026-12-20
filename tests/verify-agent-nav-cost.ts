@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DAMAGE_S_PER_HEALTH_FRACTION, DOOR_OPEN_S, DROP_STEP_OFF_S, MAX_DAMAGE_FRACTION, MISS_COST_S,
-  damageCost, doorCost, dropCost, heuristicS, jumpCost, missRiskFromWindow, walkCost,
+  damageCost, doorCost, holdSigmaMs, POWER_SLOP, dropCost, heuristicS, jumpCost, missRiskFromWindow, walkCost,
 } from '../packages/renderer/src/agent/navCost.ts';
 
 const RUN = 4;
@@ -58,6 +58,37 @@ describe('damageCost', () => {
   });
 });
 
+describe('guards', () => {
+  it('NaN damage is forbidden, not free', () => { expect(damageCost(NaN, 100)).toBe(Infinity); });
+  it('pMiss is clamped to [0, 1] in jumpCost and dropCost', () => {
+    expect(hop(2)).toBeCloseTo(hop(1), 9);
+    expect(hop(-1)).toBeCloseTo(hop(0), 9);
+    const d = (pMiss: number) => dropCost({ stepOffS: 0.4, heightM: 3, pMiss, damage: 0, maxHealth: 100 });
+    expect(d(5)).toBeCloseTo(d(1), 9);
+    expect(d(-5)).toBeCloseTo(d(0), 9);
+  });
+  it('walkCost is Infinity when it cannot move and has distance to go', () => {
+    expect(walkCost(5, 0)).toBe(Infinity);
+    expect(walkCost(5, -1)).toBe(Infinity);
+    expect(walkCost(0, 0)).toBe(0);
+  });
+  it('heuristicS is 0 when vmax <= 0', () => {
+    expect(heuristicS(10, 0)).toBe(0);
+    expect(heuristicS(10, -3)).toBe(0);
+  });
+  it('a zero sigma means the window is met only when it has width', () => {
+    expect(missRiskFromWindow({ holdWindowMs: 0, sigmaHoldMs: 0, landingDepthM: 1, sigmaPosM: 0 })).toBe(1);
+    expect(missRiskFromWindow({ holdWindowMs: 100, sigmaHoldMs: 0, landingDepthM: 1, sigmaPosM: 0 })).toBe(0);
+    expect(missRiskFromWindow({ holdWindowMs: 100, sigmaHoldMs: -1, landingDepthM: 1, sigmaPosM: 0.1 })).toBeLessThan(1e-6);
+  });
+  it('the hold sigma is POWER_SLOP of the charge time, default 1 s', () => {
+    expect(holdSigmaMs()).toBeCloseTo(POWER_SLOP * 1000, 9);
+    expect(holdSigmaMs(0.4)).toBeCloseTo(20, 9);
+    const a = { holdWindowMs: 60, landingDepthM: 1000 };
+    expect(missRiskFromWindow({ ...a, chargeSeconds: 0.4 })).toBeCloseTo(missRiskFromWindow({ ...a, sigmaHoldMs: 20 }), 12);
+  });
+});
+
 describe('missRiskFromWindow', () => {
   const base = { holdWindowMs: 200, sigmaHoldMs: 50, landingDepthM: 1, sigmaPosM: 0.15 };
   it('is a probability, near 0 for a wide window and near 1 for a sliver', () => {
@@ -96,6 +127,16 @@ describe('heuristicS', () => {
       { d: 7, cost: jumpCost({ faceS: 0.4, holdMs: 800, flightS: 0.9, settleS: 0.3, pMiss: 0.1, damage: 5, maxHealth: 100 }) },
     ];
     for (const l of legs) expect(heuristicS(l.d, vmax)).toBeLessThanOrEqual(l.cost);
+  });
+  it('holds at vmax = 4 for a zero-risk jump and a drop whose distance includes the coast v / ln 20', () => {
+    const v = 4, coast = v / Math.log(20), coastS = 1 / Math.log(20);
+    const flight = 0.55;
+    const jump = jumpCost({ faceS: 0.2, holdMs: 100, flightS: flight, settleS: coastS, pMiss: 0, damage: 0, maxHealth: 100 });
+    expect(heuristicS(v * flight + coast, v)).toBeLessThanOrEqual(jump);
+    const fall = Math.sqrt((2 * 3) / 9.8);
+    const drop = dropCost({ stepOffS: DROP_STEP_OFF_S, heightM: 3, pMiss: 0, damage: 0, maxHealth: 100 });
+    expect(DROP_STEP_OFF_S).toBeGreaterThanOrEqual(coastS);
+    expect(heuristicS(v * fall + coast, v)).toBeLessThanOrEqual(drop);
   });
   it('is distance over speed and zero at the goal', () => {
     expect(heuristicS(20, 4)).toBe(5);
