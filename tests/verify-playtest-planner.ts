@@ -918,6 +918,14 @@ describe('playbook schema 2', () => {
     expect(playbookIssues(withV2({ items: { '7': [{ kind: 5 }, 'x', { kind: '' }] } }))).toHaveLength(3);
     expect(() => parsePlaybook(JSON.stringify(withV2({ items: { '7': [{}] } })))).toThrow(PlaybookError);
   });
+
+  it('a give source\'s optional `for` must be a positive integer (the handed item\'s wcid); absent is fine', () => {
+    expect(playbookIssues(withV2({ items: { '7': [{ kind: 'give', source: 5 }, { kind: 'give', source: 5, for: 11 }] } }))).toEqual([]);
+    for (const bad of ['11', 0, -3, 1.5, null]) {
+      expect(playbookIssues(withV2({ items: { '7': [{ kind: 'give', source: 5, for: bad }] } })), JSON.stringify(bad)).toEqual([expect.stringMatching(/items\.7\[0\]\.for: a positive integer/)]);
+    }
+    expect(playbookIssues(withV2({ items: { '7': [{ kind: 'create', source: 5, for: 'x' }] } }))).toEqual([]);   // only a give source carries `for`
+  });
 });
 
 describe('travel and pickups', () => {

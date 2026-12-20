@@ -8,7 +8,7 @@
  *    ASSUMED, so the consumer step starts with `assert item <reward> >=1` and the step that earned it is not cut short on the strength of it alone;
  *  - an NPC with SEVERAL (GIVER below, the HauntedMansion Greelving shape): no hand-in earns any of them, and the gap names the missing mapping;
  *  - a give source that names its hand-in (`{ kind: 'give', source, for }`, MAPPED below): the item is earned by a hand-in of exactly that item to that NPC, and by
- *    no other; a source without `for` keeps the rules above;
+ *    no other; a source without `for` keeps the SOLO rule only when it is the NPC's one and only give-only item (a plain item beside a mapped one earns nothing);
  *  - without a hand-in, after a hand-in to somebody else, after only a talk or a Refuse writer, it is still a gap;
  *  - a wrapped step stops planning the rest of an allOf only on CERTAIN satisfaction: its own done condition is an anyOf, or holds from items seen to arrive.
  * Pure: no browser, no shard; the fixture is a made-up playbook.
@@ -237,6 +237,13 @@ describe('a give source that names its hand-in: the item is earned by exactly th
     expect(stepOf(p, 'b').note).toContain(`only given by npc ${GIVER} for a hand-in of item ${KEY2} or item ${KEY3}`);
   });
 
+  it('the assert before a mapped reward is marked, so a miss can say the NPC\'s branch may be level/skill gated; an unmapped reward\'s assert is not', () => {
+    const mapped = stepOf(planG(pbMapped([guideOf('G', [handIn('t', KEY, GIVER), step('a', { hasItem: REWARD })])])), 'a');
+    expect(mapped.actions[0]).toEqual({ kind: 'shard', verb: assertOf(REWARD).replace('shard ', ''), mappedReward: true });
+    const plain = stepOf(planG(pbMapped([guideOf('G', [handIn('t', KEY, SOLO), step('a', { hasItem: SOLO_REWARD })])])), 'a');
+    expect(plain.actions[0]).toEqual({ kind: 'shard', verb: assertOf(SOLO_REWARD).replace('shard ', '') });
+  });
+
   it('the hand-in picks the reward: KEY2 earns REWARD_B and not REWARD; KEY3 earns REWARD_B too', () => {
     const mk = (handed: number, needs: number): Playbook => pbMapped([guideOf('G', [handIn('t', handed, GIVER), step('use', { hasItem: needs })])]);
     expect(modeOf(mk(KEY2, REWARD_B), 'use')).toBe('real');
@@ -267,15 +274,30 @@ describe('a give source that names its hand-in: the item is earned by exactly th
     expect(modeOf(pbMapped([guideOf('G', [step('talk', { talk: GIVER }, { npc: GIVER }), use])]), 'use')).toBe('gap');
   });
 
-  it('the unmapped source keeps the single-reward fallback: REWARD_C is the NPC\'s only unmapped item, so any hand-in to it earns REWARD_C', () => {
-    const pb = pbMapped([guideOf('G', [handIn('t', KEY2, GIVER), step('c', { hasItem: REWARD_C })])]);
-    expect(modeOf(pb, 'c')).toBe('real');
-    // two unmapped items: neither is credited (the several-items rule), though the mapped one still is
+  it('the plain source keeps the single-reward fallback only for an NPC whose ONLY give-only item it is', () => {
+    const solo = pbMapped([guideOf('G', [handIn('t', KEY2, SOLO), step('c', { hasItem: SOLO_REWARD })])]);
+    expect(modeOf(solo, 'c')).toBe('real');
+    // the same NPC with a plain item (REWARD_C) beside mapped ones (REWARD, REWARD_B): an unrelated hand-in (KEY2, which earns REWARD_B) does NOT earn the plain one
+    const mixed = pbMapped([guideOf('G', [handIn('t', KEY2, GIVER), step('c', { hasItem: REWARD_C })])]);
+    expect(modeOf(mixed, 'c')).toBe('gap');
+    expect(stepOf(planG(mixed), 'c').note).toContain('gives 3 such items');
+    expect(stepOf(planG(mixed), 'c').note).toContain('no hand-in-to-reward mapping for this one');
+    // ...while the mapped item that hand-in does earn is still credited
+    expect(modeOf(pbMapped([guideOf('G', [handIn('t', KEY2, GIVER), step('b', { hasItem: REWARD_B })])]), 'b')).toBe('real');
+    // two plain items: neither is credited (the several-items rule), though the mapped one still is
     const two = pbMapped([guideOf('G', [handIn('t', KEY, GIVER), step('a', { hasItem: REWARD }), step('c', { hasItem: REWARD_C })])]);
     two.items![String(REWARD_B)] = [givenBy(GIVER)];
     expect(modeOf(two, 'a')).toBe('real');
     expect(modeOf(two, 'c')).toBe('gap');
-    expect(stepOf(planG(two), 'c').note).toContain('gives 2 such items');
+  });
+
+  it('an item with a mapped AND a plain source is not a lone plain item: no fallback credit from an unrelated hand-in', () => {
+    const pb = pbMapped([guideOf('G', [handIn('t', KEY2, SOLO), step('c', { hasItem: SOLO_REWARD })])]);
+    pb.items![String(SOLO_REWARD)] = [givenBy(SOLO), forItem(SOLO, KEY)];
+    expect(modeOf(pb, 'c')).toBe('gap');
+    const right = pbMapped([guideOf('G', [handIn('t', KEY, SOLO), step('c', { hasItem: SOLO_REWARD })])]);
+    right.items![String(SOLO_REWARD)] = [givenBy(SOLO), forItem(SOLO, KEY)];
+    expect(modeOf(right, 'c')).toBe('real');
   });
 
   it('a mapped credit counts like the fallback one: an anyOf done condition is met by it, so the second exchange is not planned', () => {

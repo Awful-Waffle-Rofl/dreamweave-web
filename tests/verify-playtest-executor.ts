@@ -391,6 +391,13 @@ describe('classification', () => {
       expect(r.w.sent.filter((l) => l === 'assert item 802 >=1').length).toBeGreaterThan(3);
     });
 
+    it('a miss on a MAPPED reward (the planner marks the assert) adds that the NPC\'s branch may be gated by level/skill; an unmapped one keeps the exact old reason', async () => {
+      const mapped: Plan = planOf([stepOf('s0', [{ kind: 'shard', verb: 'assert item 802 >=1', mappedReward: true }, use(1, 'A')])]);
+      const rec = await runBatch([mapped], rig().ports, { playbookSha: SHA, retries: 1 }).then((o) => o.guides[0]);
+      expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data', failure: { step: 's0' } });
+      expect(rec.failure?.reason).toBe("planner assumed npc reward 802 after a hand-in; it did not arrive (may be gated by level/skill on the NPC's branch)");
+    });
+
     it('control: a plain shard verb that is not an assert item keeps the old single call', async () => {
       const r = rig();
       await guideOf(r, planOf([stepOf('s0', [shard('track G'), use(1, 'A')])]));

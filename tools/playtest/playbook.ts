@@ -375,6 +375,7 @@ export function playbookIssues(v: unknown): string[] {
       if (!Array.isArray(list)) { out.push(`items.${wcid}: an array of sources is required`); continue; }
       list.forEach((src, i) => {
         if (!isObj(src) || typeof src.kind !== 'string' || src.kind === '') out.push(`items.${wcid}[${i}]: a source must be an object with a string kind`);
+        else if (src.kind === 'give' && src.for !== undefined && !isPosInt(src.for)) out.push(`items.${wcid}[${i}].for: a positive integer (the handed item's wcid) is required`);
       });
     }
   }
