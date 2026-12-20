@@ -4,6 +4,7 @@
  * difference, an unconsumed one as no difference, and the switch the run makes must be the one the page has IN FORCE.
  */
 import { describe, expect, it } from 'vitest';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
