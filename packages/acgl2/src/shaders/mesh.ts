@@ -87,7 +87,6 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   vec3 lit = pxSurfaceLight(gn, pxShadingNormal(gn), u_ambient.w, v_dif, u_look.y, v_rel);
 ` : ''}  if (u_lightCount.z > 0) lit += ${pxLinear(p) ? 'glowLightLinear' : 'glowLight'}(v_rel, ${p.pixelLight ? 'gn' : 'normalize(v_nrm)'}); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp (after the discard: a clipped fragment pays nothing)
 ${bumpOn(p) ? '  if (bon) lit += bpSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf); // F1b: the specular of the sun and the glow lights, tinted by the albedo like the rest of the lit sum\n' : ''}  bool additive = mod(s1.w, 2.0) >= 1.0;
-  bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, u_look.y);

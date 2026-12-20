@@ -250,6 +250,15 @@ const frag = (list: ProgramSource[], name: string): string => list.find((x) => x
 const count = (s: string, re: RegExp): number => (s.match(re) ?? []).length;
 
 describe('the bump programs', () => {
+  it('no mesh program of any family, with or without the bump, declares `additive` twice (a redeclaration fails every program at link time: the merge of F1a review round did it once)', () => {
+    let seen = 0;
+    for (const p of [{ partsPerRow: 256, surfacesPerRow: 512 } as ShaderParams, { ...P_PX, bump: undefined }, { ...P_BOTH, bump: undefined }, P_PX, P_BOTH]) for (const list of lists(p)) for (const src of list) {
+      if (!/^mesh/.test(src.name) || src.name.startsWith('meshSh')) continue;
+      seen++;
+      expect(src.fragment.split('bool additive').length - 1, src.name).toBe(1);
+    }
+    expect(seen).toBeGreaterThan(20);
+  });
   it('every land, mesh and cell program of every variant carries the bump, keeps exactly one main, and (both keys) keeps the per-pixel linear path', () => {
     let seen = 0;
     for (const p of [P_BOTH, P_PX]) for (const list of lists(p)) for (const src of list) {
