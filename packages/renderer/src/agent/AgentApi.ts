@@ -15878,10 +15878,12 @@ export class AgentApi {
       ...(s.range !== undefined ? { range: s.range } : {}),
     }]));
     const caster = this.wieldedCaster();
+    // The wand's examined ints (its element) as vtMacro's items() reads them: without them weaponElement never sees the wand's element.
+    const casterData = caster ? this.itemData(caster.guid) : null;
     const v = this.host.self();
     const pick = casterAttackSpell({
-      spells, skills: this.skillList(), items: caster ? [{ guid: caster.guid, name: caster.name, equipped: true, ...(caster.itemType ? { itemType: caster.itemType } : {}) }] : [], itemNames: [],
-      wielded: { ...(caster ? { weapon: caster.name } : {}) }, settings: {}, families: this.combatFamilies.fam,
+      spells, skills: this.skillList(), items: caster ? [{ guid: caster.guid, name: caster.name, equipped: true, ...(caster.itemType ? { itemType: caster.itemType } : {}), ...(casterData ? { ints: casterData.int, floats: casterData.float } : {}) }] : [], itemNames: [],
+      wielded: { ...(caster ? { weapon: caster.name } : {}) }, settings: this.routine.profileSettings(), families: this.combatFamilies.fam,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(v ? { vitals: { health: v.health.current, maxHealth: v.health.max } } : {}),
     }, this.combatMonsterFor(guid));

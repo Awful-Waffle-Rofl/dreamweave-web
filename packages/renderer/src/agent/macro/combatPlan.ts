@@ -447,6 +447,12 @@ function setting(settings: Record<string, string | number | boolean>, name: stri
 }
 const numSetting = (s: CombatInput['settings'], name: string): number => { const v = setting(s, name); return typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : Number(v) || 0; };
 const boolSetting = (s: CombatInput['settings'], name: string): boolean => { const v = setting(s, name); return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v)); };
+/**
+ * DreamWeaveAlwaysArcs (inside `settings`), set by the auto-play profile only: a caster always casts a castable arc of the
+ * resolved element, whatever the bolt's level, UseArcs and ArcRange, and ahead of the streak finisher; a plain wand picks
+ * the element by its best castable arc. Hand-made VTank profiles never set it.
+ */
+const alwaysArcs = (input: CombatInput): boolean => boolSetting(input.settings, 'DreamWeaveAlwaysArcs');
 
 // ─── Targets ────────────────────────────────────────────────────────────────
 
@@ -792,10 +798,19 @@ function resolveElement(input: CombatInput, damage: number, weapon: PlanItem | u
   if (trained('Void Magic') && !trained('War Magic') && bestSpell(input, input.families.attack.nether?.bolt)) return 'nether';
   const facts = m ? input.monsterFacts?.(m.name) : undefined;
   const weak = facts?.weak ?? [];
+  // DreamWeaveAlwaysArcs: a caster with no element of its own takes the element whose best castable ARC does the most.
+  if (alwaysArcs(input) && (weaponKind(weapon) === 'caster' || !weapon)) {
+    const arcEl = strongestBolt(input, facts, 'arc');
+    if (arcEl) return arcEl;
+  }
   // Beyond VTank (WeighBoltsByDamage, on by default): a caster weighs each element by the bolt it can cast of it.
   if ((weaponKind(weapon) === 'caster' || !weapon) && weighBolts(input.settings)) {
     const best = strongestBolt(input, facts);
     if (best) return best;
+  }
+  // DreamWeaveAlwaysArcs, a table without multipliers (the weigh above cannot rank): the first element, weak list first, with a castable arc.
+  if (alwaysArcs(input) && (weaponKind(weapon) === 'caster' || !weapon)) {
+    for (const el of [...weak, ...UNLISTED_ORDER]) if (bestSpell(input, input.families.attack[el]?.arc)) return el;
   }
   for (const el of weak) if (canDeliver(input, el, weapon)) return el;
   for (const el of UNLISTED_ORDER) if (bestSpell(input, input.families.attack[el]?.bolt)) return el;
@@ -818,14 +833,14 @@ function weighBolts(settings: CombatInput['settings']): boolean {
   return true;
 }
 
-function strongestBolt(input: CombatInput, facts: MonsterFacts | undefined): CombatElement | null {
+function strongestBolt(input: CombatInput, facts: MonsterFacts | undefined, kind: 'bolt' | 'arc' = 'bolt'): CombatElement | null {
   // A damage list without its multipliers (an older table) can't be weighed: VTank's order decides.
   if (facts?.weak.length && !facts.resist) return null;
   const order = [...(facts?.weak ?? []), ...UNLISTED_ORDER.filter((el) => !facts?.weak.includes(el))];
   // A monster listed with nothing to prefer (weak '') or not listed takes every element alike.
   const mult = (el: CombatElement): number => facts?.resist?.[el] ?? 1;
   const options = order.flatMap((el) => {
-    const fam = input.families.attack[el]?.bolt;
+    const fam = input.families.attack[el]?.[kind];
     const s = bestSpell(input, fam);
     return s ? [{ el, s, mult: mult(el), dmg: fam?.damage?.get(s.id) }] : [];
   });
@@ -1271,6 +1286,12 @@ function planTarget(input: CombatInput, list: Candidate[], top: Candidate, each:
       const useArcs = numSetting(input.settings, 'UseArcs');
       const arcOk = useArcs === 3 || (useArcs === 2 && top.m.dist >= numSetting(input.settings, 'ArcRange'));
       const arc = arcOk ? bestSpell(input, fams.arc) : null;
+      // DreamWeaveAlwaysArcs: an arc that hits radiates to every nearby enemy, so it beats the streak finisher, the bolt's power, UseArcs and ArcRange.
+      const aoeArc = alwaysArcs(input) ? bestSpell(input, fams.arc) : null;
+      if (aoeArc) {
+        if (blocked) return BLOCKED;
+        return cast(input, aoeArc, top.m.guid, `arc (always) at ${top.m.name}`, true);
+      }
       if ((useStreak || arc || bolt) && blocked) return BLOCKED;
       if (useStreak && streak) return cast(input, streak, top.m.guid, on('A') ? `streak to finish ${top.m.name}` : `streak at ${top.m.name}`, true);
       // Arcs replace bolts when known at the best castable level (CHG 0.3.0.17).
