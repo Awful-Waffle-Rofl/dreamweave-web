@@ -204,7 +204,7 @@ describe('B and C: bodies that only stand in a corridor', () => {
 
   it('C: a walk that gives up with monsters beside it is not a topology cut: no portal hop (the nearest portal left the dungeon)', async () => {
     host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
-    host.add({ guid: PORTAL, name: 'Surface Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
+    host.add({ guid: PORTAL, name: 'Inner Courtyard Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
     // The walk's own stall rules are out of this test: a walk that stands still until the host's no-progress watch calls it, as the live one did.
     let walks = 0;
     api.walkTo = (async (_t: unknown, o?: { giveUp?: () => string | null }) => {
@@ -221,7 +221,7 @@ describe('B and C: bodies that only stand in a corridor', () => {
 
   it('F3 control: an NPC beside the give-up is a bystander: the host DOES try the portal (a Training Academy room full of NPCs is joined only by one)', async () => {
     host.add({ guid: QUARTER, name: 'Tumerok Quartermaster', itemType: 0x10, objectDescFlags: 0, x: 80, y: 21.1 });
-    host.add({ guid: PORTAL, name: 'Surface Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
+    host.add({ guid: PORTAL, name: 'Inner Courtyard Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
     let walks = 0; let msg = '';
     api.walkTo = (async (_t: unknown, o?: { giveUp?: () => string | null }) => {
       walks++;
@@ -235,7 +235,7 @@ describe('B and C: bodies that only stand in a corridor', () => {
   }, 60_000);
 
   it('C control: the same give-up with nothing beside it IS hoppable (the host tries the portal, so a second walk is asked for)', async () => {
-    host.add({ guid: PORTAL, name: 'Surface Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
+    host.add({ guid: PORTAL, name: 'Inner Courtyard Portal', itemType: 0x10, objectDescFlags: 0x40000, x: 80, y: 14 });
     let walks = 0;
     api.walkTo = (async (_t: unknown, o?: { giveUp?: () => string | null }) => {
       walks++;

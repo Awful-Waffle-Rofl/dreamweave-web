@@ -140,4 +140,36 @@ describe('strict stamp whose only writer is PickUp', () => {
     const pb = pbOf(guideOf([step('boss', { stamp: 'Q' })]), { [String(ITEM)]: [DROP] }, { writers: { q: [{ wcid: ITEM, trigger: 'PickUp', itemWcid: 5, itemName: null }] } });
     expect(stepOf(plan(pb), 'boss').mode).toBe('gap');
   });
+
+  // Catacombs of the Forgotten, 2026-12-20: `item` picked up the jitte for its stamp, then `return` planned `navto item` + `travel` + `pickUp` of the same item
+  // again, which failed "can't be picked up" because the pack already held it.
+  describe('an item an earlier step picked up is not picked up again by a later step', () => {
+    const NPC = 600;
+    const withNpc = (items: Record<string, ItemSource[]>): Playbook => pbOf(
+      guideOf([step('item', { stamp: 'Q' }), step('return', { handIn: ITEM, npc: NPC })]), items,
+      { writers: { q: [pickUp(ITEM)] }, carriers: { q: [ITEM] }, weenies: { [String(ITEM)]: { type: 1, name: 'Relic' }, [String(BOSS)]: { type: 10, name: 'Boss' }, [String(NPC)]: { type: 10, name: 'Warden' } } },
+    );
+    const pickUps = (s: PlannedStep): number => s.actions.filter((a) => a.kind === 'agent' && a.op === 'pickUp').length;
+    const walksToItem = (s: PlannedStep): string[] => lines(s).filter((l) => l.includes(`navto item ${ITEM}`));
+
+    it.each([['a placed carrier', PLACED], ['a generator-spawned carrier', GENERATED]])('%s: `item` picks it up, `return` has no pickUp and no navto of it', (_n, src) => {
+      const p = plan(withNpc({ [String(ITEM)]: [src] }));
+      const item = stepOf(p, 'item');
+      expect(pickUps(item)).toBe(1);
+      expect(walksToItem(item)).toHaveLength(1);
+      const ret = stepOf(p, 'return');
+      expect(pickUps(ret)).toBe(0);
+      expect(walksToItem(ret)).toEqual([]);
+      // the carrier is credited as ASSUMED: the later step asserts it is held (and fails by name if it is not) instead of relying on it
+      expect(ret.actions.find((a) => a.kind === 'shard' && a.verb === `assert item ${ITEM} >=1`)).toBeDefined();
+      // the hand-in itself is still planned
+      expect(ret.actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(true);
+    });
+
+    it('control: with no earlier acquiring step the hand-in step still picks the item up itself', () => {
+      const pb = pbOf(guideOf([step('return', { handIn: ITEM, npc: NPC })]), { [String(ITEM)]: [PLACED] },
+        { weenies: { [String(ITEM)]: { type: 1, name: 'Relic' }, [String(NPC)]: { type: 10, name: 'Warden' } } });
+      expect(pickUps(stepOf(plan(pb), 'return'))).toBe(1);
+    });
+  });
 });

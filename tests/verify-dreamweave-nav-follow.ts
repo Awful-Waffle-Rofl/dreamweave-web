@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { NavStore, type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import {
-  ARRIVE_M, CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, MAX_TRIES, TRAVEL_FAIL_REASONS, decideFollow, parseGem, parseRecall, portalName, stepKey, stepPoint,
+  ARRIVE_M, ELEVATED_GOAL_M, CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, MAX_TRIES, TRAVEL_FAIL_REASONS, decideFollow, parseGem, parseRecall, portalName, stepKey, stepPoint,
   type FollowAction, type FollowLast, type FollowMe,
 } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 
@@ -34,7 +34,7 @@ const routeState = (steps: NavStep[], current: number, indicator = 2): NavState 
 };
 const goldenAt = (current: number): NavState => routeState(GOLDEN.steps, current);
 const ME: FollowMe = { x: 60, y: 7 * 192 - 80, z: 0, realm: 1 };
-const decide = (state: NavState, over: Partial<{ indicator: number | null; me: FollowMe | null; last: FollowLast | null }> = {}): FollowAction =>
+const decide = (state: NavState, over: Partial<{ indicator: number | null; me: FollowMe | null; last: FollowLast | null; groundAt: (x: number, y: number) => number | null }> = {}): FollowAction =>
   decideFollow({ state, indicator: 2, me: ME, last: null, ...over });
 const last = (over: Partial<FollowLast>): FollowLast => ({ step: 1, action: 'usePortal', result: 'ok', tries: 1, waitedMs: 0, ...over });
 const clearedState = (reason: number, indicator = 2): NavState => {
@@ -154,7 +154,7 @@ describe('nav follow: failures the follower reports itself', () => {
 
   it('the reasons are a closed set that includes every one the follower can return', () => {
     expect(new Set(TRAVEL_FAIL_REASONS).size).toBe(TRAVEL_FAIL_REASONS.length);
-    for (const r of ['noroute', 'otherrealm', 'stuck', 'timeout', 'portal', 'missing-item', 'unknown-step', 'cancelled']) expect(TRAVEL_FAIL_REASONS).toContain(r);
+    for (const r of ['noroute', 'otherrealm', 'stuck', 'no-advance', 'elevated-goal', 'timeout', 'portal', 'missing-item', 'unknown-step', 'cancelled']) expect(TRAVEL_FAIL_REASONS).toContain(r);
   });
 });
 
@@ -166,12 +166,12 @@ describe('nav follow: after an action was tried', () => {
     expect(failedReason(decide(s, { last: last({ waitedMs: CONFIRM_JUMP_MS, tries: MAX_TRIES }) }))).toBe('portal');
   });
 
-  it('a walk that reported ok waits for Cleared/Arrived; the server never saying so is stuck after the retry', () => {
+  it('a walk that reported ok waits for Cleared/Arrived; the server never saying so is no-advance after the retry (not stuck: the walker did arrive)', () => {
     const s = goldenAt(2);
     const w = (o: Partial<FollowLast>): FollowLast => last({ step: 2, action: 'walk', ...o });
     expect(decide(s, { last: w({ waitedMs: 10 }) })).toEqual({ kind: 'wait', why: 'confirm-arrival' });
     expect(decide(s, { last: w({ waitedMs: CONFIRM_ARRIVE_MS }) }).kind).toBe('walk');
-    expect(failedReason(decide(s, { last: w({ waitedMs: CONFIRM_ARRIVE_MS, tries: MAX_TRIES }) }))).toBe('stuck');
+    expect(failedReason(decide(s, { last: w({ waitedMs: CONFIRM_ARRIVE_MS, tries: MAX_TRIES }) }))).toBe('no-advance');
   });
 
   it('a refused or stuck attempt is retried once, then ends the trip', () => {
@@ -181,6 +181,12 @@ describe('nav follow: after an action was tried', () => {
     const w = goldenAt(2);
     expect(failedReason(decide(w, { last: last({ step: 2, action: 'walk', result: 'stuck', tries: 2 }) }))).toBe('stuck');
     expect(failedReason(decide(w, { last: last({ step: 2, action: 'walk', result: 'timeout', tries: 2 }) }))).toBe('timeout');
+  });
+
+  it('a walk whose goal is at a height it found no way to ends at once as elevated-goal, with no second walk and not as stuck', () => {
+    const s = goldenAt(2);
+    expect(failedReason(decide(s, { last: last({ step: 2, action: 'walk', result: 'elevated' }) }))).toBe('elevated-goal');
+    expect(failedReason(decide(s, { last: last({ step: 2, action: 'walk', result: 'stuck', tries: 2 }) }))).toBe('stuck');
   });
 
   it('attacked ends a walk at once (a player decides what to do)', () => {
@@ -209,5 +215,36 @@ describe('nav follow: after an action was tried', () => {
   it('a record for another step or another kind of action is ignored', () => {
     expect(decide(goldenAt(1), { last: last({ step: 0, result: 'refused', tries: 2 }) }).kind).toBe('usePortal');
     expect(decide(goldenAt(1), { last: last({ action: 'talk', result: 'refused', tries: 2 }) }).kind).toBe('usePortal');
+  });
+});
+
+describe('nav follow: a step at a height of its own carries it (elevated)', () => {
+  // The golden Walk step is on the ground by its own number (z 12); the terrain under it is given.
+  const at = stepPoint(WALK);
+  it('a walk to a step far above the terrain under it carries z; the same step at ground height does not', () => {
+    const roof = decide(goldenAt(2), { groundAt: () => at.z - 15 });
+    expect(roof).toMatchObject({ kind: 'walk', elevated: true, point: { z: at.z } });
+    const ground = decide(goldenAt(2), { groundAt: () => at.z });
+    expect(ground).toMatchObject({ kind: 'walk', elevated: false });
+  });
+
+  it('asks the terrain under the STEP\'s own x,y (global metres), and a step ELEVATED_GOAL_M off counts, one just under does not', () => {
+    const asked: Array<[number, number]> = [];
+    decide(goldenAt(2), { groundAt: (x, y) => { asked.push([x, y]); return at.z; } });
+    expect(asked).toEqual([[at.x, at.y]]);
+    expect(decide(goldenAt(2), { groundAt: () => at.z - ELEVATED_GOAL_M })).toMatchObject({ elevated: true });
+    expect(decide(goldenAt(2), { groundAt: () => at.z - ELEVATED_GOAL_M + 0.01 })).toMatchObject({ elevated: false });
+  });
+
+  it('an indoor step (a room above or under the ground) is never elevated, however far the terrain is from its height', () => {
+    const upstairs: NavStep = { ...WALK, flags: WALK.flags | NavStepFlag.Indoor };
+    expect(decide(routeState([upstairs], 0), { groundAt: () => at.z - 15 })).toMatchObject({ kind: 'walk', indoor: true, elevated: false });
+    const room: NavStep = { ...WALK, cell: (WALK.cell & 0xffff0000) | 0x0105 };
+    expect(decide(routeState([room], 0), { groundAt: () => at.z + 15 })).toMatchObject({ kind: 'walk', indoor: true, elevated: false });
+  });
+
+  it('a host that cannot say (no terrain, or null under the point) says nothing is elevated', () => {
+    expect(decide(goldenAt(2))).toMatchObject({ kind: 'walk', elevated: false });
+    expect(decide(goldenAt(2), { groundAt: () => null })).toMatchObject({ kind: 'walk', elevated: false });
   });
 });

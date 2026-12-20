@@ -861,7 +861,10 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
     const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
     if (ctx.opts.strict) {
       const carrier = pickCarrier(ctx.pb, name, (w) => !hasGeneratedSource(ctx.pb, w) && acquire(ctx, w).actions.some((a) => a.kind === 'fightLoot'));
-      if (carrier !== null) return leaf('real', strictPickup(ctx, carrier, name), notes, true, [stampEffect(name)]);
+      // `assumed`: the pack is not read here, so a later step that relies on the carrier asserts it is held first (and fails by name if it is not).
+      // The pickup leaves the carrier in the pack: a later step that hands it in (or wants it) must not walk to the ground item and pick it up a second time
+      // (Catacombs of the Forgotten, 2026-12-20: `return` re-planned `navto item` + `pickUp` of the jitte the `item` step already held, "can't be picked up").
+      if (carrier !== null) return leaf('real', strictPickup(ctx, carrier, name), notes, true, [stampEffect(name), { kind: 'item', wcid: carrier, n: 1, consumed: false, ifMissing: true, assumed: true }]);
       const looted = pickupStampLeaf(ctx, name);
       if (looted !== null) return looted;
       return leaf('gap', [], [...notes, `stamp ${name}: no writer or carrier a player can use (strict plans never stamp)`]);

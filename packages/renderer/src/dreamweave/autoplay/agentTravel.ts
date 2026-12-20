@@ -13,7 +13,8 @@
 import type { AgentApi } from '../../agent/AgentApi.js';
 import type { NavState } from '../nav/navStore.js';
 import type { NavSendEvent } from '../nav/navFeed.js';
-import { NavClearReason } from '../nav/navWire.js';
+import { NavClearReason, NavStepKind } from '../nav/navWire.js';
+import { stepPoint } from '../nav/navFollow.js';
 import { TravelController, type TravelHost, type TravelOutcome } from './travelController.js';
 import { createAgentTravelHost } from './travelHost.js';
 
@@ -28,6 +29,9 @@ export interface AgentTravelNav {
   };
 }
 
+/** A nav Portal step names the portal standing within this of it (metres, 3D). */
+export const PORTAL_STEP_MATCH_M = 6;
+
 /** How often a trip's trace samples the character's position (ms). */
 export const TRACE_POSITION_MS = 500;
 
@@ -36,9 +40,11 @@ export const TRACE_POSITION_MS = 500;
  *  - `trip`: `start` (indicator, budget, the nav state held) and `end` (the outcome).
  *  - `pos`: where the character is (`cell` hex, global metres), about every TRACE_POSITION_MS; `none` when the page cannot say.
  *  - `nav`: the nav store changed: `kind` of the new state, its `indicator`, `step` (0-based) of `total` for a route, `reason` (the clear reason's name) for a cleared one.
+ *    A route also says what its current step is: `label`, `stepKind` (walk/portal/talk/recall/gem), `cell` (hex), the step's `point` (global metres) and `toCell` (hex, 0 for a walk).
+ *  - `use`: one use of a portal (routeNodes runUseStep) or its walk-in: `portal` (name) and `guid`, `ev` (`use` or `walk-in`), the server's `reply` text, `distM` (3D, to the portal) and whether portal space began.
  *  - `send`: a Start, Stop or Subscribe the nav feed was asked to send, by `from` (travel, questDirections, questsPinsPanel, ...); `sent` false means it was refused (`why`).
  */
-export interface TravelTraceEvent { k: 'trip' | 'pos' | 'nav' | 'send'; ms: number; [field: string]: unknown }
+export interface TravelTraceEvent { k: 'trip' | 'pos' | 'nav' | 'send' | 'use'; ms: number; [field: string]: unknown }
 
 export interface AgentTravelOptions {
   /**
@@ -71,8 +77,18 @@ export interface AgentTravelDeps {
   publishRunning?(running: () => boolean): void;
   /** Receives the trip's trace events (see TravelTraceEvent); absent: nothing is traced. */
   trace?(ev: TravelTraceEvent): void;
-  /** A host other than the agent runtime's (tests). */
-  makeHost?(api: AgentApi): TravelHost;
+  /**
+   * A host other than the agent runtime's (tests). `hooks` are what the default host is given: `trace` puts a `use` event into the running trip's trace
+   * and `portalLanding` reads where a portal lands from the nav route's own portal steps.
+   */
+  makeHost?(api: AgentApi, hooks: AgentTravelHostHooks): TravelHost;
+}
+
+export interface AgentTravelHostHooks {
+  trace(ev: { k: 'use'; [field: string]: unknown }): void;
+  portalLanding(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }, peers: Array<{ guid: number; at: { x: number; y: number; z: number } }>): number | null;
+  /** The current trip's number (a new one for every trip): what a hop learns about a portal is forgotten when it changes. */
+  tripEpoch(): number;
 }
 
 export type AgentTravelFn = (indicator?: number, opts?: AgentTravelOptions) => Promise<TravelOutcome>;
@@ -99,7 +115,15 @@ const r2 = (n: number): number => Math.round(n * 100) / 100;
 /** What the nav store holds, as the fields a `nav` trace line carries. */
 function navFields(st: NavState): Record<string, unknown> {
   switch (st.kind) {
-    case 'route': return { kind: 'route', indicator: st.indicator, step: st.current, total: st.steps.length };
+    case 'route': {
+      const cur = st.steps[st.current];
+      const hex = (n: number): string => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+      const at = cur ? stepPoint(cur) : null;
+      return {
+        kind: 'route', indicator: st.indicator, step: st.current, total: st.steps.length,
+        ...(cur && at ? { label: cur.label, stepKind: NavStepKind[cur.kind]?.toLowerCase() ?? cur.kind, cell: hex(cur.cell), point: { x: r2(at.x), y: r2(at.y), z: r2(at.z) }, toCell: hex(cur.toCell) } : {}),
+      };
+    }
     case 'pending': return { kind: 'pending', indicator: st.indicator };
     case 'cleared': return { kind: 'cleared', indicator: st.indicator, reason: NavClearReason[st.reason] ?? st.reason };
     default: return { kind: st.kind };
@@ -107,7 +131,7 @@ function navFields(st: NavState): Record<string, unknown> {
 }
 
 /** Starts tracing one trip; the returned function ends it (cancels the sampler, unhooks, writes the `trip end` line). */
-function startTrace(d: AgentTravelDeps, nav: AgentTravelNav, emit: (ev: TravelTraceEvent) => void, now: () => number, after: (fn: () => void, ms: number) => () => void, indicator: number, budgetMs: number): (out: TravelOutcome | null) => void {
+function startTrace(d: AgentTravelDeps, nav: AgentTravelNav, emit: (ev: TravelTraceEvent) => void, now: () => number, after: (fn: () => void, ms: number) => () => void, indicator: number, budgetMs: number): ((out: TravelOutcome | null) => void) & { put: (ev: { k: TravelTraceEvent['k']; [field: string]: unknown }) => void } {
   const t0 = now();
   const put = (ev: { k: TravelTraceEvent['k']; [field: string]: unknown }): void => { try { emit({ ...ev, ms: Math.round(now() - t0) }); } catch { /* a trace must never break a trip */ } };
   const sample = (): void => {
@@ -126,7 +150,7 @@ function startTrace(d: AgentTravelDeps, nav: AgentTravelNav, emit: (ev: TravelTr
   const feed = nav.feed;
   const prevSend = feed.onSend ?? null;
   feed.onSend = (e) => { put({ k: 'send', op: e.op, from: e.from, ...(e.indicator !== null ? { indicator: e.indicator } : {}), sent: e.sent, ...(e.why ? { why: e.why } : {}) }); prevSend?.(e); };
-  return (out) => {
+  const end = (out: TravelOutcome | null): void => {
     live = false;
     cancelSample();
     unsub();
@@ -134,6 +158,7 @@ function startTrace(d: AgentTravelDeps, nav: AgentTravelNav, emit: (ev: TravelTr
     sample();
     put(out ? { k: 'trip', ev: 'end', result: out.result, reason: out.reason, stepsDone: out.stepsDone, detail: out.detail.slice(0, 200) } : { k: 'trip', ev: 'end', result: 'threw' });
   };
+  return Object.assign(end, { put });
 }
 
 const failed = (detail: string): TravelOutcome => ({ result: 'failed', reason: 'noroute', stepsDone: 0, elapsedMs: 0, lastStep: null, detail });
@@ -143,11 +168,33 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
   const after = d.after ?? defaultAfter;
   // One controller per nav store: its Start throttle (START_GAP_MS) is per controller, and a re-login builds a new store.
   let held: { store: AgentTravelNav['store']; controller: TravelController } | null = null;
+  // The running trip's trace, for the host's use events (a trip at a time: the controller refuses a second).
+  let tripPut: ((ev: { k: TravelTraceEvent['k']; [field: string]: unknown }) => void) | null = null;
+  let epoch = 0;
+  // The landing cell of a portal the nav route itself names: a Portal step belongs to the ONE portal in view nearest it (within PORTAL_STEP_MATCH_M), and
+  // says where it leads. A neighbour of that portal gets no landing (null: unknown), never its neighbour's.
+  const portalLanding = (nav: AgentTravelNav) => (p: { guid: number; name: string }, at: { x: number; y: number; z: number }, peers: Array<{ guid: number; at: { x: number; y: number; z: number } }>): number | null => {
+    const st = nav.store.state;
+    if (st.kind !== 'route') return null;
+    const dist3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+    let best: { d: number; to: number } | null = null;
+    for (const s of st.steps) {
+      if (s.kind !== NavStepKind.Portal || s.toCell === 0) continue;
+      const sp = stepPoint(s);
+      const d = dist3(sp, at);
+      if (d > PORTAL_STEP_MATCH_M) continue;
+      // Is another portal in view nearer this step (ties go to the lower guid)? Then the step is that portal's.
+      if (peers.some((o) => o.guid !== p.guid && (dist3(sp, o.at) < d || (dist3(sp, o.at) === d && o.guid < p.guid)))) continue;
+      if (best === null || d < best.d) best = { d, to: s.toCell >>> 0 };
+    }
+    return best?.to ?? null;
+  };
+
   const controllerFor = (nav: AgentTravelNav): TravelController => {
     if (held !== null && held.store === nav.store) return held.controller;
     const controller = new TravelController({
       store: nav.store,
-      host: (d.makeHost ?? ((api) => createAgentTravelHost(api, { runPastAttackers: true })))(d.api),
+      host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, trace: (ev) => { tripPut?.(ev); } }),
       now, after,
       startRoute: (i) => nav.feed.startNav(i, 'travel'),
       stopRoute: () => { nav.feed.stopNav('travel'); },
@@ -179,6 +226,8 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     let expired = false;
     const cancelTimer = after(() => { expired = true; controller.cancel(); }, budget);
     const endTrace = d.trace ? startTrace(d, nav, d.trace, now, after, indicator, budget) : null;
+    tripPut = endTrace ? endTrace.put : null;
+    epoch++;
     let final: TravelOutcome | null = null;
     try {
       const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
@@ -188,6 +237,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       return final;
     } finally {
       cancelTimer();
+      tripPut = null;
       endTrace?.(final);
     }
   }
