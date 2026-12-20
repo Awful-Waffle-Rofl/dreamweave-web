@@ -19275,6 +19275,8 @@ async function main() {
         cell: live ? live.cell : o.position ? o.position.landblock >>> 0 : null,
         x: live ? live.x : o.position?.x ?? 0, y: live ? live.y : o.position?.y ?? 0, z: live ? live.z : o.position?.z ?? 0,
         level: o.level || undefined, stack: o.stackSize || undefined,
+        // Its weenie class id, from the public description: a playtest plan names its target by it (several objects share a name).
+        wcid: o.weenieClassId || undefined,
         wielderId: o.wielderId || undefined, containerId: (o as { containerId?: number }).containerId || undefined,
         palettes: o.subPalettes?.map((p) => ({ id: p.paletteId >>> 0, offset: p.offset, length: p.length })),
         physicsState: o.physicsState,

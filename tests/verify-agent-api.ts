@@ -76,6 +76,16 @@ describe('AgentApi', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it('observe lists an object\'s weenie class id as nearby[].wcid, and leaves the key off when the host has none', () => {
+    host.add({ guid: 0x80000011, name: 'Warden', itemType: 0x10, wcid: 42124, x: 75, y: 20 });
+    host.add({ guid: 0x80000012, name: 'Warden', itemType: 0x10, x: 76, y: 20 });
+    const near = api.observe().nearby;
+    expect(near.find((o) => o.guid === 0x80000011)?.wcid).toBe(42124);
+    const bare = near.find((o) => o.guid === 0x80000012)!;
+    expect(bare).toBeDefined();
+    expect('wcid' in bare).toBe(false);
+  });
+
   it('observes nearby objects nearest first, relative to facing, skipping carried ones', () => {
     host.add({ guid: 0x80000001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 30 }); // 10 m north
     host.add({ guid: 0x80000002, name: 'Town Crier', itemType: 0x10, x: 75, y: 20 }); // 5 m west

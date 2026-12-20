@@ -16,6 +16,7 @@ import type { Guide, Playbook } from '../tools/playtest/playbook.ts';
 import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { buildReport, computeTotals, renderSummary, writeReport, type GuideRecord } from '../tools/playtest/report.ts';
 import type { PageEvidence } from '../tools/playtest/evidence.ts';
+import { objectsOf } from '../tools/playtest/session.ts';
 import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 
 const SHA = '0123456789abcdef';
@@ -127,6 +128,8 @@ class Agent {
   loots: Array<{ container: number; match: string }> = [];
   loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => { this.calls.push(`loot ${container.toString(16)} ${match}`); this.loots.push({ container, match }); return { ok: true, taken: [] }; };
   scene = async (): Promise<null> => null;
+  /** The page's object list (AgentPort.objectsNear). Undefined unless a test sets it: a port without it resolves by name, as before. */
+  objectsNear?: () => Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dz?: number; dying?: boolean }> | undefined>;
   equip = async (): Promise<{ ok: boolean; text: string }> => ({ ok: true, text: 'wielded' });
   characterSheet = async (): Promise<string> => '';
   /** What `travel` answers: ok, or a typed failure reason. */
@@ -2104,5 +2107,207 @@ describe('attempt evidence: records.json, console.txt and travel-trace.jsonl at 
     (r2.w as { drainChat?: unknown }).drainChat = undefined;
     expect((await guideOf(r2, planOf([stepOf('s0', [use(1, 'A')])]))).result).toBe('fail');
     expect(r2.dumps).toHaveLength(1);
+  });
+});
+
+describe('an action that names its target by wcid aims at that object, not at the nearest of its name', () => {
+  // The FacilityHub case: three NPCs named Warden within 6 m of each other; the plan's target is the FARTHEST of them (wcid 42124).
+  const WARDEN = 'Warden';
+  const world = (extra: Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dz?: number; dying?: boolean }> = []) => [
+    { guid: 0x80001001, name: WARDEN, kind: 'npc', wcid: 42122, dist: 2.1 },
+    { guid: 0x80001002, name: WARDEN, kind: 'npc', wcid: 42123, dist: 4.0 },
+    { guid: 0x80001003, name: WARDEN, kind: 'npc', wcid: 42124, dist: 5.8 },
+    ...extra,
+  ];
+  const handIn = (wcid: number): Action => ({ kind: 'agent', op: 'give', target: { wcid, name: WARDEN }, item: { wcid: 84, name: 'Orb' } });
+
+  /** A name resolves to the NEAREST of that name (AgentApi.resolve's rule); a `#guid` to that object. The step is done only when the wcid-42124 Warden was the recipient. */
+  function nameBlindWorld(r: Rig, list: ReturnType<typeof world> | null): void {
+    if (list !== null) r.agent.objectsNear = async () => list;
+    r.w.required = ['s0'];
+    r.agent.onAct = (_k, name) => {
+      const to = name.split('>')[1] ?? name;
+      const hit = to.startsWith('#') ? (list ?? []).find((o) => o.guid === parseInt(to.slice(1), 16)) : [...(list ?? [])].filter((o) => o.name === to).sort((a, b) => a.dist - b.dist)[0];
+      if (hit === undefined || hit.wcid === 42124 || list === null) r.w.done.add('s0');
+    };
+  }
+
+  it('MAIN: three same-named Wardens, the target wcid is the farthest: walk and give go to its guid, and the trace says by wcid', async () => {
+    const r = rig();
+    nameBlindWorld(r, world());
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80001003', 'give Orb>#80001003']);
+    expect(rec.result).toBe('pass');
+    const trace = rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '));
+    expect(trace).toBeDefined();
+    expect(trace).toContain('#80001003');
+    expect(trace).toContain('wcid=42124');
+    expect(trace).toContain('"Warden"');
+    expect(trace).toContain('5.8 m');
+    expect(trace).toContain('by wcid');
+    expect(trace).not.toContain('fallback');
+  });
+
+  it('MAIN, use: a walkUse of the farthest wcid goes to its guid too', async () => {
+    const r = rig();
+    nameBlindWorld(r, world());
+    const rec = await runPlan(planOf([stepOf('s0', [use(42124, WARDEN)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80001003', 'use #80001003']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('use -> '))).toContain('by wcid');
+  });
+
+  it('the nearest of several objects with the SAME wcid wins, and a dying one is passed over for a live one', async () => {
+    const r = rig();
+    nameBlindWorld(r, world([{ guid: 0x80001009, name: WARDEN, kind: 'npc', wcid: 42124, dist: 3.0, dying: true }, { guid: 0x8000100a, name: WARDEN, kind: 'npc', wcid: 42124, dist: 9.5 }]));
+    await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80001003', 'give Orb>#80001003']);
+  });
+
+  it('CONTROL name fallback: no visible object has the wcid -> the name is used, and the trace says so', async () => {
+    const r = rig();
+    nameBlindWorld(r, world());
+    r.w.done.add('s0'); // the name-blind act cannot tell; this control reads the calls and the trace, not the verdict
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(99999)])], {}), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls.slice(0, 2)).toEqual(['walk Warden', 'give Orb>Warden']);
+    const trace = rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '));
+    expect(trace).toContain('by name fallback');
+    expect(trace).toContain('no visible object has wcid 99999');
+    expect(trace).toContain('wcid=99999');
+  });
+
+  it('CONTROL no wcid on the plan (0) behaves as before: by name, no list asked, the trace says the plan carries none', async () => {
+    const r = rig();
+    let asked = 0;
+    nameBlindWorld(r, world());
+    const list = r.agent.objectsNear!;
+    r.agent.objectsNear = async () => { asked++; return list(); };
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(0)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(asked).toBe(0);
+    expect(r.agent.calls.slice(0, 2)).toEqual(['walk Warden', 'give Orb>Warden']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('the plan carries no wcid');
+  });
+
+  it('CONTROL a port that cannot list objects (an older page) behaves as before', async () => {
+    const r = rig();
+    nameBlindWorld(r, null);
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(rec.result).toBe('pass');
+    expect(r.agent.calls).toEqual(['walk Warden', 'give Orb>Warden']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('the port cannot list objects');
+  });
+
+  it('a wcid out of view before the walk is resolved after it: the walk goes by name, the give by guid', async () => {
+    const r = rig();
+    let walked = false;
+    const visible = world();
+    nameBlindWorld(r, visible);
+    r.agent.objectsNear = async () => (walked ? visible : visible.filter((o) => o.wcid !== 42124));
+    const walkTo = r.agent.walkTo;
+    r.agent.walkTo = async (t: string) => { const a = await walkTo(t); walked = true; return a; };
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk Warden', 'give Orb>#80001003']);
+    expect(rec.result).toBe('pass');
+  });
+
+  it('a list that throws is data, not a failure: the name is used and the trace carries the error', async () => {
+    const r = rig();
+    nameBlindWorld(r, world());
+    r.agent.objectsNear = async () => { throw new Error('observe unavailable'); };
+    r.w.done.add('s0');
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls.slice(0, 2)).toEqual(['walk Warden', 'give Orb>Warden']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('observe unavailable');
+  });
+
+  const walkFlag = (r: Rig): { walked: () => boolean } => {
+    let walked = false;
+    const walkTo = r.agent.walkTo;
+    r.agent.walkTo = async (t: string) => { const a = await walkTo(t); walked = true; return a; };
+    return { walked: () => walked };
+  };
+
+  it('F2: the post-walk list is empty: the step still acts on the pre-walk guid, and the trace says it was kept', async () => {
+    const r = rig();
+    const visible = world();
+    nameBlindWorld(r, visible);
+    const f = walkFlag(r);
+    r.agent.objectsNear = async () => (f.walked() ? [] : visible);
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80001003', 'give Orb>#80001003']);
+    expect(rec.result).toBe('pass');
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('kept pre-walk guid');
+  });
+
+  it('F3: a nearer object of the same wcid appears after the walk: the step still acts on the one it walked to', async () => {
+    const r = rig();
+    const before = world();
+    const after = world([{ guid: 0x8000100b, name: WARDEN, kind: 'npc', wcid: 42124, dist: 0.5 }]);
+    nameBlindWorld(r, after);
+    const f = walkFlag(r);
+    r.agent.objectsNear = async () => (f.walked() ? after : before);
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80001003', 'give Orb>#80001003']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('kept pre-walk guid');
+  });
+
+  it('F2 control: the walked-to object is dying after the walk, or gone from a non-empty list: the act moves to the live one of that wcid', async () => {
+    const extra = { guid: 0x8000100c, name: WARDEN, kind: 'npc', wcid: 42124, dist: 3 };
+    for (const afterList of [
+      world([extra]).map((o) => (o.guid === 0x80001003 ? { ...o, dying: true } : o)),
+      world([extra]).filter((o) => o.guid !== 0x80001003),
+    ]) {
+      const r = rig();
+      nameBlindWorld(r, world());
+      const f = walkFlag(r);
+      r.agent.objectsNear = async () => (f.walked() ? afterList : world());
+      await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+      expect(r.agent.calls.slice(0, 2)).toEqual(['walk #80001003', 'give Orb>#8000100c']);
+    }
+  });
+
+  it('F4: another floor does not win on horizontal distance: the same-floor object of the wcid is picked by 3D distance', async () => {
+    const r = rig();
+    nameBlindWorld(r, [
+      { guid: 0x80002001, name: WARDEN, kind: 'npc', wcid: 42124, dist: 1.0, dz: 6.0 },
+      { guid: 0x80002002, name: WARDEN, kind: 'npc', wcid: 42124, dist: 4.0, dz: 0.2 },
+    ]);
+    r.w.done.add('s0');
+    await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls).toEqual(['walk #80002002', 'give Orb>#80002002']);
+  });
+
+  it('F5: every object of the wcid in view is dying: the name is used, and the trace says why', async () => {
+    const r = rig();
+    nameBlindWorld(r, [{ guid: 0x80003001, name: WARDEN, kind: 'npc', wcid: 42124, dist: 2, dying: true }]);
+    r.w.done.add('s0');
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls.slice(0, 2)).toEqual(['walk Warden', 'give Orb>Warden']);
+    const trace = rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '));
+    expect(trace).toContain('by name fallback');
+    expect(trace).toContain('is dying');
+  });
+
+  it('F6: no agent daemon (the list answers undefined): the name is used and the trace says "no agent daemon"', async () => {
+    const r = rig();
+    nameBlindWorld(r, world());
+    r.agent.objectsNear = async () => undefined;
+    r.w.done.add('s0');
+    const rec = await runPlan(planOf([stepOf('s0', [handIn(42124)])]), r.ports, { retries: 0, stepMs: 2000 });
+    expect(r.agent.calls.slice(0, 2)).toEqual(['walk Warden', 'give Orb>Warden']);
+    expect(rec.steps[0].actions.find((l) => l.startsWith('give Orb -> '))).toContain('no agent daemon');
+  });
+
+  it('objectsOf: the observe answer as the port list: guid, name, kind, dist, and the wcid only when the page sent a real one', () => {
+    expect(objectsOf({ nearby: [
+      { guid: 1, name: 'Warden', kind: 'npc', wcid: 42124, dist: 5.8 },
+      { guid: 2, name: 'Warden', kind: 'npc', dist: 2.1 },
+      { guid: 3, name: 'Rat', kind: 'monster', wcid: 0, dist: 3, dying: true },
+      { guid: 4, name: 'No distance', kind: 'npc', wcid: 7 },
+    ] })).toEqual([
+      { guid: 1, name: 'Warden', kind: 'npc', dist: 5.8, wcid: 42124 },
+      { guid: 2, name: 'Warden', kind: 'npc', dist: 2.1 },
+      { guid: 3, name: 'Rat', kind: 'monster', dist: 3, dying: true },
+    ]);
+    expect(objectsOf(null)).toEqual([]);
   });
 });

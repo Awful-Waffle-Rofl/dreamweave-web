@@ -85,6 +85,8 @@ export interface AgentHostObject {
   z: number;
   level?: number;
   stack?: number;
+  /** Its weenie class id (the public description's), when the host knows it. */
+  wcid?: number;
   /** Set when wielded by / contained in something (not on the ground). */
   wielderId?: number;
   containerId?: number;
@@ -4439,6 +4441,7 @@ export class AgentApi {
     };
     if (o.level) { obj.level = o.level; if (obj.kind === 'monster') this.kindLevels.set(o.name, o.level); }
     if (o.stack && o.stack > 1) obj.stack = o.stack;
+    if (o.wcid) obj.wcid = o.wcid;
     if (obj.kind === 'door' && o.physicsState !== undefined) obj.open = (o.physicsState & PHYSICS_ETHEREAL) !== 0;
     if (obj.kind === 'door' && this.notByHand(o)) obj.notByHand = true;
     // A creature whose death has begun (it lingers a few seconds before the corpse): not a target any more.
