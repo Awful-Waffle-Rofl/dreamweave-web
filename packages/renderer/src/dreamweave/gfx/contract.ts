@@ -14,10 +14,10 @@
  *   chosen one and is never persisted.
  */
 
-export type GfxPreset = 'classic' | 'low' | 'medium' | 'high' | 'ultra';
+export type GfxPreset = 'classic' | 'low' | 'medium' | 'high';
 
 /** Lowest to highest. A shed steps one entry left (floor 'low'); a restore steps back toward the chosen preset. */
-export const GFX_PRESET_ORDER: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high', 'ultra'];
+export const GFX_PRESET_ORDER: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
 
 export interface GfxEffects {
   /** Sky/ground ambient tint (Phase 1). */
@@ -63,22 +63,15 @@ export interface GfxEffects {
    */
   horizon: boolean;
   /**
-   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium, High and Ultra only: a Low or Classic frame never has it,
+   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
    * whatever this says. Not in any preset yet, so it is an override that defaults off.
    */
   grass: boolean;
-  /** Ultra only (acgl2 U1): lighting and fog/haze mixed in linear space, sRGB texture sampling, encode in the grade stage. Defined here; nothing reads it yet. */
-  linearLight: boolean;
-  /** Ultra only (acgl2 F1a): sun, ambient and hemisphere lighting evaluated per pixel instead of per vertex. Defined here; nothing reads it yet. */
-  pixelLight: boolean;
-  /** Ultra only (acgl2 F1b): bump from albedo plus specular. Defined here; nothing reads it yet. */
-  bump: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
   water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, grass: false,
-  linearLight: false, pixelLight: false, bump: false,
 });
 
 export interface GfxState {

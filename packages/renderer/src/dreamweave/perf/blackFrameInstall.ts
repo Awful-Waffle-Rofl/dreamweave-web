@@ -88,7 +88,7 @@ export interface BlackFrameEnv {
 /** Frames in a row with a watcher error after which it switches itself off. */
 export const MAX_CONSECUTIVE_ERRORS = 5;
 
-export const GFX_PRESET_CODE: Readonly<Record<string, number>> = { classic: 0, low: 1, medium: 2, high: 3, ultra: 4 };
+export const GFX_PRESET_CODE: Readonly<Record<string, number>> = { classic: 0, low: 1, medium: 2, high: 3 };
 
 /** What acDebug and `__ac.blackFrame` expose. */
 export interface BlackFrameControl {

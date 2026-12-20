@@ -18,7 +18,7 @@ import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
-import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, hazeTierOf, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
 
 export const HAZE_HOOK_ID = 'haze';
 export const HAZE_DEBUG_INFO = 'haze';
@@ -134,9 +134,8 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       }
       if (guard === null) {
         const tier = rt.state().active;
-        const hazeTier = hazeTierOf(tier);
-        const goal = hazeTier !== null
-          ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[hazeTier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), loadedDrawDistanceBlocks: env.loadedDrawDistance(), ringOuterM: farState.ringOuterM })
+        const goal = tier === 'low' || tier === 'medium' || tier === 'high'
+          ? effectiveFogEnd({ retailFar, target: scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar), drawDistanceBlocks: env.effectiveDrawDistance(), loadedDrawDistanceBlocks: env.loadedDrawDistance(), ringOuterM: farState.ringOuterM })
           : retailFar;
         if (Math.abs(goal - target) >= 1) { target = goal; ease.set(goal); }
         if (engaged && farState.ringOuterM === null && farState.ringDrawnM === null && ease.value > goal + 1) {
@@ -175,9 +174,9 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
       }
     });
     rt.debugInfo(HAZE_DEBUG_INFO, () => {
-      const hazeTier = hazeTierOf(rt.state().active);
+      const tier = rt.state().active;
       return {
-        on: engaged, wanted, reason: lastReason, target: hazeTier !== null ? scaledTarget(HAZE_FOG_TARGET_M[hazeTier], retailFar) : null,
+        on: engaged, wanted, reason: lastReason, target: tier === 'low' || tier === 'medium' || tier === 'high' ? scaledTarget(HAZE_FOG_TARGET_M[tier], retailFar) : null,
         fogEnd: ease.value, fogGoal: farState.fogGoalM, fogGoalRing: farState.fogGoalRingM, far: rt.env().cameraRecord?.()?.far ?? null, retailNear,
       };
     });

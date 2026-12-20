@@ -5,13 +5,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { hazeTierOf, FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
 describe('fog reach math', () => {
   it('pins the tier targets and margin', () => {
     expect(HAZE_FOG_TARGET_M).toEqual({ low: 3000, medium: 4500, high: 6000 });
-    expect(['classic', 'low', 'medium', 'high', 'ultra'].map(hazeTierOf)).toEqual([null, 'low', 'medium', 'high', 'high']); // Ultra draws High's distances
     expect(MARGIN_M).toBe(192);
   });
   it.each([

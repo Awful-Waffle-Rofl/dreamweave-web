@@ -208,7 +208,7 @@ describe('validateScenario rejects malformed files', () => {
     expect(bad((s) => { delete s.source.at; })).toEqual(['source.at: must be an ISO time']);
   });
   it('bad enums', () => {
-    expect(bad((s) => { s.preset = 'extreme'; })[0]).toMatch(/^preset:/);
+    expect(bad((s) => { s.preset = 'ultra'; })[0]).toMatch(/^preset:/);
     expect(bad((s) => { s.pins.skyEmitters = 'maybe'; })[0]).toMatch(/^pins.skyEmitters:/);
     expect(bad((s) => { s.population.mode = 'frozen'; })[0]).toMatch(/^population.mode:/);
     expect(bad((s) => { s.measure.motion = 'spin'; })[0]).toMatch(/^measure.motion:/);

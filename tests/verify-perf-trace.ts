@@ -349,7 +349,7 @@ describe('perf-trace arguments', () => {
     expect(o).toMatchObject({ preset: 'low', target: { width: 1890, height: 1060, dpr: 1.5 }, panels: ['F12', 'F8'], seconds: 8, label: 'a.b-c', runsDir: '/x/y', attended: true });
   });
   it('rejects bad input with a one-line message (exit 64 in main)', () => {
-    for (const bad of [[], ['--scenario'], ['--scenario', 'a', '--preset', 'extreme'], ['--scenario', 'a', '--target', '1890x1060'], ['--scenario', 'a', '--panels', 'F12,??'], ['--scenario', 'a', '--seconds', '0'],
+    for (const bad of [[], ['--scenario'], ['--scenario', 'a', '--preset', 'ultra'], ['--scenario', 'a', '--target', '1890x1060'], ['--scenario', 'a', '--panels', 'F12,??'], ['--scenario', 'a', '--seconds', '0'],
       ['--scenario', 'a', '--label', '../x'], ['--scenario', 'a', '--bogus', '1'], ['stray']]) expect(() => parseTraceArgs(bad, now)).toThrow();
   });
 });
