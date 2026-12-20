@@ -269,6 +269,7 @@ export class WalkRouteTracker {
       const ahead = !leg.verified;
       const from = pt(leg.from.x, leg.from.y, leg.from.z), to = pt(leg.to.x, leg.to.y, leg.to.z);
       if (leg.kind === 'walk' || leg.kind === 'door') {
+        if (prev === null && !walkTo(from, ahead)) return this.planSnap(segments, doorways, aheadEnd); // the body marker sits at the leg's start
         if (leg.path && leg.path.length > 0) {
           for (const s of leg.path) if (!walkTo(pt(s.x, s.y, s.z), ahead)) return this.planSnap(segments, doorways, aheadEnd);
         } else if (!walkTo(to, ahead)) return this.planSnap(segments, doorways, aheadEnd);

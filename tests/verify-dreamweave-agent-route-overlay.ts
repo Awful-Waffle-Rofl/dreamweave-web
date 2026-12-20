@@ -597,11 +597,11 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
       leg('leap', [16, 0, 2], [22, 0, 2]),
     ]));
     const s = t.snapshot();
-    expect(s.segments.map((x) => x.kind)).toEqual(['walk', 'jump', 'walk', 'drop', 'walk', 'jump']);
+    expect(s.segments.map((x) => x.kind)).toEqual(['walk', 'walk', 'jump', 'walk', 'drop', 'jump']);
     expect(s.segments[0].fromBody).toBe(true);
-    expect(s.segments[1].lift).toBeGreaterThan(0);
-    expect(s.segments[1].a).toEqual(P(10, 0, 5));
-    expect(s.segments[1].b).toEqual(P(12, 0, 6));
+    expect(s.segments[2].lift).toBeGreaterThan(0);
+    expect(s.segments[2].a).toEqual(P(10, 0, 5));
+    expect(s.segments[2].b).toEqual(P(12, 0, 6));
     expect(s.doorways).toHaveLength(1);
     expect(s.doorways[0]).toMatchObject({ x: 13, y: 0, leap: false, drop: false });
     expect(s.segments.every((x) => !x.ahead)).toBe(true);
@@ -628,9 +628,10 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
     expect(t.snapshot().segments).toHaveLength(3);
     t.observePlan(token, plan(legs, 1, 2));
     const s = t.snapshot();
-    expect(s.segments).toHaveLength(1);
+    expect(s.segments).toHaveLength(2);
     expect(s.segments[0].fromBody).toBe(true);
-    expect(s.segments[0].b).toEqual(P(30, 0));
+    expect(s.segments[0].b).toEqual(P(20, 0));
+    expect(s.segments[1].b).toEqual(P(30, 0));
   });
 
   it('cuts the line at WALK_ROUTE_MAX_AHEAD_M and marks where', () => {
