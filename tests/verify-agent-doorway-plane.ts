@@ -12,7 +12,7 @@
  * Simulated clocks only. The real AgentApi on the fake host (tests/_harness/agentFake.ts) with a scripted body for the run.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, DOORWAY_PLANE_MARGIN_M, DOOR_LANE_M, DOOR_LOOKAHEAD_MAX_M, DOOR_SCAN_M, doorAlongRun, doorLookaheadReach, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, DOORWAY_PLANE_MARGIN_M, DOOR_LANE_M, DOOR_LOOKAHEAD_MAX_M, DOOR_REJECT_RETRY_MS, DOOR_SCAN_M, doorAlongRun, doorLookaheadReach, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
 import { findRoute, type CellDoor } from '../packages/renderer/src/agent/cellPath.ts';
 import { cellOf, smallGraph } from './_harness/plannerFakeGraph.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -371,6 +371,7 @@ describe('the door look-ahead\'s limits', () => {
     // Looked for once the body is past the pillar (clear straight way), never while it stood in the pillar's lee.
     expect(chose.length, lines.join('\n')).toBeGreaterThan(0);
     for (const l of chose) expect(Number(/^x([\d.]+) /.exec(l)![1]), l).toBeGreaterThan(42.6);
+    expect(DOOR_REJECT_RETRY_MS).toBeLessThanOrEqual(1000); // asked again within a run's few metres, not after the door is behind
   });
 
   it('the shut doors are listed about twice a second, not every tick', () => {

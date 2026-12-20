@@ -1529,6 +1529,8 @@ export const DOOR_SCAN_REFRESH_MS = 600;
 export const DOOR_SCAN_M = 40;
 /** A shut door the straight probe stops farther than this (m) short of is behind something (a wall, a side room): left to the aim-door logic. */
 export const DOOR_LOOKAHEAD_STOP_M = 1.6;
+/** ... and asked again after this long (ms): a run covers a few metres in that time, the way to the door may have cleared. */
+export const DOOR_REJECT_RETRY_MS = 500;
 /** A planeless doorway is passed by the step's closest approach only on a step this long (m) or longer (a run's tick), within the radius below. */
 export const DOORWAY_FAST_STEP_M = 1;
 export const DOORWAY_FAST_RADIUS_M = 1;
@@ -12145,7 +12147,7 @@ export class AgentApi {
     /**
      * The nearest shut door (a hand-opened one) along the run `path` from `at`, within `reach` m of it and DOOR_LANE_M of its line, that the
      * straight probe gets to (a door behind a wall or in a side room is the aim-door logic's), or undefined. The doors are listed at most
-     * every DOOR_SCAN_REFRESH_MS (door kind first: no describe and sort of every object each tick); one found unreachable is let be for 2 s.
+     * every DOOR_SCAN_REFRESH_MS (door kind first: no describe and sort of every object each tick); one found unreachable is let be for DOOR_REJECT_RETRY_MS.
      */
     const runDoorAhead = (at: { x: number; y: number; z: number }, path: ReadonlyArray<{ x: number; y: number; z?: number }>, reach: number): { o: AgentObject; x: number; y: number; z: number } | undefined => {
       if (!probe) return undefined;
@@ -12153,7 +12155,7 @@ export class AgentApi {
       if (!doorScan || t - doorScan.at >= DOOR_SCAN_REFRESH_MS || t < doorScan.at) {
         doorScan = { at: t, doors: this.nearby(DOOR_SCAN_M, undefined, undefined, 'door', true).filter((o) => o.kind === 'door' && !o.notByHand).map((o) => ({ o, ...doorPos(o) })) };
       }
-      const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(t - (lookRejected.get(d.o.guid) ?? -Infinity) < 2000));
+      const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(t - (lookRejected.get(d.o.guid) ?? -Infinity) < DOOR_REJECT_RETRY_MS));
       const hit = cands.length ? doorAlongRun(at, path, cands, reach, (dd, z) => onStorey(dd.o, z)) : undefined;
       if (!hit) return undefined;
       const stop = probe(at, hit);
