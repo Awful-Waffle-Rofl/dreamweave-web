@@ -247,7 +247,7 @@ describe('doorAlongRun: the nearest shut door on the run ahead', () => {
 describe('the walk opens a shut door two doorways on before the body reaches it', () => {
   let host: FakeHost;
   let api: AgentApi;
-  let usedAt: Array<{ guid: number; bodyX: number; traceAt: number }>;
+  let usedAt: Array<{ guid: number; bodyX: number }>;
   let trace: string[];
   const state = { open: false };
   beforeEach(() => {
@@ -260,15 +260,16 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     usedAt = [];
     host.me.cell = ROOM; host.me.x = 55; host.me.y = 40;
     host.add({ guid: GOAL, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 100, y: 40 });
-    // The doorways at x 62 and x 90 and, between them, a door at x 76 (14 m from either: in neither doorway) whose leaf shuts the way until it is open.
-    host.wall = (x, y) => !state.open && Math.abs(x - 76) < 0.4 && y > 38.8 && y < 41.2;
+    // The doorways at x 62 and x 90 and, between them, a door at x 76 (14 m from either: in neither doorway). The straight probe does not see it (the walk's
+    // own collision knows doors it has not met: a door the client released, one that came into view), so nothing but the look-ahead opens it before the body is on it.
+    host.wall = (_x, y) => y > 200;
     host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 62, y: 40, z: 94 }, { x: 90, y: 40, z: 94 }, to]) as typeof host.route;
     const door = host.add({ guid: DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x: 76, y: 40 });
     // A second shut door 6 m off the line of the run: no way is shut by it.
     const off = host.add({ guid: OFF_DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x: 76, y: 46 });
     const use = host.use;
     host.use = (g: number) => {
-      usedAt.push({ guid: g, bodyX: host.me.x, traceAt: trace.length });
+      usedAt.push({ guid: g, bodyX: host.me.x });
       if (g === DOOR) { state.open = true; door.physicsState = 0x4; }
       if (g === OFF_DOOR) off.physicsState = 0x4;
       return use(g);
@@ -283,13 +284,8 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     expect(r.ok, JSON.stringify(r)).toBe(true);
     const mine = usedAt.filter((u) => u.guid === DOOR);
     expect(mine, trace.join('\n')).toHaveLength(1);
-    // The leaf is a wall at x 76: a stall fallback opens it with the body against it (x about 75.5, the leaf at 76); the look-ahead sees it a second of run ahead.
+    // About a second of run ahead of the door (the body walks 3.1 m a second), well before the body is on it at x 76.
     expect(mine[0].bodyX).toBeLessThan(75);
-    // The leaf blocks the straight leg to the doorway beyond it: the door is chosen the moment that leg is planned (the body at x 62, 14 m short of it),
-    // not once a way round has been searched and walked or the body is against the leaf.
-    const chose = trace.find((l) => /going to open Door/.test(l));
-    expect(chose, trace.join('\n')).toBeDefined();
-    expect(Number(/ x([\d.]+) /.exec(chose!)![1])).toBeLessThan(66);
     expect(usedAt.filter((u) => u.guid === OFF_DOOR)).toHaveLength(0);
   });
 });

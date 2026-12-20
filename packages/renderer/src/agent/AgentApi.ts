@@ -12242,11 +12242,7 @@ export class AgentApi {
       // The next doorway on the route has a closed door in it: open it first, as a player does. The archmage's
       // tower door cost three searches (12,000 points) before the door detour, 2026-10-10.
       if (route.length && !doorDetour && aim === route[0]) {
-        // Else a hand-opened shut door on the straight run toward it, or toward the doorways beyond it, that blocks the probe (the leg is blocked, so a way round is searched next).
-        const shut = shutDoorAhead(aim, from) ?? ((): { o: AgentObject; p: { x: number; y: number; z: number } } | undefined => {
-          const h = runDoorAhead(from, [aim, ...route.slice(1, 8)], Math.min(DOOR_LOOKAHEAD_MAX_M, Math.max(far, doorLookaheadReach(paceMps))));
-          return h ? { o: h.o, p: { x: h.x, y: h.y, z: h.z } } : undefined;
-        })();
+        const shut = shutDoorAhead(aim, from);
         if (shut && shut.o.notByHand) {
           // A door only its lever or switch opens: no Use opens it (retail refuses it client-side). Route round it while
           // it stays shut; the walk's answer names it and the levers by it. Bulwark's walks used one ~60 times in an hour
