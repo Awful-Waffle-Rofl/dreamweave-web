@@ -10,7 +10,8 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, doorstep, doorwayOpenFrom, findRouteViaOutside, loadCellGraph, outdoorBlocked, walkFeasible, wallSeg } from '../packages/renderer/src/agent/cellPath.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, type WallSeg, doorstep, doorwayOpenFrom, doorwaysFaceApart, findRouteViaOutside, loadCellGraph, outdoorBlocked, walkFeasible, walkStats, wallSeg, VIA_WALK_BUDGET } from '../packages/renderer/src/agent/cellPath.ts';
+import { TerrainCollision } from '@ac/shared';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -41,26 +42,33 @@ describe('wallSeg: a steep polygon seen from above', () => {
  *   goal room G (centre (14, 20), floor 5): its only door EG at x 12, onto a terrace 5 m up, 24 m off the gate's axis. No door joins G to A or B.
  * The front wall at y -1 runs from x -40 to 40 with the gate's 3 m gap, so a body at x 10 south of it cannot walk to the terrace within the planner's box. `joined`: a door from the gate cell A into the goal room G as well.
  */
-function castle(withWalls: boolean, joined = false): CellGraph {
+function castle(withWalls: boolean, joined = false, o: { contacts?: boolean; tunnel?: boolean; extraWalls?: WallSeg[]; contactAt?: { x: number; y: number; z: number } } = {}): CellGraph {
   const A = 0x12340100, B = 0x12340101, G = 0x12340102;
+  // tunnel: the gate house is ONE cell, an arch on each side (A's inner arch EB, no B).
   const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }, extra: Partial<CellDoor> = {}): CellDoor =>
     ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true, ...extra });
   const EA = door(A, 0xFFFF, v(-14, 0, 1.5), v(0, 1, 0));
-  const EB = door(B, 0xFFFF, v(-14, 16, 1.5), v(0, 1, 0));
+  const EB = door(o.tunnel ? A : B, 0xFFFF, v(-14, 16, 1.5), v(0, 1, 0));
   const EG = door(G, 0xFFFF, v(12, 18, 6.5), v(1, 0, 0), { bottom: 5 });
   const terrace: FloorPoly = { pts: [v(8, 15, 5), v(11, 15, 5), v(11, 21, 5), v(8, 21, 5)], n: v(0, 0, 1), d: 5 };
   return {
     landblock: 0x12340000,
-    doors: new Map([
+    doors: new Map(o.tunnel ? [
+      [A, [EA, EB]],
+      [G, [EG]],
+    ] : [
       [A, [EA, door(A, B, v(-14, 8, 1.5), v(0, 1, 0)), ...(joined ? [door(A, G, v(6, 10, 5), v(1, 0, 0))] : [])]],
       [B, [EB, door(B, A, v(-14, 8, 1.5), v(0, 1, 0))]],
       [G, [EG, ...(joined ? [door(G, A, v(6, 10, 5), v(1, 0, 0))] : [])]],
     ]),
-    centers: new Map([[A, v(-14, 4)], [B, v(-14, 12)], [G, v(14, 20, 5)]]),
+    centers: new Map(o.tunnel ? [[A, v(-14, 8)], [G, v(14, 20, 5)]] : [[A, v(-14, 4)], [B, v(-14, 12)], [G, v(14, 20, 5)]]),
     exitFloors: new Map([[EG, [terrace]]]),
+    // Where the stair up to the terrace meets the ground: in the courtyard, 20 m from the inner arch's doorstep.
+    ...(o.contacts === false ? {} : { exitContacts: new Map([[EG, [o.contactAt ?? v(6, 17.5, 0)]]]) }),
     ...(withWalls ? { walls: [
       { x0: -40, y0: -1, x1: -15.5, y1: -1, zMin: 0, zMax: 4 },
       { x0: -12.5, y0: -1, x1: 40, y1: -1, zMin: 0, zMax: 4 },
+      ...(o.extraWalls ?? []),
     ] } : {}),
     complete: true,
   };
@@ -142,6 +150,178 @@ describe('a route from the landscape into a building goes in by the doorway the 
     const g = castle(true);
     const shut = findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal, { closed: [v(-14, 0, 1.5)] });
     expect(shut).not.toBeNull();
+    // The documented fallback: the old route, to the doorway nearest the goal (the terrace's doorstep), not the chain through the gate.
+    expect(near(shut![0], 10.5, 18)).toBe(true);
+    expect(shut!.some((p) => near(p, -14, 0))).toBe(false);
+  });
+});
+
+describe('the chain\'s raised doorway: reached by its stair\'s foot, not by a bare distance', () => {
+  const goal = v(14, 18, 5);
+  const route = (g: CellGraph) => findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal)!;
+  const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
+  // A second wall across the courtyard, between the inner arch's doorstep (-14, 17.5) and the stair's foot (6, 17.5) and the terrace doorstep beyond it: 24 m off, within 30.
+  const courtWall: WallSeg = { x0: -1.3, y0: 0, x1: -1.3, y1: 40, zMin: 0, zMax: 4 };
+
+  it('the foot of the stair across the courtyard, no wall in the way: the chain goes through the gate, the courtyard and up', () => {
+    const r = route(castle(true));
+    expect(near(r[0], -14, -1.5)).toBe(true);
+    expect(r.some((p) => near(p, 10.5, 18))).toBe(true);
+  });
+
+  it('a raised doorway within 30 m with a wall between it and the courtyard is not chained to: the old route stands (the walk flooded there in run 10)', () => {
+    const r = route(castle(true, false, { extraWalls: [courtWall] }));
+    expect(near(r[0], 10.5, 18)).toBe(true);
+    expect(r.some((p) => near(p, -14, 0))).toBe(false);
+  });
+
+  it('a raised doorway with no stair foot known is judged by its doorstep: open ground to it chains, a wall in the way does not', () => {
+    const open = route(castle(true, false, { contacts: false }));
+    expect(near(open[0], -14, -1.5)).toBe(true);
+    const walled = route(castle(true, false, { contacts: false, extraWalls: [courtWall] }));
+    expect(near(walled[0], 10.5, 18)).toBe(true);
+    expect(walled.some((p) => near(p, -14, 0))).toBe(false);
+  });
+
+  it('a gate house of ONE cell, an arch on each side, is a way through: in by the outer arch, out by the inner one, across the courtyard, up', () => {
+    const r = route(castle(true, false, { tunnel: true }));
+    expect(near(r[0], -14, -1.5)).toBe(true);
+    expect(r[1].plane).toBeDefined();
+    const inner = r.findIndex((p) => near(p, -14, 17.5));
+    expect(inner).toBeGreaterThan(1);
+    expect(near(r[inner + 1], 10.5, 18)).toBe(true);
+    expect(near(r[r.length - 1], goal.x, goal.y)).toBe(true);
+  });
+
+  it('two doorways of one cell face apart when their doorsteps lie on opposite sides (a gate house\'s arches), not when they sit side by side', () => {
+    const g = castle(true, false, { tunnel: true });
+    const arches = g.doors.get(0x12340100)!;
+    expect(doorwaysFaceApart(g, arches[0], arches[1])).toBe(true);
+    const beside = { ...arches[1], at: v(-13, 0.5, 1.5) }; // the second arch beside the first, facing the same way
+    expect(doorwaysFaceApart(g, arches[0], beside)).toBe(false);
+  });
+});
+
+describe('walkFeasible: the budget is part of the contract', () => {
+  // A wall along y -1 whose only gap is at x = `gap` (3 m wide); a body at (0, -30) wants to reach (gap, 10): the way is along the wall.
+  const along = (gap: number): CellGraph => ({
+    landblock: 0, doors: new Map(), complete: true,
+    walls: [{ x0: -60, y0: -1, x1: gap - 1.5, y1: -1, zMin: 0, zMax: 4 }, { x0: gap + 1.5, y0: -1, x1: gap + 200, y1: -1, zMin: 0, zMax: 4 }],
+  });
+  it('a gap 40 m along the wall (about 200 expansions) is a way; one 60 m along (more than the budget) is not, though a bigger budget finds it', () => {
+    expect(walkFeasible(along(40), v(0, -30), v(40, 10))).toBe(true);
+    expect(walkStats.last).toBeLessThan(360);
+    expect(walkFeasible(along(60), v(0, -30), v(60, 10))).toBe(false);
+    expect(walkFeasible(along(60), v(0, -30), v(60, 10), { budget: 5000 })).toBe(true);
+  });
+  it('a detour above the budget closes the doorway; when it is the only one a body can walk to besides a far one, the route is still found (the fallback), by the nearer doorway', () => {
+    // A building whose near doorway D1 sits behind the long wall (its gap 60 m along: the budget closes it) and whose far doorway D2 is open, but D2's way to the goal's room goes a
+    // very long way round inside (through a cell 300 m off). The open way is more than 3 times the one through D1: D1 is taken (the budget's mistake).
+    const W = 0x12340200, M = 0x12340201, X = 0x12340202;
+    const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }): CellDoor => ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true });
+    const D1 = door(X, 0xFFFF, v(60, 12, 1.5), v(0, 1, 0));
+    const D2 = door(W, 0xFFFF, v(-30, 0, 1.5), v(0, 1, 0));
+    const g: CellGraph = {
+      ...along(60),
+      doors: new Map([
+        [W, [D2, door(W, M, v(-30, 3, 1.5), v(0, 1, 0))]],
+        [M, [door(M, W, v(-30, 3, 1.5), v(0, 1, 0)), door(M, X, v(60, 300, 1.5), v(0, 1, 0))]],
+        [X, [D1, door(X, M, v(60, 300, 1.5), v(0, 1, 0))]],
+      ]),
+      centers: new Map([[W, v(-30, 2)], [M, v(0, 150)], [X, v(60, 20)]]),
+    };
+    expect(walkFeasible(g, v(0, -30), doorstep(g, D1))).toBe(false); // the precondition: closed by the budget ...
+    expect(walkFeasible(g, v(0, -30), doorstep(g, D1), { budget: 5000 })).toBe(true); // ... and only by it
+    const r = findRouteViaOutside(g, 0x12340001, v(0, -30, 0), X, v(60, 20, 1.5))!;
+    expect(r).not.toBeNull();
+    const first = doorstep(g, D1);
+    expect(Math.hypot(r[0].x - first.x, r[0].y - first.y)).toBeLessThan(0.1);
+  });
+});
+
+describe('the planning cost: bucketed walls, kept answers, no search without a wall near', () => {
+  const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
+  it('the second of two identical routes asks walkFeasible nothing: the doorways\' answers are kept for the graph', () => {
+    const g = castle(true);
+    const goal = v(14, 18, 5);
+    walkStats.calls = 0;
+    const one = findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal)!;
+    const first = walkStats.calls;
+    expect(first).toBeGreaterThan(0);
+    walkStats.calls = 0;
+    const two = findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal)!;
+    expect(walkStats.calls).toBe(0);
+    expect(two.map((p) => [p.x, p.y])).toEqual(one.map((p) => [p.x, p.y]));
+    // A start in the same 4 m square is the same question; one 20 m off is a new one.
+    walkStats.calls = 0;
+    findRouteViaOutside(g, 0x12340001, v(10.5, -29, 0), 0x12340102, goal);
+    expect(walkStats.calls).toBe(0);
+    findRouteViaOutside(g, 0x12340001, v(-10, -50, 0), 0x12340102, goal);
+    expect(walkStats.calls).toBeGreaterThan(0);
+  });
+  it('no wall in the box of the two ends and the planner\'s margin: yes at once, no expansion spent', () => {
+    const g = castle(true);
+    walkStats.last = -1;
+    expect(walkFeasible(g, v(200, -30), v(200, 10))).toBe(true);
+    expect(walkStats.last).toBe(0);
+    expect(walkFeasible(g, v(10, -30), v(10.5, 18))).toBe(false);
+    expect(walkStats.last).toBeGreaterThan(100);
+  });
+  it('a wall far from the body is found among many by the bucket grid as well as by a scan (the result is the unbucketed one)', () => {
+    const many: WallSeg[] = [];
+    for (let i = 0; i < 400; i++) many.push({ x0: 500 + i * 3, y0: 500, x1: 500 + i * 3 + 2, y1: 500, zMin: 0, zMax: 4 });
+    const g = { ...castle(true), walls: [...many, { x0: -40, y0: -1, x1: 40, y1: -1, zMin: 0, zMax: 4 }] };
+    expect(outdoorBlocked(g, v(10, -30), v(10.5, 18))).toBe(true);
+    expect(outdoorBlocked(g, v(510, 480), v(510, 520))).toBe(true);
+    expect(outdoorBlocked(g, v(10, -30), v(10, -10))).toBe(false);
+  });
+  it('the first route is the same with or without the kept answers and the quick skip (the castle\'s chain)', () => {
+    const r = findRouteViaOutside(castle(true), 0x12340001, v(10, -30, 0), 0x12340102, v(14, 18, 5))!;
+    expect(near(r[0], -14, -1.5)).toBe(true);
+  });
+});
+
+describe('the planning ceiling: one call spends only so many walk-around expansions, then the route is the old one', () => {
+  it('60 doorways behind a wall that each need a full search, and a last one that is open: the ceiling is hit before it and the old route (the nearest doorway through the wall) stands', () => {
+    const X = 0x12340300, Y = 0x12340301;
+    const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }): CellDoor => ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true });
+    // The wall's only gap is 300 m west, outside any search's box: every doorway north of it is closed, each after a full search.
+    const walls: WallSeg[] = [{ x0: -297, y0: -1, x1: 400, y1: -1, zMin: 0, zMax: 4 }, { x0: -400, y0: -1, x1: -303, y1: -1, zMin: 0, zMax: 4 }];
+    const north: CellDoor[] = [];
+    for (let i = 0; i < 60; i++) north.push(door(X, 0xFFFF, v(i, 12, 1.5), v(0, 1, 0)));
+    const D0 = door(Y, 0xFFFF, v(-20, -5, 1.5), v(0, 1, 0)); // south of the wall, open from the start
+    const g: CellGraph = {
+      landblock: 0x12340000, complete: true, walls,
+      doors: new Map([[X, [...north, door(X, Y, v(-20, -1.5, 1.5), v(0, 1, 0))]], [Y, [D0, door(Y, X, v(-20, -1.5, 1.5), v(0, 1, 0))]]]),
+      centers: new Map([[X, v(30, 30)], [Y, v(-20, -3)]]),
+    };
+    const goal = v(30, 30, 1.5);
+    walkStats.expanded = 0;
+    const r = findRouteViaOutside(g, 0x12340001, v(0, -30, 0), X, goal)!;
+    expect(r).not.toBeNull();
+    // The old route: through a doorway on the north side of the wall (the nearest to the goal), not by the open one south of it.
+    expect(r[0].y).toBeGreaterThan(5);
+    expect(walkStats.expanded).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+    expect(walkStats.expanded).toBeGreaterThan(VIA_WALK_BUDGET - 400);
+    // Control: with the ceiling's worth of doorways fewer (30 of them) every one is searched and the open doorway south of the wall is the way.
+    const g2: CellGraph = { ...g, doors: new Map([[X, [...north.slice(0, 20), door(X, Y, v(-20, -1.5, 1.5), v(0, 1, 0))]], [Y, [D0, door(Y, X, v(-20, -1.5, 1.5), v(0, 1, 0))]]]) };
+    const r2 = findRouteViaOutside(g2, 0x12340001, v(0, -30, 0), X, goal)!;
+    expect(r2[0].y).toBeLessThan(-5);
+  });
+});
+
+describe('the wall band follows the ground', () => {
+  // A hillside rising 0.5 m per m east; a wall at x 20 stands on the ground there (zMin 10, zMax 14), 2 m of it above the body's reach from the lower end's height.
+  const hill = { heights: Array.from({ length: 81 }, (_, i) => 12 * Math.floor(i / 9)), bx: 0, by: 0 };
+  const g: CellGraph = { landblock: 0, doors: new Map(), complete: true, terrain: hill, walls: [{ x0: 20, y0: -50, x1: 20, y1: 50, zMin: 10, zMax: 14 }] };
+  it('a body walking the hillside from x 0 to x 30 meets the wall where it stands (its feet at the ground there), not where the lower end\'s height would put it', () => {
+    expect(outdoorBlocked(g, v(0, 0, 0), v(30, 0, 15))).toBe(true);
+    // Control: the same wall without terrain in the graph is read from the lower end's feet, 10 m under it: no wall.
+    expect(outdoorBlocked({ ...g, terrain: undefined }, v(0, 0, 0), v(30, 0, 15))).toBe(false);
+  });
+  it('a body on the ground walking to a doorstep up a stair (its end 6 m above the terrain) still walks the ground', () => {
+    const flat: CellGraph = { ...g, terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 }, walls: [{ x0: 20, y0: -50, x1: 20, y1: 50, zMin: 0, zMax: 3 }] };
+    expect(outdoorBlocked(flat, v(0, 0, 0), v(30, 0, 6))).toBe(true);
   });
 });
 
@@ -160,6 +340,9 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
   it('reads the castle\'s walls from its cells and its buildings', () => {
     // 266 from the cells' own polygons, 485 from the buildings' models: both are read.
     expect(g.walls!.length).toBeGreaterThan(700);
+    // The terrain it was read with is kept (the walls' height band is measured from it): flat at 18 m in front of the castle.
+    expect(g.terrain, 'terrain kept on the graph').toBeDefined();
+    expect(TerrainCollision.sampleHeight(g.terrain!.heights, drop.x, drop.y, g.terrain!.bx, g.terrain!.by)).toBeCloseTo(18, 0);
   });
 
   it('the way to the baron\'s room starts at the gate: its doorstep, then the gate with its plane (not the room\'s own terrace doorway behind the front wall)', () => {
@@ -191,4 +374,33 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     expect(old.status).not.toBe('found');
     expect(old.expanded).toBeGreaterThanOrEqual(4000);
   }, 180_000);
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the planning cost on a town with many doorways (Arwic, landblock 0xC6A9: 70 outside doorways, 4249 walls)', () => {
+  it('no route spends more walk-around expansions than one planning call is allowed (the ceiling), and a second asks for none', () => {
+    const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+    const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) as unknown as { landDefs?: { landHeightTable?: ArrayLike<number> }; landHeightTable?: ArrayLike<number> };
+    const LB = 0xC6A90000;
+    const g = loadCellGraph(cell, portal, LB, { landHeightTable: region.landDefs?.landHeightTable ?? region.landHeightTable });
+    const exits = [...g.doors.values()].flat().filter((d) => d.b === 0xFFFF);
+    expect(exits.length).toBeGreaterThan(50);
+    // 60 m straight out from doorway 0, to the rooms of the first 13 cells that have an outside doorway.
+    const d0 = exits[0], s0 = doorstep(g, d0);
+    const len = Math.hypot(s0.x - d0.at.x, s0.y - d0.at.y) || 1;
+    const sx = d0.at.x + (s0.x - d0.at.x) / len * 60, sy = d0.at.y + (s0.y - d0.at.y) / len * 60;
+    const start = { x: sx, y: sy, z: g.terrain ? TerrainCollision.sampleHeight(g.terrain.heights, sx, sy, g.terrain.bx, g.terrain.by) : d0.at.z };
+    const cells = [...new Set(exits.map((d) => d.a))].slice(0, 13);
+    const goalOf = (c: number) => g.centers?.get(c) ?? exits.find((d) => d.a === c)!.at;
+    let worst = 0, first = 0;
+    for (const c of cells) {
+      walkStats.expanded = 0;
+      findRouteViaOutside(g, (LB | 1) >>> 0, start, c, goalOf(c));
+      worst = Math.max(worst, walkStats.expanded);
+      first += walkStats.expanded;
+    }
+    expect(worst, `worst ${worst}`).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+    walkStats.calls = 0;
+    for (const c of cells) findRouteViaOutside(g, (LB | 1) >>> 0, start, c, goalOf(c));
+    expect(walkStats.calls).toBe(0);
+  }, 120_000);
 });
