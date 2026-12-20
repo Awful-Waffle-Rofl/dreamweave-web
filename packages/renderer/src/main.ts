@@ -316,6 +316,7 @@ import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
+import { AgentRouteOverlay, agentRouteOnBySearch, type RouteViewCtx } from './dreamweave/autoplay/AgentRouteOverlay.js';
 import { createApSpans } from './dreamweave/autoplay/apSpans.js';
 import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
@@ -20353,6 +20354,8 @@ async function main() {
       // player bundle folds this branch away, and tools/check-built-assets.mjs fails the build if either marker below survives in it.
       if (DW_AGENT_BUILD && exposeApi) {
         document.documentElement.dataset.dwAgentApi = 'exposed';
+        // Auto Play P3 F28: the planned-route overlay is on in the agent test bundle (the playtest runs watched live); `?agentRoute=0` starts it off, `__acAgent.walkRoute.setEnabled(false)` turns it off later.
+        agentApi.walkRoute.setEnabled(agentRouteOnBySearch(window.location.search));
         const agentSurface = agentApi.surface();
         // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
         agentSurface.travel = makeAgentTravel({
@@ -22247,6 +22250,33 @@ async function main() {
       feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null, remote: plannerHolder.get(),
     });
   }
+  // Auto Play P3 F28: the agent walker's planned route (dreamweave/autoplay/AgentRouteOverlay.ts), read from the walker's tracker (agent/walkRoute.ts). The tracker is switched on only in the
+  // agent test bundle (see the DW_AGENT_BUILD branch of startAgentImplCore), so a player bundle draws nothing; laid out at most four times a second, emitted every drawn frame.
+  const agentRoute = new AgentRouteOverlay(markerRecord);
+  let agentRouteAt = -Infinity;
+  const agentRouteCtx: RouteViewCtx = {
+    inDungeon: false, lbX: 0, lbY: 0, offX: 0, offY: 0, feetY: 0, viewX: 0, viewY: 0, viewZ: 0,
+    groundY: (x, z) => (agentRouteCtx.inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
+  };
+  function updateAgentRoute(now: number): void {
+    const tracker = autoPlayRuntime?.agent.walkRoute;
+    if (!tracker || !tracker.enabled) { if (agentRoute.count) agentRoute.clear(); return; }
+    if (now - agentRouteAt >= 250) {
+      agentRouteAt = now;
+      const snap = tracker.snapshot();
+      if (gameUI.worldHiddenByPortalSpace || teleportBusy.value || !snap.active) agentRoute.clear();
+      else {
+        const c = agentRouteCtx, inDungeon = playerInDungeon;
+        const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : null;
+        c.inDungeon = inDungeon;
+        c.lbX = inDungeon ? ((dungeonLandblockId >>> 24) & 0xff) * 192 : 0; c.lbY = inDungeon ? ((dungeonLandblockId >>> 16) & 0xff) * 192 : 0;
+        c.offX = off ? off.localX : 0; c.offY = off ? off.localY : 0;
+        c.feetY = playerFeetY; c.viewX = playerWorldX; c.viewY = playerFeetY; c.viewZ = playerWorldZ;
+        agentRoute.update(snap, c);
+      }
+    }
+    agentRoute.emit();
+  }
   let questMarkersAt = 0;
   let questMarkersOn = false;
   /** Diagnostics only (`acDebug.markerProbe('quest')`): six quest glyphs (all three statuses, one hinted) in a ring round the player, so a live run can show them without quest data. */
@@ -22348,7 +22378,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); updateAgentRoute(now); goArrow?.frame(); }
     updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
@@ -24032,6 +24062,13 @@ async function main() {
       /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
       /** Diagnostics only: the Nav probe counters (`navProbeStats`). */
       dbg.navProbeStats = () => ({ ...navProbeStats });
+      /** `acDebug.agentRoute(true | false)` switches the agent walker's route overlay (no argument: read); it draws only while the agent walks, and only where the agent API runs. */
+      dbg.agentRoute = (on?: boolean) => {
+        const t = autoPlayRuntime?.agent.walkRoute;
+        if (!t) return null;
+        if (typeof on === 'boolean') t.setEnabled(on);
+        return t.enabled;
+      };
       dbg.markerProbe = (kind: string | null) => {
         const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
         questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;

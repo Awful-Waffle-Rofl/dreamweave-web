@@ -1,0 +1,203 @@
+/**
+ * Auto Play P3 F28: the agent walker's planned route as plain data, for the in-world route overlay
+ * (dreamweave/autoplay/AgentRouteOverlay.ts). A read-only mirror: AgentApi.walkTo calls `observe` each tick with the
+ * arrays it already holds (its collision-checked legs and its doorway route) and `landed` when a jump or drop comes
+ * down; nothing here is read back by the walker, so the walk behaves exactly as before.
+ *
+ * The tracker is OFF until something switches it on (`setEnabled(true)`): main.ts does that only in the agent test
+ * bundle (DW_AGENT_BUILD), so a player's walk costs one boolean test per tick and records nothing. A snapshot is a
+ * fresh immutable object, built only when the legs, the route or the landings change (a re-plan puts new arrays in
+ * place, which is what clears the old route), so a steady tick allocates nothing.
+ *
+ * Points are agent global metres (x east, y north, z up). A NaN z means "the ground there" (the overlay resolves it).
+ */
+import type { NavStep } from './navPlanner.js';
+import { GRAVITY, isDrop } from './jumpPlan.js';
+
+export interface WalkRoutePoint { x: number; y: number; z: number }
+
+/** One stretch of the route: a walk, a jump or a drop. `fromBody`: a walk that starts where the body is now (the overlay uses its live place). */
+export interface WalkRouteSegment {
+  readonly kind: 'walk' | 'jump' | 'drop';
+  readonly a: WalkRoutePoint;
+  readonly b: WalkRoutePoint;
+  readonly fromBody: boolean;
+  /** A stretch the walker has not searched yet: a straight line through the route's remaining doorways to the goal (drawn sparser). */
+  readonly ahead: boolean;
+  /** A jump or drop: how high the arc rises above the straight line from `a` to `b`, metres (from the flight time). */
+  readonly lift: number;
+}
+/** A doorway the route passes; `leap` a running jump across a floorless cell, `drop` a floor opening the route falls through. */
+export interface WalkRouteDoorway extends WalkRoutePoint { readonly leap: boolean; readonly drop: boolean }
+/** Where a jump or drop really came down, and the landing it planned. `off`: it landed off the plan. */
+export interface WalkRouteLanding { readonly at: WalkRoutePoint; readonly plan: WalkRoutePoint; readonly off: boolean; readonly kind: 'jump' | 'drop' }
+
+export interface WalkRouteSnapshot {
+  /** The tracker's switch (a snapshot with it off is empty). */
+  readonly enabled: boolean;
+  /** A walk is under way. */
+  readonly active: boolean;
+  /** Grows with every change of what is drawn. */
+  readonly epoch: number;
+  readonly segments: ReadonlyArray<WalkRouteSegment>;
+  readonly doorways: ReadonlyArray<WalkRouteDoorway>;
+  /** The portals the walk is going to use (the walk's own goal when it enters a portal). */
+  readonly portals: ReadonlyArray<WalkRoutePoint>;
+  readonly landings: ReadonlyArray<WalkRouteLanding>;
+}
+
+/** The last few landings kept (oldest dropped). */
+export const WALK_ROUTE_LANDINGS_KEPT = 4;
+/** At most this many legs, doorways and portals are carried (a far route is planned a stretch at a time anyway). */
+export const WALK_ROUTE_MAX_LEGS = 24;
+export const WALK_ROUTE_MAX_DOORWAYS = 16;
+/** A walk stretch to a take-off shorter than this is not drawn (the body is on it). */
+const MIN_WALK_M = 0.3;
+const MIN_LIFT_M = 0.3, MAX_LIFT_M = 6;
+/** The unsearched stretch beyond the legs is carried only this far (metres of line), and a goal that moved less than this is the same goal. */
+export const WALK_ROUTE_MAX_AHEAD_M = 120;
+const GOAL_SAME_M = 0.5;
+
+/** The doorway-route step as the walker holds it (AgentApi's RouteStep, structurally). */
+export interface WalkRouteStepLike { x: number; y: number; z?: number; drop?: number; landing?: number; leap?: number }
+
+const OFF: WalkRouteSnapshot = Object.freeze({ enabled: false, active: false, epoch: 0, segments: [], doorways: [], portals: [], landings: [] });
+
+const liftOf = (flightS: number): number => Math.min(MAX_LIFT_M, Math.max(MIN_LIFT_M, (GRAVITY * flightS * flightS) / 8));
+const pt = (x: number, y: number, z: number | undefined): WalkRoutePoint => ({ x, y, z: z === undefined ? NaN : z });
+
+export class WalkRouteTracker {
+  private on = false;
+  private walkSeq = 0;
+  private live = false;
+  private epochN = 0;
+  private snap: WalkRouteSnapshot = OFF;
+  private landings: WalkRouteLanding[] = [];
+  // What the snapshot was last built from (a change in any of these rebuilds it).
+  private legsRef: ReadonlyArray<NavStep> | null = null;
+  private legsLen = -1;
+  private legsHead: NavStep | undefined;
+  private routeRef: ReadonlyArray<WalkRouteStepLike> | null = null;
+  private routeLen = -1;
+  private routeHead: WalkRouteStepLike | undefined;
+  private portal: WalkRoutePoint | null = null;
+  private goal: WalkRoutePoint | null = null;
+  private dirty = true;
+
+  get enabled(): boolean { return this.on; }
+  setEnabled(on: boolean): void {
+    if (on === this.on) return;
+    this.on = on;
+    this.dirty = true;
+    this.rebuild();
+  }
+
+  /** A walk starts: forgets the last walk's route and landings. Returns the walk's token (pass it to the other calls). */
+  begin(): number {
+    this.walkSeq++;
+    this.live = true;
+    this.landings = [];
+    this.legsRef = null; this.legsLen = -1; this.legsHead = undefined;
+    this.routeRef = null; this.routeLen = -1; this.routeHead = undefined;
+    this.portal = null; this.goal = null;
+    this.dirty = true;
+    this.rebuild();
+    return this.walkSeq;
+  }
+
+  /** The walk ended (or was replaced): nothing is drawn. A stale token (an older walk's cleanup after a newer walk began) is ignored. */
+  end(token: number): void {
+    if (token !== this.walkSeq || !this.live) return;
+    this.live = false;
+    this.legsRef = null; this.routeRef = null;
+    this.dirty = true;
+    this.rebuild();
+  }
+
+  /**
+   * Each walk tick: the legs and the doorway route the walker holds now, the walk's goal, and whether the goal is a portal it
+   * enters. A straight leg has no searched legs (the walker steers at its aim), so the route is also drawn as a straight line
+   * from the body through the doorways still ahead to the goal. Rebuilds the snapshot only when something changed (a re-plan
+   * assigns new arrays; a leg or doorway passed shortens them; the goal moved).
+   */
+  observe(token: number, legs: ReadonlyArray<NavStep>, route: ReadonlyArray<WalkRouteStepLike>, goal: { x: number; y: number; z?: number } | null = null, goalIsPortal = false): void {
+    if (!this.on || token !== this.walkSeq || !this.live) return;
+    const g = this.goal;
+    const goalSame = goal === null ? g === null : g !== null && Math.abs(goal.x - g.x) < GOAL_SAME_M && Math.abs(goal.y - g.y) < GOAL_SAME_M;
+    const same = legs === this.legsRef && legs.length === this.legsLen && legs[0] === this.legsHead
+      && route === this.routeRef && route.length === this.routeLen && route[0] === this.routeHead
+      && goalSame && goalIsPortal === (this.portal !== null);
+    if (same && !this.dirty) return;
+    this.legsRef = legs; this.legsLen = legs.length; this.legsHead = legs[0];
+    this.routeRef = route; this.routeLen = route.length; this.routeHead = route[0];
+    this.goal = goal ? pt(goal.x, goal.y, goal.z) : null;
+    this.portal = goal && goalIsPortal ? this.goal : null;
+    this.dirty = true;
+    this.rebuild();
+  }
+
+  /** A jump or drop came down: `plan` is the landing it planned, `at` where the body is. Kept (the last few) until the walk ends. */
+  landed(token: number, kind: 'jump' | 'drop', plan: WalkRoutePoint, at: WalkRoutePoint, off: boolean): void {
+    if (!this.on || token !== this.walkSeq || !this.live) return;
+    this.landings.push({ kind, plan: { x: plan.x, y: plan.y, z: plan.z }, at: { x: at.x, y: at.y, z: at.z }, off });
+    while (this.landings.length > WALK_ROUTE_LANDINGS_KEPT) this.landings.shift();
+    this.dirty = true;
+    this.rebuild();
+  }
+
+  /** What to draw now (the same object until something changes). */
+  snapshot(): WalkRouteSnapshot { return this.snap; }
+
+  private rebuild(): void {
+    if (!this.dirty) return;
+    this.dirty = false;
+    if (!this.on) { this.snap = OFF; return; }
+    this.epochN++;
+    if (!this.live || !this.legsRef || !this.routeRef) {
+      this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [] };
+      return;
+    }
+    const segments: WalkRouteSegment[] = [];
+    let prev: WalkRoutePoint | null = null; // null: the body
+    const n = Math.min(this.legsRef.length, WALK_ROUTE_MAX_LEGS);
+    for (let i = 0; i < n; i++) {
+      const leg = this.legsRef[i];
+      const j = leg.jump;
+      if (j) {
+        const a = pt(j.from.x, j.from.y, j.from.z), b = pt(j.to.x, j.to.y, j.to.z);
+        if (prev === null) segments.push({ kind: 'walk', a, b: a, fromBody: true, ahead: false, lift: 0 });
+        else if (Math.hypot(prev.x - a.x, prev.y - a.y) > MIN_WALK_M) segments.push({ kind: 'walk', a: prev, b: a, fromBody: false, ahead: false, lift: 0 });
+        segments.push({ kind: isDrop(j) ? 'drop' : 'jump', a, b, fromBody: false, ahead: false, lift: liftOf(j.flight) });
+        prev = b;
+      } else {
+        const b = pt(leg.x, leg.y, leg.z);
+        segments.push(prev === null ? { kind: 'walk', a: b, b, fromBody: true, ahead: false, lift: 0 } : { kind: 'walk', a: prev, b, fromBody: false, ahead: false, lift: 0 });
+        prev = b;
+      }
+    }
+    // Beyond the legs: the doorways still ahead (the legs end at the first, when there are legs) and the goal, as straight lines.
+    let aheadM = 0;
+    const ahead = (to: WalkRoutePoint): void => {
+      if (aheadM >= WALK_ROUTE_MAX_AHEAD_M) return;
+      const len = prev === null ? NaN : Math.hypot(to.x - prev.x, to.y - prev.y);
+      if (prev !== null && !(len > MIN_WALK_M)) return;
+      segments.push(prev === null ? { kind: 'walk', a: to, b: to, fromBody: true, ahead: true, lift: 0 } : { kind: 'walk', a: prev, b: to, fromBody: false, ahead: true, lift: 0 });
+      aheadM += Number.isFinite(len) ? len : 0;
+      prev = to;
+    };
+    for (let i = n > 0 ? 1 : 0; i < Math.min(this.routeRef.length, WALK_ROUTE_MAX_DOORWAYS); i++) {
+      const r = this.routeRef[i];
+      ahead(pt(r.x, r.y, r.drop !== undefined && r.landing !== undefined ? r.landing : r.z));
+    }
+    if (this.goal && !this.portal) ahead(this.goal);
+    else if (this.portal) ahead(this.portal);
+    const doorways: WalkRouteDoorway[] = [];
+    const m = Math.min(this.routeRef.length, WALK_ROUTE_MAX_DOORWAYS);
+    for (let i = 0; i < m; i++) {
+      const r = this.routeRef[i];
+      const z = r.drop !== undefined && r.landing !== undefined ? r.landing : r.z;
+      doorways.push({ x: r.x, y: r.y, z: z === undefined ? NaN : z, leap: r.leap !== undefined, drop: r.drop !== undefined });
+    }
+    this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice() };
+  }
+}
