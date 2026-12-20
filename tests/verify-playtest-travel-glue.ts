@@ -348,15 +348,49 @@ describe('the travel trace (the trace dep): position samples, nav messages and s
     const t = pageRig({ trace: true, self: SELF, hooks: (h) => { hooks = h; } });
     const p = t.travel();
     await vi.advanceTimersByTimeAsync(0);
-    expect(hooks!.portalLanding({ guid: 1, name: 'x' }, { x: 0, y: 0, z: 0 })).toBeNull(); // no route held yet
+    expect(hooks!.portalLanding({ guid: 1, name: 'x' }, { x: 0, y: 0, z: 0 }, [])).toBeNull(); // no route held yet
     const portalStep = { ...WALK, kind: NavStepKind.Portal, toCell: 0x07070001 } as NavStep;
     t.store.apply(msg('snapshot', 0, [portalStep], 0));
     const at = stepPoint(portalStep);
-    expect(hooks!.portalLanding({ guid: 1, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z })).toBe(0x07070001);
-    expect(hooks!.portalLanding({ guid: 2, name: 'Surface' }, { x: at.x + 40, y: at.y, z: at.z })).toBeNull();
-    expect(hooks!.portalLanding({ guid: 3, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z + 36 })).toBeNull(); // another storey
+    expect(hooks!.portalLanding({ guid: 1, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z }, [])).toBe(0x07070001);
+    expect(hooks!.portalLanding({ guid: 2, name: 'Surface' }, { x: at.x + 40, y: at.y, z: at.z }, [])).toBeNull();
+    expect(hooks!.portalLanding({ guid: 3, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z + 36 }, [])).toBeNull(); // another storey
     t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
     await p;
+  });
+
+  it('a route Portal step belongs to the ONE portal in view nearest it: a neighbour 4 m off gets no landing (and the nearer one does, whichever order they are asked in)', async () => {
+    let hooks: AgentTravelHostHooks | null = null;
+    const t = pageRig({ trace: true, self: SELF, hooks: (h) => { hooks = h; } });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    const portalStep = { ...WALK, kind: NavStepKind.Portal, toCell: 0x07070001 } as NavStep;
+    t.store.apply(msg('snapshot', 0, [portalStep], 0));
+    const at = stepPoint(portalStep);
+    const A = { guid: 10, at: { x: at.x + 1, y: at.y, z: at.z } };
+    const B = { guid: 11, at: { x: at.x + 5, y: at.y, z: at.z } }; // 4 m from A, 5 m from the step: inside the 6 m match, but A is nearer
+    const peers = [A, B];
+    expect(hooks!.portalLanding({ guid: 10, name: 'A' }, A.at, peers)).toBe(0x07070001);
+    expect(hooks!.portalLanding({ guid: 11, name: 'B' }, B.at, peers)).toBeNull();
+    expect(hooks!.portalLanding({ guid: 11, name: 'B' }, B.at, [B])).toBe(0x07070001); // alone it is the step's
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+  });
+
+  it('the trip number the host reads changes with every trip', async () => {
+    let hooks: AgentTravelHostHooks | null = null;
+    const t = pageRig({ trace: true, self: SELF, hooks: (h) => { hooks = h; } });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = hooks!.tripEpoch();
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+    const p2 = t.travel();
+    await vi.advanceTimersByTimeAsync(10_000); // past the Start gap
+    expect(hooks!.tripEpoch()).toBe(first + 1);
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await p2;
   });
 
   it('a failed trip traces the Stop it sent, tagged travel, after the failure; the sampler stops with the trip', async () => {

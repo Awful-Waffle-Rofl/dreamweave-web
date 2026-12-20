@@ -160,6 +160,8 @@ describe('strict stamp whose only writer is PickUp', () => {
       const ret = stepOf(p, 'return');
       expect(pickUps(ret)).toBe(0);
       expect(walksToItem(ret)).toEqual([]);
+      // the carrier is credited as ASSUMED: the later step asserts it is held (and fails by name if it is not) instead of relying on it
+      expect(ret.actions.find((a) => a.kind === 'shard' && a.verb === `assert item ${ITEM} >=1`)).toBeDefined();
       // the hand-in itself is still planned
       expect(ret.actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(true);
     });

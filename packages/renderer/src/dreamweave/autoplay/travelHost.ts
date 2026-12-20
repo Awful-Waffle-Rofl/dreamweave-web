@@ -30,9 +30,15 @@ export interface AgentTravelHostOptions {
   usePortalDistance?: number;
   /**
    * Where a portal standing at global metres `at` lands (a full cell id, from the nav route's own portal steps), or null when the nav does not say.
-   * walkViaPortals hops a portal only when its landing is in the goal's landblock: it is judged by where it leads, never by what it is called.
+   * `peers` are every portal in view (this one included) with where it stands: a route step belongs to the one portal nearest it, never to its neighbours.
+   * walkViaPortals hops a portal only when its landing is in the goal's landblock.
    */
-  portalLanding?(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }): number | null;
+  portalLanding?(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }, peers: Array<{ guid: number; at: { x: number; y: number; z: number } }>): number | null;
+  /**
+   * The current trip's number. What a hop learns ("this portal leaves the area") is kept only until it changes, so it never carries into another trip or
+   * attempt. Absent: the memory lasts as long as the host.
+   */
+  tripEpoch?(): number;
   /** Receives a use-step trace line (routeNodes UseTrace) as a plain event, for the trip's travel-trace.jsonl. Absent: nothing is traced. */
   trace?(ev: { k: 'use'; [field: string]: unknown }): void;
 }
@@ -97,14 +103,19 @@ export const HEMMED_FIGHTS_MAX = 4;
 /** The longest one fight with a hemming monster is waited for (ms). */
 export const HEMMED_FIGHT_MS = 60_000;
 /**
- * Whether a hop through a portal that lands in `toCell` stays in the goal's landblock. A portal is judged by its destination, never its name (2026-12-20,
- * DangerousCave and HuntersLeap: a portal called "Surface" is no match for a name list and took the body to open sea). A landing the nav does not say (null) is
- * allowed: walkViaPortals' own check after the hop still ends a hop that left the goal's and the origin's landblocks.
+ * Whether a hop through a portal that lands in `toCell` stays in the goal's landblock. A known landing decides (never the name: a portal called "Surface"
+ * is no match for a name list, DangerousCave, 2026-12-20). A landing the nav does not say (null) is allowed unless the name carries a generic exit word
+ * (UNKNOWN_LANDING_EXIT_WORDS): the nav names only the portals on its own route, and the connector and exit portals a failed walk looks at mostly are not.
  */
-export function hopStaysInGoalLandblock(toCell: number | null, goalLb: string): boolean {
-  if (toCell === null) return true;
+export function hopStaysInGoalLandblock(toCell: number | null, goalLb: string, name = ''): boolean {
+  if (toCell === null) return !UNKNOWN_LANDING_EXIT_WORDS.test(name);
   return `${(toCell >>> 24) & 0xff},${(toCell >>> 16) & 0xff}` === goalLb;
 }
+
+/** The fallback for a portal whose landing is unknown: generic words that say a portal leads out of the place (not names of anything in the game). */
+export const UNKNOWN_LANDING_EXIT_WORDS = /\b(exit|leave|return|recall|town|surface)\b/i;
+/** After a hop that left the area, the portal at the arrival point within this (metres) is used to go back. */
+export const HOP_RECOVER_PORTAL_M = 10;
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
 type WalkAnswer = { ok: boolean; message: string; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
@@ -115,6 +126,13 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   const now = opts.now ?? ((): number => performance.now());
   const sleep = opts.sleep ?? defaultSleep;
   const usePortalDistance = opts.usePortalDistance ?? 3;
+  // Portals a hop showed to lead out of the goal's area, for the trip they were found in (opts.tripEpoch) and no longer.
+  let leavesArea = { epoch: opts.tripEpoch?.() ?? 0, guids: new Set<number>() };
+  const leavers = (): Set<number> => {
+    const e = opts.tripEpoch?.() ?? 0;
+    if (e !== leavesArea.epoch) leavesArea = { epoch: e, guids: new Set<number>() };
+    return leavesArea.guids;
+  };
   const ctxFor = (ctl: ActionControl): NodeCtx => ({ api, now, sleep, alive: () => ctl.alive(), ...(opts.trace ? { trace: opts.trace } : {}) });
 
   const me = (): FollowMe | null => {
@@ -258,6 +276,20 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return items.find((i) => i.name.toLowerCase() === want) ?? items.find((i) => want.length >= 20 && i.name.toLowerCase().startsWith(want)) ?? null;
   }
 
+  /** After a hop that left the area: uses the nearest portal within HOP_RECOVER_PORTAL_M of the arrival point; true when the body stands in the goal's or the origin's landblock again. */
+  async function goBack(ctl: ActionControl, goalLb: string, originLb: string, lbOf: (x: number, y: number) => string): Promise<boolean> {
+    const m = me();
+    if (!m) return false;
+    const q = api.nearby(HOP_RECOVER_PORTAL_M).filter((o) => o.kind === 'portal').sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
+    if (!q) return false;
+    const mark = api.currentSeq();
+    const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: q.guid }, { point: null, usePortalDistance });
+    if (!u.ok) return false;
+    await waitArrival(ctl, mark);
+    const now2 = me();
+    return !!now2 && (lbOf(now2.x, now2.y) === goalLb || lbOf(now2.x, now2.y) === originLb);
+  }
+
   /**
    * An indoor walk failed (no doorway route, or no progress): the rooms of a dungeon are often joined only by a portal (the Training Academy's
    * training hall and its blacksmith and foreman rooms: no doorway route, Central Courtyard portal between). Hop through the nearest portal
@@ -277,8 +309,12 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if ((ctl.remainingMs?.() ?? Number.POSITIVE_INFINITY) < HOP_MIN_LEFT_MS) { last = `${last}; too little of the step's time left for a portal hop`; tooLate = true; break; }
       const m = me();
       if (!m) break;
-      const p = api.nearby(HOP_PORTAL_MAX_M)
-        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && Math.abs(o.dz) <= SAME_STOREY_M && hopStaysInGoalLandblock(opts.portalLanding?.(o, { ...objectPoint(m, o), z: m.z + o.dz }) ?? null, goalLb))
+      const portals = api.nearby(HOP_PORTAL_MAX_M).filter((o) => o.kind === 'portal');
+      const stands = (o: AgentObject) => ({ ...objectPoint(m, o), z: m.z + o.dz });
+      const peers = portals.map((o) => ({ guid: o.guid, at: stands(o) }));
+      const bad = leavers();
+      const p = portals
+        .filter((o) => !tried.has(o.guid) && !bad.has(o.guid) && Math.abs(o.dz) <= SAME_STOREY_M && hopStaysInGoalLandblock(opts.portalLanding?.(o, stands(o), peers) ?? null, goalLb, o.name))
         .sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
       if (!p) break;
       tried.add(p.guid);
@@ -302,7 +338,15 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       const after = me();
       // A portal that took the body out of both the landblock it set off in and the goal's (a way out, or deeper): no walk from there, the fallback
       // runs. One that stays in either is a link of a chain (a connecting dungeon first, the goal's second).
-      if (after && lbOf(after.x, after.y) !== goalLb && lbOf(after.x, after.y) !== originLb) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used})` };
+      if (after && lbOf(after.x, after.y) !== goalLb && lbOf(after.x, after.y) !== originLb) {
+        // Remember it for this trip, then go back by the portal at the arrival point; stuck only when that fails too.
+        bad.add(p.guid);
+        const back = await goBack(ctl, goalLb, originLb, lbOf);
+        if (!back) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used}); no way back at the arrival point` };
+        if (!ctl.alive()) break;
+        last = `${p.name} led out of the area and was left again`;
+        continue;
+      }
       if (!ctl.alive()) break;
       const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
       if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };

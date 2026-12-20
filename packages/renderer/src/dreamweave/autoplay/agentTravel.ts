@@ -86,7 +86,9 @@ export interface AgentTravelDeps {
 
 export interface AgentTravelHostHooks {
   trace(ev: { k: 'use'; [field: string]: unknown }): void;
-  portalLanding(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }): number | null;
+  portalLanding(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }, peers: Array<{ guid: number; at: { x: number; y: number; z: number } }>): number | null;
+  /** The current trip's number (a new one for every trip): what a hop learns about a portal is forgotten when it changes. */
+  tripEpoch(): number;
 }
 
 export type AgentTravelFn = (indicator?: number, opts?: AgentTravelOptions) => Promise<TravelOutcome>;
@@ -168,24 +170,31 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
   let held: { store: AgentTravelNav['store']; controller: TravelController } | null = null;
   // The running trip's trace, for the host's use events (a trip at a time: the controller refuses a second).
   let tripPut: ((ev: { k: TravelTraceEvent['k']; [field: string]: unknown }) => void) | null = null;
-  // The landing cell of a portal the nav route itself names: a Portal step stands at the portal (within AT_PLACE_M of it) and says where it leads.
-  const portalLanding = (nav: AgentTravelNav) => (_p: { guid: number; name: string }, at: { x: number; y: number; z: number }): number | null => {
+  let epoch = 0;
+  // The landing cell of a portal the nav route itself names: a Portal step belongs to the ONE portal in view nearest it (within PORTAL_STEP_MATCH_M), and
+  // says where it leads. A neighbour of that portal gets no landing (null: unknown), never its neighbour's.
+  const portalLanding = (nav: AgentTravelNav) => (p: { guid: number; name: string }, at: { x: number; y: number; z: number }, peers: Array<{ guid: number; at: { x: number; y: number; z: number } }>): number | null => {
     const st = nav.store.state;
     if (st.kind !== 'route') return null;
+    const dist3 = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): number => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
     let best: { d: number; to: number } | null = null;
     for (const s of st.steps) {
       if (s.kind !== NavStepKind.Portal || s.toCell === 0) continue;
-      const p = stepPoint(s);
-      const d = Math.hypot(p.x - at.x, p.y - at.y, p.z - at.z);
-      if (d <= PORTAL_STEP_MATCH_M && (best === null || d < best.d)) best = { d, to: s.toCell >>> 0 };
+      const sp = stepPoint(s);
+      const d = dist3(sp, at);
+      if (d > PORTAL_STEP_MATCH_M) continue;
+      // Is another portal in view nearer this step (ties go to the lower guid)? Then the step is that portal's.
+      if (peers.some((o) => o.guid !== p.guid && (dist3(sp, o.at) < d || (dist3(sp, o.at) === d && o.guid < p.guid)))) continue;
+      if (best === null || d < best.d) best = { d, to: s.toCell >>> 0 };
     }
     return best?.to ?? null;
   };
+
   const controllerFor = (nav: AgentTravelNav): TravelController => {
     if (held !== null && held.store === nav.store) return held.controller;
     const controller = new TravelController({
       store: nav.store,
-      host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), trace: (ev) => { tripPut?.(ev); } }),
+      host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, trace: (ev) => { tripPut?.(ev); } }),
       now, after,
       startRoute: (i) => nav.feed.startNav(i, 'travel'),
       stopRoute: () => { nav.feed.stopNav('travel'); },
@@ -218,6 +227,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     const cancelTimer = after(() => { expired = true; controller.cancel(); }, budget);
     const endTrace = d.trace ? startTrace(d, nav, d.trace, now, after, indicator, budget) : null;
     tripPut = endTrace ? endTrace.put : null;
+    epoch++;
     let final: TravelOutcome | null = null;
     try {
       const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];

@@ -246,7 +246,7 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     const walkMark = api.currentSeq();
     // enterPortal: this walk is sent into the portal being used, so the portal sentinel (AgentApi enforcePortalSentinel) lets it close in; without it the sentinel
     // let go of the keys 5 m short of the portal being used (HauntedMansion, 2026-12-20: "portal sentinel: 5.0 m from Destroyed Portal to Holtburg").
-    const w = await api.walkTo(guid, { within: reach, timeoutMs: NODE_TIMEOUT_MS, enterPortal: true });
+    const w = await api.walkTo(guid, { within: reach, timeoutMs: NODE_TIMEOUT_MS, enterPortal: true, keepCriticalStop: true });
     if (!w.ok) return { ok: false, message: `couldn't reach ${o.name}: ${w.message.split('\n')[0]}; the route goes on` };
     // The walk itself went through a portal (this one, or another on the way): the trip is waited out and the step is done, not a second use
     // of a portal that is no longer there.

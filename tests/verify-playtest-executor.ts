@@ -1685,6 +1685,19 @@ describe('pickups: locate, respawn once, pick up for real, check the stamp', () 
     expect(empty.agent.calls.filter((c) => c.startsWith('pickUp'))).toEqual(["pickUp Mi Krau-Li's Jitte"]);
   });
 
+  it('a strict STAMP pickUp of an item already held still runs and the missing stamp is diagnosed (nostamp), not skipped as held', async () => {
+    const r = rig();
+    r.w.required = ['s0'];
+    r.w.ground.set('5', { kind: 'live', live: true, name: 'Mi Krau-Li\'s Jitte' });
+    r.w.override = (line) => { if (line === 'assert item 5 >=1') return res('assert-item', 'PASS'); return undefined; };
+    const stamped: Action[] = [shard('navto item 5'), travelTo(shard('goto item 5')), pickUp(5, { expectStamp: 'Q' })];
+    const rec = await runPlan(planOf([stepOf('s0', stamped, { pickup: true, travel: true })]), r.ports, { retries: 0, strict: true });
+    expect(r.agent.calls.filter((c) => c.startsWith('pickUp'))).toHaveLength(1);
+    expect(rec.steps[0].pickups?.[0]).toMatchObject({ outcome: 'fallback' });
+    expect(rec.steps[0].pickups?.some((x) => x.outcome === 'held')).toBe(false);
+    expect(rec.result).toBe('fail');
+  });
+
   it('the held check comes AFTER the plan\'s own wait, and a wait before the group is kept', async () => {
     const r = rig();
     r.w.required = ['s0'];

@@ -122,7 +122,7 @@ describe('runUseStep on a portal: uses that gain nothing end in one deliberate w
   it('the first approach walk (the portal is beyond reach) is sent INTO the portal, so the portal sentinel lets it close in', async () => {
     const r = rig({ dist: 12, onUse: (_n, _r, enter) => { enter(); } });
     await useStep(r);
-    expect(r.walks[0]!.opts).toMatchObject({ within: 3, enterPortal: true });
+    expect(r.walks[0]!.opts).toMatchObject({ within: 3, enterPortal: true, keepCriticalStop: true }); // a long approach still stops at critical health
   });
 
   it('each use is traced: the portal (name and guid), the reply text and the distance; the walk-in too', async () => {
