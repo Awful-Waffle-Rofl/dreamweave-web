@@ -1297,4 +1297,44 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     await stall.tick(DEFAULT_TRAVEL_LIMITS.progressMs + 5 * PROGRESS_POLL_MS);
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
   });
+
+  it('the server clears Arrived on the way, then the goal walk gets stuck OUTSIDE the set: the trip fails (stuck), it is not arrived', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([LOFT], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await t.tick();
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick(100);
+    expect(trip.out).toBeNull();
+    t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
+  });
+
+  it('the same stuck walk with the body INSIDE the set ends arrived inside the set (the floor)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([LOFT], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await t.tick();
+    t.where.lb = IN;
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick(100);
+    t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
+  });
+
+  it('with no goal, the server\'s Arrived after a failed walk is still an arrival (control: unchanged)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([LOFT], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    t.store.apply(cleared(NavClearReason.Arrived));
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
+  });
 });

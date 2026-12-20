@@ -8,7 +8,8 @@
 import { describe, expect, it } from 'vitest';
 import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { PlaybookSpawn, SpawnMap } from '../tools/playtest/playbook.ts';
-import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import { describeAction, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
+import type { Guide, Playbook } from '../tools/playtest/playbook.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import type { LeverPoint } from '../tools/playtest/lever-doors.ts';
 
@@ -68,7 +69,9 @@ const stepOf = (actions: Action[]): PlannedStep => ({
 const SETUP: Action[] = [shardAct('reset quests P'), shardAct('reset inv'), shardAct('track P'), shardAct('goto step P s0')];
 const planOf = (actions: Action[]): Plan => ({ guideId: 'P', tier: 'A', mode: 'full', notes: [], setup: SETUP, steps: [{ ...stepOf(actions), idx: 0 }], final: { kind: 'guide', guideId: 'P', state: 'complete' } });
 const use: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 1273, name: 'Rat' } };
-const withNext: Action[] = [shardAct('navto set G dungeon'), setTravel, shardAct('navto npc 1273'), npcTravel, use];
+// The real order (planner.ts SUBSTEP_WAIT_MS): a wrapped step puts a wait before every later detector sub-step, so the set's travel and the kill's navto are NOT adjacent.
+const wait1500: Action = { kind: 'wait', ms: 1500 };
+const withNext: Action[] = [shardAct('navto set G dungeon'), setTravel, wait1500, shardAct('navto npc 1273'), npcTravel, use];
 
 const IN_SET: SpawnMap = { '1273': [sp('0x01E2012F', 77.68, -20.2, 5)] };
 const GOAL = { cell: 0x01e2012f, x: 77.68, y: -20.2, z: 5 };
@@ -83,11 +86,26 @@ describe('executor: the set trip goes straight to the next action\'s target', ()
     expect(rec.steps[0].actions.join('\n')).toContain('trip goal: the next action\'s own place, cell 0x01E2012F');
   });
 
-  it('the nearest of several spawns in the set to the body is the goal; one outside the set is never chosen', async () => {
+  it('SEVERAL spawns of the target in the set: no goal (the straight-nearest may be on another floor or branch; the baked walk ranks them by route once the body is there)', async () => {
     const r = rig({ cell: 0x01e10101, x: 10, y: 10, z: 0 });
-    const spawns: SpawnMap = { '1273': [sp('0x01E2012F', 150, 150, 0), sp('0x01E20140', 12, 12, 0), sp('0x01E30101', 10, 10, 0)] };
-    await run(r, withNext, spawns);
-    expect(r.trips[0]).toEqual([600_000, [0x01e2], { cell: 0x01e20140, x: 12, y: 12, z: 0 }]);
+    await run(r, withNext, { '1273': [sp('0x01E2012F', 150, 150, 0), sp('0x01E20140', 12, 12, 0)] });
+    expect(r.trips[0]).toEqual([600_000, [0x01e2]]);
+    // One in the set and one outside it is still exactly one.
+    const r2 = rig();
+    await run(r2, withNext, { '1273': [sp('0x01E2012F', 77.68, -20.2, 5), sp('0x01E30101', 10, 10, 0)] });
+    expect(r2.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
+  });
+
+  it('only a wait may sit between the pairs: another action (a shard verb, a walkUse) in between means the next target is not the next action', async () => {
+    const r = rig();
+    await run(r, [shardAct('navto set G dungeon'), setTravel, shardAct('give 5'), shardAct('navto npc 1273'), npcTravel, use], IN_SET);
+    expect(r.trips[0]).toEqual([600_000, [0x01e2]]);
+    const r2 = rig();
+    await run(r2, [shardAct('navto set G dungeon'), setTravel, wait1500, use, shardAct('navto npc 1273'), npcTravel, use], IN_SET);
+    expect(r2.trips[0]).toEqual([600_000, [0x01e2]]);
+    const r3 = rig();
+    await run(r3, [shardAct('navto set G dungeon'), setTravel, wait1500, wait1500, shardAct('navto npc 1273'), npcTravel, use], IN_SET);
+    expect(r3.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
   });
 
   it('no next target: the pair is not followed by a navto npc pair, the call is the old shape', async () => {
@@ -120,9 +138,26 @@ describe('executor: the set trip goes straight to the next action\'s target', ()
     expect(r.trips).toEqual([[120_000]]);
   });
 
-  it('a body that cannot be read still gets the goal (the first spawn in the set)', async () => {
+  it('a body that cannot be read still gets the goal (the one spawn in the set)', async () => {
     const r = rig(null);
     await run(r, withNext, IN_SET);
+    expect(r.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
+  });
+
+  it('derived from the real planner: a wrapped guide [enter set, kill] plans a wait between the set travel and the navto npc, and the executor hands the spawn to the set trip', async () => {
+    const inner: Guide = { id: 'Inner', title: 'Inner', tier: 'A', requires: [], landblockSets: { dungeon: ['0x01E2'] }, complete: { allSteps: true }, steps: [
+      { id: 'enter', text: 'enter', done: { enter: 'dungeon' } },
+      { id: 'kill', text: 'kill', done: { kill: 1273, need: 1 } },
+    ] };
+    const outer: Guide = { id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: {}, complete: { allSteps: true }, steps: [
+      { id: 'wrap', text: 'wrap', done: { allSteps: true }, guide: { id: 'Inner', through: 'kill' }, npc: 5 },
+    ] };
+    const pb: Playbook = { schema: 2, guidesSha: SHA, guides: { G: outer, Inner: inner }, dropped: [], writers: {}, weenies: { '1273': { type: 10, name: 'Rat' }, '5': { type: 10, name: 'Npc' } }, carriers: {}, items: {} };
+    const plan = planGuide(pb, 'G', { strict: true, weaponWcid: 4001 });
+    const acts = plan.steps[0].actions.map(describeAction);
+    expect(acts.slice(0, 5)).toEqual(['shard navto set Inner dungeon', 'agent travel (600000ms) [arrive in landblocks 0x01E2]', 'wait 1500ms', 'shard navto npc 1273', 'agent travel (600000ms)']);
+    const r = rig();
+    await runPlan(plan, r.ports, { strict: true, retries: 0, spawns: IN_SET }).catch(() => undefined);
     expect(r.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
   });
 });

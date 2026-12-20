@@ -218,6 +218,8 @@ export class TravelController {
   private goal: TripGoal | null = null;
   /** The step being acted on is the goal walk: the server's Cleared(Arrived) (its own goal reached on the way) does not stop it. */
   private goalWalking = false;
+  /** How the last goal walk ended when it did not arrive: the server's Cleared(Arrived) must not turn that into an arrival (its goal was somewhere else). */
+  private goalWalkFail: { reason: TravelFailReason; detail: string } | null = null;
   private readonly limits: TravelLimits;
   /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
   private progressAt = 0;
@@ -297,6 +299,7 @@ export class TravelController {
     this.justJumped = false;
     this.targetWalk = false;
     this.goalWalking = false;
+    this.goalWalkFail = null;
     const g = trip.goal;
     this.goal = g !== undefined && [g.cell, g.x, g.y, g.z].every((n) => Number.isFinite(n)) && g.cell > 0 ? g : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
@@ -474,7 +477,10 @@ export class TravelController {
       }
 
       switch (action.kind) {
-        case 'done': throw this.arrived();
+        case 'done':
+          // The server called its own goal reached, but the walk to the trip's goal failed: the trip is not arrived (the floor still counts).
+          if (this.goalWalkFail !== null) throw this.failUnlessInSet(this.goalWalkFail.reason, this.goalWalkFail.detail);
+          throw this.arrived();
         case 'failed': throw this.failUnlessInSet(action.reason, action.detail);
         case 'wait': {
           this.whereNow = `waiting (${action.why}) after step ${this.lastStep ? this.lastStep.index + 1 : 0}${this.lastStep ? ` ${this.lastStep.kind}` : ''} of ${this.total ?? '?'}`;
@@ -507,6 +513,10 @@ export class TravelController {
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);
           if (res === 'stalled') throw this.failUnlessInSet('timeout', this.stallWhy);
+          if (this.goalWalking) {
+            const why: Record<string, TravelFailReason> = { timeout: 'timeout', elevated: 'elevated-goal', attacked: 'attacked' };
+            this.goalWalkFail = { reason: why[res.result] ?? 'stuck', detail: `the walk to the trip goal ended ${res.result}: ${res.message.slice(0, 120)}` };
+          }
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
           this.blocker = res.reason;
