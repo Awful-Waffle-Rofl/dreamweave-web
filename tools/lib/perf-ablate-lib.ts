@@ -26,7 +26,7 @@ import {
   DEFAULT_MIN_AA_PAIRS, MIN_BOOTSTRAP_ITERS, MIN_SESSIONS_PER_ARM, compareArms, diffOfMedians, median, mulberry32, noiseFloor, sessionMedians,
 } from './perf-stats.ts';
 import {
-  ACGL2_KEY, type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuSplitSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
+  ACGL2_KEY, type FrameRecorderOptions, type FrameRecording, type RecordedFrame, costOf, gpuPassSummary, gpuSummary, installFrameRecorderTask, meanCost, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask,
 } from './perf-frame-recorder.ts';
 import { type Ablation, type ControlJudgement, type PageMeter, type RestoreCheck, type SceneFingerprint, diffFingerprints, fingerprintTask, judgeControl, restoreCheck } from './ablations.ts';
 import type { PerfPage } from './perf-scenario.ts';
@@ -688,8 +688,8 @@ function analyzeCore(records: readonly SliceRecord[], ablations: readonly Ablati
       acgl2Ms: { base: meanCost(baseFrames, ACGL2_KEY), ablated: meanCost(ablFrames, ACGL2_KEY) },
       acgl2Draws: { base: ctxMedian(baseFrames, 'acgl2Draws'), ablated: ctxMedian(ablFrames, 'acgl2Draws') },
       acgl2GlCalls: { base: ctxMedian(baseFrames, 'acgl2GlCalls'), ablated: ctxMedian(ablFrames, 'acgl2GlCalls') },
-      // Where the GPU timeline of a frame went (pre, shadow, gap, main; ms, mean and median over the frames whose stamps landed): null = unavailable, never 0. See perf-frame-recorder.ts.
-      gpuSplit: { base: gpuSplitSummary(baseFrames), ablated: gpuSplitSummary(ablFrames) },
+      // The GPU ms of each acgl2 pass (U0b: median over the frames that carry a per-pass reading, and how many do): null = unavailable, never 0. See perf-frame-recorder.ts gpuPass.
+      gpuPass: { base: gpuPassSummary(baseFrames), ablated: gpuPassSummary(ablFrames) },
       // What the shadow pass handed the GPU per pass, from the caster rows' stub (null for every other row): see shadowTallySummary.
       shadowTally: shadowTallySummary(mine.map((r) => (r.revertInfo as { tally?: unknown } | undefined)?.tally)),
     };

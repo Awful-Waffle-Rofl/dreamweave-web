@@ -153,6 +153,9 @@ export class CharacterAnimController {
   /** Whether the jump power bar is charging (read by UI). */
   get jumpCharging(): boolean { return this._jumpCharging; }
 
+  /** The frame time the charge began, ms (the clock update() runs on), or null with no charge: the frame that saw the press. */
+  get jumpChargeStartMs(): number | null { return this._jumpCharging ? this._jumpChargeStart * 1000 : null; }
+
   /** Current jump power 0–1 (read by UI for power bar fill). */
   get jumpPower(): number { return this._jumpPower; }
 

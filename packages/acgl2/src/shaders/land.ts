@@ -20,7 +20,7 @@
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
-import { GLSL_PX_FRAGMENT, GLSL_PX_FRAGMENT_LINEAR, pxLinear } from './pixelLight.js';
+import { GLSL_GLOW_LINEAR, GLSL_PX_FRAGMENT, GLSL_PX_FRAGMENT_LINEAR, pxLinear } from './pixelLight.js';
 import { GLSL_COLOR_PATH_PX_LINEAR } from './pixelLightLinear.js';
 import { bumpOnLand, glslBpFragment, glslBpLandBlock } from './bump.js';
 import { GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2 } from './water.js';
@@ -100,7 +100,7 @@ flat in int v_block;
 flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLin ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${p.pixelLight ? (bp ? glslBpFragment(p) : pxLin ? GLSL_PX_FRAGMENT_LINEAR : GLSL_PX_FRAGMENT) : ''}
+${GLSL_COLOR_FUNCS}${pxLinear(p) ? GLSL_GLOW_LINEAR : ''}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLin ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${p.pixelLight ? (bp ? glslBpFragment(p) : pxLin ? GLSL_PX_FRAGMENT_LINEAR : GLSL_PX_FRAGMENT) : ''}
 // CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
 const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
 const int SW_C[4] = int[4](0, 3, 2, 1);
@@ -129,7 +129,7 @@ ${bp ? `  vec3 gn = normalize(v_nrm); // F1a: one normalised normal for the sum,
 ` : p.pixelLight ? `  vec3 gn = normalize(v_nrm); // F1a: one normalised normal for the sum, the shadow offset and the glow (shaders/pixelLight.ts)
   vec3 pxLit = pxSurfaceLight(gn, pxShadingNormal(gn), 1.0, 1.0, u_look.y, v_rel);
 ` : ''}  vec3 glow = vec3(0.0);
-  if (u_lightCount.z > 0) glow = ${pxLin ? 'acSRGBToLinear(' : ''}glowLight(v_rel, ${p.pixelLight ? 'gn' : 'normalize(v_nrm)'})${pxLin ? ')' : ''};
+  if (u_lightCount.z > 0) glow = ${pxLin ? 'glowLightLinear' : 'glowLight'}(v_rel, ${p.pixelLight ? 'gn' : 'normalize(v_nrm)'});
   if (v_side == 0) {
     // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);

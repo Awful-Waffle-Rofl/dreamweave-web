@@ -6,6 +6,7 @@
  * `bumpStrength` (`window.__ac.gfxDebug.set('bumpStrength', 0 | 1 | 2)`, debug pages and tools only, no UI) lets the owner see none, the default and twice the relief.
  */
 import { bumpRecord, type BumpRecord } from '@ac/world-geom/records/bump.js';
+import type { GfxEffects } from '../gfx/contract.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 
@@ -24,9 +25,13 @@ export class BumpHost {
     this.record = opts.record ?? bumpRecord;
   }
 
-  /** The frame hook's `before`: write this frame's switch. */
-  frame(ctx: Pick<GfxFrameContext, 'effects'>): void {
-    this.record.on = ctx.effects.bump === true && ctx.effects.pixelLight === true;
+  /**
+   * The frame hook's `before`: write this frame's switch. Like the per-pixel lighting it rides on, it follows the CHOSEN preset, not the one in force (PixelLightHost.frame): a frame-time shed from Ultra to High must not
+   * rebuild the program set while the frame is already slow ("a shed never recompiles", gfx/contract.ts).
+   */
+  frame(ctx: Pick<GfxFrameContext, 'effects'>, chosen?: Readonly<GfxEffects>): void {
+    const e = chosen ?? ctx.effects;
+    this.record.on = e.bump === true && e.pixelLight === true;
   }
 
   /** The frame hook's `after`: the frame is spent (the strength stays: it is the knob's value, not the frame's). */
@@ -43,7 +48,7 @@ export class BumpHost {
 export const installBump: GfxFeatureInstaller = (rt) => {
   const host = new BumpHost();
   // Not `rendersWithThree`: the switch is data acgl2 reads.
-  rt.pipeline.addFrameHook({ id: 'bump', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
+  rt.pipeline.addFrameHook({ id: 'bump', before: (ctx) => host.frame(ctx, rt.state().chosenEffects), after: () => host.endFrame() });
   rt.debugValue?.('bumpStrength', (v) => { host.setStrength(v); });
   rt.debugInfo('bump', () => ({ on: bumpRecord.on, strength: bumpRecord.strength, active: bumpDrawn.active })); // `active`: the bump programs are the ones drawing
 };

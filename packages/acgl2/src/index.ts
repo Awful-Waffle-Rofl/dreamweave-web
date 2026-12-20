@@ -17,6 +17,7 @@ import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
 import { linearParams, linearizeProgram } from './shaders/linearLight.js';
 import { quantizeBumpStrength } from './shaders/bump.js';
+import { perTermGrassProgram } from './shaders/pixelLight.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -44,6 +45,7 @@ import { GrassField } from './grass/GrassField.js';
 import { GrassPass } from './grass/GrassPass.js';
 import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStats } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
+import { GPU_PASS, GpuPassTimer, type GpuPassRecord } from './gl/GpuPassTimer.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
@@ -71,6 +73,7 @@ export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HD
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
+export * from './gl/GpuPassTimer.js';
 export * from './gl/MeshArena.js';
 export * from './gl/TextureArrays.js';
 export * from './gl/DataTextures.js';
@@ -434,6 +437,11 @@ export interface Acgl2Init {
    * pays neither the chain rebuild nor the second compile of a later `setLinearLight(true)`. Absent or false: the gamma frame.
    */
   linearLight?: boolean;
+  /**
+   * Start with the per-pixel lighting programs (F1a): a player who is already on Ultra at install compiles the per-pixel text once, not the per-vertex text first and the per-pixel set after it. A link failure falls back to the
+   * per-vertex programs at `finishPrograms` (latched, logged once), exactly as a later `FrameInput.pixelLight` does.
+   */
+  pixelLight?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -476,7 +484,7 @@ export interface Acgl2Dats extends LoaderSources {
  */
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
-/** The most work (ms) one frame spends rebuilding colour-array mip chains after a linear-light switch (about 2.5 ms per 512 x 512 layer, so a world's worth takes about a second of frames, not one frame). */
+/** The most work (ms) one frame spends rebuilding colour-array mip chains after a linear-light switch. A 512 x 512 layer costs about 2.5 ms, so a frame rebuilds about one such layer (always at least one, whatever its size); smaller layers go several to a frame. A full 512-layer world of large layers therefore takes about 512 frames (several seconds), not one frame, with level 0 right from the switch. */
 const SPACE_STEP_MS = 3;
 
 /** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
@@ -549,6 +557,11 @@ export class Acgl2 {
    * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
    */
   readonly post: PostChain;
+  /**
+   * The per-pass GPU timer (U0b): TIME_ELAPSED queries around the shadow pass, the sky passes, opaque, alpha, the markers and every post-chain pass. OFF by default and then issues no GL call at all;
+   * a perf tool turns it on with `gpuTimer.setEnabled(true)` and reads `gpuPassMs()` / `gpuTimer.drain`. See gl/GpuPassTimer.ts.
+   */
+  readonly gpuTimer: GpuPassTimer;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -572,6 +585,10 @@ export class Acgl2 {
   /** F1b: the bump strength the set being built carries (undefined: none), and why the bump variants failed to link (they are off for good, until a context restore), or null. */
   private pxBump: number | undefined = undefined;
   private bumpFailure: string | null = null;
+  /** The pending per-pixel set was built with the gl_DrawID programs in it (the executor's multidraw answer when it started, or compiled into it since). */
+  private pxMulti = false;
+  /** The parameters the pending set was built from (a multidraw switch while it builds compiles the multi programs of THESE). */
+  private pxParams: ShaderParams | null = null;
   /** F1a: why the per-pixel programs failed to link (they are off for good, until a context restore), or null. */
   private pixelLightFailure: string | null = null;
   private programFailure: string | null = null;
@@ -656,7 +673,9 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.gpuTimer = new GpuPassTimer(gl);
     this.post = new PostChain(gl);
+    this.post.timer = this.gpuTimer;
     this.post.register(createGradeStage(() => this.post.grade, () => this.post.linearLight)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
@@ -674,6 +693,7 @@ export class Acgl2 {
     this.linearOn = init.linearLight === true;
     this.filterSpace = this.linearOn ? 'linear' : this.baseSpace;
     this.shaderParams = this.linearOn ? linearParams(this.baseParams) : this.baseParams;
+    if (init.pixelLight === true) this.shaderParams = { ...this.shaderParams, pixelLight: true };
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -895,6 +915,7 @@ export class Acgl2 {
     if (!this.programs) return this.programFailure;
     if (this.programsDone) return this.programFailure;
     const fail = this.programs.finish();
+    if (fail && this.shaderParams.pixelLight === true && this.pixelLightFallback(fail)) return this.finishPrograms(); // F1a: the per-pixel text did not link: the per-vertex text is built in its place, the renderer lives
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
@@ -903,6 +924,23 @@ export class Acgl2 {
     if (this.fadeResolved) this.shadowPass.setFadePrograms(this.fadeSet);
     if (this.swayKey !== 0) this.shadowPass.setSwayPrograms(this.swaySet);
     return null;
+  }
+
+  /**
+   * F1a: the standard set was built with the per-pixel lighting (at install with `Acgl2Init.pixelLight`, or again after a context restore) and did not link. Latch the failure, drop `pixelLight` from the parameters and build the per-vertex
+   * set in its place, so the look is lost and the world is not (a bad driver must not turn one effect into a dead renderer). Returns true when a replacement set was started (the caller resolves it).
+   */
+  private pixelLightFallback(fail: string): boolean {
+    if (!this.programs) return false;
+    this.pixelLightFailure = fail;
+    console.warn(`[acgl2] the per-pixel lighting programs failed to link; the lighting stays per vertex (${fail})`);
+    const { pixelLight: _was, bump: _bump, ...rest } = this.shaderParams; // F1b: the bump rides on the per-pixel lighting, so it goes with it
+    this.shaderParams = rest;
+    const old = this.programs;
+    (this as { programs: ProgramSet | null }).programs = this.newSet(programSources({ ...rest, multiDraw: this.wantsMulti(this.executor.options) }));
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    old.dispose();
+    return true;
   }
 
   /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
@@ -926,6 +964,12 @@ export class Acgl2 {
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
   drawShadowCasters(size: number, map: ArrayLike<number>): number {
+    const t = this.gpuTimer;
+    t.begin(GPU_PASS.shadow);
+    try { return this.drawShadowCastersBody(size, map); } finally { t.end(); }
+  }
+
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
@@ -1654,7 +1698,7 @@ export class Acgl2 {
    * F1a: follow `FrameInput.pixelLight`. The per-pixel variant is a different program TEXT (`ShaderParams.pixelLight`), so a change builds a whole new standard program set in the background (its grade twins too, while the inline grade is
    * in play) and keeps drawing with the old one until it has linked; then the new set replaces it in one step: the pipeline table and the shadow pass are rebuilt over it, and the lazily built feature sets (detail fade, foliage sway, the water
    * land programs) are freed to be built again from the new parameters by the frames that ask for them (until then those features draw with the base programs, as on their first frame). A link failure keeps the old programs for good and logs once: the
-   * look is lost, the world is not. The sets the change leaves alone (grass, the sky and the horizon programs live in the new set too, unchanged text) need no handling. Nothing here blocks a draw.
+   * look is lost, the world is not. The sky and the horizon programs live in the new set too; the grass programs, which light per vertex with a different sum under both keys, are freed with the others when linear light is on. Nothing here blocks a draw.
    */
   private applyPixelLight(on: boolean, bump?: number): void {
     const current = this.shaderParams.pixelLight === true;
@@ -1665,11 +1709,15 @@ export class Acgl2 {
       if ((on === current && want === this.shaderParams.bump) || (on && this.pixelLightFailure !== null)) return;
       const { pixelLight: _was, bump: _bump, ...rest } = this.shaderParams;
       const next: ShaderParams = on ? { ...rest, pixelLight: true, ...(want !== undefined ? { bump: want } : {}) } : rest;
-      this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.wantsMulti(this.executor.options) }));
+      this.pxMulti = this.wantsMulti(this.executor.options);
+      this.pxParams = next;
+      this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.pxMulti }));
       this.pxTarget = on;
       this.pxBump = want;
       return;
     }
+    // Multidraw was switched on while the set was building: `setExecutorOptions` compiled the gl_DrawID programs into the OLD set, so this one gets them too (the pipeline table needs `meshMulti`), and the swap waits for those links as well.
+    if (!this.pxMulti && this.pxParams !== null && this.wantsMulti(this.executor.options)) { this.pxNext.compile(multiProgramSources(this.pxParams)); this.pxMulti = true; }
     if (!this.setReady(this.pxNext)) return;
     const set = this.pxNext;
     this.pxNext = null;
@@ -1690,13 +1738,14 @@ export class Acgl2 {
     this.shaderParams = on ? { ...rest, pixelLight: true, ...(this.pxBump !== undefined ? { bump: this.pxBump } : {}) } : rest;
     const old = this.programs;
     (this as { programs: ProgramSet | null }).programs = set;
-    this.multiBuilt = this.wantsMulti(this.executor.options);
+    this.multiBuilt = this.pxMulti;
     // The feature sets were built from the old parameters: free them, and let the frames that ask build them again.
     this.fadeSet?.dispose(); this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null;
     this.swaySet?.dispose(); this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null;
     this.waterProgs?.dispose(); this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null;
     this.water2Progs?.dispose(); this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null;
     this.a2cTable = null;
+    if (this.linearOn && (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null)) this.grassRelease(); // F3: under both keys the grass vertex light is the per-term form, so the grass programs are built again from the new parameters
     this.pipelines = makeStandardPipelines(this.gl, set, this.pipelineOptions());
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, set);
@@ -1745,6 +1794,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.setLinearLight(f.linearLight === true); // U1: before anything reads the programs; a compare unless the answer changed
+    this.gpuTimer.beginFrame(); // the per-pass GPU timer's frame (a no-op, no GL call, while it is off)
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.applyPixelLight(f.pixelLight === true, f.bump);
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
@@ -1858,7 +1908,7 @@ export class Acgl2 {
       }
       if (this.grassProgState === 'none') {
         this.grassCompiled |= need;
-        this.grassProgs = this.newSet(this.linearOn ? grassProgramSources(grassProgramsOfMask(this.grassCompiled)).map(linearizeProgram) : grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassProgs = this.newSet(this.linearOn ? this.grassFamily(grassProgramSources(grassProgramsOfMask(this.grassCompiled))) : grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -1894,6 +1944,11 @@ export class Acgl2 {
   }
 
   /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
+  /** The grass programs of the linear family: the colour path decodes the finished sum (U1), and under both keys the vertex light adds decoded terms like the ground does (F3, shaders/pixelLight.ts). */
+  private grassFamily(src: ProgramSource[]): ProgramSource[] {
+    return (this.shaderParams.pixelLight === true ? src.map(perTermGrassProgram) : src).map(linearizeProgram);
+  }
+
   private grassRelease(): void {
     const pass = this.grassPass, progs = this.grassProgs;
     this.grassPass = null; this.grassProgs = null; this.grassField = null;
@@ -2212,6 +2267,12 @@ export class Acgl2 {
    * with a `FrameInput.sky`; a pass with nothing to draw costs nothing. Depth test and write are off: the sky never reads or writes depth.
    */
   drawSky(t: DrawTarget, pass: 0 | 1): number {
+    const gt = this.gpuTimer;
+    gt.begin(pass === 0 ? GPU_PASS.sky0 : GPU_PASS.sky1);
+    try { return this.drawSkyBody(t, pass); } finally { gt.end(); }
+  }
+
+  private drawSkyBody(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
     // Retail draws the sky only from the landscape draw: `GameSky::Draw @ 00506ff0` has one caller, `LScape::draw @ 00506330` (pass 0 before the blocks, pass 1 after them),
@@ -2354,6 +2415,12 @@ export class Acgl2 {
 
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
   drawOpaque(t: DrawTarget): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.opaque);
+    try { this.drawOpaqueBody(t); } finally { gt.end(); }
+  }
+
+  private drawOpaqueBody(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
@@ -2373,6 +2440,12 @@ export class Acgl2 {
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
   drawAlpha(t: DrawTarget, deferMarkers = false): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.alpha);
+    try { this.drawAlphaBody(t, deferMarkers); } finally { gt.end(); }
+  }
+
+  private drawAlphaBody(t: DrawTarget, deferMarkers: boolean): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
@@ -2387,9 +2460,20 @@ export class Acgl2 {
   drawMarkers(t: DrawTarget): void {
     const m = this.markers;
     if (!m) return;
-    if (m.active) this.bindTarget(t);
-    m.draw(this.frameCamera);
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.markers);
+    try {
+      if (m.active) this.bindTarget(t);
+      m.draw(this.frameCamera);
+    } finally { gt.end(); }
   }
+
+  /** The host's frame start, before its clear (U0b): opens the per-pass GPU timer's frame, so a whole-frame reference query can span the clear too. A no-op while the timer is off. Pair with `gpuFrameEnd`. */
+  gpuFrameBegin(): void { this.gpuTimer.frameBegin(); }
+  /** The host's frame end (in a finally): ends the whole-frame query, closes the frame. A no-op while the timer is off. */
+  gpuFrameEnd(): void { this.gpuTimer.frameEnd(); }
+  /** The newest completed per-pass GPU record (ms per pass, read a few frames late), or null while the timer is off or nothing has landed. */
+  gpuPassMs(): GpuPassRecord | null { return this.gpuTimer.latest(); }
 
   /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
   markersActive(): boolean { return this.markers?.active === true; }
@@ -2430,6 +2514,8 @@ export class Acgl2 {
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
+    this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
+    this.gpuTimer.restore();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     for (const p of this.skyProbes) p.contextLost();
@@ -2546,6 +2632,7 @@ export class Acgl2 {
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
+    this.gpuTimer.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

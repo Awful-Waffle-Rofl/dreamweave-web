@@ -419,6 +419,24 @@ describe('the host: the effect and the strength reach FrameInput.bump', () => {
     h.frame(ctx({})); expect(record.on).toBe(false);
     h.frame(ctx({ bump: true, pixelLight: true })); h.endFrame(); expect(record.on).toBe(false);
   });
+  it('BumpHost follows the CHOSEN preset like the per-pixel light does: chosen has both, in force has neither (a shed Ultra -> High) = still on; chosen lacks either = off', () => {
+    const record = createBumpRecord();
+    const h = new BumpHost({ record });
+    h.frame(ctx({ bump: false, pixelLight: false }), { bump: true, pixelLight: true } as never); expect(record.on).toBe(true);
+    h.frame(ctx({ bump: true, pixelLight: true }), { bump: true, pixelLight: false } as never); expect(record.on).toBe(false);
+    h.frame(ctx({ bump: true, pixelLight: true }), { bump: false, pixelLight: true } as never); expect(record.on).toBe(false);
+  });
+  it('the real install: chosen Ultra, active High (shed): the record is TRUE during the draw and false after', () => {
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const state = { chosen: 'ultra', active: 'high', effects: { ...NO_EFFECTS }, chosenEffects: { ...NO_EFFECTS, pixelLight: true, bump: true } } as unknown as GfxState;
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: NULL_ENV, features: [installBump], debugBag: {} });
+    try {
+      let during = false;
+      host.frameHook!({} as WorldCanvas, () => { during = bumpRecord.on; });
+      expect({ during, after: bumpRecord.on }).toEqual({ during: true, after: false });
+    } finally { inst.uninstall(); bumpRecord.on = false; }
+  });
   it('the strength knob takes a finite non-negative number, refuses the rest, and survives the end of a frame', () => {
     const record = createBumpRecord();
     const h = new BumpHost({ record });

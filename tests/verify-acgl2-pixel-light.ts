@@ -17,7 +17,14 @@ import { GLSL_BLOCKS, vertexLight } from '../packages/acgl2/src/shaders/common.j
 import { GLSL_CELL_LIGHT, GLSL_CELL_LIGHT_PIXEL } from '../packages/acgl2/src/shaders/cell.js';
 import { gradeTwinFragment } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { fadeProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
+import { GLOW_MAX } from '../packages/acgl2/src/gl/Lights.js';
+import { Acgl2 } from '../packages/acgl2/src/index.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { pixelLightChosen } from '../packages/renderer/src/dreamweave/acgl2/pixelLightHost.ts';
+import { GLSL_GLOW, GLSL_GLOW_TERM } from '../packages/acgl2/src/shaders/common.js';
+import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import {
+  GLSL_GLOW_LINEAR, perTermGrassProgram, perTermVertexLight, vertexLightPerTerm,
   GLSL_PX_AMBIENT, GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, GLSL_PX_SHADOW, GLSL_PX_SUN, GLSL_PX_SURFACE_LIGHT, GLSL_PX_SURFACE_LIGHT_LINEAR, PX_LINEAR_MARK,
 } from '../packages/acgl2/src/shaders/pixelLight.js';
 import { GLSL_CELL_LIGHT_PIXEL_LINEAR } from '../packages/acgl2/src/shaders/cell.js';
@@ -58,14 +65,16 @@ function programHashes(extra: Partial<ShaderParams> = {}): Record<string, { vert
     add(tag, swayProgramSources(p, { single: true, multi: true, fadeSingle: true, fadeMulti: true }));
     add(tag, waterProgramSources(p));
     add(tag, waterLevel2ProgramSources(p));
+    const grass = grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']); // F3: the grass programs take no ShaderParams; the linear family is U1's rewrite of them
+    add(tag, tag === 'linearLight' ? grass.map(linearizeProgram) : grass);
   }
   return out;
 }
 const GOLDEN = JSON.parse(readFileSync(new URL('./_harness/acgl2PixelLightOffGolden.json', import.meta.url), 'utf8')) as Record<string, { vertex: string; fragment: string }>;
 
 describe('off = today: Classic..High programs are byte for byte what they were', () => {
-  it('the golden covers every program of the matrix (81), plain, fade, sway, water, the linearTex measurement mode and the linearLight family of U1', () => {
-    expect(Object.keys(GOLDEN)).toHaveLength(81);
+  it('the golden covers every program of the matrix (93), plain, fade, sway, water, the four grass styles, the linearTex measurement mode and the linearLight family of U1', () => {
+    expect(Object.keys(GOLDEN)).toHaveLength(93);
     expect(Object.keys(programHashes())).toEqual(Object.keys(GOLDEN));
   });
   it('flag absent: every program source hashes to the pre-change golden (computed from origin/main before this change; the linearLight family from origin/main after U1)', () => {
@@ -78,9 +87,12 @@ describe('off = today: Classic..High programs are byte for byte what they were',
     const on = programHashes({ pixelLight: true });
     const changed = Object.keys(GOLDEN).filter((k) => JSON.stringify(on[k]) !== JSON.stringify(GOLDEN[k]));
     expect(changed.length).toBeGreaterThan(0);
-    for (const k of changed) expect(k.split('/')[1], k).toMatch(/^(land|mesh|cell)/);
-    // the shadow caster, punch, sky, horizon, particle and every other program are untouched
-    for (const k of Object.keys(GOLDEN)) if (!/\/(land|mesh|cell)/.test(k)) expect(on[k], k).toEqual(GOLDEN[k]);
+    for (const k of changed) if (k !== 'linearLight/horizon') expect(k.split('/')[1], k).toMatch(/^(land|mesh|cell)/);
+    // F3: the ONE other program that moves is the horizon ring of the both-keys family (it adds decoded terms like the ground); its vertex stage only
+    expect(changed).toContain('linearLight/horizon');
+    expect(on['linearLight/horizon'].fragment).toBe(GOLDEN['linearLight/horizon'].fragment);
+    // the shadow caster, punch, sky, particle, the grass programs and every other program are untouched
+    for (const k of Object.keys(GOLDEN)) if (!/\/(land|mesh|cell)/.test(k) && k !== 'linearLight/horizon') expect(on[k], k).toEqual(GOLDEN[k]);
     // and every land / mesh / cell program changed (a variant that kept the per-vertex text would be a hole)
     for (const k of Object.keys(GOLDEN)) if (/\/(land|mesh|cell)/.test(k)) expect(changed, k).toContain(k);
   });
@@ -535,8 +547,8 @@ describe('both keys: the per-fragment terms are decoded one by one and added in 
     }
     expect(seen).toBeGreaterThan(12);
     expect(fragOf(lists[0], 'land')).toContain(GLSL_PX_SURFACE_LIGHT_LINEAR);
-    expect(fragOf(lists[0], 'land')).toContain('glow = acSRGBToLinear(glowLight(v_rel, gn));');
-    expect(fragOf(lists[0], 'mesh')).toContain('lit += acSRGBToLinear(glowLight(v_rel, gn));');
+    expect(fragOf(lists[0], 'land')).toContain('glow = glowLightLinear(v_rel, gn);'); // review F-2: each light is decoded inside the loop
+    expect(fragOf(lists[0], 'mesh')).toContain('lit += glowLightLinear(v_rel, gn);');
     expect(fragOf(lists[0], 'cell')).toContain('sum += acSRGBToLinear(l.col.rgb');
     expect(fragOf(lists[0], 'mesh')).toContain(GLSL_DETAIL_FRAGMENT_PX_LINEAR);
     expect(fragOf(lists[0], 'mesh')).not.toContain(GLSL_DETAIL_FRAGMENT);
@@ -593,5 +605,242 @@ describe('the host: the effect reaches FrameInput.pixelLight', () => {
       expect({ during, input, after: pixelLightRecord.on }).toEqual({ during: true, input: true, after: false });
       expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().pixelLight).toEqual({ on: false, active: false });
     } finally { inst.uninstall(); pixelLightRecord.on = false; }
+  });
+});
+
+// ---- 9. review round (F1a #798): shed, glow, grass and horizon, multidraw race, failures --------------------------------------------------------------------------------------------------------------
+
+/** The sRGB encode, written independently of the shipped GLSL (a stub for the evaluator, which has no `pow`). */
+const encodeV = (c: ArrayLike<number>): number[] => Array.from(c, (x) => (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
+
+describe('review F-1: the per-pixel switch follows the CHOSEN preset, so a shed never recompiles the world', () => {
+  const ctxOf = (effects: Record<string, boolean>) => ({ effects }) as never;
+  it('PixelLightHost: chosen has it, in force does not (a shed Ultra -> High) = still on; chosen does not, in force does = off', () => {
+    const record = createPixelLightRecord();
+    const h = new PixelLightHost({ record });
+    h.frame(ctxOf({ pixelLight: false }), { pixelLight: true } as never); expect(record.on).toBe(true);
+    h.frame(ctxOf({ pixelLight: true }), { pixelLight: false } as never); expect(record.on).toBe(false);
+    h.frame(ctxOf({ pixelLight: true })); expect(record.on).toBe(true); // no chosen table given: the in-force one (a test double)
+  });
+  const through = (chosenName: 'ultra' | 'high', chosenEffects: Record<string, boolean>, inForce: Record<string, boolean>): { during: boolean; input: boolean | undefined; after: boolean } => {
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const state = { chosen: chosenName, active: 'high', effects: { ...NO_EFFECTS, ...inForce }, chosenEffects: { ...NO_EFFECTS, ...chosenEffects } } as unknown as GfxState;
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: NULL_ENV, features: [installPixelLight], debugBag: {} });
+    try {
+      const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+      let during = false, input: boolean | undefined;
+      host.frameHook!({} as WorldCanvas, () => { during = pixelLightRecord.on; input = builder.build(true).pixelLight; });
+      return { during, input, after: pixelLightRecord.on };
+    } finally { inst.uninstall(); pixelLightRecord.on = false; pixelLightChosen.on = false; }
+  };
+  it('the real install: chosen Ultra, active High (shed): the record and FrameInput.pixelLight are TRUE during the draw, false after', () => {
+    expect(through('ultra', { pixelLight: true }, { pixelLight: false })).toEqual({ during: true, input: true, after: false });
+  });
+  it('the real install: chosen High (no per-pixel light) stays off whatever is in force', () => {
+    expect(through('high', { pixelLight: false }, { pixelLight: false })).toEqual({ during: false, input: false, after: false });
+    expect(through('high', { pixelLight: false }, { pixelLight: true })).toEqual({ during: false, input: false, after: false });
+  });
+  it('the installer keeps the CHOSEN preset\'s answer between frames, for the acgl2 install to read when it builds the instance', () => {
+    let listener: ((e: never, env: never, chosen: { pixelLight?: boolean }) => void) | null = null;
+    installPixelLight({ pipeline: { addFrameHook: () => {} }, state: () => ({ chosenEffects: {} }), onEffects: (fn: never) => { listener = fn; return () => {}; }, debugInfo: () => () => {} } as never);
+    try {
+      expect(pixelLightChosen.on).toBe(false);
+      listener!({} as never, {} as never, { pixelLight: true });
+      expect(pixelLightChosen.on).toBe(true);
+      listener!({} as never, {} as never, {});
+      expect(pixelLightChosen.on).toBe(false);
+    } finally { pixelLightChosen.on = false; }
+  });
+});
+
+describe('review F-2: under both keys each glow light is decoded, then the lights are summed in linear light', () => {
+  const glowTermFn = glslFunction(GLSL_GLOW_TERM, { names: {} });
+  /** One loop iteration of the shipped `glowLightLinear`, evaluated: the text of its `sum += ...;` statement, with `u_glow[i]` read from a light record. */
+  const iteration = (): ((sum: number[], light: { pos: number[]; col: { rgb: number[] } }, rel: number[], n: number[]) => number[]) => {
+    const m = /sum \+= ([^;]+);/.exec(GLSL_GLOW_LINEAR);
+    expect(m, 'the loop body adds one decoded glow term').not.toBeNull();
+    const expr = m![1].replace(/u_glow\[i\]/g, 'g');
+    const fn = glslFunction(`vec3 one(vec3 sum, vec3 g, vec3 rel, vec3 n) { return sum + ${expr}; }`, {
+      fns: { glowTerm: (lp, lc, rel, n) => glowTermFn(lp, lc, rel, n), acSRGBToLinear: (v) => decodeV(v as number[]) },
+    });
+    return (sum, light, rel, n) => fn(sum, light as never, rel, n) as number[];
+  };
+  const L1 = { pos: [0, 2, 0, 12], col: { rgb: [0.9, 0.5, 0.2] } };
+  const L2 = { pos: [1, 2, 0, 12], col: { rgb: [0.8, 0.8, 0.1] } };
+  it('two lights: the sum is decode(l1) + decode(l2), and NOT decode(l1 + l2) (positive control: the two differ)', () => {
+    const add = iteration();
+    const rel = [0, 0, 0], n = [0, 1, 0];
+    const t1 = glowTermFn(L1.pos, L1.col.rgb, rel, n) as number[], t2 = glowTermFn(L2.pos, L2.col.rgb, rel, n) as number[];
+    const got = add(add([0, 0, 0], L1, rel, n), L2, rel, n);
+    close(got, decodeV(t1).map((x, i) => x + decodeV(t2)[i]), 9);
+    const wrong = decodeV(t1.map((x, i) => x + t2[i]));
+    expect(Math.abs(got[0] - wrong[0]), 'the decode of the sum is a different number: the test can fail').toBeGreaterThan(0.01);
+  });
+  it('the loop is the display-domain one (same range, same early break on the live light count) and returns the sum', () => {
+    expect(norm(GLSL_GLOW_LINEAR)).toContain(`for (int i = 0; i < ${GLOW_MAX}; i++) { if (i >= cnt) break;`);
+    expect(norm(GLSL_GLOW_LINEAR)).toMatch(/int cnt = u_lightCount\.z;/);
+    expect(norm(GLSL_GLOW_LINEAR).trim()).toMatch(/return sum; }$/);
+    expect(norm(GLSL_GLOW)).toContain(`for (int i = 0; i < ${GLOW_MAX}; i++) { if (i >= cnt) break;`);
+  });
+  it('land and mesh call glowLightLinear under both keys (no decode wrapped around the display-domain sum), and glowLight otherwise', () => {
+    const both: ShaderParams = { partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, linearLight: true };
+    for (const p of programSources({ ...both, multiDraw: true }).filter((x) => x.name === 'land' || x.name === 'mesh' || x.name === 'meshMulti')) {
+      expect(p.fragment, p.name).toContain('glowLightLinear(v_rel,');
+      expect(p.fragment, p.name).not.toMatch(/acSRGBToLinear\(\s*glowLight\(/);
+      expect(p.fragment, p.name).toContain('vec3 glowLightLinear(');
+    }
+    for (const extra of [{}, { pixelLight: true }, { linearLight: true }] as Array<Partial<ShaderParams>>) {
+      for (const p of programSources({ partsPerRow: 256, surfacesPerRow: 512, ...extra, multiDraw: true }).filter((x) => x.name === 'land' || x.name === 'mesh')) expect(p.fragment, `${p.name} ${JSON.stringify(extra)}`).not.toContain('glowLightLinear');
+    }
+  });
+});
+
+describe('review F-3: grass and the horizon ring add the same decoded terms as the ground, per vertex', () => {
+  const FRAME = { u_sunColor: [0.9, 0.8, 0.6, 0], u_sunDir: [0, 1, 0, 0], u_ambient: [0.3, 0.35, 0.45, 1], u_look: [1, 8, 0, 0] };
+  const evalLight = (ambientScale: string, hemi: boolean, hdr: boolean, n: number[], frameOverride: Partial<typeof FRAME> = {}): number[] => {
+    const text = vertexLightPerTerm(ambientScale, hemi, hdr);
+    const d = /vec3 vertexLightD\(vec3 n, float diffuse\) \{[\s\S]*?\n\}\n/.exec(text);
+    expect(d).not.toBeNull();
+    const fn = glslFunction(d![0], { names: { ...FRAME, ...frameOverride }, fns: { acSRGBToLinear: (v) => decodeV(v as number[]), acLinearToSRGB: (v) => encodeV(v as number[]), hemiTint: () => [1, 1, 1] } });
+    return fn(n, 1) as number[];
+  };
+  it('the shipped GLSL: decode(ambient) + decode(sun), encoded back to display (so the fragment\'s one decode gives the linear sum); the per-vertex display sum differs (positive control)', () => {
+    const n = [0, 1, 0];
+    const got = evalLight('1.0', true, true, n);
+    const want = decodeV([0.3, 0.35, 0.45]).map((a, i) => a + decodeV([0.9, 0.8, 0.6])[i]);
+    close(decodeV(got), want, 6);
+    const old = [0.3 + 0.9, 0.35 + 0.8, 0.45 + 0.6];
+    expect(Math.abs(decodeV(got)[0] - decodeV(old)[0]), 'U1 decodes the display sum: a different number').toBeGreaterThan(0.01);
+  });
+  it('the ceiling is the decoded one: a bright sum is capped at decode(u_look.y) for grass and at 1 for the horizon', () => {
+    const bright = { u_sunColor: [20, 20, 20, 0], u_ambient: [1, 1, 1, 1] }; // decode(20) alone is above decode(8)
+    const cap = decodeV([8])[0]; // look.y = 8: the cap is decode(8) in linear light, the same cap the per-pixel fragment (GLSL_PX_SURFACE_LIGHT_LINEAR) applies
+    close(decodeV(evalLight('1.0', true, true, [0, 1, 0], bright)), [cap, cap, cap], 4);
+    close(decodeV(evalLight('1.0', false, false, [0, 1, 0], bright)), [1, 1, 1], 5);
+  });
+  it('the grass programs (all four styles) take the per-term light only through perTermGrassProgram, and the horizon only with both keys', () => {
+    const styles = grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']);
+    expect(styles.map((s) => s.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
+    for (const s of styles) {
+      const px = perTermGrassProgram(s);
+      expect(px.vertex, s.name).toContain('acLinearToSRGB');
+      expect(px.vertex, s.name).not.toContain(vertexLight('1.0', true, true));
+      expect(px.fragment, s.name).toBe(s.fragment); // the colour path is the one U1 gives it
+      expect(s.vertex, `${s.name}: the display-domain program has no encode`).not.toContain('acLinearToSRGB');
+    }
+    const base: ShaderParams = { partsPerRow: 256, surfacesPerRow: 512 };
+    const horizon = (p: Partial<ShaderParams>): string => programSources({ ...base, ...p }).find((x) => x.name === 'horizon')!.vertex;
+    expect(horizon({ pixelLight: true, linearLight: true })).toContain('acLinearToSRGB');
+    for (const p of [{}, { pixelLight: true }, { linearLight: true }] as Array<Partial<ShaderParams>>) expect(horizon(p), JSON.stringify(p)).not.toContain('acLinearToSRGB');
+  });
+  it('perTermVertexLight throws on a vertex source without the block it replaces (a changed lighting chunk cannot silently keep the old light)', () => {
+    expect(() => perTermVertexLight('void main() {}', '1.0', true, true)).toThrow(/no vertexLight block/);
+  });
+  it('Acgl2: the grass family under both keys is built from the per-term programs, and Classic..High keep the display ones', () => {
+    const grass = (r: ReturnType<typeof rig>): string[] => {
+      const n = r.fake.shaderSources().length;
+      (r.a as unknown as { grassProgs: unknown }).grassProgs = (r.a as unknown as { newSet(s: ProgramSource[]): unknown }).newSet((r.a as unknown as { grassFamily(s: ProgramSource[]): ProgramSource[] }).grassFamily(grassProgramSources(['grass'])));
+      return r.fake.shaderSources().slice(n);
+    };
+    const both = rig({ linearLight: true, pixelLight: true });
+    const u1 = rig({ linearLight: true });
+    const vtx = (list: string[]): string => list.find((s) => s.includes('vertexLightD') && s.includes('layout(std140) uniform Grass'))!;
+    expect(vtx(grass(u1)), 'U1 alone: the vertex stage keeps the display-domain light (no encode)').not.toContain('acLinearToSRGB');
+    expect(vtx(grass(both)), 'both keys: the per-term light').toContain('acLinearToSRGB');
+  });
+});
+
+describe('review F-4, F-5, F-6, F-7: multidraw while the per-pixel set builds, restore, latched failure, install', () => {
+  it('F-4: multidraw switched on while the per-pixel set builds: the swap waits for the multi programs, no throw, meshMulti is bound', () => {
+    let done = false;
+    const r = rig({}, { extensions: ['KHR_parallel_shader_compile', 'WEBGL_multi_draw'], completion: () => done });
+    r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true }); // the per-pixel set is building, linked = no
+    r.a.setExecutorOptions({ multidraw: true }); // the OLD set gains the gl_DrawID programs; programsDone is false until they are resolved
+    done = true;
+    expect(r.a.finishPrograms()).toBeNull();
+    for (let i = 0; i < 6 && !r.a.pixelLightActive; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+    expect(r.a.pixelLightActive).toBe(true);
+    expect(r.a.finishPrograms()).toBeNull();
+    const set = (r.a as unknown as { programs: { get(n: string): unknown } }).programs;
+    expect(() => set.get('meshMulti')).not.toThrow();
+    expect(() => set.get('cellMulti')).not.toThrow();
+    expect(r.a.health.ok).toBe(true);
+    expect(() => r.a.standardPipelines()).not.toThrow();
+  });
+  it('F-4: multidraw was ON when the per-pixel set started: it is built with the multi programs (no second compile at the swap)', () => {
+    const r = rig({ executor: { multidraw: true } }, { extensions: ['WEBGL_multi_draw'] });
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    expect(() => (r.a as unknown as { programs: { get(n: string): unknown } }).programs.get('meshMulti')).not.toThrow();
+  });
+  it('F-5: a context restore with per-pixel programs whose link fails falls back to per-vertex and the renderer lives; the latch holds', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r = rig();
+      expect(r.a.linkPixelLightNow(true)).toBeNull();
+      expect(r.a.pixelLightActive).toBe(true);
+      r.fake.setOptions({ failLinkContaining: 'pxSurfaceLight' }); // the restored context cannot link the per-pixel text
+      r.a.restoreContext();
+      expect(r.a.finishPrograms()).toBeNull();
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.pixelLightActive, 'the per-vertex programs are the ones drawing').toBe(false);
+      const n = r.fake.shaderSources().length;
+      for (let i = 0; i < 3; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+      expect(r.fake.shaderSources().length, 'the latched failure is not retried every frame').toBe(n);
+      expect(r.a.pixelLightActive).toBe(false);
+    } finally { warn.mockRestore(); }
+  });
+  it('F-5: a restore that CAN link keeps the per-pixel programs', () => {
+    const r = rig();
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    r.a.restoreContext();
+    expect(r.a.finishPrograms()).toBeNull();
+    expect(r.a.pixelLightActive).toBe(true);
+  });
+  it('F-6: setLinearLight clears the latched failure: the per-pixel set of the NEW family is tried again (and a plain-text failure still cannot be retried every frame)', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r = rig({}, { failLinkContaining: 'pxSurfaceLight' });
+      expect(r.a.linkPixelLightNow(true)).not.toBeNull(); // latched
+      expect(r.a.linkPixelLightNow(true), 'still latched').not.toBeNull();
+      r.fake.setOptions({ failLinkContaining: undefined });
+      r.a.setLinearLight(true);
+      expect(r.a.finishPrograms()).toBeNull();
+      expect(r.a.linkPixelLightNow(true), 'the latch was dropped by the family change').toBeNull();
+      expect(r.a.pixelLightActive).toBe(true);
+    } finally { warn.mockRestore(); }
+  });
+  it('F-7: an instance built with pixelLight compiles the per-pixel text first and only that (no per-vertex land program, no second set), in the linear family too', () => {
+    for (const linear of [false, true]) {
+      const fake = createFakeGl({});
+      const a = new Acgl2({ gl: fake.gl, pixelLight: true, ...(linear ? { linearLight: true } : {}) });
+      expect(a.finishPrograms()).toBeNull();
+      expect(a.pixelLightActive).toBe(true);
+      const land = fake.shaderSources().filter((s) => s.includes('u_terr') && s.includes('void main'));
+      expect(land.length).toBeGreaterThan(0);
+      expect(fake.shaderSources().some((s) => s.includes('pxSurfaceLight'))).toBe(true);
+      expect(fake.shaderSources().some((s) => s.includes('v_light') && s.includes('u_terr'))).toBe(false); // the per-vertex land program was never compiled
+      expect(linear ? fake.shaderSources().some((s) => s.includes(PX_LINEAR_MARK)) : true).toBe(true);
+    }
+  });
+  it('F-7: a link failure of an instance built with pixelLight falls back to per-vertex at finishPrograms; the renderer is healthy', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fake = createFakeGl({ failLinkContaining: 'pxSurfaceLight' });
+      const a = new Acgl2({ gl: fake.gl, pixelLight: true });
+      expect(a.finishPrograms()).toBeNull();
+      expect(a.health.ok).toBe(true);
+      expect(a.pixelLightActive).toBe(false);
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('per-pixel lighting')).length).toBe(1);
+      const n = fake.shaderSources().length;
+      for (let i = 0; i < 3; i++) a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+      expect(fake.shaderSources().length, 'a failure is not retried every frame').toBe(n);
+    } finally { warn.mockRestore(); }
+  });
+  it('F-7: an instance built WITHOUT pixelLight is what it was (no per-pixel text anywhere)', () => {
+    const fake = createFakeGl({});
+    const a = new Acgl2({ gl: fake.gl });
+    expect(a.finishPrograms()).toBeNull();
+    expect(fake.shaderSources().some((s) => s.includes('pxSurfaceLight'))).toBe(false);
   });
 });

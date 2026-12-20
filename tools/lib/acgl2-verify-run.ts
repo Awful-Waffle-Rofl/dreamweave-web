@@ -5,7 +5,8 @@
  * between pages after the first half so the page difference cancels (planRounds). runPixels: each build in turn, on one account, the same scenes and
  * the same yaw views, one frozen frame per view (clock, Math.random and camera pinned inside the chunk task), compared byte for byte.
  */
-import { chunkTaskJs, type ChunkOptions, type ChunkRecord } from './acgl2-ab-lib.ts';
+import { GPU_DRAIN_JS, chunkTaskJs, type ChunkOptions, type ChunkRecord } from './acgl2-ab-lib.ts';
+import { measuredRecords, type GpuRec, type GpuTimerReport } from './gpu-pass-lib.ts';
 import { diffThreshold, DEFAULT_PIXEL_THRESHOLD, type Driver, type NoiseStep, type ThresholdDiff } from './acgl2-reference-lib.ts';
 import { BUILD_ARMS, CANDIDATE, MEASURE_ARM, PARENT, pairViews, perfVerdict, pixelVerdict, planRounds, repOrder, type Capture, type Host, type PerfVerdict, type PerfVerdictOptions, type PixelVerdict, type ViewPair, type ViewShot } from './acgl2-verify-lib.ts';
 
@@ -32,7 +33,7 @@ export interface PerfRunOptions extends PerfVerdictOptions {
   drivers?: Drivers;
 }
 
-export interface ChunkResult { ok: boolean; why?: string; cpu: number[]; total: number[]; capture?: Capture }
+export interface ChunkResult { ok: boolean; why?: string; cpu: number[]; total: number[]; capture?: Capture; gpu?: { seen0: number; seen1: number } }
 
 export interface PerfRunResult { records: ChunkRecord[]; verdict: PerfVerdict; rounds: Array<{ round: number; host: Record<Build, Host>; reps: number }>; stopped: string | null }
 
@@ -56,14 +57,31 @@ export function acgl2SamplingFailure(info: unknown): string | null {
  * Reads one chunk of the page's own frame (the same for the reference build and an acgl2 build: no switch, no enabled proof BEFORE the chunk). For an acgl2-labelled build the page's acgl2 state is read
  * AFTER the chunk and a failure, an unbuilt or a disabled acgl2 throws; a page without `acgl2Info` is not asked.
  */
-export async function measureChunk(page: BuildPage, build: Build, o: { chunk: number; warm: number; liveTime: boolean; driver?: Driver }): Promise<{ cpu: number[]; total: number[] }> {
+export async function measureChunk(page: BuildPage, build: Build, o: { chunk: number; warm: number; liveTime: boolean; driver?: Driver; /** U0b: time the passes on the GPU too (the timer mode; the ring is sized for the warm and measured frames here). */ gpuPass?: 'passes' | 'frame' | 'alternate' }): Promise<{ cpu: number[]; total: number[]; gpu?: GpuRec[]; gpuReport?: GpuTimerReport }> {
   if (page.front) await page.front();
-  const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, o.warm, o.chunk, { liveTime: o.liveTime, timedOnly: true })) as ChunkResult;
+  const gpuOpt = o.gpuPass === undefined ? undefined : { mode: o.gpuPass, capacity: o.warm + o.chunk + 16 };
+  const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, o.warm, o.chunk, { liveTime: o.liveTime, timedOnly: true, ...(gpuOpt ? { gpuPass: gpuOpt } : {}) })) as ChunkResult;
   if (!r.ok) throw new Error(`${build}: ${r.why ?? 'chunk failed'}`);
   if (r.cpu.length !== o.chunk || r.total.length !== o.chunk) throw new Error(`${build}: the chunk returned ${r.cpu.length} timings, expected ${o.chunk}`);
   if ((o.driver ?? 'three') === 'acgl2') {
     const failure = acgl2SamplingFailure(await page.evaluate(ACGL2_INFO_JS));
     if (failure !== null) throw new Error(`${build}: acgl2 failed during sampling (${failure})`);
+  }
+  if (gpuOpt) {
+    if (!r.gpu) throw new Error(`${build}: the chunk returned no GPU frame range (the timer was not on)`);
+    // The results land in a LATER task than the frames that issued the queries: this is one.
+    // Draining is destructive, so the records of every read are kept; it stops when nothing is left in flight (a query can land a task or two after the frame's own GPU work finished).
+    const all: GpuRec[] = [];
+    let stats: GpuTimerReport | undefined;
+    for (let i = 0; i < 20; i++) {
+      const d = await page.evaluate(GPU_DRAIN_JS) as { ok: boolean; why?: string; records?: GpuRec[]; stats?: GpuTimerReport & { inflight?: number } };
+      if (!d.ok || !d.records || !d.stats) throw new Error(`${build}: ${d.why ?? 'the GPU records could not be read'}`);
+      all.push(...d.records);
+      stats = d.stats;
+      if ((d.stats.inflight ?? 0) === 0) break;
+      await page.waitForTimeout(100);
+    }
+    return { cpu: r.cpu, total: r.total, gpu: measuredRecords(all, r.gpu.seen0, r.gpu.seen1), gpuReport: stats };
   }
   return { cpu: r.cpu, total: r.total };
 }

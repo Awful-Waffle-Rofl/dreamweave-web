@@ -28,6 +28,7 @@ import { GRADE_STAGE_ID, createGradeStage } from '../packages/acgl2/src/post/Gra
 import { Acgl2, PostChain } from '../packages/acgl2/src/index.ts';
 import { GRADE_HDR_CEILING, GRADE_LINEAR_CEILING, createGradeRecord, gradeRecord } from '../packages/world-geom/src/records/grade.ts';
 import { GradeHost, installGrade } from '../packages/renderer/src/dreamweave/acgl2/gradeHost.ts';
+import { gradeChosen } from '../packages/renderer/src/dreamweave/acgl2/gradeState.ts';
 import { drawAcgl2Frame, linearToSrgb as hostLinearToSrgb, srgbToLinear as hostSrgbToLinear, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -455,7 +456,7 @@ describe('the host: the switch rule and the real frame path', () => {
   it('the installed grade hook reads the controller\'s chosenEffects (the wiring, not just the class)', () => {
     let hook: { before?: (c: never) => void; after?: () => void } | null = null;
     let chosen = { grade: true, linearLight: true };
-    installGrade({ pipeline: { addFrameHook: (h: never) => { hook = h; } }, state: () => ({ chosenEffects: chosen }), debugInfo: () => () => {} } as never);
+    installGrade({ pipeline: { addFrameHook: (h: never) => { hook = h; } }, state: () => ({ chosenEffects: chosen }), onEffects: () => () => {}, debugInfo: () => () => {} } as never);
     try {
       hook!.before!(ctx(true, false, false)); // the in-force effects have shed linear light, the chosen ones keep it
       expect(gradeRecord.linear).toBe(true);
@@ -466,6 +467,19 @@ describe('the host: the switch rule and the real frame path', () => {
       expect(gradeRecord.linear).toBe(false);
     } finally { hook!.after!(); }
     expect([gradeRecord.on, gradeRecord.linear, gradeRecord.hdrCeiling]).toEqual([false, false, 1]);
+  });
+
+  it('the grade installer keeps the CHOSEN preset\'s linear answer between frames (what the install reads when it builds the instance), and drops it on a chosen change or NO_EFFECTS', () => {
+    let listener: ((e: never, env: never, chosen: { linearLight?: boolean }) => void) | null = null;
+    installGrade({ pipeline: { addFrameHook: () => {} }, state: () => ({ chosenEffects: {} }), onEffects: (fn: never) => { listener = fn; return () => {}; }, debugInfo: () => () => {} } as never);
+    try {
+      expect(gradeChosen.linear).toBe(false);
+      listener!({} as never, {} as never, { linearLight: true });
+      expect(gradeChosen.linear).toBe(true); // set outside any frame: the per-frame record is still false
+      expect(gradeRecord.linear).toBe(false);
+      listener!({} as never, {} as never, { linearLight: false });
+      expect(gradeChosen.linear).toBe(false);
+    } finally { gradeChosen.linear = false; }
   });
 
   interface Seen { linear: Array<boolean | undefined>; srgb: Array<boolean | undefined>; ceilings: Array<number | undefined>; probeClear: Array<number[]> }

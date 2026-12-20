@@ -31,7 +31,7 @@ import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } fr
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
-import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
+import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import type { RouteCutOff, RouteGap } from './cellPath.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
@@ -52,6 +52,8 @@ import { CAST_NOT_LANDED, SPELL_NOT_KNOWN } from './macro/castReply.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
 import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type CombatMonster, type MonsterFacts } from './macro/combatPlan.ts';
 import { fullSchoolName } from './macro/vtMacro.ts';
+import { JumpDrive, JumpLog, forwardMode, jumpLine, type JumpControllerState, type JumpPlanned, type JumpRecord } from './jumpDrive.ts';
+import type { JumpDir, JumpMode } from './jumpCalc.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
 import { coinsOf, moneyLine, pctBelowText, tradeNotesOf } from './format.ts';
@@ -272,7 +274,22 @@ export interface AgentHost {
    * forward speed (run, or walk when `walk`: the pace, not the Shift key, which paceShift maps) and upward speed, m/s,
    * and the seconds a full charge takes.
    */
-  jumpLaunch?(power: number, walk: boolean): { forward: number; up: number; chargeSeconds: number };
+  jumpLaunch?(power: number, walk: boolean, mode?: JumpMode): { forward: number; side?: number; up: number; chargeSeconds: number };
+  /**
+   * AUTO-PLAY.jump-drive - the local player's jump controller at the frame time `nowMs` (the frame clock the controller's
+   * own power bar reads): charging, standing, the power-bar level, whether the body is in the air, where it is NOW (not
+   * the last position the server was sent), and the last launch and touchdown (jumpDrive.ts). Absent: the host has no
+   * jump controller, and the planner makes no jumps (the drive has nothing to read).
+   */
+  jumpState?(nowMs: number): JumpControllerState;
+  /** Cancel a jump charge without a jump (CharacterAnimController.cancelJumpCharge: retail's Escape during the charge). */
+  cancelJumpCharge?(): void;
+  /**
+   * A host that owns the frame loop and wants the agent to step its jump drive in it (the tests' fakes, which run frames at a
+   * real rate between 10 Hz agent ticks): given the agent's per-frame callback. main.ts does not use it: it calls
+   * AgentApi.jumpFrame from its own frame loop, in the order the release is read (see jumpFrame).
+   */
+  onFrame?(cb: (nowMs: number) => void): void;
   /**
    * BUG.planner-live-jump-gap — a body for one planned flight in the live frame's own physics (jumpPlan.FlightBody:
    * the collided airborne step and the landing's coast through one set of collision services, and the frame's ground).
@@ -1843,6 +1860,7 @@ export class AgentApi {
   constructor(rawHost: AgentHost) {
     const host = memoizedHost(rawHost, this.tickMemo);
     this.host = host;
+    rawHost.onFrame?.((nowMs) => this.jumpFrame(nowMs));
     this.routine = new RoutineEngine(this, {
       activeSpells: () => host.activeSpells(),
       freePackSlots: () => host.freePackSlots(),
@@ -6628,6 +6646,8 @@ export class AgentApi {
   static readonly LANDING_SETTLE_MS = 1200;
   /** Jumps or drops that come down on their own take-off, each from another spot (JumpSearch.skipFrom), before the walk ends. */
   static readonly JUMP_STAYED_TRIES = 3;
+  /** How much longer than a jump's drive ceiling the walk waits for the body to come down, ms (the drive's own ceiling counts frames; this counts the clock). */
+  static readonly JUMP_AIR_EXTRA_MS = 8000;
   /** Times a walk opens again a door that opened for it and was found shut later. */
   static readonly DOOR_REOPENS = 2;
   /** A take-off whose jumps land off the plan (somewhere else) this often ends the walk. */
@@ -7203,13 +7223,95 @@ export class AgentApi {
   private jumpKit(): JumpKit | null {
     const h = this.host;
     if (!h.navFloor || !h.navAirStep || !h.jumpLaunch) return null;
+    if (!h.jumpState) return null;
     const floor = h.navFloor.bind(h), airStep = h.navAirStep.bind(h), launch = h.jumpLaunch.bind(h);
     const full = launch(1, false);
     // GDLE's ratio divides by the player's own full-power jump (InqJumpVelocity(1.0)): its Jump skill and load now.
     const fall = fallModelFor(h.fallServer?.() ?? 'ace', full.up);
     const ceiling = h.navCeiling?.bind(h);
     const flight = h.navFlight?.bind(h);
-    return { floor, airStep, ...(ceiling ? { ceiling } : {}), ...(flight ? { flight } : {}), launch: (p, w) => launch(p, w), chargeSeconds: full.chargeSeconds, fall };
+    return { floor, airStep, ...(ceiling ? { ceiling } : {}), ...(flight ? { flight } : {}), launch: (p, w, dir) => launch(p, w, dir ? { dir, pace: w ? 'walk' : 'run' } : undefined), chargeSeconds: full.chargeSeconds, fall };
+  }
+
+  // ── AUTO-PLAY.jump-drive: the jump driven from the frame loop (jumpDrive.ts) ──
+
+  /** The jump being driven now (one at a time), and the ring of the jumps made: planned against actual, newest last. */
+  private jumpDrive: JumpDrive | null = null;
+  private readonly jumpLog = new JumpLog(32);
+  /** The host's frame loop calls jumpFrame; until it has, tick() steps the drive (a host without a frame loop: the tests' fakes). */
+  private frameHooked = false;
+
+  /**
+   * One rendered frame at `nowMs` (the frame's own clock): steps the jump drive. main.ts calls this every frame, after the
+   * automation's tick and before the frame reads the jump key's release, so a release the drive makes is the release THAT
+   * frame launches with (the power the controller's own bar shows at `nowMs`).
+   */
+  jumpFrame(nowMs: number): void {
+    this.frameHooked = true;
+    this.stepJump(nowMs);
+  }
+  private stepJump(nowMs: number): void {
+    try { this.jumpDrive?.frame(nowMs); } catch (e) {
+      console.warn(`[AC:Agent] jump drive fault: ${String((e as Error)?.message ?? e)}`);
+      this.endJumpDrive();
+    }
+  }
+  /** Let go of the jump's keys and end it (a walk released, cancelled, or replaced by another jump). */
+  private endJumpDrive(): void {
+    const d = this.jumpDrive;
+    this.jumpDrive = null;
+    // A host.key that throws must not escape into the frame loop (stepJump's catch calls this): the drive is ended either way.
+    try { d?.abort(this.host.now()); } catch (e) { console.warn(`[AC:Agent] jump drive abort fault: ${String((e as Error)?.message ?? e)}`); }
+  }
+  /** The jumps made, newest last: each with what was planned, when its keys went in and out, the power used, where it left, touched down and came to rest. */
+  jumpRecords(): readonly JumpRecord[] {
+    return this.jumpLog.list();
+  }
+
+  /**
+   * Start a driven jump (jumpDrive.ts): null when the host has no jump controller to read. Its record goes to the ring
+   * buffer, and its one planned-against-actual line to the trace, when it ends.
+   */
+  private startJump(o: { mode: JumpMode; power: number; planned?: JumpPlanned; ceilingMs: number }): JumpDrive | null {
+    const h = this.host;
+    if (!h.jumpState) return null;
+    this.endJumpDrive();
+    const drive = new JumpDrive({
+      key: (code, down) => this.key(code, down),
+      state: (nowMs) => h.jumpState!(nowMs),
+      cancelCharge: () => h.cancelJumpCharge?.(),
+      paceShift: (walk) => this.paceShift(walk),
+    }, o, ++this.jumpLog.seq);
+    drive.whenDone((r) => {
+      this.jumpLog.add(r);
+      this.trace(jumpLine(r));
+      if (this.jumpDrive === drive) this.jumpDrive = null;
+    });
+    this.jumpDrive = drive;
+    return drive;
+  }
+
+  /**
+   * Jump by the controller (closed loop): one of the 17 modes (`dir` forward / back / left / right / the four diagonals, or
+   * 'none' straight up; at the walk or run pace), released at `power` (or the hold `holdMs` read as power at the character's
+   * charge time). Resolves when the body is down and at rest, with the jump's record (what was planned and what happened).
+   */
+  jumpDriven(opts: { dir?: JumpDir; walk?: boolean; power?: number; holdMs?: number } = {}): Promise<AgentResult & { record?: JumpRecord }> {
+    if (!this.host.jumpState) return Promise.resolve({ ok: false, message: 'this client has no jump controller to read' });
+    this.manualMoveCancels('jump');
+    const chargeMs = (this.host.jumpLaunch?.(1, false)?.chargeSeconds ?? 1) * 1000;
+    const power = Math.min(1, Math.max(0.001, opts.power ?? (opts.holdMs !== undefined ? opts.holdMs / chargeMs : 0.5)));
+    const dir = opts.dir ?? 'F';
+    const mode: JumpMode = { dir, pace: opts.walk ? 'walk' : 'run' };
+    const drive = this.startJump({ mode, power, planned: { power, holdMs: Math.round(power * chargeMs), walk: !!opts.walk }, ceilingMs: power * chargeMs + 12_000 });
+    if (!drive) return Promise.resolve({ ok: false, message: 'this client has no jump controller to read' });
+    return new Promise((resolve) => drive.whenDone((r) => resolve({
+      ok: r.outcome === 'landed',
+      message: r.outcome === 'landed'
+        ? `jumped ${dir === 'none' ? 'straight up' : `${opts.walk ? 'walking' : 'running'} ${dir}`} at power ${(r.powerUsed ?? r.target).toFixed(2)} (asked ${power.toFixed(2)}), at rest (${r.rest?.x.toFixed(1)}, ${r.rest?.y.toFixed(1)}, z ${r.rest?.z.toFixed(1)})`
+        : `the jump did not land as driven: ${r.outcome}`,
+      record: r,
+    })));
   }
 
   /** Jumps and drops the planner may take, with the fall damage your health allows now. */
@@ -11422,7 +11524,7 @@ export class AgentApi {
       doorUsedAt = now;
       replanAfterDoor = true;
     };
-    const release = (): void => { for (const k of ['KeyW', 'KeyS', 'KeyZ', 'KeyC', 'ShiftLeft', 'Space']) this.key(k, false); };
+    const release = (): void => { this.endJumpDrive(); for (const k of ['KeyW', 'KeyS', 'KeyZ', 'KeyC', 'ShiftLeft', 'Space']) this.key(k, false); };
     // Doorway waypoints (global) still ahead of us. `drop`: a floor opening the route falls through, onto `landing`.
     let route: RouteStep[] = [];
     // Collision-checked legs toward the next waypoint (or the goal), and the search finding them. A leg
@@ -11479,7 +11581,8 @@ export class AgentApi {
     // waypoint is measured against the stretch walked since then, not just the point we landed on.
     let prev: { x: number; y: number } | null = null;
     // A jump under way: settling at the take-off, then in the air until `until`.
-    let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number } | null = null;
+    // `drive` is the driven jump once it has begun (phase 'air': from the Space press to the body at rest), `hardUntil` the clock's last word on it.
+    let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number; drive?: JumpDrive; hardUntil?: number; syncUntil?: number } | null = null;
     // The goal walkStep last computed (its own `goal()` call), for the route overlay's mirror: the mirror never calls `goal()` itself, so it cannot throw inside the walk.
     let tickGoal: { x: number; y: number; z?: number } | null = null;
     // The route overlay's mirror must never end or change a walk: a throw from it switches the overlay off and the walk goes on.
@@ -12076,16 +12179,17 @@ export class AgentApi {
       best = Infinity; bestAt = this.host.now();
     };
     const legText = (p: NavStep): string => `${p.jump ? (isDrop(p.jump) ? `drop ${(p.jump.from.z - p.z).toFixed(1)} m to ` : 'jump to ') : ''}(${p.x.toFixed(1)}, ${p.y.toFixed(1)}${p.jump ? `, z ${p.z.toFixed(1)}` : ''})`;
-    // The keys of a standing long jump: the charge starts with nothing held (CMotionInterp standing_longjump),
-    // the forward key (and the hold-run key when the jump's pace needs it: paceShift) goes down during it, and the
-    // release launches.
-    const leap = (j: JumpSpec): void => {
+    // A standing long jump, driven closed-loop (jumpDrive.ts): the charge starts with nothing held (CMotionInterp
+    // standing_longjump), the mode's keys go down only once the controller says the charge is standing, and the release is
+    // the frame the controller's own power bar reaches the planned power. The old leap put its keys in through setTimeout,
+    // at the mercy of the frame rate.
+    const leap = (j: JumpSpec): { drive: JumpDrive; ceilingMs: number } | null => {
       lastLeapAt = this.host.now();
-      const hold = Math.max(120, j.holdMs);
-      this.key('Space', true);
-      setTimeout(() => { if (this.paceShift(j.walk)) this.key('ShiftLeft', true); this.key('KeyW', true); }, 60);
-      setTimeout(() => this.key('Space', false), hold);
-      setTimeout(() => { this.key('KeyW', false); this.key('ShiftLeft', false); }, hold + 150);
+      const hold = j.holdMs;
+      const ceilingMs = hold + Math.max(j.flight * 1000 + 700, (j.settle ?? 0) * 1000 + 300) + 4000;
+      const mode: JumpMode = j.mode ? { dir: j.mode, pace: j.walk ? 'walk' : 'run' } : forwardMode(j.walk);
+      const drive = this.startJump({ mode, power: j.power, planned: { power: j.power, holdMs: hold, from: j.from, to: j.to, ...(j.touch ? { touch: j.touch } : {}), flight: j.flight, ...(j.settle !== undefined ? { settle: j.settle } : {}), walk: j.walk }, ceilingMs });
+      return drive ? { drive, ceilingMs } : null;
     };
     plan();
     // What an arrival's distance is measured from, said with it: "arrived (0.1 m away)" at where Dread #8000f2b7 was last
@@ -13150,31 +13254,63 @@ export class AgentApi {
             if (f) leapedBefore = { name: f.name, width: routeLeap.leap!, from: { x: here.x, y: here.y, z: here.z } };
           }
           chordGuard(me, { x: me.g.x + spec.dir.x, y: me.g.y + spec.dir.y }, moved);
-          this.host.setYaw(compassToYaw(bearing(me.g, { x: me.g.x + spec.dir.x, y: me.g.y + spec.dir.y })));
-          leap(spec);
-          this.trace(`walk ${isDrop(spec) ? `drop ${(here.z - spec.to.z).toFixed(1)} m` : 'jump'} from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}) facing ${Math.round(normDeg(bearing(me.g, { x: me.g.x + spec.dir.x, y: me.g.y + spec.dir.y })))}°, ${spec.walk ? 'walking' : 'running'}, jump key held ${Math.max(120, spec.holdMs)} ms (power ${spec.power.toFixed(2)}); landing (${spec.to.x.toFixed(1)}, ${spec.to.y.toFixed(1)}, z ${spec.to.z.toFixed(1)}) in ${spec.flight.toFixed(1)} s${spec.damage > 0 ? `, about ${Math.round(spec.damage)} fall damage` : ''}`);
-          // Judged once the landing's coast has stopped the body (BUG.planner-live-jump-gap: `to` is where it comes to rest).
-          jumping = { spec, phase: 'air', until: now + Math.max(120, spec.holdMs) + Math.max(spec.flight * 1000 + 700, (spec.settle ?? 0) * 1000 + 300) };
+          // A sidestep or backward jump travels `dir` facing another way (JumpSpec.facing); a forward one faces it.
+          const face = spec.facing ?? spec.dir;
+          const faceTo = { x: me.g.x + face.x, y: me.g.y + face.y };
+          this.host.setYaw(compassToYaw(bearing(me.g, faceTo)));
+          const started = leap(spec);
+          if (!started) { release(); jumping = null; return { ok: false, message: `stopped ${d.toFixed(1)} m short: this client has no jump controller to drive a ${isDrop(spec) ? 'drop' : 'jump'} with${featText()}` }; }
+          this.trace(`walk ${isDrop(spec) ? `drop ${(here.z - spec.to.z).toFixed(1)} m` : 'jump'} from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}) facing ${Math.round(normDeg(bearing(me.g, faceTo)))}°, ${spec.walk ? 'walking' : 'running'}${spec.mode ? ` ${spec.mode}` : ''}, released at power ${spec.power.toFixed(2)} on the controller's own power bar (hold ${Math.round(spec.holdMs)} ms); landing (${spec.to.x.toFixed(1)}, ${spec.to.y.toFixed(1)}, z ${spec.to.z.toFixed(1)}) in ${spec.flight.toFixed(1)} s${spec.damage > 0 ? `, about ${Math.round(spec.damage)} fall damage` : ''}`);
+          // Judged once the body is on the ground again and still (the drive's contact landing), `to` being where the coast
+          // brings it to rest (BUG.planner-live-jump-gap). The clock is only the outer ceiling.
+          jumping = { spec, phase: 'air', until: now, drive: started.drive, hardUntil: now + started.ceilingMs + AgentApi.JUMP_AIR_EXTRA_MS + 3000 };
           return null;
         }
-        if (now < j.until) return idle(`jump ${j.phase}`, '', { moving: true });
+        // In the air or charging: the drive ends it when the body is down and at rest. Its own ceiling is the frame clock's; this
+        // one is the walk's, for a page that stopped drawing frames.
+        if (j.drive && !j.drive.done) {
+          if (now < (j.hardUntil ?? Infinity)) return idle(`jump ${j.phase}`, '', { moving: true });
+          this.trace(`walk: the jump drive had not ended ${Math.round((now - lastLeapAt) / 1000)} s after its start; ending it`);
+          j.drive.abort(now, 'ceiling');
+        }
+        // The body's own position (not the last one sent to the server): where the coast brought it to rest.
+        const driven = j.drive?.record ?? null;
+        if (driven && driven.outcome !== 'landed') this.trace(`walk: the jump's drive ended ${driven.outcome}${driven.retries.length ? ` after ${driven.attempts} charges (${driven.retries.map((x) => x.why).join(', ')})` : ''}`);
+        const rest = driven?.rest ?? null;
+        // The sent position (self) follows the body about once a second: wait for it to say where the body is, so the next plan
+        // starts from the truth, not from where the body was in the air.
+        if (rest && Math.hypot(rest.x - here.x, rest.y - here.y) > 0.75) {
+          j.syncUntil ??= now + 2500;
+          if (now < j.syncUntil) return idle('jump landing position sync', '', { moving: true });
+        }
+        const landedAt = rest ? { x: rest.x, y: rest.y, z: rest.z } : here;
         // Landed (or not where it should have): on with the legs, else plan again from here.
         jumping = null;
         prev = null;
         best = Infinity; bestAt = now;
         const to = j.spec.to;
-        if (Math.hypot(to.x - here.x, to.y - here.y) < 1.5 && Math.abs(here.z - to.z) < 1) {
-          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - here.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, here); }
-          this.trace(`walk landed at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)})`);
-          mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', to, here, false));
+        // The verdict is the first ground contact against the planned touchdown (the end of the flight): the body slides after it
+        // on flat ground, so the rest (`landedAt`, where the next plan starts) is no measure of the jump. Without a touchdown record
+        // (a host that keeps none) the rest stands in for it.
+        const planTouch = j.spec.touch ?? j.spec.to;
+        const touchedAt = driven?.touchdown?.at ?? landedAt;
+        const verdict = judgeLanding(this.jumpKit(), planTouch, driven?.touchdown?.at ?? null, landedAt);
+        const { errH: touchErrH, errZ: touchErrZ, slideM, onTarget } = verdict;
+        const bounded = verdict.rule === 'surface';
+        if (driven) driven.verdict = { rule: verdict.rule, onTarget };
+        const slideText = `slid ${slideM.toFixed(2)} m to rest at (${landedAt.x.toFixed(1)}, ${landedAt.y.toFixed(1)}, z ${landedAt.z.toFixed(1)})`;
+        if (onTarget) {
+          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - landedAt.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, landedAt); }
+          this.trace(`walk landed at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), ${touchErrH.toFixed(2)} m (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}) from the planned touchdown (${bounded ? 'on the target surface' : 'point error'}); ${slideText}`);
+          mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', planTouch, touchedAt, false));
           // Down a one-way drop with stay_with and the fellow not down here yet: wait for them at the bottom (below).
-          if (opts.stayWith && isDrop(j.spec) && j.spec.from.z - here.z >= AgentApi.FLOOR_APART_M) {
+          if (opts.stayWith && isDrop(j.spec) && j.spec.from.z - landedAt.z >= AgentApi.FLOOR_APART_M) {
             const fb = this.fellowsAt().find((x) => x.name.toLowerCase() === opts.stayWith!.toLowerCase());
             const downHere = fb?.dist !== undefined && Math.abs(fb.dz ?? 0) < AgentApi.FLOOR_APART_M && fb.dist <= stayWithin;
-            if (!downHere) { bottomWait = { since: now, dropM: j.spec.from.z - here.z }; this.trace(`walk: down the ${bottomWait.dropM.toFixed(1)} m drop; waiting at the bottom for ${fb?.name ?? opts.stayWith} to come down`); }
+            if (!downHere) { bottomWait = { since: now, dropM: j.spec.from.z - landedAt.z }; this.trace(`walk: down the ${bottomWait.dropM.toFixed(1)} m drop; waiting at the bottom for ${fb?.name ?? opts.stayWith} to come down`); }
           }
           legs.shift();
-          if (!legs.length) { while (route.length && passedRoute(route[0], here)) route.shift(); planLegs(); }
+          if (!legs.length) { while (route.length && passedRoute(route[0], landedAt)) route.shift(); planLegs(); }
           return null;
         }
         const from = j.spec.from;
@@ -13182,19 +13318,19 @@ export class AgentApi {
         // The route's leap, jumped and missed: remembered for the answer; down in the gap already, the walk ends now (from the
         // floor under a pit the leap's far side is reached by no doorway; the leap was the only way, see leapFailed).
         const lp = route[0]?.leap !== undefined && Math.hypot(route[0].x - to.x, route[0].y - to.y) < 4 ? route[0] : null;
-        if (here.z < j.spec.from.z - 1 && !lp) feats.drops.push(j.spec.from.z - here.z);
+        if (landedAt.z < j.spec.from.z - 1 && !lp) feats.drops.push(j.spec.from.z - landedAt.z);
         if (lp) {
-          leapMissed = { width: lp.leap!, x: here.x, y: here.y, z: here.z };
-          if (here.z < from.z - AgentApi.FLOOR_APART_M) {
+          leapMissed = { width: lp.leap!, x: landedAt.x, y: landedAt.y, z: landedAt.z };
+          if (landedAt.z < from.z - AgentApi.FLOOR_APART_M) {
             release();
             this.noteLeapFailed(lp, 'short');
-            this.trace(`walk: the route's ${lp.leap!.toFixed(1)} m leap came down in the gap (z ${here.z.toFixed(1)}); ending`);
-            return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${leapMissedText()}: you are ${(from.z - here.z).toFixed(0)} m below the take-off, in the gap (cell 0x${(me.s.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}). Meet on this side, or go round by the way out${featText()}` };
+            this.trace(`walk: the route's ${lp.leap!.toFixed(1)} m leap came down in the gap (z ${landedAt.z.toFixed(1)}); ending`);
+            return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${leapMissedText()}: you are ${(from.z - landedAt.z).toFixed(0)} m below the take-off, in the gap (cell 0x${(me.s.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}). Meet on this side, or go round by the way out${featText()}` };
           }
         }
         // Came down where it took off: the leap never carried (no stamina, or something at the edge stops the body).
-        const stayed = Math.hypot(here.x - from.x, here.y - from.y) < 1 && Math.abs(here.z - from.z) < 0.5;
-        if (stayed) stayedFrom.push({ x: from.x, y: from.y, z: from.z }, { x: here.x, y: here.y, z: here.z });
+        const stayed = Math.hypot(landedAt.x - from.x, landedAt.y - from.y) < 1 && Math.abs(landedAt.z - from.z) < 0.5;
+        if (stayed) stayedFrom.push({ x: from.x, y: from.y, z: from.z }, { x: landedAt.x, y: landedAt.y, z: landedAt.z });
         const mk = `${Math.round(from.x * 2)},${Math.round(from.y * 2)}`;
         const misses = (jumpMisses.get(mk) ?? 0) + 1;
         jumpMisses.set(mk, misses);
@@ -13204,8 +13340,8 @@ export class AgentApi {
         const stayedN = stayedFrom.length / 2;
         const noStamina = !!me.s.stamina && me.s.stamina.current <= 0;
         const giveUp = stayed ? noStamina || stayedN >= AgentApi.JUMP_STAYED_TRIES : misses >= AgentApi.JUMP_MISS_TRIES || offPlan >= AgentApi.JUMP_OFF_PLAN_MAX;
-        mirror('landed', () => this.walkRoute.landed(routeToken, kind, to, here, true));
-        this.trace(`walk ${kind} landed off the plan at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}), not (${to.x.toFixed(1)}, ${to.y.toFixed(1)}, z ${to.z.toFixed(1)})${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
+        mirror('landed', () => this.walkRoute.landed(routeToken, kind, planTouch, touchedAt, true));
+        this.trace(`walk ${kind} landed off the plan at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), not (${planTouch.x.toFixed(1)}, ${planTouch.y.toFixed(1)}, z ${planTouch.z.toFixed(1)}): ${touchErrH.toFixed(2)} m out (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}), ${bounded ? 'not on the target surface' : 'beyond the point tolerance'}; ${slideText}${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
         if (giveUp) {
           release();
           const st = me.s.stamina;
@@ -13214,7 +13350,7 @@ export class AgentApi {
             ? `couldn't ${kind}: no stamina (${st.current}/${st.max}), and a jump with none barely leaves the ground (the Jump skill counts as 0). Rest (stand or sit a while in peace mode) or drink a stamina potion, then walk again`
             : stayed
               ? `the ${kind} didn't happen: ${stayedN > 1 ? `${stayedN} times, from ${stayedN} spots along the edge (the last ${where}),` : `from ${where}`} the body went up and came down where it took off, not ${(to.z < from.z - 0.5 ? `${(from.z - to.z).toFixed(1)} m down ` : '')}at (${to.x.toFixed(1)}, ${to.y.toFixed(1)}) (something at the edge stops it)`
-              : `the ${kind}${misses > 1 ? 's' : ''} from ${where} kept landing off the plan (${offPlan} in this walk), last at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)})`;
+              : `the ${kind}${misses > 1 ? 's' : ''} from ${where} kept landing off the plan (${offPlan} in this walk), last at (${landedAt.x.toFixed(1)}, ${landedAt.y.toFixed(1)}, z ${landedAt.z.toFixed(1)})`;
           return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}. ac_map shows the ledges and the ways round.` };
         }
         plan();
@@ -17311,6 +17447,8 @@ export class AgentApi {
    * tick, so the frame's phase timing (telemetry/MainThreadCost.ts) can tell the routine's time from the rest.
    */
   tick(marks?: AgentTickMarks): void {
+    // A host with no frame loop of its own to call jumpFrame is stepped here, once per tick.
+    if (!this.frameHooked && this.jumpDrive) this.stepJump(this.host.now());
     // The host's inventory() is built once for the whole tick (hostTickMemo.ts) and dropped when the tick ends, throws included.
     this.tickMemo.enter();
     try { this.tickBody(marks); } finally { this.tickMemo.leave(); }
@@ -17556,6 +17694,8 @@ export class AgentApi {
       inventory: () => this.inventory(),
       spells: (f?: string, max?: number) => this.spells(f, max),
       characterSheet: () => this.characterSheet(),
+      // The skill rows (name, base, buffed): the jump bench reads the Jump skill it sets (tools/playtest/jump-bench.ts).
+      skills: () => this.skillList(),
       corpses: () => this.corpsesLine(),
       allegiance: async () => { if (this.host.refreshSocial) { this.host.refreshSocial('allegiance'); await sleep(1200); } return this.allegiance(); },
       fellowship: (a?: string, n?: string) => this.fellowship(a, n),
@@ -17581,6 +17721,10 @@ export class AgentApi {
       turn: (t: number | string) => this.turn(t),
       move: (d: string, s?: number) => this.move(d, s),
       jump: (o?: { holdMs?: number; forward?: boolean; walk?: boolean }) => this.jump(o ?? {}),
+      // AUTO-PLAY.jump-drive: a jump driven by the controller's own power bar, any of the 17 modes, resolving when the body is at rest
+      // with its record; and the ring of the jumps made (planned against actual) a live run reads (`jumpRecords`).
+      jumpDriven: (o?: { dir?: JumpDir; walk?: boolean; power?: number; holdMs?: number }) => this.jumpDriven(o ?? {}),
+      jumpRecords: () => this.jumpRecords(),
       stopMoving: () => this.stopMoving(),
       combatMode: (m: string) => this.combatMode(m),
       attack: (t: TargetArg, o?: { height?: AttackHeightName | 'bar'; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
@@ -17666,7 +17810,7 @@ export function agentStopMovingNeeded(s: { standingStopSent: boolean; autoRun: b
 }
 
 /** The agent surface's commands that move, fight, use or trade: a running routine holds while one runs (handOver). */
-const HAND_COMMANDS = ['use', 'useOn', 'walkTo', 'follow', 'turn', 'move', 'jump', 'stopMoving', 'combatMode', 'attack', 'cast', 'pickUp', 'loot', 'drop', 'give', 'equip', 'unequip', 'vendorAt', 'vendorReady', 'buy', 'sell', 'sellList', 'trade'] as const;
+const HAND_COMMANDS = ['use', 'useOn', 'walkTo', 'follow', 'turn', 'move', 'jump', 'jumpDriven', 'stopMoving', 'combatMode', 'attack', 'cast', 'pickUp', 'loot', 'drop', 'give', 'equip', 'unequip', 'vendorAt', 'vendorReady', 'buy', 'sell', 'sellList', 'trade'] as const;
 
 /**
  * `?agent` turns the agent API on, on every build including playwebac.com
