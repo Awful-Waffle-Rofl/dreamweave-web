@@ -72,9 +72,9 @@ function rig(o: { frameMs: number; stance?: number; runRate?: number; runIsDefau
     state: (now): JumpControllerState => ({
       charging: cac.jumpCharging, standing: cac.standingLongJump, power: cac.jumpPowerAt(now / 1000),
       ...(cac.jumpChargeStartMs !== null ? { chargeStartMs: cac.jumpChargeStartMs } : {}),
-      airborne: cac.airborne, body: { ...body }, launch, touchdown,
+      airborne: cac.airborne, body: { ...body }, launch, touchdown, chargeEnd: cac.lastChargeEnd,
     }),
-    cancelCharge: () => { cancelled.push(t); cac.cancelJumpCharge(); },
+    cancelCharge: () => { cancelled.push(t); cac.cancelJumpCharge('agent'); },
     paceShift: (walk) => walk === cc.runIsDefault,
   };
   const skill = o.jumpSkill ?? 100;
@@ -799,5 +799,65 @@ describe('the drive reads state from the host at the frame time given', () => {
     expect(wDown).toBeGreaterThan(-1);
     expect(spaceUp).toBeGreaterThan(wDown);
     expect(d.record.powerAtRelease).toBe(0.41);
+  });
+});
+
+describe('a charge that drops: why, and a retry', () => {
+  /** Frames until `stop`, running `each` before the drive's own frame. */
+  function runUntil(r: Rig, d: JumpDrive, each: (frame: number) => void, max = 4000): number {
+    let n = 0;
+    while (!d.done && n < max) { each(n); r.frame((now) => d.frame(now)); n++; }
+    return n;
+  }
+
+  it('a charge cancelled once (an attack request) is retried like no-charge, and the second charge launches; the record names the cause', () => {
+    const r = rig({ frameMs: 16 });
+    const d = new JumpDrive(r.io, { mode: { dir: 'F', pace: 'run' }, power: 0.5, ceilingMs: 30_000 }, 1);
+    let cancelledOnce = false;
+    runUntil(r, d, () => { if (!cancelledOnce && r.cac.jumpCharging && r.cac.jumpPowerAt(r.now() / 1000) > 0.1) { cancelledOnce = true; r.cac.cancelJumpCharge('attack-request'); } });
+    expect(cancelledOnce).toBe(true);
+    expect(d.record.outcome).toBe('landed');
+    expect(r.launches).toHaveLength(1);
+    expect(d.record.attempts).toBe(2);
+    expect(d.record.retries).toHaveLength(1);
+    expect(d.record.retries[0]).toMatchObject({ why: 'charge-lost' });
+    expect(d.record.retries[0]!.detail).toMatch(/attack-request at \d+ ms/);
+  });
+
+  it('a charge cancelled every time fails charge-lost after the attempts, with every cause on the record', () => {
+    const r = rig({ frameMs: 16 });
+    const d = new JumpDrive(r.io, { mode: { dir: 'F', pace: 'run' }, power: 0.5, ceilingMs: 30_000, maxAttempts: 3 }, 1);
+    runUntil(r, d, () => { if (r.cac.jumpCharging && r.cac.jumpPowerAt(r.now() / 1000) > 0.1) r.cac.cancelJumpCharge('lose-control-to-server'); });
+    expect(d.record.outcome).toBe('charge-lost');
+    expect(d.record.attempts).toBe(3);
+    expect(d.record.retries.map((x) => x.why)).toEqual(['charge-lost', 'charge-lost', 'charge-lost']);
+    expect(d.record.retries.every((x) => /lose-control-to-server/.test(x.detail ?? ''))).toBe(true);
+    expect(r.launches).toHaveLength(0);
+  });
+
+  it('a charge the controller released itself (the key read up) is the launch, not a loss', () => {
+    const r = rig({ frameMs: 16 });
+    const d = new JumpDrive(r.io, { mode: { dir: 'F', pace: 'run' }, power: 0.9, ceilingMs: 30_000 }, 1);
+    let up = false;
+    runUntil(r, d, () => { if (!up && r.cac.jumpCharging && r.cac.jumpPowerAt(r.now() / 1000) > 0.2) { up = true; r.cc.simulateKeyUp('Space', 'agent'); } });
+    expect(up).toBe(true);
+    expect(d.record.outcome).toBe('landed');
+    expect(r.launches).toHaveLength(1);
+    expect(d.record.attempts).toBe(1);
+    expect(d.record.retries.map((x) => x.why)).toEqual(['released-early']);
+    expect(d.record.retries[0]!.detail).toMatch(/released at/);
+    expect(d.record.powerUsed).toBe(r.launches[0]!.power);
+    expect(d.record.powerUsed!).toBeLessThan(0.9);
+  });
+
+  it('the controller records why a charge ended: cancels by name, a release as released', () => {
+    const r = rig({ frameMs: 16 });
+    expect(r.cac.lastChargeEnd).toBeNull();
+    const d = new JumpDrive(r.io, { mode: { dir: 'F', pace: 'run' }, power: 0.3, ceilingMs: 30_000 }, 1);
+    runUntil(r, d, () => undefined);
+    expect(r.cac.lastChargeEnd).toMatchObject({ why: 'released' });
+    r.cc.simulateKeyDown('Space', 'agent');
+    for (let i = 0; i < 6; i++) { r.cac.update(0.016, r.cc, (r.now() + 16 * i) / 1000); }
+    if (r.cac.jumpCharging) { r.cac.cancelJumpCharge('escape'); expect(r.cac.lastChargeEnd).toMatchObject({ why: 'escape' }); }
   });
 });

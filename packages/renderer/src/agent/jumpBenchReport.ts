@@ -92,6 +92,8 @@ export function renderReport(rows: readonly BenchRow[], meta: ReportMeta): strin
   L.push('- The plan flies along the heading the body was measured facing at the release (each row records it), not the nominal pad heading.');
   L.push(`- Rows: ${rows.length} (${count('pass')} pass, ${count('fail')} fail, ${count('error')} error, ${count('skipped')} skipped). Pass rate of judged jumps: ${pct(count('pass'), judged.length)}.`);
   if (meta.skillBonus !== undefined && meta.skillBonus !== null) L.push(`- Standing Jump bonus (gear, augmentations): ${meta.skillBonus >= 0 ? '+' : ''}${meta.skillBonus}. Each cell's skill is the CURRENT skill the launch reads; the base was set to the cell's skill minus ${meta.skillBonus}, and the run stops if the bonus changes.`);
+  const stuck = rows.filter((r) => r.flags?.includes('anim-stuck')).length;
+  L.push(`- Rows with the animation stuck in the air at rest (flag anim-stuck, never failed): ${stuck}${stuck ? ` (${rows.filter((r) => r.flags?.includes('anim-stuck')).map((r) => r.key).join(', ')})` : ''}.`);
   if (meta.skillBefore !== undefined && meta.skillBefore !== null) {
     if (meta.restoreError) L.push(`- **SKILL RESTORE OWED.** The BASE Jump skill was ${meta.skillBefore} before the run and the restore is not verified: ${meta.restoreError}. Apply \`@modifyskill Jump ${meta.owedDelta ?? '?'}\` as the character, then read the base back.`);
     else L.push(`- The BASE Jump skill was ${meta.skillBefore} before the run; ${meta.skillRestoredTo === null || meta.skillRestoredTo === undefined ? 'it was already right at the end' : `it was put back to ${meta.skillRestoredTo} and verified by a read-back`}.`);
