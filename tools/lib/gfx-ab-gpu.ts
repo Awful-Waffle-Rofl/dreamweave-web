@@ -19,9 +19,10 @@ import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../../packages/rend
 import { armOrder } from './acgl2-ab-lib.ts';
 import { measureChunk, type BuildPage } from './acgl2-verify-run.ts';
 import { preparePresetJs, readEffectsJs, waitGradeInline, STANDARD_SCENES } from './gfx-ab-cost.ts';
-import { chunkMean, flatCheck, fmt, observedStepMs, paired, passTable, seriesStat, type GpuRec, type GpuTimerReport, type PairedStat, type PassTable, type SeriesStat } from './gpu-pass-lib.ts';
+import { BufferSizeError, chunkMean, flatCheck, fmt, observedStepMs, paired, passTable, seriesStat, type GpuRec, type GpuTimerReport, type PairedStat, type PassTable, type SeriesStat } from './gpu-pass-lib.ts';
 
 export class GpuUsageError extends Error {}
+export { BufferSizeError };
 
 export interface GpuOptions {
   scenes: string[]; preset: GfxPreset; reps: number; chunk: number; warm: number; settleMs: number; liveTime: boolean;
@@ -335,6 +336,7 @@ export function formatGpuScene(r: GpuSceneResult): string {
     for (const [name, s] of Object.entries(v.gpu.passes)) out.push(`      ${name.padEnd(16)} ${two(s).padStart(14)} ms  (${s.n} frames)`);
   }
   const c = r.check;
+  if (!c) out.push('  unattributed GPU share (whole frame minus the sum of the passes: the clear, the blits between stages, the overlay, what no pass owns): not measured without --check');
   if (c) {
     out.push(`  A/A (preset/passes-b minus preset/passes, paired chunk means): sum ${fmt(c.aa.sum.mean, 3)} +/- ${fmt(c.aa.sum.half, 3)} ms over ${c.aa.sum.reps} reps; ${c.aaConsistent ? 'CONSISTENT' : 'NOT CONSISTENT'}; per pass ${Object.entries(c.aa).filter(([k]) => k !== 'sum').map(([k, p]) => `${k} ${fmt(p.mean, 3)}+/-${fmt(p.half, 3)}`).join(', ')}`);
     out.push(`  whole frame minus per-pass sum: ${fmt(c.frameVsSum.mean, 3)} +/- ${fmt(c.frameVsSum.half, 3)} ms (sum median ${fmt(c.frameVsSum.sumMedian)}, frame median ${fmt(c.frameVsSum.frameMedian)}, sum is ${fmt(c.frameVsSum.ratio * 100, 1)}% of the frame): sum below frame ${c.sumBelowFrame ? 'YES' : 'NO'}, close (85-102%) ${c.sumClose ? 'YES' : 'NO'}; whole-frame series flat: ${c.frameFlat.flat ? 'YES' : 'no'} (${c.frameFlat.note})`);

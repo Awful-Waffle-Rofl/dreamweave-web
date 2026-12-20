@@ -15,6 +15,7 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
+import { linearParams, linearizeProgram } from './shaders/linearLight.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -248,6 +249,12 @@ export interface FrameInput {
    * only outdoors: a sealed interior (cell frame mode 2) is 1 whatever this says, and the cell program never reads it. Luminous surfaces keep 1.0. 1 (retail) when omitted or below 1.
    */
   hdrCeiling?: number;
+  /**
+   * Ultra's linear light (U1, shaders/linearLight.ts): this frame draws into a LINEAR float scene target (RGBA16F) that the grade stage encodes for the display. The HOST sets it, only while the post chain
+   * really built that target (`PostChain.linearActive`, frame.ts) and never together with `gradeInline`; it also sets `outputSrgb` false for the frame. Changing it from the last frame switches the
+   * colour arrays to SRGB8_ALPHA8 (or back) and recompiles the programs (`Acgl2.setLinearLight`), once. Absent or false: today's gamma-space frame, byte for byte.
+   */
+  linearLight?: boolean;
   /** The colour grade runs inside the programs (the frame has no scene target for it): `PostChain.gradeInline()`, set by the frame. */
   gradeInline?: boolean;
   /** The drawing buffer's size, for the inline grade's vignette. */
@@ -411,6 +418,11 @@ export interface Acgl2Init {
   animatedStatics?: boolean;
   /** Retail's pacing for those statics, seconds: `MIN_QUANTUM` (1/30) when omitted; 0 steps on every `updateStatics` like the three.js driver. */
   staticMinQuantum?: number;
+  /**
+   * Start in Ultra's linear light (U1): the colour arrays are SRGB8_ALPHA8 from the first layer and the programs compile once, in their linear form, so a player who is already on Ultra at install
+   * pays neither the chain rebuild nor the second compile of a later `setLinearLight(true)`. Absent or false: the gamma frame.
+   */
+  linearLight?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -453,6 +465,8 @@ export interface Acgl2Dats extends LoaderSources {
  */
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
+/** The most work (ms) one frame spends rebuilding colour-array mip chains after a linear-light switch. A 512 x 512 layer costs about 2.5 ms, so a frame rebuilds about one such layer (always at least one, whatever its size); smaller layers go several to a frame. A full 512-layer world of large layers therefore takes about 512 frames (several seconds), not one frame, with level 0 right from the switch. */
+const SPACE_STEP_MS = 3;
 
 /** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
 export function skyDrawnThisFrame(world: { readonly landscapeDraws: boolean } | null | undefined): boolean {
@@ -548,7 +562,13 @@ export class Acgl2 {
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The params the programs are built with outside linear light (`shaderParams` while it is off). */
+  private baseParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The space the colour arrays are in NOW, and the one they return to when linear light goes off (the `acgl2filter=linear` measurement mode keeps 'linear'). */
   private filterSpace: FilterSpace = 'gamma';
+  private baseSpace: FilterSpace = 'gamma';
+  /** Ultra's linear light is in force (`setLinearLight`). */
+  private linearOn = false;
   private multiBuilt = false;
   /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
   private fadeSingleBuilt = false;
@@ -625,7 +645,7 @@ export class Acgl2 {
     this.gpuTimer = new GpuPassTimer(gl);
     this.post = new PostChain(gl);
     this.post.timer = this.gpuTimer;
-    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => this.post.linearLight)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -636,15 +656,18 @@ export class Acgl2 {
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'detail']: Acgl2[K] };
-    this.filterSpace = init.textures?.filterSpace ?? 'gamma';
+    this.baseSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
-    this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
+    this.baseParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.baseSpace === 'linear' ? { linearTex: true } : {}) };
+    this.linearOn = init.linearLight === true;
+    this.filterSpace = this.linearOn ? 'linear' : this.baseSpace;
+    this.shaderParams = this.linearOn ? linearParams(this.baseParams) : this.baseParams;
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
     this.multiBuilt = this.wantsMulti(init.executor);
     mutable.arena = new MeshArena(gl, init.arena);
-    mutable.textures = new TextureArrays(gl, this.cache, this.caps, init.textures);
+    mutable.textures = new TextureArrays(gl, this.cache, this.caps, { ...init.textures, filterSpace: this.filterSpace });
     mutable.textures.setMaxMipLevels(RETAIL_MAX_MIP_LEVELS); // retail builds at most 4 levels per object / building / env-cell texture (ImgTex::CreateD3DTexture @ 0053edb0)
     mutable.parts = new PartMatrices(gl, this.cache, this.caps);
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
@@ -1638,6 +1661,7 @@ export class Acgl2 {
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    this.setLinearLight(f.linearLight === true); // U1: before anything reads the programs; a compare unless the answer changed
     this.gpuTimer.beginFrame(); // the per-pass GPU timer's frame (a no-op, no GL call, while it is off)
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
@@ -1657,6 +1681,7 @@ export class Acgl2 {
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
+    this.textures?.stepSpace(SPACE_STEP_MS); this.terrainArrays?.terr.stepSpace(SPACE_STEP_MS); // a linear-light switch's chain rebuild, a few ms a frame (an empty queue is a length check)
     if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
@@ -1750,7 +1775,7 @@ export class Acgl2 {
       }
       if (this.grassProgState === 'none') {
         this.grassCompiled |= need;
-        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassProgs = this.newSet(this.linearOn ? grassProgramSources(grassProgramsOfMask(this.grassCompiled)).map(linearizeProgram) : grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -2363,6 +2388,44 @@ export class Acgl2 {
     this.viewports?.contextLost();
     this.cache.invalidate();
     this.executor.reset();
+  }
+
+  /** Ultra's linear light is in force (the last `setLinearLight`). */
+  get linearLight(): boolean { return this.linearOn; }
+
+  /**
+   * Ultra's linear light (U1): switch the colour pipeline between display space (retail, Classic..High) and linear light. Called by `beginFrame` with `FrameInput.linearLight`, so it runs on the
+   * frame that changes the answer and costs nothing on any other (a compare). Turning it on: the model, building, env-cell and terrain colour arrays become SRGB8_ALPHA8 with linear-averaged
+   * mip chains (TextureArrays.setFilterSpace: a full re-upload at the next flush), and the program family is recompiled from `ShaderParams.linearLight` (the lit programs take the linear colour path,
+   * shaders/linearLight.ts). Turning it off undoes both. The late program sets (detail fade, foliage sway, water) are dropped and built again from the new params the next time a frame asks. The
+   * standard programs link at the next `standardPipelines()` (which blocks on the link, like any first frame). The frames in between are the caller's: the host draws none with the wrong target.
+   */
+  setLinearLight(on: boolean): void {
+    if (on === this.linearOn || !this.programs || !this.textures || !this.healthState.ok) return;
+    // Everything that can throw runs BEFORE any state moves: a failed build leaves the instance exactly as it was (gamma programs on RGBA8 arrays, or the linear pair), never half of each.
+    const params = on ? linearParams(this.baseParams) : this.baseParams;
+    const multi = this.wantsMulti(this.executor.options);
+    const next = new ProgramSet(this.gl, this.caps, programSources({ ...params, multiDraw: multi }));
+    const space: FilterSpace = on ? 'linear' : this.baseSpace;
+    this.linearOn = on;
+    this.filterSpace = space;
+    this.shaderParams = params;
+    this.textures.setFilterSpace(space, true); // the formats flip now; the chains are rebuilt a few ms a frame (`stepSpace` in beginFrame)
+    this.terrainArrays?.terr.setFilterSpace(space, true);
+    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.programFailure = null;
+    this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++; // the twins die with their sets; the host re-arms the inline grade when the epoch moves
+    const old: Array<ProgramSet | null> = [this.programs, this.fadeSet, this.swaySet, this.waterProgs, this.water2Progs];
+    this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterPipe = null; this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null;
+    this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null;
+    this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null;
+    if (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassRelease(); // the grass programs take the linear colour path too: the next frame that asks builds them again
+    const mutable = this as { -readonly [K in 'programs']: Acgl2[K] };
+    mutable.programs = next;
+    this.multiBuilt = multi;
+    for (const s of old) s?.dispose(); // after the new family is started: a deleted program that is still current is released by `dispose`
+    this.cache.invalidate();
+    this.executor.reset();
+    this.shadowPass?.invalidate();
   }
 
   /** Forget our GL state shadow: call after anything else (three.js) touched the context. */

@@ -5,6 +5,7 @@ import { grassHost } from './grassHost.js';
 import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
+import { gradeChosen } from './gradeState.js';
 import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -75,7 +76,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** U0b: the per-pass GPU timer (optional: a fake has none and the handle has no `gpuPass`). */
   readonly gpuTimer?: GpuPassTimerLike;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
-  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** U1: the `linearLight` effect is on this frame (the host writes it from the grade record, next to `grade`). */ linearLight?: boolean; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
@@ -530,6 +531,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: deps.statics === true,
         executor: acgl2ExecFromSearch(deps.search),
+        ...(gradeChosen.linear ? { linearLight: true } : {}), // Ultra chosen at install: start in linear light, so there is no chain rebuild or second compile at the first frame (the per-frame grade record is false here: nothing is drawing yet)
       });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);
@@ -742,7 +744,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
-      if (a.post) { a.post.debug = handle.knobs.post; a.post.grade = (deps.sources.grade ?? sharedGrade).on; }
+      if (a.post) { const gr = deps.sources.grade ?? sharedGrade; a.post.debug = handle.knobs.post; a.post.grade = gr.on; a.post.linearLight = gr.linear; }
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),

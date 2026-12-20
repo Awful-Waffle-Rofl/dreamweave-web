@@ -110,5 +110,8 @@ export function flatCheck(values: readonly number[]): FlatCheck {
   return { flat, distinct, note: `${distinct} distinct values at 0.05 ms, p5 ${lo.toFixed(2)} p95 ${hi.toFixed(2)} ms` };
 }
 
+/** The page's drawing buffer was not the size the run asked for: the run stops (exit 3), it is never measured at another resolution. */
+export class BufferSizeError extends Error {}
+
 /** "x.xx" or "n/a". */
 export const fmt = (v: number, d = 2): string => (Number.isFinite(v) ? v.toFixed(d) : 'n/a');

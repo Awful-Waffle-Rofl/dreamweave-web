@@ -18,6 +18,11 @@
  * that runs frames in one synchronous task must size the ring for all of them with `setCapacity` and read after the task ends). The disjoint flag is read before any result is consumed; a
  * disjoint event marks every frame still in flight bad and those frames are dropped (`stats.disjoint`), never reported. Reading the flag clears it.
  *
+ * What the per-pass sum leaves out. The host's whole-frame query starts at `frameBegin()`, which `drawAcgl2Frame` calls right before the main clear and AFTER `post.begin` (its target setup), and ends
+ * after the overlay hook. The clear, the host's own work around the passes (the shadow wrapper outside `drawShadowCasters`, `invalidateGlState`), the overlay, and the state setup and blits between
+ * post stages belong to no pass, so "whole frame minus per-pass sum" is the UNATTRIBUTED share (a lower bound: `post.begin` is outside both). A caller that does not bracket the frame (`beginFrame()` only)
+ * gets per-pass records but no meaningful whole-frame reading: its FRAME query would span the gap between frames; use `gpuFrameBegin` / `gpuFrameEnd` for that.
+ *
  * Results. `latest()` is the newest completed record, `drain(out)` moves every completed record since the last drain. A record carries `ms` per pass name (a pass run twice in a frame adds up),
  * `sumMs` (their sum) and, for a FRAME frame, `frameMs`. A key that was not timed is absent, never 0.
  */
@@ -130,6 +135,8 @@ export class GpuPassTimer {
   private active = NONE;
   /** Begins ignored on purpose (nested, or inside a FRAME frame, or with no frame open): their ends are ignored too. */
   private skip = 0;
+  /** The host's `frameBegin` found the ring full: the `beginFrame` that follows in the same frame must not open (and count) a second, dropped frame. Cleared at `frameEnd` and the next `frameBegin`. */
+  private hostedDropped = false;
   private frameNo = 0;
   private readonly inflight: Slot[] = [];
   private readonly free: WebGLQuery[] = [];
@@ -183,18 +190,20 @@ export class GpuPassTimer {
     if (!this.on) return;
     this.closeSlot();
     this.openSlot(true);
+    this.hostedDropped = this.slot === null;
   }
 
   /** The host's frame end: ends the whole-frame query and closes the frame. Idempotent. */
   frameEnd(): void {
     if (!this.on) return;
+    this.hostedDropped = false;
     this.closeSlot();
   }
 
   /** acgl2's frame start (`Acgl2.beginFrame`): opens the frame unless the host's `frameBegin` already did. */
   beginFrame(): void {
     if (!this.on) return;
-    if (this.slot !== null && this.slot.hosted) return;
+    if ((this.slot !== null && this.slot.hosted) || this.hostedDropped) return;
     this.closeSlot();
     this.openSlot(false);
   }
@@ -207,6 +216,11 @@ export class GpuPassTimer {
     this.slot = { frame: n, kind, hosted, names: [], queries: [], bad: false };
     this.st.frames++;
     if (kind === 'frame') this.start(FRAME, '');
+  }
+
+  /** A reader asking between frames: an open frame nobody brackets (`beginFrame()` only) is over, so its last frame is readable instead of waiting for the next `beginFrame`. */
+  private closeUnhosted(): void {
+    if (this.on && this.slot !== null && !this.slot.hosted) this.closeSlot();
   }
 
   private closeSlot(): void {
@@ -313,12 +327,14 @@ export class GpuPassTimer {
 
   /** The newest completed record, or null while none has landed (or the timer was never on). Polls first. */
   latest(): GpuPassRecord | null {
+    this.closeUnhosted();
     this.poll();
     return this.last;
   }
 
   /** Move every completed record since the last drain into `out` (oldest first); returns how many. Polls first. */
   drain(out: GpuPassRecord[]): number {
+    this.closeUnhosted();
     this.poll();
     const n = this.done.length;
     for (let i = 0; i < n; i++) out.push(this.done[i]);

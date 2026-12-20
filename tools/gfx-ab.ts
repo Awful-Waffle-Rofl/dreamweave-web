@@ -32,9 +32,10 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import type { GfxEffects, GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
-import { GPU_USAGE, GpuUsageError, DRAWING_BUFFER_JS, bufferProblem, checkOf, formatGpuScene, parseGpuArgs, runGpuScene, runLiveWindows, summarize, variantsOf, type BufferReading, type GpuSceneResult } from './lib/gfx-ab-gpu.ts';
-import { COST_USAGE, CostUsageError, readEffectsJs, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
+import { BufferSizeError, GPU_USAGE, GpuUsageError, DRAWING_BUFFER_JS, bufferProblem, checkOf, formatGpuScene, parseGpuArgs, runGpuScene, runLiveWindows, summarize, variantsOf, type BufferReading, type GpuSceneResult } from './lib/gfx-ab-gpu.ts';
+import { COST_USAGE, CostUsageError, readEffectsJs, costExitCode, runCostScenes, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
 (globalThis as unknown as { __name: (f: unknown) => unknown }).__name = (f) => f;
@@ -230,8 +231,6 @@ async function mainAb(argv: string[]): Promise<number> {
   }
 }
 
-class BufferSizeError extends Error {}
-
 /** What a scene needs to open: the argv (the perf-lab session args), the deps, the logger, the drawing buffer to run at (null = the lab canvas) and the preset put in force. */
 interface OpenSceneOptions { argv: string[]; deps: ReturnType<typeof defaultDeps>; logR: (m: string) => void; viewport: { width: number; height: number } | null; preset: GfxPreset }
 
@@ -302,20 +301,8 @@ async function mainCost(argv: string[]): Promise<number> {
   return deps.runLive(async () => {
     const run: CostRun = { results: [] as CostResult[], stopped: null };
     try {
-      for (const sc of scenarios) {
-        if (run.stopped) break;
-        logR(`[gfx-ab] scene ${sc.name}`);
-        const { bp: page, refreshMs } = await openScene(sc);
-        try {
-          for (const key of o.keys) {
-            if (run.stopped) break;
-            const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs }, deadline, Date.now, logR);
-            run.results.push(r.result);
-            run.stopped = r.stopped;
-            logR(`[gfx-ab] ${sc.name} ${key}: ${r.result.reads}`);
-          }
-        } finally { await page.close().catch(() => undefined); }
-      }
+      const byName = new Map(scenarios.map((sc) => [sc.name, sc]));
+      await runCostScenes(run, scenarios.map((sc) => sc.name), o.keys, { ...o, ...(o.overPreset ? { base: presetEffects(o.preset) } : {}) }, (name) => openScene(byName.get(name)!), deadline, Date.now, logR);
     } finally { await deps.closeOwnPages(); }
     const text = formatCostReport(run, o);
     console.log(text);
@@ -343,13 +330,14 @@ async function mainGpu(argv: string[]): Promise<number> {
   return deps.runLive(async () => {
     const results: GpuSceneResult[] = [];
     let code = 0;
+    let stopped: string | null = null;
     try {
       for (const sc of scenarios) {
-        if (Date.now() >= deadline) { code = 3; logR(`[gfx-ab] wall-clock budget spent before ${sc.name}`); break; }
+        if (Date.now() >= deadline) { code = 3; stopped = `wall-clock budget spent before ${sc.name}`; logR(`[gfx-ab] ${stopped}`); break; }
         logR(`[gfx-ab] scene ${sc.name}`);
         let page: BuildPage;
         try { ({ bp: page } = await openSceneOn(sc, { argv, deps, logR, viewport: o.viewport, preset: o.preset })); }
-        catch (e) { if (e instanceof BufferSizeError) { logR(`[gfx-ab] ${e.message}`); code = 3; break; } throw e; }
+        catch (e) { if (e instanceof BufferSizeError) { logR(`[gfx-ab] ${e.message}`); stopped = e.message; code = 3; break; } throw e; }
         try {
           const eff = await page.evaluate(readEffectsJs()) as { ok: boolean; why?: string; effects?: GfxEffects };
           if (!eff.ok || !eff.effects) throw new Error(`${sc.name}: ${eff.why ?? 'the effects in force could not be read'}`);
@@ -361,12 +349,12 @@ async function mainGpu(argv: string[]): Promise<number> {
           const res: GpuSceneResult = { scene: sc.name, preset: o.preset as GfxPreset, viewport: buf ? { w: buf.w, h: buf.h } : null, time: o.liveTime ? 'live' : 'frozen', reps: o.reps, chunk: o.chunk, variants, check: o.check ? checkOf(ran.chunks, live) : null, stopped: ran.stopped, ...(ren ? { renderer: ren } : {}) };
           results.push(res);
           console.log(formatGpuScene(res));
-          if (ran.stopped) { code = 3; break; }
+          if (ran.stopped) { code = 3; stopped = ran.stopped; break; }
           if (res.check && !(res.check.aaConsistent && res.check.sumBelowFrame && res.check.sumClose)) code = 3;
         } finally { await page.close().catch(() => undefined); }
       }
     } finally { await deps.closeOwnPages(); }
-    writeFileSync(join(dir, 'gfx-ab-gpu.json'), JSON.stringify({ tool: 'gfx-ab', mode: 'gpu', schema: 1, label: o.label, at: new Date().toISOString(), options: o, results }) + '\n');
+    writeFileSync(join(dir, 'gfx-ab-gpu.json'), JSON.stringify({ tool: 'gfx-ab', mode: 'gpu', schema: 1, label: o.label, at: new Date().toISOString(), options: o, stopped, results }) + '\n');
     return code;
   });
 }

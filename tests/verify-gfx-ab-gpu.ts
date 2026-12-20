@@ -6,10 +6,11 @@
 import { describe, expect, it } from 'vitest';
 import { GPU_DRAIN_JS } from '../tools/lib/acgl2-ab-lib.ts';
 import { measureChunk, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
-import { bufferProblem, checkOf, formatGpuScene, GPU_VIEWPORT, GpuUsageError, parseGpuArgs, parseViewport, summarize, variantsOf, type GpuChunk, type GpuSceneResult } from '../tools/lib/gfx-ab-gpu.ts';
-import { gpuOfRecords, gpuText, parseCostArgs, type CostRecord, type CostResult } from '../tools/lib/gfx-ab-cost.ts';
+import { bufferProblem, BufferSizeError, checkOf, formatGpuScene, GPU_VIEWPORT, GpuUsageError, parseGpuArgs, parseViewport, summarize, variantsOf, type GpuChunk, type GpuSceneResult } from '../tools/lib/gfx-ab-gpu.ts';
+import { costExitCode, gpuOfRecords, gpuText, parseCostArgs, runCostScenes, type CostRun, type CostRecord, type CostResult } from '../tools/lib/gfx-ab-cost.ts';
 import { chunkMean, flatCheck, measuredRecords, observedStepMs, orderPasses, paired, passTable, seriesStat, tCritical975, type GpuRec } from '../tools/lib/gpu-pass-lib.ts';
 import { ALL_PRESETS, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
+import { gpuLine, gpuPassLine } from '../tools/perf-ablate.ts';
 
 const rec = (frame: number, ms: Record<string, number>): GpuRec => ({ frame, kind: 'passes', ms, sumMs: Object.values(ms).reduce((a, b) => a + b, 0), frameMs: null });
 const whole = (frame: number, frameMs: number): GpuRec => ({ frame, kind: 'frame', ms: {}, sumMs: 0, frameMs });
@@ -186,6 +187,17 @@ describe('gfx-ab gpu mode: the A/A and sum-versus-frame checks', () => {
     expect(formatGpuScene({ ...r, stopped: 'budget' })).toContain('STOPPED: budget');
   });
 
+  it('without --check the report says the unattributed share was not measured; with it, it prints the number instead', () => {
+    const chunks = mk(0, 5.4);
+    const variants = variantsOf(false).map((v) => summarize(v.id, chunks, 2));
+    const base: GpuSceneResult = { scene: 's', preset: 'high', viewport: { w: 1920, h: 1080 }, time: 'frozen', reps: 8, chunk: 2, variants, check: null, stopped: null };
+    expect(formatGpuScene(base)).toContain('unattributed GPU share');
+    expect(formatGpuScene(base)).toContain('not measured without --check');
+    const checked = formatGpuScene({ ...base, check: checkOf(chunks, null) });
+    expect(checked).not.toContain('not measured without --check');
+    expect(checked).toContain('whole frame minus per-pass sum');
+  });
+
   it('frames the timer did not report are counted, not hidden', () => {
     const s = summarize('preset/passes', [chunk(1, 'preset/passes', [{ opaque: 1 }, { opaque: 1 }, { opaque: 1 }])], 10);
     expect(s.asked).toBe(10); expect(s.missing).toBe(7);
@@ -287,5 +299,60 @@ describe('measureChunk with the GPU timer: results are read in a later task and 
     const r = await measureChunk(p, 'candidate', { chunk: 3, warm: 2, liveTime: false });
     expect(r.gpu).toBeUndefined();
     expect(calls).toEqual(['chunk']);
+  });
+});
+
+// ---- a wrong-size drawing buffer in cost mode ----------------------------------------------------------------------------------------------------
+
+describe('gfx-ab cost mode: a drawing buffer of the wrong size stops the run (exit 3), never a stack and exit 1', () => {
+  const o = { reps: 6, chunk: 10, warm: 2, settleMs: 0, pixelThreshold: 4, toleranceMs: 0.1 };
+  const noPage = { bp: undefined as unknown as BuildPage, refreshMs: null };
+
+  it('the opener refusing the size stops the run with its sentence, keeps what is there, and the exit code is 3', async () => {
+    const run: CostRun = { results: [], stopped: null };
+    const opened: string[] = [];
+    await runCostScenes(run, ['a', 'b'], ['lights'], o, async (scene) => { opened.push(scene); throw new BufferSizeError(`${scene}: the drawing buffer is 1890x1060 (window 1890x1060, devicePixelRatio 1), not the requested 1920x1080`); }, Date.now() + 60_000, Date.now, () => undefined);
+    expect(run.stopped).toContain('1890x1060');
+    expect(run.stopped).toContain('not the requested 1920x1080');
+    expect(opened).toEqual(['a']); // the second scene is never opened
+    expect(run.results).toEqual([]);
+    expect(costExitCode(run, { expectations: [] })).toBe(3);
+  });
+
+  it('any other opener failure is NOT swallowed: it still propagates (a game that did not boot is exit 1, a different thing)', async () => {
+    const run: CostRun = { results: [], stopped: null };
+    await expect(runCostScenes(run, ['a'], ['lights'], o, async () => { throw new Error('game never booted'); }, Date.now() + 60_000, Date.now, () => undefined)).rejects.toThrow('game never booted');
+    expect(run.stopped).toBeNull();
+    void noPage;
+  });
+});
+
+// ---- perf-ablate's per-pass line ------------------------------------------------------------------------------------------------------------------
+
+describe('perf-ablate: the per-pass line carries the frame median and the unattributed remainder, and says which timer made the gpu line', () => {
+  const sum = (n: number, frames: number, median: Record<string, number>, s: number) => ({ n, frames, median, counts: Object.fromEntries(Object.keys(median).map((k) => [k, n])), sum: s });
+  const ctx = {
+    gpuPass: { base: sum(40, 80, { opaque: 3, alpha: 1 }, 4.1), ablated: sum(40, 80, { opaque: 2.5, alpha: 1 }, 3.6) },
+    gpu: { base: { ms: 5, measured: 40, frames: 80 }, ablated: { ms: 4.4, measured: 40, frames: 80 } },
+    recorderContext: { gpuPassTimer: true },
+  };
+
+  it('frame median, passes sum and unattributed (frame minus sum) per arm', () => {
+    const l = gpuPassLine(ctx)!;
+    expect(l).toContain('opaque 3.00 -> 2.50');
+    expect(l).toContain('base: frame median 5.00 ms (40 frames), passes sum 4.10 ms, unattributed 0.90 ms');
+    expect(l).toContain('ablated: frame median 4.40 ms (40 frames), passes sum 3.60 ms, unattributed 0.80 ms');
+  });
+
+  it('no whole-frame reading in the row: it says so instead of printing a remainder', () => {
+    const l = gpuPassLine({ gpuPass: ctx.gpuPass })!;
+    expect(l).toContain('base: frame median not measured');
+    expect(l).not.toContain('unattributed');
+  });
+
+  it('gpuLine names the method: the per-pass timer whole-frame query, or the old whole-render query', () => {
+    expect(gpuLine(ctx)).toContain('method: per-pass timer whole-frame query, every other frame');
+    expect(gpuLine({ ...ctx, recorderContext: { gpuPassTimer: false } })).toContain('method: whole sm.render query, every frame');
+    expect(gpuLine({ gpu: ctx.gpu })).not.toContain('method:');
   });
 });

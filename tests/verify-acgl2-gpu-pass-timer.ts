@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { GPU_PASS, GpuPassTimer, postPassName, type GpuPassRecord, type TimerGl } from '../packages/acgl2/src/gl/GpuPassTimer.ts';
 import { PostChain } from '../packages/acgl2/src/post/PostChain.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.js';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const TIME_ELAPSED = 0x88bf, DISJOINT = 0x8fbb, RESULT = 0x8866, AVAILABLE = 0x8867;
 
@@ -118,6 +119,76 @@ describe('off is free', () => {
     frame(t, ['a', 'b']);
     t.poll();
     expect(g.calls.length).toBe(n);
+  });
+});
+
+describe('off is free: it allocates nothing either', () => {
+  /** A context that throws on ANY property read: a timer that is off may not even look at it. */
+  const throwingGl = new Proxy({}, { get(_t, k) { throw new Error(`the GL was touched while the timer was off: ${String(k)}`); } }) as unknown as TimerGl;
+  const LIMIT = 1; // bytes per frame, as verify-acgl2-alloc-probe.ts
+  const NAMES = ['shadow', 'sky0', 'opaque', 'alpha', 'post.composite'];
+
+  it('a hosted frame bracket, beginFrame and five begin/end pairs on a disabled timer allocate 0 bytes a frame and never touch the context', () => {
+    const t = new GpuPassTimer(throwingGl);
+    const step = (): void => {
+      t.frameBegin(); t.beginFrame();
+      for (let i = 0; i < 5; i++) { t.begin(NAMES[i]); t.end(); }
+      t.frameEnd();
+    };
+    step(); // would throw here if anything read the context
+    const r = allocPerFrame(step, { warmup: 20000 });
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeLessThan(LIMIT);
+    expect(r.medianBytesPerFrame, describeAlloc(r)).toBeLessThan(LIMIT);
+  }, 60_000);
+
+  it('positive control: the probe sees a body that allocates a string per begin (the mutation this pin exists for)', () => {
+    const t = new GpuPassTimer(throwingGl);
+    let k = 0;
+    const leaky = (): void => { for (let i = 0; i < 5; i++) { const n = `pass.${i}.${k++}`; t.begin(n); t.end(); } };
+    const r = allocPerFrame(leaky, { warmup: 5000 });
+    expect(r.bytesPerFrame, describeAlloc(r)).toBeGreaterThan(LIMIT);
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(100);
+  }, 60_000);
+
+  it('the post chain does not even build a stage name while the timer is off, and builds each name once when it is on', () => {
+    const fake = createFakeGl({ canvasSamples: 4 });
+    const q = new QueryGl();
+    const timer = new GpuPassTimer(gpu(q));
+    const chain = new PostChain(fake.gl, { log: () => undefined });
+    chain.timer = timer;
+    chain.register({ id: 'only', order: 0, enabled: () => true, render(c) { c.drawFullscreen(); } });
+    const names = (): number => (chain as unknown as { passNames: Map<string, string> }).passNames.size;
+    for (let i = 0; i < 3; i++) { chain.active(); chain.begin(64, 32, false); chain.end(); }
+    expect(names()).toBe(0);
+    timer.setEnabled(true);
+    for (let i = 0; i < 3; i++) { timer.frameBegin(); chain.active(); chain.begin(64, 32, false); chain.end(); timer.frameEnd(); }
+    expect(names()).toBe(1);
+  });
+});
+
+describe('frames the host brackets and frames it does not', () => {
+  it('a hosted frame the ring has no room for is ONE dropped frame, not two (beginFrame after the host bracket does not reopen it)', () => {
+    const g = new QueryGl();
+    const t = new GpuPassTimer(gpu(g));
+    t.setEnabled(true);
+    t.setCapacity(1);
+    frame(t, ['a']); // fills the ring: its result cannot land in this task
+    t.frameBegin(); t.beginFrame(); t.begin('b'); t.end(); t.frameEnd();
+    expect(t.stats()).toMatchObject({ dropped: 1, seen: 2 });
+    g.nextTask();
+    frame(t, ['c']);
+    expect(t.stats()).toMatchObject({ dropped: 1, seen: 3 });
+  });
+
+  it('an unbracketed frame (beginFrame only) is readable once the reader asks between frames, its last frame included', () => {
+    const g = new QueryGl();
+    const t = new GpuPassTimer(gpu(g));
+    t.setEnabled(true);
+    t.beginFrame(); t.begin('a'); t.end(); // no frameEnd, no next beginFrame
+    g.nextTask();
+    const out: GpuPassRecord[] = [];
+    expect(t.drain(out)).toBe(1);
+    expect(Object.keys(out[0].ms)).toEqual(['a']);
   });
 });
 

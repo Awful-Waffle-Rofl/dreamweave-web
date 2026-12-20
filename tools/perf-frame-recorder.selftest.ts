@@ -82,7 +82,7 @@ eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, drawCall
 eq('no GPU timer extension: gpuMs is ABSENT from every frame (never 0), gpuTimer false', [rec.frames.some((f) => 'gpuMs' in f.cost), rec.context.gpuTimer, meanCost(rec.frames, 'gpuMs'), gpuSummary(rec.frames)], [false, false, null, { ms: null, measured: 0, frames: 4 }]);
 eq('no context key leaks into cost', rec.frames.every((f) => CONTEXT_KEYS.every((k) => !(k in f.cost))), true);
 eq('no cost key leaks into context', rec.frames.every((f) => Object.keys(f.context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k))), true);
-eq('session context (gpuTimer, gpuPassTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuPassTimer: false, gpuPassWhy: 'no per-pass timer on this page', flushAtBegin: false, flushAfterShadow: false, serverObjects: 3, contentSize: { objects: 9 } });
+eq('session context (gpuTimer, gpuPassTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuPassTimer: false, gpuPassWhy: 'no per-pass timer on this page', flushAtBegin: false, serverObjects: 3, contentSize: { objects: 9 } });
 eq('costOf accepts a recorded frame (every cost key but the unmeasured gpuMs)', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length - 1);
 let threw = '';
 try { costOf({ cost: { drawCalls: 123 }, context: {} }); } catch (e) { threw = (e as Error).message; }
@@ -350,6 +350,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   eq('per-pass timer: the context says the timer ran', [r2.context.gpuTimer, r2.context.gpuPassTimer, r2.context.gpuPassWhy], [true, true, 'ok']);
   const ps = gpuPassSummary(r2.frames)!;
   eq('gpuPassSummary: median per pass over the frames that carry one, counts per pass', [ps.n, ps.frames, ps.median, ps.counts], [3, 5, { opaque: 5, alpha: 1, 'post.composite': 0.5 }, { opaque: 3, alpha: 3, 'post.composite': 3 }]);
+  eq('gpuPassSummary: the median of each frame\'s own sum of passes (4.5, 6.5, 8.5)', ps.sum, 6.5);
   eq('gpuPassSummary: null (never 0) when no frame carries one', gpuPassSummary(rLegacy.frames), null);
   eq('gpuSummary still reads the whole-frame readings of the alternation', gpuSummary(r2.frames), { ms: 8, measured: 2, frames: 5 });
   eq('reset drops the frames', [w2.run(resetFrameRecorderTask()), (w2.run(readFrameRecorderTask()) as FrameRecording).frames.length], [true, 0]);
@@ -373,23 +374,17 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const r5 = w5.run(readFrameRecorderTask()) as FrameRecording;
   eq('per-pass timer unavailable: the legacy query is used (gpuMs on every frame), the context names why', [r5.frames.every((f) => typeof f.cost.gpuMs === 'number'), r5.context.gpuPassTimer, r5.context.gpuPassWhy], [true, false, 'no EXT_disjoint_timer_query_webgl2 on this context']);
 
-  // Flush options: off by default; flushAtBegin flushes right after the query begins; flushAfterShadow after every REAL shadow call (also without timestamp support).
+  // Flush option: off by default; flushAtBegin flushes right after the legacy whole-render query begins. (flushAfterShadow was removed: acgl2 never calls shadowMap.render.)
   {
-  const run3 = (rec: FrameRecorderOptions | undefined, withTs: boolean) => {
-    const w = mk({ rec, gl: (ts) => fakeGl({ gpuNs: Array.from({ length: 400 }, () => 7e6), ...(withTs ? { ts } : {}) }) });
+  const run3 = (rec: FrameRecorderOptions | undefined) => {
+    const w = mk({ rec, gl: (ts) => fakeGl({ gpuNs: Array.from({ length: 400 }, () => 7e6), ts }) });
     for (let i = 0; i < 2; i++) { w.frame(); w.tick(10); }
     return { calls: w.gl.calls, ctx: (w.run(readFrameRecorderTask()) as FrameRecording).context };
   };
-  const off = run3(undefined, true);
-  eq('flush options default off: no flush at all, and the context says so', [off.calls.includes('flush'), off.ctx.flushAtBegin, off.ctx.flushAfterShadow], [false, false, false]);
-  const atBegin = run3({ flushAtBegin: true }, true);
-  eq('flushAtBegin: one flush per frame, straight after the begin (begin, flush, ... end)', [atBegin.calls.filter((c) => c === 'flush').length, atBegin.calls.slice(0, 3), atBegin.ctx.flushAtBegin, atBegin.ctx.flushAfterShadow], [2, ['begin', 'flush', 'end'], true, false]);
-  const afterSh = run3({ flushAfterShadow: true }, true);
-  eq('flushAfterShadow: one flush per real shadow call (the carrier\'s empty-light call is not one), inside the query', [afterSh.calls.filter((c) => c === 'flush').length, afterSh.calls.slice(0, 3), afterSh.ctx.flushAfterShadow], [2, ['begin', 'flush', 'end'], true]);
-  const noTs = run3({ flushAfterShadow: true }, false);
-  eq('flushAfterShadow works without timestamp support (the wrapper does not need the stamps)', noTs.calls.filter((c) => c === 'flush').length, 2);
-  const both = run3({ flushAtBegin: true, flushAfterShadow: true }, true);
-  eq('both options: 2 flushes per frame', both.calls.filter((c) => c === 'flush').length, 4);
+  const off = run3(undefined);
+  eq('flush option defaults off: no flush at all, and the context says so', [off.calls.includes('flush'), off.ctx.flushAtBegin, 'flushAfterShadow' in off.ctx], [false, false, false]);
+  const atBegin = run3({ flushAtBegin: true });
+  eq('flushAtBegin: one flush per frame, straight after the begin (begin, flush, ... end)', [atBegin.calls.filter((c) => c === 'flush').length, atBegin.calls.slice(0, 3), atBegin.ctx.flushAtBegin], [2, ['begin', 'flush', 'end'], true]);
 }
 }
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

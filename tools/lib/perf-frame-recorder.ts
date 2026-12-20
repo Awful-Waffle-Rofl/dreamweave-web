@@ -41,8 +41,8 @@
  * and `context.gpuPassWhy` why not. The pre-acgl2 `gpuSplit` (TIMESTAMP stamps around three's shadowMap.render and renderBufferDirect) was removed in U0b: TIMESTAMP counter bits are 0 on Edge/ANGLE (every recorded
  * run read gpuSplitWhy 'counter-bits-0') and acgl2 never calls either method, so it could not have measured anything.
  *
- * Flush options (a discriminator for the GPU timer, off by default): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, and
- * `{ flushAfterShadow: true }` calls it after every real shadowMap.render call (so after the last one of the frame). Both are recorded in `context.flushAtBegin` / `flushAfterShadow`.
+ * Flush option (a discriminator for the legacy whole-render GPU query, off by default; not used when the per-pass timer owns the query): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, recorded in `context.flushAtBegin`.
+ * (`flushAfterShadow` was removed in U0b: it wrapped three's `shadowMap.render`, which acgl2 never calls.)
  * The TIME_ELAPSED query counts GPU time between its begin and end as the GPU executes them, so when the command buffer reaches the GPU early the query also counts the GPU idling
  * while the CPU feeds it; a flush at the begin pins the start to the frame's start in every arm, whatever the draw count.
  *
@@ -96,8 +96,6 @@ export interface FrameRecording {
 export interface FrameRecorderOptions {
   /** gl.flush() right after the whole-frame TIME_ELAPSED query begins (see the header; the legacy method only, a page with the per-pass timer does not use it). */
   flushAtBegin?: boolean;
-  /** gl.flush() after every real shadowMap.render call. DEAD under acgl2 (it never calls shadowMap.render); kept for the three-era options record. */
-  flushAfterShadow?: boolean;
 }
 
 export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): string {
@@ -113,7 +111,7 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const AP_KEYS = ${JSON.stringify([...AP_COST_KEYS])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
-      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, lo: 0 }, gp: null, gpOn: false, gpWhy: 'no per-pass timer on this page', gpRecs: [], gpSeen: 0, flushBegin: ${opts.flushAtBegin === true}, flushShadow: ${opts.flushAfterShadow === true} };
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, lo: 0 }, gp: null, gpOn: false, gpWhy: 'no per-pass timer on this page', gpRecs: [], gpSeen: 0, flushBegin: ${opts.flushAtBegin === true} };
     try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
     // acgl2's per-pass timer owns the one active TIME_ELAPSED query when the page has it: the legacy whole-sm.render query below is then not installed (rec.ext = null) and the frames alternate
     // between per-pass records and whole-frame records of the timer itself (see the header).
@@ -175,15 +173,6 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
           gdepth--;
         }
       });
-      if (rec.flushShadow) {
-        // The flush after a real shadow pass (three-era; acgl2 never calls shadowMap.render, so this never fires there).
-        const smap = renderer.shadowMap;
-        if (smap && typeof smap.render === 'function') wrap(smap, 'render', (orig) => function (lights) {
-          if (rec.stop || !lights || lights.length === 0 || smap.enabled === false) return orig.apply(this, arguments);
-          try { return orig.apply(this, arguments); }
-          finally { try { rec.gl.flush(); } catch (e) {} }
-        });
-      }
     }
     const cut = () => {
       const f = { cost: {}, context: {} };
@@ -230,7 +219,7 @@ export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
     rec.drain();
-    ctx.gpuTimer = !!rec.ext || !!rec.gpOn; ctx.gpuPassTimer = !!rec.gpOn; ctx.gpuPassWhy = rec.gpWhy; ctx.flushAtBegin = rec.flushBegin; ctx.flushAfterShadow = rec.flushShadow;
+    ctx.gpuTimer = !!rec.ext || !!rec.gpOn; ctx.gpuPassTimer = !!rec.gpOn; ctx.gpuPassWhy = rec.gpWhy; ctx.flushAtBegin = rec.flushBegin;
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
     // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.
@@ -295,12 +284,13 @@ export function gpuSummary(frames: readonly RecordedFrame[]): { ms: number | nul
 }
 
 /** The per-pass GPU time of a set of frames: per pass the median over the frames that carry `gpuPass` and carry that pass, and how many; null when no frame carries one (unavailable, never 0). */
-export function gpuPassSummary(frames: readonly RecordedFrame[]): { n: number; frames: number; median: Record<string, number>; counts: Record<string, number> } | null {
+export function gpuPassSummary(frames: readonly RecordedFrame[]): { n: number; frames: number; median: Record<string, number>; counts: Record<string, number>; sum: number } | null {
   const have = frames.map((f) => f.gpuPass).filter((x): x is Record<string, number> => !!x);
   if (have.length === 0) return null;
   const med = (v: number[]): number => { const a = [...v].sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
   const names = [...new Set(have.flatMap((h) => Object.keys(h)))];
   const median: Record<string, number> = {}, counts: Record<string, number> = {};
   for (const n of names) { const v = have.filter((h) => n in h).map((h) => h[n]); median[n] = med(v); counts[n] = v.length; }
-  return { n: have.length, frames: frames.length, median, counts };
+  // `sum` is the median of each frame's own sum of its passes (not the sum of the medians): the number to set against the whole-frame median.
+  return { n: have.length, frames: frames.length, median, counts, sum: med(have.map((h) => Object.values(h).reduce((a, b) => a + b, 0))) };
 }

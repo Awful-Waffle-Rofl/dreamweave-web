@@ -120,7 +120,7 @@ export type PlanResult =
 const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 /** A binary min-heap of node keys by f-score. */
-class Heap {
+export class Heap {
   private keys: number[] = [];
   private f: number[] = [];
   get size(): number { return this.keys.length; }

@@ -3,7 +3,7 @@
  *
  *   npx tsx tools/perf-ablate.ts --scenario <name> --ablate a,b [--slices 8] [--slice-ms 4000] [--settle-ms 400]
  *                                [--label L] [--runs-dir D] [--seed N] [--settle-population] [--attended] [--json] [--no-refusal-drop]
- *                                [--gpu-flush-at-begin] [--gpu-flush-after-shadow]   (GPU-timer discriminators, off by default: see perf-frame-recorder.ts)
+ *                                [--gpu-flush-at-begin]   (a GPU-timer discriminator for the legacy whole-render query, off by default: see perf-frame-recorder.ts)
  *   npx tsx tools/perf-ablate.ts --list         the catalog (no browser)
  *   --browser edge|firefox (env AC_BROWSER, default edge) and --attach-bidi <ws url> (env AC_ATTACH_BIDI): `firefox` runs in the lab Firefox (tools/perf-firefox.ts start) over BiDi
  *                                (tools/lib/perf-session-firefox.ts). The Firefox lane has no CPU throttle (a scenario with measure.throttle > 1 exits 64), no CPU profile and no GPU timer
@@ -88,8 +88,6 @@ export interface AblateOptions {
   refreshMs?: number;
   /** --gpu-flush-at-begin: gl.flush() right after the whole-frame GPU timer query begins, in every arm (a discriminator for the timer, see perf-frame-recorder.ts). Absent = off. */
   gpuFlushAtBegin?: boolean;
-  /** --gpu-flush-after-shadow: gl.flush() after every real shadowMap.render call. Absent = off. */
-  gpuFlushAfterShadow?: boolean;
   /** Set by the perf-steps runner only: recorded in ablate.json so a warm, reused session is visible in the result. */
   stepSession?: StepSessionMarker;
   /** `--browser` / AC_BROWSER (parseArgs always sets it, default edge; absent in a hand-built options object means edge). */
@@ -208,7 +206,7 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date(), en
     const a = argv[i];
     if (!a.startsWith('--')) throw new Error(`unexpected argument '${a}'`);
     const key = a.slice(2);
-    if (['json', 'list', 'settle-population', 'attended', 'no-refusal-drop', 'gpu-flush-at-begin', 'gpu-flush-after-shadow'].includes(key)) { flags.set(key, true); continue; }
+    if (['json', 'list', 'settle-population', 'attended', 'no-refusal-drop', 'gpu-flush-at-begin'].includes(key)) { flags.set(key, true); continue; }
     if (!['scenario', 'ablate', 'refresh-ms', 'slices', 'slice-ms', 'settle-ms', 'seed', 'label', 'runs-dir', 'param', 'gpu', 'attach', 'attach-bidi', 'browser', 'preflight-ports'].includes(key)) throw new Error(`unknown flag '${a}'`);
     const v = argv[i + 1];
     if (key === 'gpu') { continue; }
@@ -258,7 +256,6 @@ export function parseArgs(argv: string[], now: () => Date = () => new Date(), en
     refusalDrop: flags.get('no-refusal-drop') !== true,
     ...(refreshMs !== undefined ? { refreshMs } : {}),
     ...(flags.get('gpu-flush-at-begin') === true ? { gpuFlushAtBegin: true } : {}),
-    ...(flags.get('gpu-flush-after-shadow') === true ? { gpuFlushAfterShadow: true } : {}),
   };
 }
 
@@ -270,7 +267,7 @@ export interface AblateResult {
   label: string;
   scenario: string;
   at: string;
-  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; refusalDrop: boolean; gpuFlushAtBegin?: boolean; gpuFlushAfterShadow?: boolean };
+  options: { ablate: string[]; slices: number; sliceMs: number; settleMs: number; seed: number; settlePopulation: boolean; refusalDrop: boolean; gpuFlushAtBegin?: boolean };
   /** True when the owner was at the machine (--attended): the preflight's idle minimum was 0, so the numbers may carry the owner's own load. */
   attended: boolean;
   /** A Firefox-lane run only (absent for Edge, so an Edge ablate.json is unchanged): the browser and its version from `session.new`, and the performance.now() step the timer check measured, in microseconds (at most 100). */
@@ -439,7 +436,7 @@ export async function ablateOnSession(
   let records;
   let stops: Record<string, RowDrop>;
   try {
-    ({ records, stops } = await runAdaptive(session.page, ablations, { cycles: opts.slices, refusalDrop: opts.refusalDrop }, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin || opts.gpuFlushAfterShadow ? { recorder: { flushAtBegin: opts.gpuFlushAtBegin === true, flushAfterShadow: opts.gpuFlushAfterShadow === true } } : {}) }, deps.log));
+    ({ records, stops } = await runAdaptive(session.page, ablations, { cycles: opts.slices, refusalDrop: opts.refusalDrop }, { sliceMs: opts.sliceMs, settleMs: opts.settleMs, tolerantFingerprint: true, ...combatOpts, ...(opts.gpuFlushAtBegin ? { recorder: { flushAtBegin: true } } : {}) }, deps.log));
   } catch (e) {
     if (e instanceof ScheduleError) {
       mkdirSync(dir, { recursive: true });
@@ -463,7 +460,7 @@ export async function ablateOnSession(
   for (const a of ablations) rows[a.name] = { ...analysis.ablations[a.name], describe: a.describe };
   const result: AblateResult = {
     schema: ABLATE_SCHEMA, kind: 'ablate', label: opts.label, scenario: scenario.name, at: deps.now().toISOString(),
-    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, refusalDrop: opts.refusalDrop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}), ...(opts.gpuFlushAfterShadow ? { gpuFlushAfterShadow: true } : {}) },
+    options: { ablate: opts.ablate, slices: opts.slices, sliceMs: opts.sliceMs, settleMs: opts.settleMs, seed: opts.seed, settlePopulation: opts.settlePopulation, refusalDrop: opts.refusalDrop, ...(opts.gpuFlushAtBegin ? { gpuFlushAtBegin: true } : {}) },
     attended: opts.attended, ...(session.browser ? { browser: session.browser } : {}), ...(session.timerStepUs !== undefined ? { timerStepUs: session.timerStepUs } : {}), ...(opts.stepSession ? { stepSession: opts.stepSession } : {}), renderer, rendererAtLogin, notes: NOTES, primaryMetric: PRIMARY_METRIC, preflight: pre, population, pins: report, pinsHeldAtEnd: endPins.held, endPinFailures: endPins.checks.filter((c) => !c.ok),
     refusalDrop: { enabled: opts.refusalDrop, plannedSlices, runSlices: records.length, rows: stops },
     noiseFloors: analysis.noiseFloors, baseSlices: analysis.baseSlices, baseWorkMs: analysis.baseWorkMs, baseFrameRate: analysis.baseFrameRate, crowd, ...(combat ? { combat } : {}), ablations: rows,
@@ -508,6 +505,9 @@ export function gpuLine(context: Record<string, unknown>): string | null {
   if (mean) parts.push(`mean ${f(mean.base)} -> ${f(mean.ablated)} ms (${d(mean.base, mean.ablated)})`);
   if (dc) parts.push(`draws/frame ${f(dc.base)} -> ${f(dc.ablated)}`);
   parts.push(`timer answered ${g.base.measured}/${g.base.frames} base, ${g.ablated.measured}/${g.ablated.frames} ablated frames`);
+  // Which timer produced it: the per-pass timer's whole-frame query (clear to overlay, every other frame) is not the old whole-sm.render query (every frame).
+  const rc = context.recorderContext as { gpuPassTimer?: unknown } | undefined;
+  if (rc && typeof rc.gpuPassTimer === 'boolean') parts.push(rc.gpuPassTimer ? 'method: per-pass timer whole-frame query, every other frame' : 'method: whole sm.render query, every frame');
   return parts.join(', ');
 }
 
@@ -516,13 +516,20 @@ export function gpuLine(context: Record<string, unknown>): string | null {
  * whole-frame readings, so about half of the frames do), with how many did. A pass absent from one arm is shown as `-` (it was not drawn there), never 0. Null when neither arm has a reading.
  */
 export function gpuPassLine(context: Record<string, unknown>): string | null {
-  type S = { n: number; frames: number; median: Record<string, number>; counts: Record<string, number> };
+  type S = { n: number; frames: number; median: Record<string, number>; counts: Record<string, number>; sum?: number };
   const g = context.gpuPass as { base?: S | null; ablated?: S | null } | undefined;
   if (!g || (!g.base && !g.ablated)) return null;
   const names = [...new Set([...Object.keys(g.base?.median ?? {}), ...Object.keys(g.ablated?.median ?? {})])];
   const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '-');
   const parts = names.map((k) => `${k} ${f(g.base?.median[k])} -> ${f(g.ablated?.median[k])}`);
-  return `gpu per pass, median ms base -> ablated: ${parts.join(', ')}; readings ${g.base ? `${g.base.n}/${g.base.frames}` : 'none'} base, ${g.ablated ? `${g.ablated.n}/${g.ablated.frames}` : 'none'} ablated frames`;
+  // The whole-frame reading of the same frames (the recorder alternates: the other half of the frames carry `gpuMs`) and what no pass owns: frame minus the passes' sum. A lower bound (see the GpuPassTimer header).
+  const fr = context.gpu as { base?: { ms: number | null; measured: number }; ablated?: { ms: number | null; measured: number } } | undefined;
+  const arm = (a: 'base' | 'ablated'): string => {
+    const frame = fr?.[a]?.ms, sum = g[a]?.sum;
+    if (typeof frame !== 'number' || typeof sum !== 'number') return `${a}: frame median not measured`;
+    return `${a}: frame median ${frame.toFixed(2)} ms (${fr![a]!.measured} frames), passes sum ${sum.toFixed(2)} ms, unattributed ${(frame - sum).toFixed(2)} ms`;
+  };
+  return `gpu per pass, median ms base -> ablated: ${parts.join(', ')}; readings ${g.base ? `${g.base.n}/${g.base.frames}` : 'none'} base, ${g.ablated ? `${g.ablated.n}/${g.ablated.frames}` : 'none'} ablated frames; ${arm('base')}; ${arm('ablated')}`;
 }
 
 /**
@@ -564,7 +571,7 @@ export function formatSummary(r: AblateResult): string[] {
   ];
   const rw = refreshWarning(r.baseFrameRate);
   if (rw) lines.push(rw);
-  if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
+  if (r.options.gpuFlushAtBegin) lines.push(`  GPU TIMER FLUSH at the query begin (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
   const passOff = gpuPassUnavailableLine(r);
   if (passOff) lines.push(passOff);
   if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `the fight kept going (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m in every slice, base-slice chat lines median ${r.combat.baseLinesMedian} fewest ${r.combat.baseLinesMin}, ${r.combat.baseSilentSlices} silent of ${r.combat.baseSilentAllowed} tolerated, longest silent run ${r.combat.baseSilentRunMax}, last-third median ${r.combat.baseTailMedian})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
