@@ -314,17 +314,19 @@ describe('the door look-ahead\'s limits', () => {
   const looked = (): string[] => lines.filter((l) => /closed door lies on the run ahead/.test(l));
   const uses = (g: number): number => host.sent.filter((s) => s === `use ${g.toString(16)}`).length;
 
-  it('a lag catch-up (a 30 m step in one tick) is no pace: the door 20 m on is not looked for at 300 m/s', () => {
+  it('a lag catch-up (a 25 m step in one tick) is no pace: the door 17 m on is not looked for at 250 m/s', () => {
     host.wall = (_x, y) => y > 200;
-    door(DOOR, 70, 40);
+    host.objs.get(GOAL)!.x = 90;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 80, y: 40, z: 94 }, to]) as typeof host.route;
+    door(DOOR, 62, 40);
     let i = 0;
     const real = host.physics.bind(host);
-    host.physics = (dt: number) => { if (i === 0) { i++; return; } if (i === 1) { i++; host.me.x = 50; return; } real(dt); };
+    host.physics = (dt: number) => { if (i === 0) { i++; return; } if (i === 1) { i++; host.me.x = 45; return; } real(dt); };
     void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
     for (let k = 0; k < 8; k++) run(api, host, 100);
-    expect(host.me.x).toBeGreaterThan(49);
-    expect(host.me.x).toBeLessThan(54);
-    expect(looked(), lines.join('\n')).toEqual([]);
+    expect(host.me.x).toBeGreaterThan(44);
+    expect(host.me.x).toBeLessThan(49);
+    expect(lines.filter((l) => /going to open|closed door/.test(l)), lines.join('\n')).toEqual([]);
   });
 
   it('a shut door on a clear straight run (the probe does not see it) is opened before the body reaches it', () => {
@@ -357,7 +359,7 @@ describe('the door look-ahead\'s limits', () => {
     void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
     for (let k = 0; k < 120; k++) run(api, host, 100);
     expect(uses(BEHIND)).toBe(0);
-    expect(looked(), lines.join('\n')).toEqual([]);
+    expect(lines.filter((l) => /going to open|closed door/.test(l)), lines.join('\n')).toEqual([]);
   });
 
   it('the shut doors are listed about twice a second, not every tick', () => {
