@@ -177,10 +177,10 @@ export function makeAgentPort(profile: string): AgentPort {
       const o = await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]);
       return (o.nearby ?? []).filter((x) => x.kind === 'monster' || x.kind === 'npc').map((x) => ({ name: x.name, kind: x.kind, ...(x.dying === true ? { dying: true } : {}) }));
     },
+    // The tool table's own caller (the hosted connector's relay when one is set, else the daemon), as containersNear: no daemon is undefined, so the trace says so.
     objectsNear: async () => {
-      const d = findDaemon(profile);
-      if (!d) return [];
-      return objectsOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+      if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return undefined;
+      return objectsOf(await callerFor(profile).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
     },
     routeLengths: async (points) => {
       const d = findDaemon(profile);
@@ -246,7 +246,7 @@ export function bodyGlobalOf(w: WhereAnswer | undefined): { x: number; y: number
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
   target?: { name?: string; dist?: number; health?: number } | null;
-  nearby?: Array<{ guid: number; name: string; kind: string; wcid?: number; dist?: number; dying?: boolean }>;
+  nearby?: Array<{ guid: number; name: string; kind: string; wcid?: number; dist?: number; dz?: number; dying?: boolean }>;
 }
 const SCENE_RADIUS_M = 40;
 /** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */
@@ -256,10 +256,10 @@ const DOOR_MAX_OBJECTS = 300;
 const SCENE_MAX_OBJECTS = 200;
 
 /** The objects of an observe answer that have a distance, in the page's order (nearest first), with their guid and (when the client knows it) wcid: `AgentPort.objectsNear`. */
-export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dying?: boolean }> {
+export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dz?: number; dying?: boolean }> {
   return (o?.nearby ?? []).filter((x) => typeof x.dist === 'number' && Number.isFinite(x.dist)).map((x) => ({
     guid: x.guid, name: x.name, kind: x.kind, dist: x.dist as number,
-    ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(x.dying === true ? { dying: true } : {}),
+    ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(typeof x.dz === 'number' && Number.isFinite(x.dz) ? { dz: x.dz } : {}), ...(x.dying === true ? { dying: true } : {}),
   }));
 }
 

@@ -616,7 +616,7 @@ class Attempt implements AttemptApi {
   }
 
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
-  private async reach(label: string, name: string, what: string, act: (ref: string) => Promise<{ ok: boolean; text: string }>, aim?: (trace: boolean) => Promise<string | null>): Promise<string> {
+  private async reach(label: string, name: string, what: string, act: (ref: string) => Promise<{ ok: boolean; text: string }>, aim?: (post: boolean, pre: string | null) => Promise<string | null>): Promise<string> {
     let failedWalks = 0;
     let last = '';
     const leverPasses = new Map<number, number>();
@@ -629,7 +629,8 @@ class Attempt implements AttemptApi {
     for (let i = 0; i < this.walkTries; i++) {
       this.checkDeadline(label);
       // With an `aim` (an action whose plan names the target by wcid) the walk goes to the one object of that wcid when it is already in view, else to the name.
-      const toward = (aim ? await aim(false) : null) ?? name;
+      const pre = aim ? await aim(false, null) : null;
+      const toward = pre ?? name;
       const w = await this.agentCall(() => this.ports.agent.walkTo(toward));
       // A door only a lever opens ended the walk (strict, with the playbook's map): work the lever, then walk again; not a failed walk.
       if (!w.ok && this.leverApplies(w.reason)) { await this.leverStop(w.reason!, label, this.current, leverPasses); i--; continue; }
@@ -641,8 +642,9 @@ class Attempt implements AttemptApi {
         continue;
       }
       if (!read) { doneBefore = await this.readStepPost(label); read = true; }
-      // Resolved again now that the walk ended: the object may have come into view on the way, and its distance is the one the act is made from.
-      const ref = (aim ? await aim(true) : null) ?? name;
+      // Resolved again now that the walk ended: the object may have come into view on the way, and its distance is the one the act is made from. The object the walk went to
+      // is kept unless the page now shows it gone or dying: a later list that is empty, or that has a nearer object of the same wcid, does not move the act elsewhere.
+      const ref = (aim ? await aim(true, pre) : null) ?? name;
       const r = await this.agentCall(() => act(ref));
       if (r.ok) return r.text.slice(0, 160);
       last = `${what}: ${r.text}`;
@@ -699,21 +701,28 @@ class Attempt implements AttemptApi {
   }
 
   /**
-   * How an agent action aims at its target: the plan names it by wcid, and a display name is not enough (the FacilityHub holds three Wardens within 6 m of each other, and a
-   * name goes to the nearest). The returned function reads what the page sees and answers the `#<guid>` ref of the NEAREST visible object of that wcid, or null when none is
-   * visible (or the port cannot list objects, or the target has no wcid): the caller then uses the name. Each answer is traced on the step record (guid, wcid, name, distance,
-   * and whether it resolved by wcid or fell back to the name), so a wrong pick is read off the report.
+   * How an agent action aims at its target: the plan names it by wcid, and a display name is not enough (several visible objects can share one name, and a name goes to the
+   * nearest of them). The returned function reads what the page sees and answers the `#<guid>` ref of the nearest visible live object of that wcid (3D distance, so another floor
+   * loses to the same floor), or null when there is none (or the port cannot list objects, or the target has no wcid, or every match is dying): the caller then uses the name.
+   * `post` is false for the aim a walk is made toward (not traced) and true for the aim an act is made from, which gets `pre`, the guid the walk went to: it is kept unless the
+   * page now shows it dying, or shows it gone from a list that is not empty (an empty list says nothing about it). Each traced answer is written on the step record (guid, wcid,
+   * name, distance, and whether it resolved by wcid, kept the pre-walk guid, or fell back to the name), so a wrong pick is read off the report.
    */
-  private aimer(target: Target, name: string, rec: StepRecord, what: string): (trace: boolean) => Promise<string | null> {
-    return async (trace) => {
+  private aimer(target: Target, name: string, rec: StepRecord, what: string): (post: boolean, pre: string | null) => Promise<string | null> {
+    type Seen = NonNullable<Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>>>;
+    return async (post, pre) => {
       const wcid = target.wcid;
       const list = this.ports.agent.objectsNear;
-      let seen: Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>> = [];
+      let seen: Seen = [];
       let why = '';
       if (!Number.isFinite(wcid) || wcid <= 0) why = 'the plan carries no wcid';
       else if (list === undefined) why = 'the port cannot list objects';
       else {
-        try { seen = await list.call(this.ports.agent); } catch (e) {
+        try {
+          const got = await list.call(this.ports.agent);
+          if (got === undefined) why = 'no agent daemon';
+          else seen = got;
+        } catch (e) {
           if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
           const msg = e instanceof Error ? e.message : String(e);
           // A lost daemon is the same abort as for any agent call; any other failure of the list is data (the name is used).
@@ -721,28 +730,29 @@ class Attempt implements AttemptApi {
           why = `the object list failed: ${msg}`;
         }
       }
-      if (why === '') {
-        const hits = seen.filter((o) => o.wcid === wcid);
-        // A creature already dying is not the one to talk to unless it is all there is; ties in distance keep the page's order.
-        const live = hits.filter((o) => o.dying !== true);
-        const pool = live.length > 0 ? live : hits;
-        const best = pool.reduce<(typeof pool)[number] | undefined>((b, o) => (b === undefined || o.dist < b.dist ? o : b), undefined);
-        if (best !== undefined) {
-          const ref = `#${(best.guid >>> 0).toString(16)}`;
-          if (trace) {
-            const line = `${what} -> ${ref} wcid=${wcid} "${best.name}" ${best.dist} m, by wcid (${hits.length} of that wcid in view; ${seen.filter((o) => o.name.toLowerCase() === best.name.toLowerCase()).length} of that name)`;
-            this.note(rec, line);
-            this.log(`aim: ${line}`);
-          }
-          return ref;
+      const note = (line: string): void => { if (post) { this.note(rec, line); this.log(`aim: ${line}`); } };
+      const refOf = (o: { guid: number }): string => `#${(o.guid >>> 0).toString(16)}`;
+      const reach3d = (o: { dist: number; dz?: number }): number => Math.hypot(o.dist, o.dz ?? 0);
+      const hits = why === '' ? seen.filter((o) => o.wcid === wcid) : [];
+      const live = hits.filter((o) => o.dying !== true);
+      const best = live.reduce<(typeof live)[number] | undefined>((b, o) => (b === undefined || reach3d(o) < reach3d(b) ? o : b), undefined);
+      if (why === '' && best === undefined) why = hits.length > 0 ? `every object of wcid ${wcid} in view is dying` : `no visible object has wcid ${wcid}`;
+      const describe = (o: { guid: number; name: string; dist: number; dz?: number }): string => `${refOf(o)} wcid=${wcid} "${o.name}" ${o.dist} m${o.dz !== undefined ? ` (dz ${o.dz})` : ''}`;
+      if (pre !== null) {
+        const was = seen.find((o) => (o.guid >>> 0).toString(16) === pre.slice(1));
+        const gone = was === undefined && seen.length > 0;
+        if (!gone && was?.dying !== true) {
+          const now = best !== undefined ? refOf(best) : null;
+          if (now === pre && was !== undefined) note(`${what} -> ${describe(was)}, by wcid (${hits.length} of that wcid in view; ${seen.filter((o) => o.name.toLowerCase() === was.name.toLowerCase()).length} of that name)`);
+          else note(`${what} -> ${was !== undefined ? describe(was) : `${pre} wcid=${wcid}`}, kept pre-walk guid (post-walk aim: ${now ?? why})`);
+          return pre;
         }
-        why = `no visible object has wcid ${wcid}`;
       }
-      if (trace) {
-        const line = `${what} -> "${name}" wcid=${Number.isFinite(wcid) ? wcid : 'none'}, by name fallback (${why})`;
-        this.note(rec, line);
-        this.log(`aim: ${line}`);
+      if (best !== undefined) {
+        note(`${what} -> ${describe(best)}, by wcid (${hits.length} of that wcid in view; ${seen.filter((o) => o.name.toLowerCase() === best.name.toLowerCase()).length} of that name)`);
+        return refOf(best);
       }
+      note(`${what} -> "${name}" wcid=${Number.isFinite(wcid) ? wcid : 'none'}, by name fallback (${why})`);
       return null;
     };
   }
