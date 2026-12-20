@@ -248,12 +248,14 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
   let host: FakeHost;
   let api: AgentApi;
   let usedAt: Array<{ guid: number; bodyX: number }>;
+  let trace: string[];
   const state = { open: false };
   beforeEach(() => {
     vi.useFakeTimers();
     host = new FakeHost();
     api = new AgentApi(host);
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    trace = [];
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { trace.push(`${host.t} x${host.me.x.toFixed(1)} ${String(m)}`); });
     state.open = false;
     usedAt = [];
     host.me.cell = ROOM; host.me.x = 55; host.me.y = 40;
@@ -280,7 +282,7 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     const r = await p;
     expect(r.ok, JSON.stringify(r)).toBe(true);
     const mine = usedAt.filter((u) => u.guid === DOOR);
-    expect(mine).toHaveLength(1);
+    expect(mine, trace.join('\n')).toHaveLength(1);
     // The leaf is a wall at x 76: a stall fallback opens it with the body against it (x about 75.5, the leaf at 76); the look-ahead sees it a second of run ahead.
     expect(mine[0].bodyX).toBeLessThan(75);
     expect(usedAt.filter((u) => u.guid === OFF_DOOR)).toHaveLength(0);
