@@ -24,7 +24,7 @@ import { EXIT, utcStamp } from './runner-core.ts';
 import { playtestUrlParams, openPlaytestSession } from './session.ts';
 import { makePageHost, type EvalPage } from './jump-bench-host.ts';
 import {
-  OwedLedger, USAGE, debtRefusal, findUnpaidDebts, installOwedSignalHandlers, UsageError, doneKeys, padOf, runBenchGuarded, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
+  OwedLedger, USAGE, debtRefusal, installOwedSignalHandlers, ledgerFileFor, makeOwedWriter, markSettled, scanDebts, UsageError, doneKeys, padOf, runBenchGuarded, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
 } from './jump-bench-lib.ts';
 
 const realClock = {
@@ -80,11 +80,18 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
   if (!args.character) { console.error(`--character (or AC_CHARACTER) is required: an Admin character, @modifyskill needs it\n${USAGE}`); return EXIT.SETUP; }
   if (args.watch && !args.attach) console.warn('[jump-bench] --watch without --attach (or AC_ATTACH): a launched browser is headless, so nothing is visible. Attach to the owner\'s browser.');
 
-  // An earlier run that left the skill changed blocks this one (a resume too) until its debt is paid and acknowledged with --debt-settled.
-  const debts = findUnpaidDebts(runsRoot, args.debtSettled.map((d) => resolve(REPO, d)));
-  if (debts.length) { console.error(debtRefusal(debts)); return EXIT.SETUP; }
+  const runDir = args.resume !== null ? resolve(REPO, args.resume) : args.out !== null ? resolve(REPO, args.out) : join(runsRoot, `${utcStamp()}-${args.label}`);
+  // An earlier run that left the skill changed blocks this one until its debt is paid and acknowledged with --debt-settled. Three places are read: the run
+  // dirs under the runs root, the dir this run will use (--resume / --out may point anywhere), and the character's ledger outside the tree, which a sim
+  // job's own tree (and so its --pull'd dirs) never shows to the next job.
+  const ledgerFile = ledgerFileFor(args.character, env);
+  const scan = scanDebts({ root: runsRoot, extraDirs: [runDir], ledgerFile, settled: args.debtSettled, cwd: REPO });
+  if (scan.acknowledged.length) {
+    try { markSettled(scan.acknowledged, new Date().toISOString()); console.log(`[jump-bench] debt acknowledged by --debt-settled: ${scan.acknowledged.map((d) => d.dir).join(', ')}`); } catch (e) { console.error(`[jump-bench] could not write the settled marker: ${(e as Error).message}`); return EXIT.SETUP; }
+  }
+  if (scan.unpaid.length) { console.error(debtRefusal(scan.unpaid)); return EXIT.SETUP; }
+  console.log(`[jump-bench] skill debt ledger: ${ledgerFile}`);
 
-  const runDir = args.resume !== null ? resolve(REPO, args.resume) : args.out !== null ? resolve(REPO, args.out) : join(REPO, 'verification', 'jump-bench', `${utcStamp()}-${args.label}`);
   mkdirSync(runDir, { recursive: true });
   const rowsPath = join(runDir, 'rows.jsonl');
   const earlier: BenchRow[] = args.resume !== null && existsSync(rowsPath) ? parseRows(readFileSync(rowsPath, 'utf8')) : [];
@@ -93,7 +100,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
   const startedAt = new Date().toISOString();
   // The Jump skill debt: owed.json is rewritten on every change and the line is printed at once, at the end however the run ends, and by the signal handlers below.
   const ledger = new OwedLedger({
-    writeFile: (json) => { try { writeFileSync(join(runDir, 'owed.json'), json); } catch { /* the console line below still carries it */ } },
+    writeFile: makeOwedWriter({ runDir, ledgerFile, character: args.character, onError: (f, e) => console.error(`[jump-bench] could not write ${f}: ${(e as Error).message}`) }),
     log: (l) => console.error(l), now: () => new Date().toISOString(),
   });
 

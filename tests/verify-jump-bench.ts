@@ -12,11 +12,15 @@
  *   - the peak the drive adds to the record.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+
+vi.mock('../tools/lib/perf-preflight.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), runLive: (f: () => Promise<number>) => f() }));
+vi.mock('../tools/playtest/session.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), openPlaytestSession: async () => ({ ok: false, exit: 77 }) }));
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { main } from '../tools/playtest/jump-bench.js';
 import { EXIT } from '../tools/playtest/runner-core.js';
+import { REPO } from '../tools/lib/game-session.ts';
 import { JUMP_MODES, modeVelocity, type JumpMode } from '../packages/renderer/src/agent/jumpCalc.js';
 import { JumpDrive, type JumpControllerState, type JumpDriveIO, type JumpLaunchInfo, type JumpRecord, type JumpTouchdownInfo } from '../packages/renderer/src/agent/jumpDrive.js';
 import {
@@ -25,7 +29,7 @@ import {
 } from '../packages/renderer/src/agent/jumpBench.js';
 import { renderReport, summarize } from '../packages/renderer/src/agent/jumpBenchReport.js';
 import {
-  OwedLedger, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
+  OwedLedger, atomicWriteFileSync, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, ledgerFileFor, parseSettleToken, settleToken, makeOwedWriter, markSettled, scanDebts, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
 } from '../tools/playtest/jump-bench-lib.js';
 import { makePageHost } from '../tools/playtest/jump-bench-host.js';
 
@@ -718,8 +722,11 @@ describe('the owed amount', () => {
     await clock.run(runBenchGuarded(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] }, onRow: () => { if (filesAtFirstRow < 0) filesAtFirstRow = files.length; w.failSkillRead = true; } }), ledger));
     // The file was already written when the first row ended: a kill after any @modifyskill finds it.
     expect(filesAtFirstRow).toBeGreaterThanOrEqual(1);
-    expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: -50, apply: '@modifyskill Jump -50' });
-    expect(lines[0]).toMatch(/SKILL RESTORE OWED: apply `@modifyskill Jump -50`/);
+    // files[0] is the record made BEFORE the first @modifyskill was sent (pending 50, nothing confirmed yet), files[1] the confirmed debt.
+    expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: 0, pending: 50 });
+    expect(JSON.parse(files[1]!)).toMatchObject({ owedDelta: -50, pending: null, apply: '@modifyskill Jump -50' });
+    expect(lines[0]).toMatch(/SKILL RESTORE OWED: a `@modifyskill Jump 50` was being sent/);
+    expect(lines.some((l) => /SKILL RESTORE OWED: apply `@modifyskill Jump -50`/.test(l))).toBe(true);
     expect(lines[lines.length - 1]).toMatch(/SKILL RESTORE OWED.*restore not verified: the Jump skill read failed: the page is gone/);
   });
   it('prints on a run that THROWS, and says nothing when the skill was restored and verified', async () => {
@@ -735,8 +742,10 @@ describe('the owed amount', () => {
     await clock.run(runBenchGuarded(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } }), ledger2));
     expect(ledger2.owing).toBe(false); expect(ledger2.delta).toBe(0);
     expect(JSON.parse(l2.files[l2.files.length - 1]!)).toMatchObject({ owedDelta: 0, apply: null });
-    expect(l2.lines[l2.lines.length - 1]).toMatch(/SKILL RESTORE OWED/); // the line printed while it was owed; nothing is printed at the end
-    expect(l2.lines).toHaveLength(1);
+    expect(JSON.parse(l2.files[l2.files.length - 1]!).pending).toBeNull();
+    // Lines were printed while it was owed (the pending send, the debt, the pending restore); nothing is printed once it is paid.
+    expect(l2.lines.length).toBeGreaterThan(0); expect(l2.lines.every((l) => /SKILL RESTORE OWED/.test(l))).toBe(true);
+    const before = l2.lines.length; ledger2.finish(null); expect(l2.lines).toHaveLength(before);
   });
   it('is printed by the signal handler, synchronously, from what the ledger already knows', () => {
     const { io, lines } = ledgerIO();
@@ -757,14 +766,15 @@ describe('the owed amount', () => {
   });
 });
 
-describe('an unpaid debt from an earlier run', () => {
-  function runsRoot(files: Record<string, string>): string {
-    const root = mkdtempSync(join(tmpdir(), 'jb-debt-'));
-    for (const [dir, json] of Object.entries(files)) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, 'owed.json'), json); }
-    return root;
-  }
-  const owed = (delta: number, unverified: string | null = null): string => JSON.stringify({ owedDelta: delta, unverified, why: 'x' });
+/** A temp runs root of `<dir>/owed.json` files. */
+function runsRoot(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'jb-debt-'));
+  for (const [dir, json] of Object.entries(files)) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, 'owed.json'), json); }
+  return root;
+}
+const owed = (delta: number, unverified: string | null = null): string => JSON.stringify({ owedDelta: delta, unverified, why: 'x', at: 'T0' });
 
+describe('an unpaid debt from an earlier run', () => {
   it('is refused with the amount and the run dir', () => {
     const root = runsRoot({ 'a-paid': owed(0), 'b-owes': owed(-50), 'c-unverified': owed(0, 'the page is gone'), 'd-garbage': '{nope', 'e-no-number': '{}' });
     const debts = findUnpaidDebts(root, []);
@@ -772,33 +782,227 @@ describe('an unpaid debt from an earlier run', () => {
     const text = debtRefusal(debts);
     expect(text).toContain(join(root, 'b-owes')); expect(text).toContain('@modifyskill Jump -50');
     expect(text).toMatch(/c-unverified.*never verified.*the page is gone/); expect(text).toMatch(/d-garbage.*amount UNKNOWN/);
-    expect(text).toContain('--debt-settled');
+    // The exact token to copy: the full dir and the record's own `at` (`unreadable:<mtime>:<size>` for a file with none).
+    expect(text).toContain(`--debt-settled ${join(root, 'b-owes')}@T0`); expect(text).toMatch(new RegExp(`--debt-settled ${join(root, 'd-garbage').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@unreadable:[0-9.]+:[0-9]+`));
     expect(findUnpaidDebts(join(root, 'nothing-here'), [])).toEqual([]);
   });
 
-  it('lets the run start once each dir is acknowledged (by path or by name), and a clean history never blocks', () => {
+  it('lets the run start once each RECORD is acknowledged by its token, and a clean history never blocks', () => {
     const root = runsRoot({ 'a-paid': owed(0), 'b-owes': owed(-50), 'c-unverified': owed(0, 'x') });
-    expect(findUnpaidDebts(root, [join(root, 'b-owes')]).map((d) => basename(d.dir))).toEqual(['c-unverified']);
-    expect(findUnpaidDebts(root, [join(root, 'b-owes'), 'c-unverified'])).toEqual([]);
+    const tok = (d: string): string => `${join(root, d)}@T0`;
+    expect(findUnpaidDebts(root, [tok('b-owes')]).map((d) => basename(d.dir))).toEqual(['c-unverified']);
+    expect(findUnpaidDebts(root, [tok('b-owes'), tok('c-unverified')])).toEqual([]);
     expect(findUnpaidDebts(runsRoot({ 'a-paid': owed(0) }), [])).toEqual([]);
+    // A relative dir resolves against the cwd the tool passes (the repo root).
+    expect(findUnpaidDebts(root, [`b-owes@T0`, `c-unverified@T0`], root)).toEqual([]);
+  });
+
+  it('a token names the record, so another record in the same dir, or another dir with the same name, is not acknowledged', () => {
+    const root = runsRoot({ 'x': owed(-50) });
+    expect(findUnpaidDebts(root, [`${join(root, 'x')}@T9`])).toHaveLength(1); // another record
+    expect(findUnpaidDebts(root, [`${join(root, 'other', 'x')}@T0`])).toHaveLength(1); // same name, other path
+    expect(findUnpaidDebts(root, ['x@T0'], '/somewhere/else')).toHaveLength(1); // the basename alone
+    expect(findUnpaidDebts(root, [`${join(root, 'x')}@T0`])).toHaveLength(0);
+  });
+
+  it('a bare dir is refused as a token: it must name the record', () => {
+    expect(() => parseArgs(['--debt-settled', 'verification/jump-bench/x'], {})).toThrow(/name the record as <run dir>@<at>/);
+    expect(() => parseArgs(['--debt-settled', 'x@'], {})).toThrow(/name the record/);
+    expect(parseSettleToken('a/b@c@T1')).toEqual({ dir: 'a/b@c', at: 'T1' });
+    expect(parseArgs(['--debt-settled', 'a/b@c@T1'], {}).debtSettled).toEqual(['a/b@c@T1']); // an `@` in the dir is fine: the at is after the last one
   });
 
   it('parses --debt-settled as a repeatable, comma-separated list', () => {
     expect(parseArgs([], {}).debtSettled).toEqual([]);
-    expect(parseArgs(['--debt-settled', 'x/a', '--debt-settled', 'x/b,x/c'], {}).debtSettled).toEqual(['x/a', 'x/b', 'x/c']);
+    expect(parseArgs(['--debt-settled', 'x/a@T1', '--debt-settled', 'x/b@T2,x/c@T3'], {}).debtSettled).toEqual(['x/a@T1', 'x/b@T2', 'x/c@T3']);
     expect(() => parseArgs(['--debt-settled'], {})).toThrow(/needs a value/);
   });
 
   it('stops the tool before a run dir or a browser session exists, on a fresh start and on --resume', async () => {
     const root = runsRoot({ 'a-owes': owed(-300) });
+    const env = { DW_JUMP_BENCH_LEDGER_DIR: mkdtempSync(join(tmpdir(), 'jb-led-')) };
     const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
     try {
-      const fresh = await main(['--character', 'Tester', '--preset', 'quick'], {}, root);
-      const resumed = await main(['--character', 'Tester', '--resume', join(root, 'a-owes')], {}, root);
+      const fresh = await main(['--character', 'Tester', '--preset', 'quick'], env, root);
+      const resumed = await main(['--character', 'Tester', '--resume', join(root, 'a-owes')], env, root);
       expect(fresh).toBe(EXIT.SETUP); expect(resumed).toBe(EXIT.SETUP);
       expect(errs.join('\n')).toMatch(/refusing to start.*a-owes.*@modifyskill Jump -300/s);
       expect(readdirSync(root)).toEqual(['a-owes']); // no new run dir was made
     } finally { spy.mockRestore(); }
+  });
+
+  it('sees a debt left in a --resume or --out dir OUTSIDE the runs root', async () => {
+    const root = runsRoot({}); const outside = runsRoot({ 'elsewhere': owed(-120) });
+    const env = { DW_JUMP_BENCH_LEDGER_DIR: mkdtempSync(join(tmpdir(), 'jb-led-')) };
+    const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      expect(await main(['--character', 'Tester', '--resume', join(outside, 'elsewhere')], env, root)).toBe(EXIT.SETUP);
+      expect(await main(['--character', 'Tester', '--out', join(outside, 'elsewhere')], env, root)).toBe(EXIT.SETUP);
+      expect(errs.join('\n')).toMatch(/elsewhere.*@modifyskill Jump -120/s);
+      // The scan alone, without the extra dir, does not see it: the extra dir is what finds it.
+      expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]);
+      expect(scanDebts({ root, extraDirs: [join(outside, 'elsewhere')], settled: [] }).unpaid).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('sees a debt in the character ledger when the run dirs did not come back (a sim job), and only for that character', async () => {
+    const root = runsRoot({}); // the sim job's dirs are not here
+    const ledgerDir = mkdtempSync(join(tmpdir(), 'jb-led-')); const env = { DW_JUMP_BENCH_LEDGER_DIR: ledgerDir };
+    writeFileSync(ledgerFileFor('Tester', env), JSON.stringify({ owedDelta: -450, pending: null, unverified: null, why: 'killed', at: 'T1', character: 'Tester', runDir: '/sim/job7/verification/jump-bench/20261220-quick' }));
+    const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      expect(await main(['--character', 'Tester', '--preset', 'quick'], env, root)).toBe(EXIT.SETUP);
+      expect(errs.join('\n')).toMatch(/20261220-quick.*character ledger.*@modifyskill Jump -450/s);
+      expect(ledgerFileFor('Other One', env)).not.toBe(ledgerFileFor('Tester', env));
+      expect(scanDebts({ root, ledgerFile: ledgerFileFor('Other One', env), settled: [] }).unpaid).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('writes the settled marker when --debt-settled is given, and the next run starts without the flag', async () => {
+    const root = runsRoot({ '20261220-quick': owed(-300) });
+    const ledgerDir = mkdtempSync(join(tmpdir(), 'jb-led-')); const env = { DW_JUMP_BENCH_LEDGER_DIR: ledgerDir };
+    writeFileSync(ledgerFileFor('Tester', env), JSON.stringify({ owedDelta: -300, pending: null, unverified: null, why: 'killed', at: 'T1', character: 'Tester', runDir: '/gone/20261230-sim-run' }));
+    const logs: string[] = []; const e = vi.spyOn(console, 'error').mockImplementation(() => undefined); const l = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+    try {
+      // Both the run dir and the ledger entry (its dir is not on this machine: matched by its full recorded path) are acknowledged.
+      const code = await main(['--character', 'Tester', '--preset', 'quick', '--debt-settled', `${join(root, '20261220-quick')}@T0`, '--debt-settled', '/gone/20261230-sim-run@T1'], env, root);
+      expect(code).toBe(77); // past the guard: the (mocked) session open is what ended it
+      expect(existsSync(join(root, '20261220-quick', 'settled.json'))).toBe(true);
+      expect(JSON.parse(readFileSync(ledgerFileFor('Tester', env), 'utf8'))).toMatchObject({ owedDelta: 0, settled: { was: { owedDelta: -300 } } });
+      // No flag now: both are settled for good.
+      expect(await main(['--character', 'Tester', '--preset', 'quick'], env, root)).toBe(77);
+    } finally { e.mockRestore(); l.mockRestore(); }
+  });
+});
+
+describe('the debt records', () => {
+  it('records the intended delta BEFORE @modifyskill is sent, as pending, and a kill mid-send leaves it', async () => {
+    const clock = new SimClock(); const w = makeWorld();
+    const seen: Array<[number, string, number | null | undefined]> = []; const atSend: Array<typeof seen> = [];
+    const host = makeHost(w, clock); const send = host.modifySkill.bind(host);
+    host.modifySkill = async (d) => { atSend.push([...seen]); await send(d); };
+    await clock.run(runBench(host, opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    // At the first send the last record was already (0 confirmed, pending +50); at the restore's send, (-50 confirmed, pending -50).
+    expect(atSend[0]![atSend[0]!.length - 1]).toEqual([0, 'sending @modifyskill Jump 50', 50]);
+    expect(atSend[1]![atSend[1]!.length - 1]).toEqual([-50, 'sending @modifyskill Jump -50', -50]);
+    // A kill at the first send: the ledger the run died with is a debt (pending), though nothing was confirmed.
+    const { io, files } = (() => { const f: string[] = []; return { files: f, io: { writeFile: (j: string) => f.push(j), log: () => undefined, now: () => 't' } }; })();
+    const ledger = new OwedLedger(io); ledger.update(0, 'sending @modifyskill Jump 50', 50);
+    expect(ledger.owing).toBe(true); expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: 0, pending: 50 });
+    const root = mkdtempSync(join(tmpdir(), 'jb-pend-')); mkdirSync(join(root, 'run1')); writeFileSync(join(root, 'run1', 'owed.json'), files[0]!);
+    const unpaid = findUnpaidDebts(root, []);
+    expect(unpaid).toHaveLength(1); expect(unpaid[0]!.pending).toBe(50);
+    expect(debtRefusal(unpaid)).toMatch(/was being sent and may not have landed/);
+  });
+
+  it('writes through a temp file and a rename, so a failed write leaves the old record whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jb-atomic-')); const file = join(dir, 'owed.json');
+    atomicWriteFileSync(file, '{"v":1}'); atomicWriteFileSync(file, '{"v":2}');
+    expect(readFileSync(file, 'utf8')).toBe('{"v":2}'); expect(readdirSync(dir)).toEqual(['owed.json']); // no temp left behind
+    // The temp name is taken by a directory: the temp write fails, and the record written before is untouched (a direct write would have replaced it).
+    mkdirSync(`${file}.tmp-${process.pid}`);
+    expect(() => atomicWriteFileSync(file, '{"v":3}')).toThrow();
+    expect(readFileSync(file, 'utf8')).toBe('{"v":2}');
+    // It makes the dir when the ledger dir is new.
+    atomicWriteFileSync(join(dir, 'new', 'deep', 'x.json'), 'x'); expect(existsSync(join(dir, 'new', 'deep', 'x.json'))).toBe(true);
+  });
+
+  it('writes the run dir file and the character ledger, each tried even if the other fails', () => {
+    const base = mkdtempSync(join(tmpdir(), 'jb-w-')); const runDir = join(base, 'run'); const ledgerFile = ledgerFileFor('Mule Alpha', { DW_JUMP_BENCH_LEDGER_DIR: join(base, 'led') });
+    expect(basename(ledgerFile)).toBe('owed-Mule_Alpha.json');
+    makeOwedWriter({ runDir, ledgerFile, character: 'Mule Alpha' })('{"owedDelta":-5}');
+    expect(JSON.parse(readFileSync(join(runDir, 'owed.json'), 'utf8'))).toEqual({ owedDelta: -5 });
+    expect(JSON.parse(readFileSync(ledgerFile, 'utf8'))).toEqual({ owedDelta: -5, character: 'Mule Alpha', runDir });
+    const written: string[] = []; const errors: string[] = [];
+    makeOwedWriter({ runDir, ledgerFile, character: 'C', write: (f) => { if (f.endsWith(join('run', 'owed.json'))) throw new Error('disk full'); written.push(f); }, onError: (f) => errors.push(f) })('{}');
+    expect(written).toEqual([ledgerFile]); expect(errors).toEqual([join(runDir, 'owed.json')]);
+    expect(ledgerFileFor('x', {}, '/home/u')).toBe('/home/u/.cache/dw-jump-bench/owed-x.json');
+  });
+
+  it('settles a run dir record for good, but a LATER debt in the same dir blocks again', () => {
+    const root = mkdtempSync(join(tmpdir(), 'jb-s-')); mkdirSync(join(root, 'r1'));
+    const rec = (at: string, d: number): string => JSON.stringify({ owedDelta: d, pending: null, unverified: null, why: 'w', at });
+    const r1 = join(root, 'r1');
+    writeFileSync(join(r1, 'owed.json'), rec('T1', -10));
+    const first = scanDebts({ root, settled: [`${r1}@T1`] });
+    expect(first.unpaid).toEqual([]); expect(first.acknowledged).toHaveLength(1);
+    markSettled(first.acknowledged, 'T2');
+    expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]);
+    writeFileSync(join(r1, 'owed.json'), rec('T3', -20)); // resumed and left a new debt
+    expect(scanDebts({ root, settled: [] }).unpaid.map((d) => d.owedDelta)).toEqual([-20]);
+    // THE SAME COMMAND LINE (the first token) must not clear the second debt: it names record T1.
+    const again = scanDebts({ root, settled: [`${r1}@T1`] });
+    expect(again.unpaid.map((d) => d.owedDelta)).toEqual([-20]); expect(again.acknowledged).toEqual([]);
+    // Only its own token does.
+    expect(scanDebts({ root, settled: [`${r1}@T3`] }).unpaid).toEqual([]);
+  });
+
+  it('through the tool: the second debt in a dir is refused on the same command line, and the refusal prints its own token', async () => {
+    const root = runsRoot({ 'run1': JSON.stringify({ owedDelta: -10, pending: null, unverified: null, why: 'w', at: 'T1' }) });
+    const env = { DW_JUMP_BENCH_LEDGER_DIR: mkdtempSync(join(tmpdir(), 'jb-led-')) };
+    const argv = ['--character', 'Tester', '--preset', 'quick', '--debt-settled', `${join(root, 'run1')}@T1`];
+    const errs: string[] = []; const e = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); }); const l = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await main(argv, env, root)).toBe(77); // acknowledged: starts
+      writeFileSync(join(root, 'run1', 'owed.json'), JSON.stringify({ owedDelta: -25, pending: null, unverified: null, why: 'w2', at: 'T2' })); // killed again in the same dir
+      expect(await main(argv, env, root)).toBe(EXIT.SETUP); // the same flag: refused
+      expect(errs.join('\n')).toContain(`--debt-settled ${join(root, 'run1')}@T2`);
+      expect(await main(['--character', 'Tester', '--preset', 'quick', '--debt-settled', `${join(root, 'run1')}@T2`], env, root)).toBe(77);
+      // A relative dir in the token is read from the repo root, where the owner runs the tool.
+      writeFileSync(join(root, 'run1', 'owed.json'), JSON.stringify({ owedDelta: -5, pending: null, unverified: null, why: 'w3', at: 'T3' }));
+      const here = process.cwd(); // The owner's shell may be anywhere. A cwd deeper than the repo is, so the wrong base cannot land on the right dir by walking up past the root.
+      const deep = join(root, ...Array<string>(60).fill('d')); mkdirSync(deep, { recursive: true }); process.chdir(deep);
+      try { expect(await main(['--character', 'Tester', '--preset', 'quick', '--debt-settled', `${relative(REPO, join(root, 'run1'))}@T3`], env, root)).toBe(77); } finally { process.chdir(here); }
+    } finally { e.mockRestore(); l.mockRestore(); }
+  });
+
+  it('an unreadable owed.json is settled by its own token, for good, but a LATER unreadable file in the same dir is not', () => {
+    const root = runsRoot({ 'bad': '{nope' }); const bad = join(root, 'bad');
+    const token = settleToken(scanDebts({ root, settled: [] }).unpaid[0]!);
+    expect(token).toMatch(/@unreadable:[0-9.]+:5$/);
+    const first = scanDebts({ root, settled: [token] });
+    expect(first.unpaid).toEqual([]); expect(first.acknowledged).toHaveLength(1);
+    markSettled(first.acknowledged, 'T2');
+    expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]); // no flag needed any more
+    // The file is rewritten with other garbage (another kill): the OLD token must not clear it.
+    writeFileSync(join(bad, 'owed.json'), '{nope, and longer');
+    expect(scanDebts({ root, settled: [] }).unpaid).toHaveLength(1);
+    expect(scanDebts({ root, settled: [token] }).unpaid).toHaveLength(1);
+    // Its own token does.
+    expect(scanDebts({ root, settled: [settleToken(scanDebts({ root, settled: [] }).unpaid[0]!)] }).unpaid).toEqual([]);
+    // A dated token never acknowledges an unreadable record, and an unreadable token never a dated one.
+    expect(scanDebts({ root, settled: [`${bad}@T0`] }).unpaid).toHaveLength(1);
+    const dated = runsRoot({ 'd': owed(-5) });
+    expect(scanDebts({ root: dated, settled: [`${join(dated, 'd')}@unreadable:1:1`] }).unpaid).toHaveLength(1);
+  });
+
+  it('a bare @unreadable is a usage error', () => {
+    expect(() => parseArgs(['--debt-settled', '/x/run@unreadable'], {})).toThrow(/names no file/);
+    expect(() => parseSettleToken('/x/run@unreadable')).toThrow(/names no file/);
+    expect(parseSettleToken('/x/run@unreadable:12.5:7')).toEqual({ dir: '/x/run', at: 'unreadable:12.5:7' });
+  });
+
+  it('settling a dir debt also settles its ledger twin, shown once in the refusal; a ledger record of another run stays', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'jb-s2-')); const dir = join(root, 'r1'); mkdirSync(dir);
+    const led = join(root, 'led.json');
+    const body = { owedDelta: -20, pending: null, unverified: null, why: 'w', at: 'T3' };
+    writeFileSync(join(dir, 'owed.json'), JSON.stringify(body));
+    writeFileSync(led, JSON.stringify({ ...body, runDir: dir, character: 'T' }));
+    const scan = scanDebts({ root, ledgerFile: led, settled: [] });
+    expect(scan.unpaid).toHaveLength(2); // both are kept, so one token can acknowledge both
+    const refusal = debtRefusal(scan.unpaid);
+    expect(refusal.split(dir).length - 1).toBe(2); // the dir in the line and in its token: the twin adds nothing
+    expect(refusal).not.toContain('character ledger');
+    const settled = scanDebts({ root, ledgerFile: led, settled: [`${dir}@T3`] });
+    expect(settled.unpaid).toEqual([]); expect(settled.acknowledged).toHaveLength(2);
+    markSettled(settled.acknowledged, 'T4');
+    expect(JSON.parse(readFileSync(led, 'utf8'))).toMatchObject({ owedDelta: 0, pending: null }); // the ledger is paid too
+    expect(scanDebts({ root, ledgerFile: led, settled: [] }).unpaid).toEqual([]);
+    // A ledger record for ANOTHER run (a different dir) is a debt of its own and is shown.
+    writeFileSync(led, JSON.stringify({ ...body, runDir: join(root, 'elsewhere'), character: 'T' }));
+    const other = scanDebts({ root, ledgerFile: led, settled: [] });
+    expect(other.unpaid.map((d) => d.source)).toEqual(['ledger']);
+    expect(debtRefusal(other.unpaid)).toContain('character ledger');
   });
 });
 
