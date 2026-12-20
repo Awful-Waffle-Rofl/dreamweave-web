@@ -677,7 +677,11 @@ function bandRef(g: CellGraph, a: Vec3, b: Vec3): (x: number, y: number) => numb
   const t = g.terrain;
   if (!t) { const z = Math.min(a.z, b.z); return () => z; }
   const ground = (x: number, y: number): number => TerrainCollision.sampleHeight(t.heights, x, y, t.bx, t.by);
-  const off = Math.min(a.z - ground(a.x, a.y), b.z - ground(b.x, b.y));
+  // An end off the landblock (a drop in the next block over) would sample the edge's height, not its own: its offset is not read.
+  const inBlock = (p: Vec3): boolean => p.x >= 0 && p.x <= 192 && p.y >= 0 && p.y <= 192;
+  const offs = [a, b].filter(inBlock).map((p) => p.z - ground(p.x, p.y));
+  if (!offs.length) { const z = Math.min(a.z, b.z); return () => z; }
+  const off = Math.min(...offs);
   return (x, y) => ground(x, y) + off;
 }
 
@@ -753,7 +757,7 @@ export function walkFeasible(g: CellGraph, a: Vec3, b: Vec3, opts: { budget?: nu
 }
 
 /** The answers doorwayOpenFrom has given, per graph (and walls list) and doorway, by where the start was to the nearest MEMO_START_M. */
-const doorMemo = new WeakMap<CellGraph, { walls: WallSeg[] | undefined; byDoor: Map<CellDoor, Map<string, boolean>>; n: number }>();
+const doorMemo = new WeakMap<CellGraph, { walls: WallSeg[] | undefined; byDoor: Map<CellDoor, Map<string, { open: boolean; cost: number }>>; n: number }>();
 export const MEMO_START_M = 4;
 export const MEMO_MAX = 4096;
 
@@ -765,14 +769,24 @@ export const MEMO_MAX = 4096;
  */
 export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { budget?: number; meter?: WalkMeter } = {}): boolean {
   if (!g.walls?.length) return true;
-  const keep = opts.budget === undefined;
+  // Not kept with a budget of its own, nor with a tall wall within a square's reach of the start: there the two sides of a wall are one square.
+  const keep = opts.budget === undefined && !wallNear(g.walls, from, MEMO_START_M);
   let memo = doorMemo.get(g);
   if (!memo || memo.walls !== g.walls) { memo = { walls: g.walls, byDoor: new Map(), n: 0 }; doorMemo.set(g, memo); }
   const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}`;
-  if (keep) { const hit = memo.byDoor.get(e)?.get(k); if (hit !== undefined) return hit; }
+  if (keep) {
+    const hit = memo.byDoor.get(e)?.get(k);
+    if (hit) {
+      // A kept answer costs the planning call what it cost when it was worked out, so a call that repeats an earlier one meets the same ceiling.
+      const m = opts.meter;
+      if (m && !m.over) { m.left -= hit.cost; if (m.left < 0) m.over = true; }
+      return hit.open;
+    }
+  }
   const step = doorstep(g, e);
   const feet = g.exitFloors?.get(e)?.length ? g.exitContacts?.get(e) : undefined;
   const o = { budget: opts.budget, meter: opts.meter };
+  const spent = walkStats.expanded;
   const answer = !feet?.length
     ? walkFeasible(g, from, step, o)
     : [...feet].sort((p, q) => Math.hypot(p.x - from.x, p.y - from.y) - Math.hypot(q.x - from.x, q.y - from.y)).slice(0, 3).some((c) => walkFeasible(g, from, c, o));
@@ -780,10 +794,17 @@ export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { b
     if (memo.n >= MEMO_MAX) { memo.byDoor.clear(); memo.n = 0; }
     let per = memo.byDoor.get(e);
     if (!per) { per = new Map(); memo.byDoor.set(e, per); }
-    per.set(k, answer);
+    per.set(k, { open: answer, cost: walkStats.expanded - spent });
     memo.n++;
   }
   return answer;
+}
+
+/** Whether a wall that reaches into the body's span at `p` (feet) has its box within `r` of it. */
+function wallNear(walls: WallSeg[], p: Vec3, r: number): boolean {
+  return anyWallIn(walls, p.x - r, p.y - r, p.x + r, p.y + r, (w) =>
+    w.zMax > p.z + WALL_BAND_LO_M && w.zMin < p.z + WALL_BAND_HI_M
+    && Math.max(w.x0, w.x1) >= p.x - r && Math.min(w.x0, w.x1) <= p.x + r && Math.max(w.y0, w.y1) >= p.y - r && Math.min(w.y0, w.y1) <= p.y + r);
 }
 
 /**
@@ -1733,13 +1754,13 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
     if (meter.over) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
     const walled = outdoorEnd !== null && open.length < list.length;
     const r = (walled && open.length ? bestViaExits(g, fromCell, from, toCell, to, open, opts) : null)
-      ?? (walled && open.length && !fromIn && toIn ? bestViaChain(g, from, toCell, to, open, list, opts) : null);
+      ?? (walled && open.length && !fromIn && toIn ? bestViaChain(g, from, toCell, to, open, list, opts, meter) : null);
     if (!r) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
     // A way in much longer than one through the doorways the budget alone closed (open on a larger one) is the budget's mistake: take that one.
     const straight = Math.hypot(to.x - from.x, to.y - from.y);
     const len = routeLength(from, r);
     if (len > DETOUR_RATIO * Math.max(straight, DETOUR_FLOOR_M)) {
-      const slow = list.filter((e) => !open.includes(e) && doorwayOpenFrom(g, e, outdoorEnd!, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter }));
+      const slow = meter.over ? [] : list.filter((e) => !open.includes(e) && doorwayOpenFrom(g, e, outdoorEnd!, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter }));
       if (slow.length && !meter.over) {
         const alt = bestViaExits(g, fromCell, from, toCell, to, [...open, ...slow], opts);
         if (alt && len > DETOUR_RATIO * routeLength(from, alt)) return alt;
@@ -1772,7 +1793,7 @@ export const CHAIN_FIRST_MAX = 4;
  * to a doorway `e3` the goal's rooms open from, and in. The shortest over the combinations; each hop's route points are the same as a single
  * doorway's (its doorstep, then the doorway's own point with its plane), so the walk passes, opens and draws them alike. Null with no chain.
  */
-function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: CellDoor[], all: CellDoor[], opts: RouteOptions): RoutePoint[] | null {
+function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: CellDoor[], all: CellDoor[], opts: RouteOptions, meter: WalkMeter): RoutePoint[] | null {
   const length = (start: Vec3, pts: RoutePoint[]): number => pts.reduce((t, p, i) => t + dist(i ? pts[i - 1] : start, p), 0);
   const enter = new Map<CellDoor, RoutePoint[] | null>();
   const intoGoal = (e: CellDoor): RoutePoint[] | null => {
@@ -1798,7 +1819,10 @@ function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: 
         if (e3 === e1 || e3.a === e2.a) continue;
         const s3 = doorstep(g, e3);
         // The outside walk from the one to the other: to the doorstep, or, up a ramp or stair, to where its surfaces meet the terrain.
-        if (!doorwayOpenFrom(g, e3, s2)) continue;
+        if (meter.over) return best;
+        const reached = doorwayOpenFrom(g, e3, s2, { meter });
+        if (meter.over) return best; // the ceiling: the best route so far stands
+        if (!reached) continue;
         const route = [doorstep(g, e1), withFeet(e1, e1.at), ...leg, s2, s3, withFeet(e3, e3.at), ...intoGoal(e3)!];
         const len = length(from, route);
         if (len < bestLen) { bestLen = len; best = route; }
