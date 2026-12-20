@@ -63,7 +63,7 @@ export interface GfxEffects {
    */
   horizon: boolean;
   /**
-   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
+   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium, High and Ultra only: a Low or Classic frame never has it,
    * whatever this says. Not in any preset yet, so it is an override that defaults off.
    */
   grass: boolean;
