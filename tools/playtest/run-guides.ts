@@ -63,7 +63,7 @@ import {
 import { attachBrowserSampling, runCleanup, SIGNAL_STOP_CAP_MS, startSampler, STOP_CAP_MS } from './sampler.ts';
 import { formatCoverage } from './plan-guides.ts';
 import { loadPlaybookFile, PlaybookError, type GuideTier, type Playbook } from './playbook.ts';
-import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Plan, type PlanOptions, type Selection } from './planner.ts';
+import { coverageRowFor, planGuide, planGuides, planLines, selectGuides, type Action, type Plan, type PlanOptions, type Selection } from './planner.ts';
 import { senderProblem, shardTargetProblem, withDeadline, wrongBuildHint } from './phase0-gate-lib.ts';
 import { buildReport, loadReport, recordKey, ReportError, renderSummary, runDirName, writeReport, type Report, type ReportHeader } from './report.ts';
 import { EXIT, makeDumpFailure, redactSecrets, utcStamp, type AgentPort } from './runner-core.ts';
@@ -71,7 +71,7 @@ import { loadChainFile, parseGuideList, parseShard, shardSlice, stepReadsDetecto
 import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts';
 import { writeAttemptFiles } from './evidence.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
-import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup } from './run-setup.ts';
+import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 
@@ -126,6 +126,43 @@ export interface RunArgs {
   /** `--no-run-setup`: a strict run skips the setup (clearing blocking flags, holding the configured items). */
   noRunSetup: boolean;
   help: boolean;
+}
+
+/** One session as the run setup needs it: its shard control, its appraise, the character's name, and the `[sN]` tag its lines carry in a parallel run ('' for one session). */
+export interface RunSetupSession {
+  control: RunSetupPorts['control'];
+  appraise?: RunSetupPorts['appraise'];
+  who: string;
+  tag: string;
+}
+
+/**
+ * The run setup of a STRICT run (run-setup.ts): only when `args.strict && !args.noRunSetup`, load the config, apply it to every session (clearing its flags) and add its items to
+ * that session's kit. Returns the kits to run with (the input, untouched, when the setup is off) or `{ exit: EXIT.SETUP }` after printing why: a config that does not load, or a
+ * command the server did not confirm.
+ */
+export async function prepareRunSetup<E>(
+  args: Pick<RunArgs, 'strict' | 'noRunSetup' | 'runSetup'>,
+  sessions: readonly RunSetupSession[],
+  kits: ReadonlyArray<{ extraSetup: Action[]; kitEquip: E[] } | null>,
+  io: { log(line: string): void; error(line: string): void },
+  load: (path?: string) => RunSetup = loadRunSetup,
+): Promise<{ exit: number } | { kits: Array<{ extraSetup: Action[]; kitEquip: E[] } | null> }> {
+  if (!(args.strict && !args.noRunSetup)) return { kits: [...kits] };
+  let cfg: RunSetup;
+  try { cfg = load(args.runSetup ?? undefined); } catch (e) { io.error((e as Error).message); return { exit: EXIT.SETUP }; }
+  const out = [...kits];
+  for (let i = 0; i < sessions.length; i++) {
+    const s = sessions[i];
+    const pre = s.tag === '' ? '' : `${s.tag} `;
+    try { await applyRunSetup(cfg, { control: s.control, appraise: s.appraise, who: s.who, log: (l) => io.log(`${pre}${l}`) }); } catch (e) {
+      if (!(e instanceof RunSetupError)) throw e;
+      io.error(`${pre}run setup failed: ${e.message}`);
+      return { exit: EXIT.SETUP };
+    }
+    out[i] = withRunSetup(out[i], cfg);
+  }
+  return { kits: out };
 }
 
 /** Whether this run sets the page's dialog policy and sweeps popups after each action: `--dialog-rules` was given, or the run is `--strict` (a strict run answers every popup). */
@@ -205,6 +242,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     selection.ids = ids;
     chosen.push('--guide');
   }
+  if (get('run-setup') !== undefined && !bools.has('strict')) throw new UsageError('--run-setup needs --strict: only a strict run applies a run setup (a plain run would ignore the file, even a misspelt one)');
   if (get('list') !== undefined) chosen.push('--list');
   if (bools.has('all')) { selection.all = true; chosen.push('--all'); }
   if (get('tier') !== undefined) {
@@ -448,19 +486,9 @@ async function main(): Promise<number> {
 
       // Strict: the run setup (run-setup.ts, the tracked run-setup.json). The character's blocking flags (the Training Academy's RecallsDisabled) are cleared once now, and the
       // configured items (the Facility Hub Portal Gem) join every attempt's setup after the guide's own `reset inv`. A command the server did not confirm is a setup failure.
-      if (args.strict && !args.noRunSetup) {
-        let cfg: ReturnType<typeof loadRunSetup>;
-        try { cfg = loadRunSetup(args.runSetup ?? undefined); } catch (e) { console.error(mask((e as Error).message)); return EXIT.SETUP; }
-        for (let i = 0; i < opened.length; i++) {
-          const s = opened[i].session;
-          try { await applyRunSetup(cfg, { control: s.control, appraise: s.agent.appraise?.bind(s.agent), log: (l) => console.log(mask(n > 1 ? `${tag(specs[i].k)} ${l}` : l)) }); } catch (e) {
-            if (!(e instanceof RunSetupError)) throw e;
-            console.error(mask(`${tag(specs[i].k)} run setup failed: ${e.message}`));
-            return EXIT.SETUP;
-          }
-          kits[i] = withRunSetup(kits[i], cfg);
-        }
-      }
+      const prepared = await prepareRunSetup(args, opened.map((o, i) => ({ control: o.session.control, appraise: o.session.agent.appraise?.bind(o.session.agent), who: o.session.character, tag: n > 1 ? tag(specs[i].k) : '' })), kits, { log: (l) => console.log(mask(l)), error: (l) => console.error(mask(l)) });
+      if ('exit' in prepared) return prepared.exit;
+      for (let i = 0; i < kits.length; i++) kits[i] = prepared.kits[i];
 
       const stamp = stampReaders(pb, plans);
       const merged = n > 1

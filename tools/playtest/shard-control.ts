@@ -332,6 +332,7 @@ export class ShardControl {
         if (o.expect.test(text)) return { ok: true, text };
         if (o.fail?.test(text)) return { ok: false, text: `the server answered: ${text}` };
       }
+      if (o.cancelled?.()) throw new Error('cancelled');
       if (this.now() - start >= timeoutMs) return { ok: false, text: `no confirmation of "${line}" within ${timeoutMs} ms` };
       await this.sleep(this.pollMs);
     }

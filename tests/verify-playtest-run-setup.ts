@@ -5,14 +5,16 @@
  */
 import { describe, expect, it } from 'vitest';
 import { applyRunSetup, clearFlagCommand, loadRunSetup, parseRunSetup, RunSetupError, runSetupActions, withRunSetup, type RunSetup, type RunSetupPorts } from '../tools/playtest/run-setup.ts';
-import { parseArgs } from '../tools/playtest/run-guides.ts';
+import { parseArgs, prepareRunSetup, UsageError } from '../tools/playtest/run-guides.ts';
+import { EXIT } from '../tools/playtest/runner-core.ts';
 import { BufferChatSource, ShardControl } from '../tools/playtest/shard-control.ts';
 
 const CFG: RunSetup = { items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }] };
 const SET_OK = 'Simb Two (0x50000003): PropertyBool.RecallsDisabled = false';
+const MONSTER = 'Drudge Slave (0x7A000123): PropertyBool.RecallsDisabled = false';
 
 /** A character the fake server answers for: `held` is its pack; `setproperty` the chat line the server prints for @setproperty (null: it prints nothing). */
-function rig(o: { held?: number[]; setproperty?: string | null; appraiseOk?: boolean } = {}) {
+function rig(o: { held?: number[]; setproperty?: string | null | string[]; appraiseOk?: boolean; assertStatus?: string } = {}) {
   const chat = new BufferChatSource();
   const sent: string[] = [];
   const logs: string[] = [];
@@ -24,12 +26,12 @@ function rig(o: { held?: number[]; setproperty?: string | null; appraiseOk?: boo
     send: async (line) => {
       sent.push(line);
       const m = /#(\S+) assert item (\d+)/.exec(line);
-      if (m) chat.push(`@@T1 ${m[1]} assert-item ${(o.held ?? []).includes(Number(m[2])) ? 'PASS' : 'FAIL'} have=0`);
-      else if (line.startsWith('@setproperty') && o.setproperty !== null) chat.push(o.setproperty ?? SET_OK);
+      if (m) chat.push(o.assertStatus !== undefined ? `@@T1 ${m[1]} assert-item ${o.assertStatus} loading` : `@@T1 ${m[1]} assert-item ${(o.held ?? []).includes(Number(m[2])) ? 'PASS' : 'FAIL'} have=0`);
+      else if (line.startsWith('@setproperty') && o.setproperty !== null) chat.push(Array.isArray(o.setproperty) ? (o.setproperty.shift() ?? SET_OK) : o.setproperty ?? SET_OK);
     },
   });
   const ports: RunSetupPorts = {
-    control, log: (l) => logs.push(l),
+    control, who: 'Simb Two', log: (l) => logs.push(l),
     appraise: async (target) => { appraised.push(target); sent.push(`<appraise ${target}>`); return o.appraiseOk === false ? { ok: false, text: 'no appraisal reply for you' } : { ok: true, text: 'Simb Two' }; },
   };
   return { ports, sent, logs, appraised };
@@ -90,6 +92,17 @@ describe('ShardControl.admin', () => {
   });
 });
 
+describe('ShardControl.admin cancel', () => {
+  it('a cancel that arrives while it waits stops the wait', async () => {
+    const chat = new BufferChatSource();
+    let t = 0;
+    let cancel = false;
+    const c = new ShardControl({ chat, send: async () => undefined, now: () => t, sleep: async (ms) => { t += ms; if (t >= 300) cancel = true; }, timeoutMs: 60_000, pollMs: 100 });
+    await expect(c.admin('@setproperty PropertyBool.X false', { expect: /./, cancelled: () => cancel })).rejects.toThrow(/cancelled/);
+    expect(t).toBeLessThan(1000);
+  });
+});
+
 describe('applyRunSetup', () => {
   it('a character with the flag to clear and no gem: appraises itself, clears the flag with @setproperty, and logs one line per action', async () => {
     const r = rig();
@@ -146,6 +159,45 @@ describe('applyRunSetup', () => {
     expect(r2.sent.some((l) => l.startsWith('@setproperty'))).toBe(false);
   });
 
+  it('a confirmation that names ANOTHER object (@setproperty acts on the last appraised one) is not a confirmation: a monster\'s line fails the setup', async () => {
+    const r = rig({ setproperty: MONSTER });
+    await expect(applyRunSetup(CFG, { ...r.ports, who: 'Simb Two' })).rejects.toThrow(/was not confirmed .*Drudge Slave \(0x7A000123\)/);
+    expect(r.sent.filter((l) => l.startsWith('@setproperty'))).toHaveLength(2); // the pair is repeated once, and this rig answers the monster both times
+  });
+
+  it('a name that merely CONTAINS the character\'s, or a line that quotes it, does not confirm', async () => {
+    for (const line of ['Not Simb Two (0x1): PropertyBool.RecallsDisabled = false', 'Simb Twofold (0x1): PropertyBool.RecallsDisabled = false', 'Simb Two says, "Simb Two (0x1): PropertyBool.RecallsDisabled = false"']) {
+      await expect(applyRunSetup(CFG, rig({ setproperty: line }).ports), line).rejects.toThrow(RunSetupError);
+    }
+    expect(clearFlagCommand(CFG.clearFlags[0], 'Simb Two').expect.test(SET_OK)).toBe(true);
+    expect(clearFlagCommand(CFG.clearFlags[0], 'simb two').expect.test(SET_OK)).toBe(true); // the server's case is not a contract
+  });
+
+  it('when the target moved between the appraisal and the set, the pair is repeated ONCE: appraise, set, appraise, set, then the character\'s own line confirms', async () => {
+    const r = rig({ setproperty: [MONSTER, SET_OK] });
+    await applyRunSetup(CFG, r.ports);
+    expect(r.sent.filter((l) => !l.includes('assert item'))).toEqual(['<appraise self>', '@setproperty PropertyBool.RecallsDisabled false', '<appraise self>', '@setproperty PropertyBool.RecallsDisabled false']);
+    expect(r.logs.some((l) => /reached another object .*Drudge Slave/.test(l))).toBe(true);
+    expect(r.logs[r.logs.length - 1]).toMatch(/cleared PropertyBool\.RecallsDisabled/);
+  });
+
+  it('a second wrong-object line, or a session that does not know the character\'s name, fails the setup', async () => {
+    await expect(applyRunSetup(CFG, rig({ setproperty: [MONSTER, MONSTER] }).ports)).rejects.toThrow(/was not confirmed .*Drudge Slave/);
+    const r = rig();
+    await expect(applyRunSetup(CFG, { ...r.ports, who: '' })).rejects.toThrow(/does not know the character's name/);
+    expect(r.sent.some((l) => l.startsWith('@setproperty'))).toBe(false);
+  });
+
+  it('a pack read answered PEND or ERR is a warning, not a failure: the flag is still cleared and the run goes on', async () => {
+    for (const assertStatus of ['PEND', 'ERR']) {
+      const r = rig({ assertStatus });
+      await applyRunSetup(CFG, r.ports);
+      expect(r.logs[0], assertStatus).toMatch(new RegExp(`WARNING: could not read whether the character holds Facility Hub Portal Gem \\(49563\\): assert item ${assertStatus}`));
+      expect(r.sent, assertStatus).toContain('@setproperty PropertyBool.RecallsDisabled false');
+      expect(r.logs[r.logs.length - 1], assertStatus).toMatch(/cleared PropertyBool/);
+    }
+  });
+
   it('a pack read that errors fails the setup instead of guessing', async () => {
     const r = rig();
     const bad: RunSetupPorts = { ...r.ports, control: { call: async () => { throw new Error('boom'); }, admin: r.ports.control.admin.bind(r.ports.control) } };
@@ -153,8 +205,8 @@ describe('applyRunSetup', () => {
   });
 
   it('the command text comes from the configured property name, not from a literal', () => {
-    expect(clearFlagCommand({ property: 'PropertyBool.SomethingElse', id: 9 }).line).toBe('@setproperty PropertyBool.SomethingElse false');
-    expect(clearFlagCommand(CFG.clearFlags[0]).expect.test(SET_OK)).toBe(true);
+    expect(clearFlagCommand({ property: 'PropertyBool.SomethingElse', id: 9 }, 'Simb Two').line).toBe('@setproperty PropertyBool.SomethingElse false');
+    expect(clearFlagCommand(CFG.clearFlags[0], 'Simb Two').expect.test(SET_OK)).toBe(true);
   });
 });
 
@@ -163,5 +215,75 @@ describe('the flags', () => {
     const base = ['--playbook', 'p.json', '--guide', 'G', '--character', 'A', '--strict'];
     expect(parseArgs(base, {})).toMatchObject({ runSetup: null, noRunSetup: false });
     expect(parseArgs([...base, '--run-setup', 'x.json', '--no-run-setup'], {})).toMatchObject({ runSetup: 'x.json', noRunSetup: true });
+  });
+
+  it('--run-setup without --strict is a usage error, so a misspelt file is never silently ignored', () => {
+    const plain = ['--playbook', 'p.json', '--guide', 'G', '--character', 'A'];
+    expect(() => parseArgs([...plain, '--run-setup', 'x.json'], {})).toThrow(UsageError);
+    expect(() => parseArgs([...plain, '--run-setup', 'x.json'], {})).toThrow(/needs --strict/);
+    expect(parseArgs([...plain, '--run-setup', 'x.json', '--strict'], {})).toMatchObject({ runSetup: 'x.json' });
+  });
+});
+
+describe('prepareRunSetup (the wiring main() uses)', () => {
+  const kitA = { extraSetup: [{ kind: 'shard' as const, verb: 'give 307' }], kitEquip: [{ wcid: 307, name: 'Shortbow' }] };
+  const sessions = (rigs: Array<ReturnType<typeof rig>>, tags: string[] = rigs.map(() => '')) => rigs.map((r, i) => ({ control: r.ports.control, appraise: r.ports.appraise, who: 'Simb Two', tag: tags[i] }));
+  const io = () => { const out: string[] = []; const err: string[] = []; return { out, err, io: { log: (l: string) => out.push(l), error: (l: string) => err.push(l) } }; };
+  const args = (o: { strict?: boolean; noRunSetup?: boolean; runSetup?: string | null } = {}) => ({ strict: true, noRunSetup: false, runSetup: null, ...o });
+
+  it('a plain (non-strict) run sends nothing, logs nothing and returns the kits as they were, even with a config named', async () => {
+    const r = rig();
+    const o = io();
+    const out = await prepareRunSetup(args({ strict: false, runSetup: 'x.json' }), sessions([r]), [kitA], o.io, () => CFG);
+    expect(out).toEqual({ kits: [kitA] });
+    expect(r.sent).toEqual([]);
+    expect(o.out).toEqual([]);
+  });
+
+  it('--no-run-setup leaves a strict run as it was', async () => {
+    const r = rig();
+    expect(await prepareRunSetup(args({ noRunSetup: true }), sessions([r]), [kitA, null], io().io, () => CFG)).toEqual({ kits: [kitA, null] });
+    expect(r.sent).toEqual([]);
+  });
+
+  it('a strict run clears the flag of every session and adds the gem give to every kit, a session with no kit included; the input is not changed', async () => {
+    const r1 = rig();
+    const r2 = rig({ held: [49563] });
+    const o = io();
+    const kits = [kitA, null];
+    const out = await prepareRunSetup(args(), sessions([r1, r2], ['[s1]', '[s2]']), kits, o.io, () => CFG);
+    expect(out).toEqual({ kits: [
+      { extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }, { kind: 'shard', verb: 'give 307' }], kitEquip: kitA.kitEquip },
+      { extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [] },
+    ] });
+    expect(kits).toEqual([kitA, null]);
+    for (const r of [r1, r2]) expect(r.sent).toContain('@setproperty PropertyBool.RecallsDisabled false');
+    expect(o.out.some((l) => l.startsWith('[s1] [run] setup: cleared'))).toBe(true);
+    expect(o.out.some((l) => l.startsWith('[s2] [run] setup: cleared'))).toBe(true);
+  });
+
+  it('the default config is the tracked run-setup.json', async () => {
+    const r = rig();
+    const out = await prepareRunSetup(args(), sessions([r]), [null], io().io);
+    expect(out).toEqual({ kits: [{ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [] }] });
+  });
+
+  it('a clear the server did not confirm returns exit 2 with the session tag and the reason, and no kit', async () => {
+    const r = rig({ setproperty: MONSTER });
+    const o = io();
+    const out = await prepareRunSetup(args(), sessions([r], ['[s1]']), [null], o.io, () => CFG);
+    expect(out).toEqual({ exit: EXIT.SETUP });
+    expect(EXIT.SETUP).toBe(2);
+    expect(o.err).toHaveLength(1);
+    expect(o.err[0]).toMatch(/^\[s1\] run setup failed: .*was not confirmed/);
+  });
+
+  it('a config that does not load returns exit 2 before any command is sent', async () => {
+    const r = rig();
+    const o = io();
+    const out = await prepareRunSetup(args({ runSetup: 'missing.json' }), sessions([r]), [null], o.io, () => { throw new RunSetupError('cannot read the run setup missing.json'); });
+    expect(out).toEqual({ exit: EXIT.SETUP });
+    expect(o.err).toEqual(['cannot read the run setup missing.json']);
+    expect(r.sent).toEqual([]);
   });
 });

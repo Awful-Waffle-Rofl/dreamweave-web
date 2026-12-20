@@ -95,6 +95,8 @@ export interface RunSetupPorts {
   control: Pick<ShardControl, 'call'> & { admin(line: string, o: { expect: RegExp; fail?: RegExp; timeoutMs?: number }): Promise<AdminResult> };
   /** `ac_appraise`; the target `self` is the character. Absent or `ok: false`: the flag clear cannot aim `@setproperty`. */
   appraise?(target: string): Promise<{ ok: boolean; text: string }>;
+  /** The run character's name, as the server prints it: a flag clear counts as done only when the server's confirmation line names THIS object. */
+  who: string;
   log(line: string): void;
 }
 
@@ -103,31 +105,42 @@ const SETPROPERTY_FAILURE = /GetLastAppraisedObject\(\)|Unknown |Couldn't find|n
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The one command that clears a flag, and the line that confirms it (HandleSetProperty answers `<obj.Name> (<guid>): <prop> = <value>`). */
-export function clearFlagCommand(f: RunSetupFlag): { line: string; expect: RegExp } {
-  return { line: `@setproperty ${f.property} false`, expect: new RegExp(`\\): ${escapeRe(f.property)} = false\\s*$`, 'i') };
+/**
+ * The one command that clears a flag, the line that confirms it, and the line that proves it hit ANOTHER object. `@setproperty` acts on the LAST APPRAISED object and the
+ * agent appraises monsters, corpses and doors on its own, so the server's `<obj.Name> (<guid>): <prop> = false` for a monster looks just like the character's: only
+ * a line that starts with the character's own name confirms (HandleSetProperty answers `{obj.Name} ({obj.Guid}): {prop} = {value}`).
+ */
+export function clearFlagCommand(f: RunSetupFlag, who: string): { line: string; expect: RegExp; other: RegExp } {
+  const tail = `\\(0x[0-9A-Fa-f]+\\): ${escapeRe(f.property)} = false\\s*$`;
+  return { line: `@setproperty ${f.property} false`, expect: new RegExp(`^${escapeRe(who)} ${tail}`, 'i'), other: new RegExp(`${tail}`, 'i') };
 }
 
 /**
  * Run the session-level part of the setup: read and log each item, then clear each flag. Throws RunSetupError at the first command the server did not confirm.
- * Logs one line per action.
+ * Logs one line per action. The appraisal and the `@setproperty` go back to back for each flag; a confirmation that names another object (the target moved between them)
+ * repeats the pair once.
  */
 export async function applyRunSetup(cfg: RunSetup, ports: RunSetupPorts): Promise<void> {
   for (const item of cfg.items) {
+    // Informational only: every attempt's setup decides by its own read (`give` with ifMissing). A reply that is not an answer (PEND while the quest rows load, ERR) is a warning.
     let r: ShardResult;
     try { r = await ports.control.call('assert', ['item', String(item.wcid), '>=1']); } catch (e) { throw new RunSetupError(`cannot read the pack for ${item.name} (${item.wcid}): ${(e as Error).message}`); }
     if (r.status === 'PASS') ports.log(`[run] setup: the character holds ${item.name} (${item.wcid}); every attempt's setup gives one only when none is held`);
     else if (r.status === 'FAIL') ports.log(`[run] setup: the character holds no ${item.name} (${item.wcid}); every attempt's setup gives one (the guide's own reset inv empties the pack first)`);
-    else throw new RunSetupError(`cannot read the pack for ${item.name} (${item.wcid}): assert item ${r.status}${r.reason ? ` ${r.reason}` : ''}`);
+    else ports.log(`[run] setup: WARNING: could not read whether the character holds ${item.name} (${item.wcid}): assert item ${r.status}${r.reason ? ` ${r.reason}` : ''}; every attempt's setup still gives one when none is held`);
   }
   if (cfg.clearFlags.length === 0) return;
   if (ports.appraise === undefined) throw new RunSetupError('cannot clear a flag: this session has no appraise (@setproperty acts on the last appraised object)');
-  const a = await ports.appraise('self').catch((e: Error) => ({ ok: false, text: e.message }));
-  if (!a.ok) throw new RunSetupError(`cannot clear a flag: appraising the character failed: ${a.text.slice(0, 200)}`);
+  if (ports.who === '') throw new RunSetupError('cannot clear a flag: the session does not know the character\'s name, so a confirmation could not be told from another object\'s');
   for (const f of cfg.clearFlags) {
-    const { line, expect } = clearFlagCommand(f);
-    const r = await ports.control.admin(line, { expect, fail: SETPROPERTY_FAILURE });
-    if (!r.ok) throw new RunSetupError(`${line} was not confirmed (${f.property}, id ${f.id}): ${r.text}`);
-    ports.log(`[run] setup: cleared ${f.property} (id ${f.id}): ${r.text}`);
+    const { line, expect, other } = clearFlagCommand(f, ports.who);
+    for (let attempt = 1; ; attempt++) {
+      const a = await ports.appraise('self').catch((e: Error) => ({ ok: false, text: e.message }));
+      if (!a.ok) throw new RunSetupError(`cannot clear a flag: appraising the character failed: ${a.text.slice(0, 200)}`);
+      const r = await ports.control.admin(line, { expect, fail: new RegExp(`${SETPROPERTY_FAILURE.source}|${other.source}`, 'i') });
+      if (r.ok) { ports.log(`[run] setup: cleared ${f.property} (id ${f.id}): ${r.text}`); break; }
+      if (attempt === 1 && other.test(r.text)) { ports.log(`[run] setup: ${line} reached another object (${r.text}); appraising the character again and repeating it once`); continue; }
+      throw new RunSetupError(`${line} was not confirmed (${f.property}, id ${f.id}): ${r.text}`);
+    }
   }
 }

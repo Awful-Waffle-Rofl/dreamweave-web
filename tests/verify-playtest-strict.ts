@@ -570,4 +570,23 @@ describe('the run setup reaches the executor (run-setup.json -> extraSetup -> wh
     await runPlan(planOf([stepOf('s0', [useNpc])]), ports, { strict: true, retries: 0, extraSetup: runSetupActions({ items: [], clearFlags: [] }) });
     expect(w.sent.filter((l) => l.startsWith('give ') || l.startsWith(`assert item ${GEM}`))).toEqual([]);
   });
+
+  it('every attempt\'s setup gives the gem after its own reset inv: a failed first attempt and its retry send two resets and two gives, each give after its reset', async () => {
+    const { w, agent, ports } = rig();
+    // The fake world's `reset` does not empty the pack; the real one does (`reset inv`), which is what makes a per-attempt give necessary.
+    const control = { call: async (v: string, a: readonly (string | number)[] = []) => { if (v === 'reset' && a[0] === 'inv') w.inv.clear(); return w.call(v, a); }, until: w.until, recentChat: w.recentChat };
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    let travels = 0;
+    agent.travel = async () => { agent.calls.push('travel'); travels++; return travels === 1 ? { ok: false, text: 'travel failed (stuck)', reason: 'stuck', elapsedMs: 1 } : { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
+    const rec = await runPlan(planOf([stepOf('s0', [...travelTo('goto npc 11'), useNpc])]), { ...ports, control }, { strict: true, retries: 1, extraSetup: cfgActions() });
+    expect(rec).toMatchObject({ result: 'pass', attempt: 2, flaky: true });
+    const resets = w.sent.flatMap((l, i) => (l === 'reset inv' ? [i] : []));
+    const gives = w.sent.flatMap((l, i) => (l === `give ${GEM}` ? [i] : []));
+    expect(resets).toHaveLength(2);
+    expect(gives).toHaveLength(2);
+    expect(gives[0]).toBeGreaterThan(resets[0]);
+    expect(gives[0]).toBeLessThan(resets[1]);
+    expect(gives[1]).toBeGreaterThan(resets[1]);
+  });
 });
