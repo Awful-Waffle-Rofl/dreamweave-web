@@ -442,6 +442,11 @@ export interface Acgl2Init {
    * per-vertex programs at `finishPrograms` (latched, logged once), exactly as a later `FrameInput.pixelLight` does.
    */
   pixelLight?: boolean;
+  /**
+   * Start with the F1b bump and specular variant of the per-pixel programs, at this strength (the same 0.05 grid and clamp as `FrameInput.bump`): a player who is already on Ultra at install compiles the bump text once, not the
+   * per-pixel text first and the bump set after it. Only read together with `pixelLight: true`. A link failure of the bump text alone first drops the bump and builds the per-pixel set without it (`finishPrograms`, latched, logged once).
+   */
+  bump?: number;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -693,7 +698,7 @@ export class Acgl2 {
     this.linearOn = init.linearLight === true;
     this.filterSpace = this.linearOn ? 'linear' : this.baseSpace;
     this.shaderParams = this.linearOn ? linearParams(this.baseParams) : this.baseParams;
-    if (init.pixelLight === true) this.shaderParams = { ...this.shaderParams, pixelLight: true };
+    if (init.pixelLight === true) this.shaderParams = { ...this.shaderParams, pixelLight: true, ...(init.bump !== undefined && Number.isFinite(init.bump) ? { bump: quantizeBumpStrength(init.bump) } : {}) };
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -915,6 +920,7 @@ export class Acgl2 {
     if (!this.programs) return this.programFailure;
     if (this.programsDone) return this.programFailure;
     const fail = this.programs.finish();
+    if (fail && this.shaderParams.bump !== undefined && this.bumpFallback(fail)) return this.finishPrograms(); // F1b: the bump text did not link: the per-pixel set WITHOUT it is built first, and only a failure of that goes on to the per-vertex text
     if (fail && this.shaderParams.pixelLight === true && this.pixelLightFallback(fail)) return this.finishPrograms(); // F1a: the per-pixel text did not link: the per-vertex text is built in its place, the renderer lives
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
@@ -930,6 +936,19 @@ export class Acgl2 {
    * F1a: the standard set was built with the per-pixel lighting (at install with `Acgl2Init.pixelLight`, or again after a context restore) and did not link. Latch the failure, drop `pixelLight` from the parameters and build the per-vertex
    * set in its place, so the look is lost and the world is not (a bad driver must not turn one effect into a dead renderer). Returns true when a replacement set was started (the caller resolves it).
    */
+  private bumpFallback(fail: string): boolean {
+    if (!this.programs) return false;
+    this.bumpFailure = fail;
+    console.warn(`[acgl2] the bump and specular programs failed to link; the per-pixel lighting stays without them (${fail})`);
+    const { bump: _bump, ...rest } = this.shaderParams;
+    this.shaderParams = rest;
+    const old = this.programs;
+    (this as { programs: ProgramSet | null }).programs = this.newSet(programSources({ ...rest, multiDraw: this.wantsMulti(this.executor.options) }));
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    old.dispose();
+    return true;
+  }
+
   private pixelLightFallback(fail: string): boolean {
     if (!this.programs) return false;
     this.pixelLightFailure = fail;

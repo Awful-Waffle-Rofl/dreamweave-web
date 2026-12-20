@@ -45,6 +45,18 @@ export function normalFromScreenGradient(n: V3, dpx: V3, dpy: V3, hx: number, hy
   return tilt(n, add(scale(cross(dpy, n), hx), scale(cross(n, dpx), hy)), pixelArea(n, dpx, dpy));
 }
 
+/** `bpLod`: the mip level of a footprint `lenx` by `leny` texels (the larger side), never below the base level. */
+export function tapLod(lenx: number, leny: number): number { return Math.max(Math.log2(Math.max(lenx, leny)), 0); }
+
+/** `bpSunSpec`: the scalar of the sun's specular, scaled by the sun's shadow visibility and by the part material's diffuse like the diffuse sun term (0 diffuse: no glint on a surface retail leaves sun-dark). */
+export function sunSpec(gn: V3, n: V3, l: V3, v: V3, ks: number, shin: number, vis: number, dif: number): number { return ks * blinn(gn, n, l, v, shin) * vis * dif; }
+
+/** `bpTapStep`: the uv offset of one texel of mip `lod` along an axis of `sz` texels. */
+export function tapStep(lod: number, sz: number): number { return 2 ** lod / sz; }
+
+/** `bpHeightGrad`: the height gradient per uv unit, in metres, from the luma at the centre `l0` and at a tap one mip texel (`stp` uv) away, at height scale `bk` (metres per unit of luma). */
+export function heightGrad(l0: number, lt: number, stp: number, bk: number): number { return ((lt - l0) / stp) * bk; }
+
 export function fadeDist(dist: number): number { return 1 - smoothstep(BUMP.near, BUMP.far, dist); }
 export function fadeLod(lod: number): number { return 1 - smoothstep(BUMP.lod0, BUMP.lod1, lod); }
 

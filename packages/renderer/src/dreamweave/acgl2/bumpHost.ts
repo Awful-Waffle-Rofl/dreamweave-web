@@ -13,6 +13,9 @@ import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 /** What acgl2 drew the last frame with: true while its land, mesh and cell programs carry the bump (they are swapped in once linked, so this trails `on` by the compile). Written by frame.ts, read by the debug report. */
 export const bumpDrawn = { active: false };
 
+/** The `bump` effect of the CHOSEN preset, kept between frames like `pixelLightChosen` (pixelLightHost.ts): the acgl2 install reads it when it builds the instance, so a player already on Ultra starts with the bump programs and never compiles the per-pixel set twice. */
+export const bumpChosen = { on: false };
+
 export interface BumpHostOptions {
   /** The record the hook writes (tests inject their own). Default: the shared one the frame input reads. */
   record?: BumpRecord;
@@ -48,6 +51,7 @@ export class BumpHost {
 export const installBump: GfxFeatureInstaller = (rt) => {
   const host = new BumpHost();
   // Not `rendersWithThree`: the switch is data acgl2 reads.
+  rt.onEffects((_e, _env, chosen) => { bumpChosen.on = chosen.bump === true; });
   rt.pipeline.addFrameHook({ id: 'bump', before: (ctx) => host.frame(ctx, rt.state().chosenEffects), after: () => host.endFrame() });
   rt.debugValue?.('bumpStrength', (v) => { host.setStrength(v); });
   rt.debugInfo('bump', () => ({ on: bumpRecord.on, strength: bumpRecord.strength, active: bumpDrawn.active })); // `active`: the bump programs are the ones drawing

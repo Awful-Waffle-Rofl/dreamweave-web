@@ -13,9 +13,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { GLSL_BP_MATH, GLSL_BP_SURFACE_LIGHT, GLSL_BP_SURFACE_LIGHT_LINEAR, BUMP, bumpOn, bumpOnLand, glslBpCellSpecular, glslBpDisp, quantizeBumpStrength } from '../packages/acgl2/src/shaders/bump.js';
+import { GLSL_BP_MATH, GLSL_BP_SURFACE_LIGHT, GLSL_BP_SURFACE_LIGHT_LINEAR, BUMP, bumpOn, bumpOnLand, glslBpCellSpecular, glslBpDisp, glslBpSpecular as glslBpSpecularText, bumpHeightLiteral, quantizeBumpStrength } from '../packages/acgl2/src/shaders/bump.js';
 import {
-  blinn, coTangent, fadeDist, fadeLod, luma, norm3, normalFromScreenGradient, normalFromUvGradient, normalVariance, pixelArea, shininess, smoothness, specularOfLight, specularStrength, tilt, type V3,
+  blinn, coTangent, fadeDist, fadeLod, heightGrad, luma, sunSpec, tapLod, tapStep, norm3, normalFromScreenGradient, normalFromUvGradient, normalVariance, pixelArea, shininess, smoothness, specularOfLight, specularStrength, tilt, type V3,
 } from '../packages/acgl2/src/shaders/bumpMirror.js';
 import { GLSL_PX_SURFACE_LIGHT, GLSL_PX_SURFACE_LIGHT_LINEAR } from '../packages/acgl2/src/shaders/pixelLight.js';
 import { fadeProgramSources, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
@@ -26,12 +26,14 @@ import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/rende
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { BumpHost, installBump } from '../packages/renderer/src/dreamweave/acgl2/bumpHost.ts';
+import { BumpHost, bumpChosen, installBump } from '../packages/renderer/src/dreamweave/acgl2/bumpHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ');
+/** The relief height literal the shader text carries for a strength (what a program built at that strength contains). */
+const bumpLiteralOf = (strength: number): string => bumpHeightLiteral({ partsPerRow: 1, surfacesPerRow: 1, pixelLight: true, bump: strength });
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
 const close = (got: ArrayLike<number>, want: ArrayLike<number>, digits = 6): void => { for (let i = 0; i < want.length; i++) expect(got[i]).toBeCloseTo(want[i], digits); };
 
@@ -124,6 +126,10 @@ const bpVariance = ev('bpVariance');
 const bpShininess = ev('bpShininess');
 const bpKs = ev('bpKs');
 const bpBlinn = ev('bpBlinn');
+const bpSunSpec = ev('bpSunSpec', { bpBlinn: (gn, n, l, v, shin) => bpBlinn(gn, n, l, v, shin) });
+const bpLod = ev('bpLod');
+const bpTapStep = ev('bpTapStep');
+const bpHeightGrad = ev('bpHeightGrad');
 
 // A tilted, mirrored and distant-ish surface of world normals and pixel footprints.
 const SURFACES: Array<{ name: string; n: V3; dpx: V3; dpy: V3 }> = [
@@ -159,6 +165,35 @@ describe('the cotangent frame and the surface gradient, shipped GLSL evaluated',
     }
     // control: a gradient moves it
     expect(normalFromScreenGradient(SURFACES[0].n, SURFACES[0].dpx, SURFACES[0].dpy, 0.001, 0)).not.toEqual(SURFACES[0].n);
+  });
+  it('the tap block assembly (F5): the height gradient per uv unit is metric whatever the mip, the texture size and the axis, against an analytic luma ramp', () => {
+    const bk = BUMP.heightM; // metres per unit of luma
+    // A ramp that rises `rise` luma per BASE texel along an axis of `sz` texels: per uv unit it rises rise * sz, so the gradient in metres per uv unit is rise * sz * bk, at every mip (a tap one mip texel away sees 2^lod texels of the ramp).
+    for (const [sz, lod, rise] of [[256, 0, 0.25], [256, 2, 0.25], [64, 0, 0.1], [64, 3, 0.1], [1024, 1, 0.01]] as const) {
+      const stp = tapStep(lod, sz);
+      expect(bpTapStep(lod, sz)).toBeCloseTo(stp, 12);
+      const l0 = 0.3, lt = l0 + rise * 2 ** lod; // one mip texel along
+      const want = rise * sz * bk;
+      expect(heightGrad(l0, lt, stp, bk)).toBeCloseTo(want, 12);
+      expect(bpHeightGrad(l0, lt, stp, bk)).toBeCloseTo(want, 12);
+    }
+    // an anisotropic texture takes each axis' own size (the v tap steps by 1 / sz.y)
+    expect(heightGrad(0, 0.1 * 2, tapStep(1, 64), bk)).toBeCloseTo(0.1 * 64 * bk, 12);
+    expect(heightGrad(0, 0.1 * 2, tapStep(1, 256), bk)).toBeCloseTo(0.1 * 256 * bk, 12);
+    // the mip level of a footprint: the larger side in texels, never below the base level
+    for (const [a, b] of [[0.4, 0.2], [3, 9], [8, 2], [0.01, 0.02]]) { expect(bpLod(a, b)).toBeCloseTo(tapLod(a, b), 12); }
+    expect(tapLod(8, 2)).toBeCloseTo(3, 12);
+    expect(tapLod(0.4, 0.2)).toBe(0);
+  });
+  it('the sun specular scales by the part material\'s diffuse like the diffuse sun term (F1): 0 diffuse is exactly 0, half is half', () => {
+    const gn: V3 = [0, 1, 0], n: V3 = norm3([0.1, 0.99, 0.05]), l: V3 = norm3([0.2, 0.9, 0.1]), v: V3 = norm3([-0.2, 0.8, 0.3]);
+    const full = bpSunSpec(gn, n, l, v, 0.05, 12, 1, 1) as number;
+    expect(full).toBeGreaterThan(0.001); // control: the glint exists
+    expect(bpSunSpec(gn, n, l, v, 0.05, 12, 1, 0)).toBe(0);
+    expect(bpSunSpec(gn, n, l, v, 0.05, 12, 1, 0.5) as number).toBeCloseTo(full * 0.5, 12);
+    expect(bpSunSpec(gn, n, l, v, 0.05, 12, 0.25, 1) as number).toBeCloseTo(full * 0.25, 12);
+    expect(sunSpec(gn, n, l, v, 0.05, 12, 0.25, 0.5)).toBeCloseTo(full * 0.125, 12);
+    for (const linear of [false, true]) expect(norm(glslBpSpecularText(linear))).toContain('bpSunSpec(gn, n, u_sunDir.xyz, v, ks, shin, g_bpVis, dif)');
   });
   it('the slope is METRIC: a height field with a known slope on the ground plane gives the analytic normal (-dh/dx, 1, -dh/dz), however the pixels and the uv are laid out', () => {
     // ground y = h(x, z) = ax x + az z. Screen x moves along +x by 0.01 m, screen y along +z by 0.02 m: hx = ax * 0.01, hy = az * 0.02.
@@ -252,14 +287,19 @@ const frag = (list: ProgramSource[], name: string): string => list.find((x) => x
 const count = (s: string, re: RegExp): number => (s.match(re) ?? []).length;
 
 describe('the bump programs', () => {
-  it('no mesh program of any family, with or without the bump, declares `additive` twice (a redeclaration fails every program at link time: the merge of F1a review round did it once)', () => {
-    let seen = 0;
+  it('no land, mesh or cell program of any family, with or without the bump, declares a main-body variable twice (a redeclaration fails every program at link time: the merge of F1a review round did it once)', () => {
+    let seen = 0, seenCell = 0;
     for (const p of [{ partsPerRow: 256, surfacesPerRow: 512 } as ShaderParams, { ...P_PX, bump: undefined }, { ...P_BOTH, bump: undefined }, P_PX, P_BOTH]) for (const list of lists(p)) for (const src of list) {
-      if (!/^mesh/.test(src.name) || src.name.startsWith('meshSh')) continue;
+      if (!/^(mesh|cell|land)/.test(src.name) || src.name.startsWith('meshSh') || /^landWater/.test(src.name)) continue;
       seen++;
-      expect(src.fragment.split('bool additive =').length - 1, src.name).toBe(1);
+      if (/^cell/.test(src.name)) seenCell++;
+      if (/^mesh/.test(src.name)) expect(src.fragment.split('bool additive =').length - 1, src.name).toBe(1);
+      if (!/^land/.test(src.name)) expect(src.fragment.split('float emissive =').length - 1, src.name).toBe(1);
+      if (!/^cell/.test(src.name)) expect(src.fragment.split('vec3 gn = ').length - 1, src.name).toBeLessThanOrEqual(1);
+      expect(src.fragment.split('void main()').length - 1, src.name).toBe(1);
     }
-    expect(seen).toBeGreaterThan(20);
+    expect(seen).toBeGreaterThan(24);
+    expect(seenCell).toBeGreaterThan(3);
   });
   it('every land, mesh and cell program of every variant carries the bump, keeps exactly one main, and (both keys) keeps the per-pixel linear path', () => {
     let seen = 0;
@@ -298,9 +338,9 @@ describe('the bump programs', () => {
   });
   it('the specular is added where the light is summed and only under `bon`: mesh to `lit`, cell to `cellLit`, land to `pxLit`; the sun term is not in the cell', () => {
     const list = programSources({ ...P_BOTH, multiDraw: true });
-    expect(norm(frag(list, 'mesh'))).toContain('if (bon) lit += bpSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf);');
+    expect(norm(frag(list, 'mesh'))).toContain('if (bon) lit += bpSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf, v_dif);');
     expect(norm(frag(list, 'cell'))).toContain('if (bon) cellLit += bpCellSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf, v_lset, v_dif);');
-    expect(norm(frag(list, 'land'))).toContain('pxLit += bpSpecular(gn, bn, v_rel, bpDisp(c), bvar, bdf);');
+    expect(norm(frag(list, 'land'))).toContain('pxLit += bpSpecular(gn, bn, v_rel, bpDisp(c), bvar, bdf, 1.0);');
     expect(frag(list, 'cell')).not.toContain('bpSunSpec');
     expect(frag(list, 'cell')).not.toContain('u_sunDir.xyz, v, shin');
     // the light itself is F1a's, at the bumped normal
@@ -338,10 +378,13 @@ describe('the bump programs', () => {
     expect(glslBpDisp(true)).toContain('sqrt(max(c, vec3(0.0)))');
     expect(glslBpDisp(false)).toContain('return c;');
     // the cell loop is the diffuse loop's: same range, static skip and cutoff
-    for (const cond of ['l.col.w > 0.5 && !obj', 'd >= l.pos.w || d <= 0.0', 'lset >= 0 && lset < u_lightCount.y', 'idx < 0 || idx >= u_lightCount.x']) expect(glslBpCellSpecular(true)).toContain(cond);
+    expect(glslBpCellSpecular(true)).toContain('if (dot(gn, ld) <= 0.0) continue;'); // F6: a light behind the surface skips the BRDF
+    expect(glslBpCellSpecular(true)).toContain('dif / max(d, 0.5)'); // F11: the falloff is capped close to a lamp
+    expect(glslBpCellSpecular(true).indexOf('lset >= u_lightCount.y) return vec3(0.0)')).toBeLessThan(glslBpCellSpecular(true).indexOf('bpSmoothness(albedo)')); // F6: no light set, no BRDF set-up
+    for (const cond of ['l.col.w > 0.5 && !obj', 'd >= l.pos.w || d <= 0.0', 'lset < 0 || lset >= u_lightCount.y', 'idx < 0 || idx >= u_lightCount.x']) expect(glslBpCellSpecular(true)).toContain(cond);
   });
   it('the math chunk is only float and vec3 functions the evaluator ran above, in dependency order', () => {
-    const order = ['bpLuma', 'bpCoT', 'bpArea', 'bpTilt', 'bpNormalScreen', 'bpFadeDist', 'bpFadeLod', 'bpSmoothness', 'bpVariance', 'bpShininess', 'bpKs', 'bpBlinn'].map((n) => GLSL_BP_MATH.indexOf(` ${n}(`));
+    const order = ['bpLuma', 'bpCoT', 'bpArea', 'bpTilt', 'bpNormalScreen', 'bpFadeDist', 'bpFadeLod', 'bpSmoothness', 'bpVariance', 'bpShininess', 'bpKs', 'bpBlinn', 'bpSunSpec'].map((n) => GLSL_BP_MATH.indexOf(` ${n}(`));
     expect(order.every((x) => x > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
@@ -387,6 +430,56 @@ describe('Acgl2 follows FrameInput.bump', () => {
     expect(r.a.bumpActive).toBe(false);
     expect(r.a.pixelLightActive).toBe(true);
     expect(r.fake.shaderSources().slice(m).some((s) => s.includes('bpSpecular('))).toBe(false);
+  });
+  it('F2: Ultra chosen at install (Acgl2Init.pixelLight + bump) builds the bump set directly: the first frame compiles nothing more, and the first set is the bump text', () => {
+    const r = rig({ pixelLight: true, bump: 1 });
+    expect(r.fake.shaderSources().some((s) => s.includes('bpSpecular(')), 'the first build carries the bump').toBe(true);
+    expect(r.a.pixelLightActive).toBe(true);
+    expect(r.a.bumpActive).toBe(true);
+    const n = r.fake.shaderSources().length;
+    for (let i = 0; i < 3; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true, bump: 1 });
+    expect(r.fake.shaderSources().length, 'asking for the same thing at the first frame builds no second standard set').toBe(n);
+    // control: without Acgl2Init.bump the first frame does build one (the double compile this removes)
+    const c = rig({ pixelLight: true });
+    const m = c.fake.shaderSources().length;
+    c.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true, bump: 1 });
+    expect(c.fake.shaderSources().length).toBeGreaterThan(m);
+    // the init strength rides the same grid as the frame input
+    expect(rig({ pixelLight: true, bump: 1.01 }).fake.shaderSources().some((s) => s.includes(bumpLiteralOf(1)))).toBe(true);
+    // bump without pixelLight at install builds nothing of either
+    expect(rig({ bump: 1 }).fake.shaderSources().some((s) => s.includes('bpSpecular('))).toBe(false);
+  });
+  it('F3: a bump-only link failure at install drops ONLY the bump (per-pixel lighting stays, one warning), and a second failure still falls to per-vertex', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const r = rig({ pixelLight: true, bump: 1 }, { failLinkContaining: 'bpSpecular' });
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.pixelLightActive, 'the per-pixel programs are the ones drawing').toBe(true);
+      expect(r.a.bumpActive).toBe(false);
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('bump and specular')).length).toBe(1);
+      const n = r.fake.shaderSources().length;
+      for (let i = 0; i < 3; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true, bump: 1 });
+      expect(r.fake.shaderSources().length, 'the latched failure is not retried every frame').toBe(n);
+      expect(r.a.bumpActive).toBe(false);
+      // a driver that cannot link the per-pixel text at all: both fall
+      const both = rig({ pixelLight: true, bump: 1 }, { failLinkContaining: 'pxSurfaceLight' });
+      expect(both.a.health.ok).toBe(true);
+      expect(both.a.pixelLightActive).toBe(false);
+      expect(both.a.bumpActive).toBe(false);
+    } finally { warn.mockRestore(); }
+  });
+  it('F3: a context restore whose bump text cannot link drops only the bump', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const r = rig({ pixelLight: true, bump: 1 });
+      expect(r.a.bumpActive).toBe(true);
+      r.fake.setOptions({ failLinkContaining: 'bpSpecular' });
+      r.a.restoreContext();
+      expect(r.a.finishPrograms()).toBeNull();
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.pixelLightActive).toBe(true);
+      expect(r.a.bumpActive).toBe(false);
+    } finally { warn.mockRestore(); }
   });
   it('a change of the strength rebuilds (the number is in the text); the same strength on the 0.05 grid does not', () => {
     const r = rig();
@@ -456,6 +549,17 @@ describe('the host: the effect and the strength reach FrameInput.bump', () => {
     expect(h.setStrength(0)).toBe(true); expect(record.strength).toBe(0);
     for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) { expect(h.setStrength(bad)).toBe(false); expect(record.strength).toBe(0); }
     h.endFrame(); expect(record.strength).toBe(0);
+  });
+  it('F2: the installer keeps the CHOSEN preset\'s bump answer between frames, for the acgl2 install to read when it builds the instance', () => {
+    let listener: ((e: never, env: never, chosen: { bump?: boolean }) => void) | null = null;
+    installBump({ pipeline: { addFrameHook: () => {} }, state: () => ({ chosenEffects: {} }), onEffects: (fn: never) => { listener = fn; return () => {}; }, debugInfo: () => () => {}, debugValue: () => () => {} } as never);
+    try {
+      expect(bumpChosen.on).toBe(false);
+      listener!({} as never, {} as never, { bump: true });
+      expect(bumpChosen.on).toBe(true);
+      listener!({} as never, {} as never, {});
+      expect(bumpChosen.on).toBe(false);
+    } finally { bumpChosen.on = false; }
   });
   it('the frame input carries the strength while the record is on, and undefined (off) otherwise', () => {
     const record = createBumpRecord();

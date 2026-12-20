@@ -102,6 +102,15 @@ vec3 bpTilt(vec3 n, vec3 g, float s) {
 vec3 bpNormalScreen(vec3 n, vec3 dpx, vec3 dpy, float hx, float hy) {
   return bpTilt(n, cross(dpy, n) * hx + cross(n, dpx) * hy, bpArea(n, dpx, dpy));
 }
+float bpLod(float lenx, float leny) {
+  return max(log2(max(lenx, leny)), 0.0);
+}
+float bpTapStep(float lod, float sz) {
+  return exp2(lod) / sz;
+}
+float bpHeightGrad(float l0, float lt, float stp, float bk) {
+  return (lt - l0) / stp * bk;
+}
 float bpFadeDist(float dist) {
   return 1.0 - smoothstep(${f(BUMP.near)}, ${f(BUMP.far)}, dist);
 }
@@ -132,6 +141,9 @@ float bpBlinn(vec3 gn, vec3 n, vec3 l, vec3 v, float shin) {
   float nl = clamp(dot(n, l), 0.0, 1.0);
   float facing = smoothstep(0.0, 0.25, dot(gn, l));
   return pow(nh, shin) * (shin + 8.0) * 0.125 * nl * facing;
+}
+float bpSunSpec(vec3 gn, vec3 n, vec3 l, vec3 v, float ks, float shin, float vis, float dif) {
+  return ks * bpBlinn(gn, n, l, v, shin) * vis * dif;
 }
 `;
 
@@ -167,7 +179,7 @@ export function glslBpPxFragment(linear: boolean): string {
   return `${GLSL_PX_SUN}${GLSL_PX_AMBIENT}${GLSL_PX_CLAMP}${GLSL_PX_SHADING_NORMAL}${GLSL_PX_SHADOW}${linear ? GLSL_BP_SURFACE_LIGHT_LINEAR : GLSL_BP_SURFACE_LIGHT}`;
 }
 
-/** The specular of the sun (shadowed) and the glow lights for `land` and `mesh`. `albedo` is display-like (`bpDisp`). Needs the Lights block, the glow table and `g_bpVis`. */
+/** The specular of the sun (shadowed, scaled by the part material's diffuse `dif` like the diffuse sun term: 1 for land) and the glow lights for `land` and `mesh`. `albedo` is display-like (`bpDisp`). Needs the Lights block, the glow table and `g_bpVis`. */
 export function glslBpSpecular(linear: boolean): string {
   return `vec3 bpGlowSpec(vec3 rel, vec3 gn, vec3 n, vec3 v, float shin, float ks) {
   vec3 sum = vec3(0.0);
@@ -183,39 +195,40 @@ export function glslBpSpecular(linear: boolean): string {
   }
   return sum;
 }
-vec3 bpSpecular(vec3 gn, vec3 n, vec3 rel, vec3 albedo, float variance, float distFade) {
+vec3 bpSpecular(vec3 gn, vec3 n, vec3 rel, vec3 albedo, float variance, float distFade, float dif) {
   vec3 v = -rel / max(length(rel), 0.0001);
   float sm = bpSmoothness(albedo);
   float shin = bpShininess(sm, variance);
   float ks = bpKs(sm) * distFade;
-  vec3 s = ${dec(linear, 'u_sunColor.rgb')} * (ks * bpBlinn(gn, n, u_sunDir.xyz, v, shin) * g_bpVis);
+  vec3 s = ${dec(linear, 'u_sunColor.rgb')} * bpSunSpec(gn, n, u_sunDir.xyz, v, ks, shin, g_bpVis, dif);
   if (u_lightCount.z > 0) s += bpGlowSpec(rel, gn, n, v, shin, ks);
   return s;
 }
 `;
 }
 
-/** The specular of a cell's dynamic lights: the same loop, set range, static skip and cutoff as `cellLightSumPx` (shaders/cell.ts), each light's `col * dif / d` times the BRDF. */
+/** The specular of a cell's dynamic lights: the same loop, set range, static skip and cutoff as `cellLightSumPx` (shaders/cell.ts), each light's `col * dif / max(d, 0.5)` times the BRDF. */
 export function glslBpCellSpecular(linear: boolean): string {
   return `vec3 bpCellSpecular(vec3 gn, vec3 n, vec3 rel, vec3 albedo, float variance, float distFade, int lset, float dif) {
+  bool obj = lset >= ${LIGHT_SET_OBJECT_BASE - 1};
+  if (obj) lset -= ${LIGHT_SET_OBJECT_BASE};
+  if (lset < 0 || lset >= u_lightCount.y) return vec3(0.0); // no dynamic light set: nothing below can add anything, so the smoothness and the shininess are not formed
   vec3 v = -rel / max(length(rel), 0.0001);
   float sm = bpSmoothness(albedo);
   float shin = bpShininess(sm, variance);
   float ks = bpKs(sm) * distFade;
   vec3 sum = vec3(0.0);
-  bool obj = lset >= ${LIGHT_SET_OBJECT_BASE - 1};
-  if (obj) lset -= ${LIGHT_SET_OBJECT_BASE};
-  if (lset >= 0 && lset < u_lightCount.y) {
-    for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
-      int idx = u_lightSets[lset * 2 + (k >> 2)][k & 3];
-      if (idx < 0 || idx >= u_lightCount.x) break;
-      Light l = u_lights[idx];
-      if (l.col.w > 0.5 && !obj) continue;
-      vec3 lv = l.pos.xyz - rel;
-      float d = length(lv);
-      if (d >= l.pos.w || d <= 0.0) continue;
-      sum += ${dec(linear, 'l.col.rgb * (dif / d)')} * (ks * bpBlinn(gn, n, lv / d, v, shin));
-    }
+  for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
+    int idx = u_lightSets[lset * 2 + (k >> 2)][k & 3];
+    if (idx < 0 || idx >= u_lightCount.x) break;
+    Light l = u_lights[idx];
+    if (l.col.w > 0.5 && !obj) continue;
+    vec3 lv = l.pos.xyz - rel;
+    float d = length(lv);
+    if (d >= l.pos.w || d <= 0.0) continue;
+    vec3 ld = lv / d;
+    if (dot(gn, ld) <= 0.0) continue; // a light behind the surface: the facing gate of the BRDF is zero, so it adds nothing (the same output, without the pow)
+    sum += ${dec(linear, 'l.col.rgb * (dif / max(d, 0.5))')} * (ks * bpBlinn(gn, n, ld, v, shin)); // the 1 / d falloff is capped at 2 (a light closer than half a metre): a smooth wall next to a lamp does not run away
   }
   return sum;
 }
@@ -254,14 +267,14 @@ export function glslBpTapBlock(p: ShaderParams, sample: (rgb: string) => string)
     bdf = bpFadeDist(length(v_rel));
     vec2 sz = vec2(textureSize(u_tex, 0).xy);
     vec2 gx = gux * exp2(u_sunColor.w), gy = guy * exp2(u_sunColor.w);
-    float lod = max(log2(max(length(gx * sz), length(gy * sz))), 0.0);
+    float lod = bpLod(length(gx * sz), length(gy * sz));
     float bk = bdf * bpFadeLod(lod) * ${bumpHeightLiteral(p)};
     if (bk > 0.0) {
-      vec2 be = vec2(exp2(lod)) / sz;
+      vec2 be = vec2(bpTapStep(lod, sz.x), bpTapStep(lod, sz.y));
       float l0 = bpLuma(bpDisp(texel.rgb));
       float lu = bpLuma(bpDisp(${tap('vec2(be.x, 0.0)', sample)}));
       float lv = bpLuma(bpDisp(${tap('vec2(0.0, be.y)', sample)}));
-      float hu = (lu - l0) / be.x * bk, hv = (lv - l0) / be.y * bk;
+      float hu = bpHeightGrad(l0, lu, be.x, bk), hv = bpHeightGrad(l0, lv, be.y, bk);
       float bs = bpArea(gn, dpx, dpy);
       bn = bpTilt(gn, bpCoT(gn, dpx, dpy, gux.x, guy.x) * hu + bpCoT(gn, dpx, dpy, gux.y, guy.y) * hv, bs);
     }
@@ -282,6 +295,6 @@ export function glslBpLandBlock(p: ShaderParams): string {
   if (bk > 0.0) bn = bpNormalScreen(gn, bdpx, bdpy, blx * bk, bly * bk);
   float bvar = bpVariance(dFdx(bn), dFdy(bn));
   vec3 pxLit = pxSurfaceLight(gn, bn, 1.0, 1.0, u_look.y, v_rel);
-  pxLit += bpSpecular(gn, bn, v_rel, bpDisp(c), bvar, bdf);
+  pxLit += bpSpecular(gn, bn, v_rel, bpDisp(c), bvar, bdf, 1.0);
 `;
 }
