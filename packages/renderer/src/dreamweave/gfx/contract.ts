@@ -71,7 +71,7 @@ export interface GfxEffects {
   linearLight: boolean;
   /** Ultra only (acgl2 F1a): sun, ambient and hemisphere lighting evaluated per pixel instead of per vertex. Defined here; nothing reads it yet. */
   pixelLight: boolean;
-  /** Ultra only (acgl2 F1b): bump from albedo plus specular. Defined here; nothing reads it yet. */
+  /** Ultra only (acgl2 F1b): bump from albedo plus specular, on top of the per-pixel lighting (it does nothing while `pixelLight` is off). Read by acgl2/bumpHost.ts. */
   bump: boolean;
 }
 

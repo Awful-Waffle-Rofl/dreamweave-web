@@ -60,6 +60,16 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   vec3: (...a) => (a.length === 1 ? [num(a[0]), num(a[0]), num(a[0])] : a.map(num)),
   vec2: (...a) => (a.length === 1 ? [num(a[0]), num(a[0])] : a.map(num)),
   sin: (a) => map(a, Math.sin),
+  // F1b (bump): the vector and power builtins the cotangent frame and the Blinn-Phong term use.
+  normalize: (a) => { const v = a as number[]; const l = Math.hypot(...v); return v.map((x) => x / l); },
+  cross: (a, b) => { const x = a as number[], y = b as number[]; return [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]; },
+  sign: (a) => map(a, (x) => (x > 0 ? 1 : x < 0 ? -1 : 0)),
+  sqrt: (a) => map(a, Math.sqrt),
+  inversesqrt: (a) => map(a, (x) => 1 / Math.sqrt(x)),
+  pow: (a, b) => zip(a, b, Math.pow),
+  log2: (a) => map(a, Math.log2),
+  exp2: (a) => map(a, (x) => 2 ** x),
+  floor: (a) => map(a, Math.floor),
   fract: (a) => map(a, (x) => x - Math.floor(x)),
 };
 

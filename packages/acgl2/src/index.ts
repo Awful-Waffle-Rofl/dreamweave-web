@@ -16,6 +16,7 @@ import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UN
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
 import { linearParams, linearizeProgram } from './shaders/linearLight.js';
+import { quantizeBumpStrength } from './shaders/bump.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -227,6 +228,12 @@ export interface FrameInput {
    * with the old programs. true: on. false or omitted: off, and every program's source is byte for byte what it was before this existed. A link failure keeps the per-vertex programs for good (one console.warn). The host sets it from the `pixelLight` effect.
    */
   pixelLight?: boolean;
+  /**
+   * Bump from albedo and specular (the Ultra tier's `bump` effect, shaders/bump.ts): the strength multiplier of the relief (1 = default, 0 = the specular alone), or undefined for off. It rides on `pixelLight` (ignored while that is off) and, like it,
+   * is a different program TEXT: a change rebuilds the per-pixel program sets in the background and swaps them in once linked. A link failure of the bump variant drops back to the per-pixel programs without it (one console.warn). The host sets it from the
+   * `bump` effect and the debug strength.
+   */
+  bump?: number;
   /**
    * Foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): the vertices of scenery vegetation (an object with an alpha-tested leaf surface, flagged at load) move with the wind, by an amount that grows
    * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (the sway program variants are compiled the first frame it is on and bound once they are linked, by program, not by a uniform: the Frame block carries nothing for it).
@@ -562,6 +569,9 @@ export class Acgl2 {
   /** F1a: the program set being built for a change of `FrameInput.pixelLight` (null when none), and the value it is built for. */
   private pxNext: ProgramSet | null = null;
   private pxTarget = false;
+  /** F1b: the bump strength the set being built carries (undefined: none), and why the bump variants failed to link (they are off for good, until a context restore), or null. */
+  private pxBump: number | undefined = undefined;
+  private bumpFailure: string | null = null;
   /** F1a: why the per-pixel programs failed to link (they are off for good, until a context restore), or null. */
   private pixelLightFailure: string | null = null;
   private programFailure: string | null = null;
@@ -1646,30 +1656,38 @@ export class Acgl2 {
    * land programs) are freed to be built again from the new parameters by the frames that ask for them (until then those features draw with the base programs, as on their first frame). A link failure keeps the old programs for good and logs once: the
    * look is lost, the world is not. The sets the change leaves alone (grass, the sky and the horizon programs live in the new set too, unchanged text) need no handling. Nothing here blocks a draw.
    */
-  private applyPixelLight(on: boolean): void {
+  private applyPixelLight(on: boolean, bump?: number): void {
     const current = this.shaderParams.pixelLight === true;
+    const want = on && bump !== undefined && Number.isFinite(bump) && this.bumpFailure === null ? quantizeBumpStrength(bump) : undefined; // F1b: the bump variant asked for (it needs the per-pixel one)
     if (!this.programs || !this.programsDone || !this.healthState.ok) return;
-    if (this.pxNext !== null && this.pxTarget !== on) { this.pxNext.dispose(); this.pxNext = null; } // the frame input changed its mind while the set was building
+    if (this.pxNext !== null && (this.pxTarget !== on || this.pxBump !== want)) { this.pxNext.dispose(); this.pxNext = null; } // the frame input changed its mind while the set was building
     if (this.pxNext === null) {
-      if (on === current || (on && this.pixelLightFailure !== null)) return;
-      const { pixelLight: _was, ...rest } = this.shaderParams;
-      const next: ShaderParams = on ? { ...rest, pixelLight: true } : rest;
+      if ((on === current && want === this.shaderParams.bump) || (on && this.pixelLightFailure !== null)) return;
+      const { pixelLight: _was, bump: _bump, ...rest } = this.shaderParams;
+      const next: ShaderParams = on ? { ...rest, pixelLight: true, ...(want !== undefined ? { bump: want } : {}) } : rest;
       this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.wantsMulti(this.executor.options) }));
       this.pxTarget = on;
+      this.pxBump = want;
       return;
     }
     if (!this.setReady(this.pxNext)) return;
     const set = this.pxNext;
     this.pxNext = null;
     const fail = this.finishSet(set);
+    if (fail && this.pxBump !== undefined) {
+      set.dispose();
+      this.bumpFailure = fail; // F1b: the bump variant alone failed: the next call builds the per-pixel set without it
+      console.warn(`[acgl2] the bump and specular programs failed to link; the per-pixel lighting stays without them (${fail})`);
+      return;
+    }
     if (fail) {
       set.dispose();
       this.pixelLightFailure = fail;
       console.warn(`[acgl2] the per-pixel lighting programs failed to link; the lighting stays per vertex (${fail})`);
       return;
     }
-    const { pixelLight: _was, ...rest } = this.shaderParams;
-    this.shaderParams = on ? { ...rest, pixelLight: true } : rest;
+    const { pixelLight: _was, bump: _bump, ...rest } = this.shaderParams;
+    this.shaderParams = on ? { ...rest, pixelLight: true, ...(this.pxBump !== undefined ? { bump: this.pxBump } : {}) } : rest;
     const old = this.programs;
     (this as { programs: ProgramSet | null }).programs = set;
     this.multiBuilt = this.wantsMulti(this.executor.options);
@@ -1691,11 +1709,12 @@ export class Acgl2 {
    * Switch the lighting programs now and wait for the swap (the GL smoke and tests; the frame path never blocks, it follows `FrameInput.pixelLight` through `applyPixelLight`). Call after `finishPrograms()`.
    * Returns the failure reason (the per-pixel variants do not compile or link; the per-vertex programs stay) or null when the programs in use are the ones asked for.
    */
-  linkPixelLightNow(on: boolean, timeoutMs = 20000): string | null {
+  linkPixelLightNow(on: boolean, timeoutMs = 20000, bump?: number): string | null {
     const t0 = Date.now();
     for (;;) {
-      this.applyPixelLight(on);
-      if ((this.shaderParams.pixelLight === true) === on && this.pxNext === null) return null;
+      this.applyPixelLight(on, bump);
+      // F1b: with a bump strength asked for, the programs in use must carry it; when the bump variant failed, the per-pixel programs without it settle and the failure is the answer
+      if ((this.shaderParams.pixelLight === true) === on && this.pxNext === null && (bump === undefined || !on || this.shaderParams.bump !== undefined || this.bumpFailure !== null)) return on && bump !== undefined ? this.bumpFailure : null;
       if (on && this.pixelLightFailure !== null) return this.pixelLightFailure;
       if (!this.healthState.ok) return this.healthState.reason ?? 'unhealthy';
       if (Date.now() - t0 > timeoutMs) return `the pixel-light programs did not finish linking in ${timeoutMs} ms`;
@@ -1704,6 +1723,9 @@ export class Acgl2 {
 
   /** The lighting programs in use are the per-pixel variants (a test and the smoke read it). */
   get pixelLightActive(): boolean { return this.shaderParams.pixelLight === true; }
+
+  /** The bump and specular variants are the programs in use (F1b; a test and the smoke read it). */
+  get bumpActive(): boolean { return this.shaderParams.pixelLight === true && this.shaderParams.bump !== undefined; }
 
   /** `timeSec` of the previous frame that had one, for `coverageFrameMs`. */
   private lastTimeSec = -1;
@@ -1724,7 +1746,7 @@ export class Acgl2 {
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.setLinearLight(f.linearLight === true); // U1: before anything reads the programs; a compare unless the answer changed
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
-    this.applyPixelLight(f.pixelLight === true);
+    this.applyPixelLight(f.pixelLight === true, f.bump);
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     // Counted AFTER the sway step: a late set's twin that fails to link inside it turns the grade off (`gradeFail` rebinds the plain programs), and that frame draws plain.
@@ -2383,7 +2405,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
-    this.pxNext?.dispose(); this.pxNext = null; this.pixelLightFailure = null; // the new context rebuilds from `shaderParams` as it stands (pixelLight included)
+    this.pxNext?.dispose(); this.pxNext = null; this.pixelLightFailure = null; this.bumpFailure = null; // the new context rebuilds from `shaderParams` as it stands (pixelLight included)
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
@@ -2437,7 +2459,7 @@ export class Acgl2 {
     const params = on ? linearParams(this.baseParams) : this.baseParams;
     // F1a: the per-pixel set being built (if any) is of the OLD family and is dropped; the per-pixel variant of the new family is built again from `FrameInput.pixelLight` once these programs have linked (the set built here is per vertex, so a program that
     // does not link under both keys leaves the world drawing, per vertex, and not nothing). A failure latched for the old family says nothing about the new text.
-    this.pxNext?.dispose(); this.pxNext = null; this.pixelLightFailure = null;
+    this.pxNext?.dispose(); this.pxNext = null; this.pixelLightFailure = null; this.bumpFailure = null;
     const multi = this.wantsMulti(this.executor.options);
     const next = new ProgramSet(this.gl, this.caps, programSources({ ...params, multiDraw: multi }));
     const space: FilterSpace = on ? 'linear' : this.baseSpace;
