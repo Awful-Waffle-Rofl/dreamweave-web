@@ -27,12 +27,13 @@
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
+  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, texelSample, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
 import { GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, pxLinear } from './pixelLight.js';
 import { GLSL_COLOR_PATH_PX_LINEAR, GLSL_DETAIL_FRAGMENT_PX_LINEAR } from './pixelLightLinear.js';
+import { bumpOn, glslBpCellFragment, glslBpTapBlock } from './bump.js';
 
 /**
  * Vertex-stage light sum. `pos` is camera-relative (the light positions are too), `n` the world normal, `baked` the colour attribute.
@@ -196,19 +197,21 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLinear(p) ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${p.fade ? GLSL_DETAIL_FADE : ''}${pxLinear(p) ? GLSL_DETAIL_FRAGMENT_PX_LINEAR : GLSL_DETAIL_FRAGMENT}${p.pixelLight ? (pxLinear(p) ? GLSL_CELL_LIGHT_PIXEL_LINEAR : GLSL_CELL_LIGHT_PIXEL) : ''}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLinear(p) ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${p.fade ? GLSL_DETAIL_FADE : ''}${pxLinear(p) ? GLSL_DETAIL_FRAGMENT_PX_LINEAR : GLSL_DETAIL_FRAGMENT}${p.pixelLight ? (pxLinear(p) ? GLSL_CELL_LIGHT_PIXEL_LINEAR : GLSL_CELL_LIGHT_PIXEL) : ''}${bumpOn(p) ? glslBpCellFragment(p) : ''}void main() {
   g_hazeRel = v_rel;
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot${p.fade ? ' & 16777215' : ''});
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
   vec4 texel = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
+${reencode(p, 'texel')}${bumpOn(p) ? glslBpTapBlock(p, (rgb) => texelSample(p, rgb)) : ''}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   if (u_pass == 3 && s0.z > 0.0) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); } // the foliage A2C clip (a zero reference, a clip-list surface that tests nothing, keeps the pass-1 result): the sharpened alpha picks the covered samples (shaders/common.ts GLSL_A2C_COVERAGE)
 ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: after the texture sample, so the implicit derivatives are taken first\n' : ''}  bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
-${p.pixelLight ? `  vec3 gn = normalize(v_nrm); // F1a: the cell's light at this fragment (after the discards: a clipped fragment pays nothing)
+${bumpOn(p) ? `  vec3 cellLit = cellLightPx(v_rel, bn, v_baked, v_lset, v_dif); // F1b: the light at the bumped normal (shaders/bump.ts); gn and bn come from the tap block above
+  if (bon) cellLit += bpCellSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf, v_lset, v_dif); // the specular of the part's dynamic lights, tinted by the albedo like the rest of the sum
+` : p.pixelLight ? `  vec3 gn = normalize(v_nrm); // F1a: the cell's light at this fragment (after the discards: a clipped fragment pays nothing)
   vec3 cellLit = cellLightPx(v_rel, pxShadingNormal(gn), v_baked, v_lset, v_dif);
 ` : ''}  vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, ${litVar}, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);

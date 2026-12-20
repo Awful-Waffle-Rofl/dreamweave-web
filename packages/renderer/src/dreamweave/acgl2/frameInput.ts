@@ -12,6 +12,7 @@ import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world
 import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/records/water.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { pixelLightRecord as sharedPixelLight, type PixelLightRecord } from '@ac/world-geom/records/pixelLight.js';
+import { bumpRecord as sharedBump, type BumpRecord } from '@ac/world-geom/records/bump.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { gradeRecord as sharedGrade, type GradeRecord } from '@ac/world-geom/records/grade.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
@@ -45,6 +46,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   hemi?: HemiRecord;
   /** The per-pixel lighting record (`records/pixelLight`): whether acgl2 lights per fragment this frame (pixelLightHost.ts writes it). Absent: the shared one. */
   pixelLight?: PixelLightRecord;
+  /** The bump record (`records/bump`): whether acgl2 draws bump from albedo and the specular this frame, and the strength (bumpHost.ts writes it). Absent: the shared one. */
+  bump?: BumpRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
   haze?: HazeRecord;
   /** The grade record (`records/grade`): the HDR light ceiling this frame (gradeHost.ts writes it). Absent: the shared one. */
@@ -127,6 +130,7 @@ export class FrameInputBuilder {
   private readonly farShadingRec: FarShadingRecord;
   private readonly hemiRec: HemiRecord;
   private readonly pixelLightRec: PixelLightRecord;
+  private readonly bumpRec: BumpRecord;
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
   private readonly cam: CellCamera;
@@ -147,6 +151,7 @@ export class FrameInputBuilder {
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.pixelLightRec = src.pixelLight ?? sharedPixelLight;
+    this.bumpRec = src.bump ?? sharedBump;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
     this.out = {
@@ -206,6 +211,7 @@ export class FrameInputBuilder {
     } else this.out.water = undefined;
     this.out.hemi = this.hemiRec.on;
     this.out.pixelLight = this.pixelLightRec.on;
+    this.out.bump = this.bumpRec.on ? this.bumpRec.strength : undefined;
     this.out.sway = this.foliageRec.on;
     this.out.haze = this.hazeRec.on;
     this.out.hazeFade = this.hazeRec.fade;

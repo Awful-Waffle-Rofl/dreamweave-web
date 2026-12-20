@@ -22,6 +22,8 @@ import { createGlowRecord } from '@ac/world-geom/records/glow.js';
 import { gradeRecord } from '@ac/world-geom/records/grade.js';
 import { gradeChosen } from '../packages/renderer/src/dreamweave/acgl2/gradeState.ts';
 import { pixelLightChosen } from '../packages/renderer/src/dreamweave/acgl2/pixelLightHost.ts';
+import { bumpChosen } from '../packages/renderer/src/dreamweave/acgl2/bumpHost.ts';
+import { bumpRecord } from '@ac/world-geom/records/bump.js';
 import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
 import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
@@ -407,7 +409,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
-  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean; pixelLight?: boolean }> } = { n: 0, inits: [] };
+  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean; pixelLight?: boolean; bump?: number }> } = { n: 0, inits: [] };
   const logs: string[] = [];
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
@@ -474,6 +476,19 @@ describe('acgl2 install / switch', () => {
       await ultra.settle();
       expect(ultra.loads.inits.map((i) => i.pixelLight)).toEqual([true]);
     } finally { pixelLightChosen.on = false; }
+  });
+
+  it('F1b: Ultra with the bump chosen builds the instance with the bump strength from the start; per-pixel lighting alone, or the bump alone, passes no bump', async () => {
+    const init = async (px: boolean, bump: boolean): Promise<Array<number | undefined>> => {
+      pixelLightChosen.on = px; bumpChosen.on = bump;
+      try { const r = rig({ search: '?acgl2=1' }); await r.settle(); return r.loads.inits.map((i) => i.bump); }
+      finally { pixelLightChosen.on = false; bumpChosen.on = false; }
+    };
+    expect(await init(true, true)).toEqual([bumpRecord.strength]);
+    expect(bumpRecord.strength).toBe(1);
+    expect(await init(true, false)).toEqual([undefined]); // the key is absent: the init is what F1a built
+    expect(await init(false, true)).toEqual([undefined]); // the bump rides on the per-pixel lighting, so it is never passed alone
+    expect(await init(false, false)).toEqual([undefined]);
   });
 
   it('?acgl2=1 turns it on once the module has loaded, and fills the handle from the frame', async () => {
