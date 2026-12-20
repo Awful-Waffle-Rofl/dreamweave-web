@@ -713,9 +713,12 @@ class Attempt implements AttemptApi {
       if (!Number.isFinite(wcid) || wcid <= 0) why = 'the plan carries no wcid';
       else if (list === undefined) why = 'the port cannot list objects';
       else {
-        try { seen = await this.agentCall(() => list.call(this.ports.agent)); } catch (e) {
+        try { seen = await list.call(this.ports.agent); } catch (e) {
           if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
-          why = `the object list failed: ${e instanceof Error ? e.message : String(e)}`;
+          const msg = e instanceof Error ? e.message : String(e);
+          // A lost daemon is the same abort as for any agent call; any other failure of the list is data (the name is used).
+          if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+          why = `the object list failed: ${msg}`;
         }
       }
       if (why === '') {
