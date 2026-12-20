@@ -284,6 +284,8 @@ interface World {
   buff: number;
   /** The lowest the base can go: the server clamps the skill's InitLevel at 0, so a character cannot be taken below what is not InitLevel. */
   minBase: number;
+  /** The highest the base can go (InitLevel stops at 65535): the same clamp upwards. */
+  maxBase: number;
   /** A teleport that does nothing: the body stays where it was, in its own cell. */
   noopTeleport: boolean;
   hangBody: boolean;
@@ -300,7 +302,7 @@ const PAD_CELL = 0xf3da0025;
 function makeWorld(over: Partial<World> = {}): World {
   return {
     skill: 100, commands: [], body: { x: 5, y: 5, z: 0, headingDeg: 12, onGround: true, dead: false, cell: 0x12340001 }, start: { x: ORIGIN.x, y: ORIGIN.y },
-    badAfter: Infinity, airborneForever: false, hangJump: false, hangAbort: false, animStuck: false, aborts: 0, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, buff: 0, minBase: 0, noopTeleport: false, hangBody: false, hangSkillRead: false, failSkillRead: false, ignoreModify: false, headingOffset: 0, ...over,
+    badAfter: Infinity, airborneForever: false, hangJump: false, hangAbort: false, animStuck: false, aborts: 0, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, buff: 0, minBase: 0, maxBase: Infinity, noopTeleport: false, hangBody: false, hangSkillRead: false, failSkillRead: false, ignoreModify: false, headingOffset: 0, ...over,
   };
 }
 
@@ -312,7 +314,7 @@ function makeHost(w: World, clock: SimClock, pad = { headingDeg: 0 }, rec?: (mod
       if (w.failSkillRead) throw new Error('the page is gone');
       return { base: w.skill - w.buff, current: w.skill };
     },
-    modifySkill: async (d) => { w.modifyCalls.push(d); if (!w.ignoreModify) w.skill += Math.max(d, w.minBase - (w.skill - w.buff)); },
+    modifySkill: async (d) => { w.modifyCalls.push(d); if (!w.ignoreModify) w.skill += Math.min(Math.max(d, w.minBase - (w.skill - w.buff)), w.maxBase - (w.skill - w.buff)); },
     restore: async () => { w.restores++; },
     teleportToPad: async () => {
       w.commands.push('teleport');
@@ -507,14 +509,59 @@ describe('runBench', () => {
     expect(res.skillRestoredTo).toBe(50); expect(res.owedDelta).toBe(0); expect(w.skill).toBe(50);
   });
 
-  it('once an earlier @modifyskill has moved the base, a move of nothing is the clamp without a probe', async () => {
-    const clock = new SimClock(); const w = makeWorld({ skill: 100, minBase: 90 });
-    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [90, 20, 10], modes: ['up'], powers: [0.3] } })));
+  it('every move of nothing is probed, even after the command has worked: a command that stops working aborts the run instead of skipping rows', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 100 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150, 200], modes: ['up'], powers: [0.3] }, onRow: () => { w.ignoreModify = true; } })));
+    expect(res.rows.map((r) => r.status)).toEqual(['pass']);
+    expect(res.aborted).toMatch(/changed nothing/);
+    expect(w.modifyCalls).toEqual([50, 50, -1, -50]); // 150, then 200 asked and ignored, the probe ignored; the restore (also ignored by this world)
+  });
+
+  it('a first send that lands late (after the first read) is a fatal surprise, not a reach', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 100 });
+    const host = makeHost(w, clock); const apply = host.modifySkill; const read = host.jumpSkill;
+    let held: number | null = null; let lateDone = false;
+    host.modifySkill = async (d) => { if (!lateDone && held === null) { held = d; w.modifyCalls.push(d); return; } await apply(d); };
+    host.jumpSkill = async () => { const r = await read(); if (held !== null && !lateDone) { lateDone = true; w.skill += held; } return r; };
+    const res = await clock.run(runBench(host, opts({ matrix: { skills: [200, 150], modes: ['up'], powers: [0.3] } })));
+    expect(res.aborted).toMatch(/moved the base by 99.*landed late/);
+    expect(res.rows).toHaveLength(0); // not a skipped row, and no reach recorded
+  });
+
+  it('a clamp at the ceiling: InitLevel at its maximum, an ask upwards moves nothing, the -1 probe proves the command and sets the reach', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 100, maxBase: 100 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [200, 300], modes: ['up'], powers: [0.3] } })));
     expect(res.aborted).toBeNull();
-    expect(res.rows.map((r) => r.status)).toEqual(['pass', 'skipped', 'skipped']);
-    expect(res.rows[1]!.reasons[0]).toMatch(/moved the Jump skill by 0 of the -70 asked/);
-    expect(w.modifyCalls).toEqual([-10, -70, 10]); // no +1 probe: the target was proven by the first move; the third row did not ask; the restore
+    expect(res.rows.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+    expect(res.rows[0]!.reasons[0]).toMatch(/moved the Jump skill by 0 of the 100 asked.*highest this character can be set to is 100/);
+    expect(res.rows[1]!.reasons[0]).toMatch(/above the highest this character can be set to \(100\)/);
+    expect(w.modifyCalls).toEqual([100, -1, 1]); // the second row did not ask; the restore puts the probe back
     expect(res.skillRestoredTo).toBe(100); expect(res.owedDelta).toBe(0);
+  });
+
+  it('a kill between the probe send and its read leaves the confirmed debt with the probe as pending', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 50, minBase: 50 });
+    const seen: Array<[number, string, number | null | undefined]> = [];
+    const host = makeHost(w, clock); const apply = host.modifySkill; const read = host.jumpSkill;
+    let probeSent = false; let atRead: [number, string, number | null | undefined] | null = null;
+    host.modifySkill = async (d) => { await apply(d); if (d === 1) probeSent = true; };
+    host.jumpSkill = async () => { if (probeSent && atRead === null) atRead = seen[seen.length - 1]!; return read(); };
+    await clock.run(runBench(host, opts({ matrix: { skills: [30], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    expect(atRead).not.toBeNull();
+    expect(atRead![0]).toBe(0); expect(atRead![2]).toBe(1); // 0 confirmed, the probe as pending
+  });
+
+  it('the restore reads the base before it records: a clamped send whose read-back failed leaves the real debt, with the restore as pending', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5, minBase: 15000 });
+    const seen: Array<[number, string, number | null | undefined]> = [];
+    const host = makeHost(w, clock); const apply = host.modifySkill; const read = host.jumpSkill;
+    let sent = false; let failed = false;
+    host.modifySkill = async (d) => { await apply(d); if (d === -15080) sent = true; };
+    host.jumpSkill = async () => { if (sent && !failed) { failed = true; throw new Error('one read lost'); } return read(); };
+    await clock.run(runBench(host, opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    const restore = seen.find(([, why, pending]) => pending === 225 && /sending/.test(why));
+    expect(restore).toBeDefined();
+    expect(restore![0]).toBe(225); // the 225 the clamp really moved, not the 15080 sent
   });
 
   it('confirms the record from the read-back when a send landed in full: the pending is cleared', async () => {

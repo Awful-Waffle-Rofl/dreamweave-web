@@ -839,6 +839,13 @@ describe('a charge that ends: only a release or a launch is a jump', () => {
     expect(seen.record.powerAtRelease).toBe(0.33);
   });
 
+  it('a `released` left over from an earlier charge (before this press) does not make a cancel into a launch', () => {
+    const stale = drive({ airborne: true, chargeEnd: { why: 'released', atMs: 2 } }); // this charge began at 5 ms
+    expect(stale.record.retries.map((x) => x.why)).toEqual(['charge-lost']);
+    const fresh = drive({ airborne: true, chargeEnd: { why: 'released', atMs: 5 } });
+    expect(fresh.record.retries.map((x) => x.why)).toEqual(['released-early']);
+  });
+
   it('an advanced launch sequence is a launch whatever the recorded end says', () => {
     const d = drive({ airborne: true, chargeEnd: null, launch: launch(0.31) });
     expect(d.record.retries.map((x) => x.why)).toEqual(['released-early']);
