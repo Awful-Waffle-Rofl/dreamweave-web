@@ -132,6 +132,16 @@ export interface ExecOptions {
   weenieName?: (wcid: number) => string | null;
 }
 
+/**
+ * The failure reason of a `gap` step. A wrapped step's own note only says what it wraps ("wraps G through return"); the reason a sub-step cannot be done lives
+ * in that sub-step's note, so each gap sub-step is named after it, without the "unasserted" marker every sub-step note starts with.
+ */
+export function plannerGapMessage(step: PlannedStep): string {
+  const own = step.note ?? 'no way to complete this step';
+  const subs = (step.sub ?? []).filter((x) => x.mode === 'gap').map((x) => `${x.id}: ${(x.note ?? 'no way to complete this step').replace(/^unasserted; ?/, '')}`);
+  return subs.length === 0 ? `planner gap: ${own}` : `planner gap: ${own}; ${subs.join('; ')}`;
+}
+
 export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
 /** A walk that a lever door stops this many times has the lever worked this many times; the next stop fails `stuck:timed-door` (the door keeps shutting before the walk is through). */
@@ -1511,7 +1521,7 @@ class Attempt implements AttemptApi {
         if (step.post.kind === 'deferred') { rec.post = 'deferred-pending'; this.deferred.push({ rec, stepId: step.id, until: step.post.until }); }
         return;
       }
-      if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', `planner gap: ${step.note ?? 'no way to complete this step'}`);
+      if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', plannerGapMessage(step));
       this.log(`step ${step.id} (${step.mode}) ...`);
       this.leverStops = 0;
       const pre = assertArgs(step.pre);
