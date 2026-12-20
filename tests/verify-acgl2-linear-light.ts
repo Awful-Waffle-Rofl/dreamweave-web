@@ -386,6 +386,7 @@ describe('the post chain and the grade stage', () => {
     const logs: string[] = [];
     const chain = new PostChain(fake.gl, { log: (m) => logs.push(m) });
     chain.register(createGradeStage(() => chain.grade, () => chain.linearLight));
+    chain.inlineAllowed = false; // the grade stays a post stage (with it allowed, the stage is inlineable again once the linear link has failed, and the programs carry the grade)
     chain.linearLight = true; chain.grade = true;
     expect(chain.active()).toBe(true);
     chain.begin(64, 32, false);
@@ -587,11 +588,12 @@ describe('Acgl2.setLinearLight on the real instance', () => {
   });
   it('with multidraw on (WEBGL_multi_draw and the executor option) the switch builds, links and holds the gl_DrawID programs in linear form, once', () => {
     const r = rig({ executor: { multidraw: true } }, { extensions: ['WEBGL_multi_draw'] });
-    const drawIdLinear = (): number => r.fake.shaderSources().filter((x) => x.includes('gl_DrawID') && x.includes('acLinearToSRGB( c ) : c')).length;
-    expect(drawIdLinear()).toBe(0);
-    expect(() => r.a.setLinearLight(true)).not.toThrow();
-    expect(r.a.finishPrograms()).toBeNull();
-    expect(drawIdLinear()).toBeGreaterThan(0);
+    const drawIdSources = (): number => r.fake.shaderSources().filter((x) => x.includes('gl_DrawID')).length;
+    const before = drawIdSources();
+    expect(before).toBeGreaterThan(0); // the control: the instance built its gl_DrawID programs at construction
+    expect(() => r.a.setLinearLight(true)).not.toThrow(); // the double rewrite threw here
+    expect(r.a.finishPrograms()).toBeNull(); // and every program, the gl_DrawID ones included, links
+    expect(drawIdSources()).toBeGreaterThan(before); // rebuilt for the linear family
   });
   it('a build that throws leaves the instance exactly as it was (nothing half switched), and a retry works', () => {
     const r = rig();

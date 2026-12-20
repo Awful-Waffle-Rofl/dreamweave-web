@@ -218,6 +218,9 @@ export interface TextureArraysOptions {
   filterSpace?: FilterSpace;
 }
 
+/** The default clock of `stepSpace`: one function for the life of the module (a default-parameter closure would allocate on every frame's call). */
+const clockNow = (): number => performance.now();
+
 export class TextureArrays {
   private readonly buckets: Bucket[] = [];
   private readonly byKey = new Map<string, Bucket>();
@@ -302,7 +305,7 @@ export class TextureArrays {
    * Rebuild the chains a spread `setFilterSpace` left, for about `budgetMs` of work (always at least one layer, so the queue drains). Level 0 is right from the switch (the format flips at
    * once); only the smaller levels of a layer still waiting are the old space's, for the few frames the queue takes. Called once per frame; an empty queue costs a length check.
    */
-  stepSpace(budgetMs: number, now: () => number = () => performance.now()): void {
+  stepSpace(budgetMs: number, now: () => number = clockNow): void {
     const q = this.spaceQueue;
     if (q.length === 0) return;
     const t0 = now();
