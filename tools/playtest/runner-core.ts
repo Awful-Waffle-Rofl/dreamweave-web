@@ -71,6 +71,12 @@ export interface AgentPort {
    * difference; `bearing` is the compass bearing from the body in degrees (0 north, 90 east) and `clearable` is the page's own verdict that a fight may kill it to clear its way (AgentApi.clearableMonster). With `opts.engage`, each `clearable` object also carries the verdict of Auto Fight's own engage rule (the page's `engageVerdicts`): `engages` true or false, and `notEngaging` the page's reason when false ("no line of fire (blocked 1 m along it by a wall)", "out of range ..."); both absent when the page cannot say (no run going, an older page). Resolves to undefined when there is no agent daemon to ask. Optional: absent, the action resolves by name, as before.
    */
   objectsNear?(opts?: { engage?: boolean }): Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean; engages?: boolean; notEngaging?: string }> | undefined>;
+  /**
+   * The melee approach Auto Fight is watching, as the page's structured value (its `approachState`, no log text): the committed target's `guid`, its `dist`, whether it is `inReach`
+   * (within melee reach), how long the approach has shown no progress (`stuckMs`: no nearer, no blow, no health change, body not walking) and its `stalls`. Null when the page has no fresh
+   * reading (no run, a ranged or caster stance, a walk round something); also null for an older page without the call. Optional: absent, a held fight is told only by its own clock (FIGHT_HELD_MS).
+   */
+  approachState?(): Promise<{ guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number } | null>;
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;

@@ -15257,6 +15257,15 @@ export class AgentApi {
   }
 
   /**
+   * The melee approach Auto Fight's macro is watching right now, as a value: the committed target's guid, its distance, whether it is within melee reach, how long the approach has
+   * shown no progress (no nearer, no blow, no health change, body not walking) and how many stalls it has had. Null when there is no fresh reading (no run going, a stance that is not
+   * melee, a walk round something under way). The strict playtest asks it whether a fight is held off its target (tools/playtest/executor.ts runFight); no log text is parsed.
+   */
+  approachState(): { guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number } | null {
+    return this.routine.approachState();
+  }
+
+  /**
    * The walking length in metres from where you stand to each landblock-local point (`cell`, `x`, `y`, `z`), along the doorway route walk_to plans (host.route, with
    * the fall and leap limits of this body). Null for a point in another landblock, with no doorway
    * route on a part-loaded graph, with both ends on the landscape (a straight walk) or on a host with no cell graph. ROUTE_UNREACHABLE (-1): both ends are rooms of one landblock, the graph is whole and no route this body can take joins them (none at all, or one that needs a drop or leap its health or kit cannot make). The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
@@ -17986,6 +17995,7 @@ export class AgentApi {
       probe: (to: { x: number; y: number }) => { const me = this.me(); return me && this.host.navProbe ? this.host.navProbe({ x: me.g.x, y: me.g.y, z: me.s.z }, to) : null; },
       routeLengths: (points: Array<{ cell: number; x: number; y: number; z: number }>) => this.routeLengths(points),
       engageVerdicts: (guids: number[]) => this.engageVerdicts(guids),
+      approachState: () => this.approachState(),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),

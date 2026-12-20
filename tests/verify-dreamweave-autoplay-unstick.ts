@@ -138,6 +138,46 @@ describe('ApproachWatch (unit)', () => {
     for (let i = 0; i < 4; i++) got.push(feed(free, APPROACH_STALL_MS, still(7)));
     expect(got[3]).toBe('give-up');
   });
+
+  // The strict playtest reads the watch as a value (AgentApi.approachState) to tell a body held off its target from one still closing on it.
+  it('state: null with no reading; then the target, its distance, whether it is in reach, the ms and stalls with no progress; null once the readings go stale or the target is given up', () => {
+    const w = mk();
+    expect(w.state()).toBeNull();
+    w.observe({ guid: 1, dist: 2.8, inReach: false });
+    expect(w.state()).toEqual({ guid: 1, dist: 2.8, inReach: false, stuckMs: 0, stalls: 0 });
+    feed(w, 3000, still(2.8, { inReach: false }));
+    expect(w.state()).toEqual({ guid: 1, dist: 2.8, inReach: false, stuckMs: 3000, stalls: 0 });
+    // A stall: the rung is taken, the window restarts, and the stall count is the signal that it already failed once.
+    expect(feed(w, APPROACH_STALL_MS, still(2.8, { inReach: false }))).toBe('sidestep-left');
+    expect(w.state()).toMatchObject({ stalls: 1, stuckMs: 0 });
+    // Stale: no reading for APPROACH_GAP_MS (the watch is skipped while the attack's own walk round something runs).
+    t += APPROACH_GAP_MS + 1;
+    expect(w.state()).toBeNull();
+    // Given up: no window.
+    const g = mk();
+    g.observe({ guid: 1, dist: 7 });
+    for (let i = 0; i < 4; i++) feed(g, APPROACH_STALL_MS, still(7));
+    expect(g.state()).toBeNull();
+  });
+
+  it('state: progress (nearer, a blow, a health change, a body under way) keeps stuckMs small; in reach is reported as such', () => {
+    const near = mk();
+    near.observe({ guid: 1, dist: 12, inReach: false });
+    feed(near, 10_000, (now) => ({ guid: 1, dist: 12 - now / 1000, inReach: false }));
+    expect(near.state()!.stuckMs).toBeLessThan(APPROACH_PROGRESS_M * 2000);
+    const hit = mk();
+    hit.observe({ guid: 1, dist: 2.8, inReach: false });
+    feed(hit, 10_000, (now) => ({ guid: 1, dist: 2.8, inReach: false, blowAt: now - 100 }));
+    expect(hit.state()!.stuckMs).toBeLessThanOrEqual(500);
+    const walking = mk();
+    walking.observe({ guid: 1, dist: 8, inReach: false, at: { x: 0, y: 0 } });
+    feed(walking, 8000, (now) => ({ guid: 1, dist: 8, inReach: false, at: { x: now / 1000 * 2, y: 0 } }));
+    expect(walking.state()!.stuckMs).toBeLessThanOrEqual(1000);
+    const swing = mk();
+    swing.observe({ guid: 1, dist: 1.2, inReach: true });
+    feed(swing, 3000, still(1.2, { inReach: true }));
+    expect(swing.state()).toMatchObject({ inReach: true, stalls: 0 });
+  });
 });
 
 describe('Auto Fight approach and walk legs on the real engine', () => {

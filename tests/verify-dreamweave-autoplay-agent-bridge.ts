@@ -222,6 +222,29 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(api.engageVerdicts([GOLEM])).toBeNull();
     });
 
+    // The strict fight reads the melee approach as a value (tools/playtest/executor.ts runFight): out of reach and getting nowhere is a body held off its target.
+    it('approachState: the committed target\'s approach as a value while the macro runs a melee approach that gets nowhere; nothing with no run, and nothing once the readings go stale', async () => {
+      monster(GOLEM, 5);
+      expect(api.approachState()).toBeNull();
+      expect(READ_METHODS.has('approachState')).toBe(true);
+      const c = controller();
+      await c.setRun(true, false, (g) => g === GOLEM);
+      // A swing the fake never finishes holds the macro's next order (host.pending): finish each one.
+      const fightStep = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } await step(100); } };
+      await fightStep(5000);
+      const s = api.approachState();
+      expect(s, JSON.stringify(host.sent)).not.toBeNull();
+      expect(s).toMatchObject({ guid: GOLEM, inReach: false });
+      expect(s!.dist).toBeGreaterThan(1.58);
+      expect(s!.stuckMs).toBeGreaterThanOrEqual(0);
+      expect(s!.stuckMs).toBeLessThanOrEqual(6000);
+      // It grows with the time nothing improves, so the executor can ask "for how long".
+      await fightStep(2000);
+      c.stop('player');
+      await step(4000);
+      expect(api.approachState()).toBeNull();
+    });
+
     // The strict fight re-aims a held run at the creatures holding it off its target by calling the page's autoplay again with another questTarget (tools/playtest/executor.ts runFight).
     it('re-aim: a second setRun with another rule while fighting does not restart the run, flips the filter at once, makes the macro let go of the target it is attacking (keepTarget) and attack the other', async () => {
       monster(GOLEM, 5);

@@ -42,7 +42,7 @@ import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -1443,6 +1443,17 @@ class Attempt implements AttemptApi {
         return null;
       }
     };
+    // The page's reading of the melee approach (structured; no log text). A port or page without it, or a failed read, is no reading: the held clock decides alone.
+    const readApproach = async (): Promise<Awaited<ReturnType<NonNullable<AgentPort['approachState']>>> | null> => {
+      const read = this.ports.agent.approachState;
+      if (read === undefined) return null;
+      try { return await read.call(this.ports.agent); } catch (e) {
+        if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
+        const msg = e instanceof Error ? e.message : String(e);
+        if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
+        return null;
+      }
+    };
     const aimAt = async (to: Blocker | null): Promise<void> => {
       aim = to === null ? creatureWcid : to.aim;
       if (to !== null) {
@@ -1563,11 +1574,16 @@ class Attempt implements AttemptApi {
             progress.restart(this.now());
             lastEngaged = this.now();
             if (this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) { lastBlockerRead = this.now(); await clearStep(sc); }
-          } else if (engagedNow && progress.stuckMs(this.now()) >= FIGHT_HELD_MS && this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) {
+          } else if (engagedNow && progress.stuckMs(this.now()) >= FIGHT_APPROACH_STUCK_MS && this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) {
+            // Held: the clock has run FIGHT_HELD_MS, or, sooner, the page's own reading of the melee approach says the target is out of reach and the approach has shown no progress
+            // for FIGHT_APPROACH_STUCK_MS. Either way a creature Auto Fight would engage must be there to clear (the pick below); a page with no reading leaves the clock alone to decide.
             lastBlockerRead = this.now();
-            const first = await nextBlocker();
+            const clockHeld = progress.stuckMs(this.now()) >= FIGHT_HELD_MS;
+            const early = !clockHeld && approachHeld(await readApproach());
+            const first = clockHeld || early ? await nextBlocker() : null;
+            if (first !== null && early) this.log(`step ${label}: held off ${creature} by the approach (out of reach, no progress for ${Math.round(FIGHT_APPROACH_STUCK_MS / 1000)} s): clearing before the ${Math.round(FIGHT_HELD_MS / 1000)} s clock`);
             if (first !== null) await beginBlocker(first);
-            else if (capReached() && !capLogged) { capLogged = true; this.note(rec, `held off ${creature}, but the blocker cap is reached (${begun} blocker(s)); the fight runs on to ${Math.round(FIGHT_STUCK_MS / 1000)} s of no progress`); }
+            else if ((clockHeld || early) && capReached() && !capLogged) { capLogged = true; this.note(rec, `held off ${creature}, but the blocker cap is reached (${begun} blocker(s)); the fight runs on to ${Math.round(FIGHT_STUCK_MS / 1000)} s of no progress`); }
           }
           // Before the escalation, engaged means PROGRESS (a blow, a health change, a nearer step within FIGHT_PROGRESS_WINDOW_MS), not selection: a target the engage filter
           // refuses (no line of fire) stays selected without ever being fought, and used to hold this clock at zero so the escalation to Attack plus Nav never fired. After the

@@ -10,11 +10,12 @@
 import { describe, expect, it } from 'vitest';
 import { defaultGuideTimeoutMs, FIGHT_BLOCKERS_S, runPlan, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  BlockerClock, corpseName, FIGHT_BLOCKER_BODY_M, FIGHT_BLOCKER_REACH_M, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_HELD_MS, FIGHT_STUCK_MS, FightProgress, KillTally, pickBlockers, type FightScene, type NearObject,
+  approachHeld, BlockerClock, corpseName, FIGHT_APPROACH_STUCK_MS, FIGHT_BLOCKER_BODY_M, FIGHT_BLOCKER_REACH_M, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_HELD_MS, FIGHT_STUCK_MS, FightProgress, KillTally, pickBlockers, type FightScene, type NearObject,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
-import { objectsOf, withEngage } from '../tools/playtest/session.ts';
+import { approachStateOf, objectsOf, withEngage } from '../tools/playtest/session.ts';
+import { ApproachWatch } from '../packages/renderer/src/dreamweave/autoplay/approachWatch.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 
@@ -97,6 +98,10 @@ class Hall {
   private lastCall = 0;
   constructor(private readonly w: World, readonly mobs: Mob[]) {}
 
+  /** The page's reading of the melee approach (AgentPort.approachState); absent: an older page. */
+  approachState?: () => Promise<{ guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number } | null>;
+  /** Whether Auto Fight's run is going and aimed at this wcid. */
+  aimedAt = (wcid: number): boolean => this.running && this.aim === wcid;
   /** The page answers the engage rule for creatures (false: an older page, or no run going). */
   verdicts = true;
   private alive = (m: Mob): boolean => m.diedAt === undefined;
@@ -319,6 +324,170 @@ describe('a fight held off its target by creatures in the way', () => {
 });
 
 const NO_LOF = 'no line of fire (blocked 1 m along it by a wall)';
+
+// ------------------------------------------------------------------------------------------------------------------------------------ held at once
+
+/** Records every Auto Fight call with the time, so a test reads when the aim first moved off the boss. */
+function track(hall: Hall, w: World): { t0: () => number; firstAimAt: (wcid: number) => number | null } {
+  let t0 = -1;
+  const seen: Array<{ aim: unknown; at: number }> = [];
+  const base = hall.autoplay;
+  hall.autoplay = async (o) => {
+    if (t0 < 0 && o.attack) t0 = w.now;
+    seen.push({ aim: o.questTarget?.[0], at: w.now });
+    return base(o);
+  };
+  return { t0: () => t0, firstAimAt: (wcid) => { const f = seen.find((x) => x.aim === wcid); return f ? f.at - t0 : null; } };
+}
+
+/** The page's approach watch fed by a simulated run-up: the real ApproachWatch, one reading every 500 ms of `distAt(now)` while Auto Fight is aimed at the boss (as the macro's wait loop reads). */
+function withApproach(hall: Hall, w: World, distAt: (now: number) => number, blowAt: (now: number) => number | undefined = () => undefined, reach = 1.58): void {
+  let t = 0;
+  let fed = 0;
+  const watch = new ApproachWatch(() => t);
+  hall.approachState = async () => {
+    while (fed + 500 <= w.now) {
+      fed += 500;
+      t = fed;
+      if (hall.aimedAt(BOSS)) { const b = blowAt(fed); watch.observe({ guid: 0x9000, dist: distAt(fed), inReach: distAt(fed) <= reach, ...(b !== undefined ? { blowAt: b } : {}) }); }
+    }
+    t = w.now;
+    return watch.state();
+  };
+}
+
+describe('a held body is cleared as soon as the approach shows it (live run 9, Castle: 21 s lost to the 12 s clock and its windows)', () => {
+  /** Run 9's shape: the baron 2.8 m off and out of a 1.58 m reach, two engageable minions between. */
+  const castle = (): Mob[] => [boss(), guard(0), guard(1)];
+  const control = async (): Promise<number> => {
+    const { hall, ports, w } = rig(castle());
+    const t = track(hall, w);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    return t.firstAimAt(7100)!;
+  };
+
+  it('out of reach with no progress across the approach checks and an engageable minion between: clearing starts within about 6 s, where the 12 s rule alone gives 12 s or more', async () => {
+    const old = await control();
+    expect(old).toBeGreaterThanOrEqual(FIGHT_HELD_MS);
+    const { hall, ports, w, logs } = rig(castle());
+    withApproach(hall, w, () => 2.8);
+    const t = track(hall, w);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    const first = t.firstAimAt(7100)!;
+    expect(first).toBeGreaterThanOrEqual(FIGHT_APPROACH_STUCK_MS);
+    expect(first).toBeLessThanOrEqual(6000);
+    // The rest of the clearing is as before: the second minion, then the boss, killed in order.
+    expect(aims(hall).slice(0, 4)).toEqual([BOSS, 7100, 7101, BOSS]);
+    expect(diedOrder(hall)).toEqual([7100, 7101, BOSS]);
+    expect(logs.some((l) => /held off .* by the approach \(out of reach, no progress for 4 s\)/.test(l))).toBe(true);
+  });
+
+  it('out of reach but the distance is shrinking: no early start, the 12 s clock decides exactly as without a reading', async () => {
+    const old = await control();
+    const { hall, ports, w } = rig(castle());
+    let t0 = -1;
+    withApproach(hall, w, (now) => 14 - 0.8 * ((now - Math.max(t0, 0)) / 1000));
+    const t = track(hall, w);
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => { if (t0 < 0) t0 = w.now; return base(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(t.firstAimAt(7100)).toBe(old);
+  });
+
+  it('the target is being hit (blows landing every 2 s for 10 s): no early start while they land; four seconds after the last one, not four from the start', async () => {
+    const old = await control();
+    const { hall, ports, w } = rig(castle());
+    const t = track(hall, w);
+    // The approach is 2.8 m off, out of the 1.58 m reach, all along; the page's own blow time is what keeps its clock moving (the macro's blowAt).
+    withApproach(hall, w, () => 2.8, (now) => (now - t.t0() < 10_000 ? now - 100 : t.t0() + 9900));
+    const base = hall.autoplay;
+    // The fight's own blow count reaches the loop at the 10 s status call.
+    hall.autoplay = async (o) => ({ ...(await base(o)), blows: Math.floor(Math.min(w.now - t.t0(), 10_000) / 2000) });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(t.firstAimAt(7100)!).toBeGreaterThanOrEqual(10_000 + FIGHT_APPROACH_STUCK_MS - 1000);
+    expect(t.firstAimAt(7100)!).toBeLessThan(old + 10_000);
+  });
+
+  it('out of reach with no engageable blocker: no early start; the minion is taken up as soon as it can be engaged, which is still before the 12 s clock', async () => {
+    let t0 = -1;
+    const refused = (now: number): string | null => (t0 >= 0 && now - t0 >= 8000 ? null : NO_LOF);
+    const { hall, ports, w } = rig([boss(), guard(0, { engagesAt: refused })]);
+    withApproach(hall, w, () => 2.8);
+    const t = track(hall, w);
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => { if (t0 < 0) t0 = w.now; return base(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    const first = t.firstAimAt(7100)!;
+    expect(first).toBeGreaterThanOrEqual(8000);
+    expect(first).toBeLessThan(FIGHT_HELD_MS);
+  });
+
+  it('the fight itself shows progress (the target\'s health moving for 10 s): the approach reading alone does not start the clearing', async () => {
+    const mobs = castle();
+    const { hall, ports, w } = rig(mobs);
+    const t = track(hall, w);
+    mobs[0].health = (now) => (now - t.t0() < 10_000 ? 1 - Math.floor(now / 2000) * 0.01 : 0.5);
+    hall.approachState = async () => ({ guid: 0x9000, dist: 2.8, inReach: false, stuckMs: 9000, stalls: 0 });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(t.firstAimAt(7100)!).toBeGreaterThanOrEqual(10_000 + FIGHT_APPROACH_STUCK_MS - 1000);
+  });
+
+  it('the approach reports a stall already (stalls 1) with no distance gained: clearing starts once the fight shows no progress for the same four seconds', async () => {
+    const { hall, ports, w } = rig(castle());
+    hall.approachState = async () => ({ guid: 0x9000, dist: 2.8, inReach: false, stuckMs: 0, stalls: 1 });
+    const t = track(hall, w);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(t.firstAimAt(7100)!).toBeGreaterThanOrEqual(FIGHT_APPROACH_STUCK_MS);
+    expect(t.firstAimAt(7100)!).toBeLessThanOrEqual(6000);
+  });
+
+  it('the target is within melee reach (a miss is not a wall): no early start, however long the approach shows nothing', async () => {
+    const old = await control();
+    const { hall, ports, w } = rig(castle());
+    hall.approachState = async () => ({ guid: 0x9000, dist: 1.2, inReach: true, stuckMs: 9000, stalls: 2 });
+    const t = track(hall, w);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(t.firstAimAt(7100)).toBe(old);
+  });
+
+  it('no approach state (an older page, a ranged or caster stance, a failed read): the 12 s clock, as before', async () => {
+    const old = await control();
+    for (const answer of [null, 'throw'] as const) {
+      const { hall, ports, w } = rig(castle());
+      hall.approachState = async () => { if (answer === 'throw') throw new Error('no such method: approachState'); return null; };
+      const t = track(hall, w);
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+      expect(t.firstAimAt(7100)).toBe(old);
+      expect(t.firstAimAt(7100)!).toBeGreaterThanOrEqual(FIGHT_HELD_MS);
+    }
+  });
+
+  it('approachHeld and approachStateOf: the rule on its own, and what a page answer must hold to count', () => {
+    const s = { guid: 1, dist: 2.8, inReach: false, stuckMs: 0, stalls: 0 };
+    expect(approachHeld(null)).toBe(false);
+    expect(approachHeld(undefined)).toBe(false);
+    expect(approachHeld(s)).toBe(false);
+    expect(approachHeld({ ...s, stuckMs: FIGHT_APPROACH_STUCK_MS - 1 })).toBe(false);
+    expect(approachHeld({ ...s, stuckMs: FIGHT_APPROACH_STUCK_MS })).toBe(true);
+    expect(approachHeld({ ...s, stalls: 1 })).toBe(true);
+    expect(approachHeld({ ...s, stuckMs: 99_000, stalls: 3, inReach: true })).toBe(false);
+    expect(approachStateOf(s)).toEqual(s);
+    expect(approachStateOf(null)).toBeNull();
+    expect(approachStateOf('no such method')).toBeNull();
+    expect(approachStateOf({ ...s, inReach: 'no' })).toBeNull();
+    expect(approachStateOf({ ...s, stuckMs: Number.NaN })).toBeNull();
+    expect(approachStateOf({ guid: 1 })).toBeNull();
+  });
+});
 
 describe('only what Auto Fight can engage is a blocker (live run 8, Castle: 62 s lost on two creatures it would not fight)', () => {
   /** Two engageable minions holding the body, and two more nearby that the routine would log "not engaging ... no line of fire" for and that hold nothing. */

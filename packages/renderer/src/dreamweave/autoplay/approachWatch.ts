@@ -58,6 +58,24 @@ export interface ApproachReading {
   attackingYou?: boolean;
 }
 
+/**
+ * What the watch knows right now, as a structured value (the strict playtest reads it through AgentApi.approachState, tools/playtest/executor.ts runFight: a melee approach that is
+ * out of reach and getting nowhere is a body held off its target). `stuckMs` is how long distance, health and blows have shown no progress and the body has not been walking; `stalls`
+ * is the number of stalls the target has had since it last made progress.
+ */
+export interface ApproachState {
+  /** The committed target. */
+  guid: number;
+  /** Horizontal distance to it at the last reading, metres. */
+  dist: number;
+  /** The target was within melee reach at the last reading (the run-up is over). */
+  inReach: boolean;
+  /** Milliseconds since the last progress (nearer by APPROACH_PROGRESS_M, a blow, a health change, a body under way). */
+  stuckMs: number;
+  /** Stalls since the last progress. */
+  stalls: number;
+}
+
 interface Window {
   guid: number;
   best: number;
@@ -72,6 +90,7 @@ interface Window {
 
 export class ApproachWatch {
   private w: Window | null = null;
+  private last: ApproachReading | null = null;
 
   constructor(private readonly now: () => number) {}
 
@@ -79,11 +98,25 @@ export class ApproachWatch {
   get stalls(): number { return this.w?.stalls ?? 0; }
 
   /**
+   * The watch as a value, or null when it has no window or no reading for APPROACH_GAP_MS (the watch is skipped while the attack's own walk round something runs, and in a
+   * stance that is not melee: a stale window must not read as a held body).
+   */
+  state(): ApproachState | null {
+    const w = this.w;
+    const r = this.last;
+    if (!w || !r || r.guid !== w.guid) return null;
+    const t = this.now();
+    if (t - w.lastAt > APPROACH_GAP_MS) return null;
+    return { guid: w.guid, dist: r.dist, inReach: r.inReach === true, stuckMs: Math.max(0, t - w.progressAt), stalls: w.stalls };
+  }
+
+  /**
    * One reading of the committed target while the macro attacks it. Null: nothing to do. A recovery: the macro stops its attack and does it,
    * then attacks again; the window restarts from the distance it was at, so the next stall is a full APPROACH_STALL_MS later.
    */
   observe(r: ApproachReading): ApproachRecovery | null {
     const t = this.now();
+    this.last = r;
     let w = this.w;
     if (!w || w.guid !== r.guid || t - w.lastAt > APPROACH_GAP_MS) {
       this.w = w = { guid: r.guid, best: r.dist, health: r.health, progressAt: t, netAt: t, anchor: r.at, lastAt: t, stalls: w && w.guid === r.guid ? w.stalls : 0 };

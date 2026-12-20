@@ -16,6 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
+import type { ApproachState } from '../dreamweave/autoplay/approachWatch.ts';
 import { forwardResumeIndex } from '../dreamweave/autoplay/routeResume.ts';
 import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { MONSTER_LOOK_MAX, VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
@@ -447,6 +448,11 @@ export class RoutineEngine {
    * would not be engaged now, or null when it would. The strict playtest asks it (AgentApi.engageVerdicts) which creatures Auto Fight will fight at all. Owner-set like targetFilter.
    */
   engageWhy: ((o: { guid: number; dist: number; bearing: number }) => string | null) | null = null;
+  /**
+   * DreamWeave fork (auto-play): the melee approach the macro is watching, as a value (approachWatch.ts ApproachState), or null when it has no fresh reading (no run, a stance that
+   * is not melee, the attack's own walk round something). The strict playtest asks it (AgentApi.approachState) whether a fight is held off its target.
+   */
+  approachState(): ApproachState | null { return this.vt?.approachState() ?? null; }
   /**
    * DreamWeave fork (auto-play): the Monster Range (AttackDistance) of the weapon in use NOW, in metres, read at each
    * macro step: a bow's, a wand's spell's or melee's, tracking a weapon swap and a launcher appraised after the run began.

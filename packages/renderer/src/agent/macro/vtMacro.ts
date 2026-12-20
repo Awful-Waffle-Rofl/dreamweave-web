@@ -42,7 +42,7 @@ import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftSt
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
 import { barHeightEnabled } from '../../dreamweave/autoplay/attackBar.ts';
 import { STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
-import { APPROACH_ASIDE_MS, APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery } from '../../dreamweave/autoplay/approachWatch.ts';
+import { APPROACH_ASIDE_MS, APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery, type ApproachState } from '../../dreamweave/autoplay/approachWatch.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -515,6 +515,8 @@ export class VtMacro {
   private blowAt = new Map<number, number>();
   /** DreamWeave fork, auto-play (approachWatch.ts): the melee approach that gets no nearer, and the player-like steps taken when it stalls. */
   private readonly approach = new ApproachWatch(() => this.now());
+  /** The melee approach as a value (approachWatch.ts ApproachWatch.state): null when the watch has no fresh reading. */
+  approachState(): ApproachState | null { return this.approach.state(); }
   /** When the approach check last wrote its line to the play log (this.now()). */
   private approachTraceAt = -Infinity;
   /** When the approach watch's "skipped, and why" line was last written to the play log (this.now()). */

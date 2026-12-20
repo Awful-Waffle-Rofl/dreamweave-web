@@ -72,6 +72,27 @@ export const FIGHT_STUCK_NEAR_M = 1;
  * being fought is never taken for held; far under FIGHT_STUCK_MS (90 s), which leaves the rest for clearing. A held fight with no clearable creature near it does nothing here.
  */
 export const FIGHT_HELD_MS = 12_000;
+/**
+ * An earlier start than FIGHT_HELD_MS, from the page's own reading of the melee approach (AgentPort.approachState): the target is selected, the fight's clock has shown no progress for
+ * this long (ms) and the approach reports the target out of melee reach with no progress (`approachHeld`). Under the approach watch's own stall (APPROACH_STALL_MS, 6 s), which
+ * steps aside and walks round, so a creature in the way is fought before the body is walked round it; over the two readings of the run-up (the body closing on a target in reach
+ * of its charge nears it by APPROACH_PROGRESS_M well inside this long). With no reading the held clock alone decides.
+ */
+export const FIGHT_APPROACH_STUCK_MS = 4000;
+
+/** The page's reading of the melee approach (AgentApi.approachState). */
+export interface ApproachSeen { guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number }
+
+/**
+ * Whether the approach reports a body held off its target: out of melee reach and getting nowhere (no progress for FIGHT_APPROACH_STUCK_MS, or already stalled and not progressing since).
+ * No reading, a target in reach (a miss is not a wall), or an approach that is still gaining (the page's clock restarts on a step nearer, a blow, a health change, a body under way)
+ * is not held.
+ */
+export function approachHeld(s: ApproachSeen | null | undefined): boolean {
+  if (s === null || s === undefined || s.inReach) return false;
+  return s.stalls >= 1 || s.stuckMs >= FIGHT_APPROACH_STUCK_MS;
+}
+
 /** A blocker being fought that shows no blow, no health change and no step nearer for this long (ms) is given up on for the step (skipped, the next one is tried). */
 export const FIGHT_BLOCKER_STUCK_MS = 30_000;
 /** At most this many blockers are fought in one step; the next held fight runs on to FIGHT_STUCK_MS. */
