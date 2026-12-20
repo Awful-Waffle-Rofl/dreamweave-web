@@ -1232,7 +1232,8 @@ export class VtMacro {
    */
   private plannedInputs: { at: number; spells: PlanSpell[]; items: PlanItem[]; weapon: string | undefined } | null = null;
 
-  plannedSpellRange(m: CombatMonster): number | null {
+  /** `settings`: the running profile's effective settings, when the engine has them (lastSettings is {} until the first decide). */
+  plannedSpellRange(m: CombatMonster, settings?: Record<string, string | number | boolean>): number | null {
     const table = this.api.spellTableData();
     const fam = this.families();
     if (!fam) return null;
@@ -1246,7 +1247,7 @@ export class VtMacro {
     const memo = this.plannedInputs;
     const pick = casterAttackSpell({
       spells: memo.spells, skills: this.skills(), items: memo.items, itemNames: [], wielded: { weapon: memo.weapon },
-      settings: this.lastSettings, families: fam.combat,
+      settings: settings ?? this.lastSettings, families: fam.combat,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(table ? { spellInfo: (id: number) => table.spells.get(id) } : {}),
       ...(me ? { vitals: { health: me.health.cur, maxHealth: me.health.max } } : {}),

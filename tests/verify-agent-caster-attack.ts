@@ -9,6 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { buildCombatFamilies, casterAttackSpell, type CombatSpellTableEntry } from '../packages/renderer/src/agent/macro/combatPlan.ts';
 import { ALL_MODULES_OFF, type RoutineAction, type RoutineProfile } from '../packages/shared/src/routines/index.ts';
@@ -145,8 +146,43 @@ describe('a caster attacks with spells', () => {
     host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
     expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Bolt I /);
     api.stopAttacking();
-    vi.spyOn(api.routine, 'profileSettings').mockReturnValue({ DreamWeaveAlwaysArcs: true });
+    // A real run of a profile carrying the setting (the auto profile's own), not a stub of the accessor.
+    api.routine.start({ ...profile(), modules: { ...ALL_MODULES_OFF }, settings: { DreamWeaveAlwaysArcs: true } });
     expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Arc I at Sparring Golem \(#80003001\): arc \(always\)/);
+    api.stopAttacking();
+    api.routine.stop();
+    expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Bolt I /);
+  });
+
+  it('profileSettings is the effective settings a run decides with: defaults, the profile\'s, then set-setting; empty after stop', async () => {
+    make();
+    expect(api.routine.profileSettings()).toEqual({});
+    const p: RoutineProfile = { ...profile(), modules: { ...ALL_MODULES_OFF }, settings: { UseArcs: 3 } };
+    api.routine.start(p);
+    expect(api.routine.profileSettings()).toMatchObject({ UseArcs: 3 });
+    expect(Object.keys(api.routine.profileSettings()).length).toBeGreaterThan(5); // MACRO_DEFAULTS carried
+    await settle(engine(api).act({ kind: 'set-setting', name: 'UseArcs', value: 1 }, p));
+    expect(api.routine.profileSettings()).toMatchObject({ UseArcs: 1 });
+    api.routine.stop();
+    expect(api.routine.profileSettings()).toEqual({});
+  });
+
+  it('the engage range reads the running profile\'s settings before any decide (plannedSpellRange)', () => {
+    const t = table(122, 120);
+    t.spells.set(2739, { name: 'Flame Arc I', desc: '', category: 120, school: 1, bitfield: 0x1000, power: 1, baseMana: 10 });
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => t;
+    host.spells = () => [
+      { id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, projectile: true, range: 10 },
+      { id: 2739, name: 'Flame Arc I', school: 'War', level: 1, category: 120, power: 1, projectile: true, range: 30 },
+    ];
+    make();
+    host.appraised.push(WAND);
+    host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    api.routine.start({ ...profile(), modules: { ...ALL_MODULES_OFF }, settings: { DreamWeaveAlwaysArcs: true } });
+    // The macro exists (a mana or buff tick builds it) before any decide has set its lastSettings: its reach is still the arc's (30), not the bolt's (10).
+    (api.routine as unknown as { vt: unknown }).vt ??= new VtMacro(api, host.now);
+    expect(api.routine.plannedSpellRange({ guid: GOLEM, name: 'Sparring Golem', dist: 5, relBearing: 0 })).toBe(30);
+    expect(api.attackSpellRange(GOLEM)).toBe(30);
   });
 
   it('a higher War Magic skill picks the higher bolt the macro would', async () => {

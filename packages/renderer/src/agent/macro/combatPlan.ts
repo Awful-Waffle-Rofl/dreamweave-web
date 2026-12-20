@@ -103,11 +103,6 @@ export interface CombatInput {
   random?: () => number;
   /** The era's monster table, by name (case-insensitive); absent or unlisted: VTank's unlisted-monster behaviour. */
   monsterFacts?: (name: string) => MonsterFacts | undefined;
-  /**
-   * (inside `settings`) DreamWeaveAlwaysArcs, set by the auto-play profile only: a caster always casts a castable arc of the
-   * resolved element, whatever the bolt's level, UseArcs and ArcRange, and ahead of the streak finisher; a plain wand picks
-   * the element by its best castable arc. Hand-made VTank profiles never set it.
-   */
   /** The monster the macro's last combat action went to (VTank's sticky last target). */
   lastTarget?: number | null;
   /** The monster the player last attacked or cast at by hand (RoutineEngine.pickedTarget): with TargetLock, theirs first. */
@@ -452,6 +447,11 @@ function setting(settings: Record<string, string | number | boolean>, name: stri
 }
 const numSetting = (s: CombatInput['settings'], name: string): number => { const v = setting(s, name); return typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : Number(v) || 0; };
 const boolSetting = (s: CombatInput['settings'], name: string): boolean => { const v = setting(s, name); return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v)); };
+/**
+ * DreamWeaveAlwaysArcs (inside `settings`), set by the auto-play profile only: a caster always casts a castable arc of the
+ * resolved element, whatever the bolt's level, UseArcs and ArcRange, and ahead of the streak finisher; a plain wand picks
+ * the element by its best castable arc. Hand-made VTank profiles never set it.
+ */
 const alwaysArcs = (input: CombatInput): boolean => boolSetting(input.settings, 'DreamWeaveAlwaysArcs');
 
 // ─── Targets ────────────────────────────────────────────────────────────────
@@ -808,10 +808,11 @@ function resolveElement(input: CombatInput, damage: number, weapon: PlanItem | u
     const best = strongestBolt(input, facts);
     if (best) return best;
   }
-  for (const el of weak) if (canDeliver(input, el, weapon)) return el;
+  // DreamWeaveAlwaysArcs, a table without multipliers (the weigh above cannot rank): the first element, weak list first, with a castable arc.
   if (alwaysArcs(input) && (weaponKind(weapon) === 'caster' || !weapon)) {
-    for (const el of [...weak, ...UNLISTED_ORDER]) if (bestSpell(input, input.families.attack[el]?.arc) && canDeliver(input, el, weapon)) return el;
+    for (const el of [...weak, ...UNLISTED_ORDER]) if (bestSpell(input, input.families.attack[el]?.arc)) return el;
   }
+  for (const el of weak) if (canDeliver(input, el, weapon)) return el;
   for (const el of UNLISTED_ORDER) if (bestSpell(input, input.families.attack[el]?.bolt)) return el;
   return null;
 }

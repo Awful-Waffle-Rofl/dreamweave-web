@@ -682,7 +682,7 @@ describe('BUG.vtank-same-name-weapon-swap: several carried items of one name (li
   });
 
   it('ammunition: two equal stacks of one name, the one in the quiver stays', () => {
-    const bow: PlanItem = { guid: 7001, name: 'Yumi', itemType: 0x100, equipped: true, ammoType: 1, ints: { 45: 0x20 } };
+    const bow: PlanItem = { guid: 7001, name: 'Yumi', itemType: 0x100, equipped: true, ammoType: 1, ints: { 45: 0x2 } };
     const arrows = (guid: number, equipped = false): PlanItem => ({ guid, name: 'Arrow', itemType: 0x100, fits: 'MissileAmmo', ammoType: 1, stack: 50, ints: { 45: 0x2, 44: 5 }, ...(equipped ? { equipped: true, slot: 'MissileAmmo' } : {}) });
     for (const items of [[bow, arrows(7002), arrows(7003, true)], [bow, arrows(7003, true), arrows(7002)]]) {
       const a = planCombat(input({ stance: 'missile', rows: [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Pierce })], items, itemNames: ['Yumi'], wielded: { weapon: 'Yumi' } }));
@@ -719,6 +719,13 @@ describe('planCombat: the auto profile (DreamWeaveAlwaysArcs) always prefers an 
     expect(planCombat(input({ ...base, settings: ARCS }))).toMatchObject({ spell: { id: 2739 } });
     // Nothing has an arc: the same bolt choice as before.
     expect(planCombat(input({ ...base, spells: [spell(84), spell(59)], settings: ARCS }))).toMatchObject({ spell: { id: 59 } });
+  });
+  it('a table without multipliers (weak list, no resist): the first listed element with an arc, not the weak list\'s first bolt', () => {
+    const plain: PlanItem = { guid: 902, name: 'Plain Wand', itemType: 0x8000, equipped: true };
+    const base = { rows: [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Auto })], items: [plain], itemNames: [], wielded: { weapon: 'Plain Wand' }, spells: [spell(59), spell(2739)],
+      monsterFacts: () => ({ weak: ['acid', 'fire'] as CombatElement[], maxHealth: 100 }) };
+    expect(planCombat(input(base))).toMatchObject({ spell: { id: 59 } });
+    expect(planCombat(input({ ...base, settings: ARCS }))).toMatchObject({ spell: { id: 2739 } });
   });
   it('an elemental wand whose element has no arc casts that element\'s bolt, not another element\'s arc', () => {
     const acidWand: PlanItem = { guid: 903, name: 'Acid Wand', itemType: 0x8000, equipped: true, ints: { 45: 0x20 } };

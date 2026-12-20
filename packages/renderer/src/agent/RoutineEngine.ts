@@ -1798,11 +1798,11 @@ export class RoutineEngine {
    * inputs); undefined while no macro has been built yet (no run has begun), when AgentApi.attackSpellRange plans on its own.
    */
   plannedSpellRange(m: CombatMonster): number | null | undefined {
-    return this.vt ? this.vt.plannedSpellRange(m) : undefined;
+    return this.vt ? this.vt.plannedSpellRange(m, this.profile ? { ...this.settings } : undefined) : undefined;
   }
 
   /** DreamWeave fork (auto-play): the running profile's macro settings (empty while none runs), for the planners AgentApi runs on its own. */
-  profileSettings(): Record<string, string | number | boolean> { return this.profile?.settings ?? {}; }
+  profileSettings(): Record<string, string | number | boolean> { return this.profile ? { ...this.settings } : {}; }
 
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
