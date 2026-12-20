@@ -297,7 +297,7 @@ export class TravelController {
   }
 
   /**
-   * A failure inside the loop (a stall, a step that failed, no server advance, a server clear such as NoRoute, the route timeout) on an `arriveIn` trip whose body
+   * A failure inside the loop (a stall, a step that failed, no server advance, a server clear such as NoRoute, the route timeout, the plan-wait timeout, another route replacing this one) on an `arriveIn` trip whose body
    * is already in the set: being in the set is the floor for success (the server's spot can sit behind doors that later steps open), so the trip ends arrived.
    * A cancellation stays cancelled.
    */
@@ -451,11 +451,11 @@ export class TravelController {
             await this.waitChange(CONFIRM_POLL_MS);
             break;
           }
-          if (action.why === 'foreign' && sawOwn) throw this.fail('stopped', 'another route replaced this one');
+          if (action.why === 'foreign' && sawOwn) throw this.failUnlessInSet('stopped', 'another route replaced this one');
           const since: number = planWaitSince ?? now();
           planWaitSince = since;
           const left = this.limits.planWaitMs - (now() - since);
-          if (left <= 0) throw this.fail('timeout', `no route from the server within ${Math.round(this.limits.planWaitMs / 1000)} s`);
+          if (left <= 0) throw this.failUnlessInSet('timeout', `no route from the server within ${Math.round(this.limits.planWaitMs / 1000)} s`);
           await this.waitChange(Math.min(left, 1000));
           break;
         }

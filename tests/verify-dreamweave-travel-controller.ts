@@ -1158,4 +1158,54 @@ describe('travel controller: a failure after the body entered the set ends the t
     await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'cancelled' });
   });
+
+  /** A start trip on a known-target walk, the walk running, and the body then at `lb` (the latch is true; the set rule is held off). */
+  async function runningKnownTarget(t: ReturnType<typeof setup>, lb: number) {
+    t.where.lb = OUT;
+    const trip = track(t.controller.start(0, { arriveIn: SET }));
+    await t.tick();
+    t.store.apply(pending(0));
+    await t.tick(50);
+    t.store.apply(snap([CASTLE_ROOM], 0, 0));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    t.where.lb = lb;
+    await t.tick(3 * PROGRESS_POLL_MS);
+    t.calls[0]!.resolve({ result: 'ok', message: 'walked' }); // the step is over, the server's word on it is awaited
+    await t.tick(100);
+    return trip;
+  }
+
+  it('body in the set, the server then replans (Pending) past planWaitMs: arrived inside the set, not a plan-wait timeout', async () => {
+    const t = setup();
+    const trip = await runningKnownTarget(t, IN);
+    expect(trip.out).toBeNull();
+    t.store.apply(pending(0));
+    await t.tick(DEFAULT_TRAVEL_LIMITS.planWaitMs + 2000);
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
+  });
+
+  it('the same Pending OUTSIDE the set still fails timeout (control)', async () => {
+    const t = setup();
+    const trip = await runningKnownTarget(t, OUT);
+    t.store.apply(pending(0));
+    await t.tick(DEFAULT_TRAVEL_LIMITS.planWaitMs + 2000);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+
+  it('body in the set, another indicator\'s route then replaces this one: arrived inside the set, not stopped', async () => {
+    const t = setup();
+    const trip = await runningKnownTarget(t, IN);
+    t.store.apply(snap([WALK_NO_CELL], 0, 5));
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
+  });
+
+  it('the same foreign route OUTSIDE the set still fails stopped (control)', async () => {
+    const t = setup();
+    const trip = await runningKnownTarget(t, OUT);
+    t.store.apply(snap([WALK_NO_CELL], 0, 5));
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stopped' });
+  });
 });
