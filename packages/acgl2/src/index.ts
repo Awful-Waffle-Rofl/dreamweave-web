@@ -43,6 +43,7 @@ import { GrassField } from './grass/GrassField.js';
 import { GrassPass } from './grass/GrassPass.js';
 import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStats } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
+import { GPU_PASS, GpuPassTimer, type GpuPassRecord } from './gl/GpuPassTimer.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
@@ -70,6 +71,7 @@ export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HD
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
+export * from './gl/GpuPassTimer.js';
 export * from './gl/MeshArena.js';
 export * from './gl/TextureArrays.js';
 export * from './gl/DataTextures.js';
@@ -536,6 +538,11 @@ export class Acgl2 {
    * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
    */
   readonly post: PostChain;
+  /**
+   * The per-pass GPU timer (U0b): TIME_ELAPSED queries around the shadow pass, the sky passes, opaque, alpha, the markers and every post-chain pass. OFF by default and then issues no GL call at all;
+   * a perf tool turns it on with `gpuTimer.setEnabled(true)` and reads `gpuPassMs()` / `gpuTimer.drain`. See gl/GpuPassTimer.ts.
+   */
+  readonly gpuTimer: GpuPassTimer;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -635,7 +642,9 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.gpuTimer = new GpuPassTimer(gl);
     this.post = new PostChain(gl);
+    this.post.timer = this.gpuTimer;
     this.post.register(createGradeStage(() => this.post.grade, () => this.post.linearLight)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
@@ -905,6 +914,12 @@ export class Acgl2 {
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
   drawShadowCasters(size: number, map: ArrayLike<number>): number {
+    const t = this.gpuTimer;
+    t.begin(GPU_PASS.shadow);
+    try { return this.drawShadowCastersBody(size, map); } finally { t.end(); }
+  }
+
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
@@ -1647,6 +1662,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     this.setLinearLight(f.linearLight === true); // U1: before anything reads the programs; a compare unless the answer changed
+    this.gpuTimer.beginFrame(); // the per-pass GPU timer's frame (a no-op, no GL call, while it is off)
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
@@ -2113,6 +2129,12 @@ export class Acgl2 {
    * with a `FrameInput.sky`; a pass with nothing to draw costs nothing. Depth test and write are off: the sky never reads or writes depth.
    */
   drawSky(t: DrawTarget, pass: 0 | 1): number {
+    const gt = this.gpuTimer;
+    gt.begin(pass === 0 ? GPU_PASS.sky0 : GPU_PASS.sky1);
+    try { return this.drawSkyBody(t, pass); } finally { gt.end(); }
+  }
+
+  private drawSkyBody(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
     // Retail draws the sky only from the landscape draw: `GameSky::Draw @ 00506ff0` has one caller, `LScape::draw @ 00506330` (pass 0 before the blocks, pass 1 after them),
@@ -2255,6 +2277,12 @@ export class Acgl2 {
 
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
   drawOpaque(t: DrawTarget): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.opaque);
+    try { this.drawOpaqueBody(t); } finally { gt.end(); }
+  }
+
+  private drawOpaqueBody(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
@@ -2274,6 +2302,12 @@ export class Acgl2 {
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
   drawAlpha(t: DrawTarget, deferMarkers = false): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.alpha);
+    try { this.drawAlphaBody(t, deferMarkers); } finally { gt.end(); }
+  }
+
+  private drawAlphaBody(t: DrawTarget, deferMarkers: boolean): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
@@ -2288,9 +2322,20 @@ export class Acgl2 {
   drawMarkers(t: DrawTarget): void {
     const m = this.markers;
     if (!m) return;
-    if (m.active) this.bindTarget(t);
-    m.draw(this.frameCamera);
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.markers);
+    try {
+      if (m.active) this.bindTarget(t);
+      m.draw(this.frameCamera);
+    } finally { gt.end(); }
   }
+
+  /** The host's frame start, before its clear (U0b): opens the per-pass GPU timer's frame, so a whole-frame reference query can span the clear too. A no-op while the timer is off. Pair with `gpuFrameEnd`. */
+  gpuFrameBegin(): void { this.gpuTimer.frameBegin(); }
+  /** The host's frame end (in a finally): ends the whole-frame query, closes the frame. A no-op while the timer is off. */
+  gpuFrameEnd(): void { this.gpuTimer.frameEnd(); }
+  /** The newest completed per-pass GPU record (ms per pass, read a few frames late), or null while the timer is off or nothing has landed. */
+  gpuPassMs(): GpuPassRecord | null { return this.gpuTimer.latest(); }
 
   /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
   markersActive(): boolean { return this.markers?.active === true; }
@@ -2330,6 +2375,8 @@ export class Acgl2 {
     this.contactShadows?.contextLost();
     this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
+    this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
+    this.gpuTimer.restore();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     for (const p of this.skyProbes) p.contextLost();
@@ -2443,6 +2490,7 @@ export class Acgl2 {
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
+    this.gpuTimer.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

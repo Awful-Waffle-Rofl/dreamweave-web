@@ -746,6 +746,27 @@ through `gfx.setEffects` with the full vector (`persist: false`).
 - **`--mode ab`** keeps the older same-frame pixel A/B against Classic and its expectation tables (`tools/lib/gfx-ab-expect`: base, clouds, sky, skydetail, shadows, far).
   The preset-wide frame-cost phase, `--throttle`, `--scale`, `--skip-ab`, `--skip-cost`, the water and mirror reports and the `portal` and `skybright` tables went with the
   three.js era; never compare a number from the old tool with these.
+- **Per-pass GPU time (U0b).** acgl2 has an optional GPU pass timer (`packages/acgl2/src/gl/GpuPassTimer.ts`): one `EXT_disjoint_timer_query_webgl2` TIME_ELAPSED query around the shadow
+  pass, sky 0, opaque, sky 1, alpha, the post resolve, each post stage, the post composite and the markers, from a small ring of query objects, read several frames late, disjoint frames dropped,
+  no nesting (a second query cannot be active), and no GL call at all while it is off (the default; `Acgl2.gpuTimer`, `gpuPassMs()`, and the page handle `__ac.acgl2.gpuPass`). Two things it is not:
+  it is not CPU time (`Acgl2.frameMs` is CPU only), and a query result is never available in the task that issued it, so a tool that runs frames in one synchronous task (this one) reads them in a
+  later evaluate. `--gpu-passes` adds per-pass median GPU ms, off -> on, with the paired change, beside the CPU / total / sync columns of every key
+  (`gfx-ab-cost.json` records `gpu`). `--viewport <WxH>` runs at that drawing buffer (default the 1568x775 lab canvas); the page's real buffer is read back and the run stops (exit 3) when it differs
+  from the request. A run at another size is another resolution, never compare it with a 1568x775 number.
+- **`--mode gpu`: the baseline of a preset as shipped (U0b/U0c).** `bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --mode gpu --scenes eastham-square,holtburg-town-view,inn-a9b4,dungeon-1,eastham-square-night
+  --preset high --viewport 1920x1080 [--check]` (a sim job; the perf standard says `--class exclusive --machine alt|midrange1`). Per scene it interleaves, chunk by chunk (Williams order), the preset
+  with its own effects (`preset/passes`) and every effect off (`none/passes`), and prints per-pass median / p95 GPU ms, CPU, total (serialized CPU + GPU after `gl.finish`) and the sum of the passes.
+  `--check` adds the validation arms: the same arm twice (A/A: the same frame timed twice must agree), and a whole-frame query over the same frame (the per-pass sum must be close to it and below it:
+  the frame also holds the clear, the blits and the gaps no pass owns), plus a live window on the game's own rAF loop that runs the old whole-`sm.render` query (the three.js-era `gpuMs` method)
+  and then the new timer, to say whether the flat 12.7-12.9 ms reading of that era appears with either. A GPU timer is not a frame time: it counts GPU work, not the CPU or the display; the 60 Hz
+  headroom of a machine is `16.67 ms - max(CPU, GPU total)` only while neither is vsync-locked, and the smallest step between readings (printed per arm) says how coarse the timer is.
+  **What the per-pass sum leaves out:** the whole-frame reference starts at `gpuFrameBegin` (right before the main clear, after `post.begin`) and ends after the overlay, so the clear, the blits between
+  stages, the overlay and the host's own work around the passes belong to no pass; `whole frame minus per-pass sum` is the UNATTRIBUTED share (a lower bound: `post.begin` is outside both). A run without
+  `--check` prints `unattributed ...: not measured without --check` instead of leaving it out, and the `perf-ablate` per-pass line carries `frame median`, `passes sum` and `unattributed` per arm.
+- **`perf-ablate` and the recorder.** When the page has `__ac.acgl2.gpuPass`, `tools/lib/perf-frame-recorder.ts` turns the timer on in alternate mode instead of issuing its own whole-frame query (they
+  cannot coexist): a recorded frame carries `gpuPass` (ms per pass) or `cost.gpuMs` (the whole frame), never both, and `perf-ablate` prints `gpu per pass, median ms base -> ablated` per row. The
+  three-era `gpuSplit` (TIMESTAMP queries around three's `shadowMap.render` and `renderBufferDirect`) was removed: it never recorded on Edge/ANGLE (timestamp counter bits 0) and acgl2 calls neither
+  method. `flushAfterShadow` (and `--gpu-flush-after-shadow`) was dead the same way (acgl2 never calls `shadowMap.render`) and was removed too. Under a page with the per-pass timer the recorder's `cost.gpuMs` is the timer's whole-frame query (clear to overlay, on every other frame), not the old whole-`sm.render` query on every frame: it is a different number, so earlier `gpuMs` series are not comparable and the `gpu` line of a perf-ablate row says which method it came from.
 - **Parent versus candidate is a different tool.** `tools/gfx-ab.ts` toggles one key inside ONE build; a change with no switch-off path has nothing to toggle. Judge it with
   `tools/acgl2-verify-ab.sh --parent <sha> -- --mode perf ...` (two builds, two accounts, `docs/acgl2-verify.md`), which answers "not worse within tolerance", not a per-effect cost.
   Two separate runs of `gfx-ab` on the parent and the candidate are two independent logins and are never compared.
