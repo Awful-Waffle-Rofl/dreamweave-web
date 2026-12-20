@@ -60,6 +60,9 @@ const tri = (z: number, uvScale = 1): { positions: Float32Array; normals: Float3
   uvs: new Float32Array([0, 0, uvScale, 0, uvScale / 2, uvScale]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
 });
 
+/** Set by tools/acgl2-gl-smoke.ts `--pixel-light`: the whole smoke runs on the per-pixel lighting programs (F1a). */
+const PIXEL_LIGHT = (globalThis as { ACGL2_SMOKE_PIXEL_LIGHT?: boolean }).ACGL2_SMOKE_PIXEL_LIGHT === true;
+
 const FRAME_DEFAULTS = { view: ident(), proj: ident(), sunDir: [0, 0, 1], sunColor: [0, 0, 0], ambient: [1, 1, 1], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0 };
 
 /** Everything but pixels about one Acgl2 on one context, with a draw helper that reads the frame back. */
@@ -120,6 +123,14 @@ function main(): unknown {
   const fail = a.finishPrograms();
   if (fail) { out.linkFailure = fail; return out; }
   e.err('finishPrograms');
+  // F1a: `--pixel-light` runs EVERY scenario below on the per-pixel lighting programs (every scene here has a constant normal per triangle, so the per-vertex light and the per-fragment light agree
+  // everywhere except where the light depends on the position: the cell's point lights, whose expectation is evaluated at the sample instead of interpolated from the vertices).
+  if (PIXEL_LIGHT) {
+    const pxFail = a.linkPixelLightNow(true);
+    if (pxFail) { out.linkFailure = `pixel-light variants: ${pxFail}`; return out; }
+    e.err('pixel-light variants');
+    results.push({ name: 'pixel light: the per-pixel land, mesh and cell programs link on this driver and are the ones in use', samples: [], ok: a.pixelLightActive });
+  }
   // V4: the four detail-fade variants of the mesh and cell programs (plain and gl_DrawID forms) compile and link on this driver; the frame path compiles them lazily, so nothing else here would.
   const fadeFail = a.linkFadeProgramsNow(a.caps.multiDraw != null);
   if (fadeFail) { out.linkFailure = `fade variants: ${fadeFail}`; return out; }
@@ -754,7 +765,12 @@ function main(): unknown {
     const l0b = ((sy[1] - sy[2]) * (nx - px0[2]) + (px0[2] - px0[1]) * (ny - sy[2])) / d;
     const l1b = ((sy[2] - sy[0]) * (nx - px0[2]) + (px0[0] - px0[2]) * (ny - sy[2])) / d;
     const bc = [l0b, l1b, 1 - l0b - l1b];
-    const light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
+    let light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
+    if (PIXEL_LIGHT) {
+      // F1a: the baked colour is interpolated, everything else is evaluated at the fragment (the plane z = 0.5, the identity view and projection: NDC x, y are the camera-relative x, y)
+      const bakedAt = [0, 1, 2].map((ch) => bc[0] * bakedF[0][ch] + bc[1] * bakedF[1][ch] + bc[2] * bakedF[2][ch]);
+      light = cellVertexLight([nx, ny, 0.5], [0, 0, 1], bakedAt, AMB, mirrorLights, set, object, ambientScale, diffuse);
+    }
     return cellShade(R3, light, c.lum >= 0 ? c.lum : 0).map((v) => Math.round(v));
   };
   const rowsFor = (cs: typeof cellParts): number[][] => cs.map((c) => [PIPE_CELL, bucket4, c.part, 0, cellMesh.firstIndex, cellMesh.count]);

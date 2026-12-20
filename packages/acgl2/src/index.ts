@@ -221,6 +221,12 @@ export interface FrameInput {
    */
   hemi?: boolean;
   /**
+   * Per-pixel lighting (the Ultra tier's `pixelLight` effect, shaders/pixelLight.ts): the `land`, `mesh` and `cell` programs evaluate the ambient, hemisphere and sun terms, the shadow coordinate and the cell's dynamic lights per fragment
+   * instead of per vertex. A different program TEXT, so it is not a Frame block member: when the value changes, the program sets are rebuilt in the background (`applyPixelLight`) and swapped in once linked, the frames in between drawing
+   * with the old programs. true: on. false or omitted: off, and every program's source is byte for byte what it was before this existed. A link failure keeps the per-vertex programs for good (one console.warn). The host sets it from the `pixelLight` effect.
+   */
+  pixelLight?: boolean;
+  /**
    * Foliage wind sway (docs/acgl2-dropped-enhanced.md, V5): the vertices of scenery vegetation (an object with an alpha-tested leaf surface, flagged at load) move with the wind, by an amount that grows
    * with the height above the object's base and is exactly 0 in its lowest tenth (`partSway`, shaders/common.ts; the shadow caster applies the same offset). The clock is `timeSec`. true: on (the sway program variants are compiled the first frame it is on and bound once they are linked, by program, not by a uniform: the Frame block carries nothing for it).
    * false or omitted: off, and every program draws exactly what it did before (the base programs are byte-identical to before V5). The host sets it from the `foliage` effect.
@@ -539,6 +545,11 @@ export class Acgl2 {
   /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
   readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
+  /** F1a: the program set being built for a change of `FrameInput.pixelLight` (null when none), and the value it is built for. */
+  private pxNext: ProgramSet | null = null;
+  private pxTarget = false;
+  /** F1a: why the per-pixel programs failed to link (they are off for good, until a context restore), or null. */
+  private pixelLightFailure: string | null = null;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
   private filterSpace: FilterSpace = 'gamma';
@@ -1606,6 +1617,71 @@ export class Acgl2 {
     this.shadowPass?.setSwayPrograms(key !== 0 ? this.swaySet : null);
   }
 
+  /**
+   * F1a: follow `FrameInput.pixelLight`. The per-pixel variant is a different program TEXT (`ShaderParams.pixelLight`), so a change builds a whole new standard program set in the background (its grade twins too, while the inline grade is
+   * in play) and keeps drawing with the old one until it has linked; then the new set replaces it in one step: the pipeline table and the shadow pass are rebuilt over it, and the lazily built feature sets (detail fade, foliage sway, the water
+   * land programs) are freed to be built again from the new parameters by the frames that ask for them (until then those features draw with the base programs, as on their first frame). A link failure keeps the old programs for good and logs once: the
+   * look is lost, the world is not. The sets the change leaves alone (grass, the sky and the horizon programs live in the new set too, unchanged text) need no handling. Nothing here blocks a draw.
+   */
+  private applyPixelLight(on: boolean): void {
+    const current = this.shaderParams.pixelLight === true;
+    if (!this.programs || !this.programsDone || !this.healthState.ok) return;
+    if (this.pxNext !== null && this.pxTarget !== on) { this.pxNext.dispose(); this.pxNext = null; } // the frame input changed its mind while the set was building
+    if (this.pxNext === null) {
+      if (on === current || (on && this.pixelLightFailure !== null)) return;
+      const { pixelLight: _was, ...rest } = this.shaderParams;
+      const next: ShaderParams = on ? { ...rest, pixelLight: true } : rest;
+      this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.wantsMulti(this.executor.options) }));
+      this.pxTarget = on;
+      return;
+    }
+    if (!this.setReady(this.pxNext)) return;
+    const set = this.pxNext;
+    this.pxNext = null;
+    const fail = this.finishSet(set);
+    if (fail) {
+      set.dispose();
+      this.pixelLightFailure = fail;
+      console.warn(`[acgl2] the per-pixel lighting programs failed to link; the lighting stays per vertex (${fail})`);
+      return;
+    }
+    const { pixelLight: _was, ...rest } = this.shaderParams;
+    this.shaderParams = on ? { ...rest, pixelLight: true } : rest;
+    const old = this.programs;
+    (this as { programs: ProgramSet | null }).programs = set;
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    // The feature sets were built from the old parameters: free them, and let the frames that ask build them again.
+    this.fadeSet?.dispose(); this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null;
+    this.swaySet?.dispose(); this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null;
+    this.waterProgs?.dispose(); this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null;
+    this.water2Progs?.dispose(); this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null;
+    this.a2cTable = null;
+    this.pipelines = makeStandardPipelines(this.gl, set, this.pipelineOptions());
+    this.shadowPass?.dispose();
+    this.shadowPass = new ShadowPass(this.gl, this.cache, set);
+    old.dispose();
+    this.cache.invalidate();
+    this.executor.reset();
+  }
+
+  /**
+   * Switch the lighting programs now and wait for the swap (the GL smoke and tests; the frame path never blocks, it follows `FrameInput.pixelLight` through `applyPixelLight`). Call after `finishPrograms()`.
+   * Returns the failure reason (the per-pixel variants do not compile or link; the per-vertex programs stay) or null when the programs in use are the ones asked for.
+   */
+  linkPixelLightNow(on: boolean, timeoutMs = 20000): string | null {
+    const t0 = Date.now();
+    for (;;) {
+      this.applyPixelLight(on);
+      if ((this.shaderParams.pixelLight === true) === on && this.pxNext === null) return null;
+      if (on && this.pixelLightFailure !== null) return this.pixelLightFailure;
+      if (!this.healthState.ok) return this.healthState.reason ?? 'unhealthy';
+      if (Date.now() - t0 > timeoutMs) return `the pixel-light programs did not finish linking in ${timeoutMs} ms`;
+    }
+  }
+
+  /** The lighting programs in use are the per-pixel variants (a test and the smoke read it). */
+  get pixelLightActive(): boolean { return this.shaderParams.pixelLight === true; }
+
   /** `timeSec` of the previous frame that had one, for `coverageFrameMs`. */
   private lastTimeSec = -1;
   /**
@@ -1624,6 +1700,7 @@ export class Acgl2 {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
+    this.applyPixelLight(f.pixelLight === true);
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
     // Counted AFTER the sway step: a late set's twin that fails to link inside it turns the grade off (`gradeFail` rebinds the plain programs), and that frame draws plain.
@@ -2281,6 +2358,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    this.pxNext?.dispose(); this.pxNext = null; this.pixelLightFailure = null; // the new context rebuilds from `shaderParams` as it stands (pixelLight included)
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
@@ -2387,6 +2465,7 @@ export class Acgl2 {
     this.surfaces?.dispose();
     this.ubos?.dispose();
     this.lights?.dispose();
+    this.pxNext?.dispose(); this.pxNext = null;
     this.programs?.dispose();
     this.terrainArrays?.terr.dispose(); this.terrainArrays?.alpha.dispose();
     this.world?.cellTex?.dispose();

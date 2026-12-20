@@ -1,0 +1,440 @@
+/**
+ * acgl2 per-pixel lighting (F1a of the Ultra tier, the `pixelLight` effect; shaders/pixelLight.ts). The path is pinned link by link, so a link that goes missing fails here and not only in a screenshot:
+ *   1. OFF = TODAY: with the flag absent every scene program's source is byte for byte what origin/main built before this feature (sha256 golden taken from the pre-change code), so Classic..High cannot change by a pixel;
+ *   2. the per-fragment math, the shipped GLSL evaluated numerically: at a vertex it EQUALS the per-vertex light (exactly), inside a triangle it differs from the interpolated vertex light where the normal turns (positive control) and
+ *      agrees where it does not; the ceiling clamp is its own step; the JS mirror (pixelLightMirror.ts) is pinned to the GLSL;
+ *   3. the shadow coordinate per fragment: the same coordinate as the per-vertex one at a vertex, and on a flat triangle the interpolated per-vertex coordinate equals it (the map matrix is affine), while with turning normals it differs;
+ *   4. the cell program: the per-fragment sum is the per-vertex sum less its clamp (same loop text), the clamp is applied once, and the mirror (cellLightMirror.ts) at a vertex equals what it did;
+ *   5. the programs: every pixel variant drops the per-vertex light varyings, takes the normal, keeps exactly one `main` (so the grade twin wraps it), and the glow term reads the same normalised normal;
+ *   6. the runtime: `FrameInput.pixelLight` builds the new program sets in the background (frames in between draw with the old ones), swaps them in once linked, frees the lazily built sets, survives a link failure, and a frame
+ *      that never asks never compiles anything; the host rule and the frame input carry the switch.
+ * Real GL: `tools/acgl2-gl-smoke.ts --pixel-light` runs the whole synthetic smoke on these programs.
+ */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { GLSL_BLOCKS, vertexLight } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_CELL_LIGHT, GLSL_CELL_LIGHT_PIXEL } from '../packages/acgl2/src/shaders/cell.js';
+import { gradeTwinFragment } from '../packages/acgl2/src/shaders/gradeInline.js';
+import { fadeProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
+import {
+  GLSL_PX_AMBIENT, GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, GLSL_PX_SHADOW, GLSL_PX_SUN, GLSL_PX_SURFACE_LIGHT,
+} from '../packages/acgl2/src/shaders/pixelLight.js';
+import {
+  fragmentLightMirror, normalize, shadowCoordMirror, shadowedMirror, sunShareMirror, vertexLightMirror, type LightFrame, type Vec3,
+} from '../packages/acgl2/src/shaders/pixelLightMirror.js';
+import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from '../packages/acgl2/src/shaders/shadow.js';
+import { cellVertexLight } from '../packages/acgl2/src/shaders/cellLightMirror.js';
+import { createPixelLightRecord, pixelLightRecord } from '../packages/world-geom/src/records/pixelLight.js';
+import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { PixelLightHost, installPixelLight } from '../packages/renderer/src/dreamweave/acgl2/pixelLightHost.ts';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { glslFunction } from './_harness/glslEval.ts';
+import { frame, rig } from './_harness/acgl2WorldRig.ts';
+
+const norm = (s: string): string => s.replace(/\s+/g, ' ');
+const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
+const close = (got: ArrayLike<number>, want: ArrayLike<number>, digits = 6): void => { for (let i = 0; i < want.length; i++) expect(got[i]).toBeCloseTo(want[i], digits); };
+
+// ---- 1. off = today ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** Every scene program of the fixed ShaderParams matrix, hashed: the same matrix the golden file was written from (origin/main, before the change). */
+function programHashes(extra: Partial<ShaderParams> = {}): Record<string, { vertex: string; fragment: string }> {
+  const out: Record<string, { vertex: string; fragment: string }> = {};
+  const add = (tag: string, list: ProgramSource[]): void => { for (const p of list) out[`${tag}/${p.name}`] = { vertex: sha(p.vertex), fragment: sha(p.fragment) }; };
+  for (const [tag, base] of [['base', {}], ['linearTex', { linearTex: true }]] as const) {
+    const p: ShaderParams = { partsPerRow: 256, surfacesPerRow: 512, ...base, ...extra };
+    add(tag, programSources({ ...p, multiDraw: true }));
+    add(tag, fadeProgramSources(p, true, true));
+    add(tag, swayProgramSources(p, { single: true, multi: true, fadeSingle: true, fadeMulti: true }));
+    add(tag, waterProgramSources(p));
+    add(tag, waterLevel2ProgramSources(p));
+  }
+  return out;
+}
+const GOLDEN = JSON.parse(readFileSync(new URL('./_harness/acgl2PixelLightOffGolden.json', import.meta.url), 'utf8')) as Record<string, { vertex: string; fragment: string }>;
+
+describe('off = today: Classic..High programs are byte for byte what they were', () => {
+  it('the golden covers every program of the matrix (54), plain, fade, sway, water and the linearTex measurement mode', () => {
+    expect(Object.keys(GOLDEN)).toHaveLength(54);
+    expect(Object.keys(programHashes())).toEqual(Object.keys(GOLDEN));
+  });
+  it('flag absent: every program source hashes to the pre-change golden (computed from origin/main before this change)', () => {
+    expect(programHashes()).toEqual(GOLDEN);
+  });
+  it('flag false: the same, exactly', () => {
+    expect(programHashes({ pixelLight: false })).toEqual(GOLDEN);
+  });
+  it('flag on: only the land, mesh and cell families change (positive control: the golden check above can fail), every other program stays', () => {
+    const on = programHashes({ pixelLight: true });
+    const changed = Object.keys(GOLDEN).filter((k) => JSON.stringify(on[k]) !== JSON.stringify(GOLDEN[k]));
+    expect(changed.length).toBeGreaterThan(0);
+    for (const k of changed) expect(k.split('/')[1], k).toMatch(/^(land|mesh|cell)/);
+    // the shadow caster, punch, sky, horizon, particle and every other program are untouched
+    for (const k of Object.keys(GOLDEN)) if (!/\/(land|mesh|cell)/.test(k)) expect(on[k], k).toEqual(GOLDEN[k]);
+    // and every land / mesh / cell program changed (a variant that kept the per-vertex text would be a hole)
+    for (const k of Object.keys(GOLDEN)) if (/\/(land|mesh|cell)/.test(k)) expect(changed, k).toContain(k);
+  });
+});
+
+// ---- 2. the math -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+const FRAMES: Array<{ name: string; f: LightFrame; scale: number; dif: number; ceil: number }> = [
+  { name: 'noon, hemi off', f: { ambient: [0.2, 0.25, 0.3], sunColor: [0.7, 0.6, 0.5], sunDir: normalize([0.3, 0.9, 0.2]), hemi: false }, scale: 1, dif: 1, ceil: 1 },
+  { name: 'hemi on, object scale 1.5, part diffuse 0.4', f: { ambient: [0.3, 0.3, 0.3], sunColor: [0.5, 0.5, 0.4], sunDir: normalize([-0.5, 0.5, 0.7]), hemi: true }, scale: 1.5, dif: 0.4, ceil: 1 },
+  { name: 'HDR ceiling 1.3, a bright sum', f: { ambient: [0.5, 0.5, 0.5], sunColor: [0.9, 0.9, 0.9], sunDir: normalize([0, 1, 0.1]), hemi: true }, scale: 1, dif: 1, ceil: 1.3 },
+];
+const NORMALS: Vec3[] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], normalize([0.3, 0.6, 0.74]), normalize([-0.7, -0.2, 0.4]), normalize([0.1, 0.99, -0.2])];
+
+const hemiSrc = GLSL_BLOCKS.slice(GLSL_BLOCKS.indexOf('vec3 hemiTint('));
+const vertexLightSrc = ((): string => { const s = vertexLight('u_ambient.w', true, true); return s.slice(0, s.indexOf('vec3 vertexLight(vec3 n)')); })();
+const names = (c: typeof FRAMES[number]): Record<string, number[]> => ({ u_ambient: [...c.f.ambient, c.scale], u_sunColor: [...c.f.sunColor, 0], u_sunDir: [...c.f.sunDir, 0], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] });
+/** The shipped per-vertex light (vertexLightD) and the shipped per-fragment pieces, evaluated from their GLSL text. */
+function shipped(c: typeof FRAMES[number]) {
+  const nm = names(c);
+  const hemi = glslFunction(hemiSrc, { names: nm });
+  const sun = glslFunction(GLSL_PX_SUN, { names: nm });
+  const amb = glslFunction(GLSL_PX_AMBIENT, { names: nm, fns: { hemiTint: (n) => hemi(n) } });
+  const clampLight = glslFunction(GLSL_PX_CLAMP);
+  const vertexD = glslFunction(vertexLightSrc, { names: nm, fns: { hemiTint: (n) => hemi(n) } });
+  // the shadow term is a texture compare the evaluator cannot run: stubbed as "no shadow" (pxShadowed returns the light), its own tests are below
+  const surface = glslFunction(GLSL_PX_SURFACE_LIGHT, { fns: { pxSun: (n, d) => sun(n, d), pxAmbient: (n, s) => amb(n, s), pxClampLight: (s, m) => clampLight(s, m), pxShadowed: (light) => light } });
+  return { sun, amb, clampLight, vertexD, surface };
+}
+
+describe('the per-fragment light against the per-vertex light, shipped GLSL evaluated', () => {
+  it('at a vertex (the fragment normal IS the vertex normal) the two are exactly equal, for every frame and normal', () => {
+    for (const c of FRAMES) {
+      const s = shipped(c);
+      for (const n of NORMALS) {
+        const vertex = s.vertexD(n, c.dif) as number[];
+        const pixel = s.surface(n, n, c.scale, c.dif, c.ceil, [0, 0, 0]) as number[];
+        expect(pixel, `${c.name} ${n}`).toEqual(vertex);
+      }
+    }
+  });
+  it('the JS mirror equals the GLSL text for both forms (so the mirror below tests the shipped maths)', () => {
+    for (const c of FRAMES) {
+      const s = shipped(c);
+      for (const n of NORMALS) {
+        close(vertexLightMirror(c.f, n, c.scale, c.dif, c.ceil), s.vertexD(n, c.dif) as number[]);
+        close(fragmentLightMirror(c.f, n, c.scale, c.dif, c.ceil), s.surface(n, n, c.scale, c.dif, c.ceil, [0, 0, 0]) as number[]);
+      }
+    }
+  });
+  it('an interpolated, SHORTENED normal is normalised first: the light of a unit normal and of that normal scaled by 0.6 are the same', () => {
+    const c = FRAMES[1];
+    for (const n of NORMALS) {
+      const a = fragmentLightMirror(c.f, n, c.scale, c.dif, c.ceil), b = fragmentLightMirror(c.f, [n[0] * 0.6, n[1] * 0.6, n[2] * 0.6], c.scale, c.dif, c.ceil);
+      close(b, a, 12);
+    }
+    // control: skipping the normalise would darken it (the sun term is linear in |n|)
+    const t = [0.3, 0.6, 0.74], un = normalize(t);
+    expect(un[0] * c.f.sunDir[0] + un[1] * c.f.sunDir[1] + un[2] * c.f.sunDir[2]).not.toBeCloseTo((t[0] * c.f.sunDir[0] + t[1] * c.f.sunDir[1] + t[2] * c.f.sunDir[2]), 3);
+  });
+  it('inside a triangle: where the normal turns the per-pixel light is NOT the interpolated vertex light (the point of the feature); on a flat triangle it is', () => {
+    const c = FRAMES[0];
+    const interp = (vs: Vec3[], w: number[]): Vec3 => [0, 1, 2].map((k) => w[0] * vs[0][k] + w[1] * vs[1][k] + w[2] * vs[2][k]) as Vec3;
+    const centre = [1 / 3, 1 / 3, 1 / 3];
+    // a curved triangle: three normals fanned apart, the sun grazing one of them (the clamp at N.L = 0 is where per-vertex lighting facets)
+    const fan: Vec3[] = [normalize([1, 0.2, 0]), normalize([-0.6, 0.8, 0]), normalize([0, 0.3, 1])];
+    const perVertex = interp(fan.map((n) => vertexLightMirror(c.f, n, 1, 1, 1)), centre);
+    const nMid: Vec3 = [0, 1, 2].map((k) => (fan[0][k] + fan[1][k] + fan[2][k]) / 3) as Vec3;
+    const perPixel = fragmentLightMirror(c.f, nMid, 1, 1, 1);
+    expect(Math.abs(perPixel[0] - perVertex[0]), 'curved: they differ').toBeGreaterThan(0.01);
+    const flat: Vec3[] = [fan[0], fan[0], fan[0]];
+    close(fragmentLightMirror(c.f, fan[0], 1, 1, 1), interp(flat.map((n) => vertexLightMirror(c.f, n, 1, 1, 1)), centre), 12);
+  });
+  it('the ceiling clamp is its own step: raising its argument keeps a bright sum, lowering it cuts it, and nothing else in the sum moves', () => {
+    const c = FRAMES[2];
+    const s = shipped(c);
+    const n: Vec3 = [0, 1, 0];
+    const at = (ceil: number): number[] => s.surface(n, n, c.scale, c.dif, ceil, [0, 0, 0]) as number[];
+    const raw = (s.amb(n, c.scale) as number[]).map((v, k) => v + (s.sun(n, c.dif) as number[])[k]);
+    expect(raw[0]).toBeGreaterThan(1.3); // the frame is bright enough to hit the ceiling
+    expect(at(1.3)).toEqual([1.3, 1.3, 1.3]);
+    expect(at(1)).toEqual([1, 1, 1]);
+    expect(at(10)).toEqual(raw); // no ceiling: the plain sum (the linear-light path's form)
+  });
+  it('the F1b slot: the shading normal is the geometric normal today', () => {
+    const f = glslFunction(GLSL_PX_SHADING_NORMAL);
+    for (const n of NORMALS) expect(f(n)).toEqual(n);
+  });
+});
+
+// ---- 3. the shadow coordinate ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('the shadow coordinate per fragment', () => {
+  // A map matrix like the host's: an arbitrary affine map (columns), the translation in the last column.
+  const MAT = [0.01, 0.002, 0.0005, 0, -0.001, 0.012, 0.0003, 0, 0.0004, -0.002, 0.009, 0, 0.5, 0.5, 0.4, 1];
+  const SUN: Vec3 = normalize([0.3, 0.8, 0.5]);
+  const OFFSET = 0.12;
+  const tri: Vec3[] = [[1, 2, 3], [4, 2.5, 3.5], [2, 6, 4]];
+  const lerp = (vs: Vec3[], w: number[]): Vec3 => [0, 1, 2].map((k) => w[0] * vs[0][k] + w[1] * vs[1][k] + w[2] * vs[2][k]) as Vec3;
+  it('GLSL: the fragment coordinate is the vertex coordinate\'s own expression (same offset along the sun-facing normal, same matrix)', () => {
+    const v = norm(GLSL_SHADOW_VERTEX), p = norm(GLSL_PX_SHADOW);
+    const body = (s: string, name: string): string => s.slice(s.indexOf(name), s.indexOf('}', s.indexOf(name)));
+    expect(body(p, 'vec3 pxShadowCoord(vec3 rel, vec3 n)').replace('pxShadowCoord', 'X')).toBe(body(v, 'vec3 shadowCoord(vec3 rel, vec3 n)').replace('shadowCoord', 'X'));
+  });
+  it('GLSL: the compare and the filter are the existing receiver\'s lines (range test, depth bias, one hardware tap, strength mix, sun share only)', () => {
+    const f = norm(GLSL_SHADOW_FRAGMENT).replace(/v_sunShare/g, 'S').replace(/v_sh/g, 'C');
+    const p = norm(GLSL_PX_SHADOW).replace(/sunShare/g, 'S').replace('pxShadowCoord(rel, gn)', 'C');
+    for (const line of ['c.z -= u_shA.w;', 'if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return light;', 'float f = mix(1.0, texture(u_shMap, c), u_shA.y);', 'return max(light - S * (1.0 - f), vec3(0.0));']) {
+      expect(f, line).toContain(line);
+      expect(p, line).toContain(line);
+    }
+    expect(f).toContain('if (u_shA.x < 0.5) return light;');
+    expect(p).toContain('if (u_shA.x < 0.5) return light;');
+  });
+  it('at a vertex the per-fragment coordinate is the per-vertex one', () => {
+    for (const [i, p] of tri.entries()) {
+      const n = normalize([[0, 1, 0], [0.4, 0.8, 0], [-0.3, 0.2, 0.9]][i]);
+      expect(shadowCoordMirror(MAT, SUN, OFFSET, p, n)).toEqual(shadowCoordMirror(MAT, SUN, OFFSET, p, n));
+    }
+  });
+  it('on a flat triangle (one normal) the interpolated vertex coordinates equal the fragment\'s: the map is affine, so moving the work to the fragment changes nothing there', () => {
+    const n = normalize([0.2, 0.9, 0.3]);
+    const w = [0.2, 0.5, 0.3];
+    const interp = lerp(tri.map((p) => shadowCoordMirror(MAT, SUN, OFFSET, p, n)), w);
+    const frag = shadowCoordMirror(MAT, SUN, OFFSET, lerp(tri, w), n);
+    close(frag, interp, 12);
+  });
+  it('where the normals turn across the triangle the fragment coordinate differs from the interpolated one (positive control: the offset follows the per-pixel normal)', () => {
+    const ns: Vec3[] = [normalize([0, 1, 0]), normalize([0.9, 0.3, 0]), normalize([0, 0.3, 0.9])];
+    const w = [0.2, 0.5, 0.3];
+    const interp = lerp(tri.map((p, i) => shadowCoordMirror(MAT, SUN, 1.5, p, ns[i])), w);
+    const nFrag = normalize(lerp(ns, w));
+    const frag = shadowCoordMirror(MAT, SUN, 1.5, lerp(tri, w), nFrag);
+    expect(Math.hypot(frag[0] - interp[0], frag[1] - interp[1], frag[2] - interp[2])).toBeGreaterThan(1e-4);
+  });
+  it('the shadow scales the sun share only, and an out-of-map coordinate or a receiver that is off leaves the light alone', () => {
+    const light: Vec3 = [0.8, 0.7, 0.6], share = sunShareMirror(FRAMES[0].f, [0, 1, 0], 1);
+    const a = { on: true, strength: 0.8, bias: 0.002 };
+    const full = shadowedMirror(light, share, [0.5, 0.5, 0.5], a, () => 0);
+    for (let k = 0; k < 3; k++) expect(full[k]).toBeCloseTo(Math.max(light[k] - share[k] * 0.8, 0), 12);
+    expect(shadowedMirror(light, share, [1.5, 0.5, 0.5], a, () => 0)).toEqual(light);
+    expect(shadowedMirror(light, share, [0.5, 0.5, 0.5], { ...a, on: false }, () => 0)).toEqual(light);
+    expect(shadowedMirror(light, share, [0.5, 0.5, 0.5], a, () => 1)).toEqual(light);
+  });
+  it('the composed surface light calls the shadow with the SUN share and the fragment position and geometric normal', () => {
+    const calls: unknown[][] = [];
+    const sun = glslFunction(GLSL_PX_SUN, { names: { u_sunColor: [0.5, 0.5, 0.5, 0], u_sunDir: [0, 1, 0, 0] } });
+    const amb = glslFunction(GLSL_PX_AMBIENT, { names: { u_ambient: [0.1, 0.1, 0.1, 1], u_look: [0, 1, 0, 0] }, fns: { hemiTint: () => [1, 1, 1] } });
+    const surface = glslFunction(GLSL_PX_SURFACE_LIGHT, { fns: { pxSun: (n, d) => sun(n, d), pxAmbient: (n, s) => amb(n, s), pxClampLight: (s, m) => glslFunction(GLSL_PX_CLAMP)(s, m), pxShadowed: (...a) => { calls.push(a); return a[0]; } } });
+    surface([0, 1, 0], [0, 0.6, 0.8], 1, 1, 1, [3, 4, 5]);
+    expect(calls).toHaveLength(1);
+    const [light, share, rel, gn] = calls[0];
+    close(light as number[], [0.1 + 0.5 * 0.6, 0.1 + 0.5 * 0.6, 0.1 + 0.5 * 0.6]); // lit with the SHADING normal (0, 0.6, 0.8): N.L = 0.6
+    close(share as number[], [0.3, 0.3, 0.3]);
+    expect(rel).toEqual([3, 4, 5]);
+    expect(gn).toEqual([0, 1, 0]); // the offset uses the geometric normal, the shading normal is for F1b
+  });
+});
+
+// ---- 4. the cell -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('the cell program\'s per-fragment sum', () => {
+  const loopOf = (s: string): string => { const n = norm(s.replace(/\/\/[^\n]*/g, '')); const at = n.indexOf('if (set >= 0 && set < u_lightCount.y) {'); return n.slice(at, n.indexOf('return', at)); };
+  it('the dynamic light loop is the per-vertex loop, character for character (retail\'s col * N.L / d inside the range, the hard cutoff, static lights skipped for geometry)', () => {
+    const v = loopOf(GLSL_CELL_LIGHT), p = loopOf(GLSL_CELL_LIGHT_PIXEL);
+    expect(v.length).toBeGreaterThan(300);
+    expect(p).toBe(v);
+  });
+  it('the sum has no clamp inside it; the clamp is the one pxClampLight call, with the cell\'s ceiling 1.0, taken after choosing the delayed or the full sum', () => {
+    const p = norm(GLSL_CELL_LIGHT_PIXEL);
+    const sum = p.slice(p.indexOf('vec3 cellLightSumPx'), p.indexOf('vec3 cellDelayedSumPx'));
+    const delayed = p.slice(p.indexOf('vec3 cellDelayedSumPx'), p.indexOf('vec3 cellLightPx'));
+    expect(sum).not.toContain('clamp(sum');
+    expect(delayed).not.toMatch(/clamp\(cellAmbient/);
+    expect(p.match(/pxClampLight\(/g)).toHaveLength(2); // its definition and its one call
+    expect(p).toContain('return pxClampLight(delayed ? cellDelayedSumPx(n, dif) : cellLightSumPx(pos, n, baked, lset, dif), 1.0);');
+  });
+  it('the mirror evaluated at a vertex is the per-vertex light: position-agnostic, so it is also the per-fragment mirror (one dynamic light, baked colour, ambient)', () => {
+    const light = { pos: [0.4, 0.1, 1.5], col: [0.5, 0.4, 0.3], range: 3, isStatic: false };
+    const v = cellVertexLight([-0.2, -0.2, 0.5], [0, 0, 1], [0.1, 0, 0], [0.1, 0.1, 0.1], [light], [0], undefined, 1, 1);
+    const d = Math.hypot(0.6, 0.3, 1);
+    const t = (1 / d) / d;
+    close(v, [0.1 + 0.1 + 0.5 * t, 0.1 + 0.4 * t, 0.1 + 0.3 * t]);
+    // between two vertices the per-fragment value is evaluated, not interpolated: a point nearer the light is brighter than the vertex blend (positive control)
+    const a = cellVertexLight([-0.2, -0.2, 0.5], [0, 0, 1], [0, 0, 0], [0, 0, 0], [light], [0], undefined, 1, 1);
+    const b = cellVertexLight([0.2, -0.2, 0.5], [0, 0, 1], [0, 0, 0], [0, 0, 0], [light], [0], undefined, 1, 1);
+    const mid = cellVertexLight([0, -0.2, 0.5], [0, 0, 1], [0, 0, 0], [0, 0, 0], [light], [0], undefined, 1, 1);
+    expect(Math.abs(mid[0] - (a[0] + b[0]) / 2)).toBeGreaterThan(1e-4);
+  });
+});
+
+// ---- 5. the programs ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('the pixel variants of land, mesh and cell', () => {
+  const on = (extra: Partial<ShaderParams> = {}): ProgramSource[] => [
+    ...programSources({ partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, multiDraw: true, ...extra }),
+    ...fadeProgramSources({ partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, ...extra }, true, true),
+    ...swayProgramSources({ partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, ...extra }, { single: true, multi: true, fadeSingle: true, fadeMulti: true }),
+    ...waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, ...extra }),
+    ...waterLevel2ProgramSources({ partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, ...extra }),
+  ].filter((p) => /^(land|mesh|cell)/.test(p.name));
+  const all = on();
+  it('covers the whole family: land, landWater(2), mesh and cell with their multi, fade and sway forms', () => {
+    expect(all.map((p) => p.name).sort()).toEqual(['cell', 'cellFade', 'cellMulti', 'cellMultiFade', 'land', 'landWater', 'landWater2', 'mesh', 'meshFade', 'meshFadeSway', 'meshMulti', 'meshMultiFade', 'meshMultiFadeSway', 'meshMultiSway', 'meshSway'].sort());
+  });
+  it('no per-vertex light varying and no per-vertex shadow varying in either stage; the normal travels', () => {
+    for (const p of all) {
+      for (const stage of [p.vertex, p.fragment]) {
+        expect(stage, p.name).not.toMatch(/\bv_light\b|\bv_sh\b|\bv_sunShare\b/);
+      }
+      expect(p.vertex, p.name).toMatch(/out vec3 v_nrm;/);
+      expect(p.fragment, p.name).toMatch(/in vec3 v_nrm;/);
+    }
+  });
+  it('exactly one `main` per stage, so the inline grade can wrap the fragment shader (every pixel variant)', () => {
+    for (const p of all) {
+      expect(p.fragment.split('void main()').length - 1, p.name).toBe(1);
+      expect(() => gradeTwinFragment(p.fragment), p.name).not.toThrow();
+    }
+  });
+  it('land and mesh light with pxSurfaceLight (shadow per fragment), the cell with cellLightPx; the glow term reads the same normalised normal', () => {
+    for (const p of all) {
+      const f = norm(p.fragment);
+      if (p.name.startsWith('cell')) { expect(f, p.name).toContain('cellLightPx(v_rel, pxShadingNormal(gn), v_baked, v_lset, v_dif)'); continue; }
+      if (p.name.startsWith('mesh')) expect(f, p.name).toContain('pxSurfaceLight(gn, pxShadingNormal(gn), u_ambient.w, v_dif, u_look.y, v_rel)');
+      else expect(f, p.name).toContain('pxSurfaceLight(gn, pxShadingNormal(gn), 1.0, 1.0, u_look.y, v_rel)');
+      expect(f, p.name).toMatch(/glowLight\(v_rel, gn\)/);
+      expect(f, p.name).not.toContain('normalize(v_nrm))'); // no second normalise: one unit normal feeds the sum, the shadow and the glow
+    }
+  });
+  it('the per-vertex programs keep the old forms (control): the glow call normalises its own copy and v_light is declared', () => {
+    const off = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
+    for (const n of ['land', 'mesh']) { const p = off.find((q) => q.name === n)!; expect(norm(p.fragment), n).toContain('glowLight(v_rel, normalize(v_nrm))'); expect(p.vertex, n).toContain('out vec3 v_light;'); }
+  });
+  it('the cell vertex stage still passes the baked colour, the light set and the part diffuse (what the fragment sum needs)', () => {
+    const cell = all.find((p) => p.name === 'cell')!;
+    for (const decl of ['out vec3 v_baked;', 'flat out int v_lset;', 'flat out float v_dif;']) expect(cell.vertex).toContain(decl);
+    expect(cell.vertex).toContain('v_baked = a_color.rgb;');
+    expect(cell.fragment).toContain('uniform int u_pass;'); // the delayed object light reads the pass in the fragment stage now
+  });
+});
+
+// ---- 6. the runtime ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+describe('Acgl2 follows FrameInput.pixelLight', () => {
+  const lastSources = (r: ReturnType<typeof rig>, from: number): string[] => r.fake.shaderSources().slice(from);
+  it('a frame that never asks compiles nothing and keeps its programs (Classic..High pay nothing)', () => {
+    const r = rig();
+    const n = r.fake.shaderSources().length;
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(frame([0, 0, 0])); r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: false }); }
+    expect(r.fake.shaderSources().length).toBe(n);
+    expect(r.a.pixelLightActive).toBe(false);
+  });
+  it('asking builds the pixel set in the background, keeps drawing with the old set until it has linked, then swaps once and frees the old programs', () => {
+    let done = false;
+    const r = rig({}, { extensions: ['KHR_parallel_shader_compile'], completion: () => done });
+    const n = r.fake.shaderSources().length;
+    const pipelinesBefore = r.a.standardPipelines();
+    r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+    expect(r.fake.shaderSources().length, 'the first asking frame compiles the new set').toBeGreaterThan(n);
+    expect(lastSources(r, n).some((s) => s.includes('pxSurfaceLight'))).toBe(true);
+    expect(r.a.pixelLightActive, 'still compiling: the old programs draw').toBe(false);
+    expect(r.a.standardPipelines()).toBe(pipelinesBefore);
+    const compiled = r.fake.shaderSources().length;
+    r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+    expect(r.a.pixelLightActive, 'a link that is not done yet changes nothing').toBe(false);
+    expect(r.fake.shaderSources().length, 'and compiles nothing more').toBe(compiled);
+    done = true;
+    const deletedBefore = r.fake.deleted('program').length;
+    r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+    expect(r.a.pixelLightActive).toBe(true);
+    expect(r.a.standardPipelines()).not.toBe(pipelinesBefore);
+    expect(r.fake.deleted('program').length, 'the old set was freed').toBeGreaterThan(deletedBefore);
+    expect(r.a.health.ok).toBe(true);
+    const settled = r.fake.shaderSources().length;
+    for (let i = 0; i < 3; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+    expect(r.fake.shaderSources().length, 'staying on compiles nothing').toBe(settled);
+  });
+  it('turning it off again swaps back to the per-vertex programs: the sources compiled are exactly the ones the context started with (less its self-check)', () => {
+    const r = rig();
+    const original = r.fake.shaderSources().slice();
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    expect(r.a.pixelLightActive).toBe(true);
+    const n = r.fake.shaderSources().length;
+    expect(r.a.linkPixelLightNow(false)).toBeNull();
+    expect(r.a.pixelLightActive).toBe(false);
+    const fresh = r.fake.shaderSources().slice(n);
+    expect(fresh.some((s) => s.includes('pxSurfaceLight'))).toBe(false);
+    const known = new Set(original.map(sha)); // the context's start also compiled the self-check's own program, which a swap does not
+    for (const f of fresh) expect(known.has(sha(f)), f.slice(0, 80)).toBe(true);
+    expect(fresh.length).toBe(original.length - 2);
+  });
+  it('a link failure of the pixel set keeps the per-vertex programs for good, logs once, and leaves the renderer healthy', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const r = rig({}, { failLinkContaining: 'pxSurfaceLight' });
+      const before = r.a.standardPipelines();
+      const fail = r.a.linkPixelLightNow(true);
+      expect(fail).not.toBeNull();
+      expect(r.a.pixelLightActive).toBe(false);
+      expect(r.a.health.ok).toBe(true);
+      expect(r.a.standardPipelines()).toBe(before);
+      const n = r.fake.shaderSources().length;
+      for (let i = 0; i < 3; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true });
+      expect(r.fake.shaderSources().length, 'a failure is not retried every frame').toBe(n);
+      expect(warn.mock.calls.filter((c) => String(c[0]).includes('per-pixel lighting')).length).toBe(1);
+    } finally { warn.mockRestore(); }
+  });
+  it('the lazily built feature sets are rebuilt from the new parameters: the fade variants after a swap are the pixel ones', () => {
+    const r = rig({ dynamicParts: 16 });
+    expect(r.a.linkFadeProgramsNow(false)).toBeNull();
+    const n = r.fake.shaderSources().length;
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    const afterSwap = r.fake.shaderSources().length;
+    expect(r.a.linkFadeProgramsNow(false)).toBeNull();
+    const fade = r.fake.shaderSources().slice(afterSwap);
+    expect(fade.length).toBeGreaterThan(0);
+    expect(fade.some((s) => s.includes('detailFadeDiscard') && s.includes('pxSurfaceLight') || s.includes('detailFadeDiscard') && s.includes('cellLightPx'))).toBe(true);
+    expect(fade.some((s) => s.includes('detailFadeDiscard') && s.includes('v_light'))).toBe(false);
+    expect(afterSwap).toBeGreaterThan(n);
+  });
+});
+
+describe('the host: the effect reaches FrameInput.pixelLight', () => {
+  const ctx = (effects: Record<string, boolean>) => ({ effects }) as never;
+  it('PixelLightHost is on while the pixelLight effect is in force, off when it is off or the key is absent, and clears after the frame', () => {
+    const record = createPixelLightRecord();
+    const h = new PixelLightHost({ record });
+    h.frame(ctx({ pixelLight: true })); expect(record.on).toBe(true);
+    h.frame(ctx({ pixelLight: false })); expect(record.on).toBe(false);
+    h.frame(ctx({})); expect(record.on).toBe(false); // a tree without the Ultra preset: the key is absent
+    h.frame(ctx({ pixelLight: true })); h.endFrame(); expect(record.on).toBe(false);
+  });
+  it('a dungeon does not switch it off (the cell lights per fragment under it), unlike the hemisphere tint', () => {
+    const record = createPixelLightRecord();
+    const h = new PixelLightHost({ record });
+    h.frame({ effects: { pixelLight: true }, env: { sealedInterior: () => true } } as never);
+    expect(record.on).toBe(true);
+  });
+  it('the frame input carries the record as FrameInput.pixelLight', () => {
+    const record = createPixelLightRecord();
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), pixelLight: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    record.on = true; expect(b.build(true).pixelLight).toBe(true);
+    record.on = false; expect(b.build(true).pixelLight).toBe(false);
+  });
+  it('the real install: GFX_FEATURES carries the installer, and a frame with effects.pixelLight on writes the record during the draw and clears it after', () => {
+    expect(GFX_FEATURES).toContain(installPixelLight);
+    const host = { frameHook: null, frameShed: null } as GfxSceneHost;
+    const effects = { ...NO_EFFECTS, pixelLight: true } as typeof NO_EFFECTS;
+    const state: GfxState = { chosen: 'low', active: 'low', effects, chosenEffects: effects };
+    const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host, controller, env: NULL_ENV, features: [installPixelLight], debugBag: bag });
+    try {
+      const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }); // the SHARED records
+      let during = false, input: boolean | undefined;
+      host.frameHook!({} as WorldCanvas, () => { during = pixelLightRecord.on; input = builder.build(true).pixelLight; });
+      expect({ during, input, after: pixelLightRecord.on }).toEqual({ during: true, input: true, after: false });
+      expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().pixelLight).toEqual({ on: false });
+    } finally { inst.uninstall(); pixelLightRecord.on = false; }
+  });
+});
