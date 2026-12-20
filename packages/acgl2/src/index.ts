@@ -246,6 +246,12 @@ export interface FrameInput {
    * only outdoors: a sealed interior (cell frame mode 2) is 1 whatever this says, and the cell program never reads it. Luminous surfaces keep 1.0. 1 (retail) when omitted or below 1.
    */
   hdrCeiling?: number;
+  /**
+   * Ultra's linear light (U1, shaders/linearLight.ts): this frame draws into a LINEAR float scene target (RGBA16F) that the grade stage encodes for the display. The HOST sets it, only while the post chain
+   * really built that target (`PostChain.linearActive`, frame.ts) and never together with `gradeInline`; it also sets `outputSrgb` false for the frame. Changing it from the last frame switches the
+   * colour arrays to SRGB8_ALPHA8 (or back) and recompiles the programs (`Acgl2.setLinearLight`), once. Absent or false: today's gamma-space frame, byte for byte.
+   */
+  linearLight?: boolean;
   /** The colour grade runs inside the programs (the frame has no scene target for it): `PostChain.gradeInline()`, set by the frame. */
   gradeInline?: boolean;
   /** The drawing buffer's size, for the inline grade's vignette. */
@@ -541,7 +547,13 @@ export class Acgl2 {
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The params the programs are built with outside linear light (`shaderParams` while it is off). */
+  private baseParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
+  /** The space the colour arrays are in NOW, and the one they return to when linear light goes off (the `acgl2filter=linear` measurement mode keeps 'linear'). */
   private filterSpace: FilterSpace = 'gamma';
+  private baseSpace: FilterSpace = 'gamma';
+  /** Ultra's linear light is in force (`setLinearLight`). */
+  private linearOn = false;
   private multiBuilt = false;
   /** V4: the fade variants of the mesh / cell programs (plain pair, gl_DrawID pair) are compiled the first time a frame asks for the fade, so Classic never links them. */
   private fadeSingleBuilt = false;
@@ -616,7 +628,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
-    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => this.post.linearLight)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -629,7 +641,9 @@ export class Acgl2 {
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'detail']: Acgl2[K] };
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
+    this.baseSpace = this.filterSpace;
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
+    this.baseParams = this.shaderParams;
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -1623,6 +1637,7 @@ export class Acgl2 {
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    this.setLinearLight(f.linearLight === true); // U1: before anything reads the programs; a compare unless the answer changed
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
@@ -2316,6 +2331,39 @@ export class Acgl2 {
     this.viewports?.contextLost();
     this.cache.invalidate();
     this.executor.reset();
+  }
+
+  /** Ultra's linear light is in force (the last `setLinearLight`). */
+  get linearLight(): boolean { return this.linearOn; }
+
+  /**
+   * Ultra's linear light (U1): switch the colour pipeline between display space (retail, Classic..High) and linear light. Called by `beginFrame` with `FrameInput.linearLight`, so it runs on the
+   * frame that changes the answer and costs nothing on any other (a compare). Turning it on: the model, building, env-cell and terrain colour arrays become SRGB8_ALPHA8 with linear-averaged
+   * mip chains (TextureArrays.setFilterSpace: a full re-upload at the next flush), and the program family is recompiled from `ShaderParams.linearLight` (the lit programs take the linear colour path,
+   * shaders/linearLight.ts). Turning it off undoes both. The late program sets (detail fade, foliage sway, water) are dropped and built again from the new params the next time a frame asks. The
+   * standard programs link at the next `standardPipelines()` (which blocks on the link, like any first frame). The frames in between are the caller's: the host draws none with the wrong target.
+   */
+  setLinearLight(on: boolean): void {
+    if (on === this.linearOn || !this.programs || !this.textures || !this.healthState.ok) return;
+    this.linearOn = on;
+    const space: FilterSpace = on ? 'linear' : this.baseSpace;
+    this.filterSpace = space;
+    this.shaderParams = on ? { ...this.baseParams, linearTex: false, linearLight: true } : this.baseParams;
+    this.textures.setFilterSpace(space);
+    this.terrainArrays?.terr.setFilterSpace(space);
+    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.programFailure = null;
+    this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++; // the twins die with their sets; the host re-arms the inline grade when the epoch moves
+    const old: Array<ProgramSet | null> = [this.programs, this.fadeSet, this.swaySet, this.waterProgs, this.water2Progs];
+    this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterPipe = null; this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null;
+    this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null;
+    this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null;
+    const mutable = this as { -readonly [K in 'programs']: Acgl2[K] };
+    mutable.programs = new ProgramSet(this.gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    for (const s of old) s?.dispose(); // after the new family is started: a deleted program that is still current is released by `dispose`
+    this.cache.invalidate();
+    this.executor.reset();
+    this.shadowPass?.invalidate();
   }
 
   /** Forget our GL state shadow: call after anything else (three.js) touched the context. */

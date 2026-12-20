@@ -1,4 +1,5 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
+import { GRADE_HDR_CEILING } from '@ac/world-geom/records/grade.js';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
 import { gradeDrawn, gradeDrawnSeen, gradeFrames, type GradeFrameMode } from './gradeState.js';
 
@@ -106,8 +107,15 @@ export interface Acgl2FrameDeps {
 }
 
 const CLEAR_RGB = new Float32Array(3);
+/** The same clear colour decoded to linear light: what an Ultra linear-light scene target is cleared to (U1). */
+const CLEAR_LINEAR = new Float32Array(3);
 /** The post chain's scene target as the passes see it (one reused object; written once a frame). */
 const SCENE: DrawTarget = { framebuffer: null, width: 0, height: 0 };
+
+/** The sRGB decode (display to linear) of a component, continued above 1 by the same power law (what the shaders' `acSRGBToLinear` does). */
+export function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
 
 /** The sRGB transfer of a linear component (three's `LinearToSRGB`, what `Color.getRGB(.., SRGBColorSpace)` applies per channel). */
 export function linearToSrgb(c: number): number {
@@ -233,7 +241,19 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // every later frame, and the grade could never be switched off.
     if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
-    clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
+    // U1: Ultra's linear light. Only a frame the chain really built a float scene target for (and whose grade stage encodes it) is linear: it is cleared to the fog colour decoded to linear, the programs write linear
+    // colour (outputSrgb false) and the light ceiling is the linear one. A frame the chain could not give that target (no EXT_color_buffer_float, a refused target, a failed link) keeps the gamma path and the
+    // retail HDR ceiling: the chain logged why once.
+    const linear = post !== null && post.linearActive?.() === true;
+    if (input) {
+      input.linearLight = linear;
+      if (linear) input.outputSrgb = false;
+      else if (input.hdrCeiling !== undefined && input.hdrCeiling > GRADE_HDR_CEILING) input.hdrCeiling = GRADE_HDR_CEILING;
+    }
+    const clear = clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true);
+    let clearOut = clear;
+    if (linear) { CLEAR_LINEAR[0] = srgbToLinear(clear[0]); CLEAR_LINEAR[1] = srgbToLinear(clear[1]); CLEAR_LINEAR[2] = srgbToLinear(clear[2]); clearOut = CLEAR_LINEAR; }
+    clearTarget(world.getContext(), scene.framebuffer, width, height, clearOut);
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
     phase = null;
     if (!acgl2 || !input) { finished = true; return { frameMs }; }

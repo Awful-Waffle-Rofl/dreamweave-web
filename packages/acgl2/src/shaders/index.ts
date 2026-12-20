@@ -14,6 +14,7 @@ import { shadowFragment, shadowVertex } from './shadow.js';
 import { skyFragment, skyVertex } from './sky.js';
 import { skyGradientFragment, skyGradientVertex } from './skyGradient.js';
 import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVertex } from './skyVeil.js';
+import { linearizeProgram } from './linearLight.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
@@ -28,6 +29,14 @@ export interface ProgramSource {
 
 /** Sources for the program family. The `*Multi` variants (gl_DrawID) are only included when `p.multiDraw` is set. */
 export function programSources(p: ShaderParams): ProgramSource[] {
+  const out = plainProgramSources(p);
+  return p.linearLight === true ? out.map(linearizeProgram) : out;
+}
+
+/** The display-space programs (sky, water) sample the SRGB arrays under linear light and encode the texel again, as the `acgl2filter=linear` measurement mode does. */
+function gammaProgramParams(p: ShaderParams): ShaderParams { return p.linearLight === true ? { ...p, linearTex: true, linearLight: false } : p; }
+
+function plainProgramSources(p: ShaderParams): ProgramSource[] {
   const base: ShaderParams = { ...p, multiDraw: false };
   const out: ProgramSource[] = [
     { name: 'land', vertex: landVertex(base), fragment: landFragment(base) },
@@ -36,7 +45,7 @@ export function programSources(p: ShaderParams): ProgramSource[] {
     { name: 'shadow', vertex: shadowVertex(base), fragment: shadowFragment(base) },
     { name: 'cell', vertex: cellVertex(base), fragment: cellFragment(base) },
     { name: 'particle', vertex: particleVertex(base), fragment: particleFragment(base) },
-    { name: 'sky', vertex: skyVertex(base), fragment: skyFragment(base) },
+    { name: 'sky', vertex: skyVertex(gammaProgramParams(base)), fragment: skyFragment(gammaProgramParams(base)) },
     { name: 'horizon', vertex: horizonVertex(), fragment: horizonFragment() },
     { name: 'marker', vertex: markerVertex(), fragment: markerFragment() },
     { name: 'contact', vertex: contactVertex(), fragment: contactFragment() },
@@ -50,6 +59,11 @@ export function programSources(p: ShaderParams): ProgramSource[] {
 
 /** Just the gl_DrawID variants (compiled lazily by Acgl2 when multidraw is switched on). */
 export function multiProgramSources(p: ShaderParams): ProgramSource[] {
+  const out = plainMultiProgramSources(p);
+  return p.linearLight === true ? out.map(linearizeProgram) : out;
+}
+
+function plainMultiProgramSources(p: ShaderParams): ProgramSource[] {
   const m: ShaderParams = { ...p, multiDraw: true };
   return [
     { name: 'meshMulti', vertex: meshVertex(m), fragment: meshFragment(m) },
@@ -64,6 +78,11 @@ export function multiProgramSources(p: ShaderParams): ProgramSource[] {
  * a frame asks for the fade (Classic never links them). `single` is the plain-draw pair, `multi` the gl_DrawID pair.
  */
 export function fadeProgramSources(p: ShaderParams, single: boolean, multi: boolean): ProgramSource[] {
+  const out = plainFadeProgramSources(p, single, multi);
+  return p.linearLight === true ? out.map(linearizeProgram) : out;
+}
+
+function plainFadeProgramSources(p: ShaderParams, single: boolean, multi: boolean): ProgramSource[] {
   const out: ProgramSource[] = [];
   if (single) {
     const f: ShaderParams = { ...p, multiDraw: false, fade: true };
@@ -94,6 +113,11 @@ export interface SwayWant {
  * (Classic) runs today's programs unchanged. The fade+sway pair is built only when the detail fade is also wanted.
  */
 export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[] {
+  const out = plainSwayProgramSources(p, w);
+  return p.linearLight === true ? out.map(linearizeProgram) : out;
+}
+
+function plainSwayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[] {
   const out: ProgramSource[] = [];
   if (w.single) {
     const s: ShaderParams = { ...p, multiDraw: false, sway: true };
@@ -119,7 +143,7 @@ export function swayProgramSources(p: ShaderParams, w: SwayWant): ProgramSource[
  * failure costs the water and not the world; never part of `programSources`, so a frame without water has the programs it always had.
  */
 export function waterProgramSources(p: ShaderParams): ProgramSource[] {
-  const w: ShaderParams = { ...p, multiDraw: false, water: true };
+  const w: ShaderParams = { ...gammaProgramParams(p), multiDraw: false, water: true };
   return [{ name: 'landWater', vertex: landVertex(w), fragment: landFragment(w) }];
 }
 
@@ -128,7 +152,7 @@ export function waterProgramSources(p: ShaderParams): ProgramSource[] {
  * so a link failure here costs the level 2 look (the level 1 water keeps drawing) and a level 1 frame compiles nothing extra.
  */
 export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
-  const w: ShaderParams = { ...p, multiDraw: false, water: true, waterLevel2: true };
+  const w: ShaderParams = { ...gammaProgramParams(p), multiDraw: false, water: true, waterLevel2: true };
   return [{ name: 'landWater2', vertex: landVertex(w), fragment: landFragment(w) }];
 }
 

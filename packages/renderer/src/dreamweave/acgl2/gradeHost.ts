@@ -7,7 +7,7 @@
  * (look/hdr.ts:21 at 95ea11c5): `grade` on and the viewer not in a sealed interior (cells keep retail's 1.0), 1.3 then, else 1. It replaces that build's two three pieces (the
  * composite stage and the HDR shader step), deleted with the three world draw. The frame (frame.ts) lowers the ceiling to 1 for a frame whose scene target is not float.
  */
-import { GRADE_HDR_CEILING, gradeRecord, type GradeRecord } from '@ac/world-geom/records/grade.js';
+import { GRADE_HDR_CEILING, GRADE_LINEAR_CEILING, gradeRecord, type GradeRecord } from '@ac/world-geom/records/grade.js';
 import { gradeDrawn, gradeDrawnSeen, gradeFrames } from './gradeState.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
@@ -28,11 +28,13 @@ export class GradeHost {
   frame(ctx: Pick<GfxFrameContext, 'effects' | 'env'>): void {
     const on = ctx.effects.grade;
     this.record.on = on;
-    this.record.hdrCeiling = on && !ctx.env.sealedInterior() ? GRADE_HDR_CEILING : 1;
+    const linear = ctx.effects.linearLight === true;
+    this.record.hdrCeiling = (on || linear) && !ctx.env.sealedInterior() ? (linear ? GRADE_LINEAR_CEILING : GRADE_HDR_CEILING) : 1;
+    this.record.linear = linear; // U1: the chain decides whether the frame really is linear (a float scene target); the frame lifts the ceiling then (frame.ts)
   }
 
   /** The frame hook's `after`: the frame is spent. */
-  endFrame(): void { this.record.on = false; this.record.hdrCeiling = 1; }
+  endFrame(): void { this.record.on = false; this.record.hdrCeiling = 1; this.record.linear = false; }
 }
 
 export const installGrade: GfxFeatureInstaller = (rt) => {
