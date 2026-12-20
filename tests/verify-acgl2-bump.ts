@@ -325,6 +325,18 @@ describe('the bump programs', () => {
       for (const name of ['mesh', 'cell']) expect(norm(frag(programSources(p), name))).toContain('textureGrad(u_tex, vec3(v_uv + vec2(be.x, 0.0), s0.y), gx, gy)');
     }
   });
+  it('the generated mesh and cell text takes the lod, the tap step and the height gradient through the shared functions, per axis (whitespace-tolerant pins on the shader text)', () => {
+    for (const p of [P_PX, P_BOTH]) for (const name of ['mesh', 'cell']) {
+      const f = norm(frag(programSources(p), name));
+      for (const want of [
+        'bpLod(length(gx * sz), length(gy * sz))',
+        'bpTapStep(lod, sz.x)', 'bpTapStep(lod, sz.y)',
+        'bpHeightGrad(l0, lu, be.x, bk)', 'bpHeightGrad(l0, lv, be.y, bk)',
+      ]) expect(f, `${name} ${want}`).toContain(want);
+      expect(count(f, /bpTapStep\(lod,/g), name).toBe(2);
+      expect(count(f, /bpHeightGrad\(l0,/g), name).toBe(2);
+    }
+  });
   it('the tap block comes BEFORE the first discard and the fade discard (every derivative is taken in uniform flow), and runs only for the opaque pass of a non-emissive surface', () => {
     for (const list of lists(P_BOTH)) for (const name of ['mesh', 'meshMulti', 'meshFade', 'meshSway', 'cell', 'cellFade']) {
       const f = list.find((x) => x.name === name)?.fragment;

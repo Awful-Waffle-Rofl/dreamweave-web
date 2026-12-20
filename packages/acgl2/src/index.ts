@@ -932,10 +932,7 @@ export class Acgl2 {
     return null;
   }
 
-  /**
-   * F1a: the standard set was built with the per-pixel lighting (at install with `Acgl2Init.pixelLight`, or again after a context restore) and did not link. Latch the failure, drop `pixelLight` from the parameters and build the per-vertex
-   * set in its place, so the look is lost and the world is not (a bad driver must not turn one effect into a dead renderer). Returns true when a replacement set was started (the caller resolves it).
-   */
+  /** F1b: the bump set (per-pixel lighting plus the bump and specular) did not link. Latch the failure and rebuild with only `bump` dropped, so the per-pixel lighting stays; a second failure falls to `pixelLightFallback`. Returns true when a replacement set was started. */
   private bumpFallback(fail: string): boolean {
     if (!this.programs) return false;
     this.bumpFailure = fail;
@@ -949,6 +946,10 @@ export class Acgl2 {
     return true;
   }
 
+  /**
+   * F1a: the standard set was built with the per-pixel lighting (at install with `Acgl2Init.pixelLight`, or again after a context restore) and did not link. Latch the failure, drop `pixelLight` from the parameters and build the per-vertex
+   * set in its place, so the look is lost and the world is not (a bad driver must not turn one effect into a dead renderer). Returns true when a replacement set was started (the caller resolves it).
+   */
   private pixelLightFallback(fail: string): boolean {
     if (!this.programs) return false;
     this.pixelLightFailure = fail;
