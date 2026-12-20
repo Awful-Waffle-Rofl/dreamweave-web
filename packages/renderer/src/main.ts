@@ -316,7 +316,7 @@ import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
-import { AgentRouteOverlay, agentRouteOnBySearch, type RouteViewCtx } from './dreamweave/autoplay/AgentRouteOverlay.js';
+import { AgentRouteOverlay, agentRouteStartsOn, type RouteViewCtx } from './dreamweave/autoplay/AgentRouteOverlay.js';
 import { createApSpans } from './dreamweave/autoplay/apSpans.js';
 import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
@@ -20355,7 +20355,8 @@ async function main() {
       if (DW_AGENT_BUILD && exposeApi) {
         document.documentElement.dataset.dwAgentApi = 'exposed';
         // Auto Play P3 F28: the planned-route overlay is on in the agent test bundle (the playtest runs watched live); `?agentRoute=0` starts it off, `__acAgent.walkRoute.setEnabled(false)` turns it off later.
-        agentApi.walkRoute.setEnabled(agentRouteOnBySearch(window.location.search));
+        agentApi.walkRoute.setEnabled(agentRouteStartsOn(DW_AGENT_BUILD, window.location.search));
+        document.documentElement.dataset.dwAgentRoute = agentApi.walkRoute.enabled ? 'on' : 'off';
         const agentSurface = agentApi.surface();
         // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
         agentSurface.travel = makeAgentTravel({
@@ -22252,13 +22253,15 @@ async function main() {
   }
   // Auto Play P3 F28: the agent walker's planned route (dreamweave/autoplay/AgentRouteOverlay.ts), read from the walker's tracker (agent/walkRoute.ts). The tracker is switched on only in the
   // agent test bundle (see the DW_AGENT_BUILD branch of startAgentImplCore), so a player bundle draws nothing; laid out at most four times a second, emitted every drawn frame.
-  const agentRoute = new AgentRouteOverlay(markerRecord);
+  // Built only in the agent test bundle: DW_AGENT_BUILD is a folded constant, so a player bundle carries neither the overlay nor its per-frame call.
+  const agentRoute = DW_AGENT_BUILD ? new AgentRouteOverlay(markerRecord) : null;
   let agentRouteAt = -Infinity;
   const agentRouteCtx: RouteViewCtx = {
     inDungeon: false, lbX: 0, lbY: 0, offX: 0, offY: 0, feetY: 0, viewX: 0, viewY: 0, viewZ: 0,
     groundY: (x, z) => (agentRouteCtx.inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
   };
   function updateAgentRoute(now: number): void {
+    if (!DW_AGENT_BUILD || !agentRoute) return;
     const tracker = autoPlayRuntime?.agent.walkRoute;
     if (!tracker || !tracker.enabled) { if (agentRoute.count) agentRoute.clear(); return; }
     if (now - agentRouteAt >= 250) {
@@ -22378,7 +22381,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); updateAgentRoute(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
     updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
@@ -24064,7 +24067,7 @@ async function main() {
       dbg.navProbeStats = () => ({ ...navProbeStats });
       /** `acDebug.agentRoute(true | false)` switches the agent walker's route overlay (no argument: read); it draws only while the agent walks, and only where the agent API runs. */
       dbg.agentRoute = (on?: boolean) => {
-        const t = autoPlayRuntime?.agent.walkRoute;
+        const t = DW_AGENT_BUILD ? autoPlayRuntime?.agent.walkRoute : null;
         if (!t) return null;
         if (typeof on === 'boolean') t.setEnabled(on);
         return t.enabled;

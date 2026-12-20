@@ -10,11 +10,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
-import { WALK_ROUTE_LANDINGS_KEPT, WalkRouteTracker, type WalkRouteSnapshot } from '../packages/renderer/src/agent/walkRoute.ts';
+import { WALK_ROUTE_LANDINGS_KEPT, WALK_ROUTE_MAX_AHEAD_M, WalkRouteTracker, type WalkRouteSnapshot } from '../packages/renderer/src/agent/walkRoute.ts';
 import type { NavStep } from '../packages/renderer/src/agent/navPlanner.ts';
 import type { JumpSpec } from '../packages/renderer/src/agent/jumpPlan.ts';
 import {
-  AgentRouteOverlay, ROUTE_ARC_DOTS, ROUTE_COLORS, ROUTE_DOT_SPACING_M, ROUTE_MAX_MARKS, RouteMark, agentRouteOnBySearch, type RouteViewCtx,
+  AgentRouteOverlay, ROUTE_ARC_DOTS, ROUTE_COLORS, ROUTE_DOT_SPACING_M, ROUTE_MAX_MARKS, RouteMark, agentRouteStartsOn, type RouteViewCtx,
 } from '../packages/renderer/src/dreamweave/autoplay/AgentRouteOverlay.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -169,7 +169,30 @@ describe('WalkRouteTracker (what the walker plans, as data)', () => {
   it('the line ahead stops growing past its length cap (a goal a kilometre off is not drawn all the way)', () => {
     const { t, token } = started();
     t.observe(token, [], [{ x: 0, y: 100, z: 5 }, { x: 0, y: 200, z: 5 }, { x: 0, y: 300, z: 5 }], { x: 0, y: 1000, z: 5 });
-    expect(t.snapshot().segments.length).toBeLessThan(4);
+    const s = t.snapshot();
+    expect(s.segments.length).toBeLessThan(4);
+    // The line is clipped where it hits the cap, and the cut is named so the overlay can end it with a marker.
+    expect(s.aheadEnd).not.toBeNull();
+    expect(s.aheadEnd!.x).toBeCloseTo(0);
+    expect(s.aheadEnd!.y).toBeCloseTo(WALK_ROUTE_MAX_AHEAD_M, 3);
+    expect(s.segments.at(-1)!.b).toEqual(s.aheadEnd);
+  });
+
+  it('a line that reaches the goal inside the cap has no cut', () => {
+    const { t, token } = started();
+    t.observe(token, [], [{ x: 0, y: 40, z: 5 }], { x: 0, y: 80, z: 5 });
+    expect(t.snapshot().aheadEnd).toBeNull();
+  });
+
+  it('a walk whose goal is null but is flagged a portal does not rebuild the snapshot every tick', () => {
+    const { t, token } = started();
+    const legs: NavStep[] = [walkLeg(10, 0)], route: never[] = [];
+    t.observe(token, legs, route, null, true);
+    const a = t.snapshot();
+    t.observe(token, legs, route, null, true);
+    t.observe(token, legs, route, null, true);
+    expect(t.snapshot()).toBe(a);
+    expect(a.portals).toHaveLength(0);
   });
 
   it('a portal the walk enters is its own list', () => {
@@ -326,6 +349,39 @@ describe('AgentRouteOverlay (what is drawn)', () => {
     expect(o.placeAt(offAt).z).toBeCloseTo(2);
   });
 
+  it('a straight leg (no searched legs) lays out the line ahead in its own colour: no Walk dots, some Ahead dots, dimmer than a searched path', () => {
+    const { t, token } = started();
+    t.observe(token, [], [{ x: 0, y: 10, z: 5 }], { x: 0, y: 30, z: 5 });
+    const a = laid(t);
+    expect(a.o.countOf(RouteMark.Walk)).toBe(0);
+    expect(a.o.countOf(RouteMark.Ahead)).toBeGreaterThan(0);
+    expect(a.o.countOf(RouteMark.AheadEnd)).toBe(0);
+    const list = a.items();
+    const ahead = list.find((_, i) => a.o.kindAt(i) === RouteMark.Ahead)!;
+    const c = ROUTE_COLORS[RouteMark.Ahead];
+    expect([ahead.r, ahead.g, ahead.b]).toEqual([c[0], c[1], c[2]]);
+    expect(ROUTE_COLORS[RouteMark.Ahead]).not.toEqual(ROUTE_COLORS[RouteMark.Walk]);
+    expect(ROUTE_COLORS[RouteMark.Ahead]).not.toEqual(ROUTE_COLORS[RouteMark.Doorway]);
+    // Searched legs lead: the same route with a leg draws Walk dots for the leg and Ahead dots only beyond it.
+    t.observe(token, [walkLeg(0, 10)], [{ x: 0, y: 10, z: 5 }], { x: 0, y: 30, z: 5 });
+    a.o.update(t.snapshot(), outdoors());
+    expect(a.o.countOf(RouteMark.Walk)).toBeGreaterThan(0);
+    expect(a.o.countOf(RouteMark.Ahead)).toBeGreaterThan(0);
+    const walk = a.items().find((_, i) => a.o.kindAt(i) === RouteMark.Walk)!;
+    const ah = a.items().find((_, i) => a.o.kindAt(i) === RouteMark.Ahead)!;
+    expect(ah.a).toBeLessThan(walk.a);
+  });
+
+  it('the line ahead ends with a marker where it was cut', () => {
+    const { t, token } = started();
+    t.observe(token, [], [{ x: 0, y: 100, z: 5 }, { x: 0, y: 300, z: 5 }], { x: 0, y: 900, z: 5 });
+    const { o } = laid(t);
+    expect(o.countOf(RouteMark.AheadEnd)).toBe(1);
+    let at = -1; for (let i = 0; i < o.count; i++) if (o.kindAt(i) === RouteMark.AheadEnd) at = i;
+    expect(o.placeAt(at).z).toBeCloseTo(WALK_ROUTE_MAX_AHEAD_M, 3);
+    expect(ROUTE_COLORS[RouteMark.AheadEnd]).toEqual(ROUTE_COLORS[RouteMark.Ahead]);
+  });
+
   it('the arc rises between the take-off and the landing and comes back down', () => {
     const { t, token } = started();
     const j = spec([10, 0, 5], [20, 0, 5], 1);
@@ -407,11 +463,117 @@ describe('AgentRouteOverlay (what is drawn)', () => {
   });
 });
 
-describe('the switch\'s starting state in the agent test bundle', () => {
-  it('is on, unless the page says ?agentRoute=0 (or off, false, no)', () => {
-    expect(agentRouteOnBySearch('')).toBe(true);
-    expect(agentRouteOnBySearch('?foo=1')).toBe(true);
-    expect(agentRouteOnBySearch('?agentRoute=1')).toBe(true);
-    for (const v of ['0', 'off', 'FALSE', 'no']) expect(agentRouteOnBySearch(`?x=1&agentRoute=${v}`)).toBe(false);
+describe('the switch\'s starting state', () => {
+  it('in the agent test bundle it is on, unless the page says ?agentRoute=0 (or off, false, no)', () => {
+    expect(agentRouteStartsOn(true, '')).toBe(true);
+    expect(agentRouteStartsOn(true, '?foo=1')).toBe(true);
+    expect(agentRouteStartsOn(true, '?agentRoute=1')).toBe(true);
+    for (const v of ['0', 'off', 'FALSE', 'no']) expect(agentRouteStartsOn(true, `?x=1&agentRoute=${v}`)).toBe(false);
+  });
+  it('in any other bundle it is off, whatever the page says', () => {
+    expect(agentRouteStartsOn(false, '')).toBe(false);
+    expect(agentRouteStartsOn(false, '?agentRoute=1')).toBe(false);
+    expect(agentRouteStartsOn(false, '?agentRoute=on')).toBe(false);
+  });
+});
+
+describe('the route mirror never changes or ends a walk (a gap jumped on a fake host, simulated clock)', () => {
+  let host: FakeHost, api: AgentApi;
+  const inX = (x: number) => x > 70 && x < 90;
+  /** The gap over a pit with a post beyond it: the walk jumps once. */
+  const gap = (): void => {
+    host.floors = (x, y) => (inX(x) && y > 0 && y < 60 ? (y < 30 || y > 32.5 ? [94, 50] : [50]) : []);
+    host.add({ guid: 0x80000062, name: 'Far Ledge Post', x: 80, y: 40, z: 94 });
+  };
+  beforeEach(() => { vi.useFakeTimers(); host = new FakeHost(); api = new AgentApi(host); });
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  /** Steps the walk, returning the first snapshot (with its overlay laid out) in which a landing shows. */
+  async function walkSeeingLanding(): Promise<{ result: Awaited<ReturnType<AgentApi['walkTo']>>; seen: WalkRouteSnapshot | null; o: AgentRouteOverlay }> {
+    const o = new AgentRouteOverlay(new MarkerRecord());
+    const p = api.walkTo('Far Ledge Post', { within: 1.5, timeoutMs: 120_000 });
+    let seen: WalkRouteSnapshot | null = null;
+    for (let i = 0; i < 2000 && !seen; i++) {
+      run(api, host, 100);
+      const s = api.walkRoute.snapshot();
+      if (s.landings.length) { seen = s; o.update(s, outdoors()); }
+    }
+    run(api, host, 60_000);
+    return { result: await p, seen, o };
+  }
+
+  async function plainWalk(on: boolean): Promise<unknown> {
+    host = new FakeHost(); api = new AgentApi(host); gap();
+    api.walkRoute.setEnabled(on);
+    const p = api.walkTo('Far Ledge Post', { within: 1.5, timeoutMs: 60_000 });
+    run(api, host, 40_000);
+    const r = await p;
+    return { r, me: { ...host.me }, launches: host.launches.length, landings: host.landings.map((l) => ({ ...l })) };
+  }
+
+  it('the walk is the same with the tracker on as off, jump included (result, final place, launches, landings)', async () => {
+    const off = await plainWalk(false) as { r: { ok: boolean; message: string }; launches: number };
+    const on = await plainWalk(true) as { r: { ok: boolean; message: string }; launches: number };
+    expect(off.r.ok).toBe(true);
+    expect(off.launches).toBe(1); // the jump really happened in the control
+    expect(on).toEqual(off);
+  });
+
+  it('a tracker that throws on a tick still lets the walk succeed, and the overlay switches itself off', async () => {
+    gap();
+    api.walkRoute.setEnabled(true);
+    const real = api.walkRoute.observe.bind(api.walkRoute);
+    let calls = 0;
+    vi.spyOn(api.walkRoute, 'observe').mockImplementation((...a: Parameters<typeof real>) => { if (++calls === 3) throw new Error('boom'); real(...a); });
+    const p = api.walkTo('Far Ledge Post', { within: 1.5, timeoutMs: 60_000 });
+    run(api, host, 40_000);
+    const r = await p;
+    expect(calls).toBeGreaterThanOrEqual(3);
+    expect(r).toMatchObject({ ok: true });
+    expect(host.launches).toHaveLength(1);
+    expect(api.walkRoute.enabled).toBe(false);
+    expect(api.walkRoute.snapshot().enabled).toBe(false);
+  });
+
+  it('a landing hook that throws still lets the walk succeed, and the overlay switches itself off', async () => {
+    gap();
+    api.walkRoute.setEnabled(true);
+    vi.spyOn(api.walkRoute, 'landed').mockImplementation(() => { throw new Error('boom'); });
+    const p = api.walkTo('Far Ledge Post', { within: 1.5, timeoutMs: 60_000 });
+    run(api, host, 40_000);
+    expect(await p).toMatchObject({ ok: true });
+    expect(api.walkRoute.enabled).toBe(false);
+  });
+
+  it('a jump that lands on its plan leaves a green landed marker', async () => {
+    gap();
+    api.walkRoute.setEnabled(true);
+    const { result, seen, o } = await walkSeeingLanding();
+    expect(result).toMatchObject({ ok: true });
+    expect(seen).not.toBeNull();
+    expect(seen!.landings.map((l) => l.off)).toEqual([false]);
+    expect(o.countOf(RouteMark.LandedOk)).toBe(1);
+    expect(o.countOf(RouteMark.LandedOff)).toBe(0);
+    expect(seen!.landings[0].at.z).toBeCloseTo(94, 0);
+  });
+
+  it('a jump that lands off its plan leaves a red landed marker, where the body really came down', async () => {
+    gap();
+    api.walkRoute.setEnabled(true);
+    const key = host.key;
+    host.key = (code: string, down: boolean) => {
+      key(code, down);
+      // The launch is pushed 3 m back from its take-off (anything the plan did not see): the first landing misses.
+      if (code === 'Space' && !down && host.airborne && !pushed) { pushed = true; host.airborne = null; host.me.y -= 3; }
+    };
+    let pushed = false;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { seen, o } = await walkSeeingLanding();
+    expect(seen).not.toBeNull();
+    expect(seen!.landings[0].off).toBe(true);
+    expect(o.countOf(RouteMark.LandedOff)).toBe(1);
+    expect(o.countOf(RouteMark.LandedOk)).toBe(0);
+    const land = seen!.landings[0];
+    expect(Math.hypot(land.at.x - land.plan.x, land.at.y - land.plan.y)).toBeGreaterThan(1.5);
   });
 });

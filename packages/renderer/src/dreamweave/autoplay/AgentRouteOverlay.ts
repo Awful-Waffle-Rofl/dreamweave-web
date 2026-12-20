@@ -22,17 +22,18 @@ import type { WalkRouteSnapshot } from '../../agent/walkRoute.js';
 import { BLEND_NORMAL, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 
 /** What a drawn item is. */
-export const RouteMark = { Walk: 0, Doorway: 1, TakeOff: 2, LandingPlan: 3, Arc: 4, LandedOk: 5, LandedOff: 6, Portal: 7, PortalCore: 8 } as const;
+export const RouteMark = { Walk: 0, Doorway: 1, TakeOff: 2, LandingPlan: 3, Arc: 4, LandedOk: 5, LandedOff: 6, Portal: 7, PortalCore: 8, Ahead: 9, AheadEnd: 10 } as const;
 
-/** Each kind's colour (sRGB hex). Walk dots are cyan, doorways yellow, jumps and drops magenta (rings and arc), a landing as planned green, off the plan red, a portal blue. */
+/** Each kind's colour (sRGB hex). Walk dots are cyan, doorways yellow, jumps and drops magenta (rings and arc), a landing as planned green, off the plan red, a portal blue; the unsearched straight line ahead is dim orange (it is a guess, not a path), ended by an orange ring where it is cut. */
 export const ROUTE_HEX: Readonly<Record<number, number>> = {
   [RouteMark.Walk]: 0x7fe9ff, [RouteMark.Doorway]: 0xffd54a,
   [RouteMark.TakeOff]: 0xe05cff, [RouteMark.LandingPlan]: 0xe05cff, [RouteMark.Arc]: 0xe05cff,
   [RouteMark.LandedOk]: 0x5aff7a, [RouteMark.LandedOff]: 0xff3030,
   [RouteMark.Portal]: 0x6a7bff, [RouteMark.PortalCore]: 0x6a7bff,
+  [RouteMark.Ahead]: 0xff9a3c, [RouteMark.AheadEnd]: 0xff9a3c,
 };
 /** The linear r, g, b the items carry, by kind. */
-export const ROUTE_COLORS: ReadonlyArray<readonly [number, number, number]> = Array.from({ length: 9 }, (_, k) => linearOfHex(ROUTE_HEX[k]));
+export const ROUTE_COLORS: ReadonlyArray<readonly [number, number, number]> = Array.from({ length: 11 }, (_, k) => linearOfHex(ROUTE_HEX[k]));
 
 /** Spacing of the walking trail's dots and the count of an arc's, metres / dots. */
 export const ROUTE_DOT_SPACING_M = 1.5;
@@ -44,16 +45,20 @@ export const ROUTE_MAX_MARKS = 512;
 const LIFT_M = 0.12;
 const LANDBLOCK_M = 192;
 /** Item sizes: the dot mesh is 0.18 m in radius, the ring 0.72-1.0 m. */
-const SCALE: ReadonlyArray<number> = [1, 0.8, 1.25, 1.1, 0.9, 3, 3, 1.8, 4];
-const IS_RING: ReadonlyArray<boolean> = [false, true, true, true, false, false, false, true, false];
+const SCALE: ReadonlyArray<number> = [1, 0.8, 1.25, 1.1, 0.9, 3, 3, 1.8, 4, 0.8, 1.4];
+const IS_RING: ReadonlyArray<boolean> = [false, true, true, true, false, false, false, true, false, false, true];
+/** Item opacity by kind: the line ahead is dimmer than a searched path. */
+const ALPHA: ReadonlyArray<number> = [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.5, 0.85];
 /** As Patrol's: depth-tested (walls hide the route), never depth-written; the polygon offset beats z-fighting with the floor. */
-const OFFSET_FACTOR = -2, OFFSET_UNITS = -2, ORDER = 11, OPACITY = 0.85;
+const OFFSET_FACTOR = -2, OFFSET_UNITS = -2, ORDER = 11;
 
 /**
- * The overlay's starting state in the agent test bundle: ON, unless the page was opened with `?agentRoute=0` (also `off`, `false`, `no`).
- * Later, `__acAgent.walkRoute.setEnabled(false | true)` (or `acDebug.agentRoute(false | true)` where the debug tools are on) flips it.
+ * The overlay's starting state: ON in the agent test bundle (`build` is DW_AGENT_BUILD), unless the page was opened with
+ * `?agentRoute=0` (also `off`, `false`, `no`); always OFF in any other bundle, whatever the page says. Later,
+ * `__acAgent.walkRoute.setEnabled(false | true)` (or `acDebug.agentRoute(false | true)` where the debug tools are on) flips it.
  */
-export function agentRouteOnBySearch(search: string): boolean {
+export function agentRouteStartsOn(build: boolean, search: string): boolean {
+  if (!build) return false;
   const v = new URLSearchParams(search).get('agentRoute');
   return v === null || !/^(0|off|false|no)$/i.test(v.trim());
 }
@@ -108,6 +113,7 @@ export class AgentRouteOverlay {
     }
     const lands = snap.landings;
     for (let i = 0; i < lands.length; i++) if (this.place(ctx, lands[i].at.x, lands[i].at.y, lands[i].at.z)) this.add(lands[i].off ? RouteMark.LandedOff : RouteMark.LandedOk, this.px, this.py, this.pz);
+    if (snap.aheadEnd && this.place(ctx, snap.aheadEnd.x, snap.aheadEnd.y, snap.aheadEnd.z)) this.add(RouteMark.AheadEnd, this.px, this.py, this.pz);
     for (let i = 0; i < segs.length; i++) {
       const s = segs[i];
       if (s.kind === 'walk' || !this.place(ctx, s.a.x, s.a.y, s.a.z)) continue;
@@ -130,17 +136,17 @@ export class AgentRouteOverlay {
         ax = this.px; ay = this.py; az = this.pz;
       }
       if (!this.place(ctx, s.b.x, s.b.y, s.b.z)) continue;
-      this.trail(ax, ay, az, this.px, this.py, this.pz, s.ahead ? ROUTE_AHEAD_SPACING_M : ROUTE_DOT_SPACING_M);
+      this.trail(ax, ay, az, this.px, this.py, this.pz, s.ahead ? ROUTE_AHEAD_SPACING_M : ROUTE_DOT_SPACING_M, s.ahead ? RouteMark.Ahead : RouteMark.Walk);
     }
   }
 
   /** Dots along the walk from (ax, ay, az) to (bx, by, bz), ROUTE_DOT_SPACING_M apart, the last one at the end. */
-  private trail(ax: number, ay: number, az: number, bx: number, by: number, bz: number, spacing: number): void {
+  private trail(ax: number, ay: number, az: number, bx: number, by: number, bz: number, spacing: number, kind: number): void {
     const len = Math.hypot(bx - ax, bz - az);
     const steps = Math.max(1, Math.round(len / spacing));
     for (let k = 1; k <= steps; k++) {
       const t = k / steps;
-      this.add(RouteMark.Walk, ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t);
+      this.add(kind, ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t);
     }
   }
 
@@ -175,7 +181,7 @@ export class AgentRouteOverlay {
       it.mesh = IS_RING[k] ? this.ringMesh : this.dotMesh;
       it.x = this.at[i * 3]; it.y = this.at[i * 3 + 1]; it.z = this.at[i * 3 + 2];
       it.sx = it.sy = it.sz = s;
-      it.r = c[0]; it.g = c[1]; it.b = c[2]; it.a = OPACITY;
+      it.r = c[0]; it.g = c[1]; it.b = c[2]; it.a = ALPHA[k];
       it.blend = BLEND_NORMAL; it.shade = SHADE_COLOR; it.cull = CULL_NONE;
       it.offsetFactor = OFFSET_FACTOR; it.offsetUnits = OFFSET_UNITS; it.order = ORDER;
     }

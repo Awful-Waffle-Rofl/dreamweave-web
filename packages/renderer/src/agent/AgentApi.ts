@@ -11480,6 +11480,12 @@ export class AgentApi {
     let prev: { x: number; y: number } | null = null;
     // A jump under way: settling at the take-off, then in the air until `until`.
     let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number } | null = null;
+    // The goal walkStep last computed (its own `goal()` call), for the route overlay's mirror: the mirror never calls `goal()` itself, so it cannot throw inside the walk.
+    let tickGoal: { x: number; y: number; z?: number } | null = null;
+    // The route overlay's mirror must never end or change a walk: a throw from it switches the overlay off and the walk goes on.
+    const mirror = (what: string, fn: () => void): void => {
+      try { fn(); } catch (e) { this.walkRoute.setEnabled(false); this.trace(`walk: route overlay off (${what} threw: ${e instanceof Error ? e.message : String(e)})`); }
+    };
     // Jumps and drops that came down off the plan, by take-off (to the half metre), and in all: each one plans again
     // from where it landed, so a jump that never carries replanned the same leap every 4 s for minutes (AC1999 start
     // dungeon 0x017E012E, 2026-10-16: the body rose and came down on its take-off 30 times).
@@ -12372,6 +12378,7 @@ export class AgentApi {
         }
       }
       const gl = goal();
+      tickGoal = gl;
       if (!me || !gl) {
         release();
         // A fellow out of the client's world on the way (a dungeon keeps only the rooms in sight of yours): on to where
@@ -13159,7 +13166,7 @@ export class AgentApi {
         if (Math.hypot(to.x - here.x, to.y - here.y) < 1.5 && Math.abs(here.z - to.z) < 1) {
           if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - here.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, here); }
           this.trace(`walk landed at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)})`);
-          this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', to, here, false);
+          mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', to, here, false));
           // Down a one-way drop with stay_with and the fellow not down here yet: wait for them at the bottom (below).
           if (opts.stayWith && isDrop(j.spec) && j.spec.from.z - here.z >= AgentApi.FLOOR_APART_M) {
             const fb = this.fellowsAt().find((x) => x.name.toLowerCase() === opts.stayWith!.toLowerCase());
@@ -13197,7 +13204,7 @@ export class AgentApi {
         const stayedN = stayedFrom.length / 2;
         const noStamina = !!me.s.stamina && me.s.stamina.current <= 0;
         const giveUp = stayed ? noStamina || stayedN >= AgentApi.JUMP_STAYED_TRIES : misses >= AgentApi.JUMP_MISS_TRIES || offPlan >= AgentApi.JUMP_OFF_PLAN_MAX;
-        this.walkRoute.landed(routeToken, kind, to, here, true);
+        mirror('landed', () => this.walkRoute.landed(routeToken, kind, to, here, true));
         this.trace(`walk ${kind} landed off the plan at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}), not (${to.x.toFixed(1)}, ${to.y.toFixed(1)}, z ${to.z.toFixed(1)})${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
         if (giveUp) {
           release();
@@ -14154,7 +14161,7 @@ export class AgentApi {
     return this.startTask(label, (now) => {
       idleGate = ''; idleDetail = ''; idleMoving = false; idleExpectedMs = -1;
       const r = walkMemo.step(() => walkStep(now));
-      if (this.walkRoute.enabled) this.walkRoute.observe(routeToken, legs, route, goal(), !!opts.enterPortal);
+      if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)

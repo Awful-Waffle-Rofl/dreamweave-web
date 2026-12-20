@@ -79,8 +79,9 @@ export function findMissingWorkers(root, assetsDir, workers = DREAMWEAVE_WORKERS
  * marker in a player bundle means it was pulled outside the DW_AGENT_BUILD branch. `dwDialogPolicy` is the strict playtest's dialog policy
  * (`__acAgent.dwDialogPolicy` / `dwPopupSweep`, dreamweave/dialogPolicy.ts): it answers game popups by itself, so it must never reach a player.
  * `dwAgentAutoplay` is the same for Auto Fight's agent bridge (`__acAgent.autoplay`, dreamweave/autoplay/agentAutoplay.ts).
+ * `dwAgentRoute` is the agent walker's planned-route overlay's state stamp (main.ts, set inside the DW_AGENT_BUILD branch; dreamweave/autoplay/AgentRouteOverlay.ts): a marker in a player bundle means the overlay was wired outside that branch.
  */
-export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender', 'dwAgentTravel', 'dwDialogPolicy', 'dwAgentAutoplay'];
+export const AGENT_MARKERS = ['__acAgent', 'dwAgentApi', 'norender', 'dwAgentTravel', 'dwDialogPolicy', 'dwAgentAutoplay', 'dwAgentRoute'];
 
 /**
  * The page agent API check of a BUILT bundle (scans output, never source). Reads <outDir>/index.html: a page stamped

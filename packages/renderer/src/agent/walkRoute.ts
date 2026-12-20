@@ -44,6 +44,8 @@ export interface WalkRouteSnapshot {
   /** The portals the walk is going to use (the walk's own goal when it enters a portal). */
   readonly portals: ReadonlyArray<WalkRoutePoint>;
   readonly landings: ReadonlyArray<WalkRouteLanding>;
+  /** Where the line ahead was cut at WALK_ROUTE_MAX_AHEAD_M (the route goes on past it), or null when the line reaches the goal. */
+  readonly aheadEnd: WalkRoutePoint | null;
 }
 
 /** The last few landings kept (oldest dropped). */
@@ -61,7 +63,7 @@ const GOAL_SAME_M = 0.5;
 /** The doorway-route step as the walker holds it (AgentApi's RouteStep, structurally). */
 export interface WalkRouteStepLike { x: number; y: number; z?: number; drop?: number; landing?: number; leap?: number }
 
-const OFF: WalkRouteSnapshot = Object.freeze({ enabled: false, active: false, epoch: 0, segments: [], doorways: [], portals: [], landings: [] });
+const OFF: WalkRouteSnapshot = Object.freeze({ enabled: false, active: false, epoch: 0, segments: [], doorways: [], portals: [], landings: [], aheadEnd: null });
 
 const liftOf = (flightS: number): number => Math.min(MAX_LIFT_M, Math.max(MIN_LIFT_M, (GRAVITY * flightS * flightS) / 8));
 const pt = (x: number, y: number, z: number | undefined): WalkRoutePoint => ({ x, y, z: z === undefined ? NaN : z });
@@ -119,19 +121,24 @@ export class WalkRouteTracker {
    * enters. A straight leg has no searched legs (the walker steers at its aim), so the route is also drawn as a straight line
    * from the body through the doorways still ahead to the goal. Rebuilds the snapshot only when something changed (a re-plan
    * assigns new arrays; a leg or doorway passed shortens them; the goal moved).
+   *
+   * A MOVING goal (a follow of a walking player or monster) moves more than GOAL_SAME_M between most ticks, so the snapshot is
+   * rebuilt on most of them: one small object graph per walk tick (no more than the walker's own per-tick work), and only while
+   * the agent test bundle has the overlay on. A steady goal (a place, a door, a portal, a standing NPC) rebuilds nothing.
    */
   observe(token: number, legs: ReadonlyArray<NavStep>, route: ReadonlyArray<WalkRouteStepLike>, goal: { x: number; y: number; z?: number } | null = null, goalIsPortal = false): void {
     if (!this.on || token !== this.walkSeq || !this.live) return;
     const g = this.goal;
     const goalSame = goal === null ? g === null : g !== null && Math.abs(goal.x - g.x) < GOAL_SAME_M && Math.abs(goal.y - g.y) < GOAL_SAME_M;
+    const wantPortal = goal !== null && goalIsPortal;
     const same = legs === this.legsRef && legs.length === this.legsLen && legs[0] === this.legsHead
       && route === this.routeRef && route.length === this.routeLen && route[0] === this.routeHead
-      && goalSame && goalIsPortal === (this.portal !== null);
+      && goalSame && wantPortal === (this.portal !== null);
     if (same && !this.dirty) return;
     this.legsRef = legs; this.legsLen = legs.length; this.legsHead = legs[0];
     this.routeRef = route; this.routeLen = route.length; this.routeHead = route[0];
     this.goal = goal ? pt(goal.x, goal.y, goal.z) : null;
-    this.portal = goal && goalIsPortal ? this.goal : null;
+    this.portal = wantPortal ? this.goal : null;
     this.dirty = true;
     this.rebuild();
   }
@@ -154,7 +161,7 @@ export class WalkRouteTracker {
     if (!this.on) { this.snap = OFF; return; }
     this.epochN++;
     if (!this.live || !this.legsRef || !this.routeRef) {
-      this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [] };
+      this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [], aheadEnd: null };
       return;
     }
     const segments: WalkRouteSegment[] = [];
@@ -176,14 +183,22 @@ export class WalkRouteTracker {
       }
     }
     // Beyond the legs: the doorways still ahead (the legs end at the first, when there are legs) and the goal, as straight lines.
+    // The line stops at WALK_ROUTE_MAX_AHEAD_M: the stretch that crosses it is clipped there and `aheadEnd` marks the cut.
     let aheadM = 0;
+    let aheadEnd: WalkRoutePoint | null = null;
     const ahead = (to: WalkRoutePoint): void => {
-      if (aheadM >= WALK_ROUTE_MAX_AHEAD_M) return;
+      if (aheadEnd !== null) return;
       const len = prev === null ? NaN : Math.hypot(to.x - prev.x, to.y - prev.y);
       if (prev !== null && !(len > MIN_WALK_M)) return;
-      segments.push(prev === null ? { kind: 'walk', a: to, b: to, fromBody: true, ahead: true, lift: 0 } : { kind: 'walk', a: prev, b: to, fromBody: false, ahead: true, lift: 0 });
+      let end = to;
+      if (prev !== null && aheadM + len > WALK_ROUTE_MAX_AHEAD_M) {
+        const t = Math.max(0, (WALK_ROUTE_MAX_AHEAD_M - aheadM) / len);
+        end = { x: prev.x + (to.x - prev.x) * t, y: prev.y + (to.y - prev.y) * t, z: Number.isFinite(prev.z) && Number.isFinite(to.z) ? prev.z + (to.z - prev.z) * t : to.z };
+        aheadEnd = end;
+      }
+      segments.push(prev === null ? { kind: 'walk', a: end, b: end, fromBody: true, ahead: true, lift: 0 } : { kind: 'walk', a: prev, b: end, fromBody: false, ahead: true, lift: 0 });
       aheadM += Number.isFinite(len) ? len : 0;
-      prev = to;
+      prev = end;
     };
     for (let i = n > 0 ? 1 : 0; i < Math.min(this.routeRef.length, WALK_ROUTE_MAX_DOORWAYS); i++) {
       const r = this.routeRef[i];
@@ -198,6 +213,6 @@ export class WalkRouteTracker {
       const z = r.drop !== undefined && r.landing !== undefined ? r.landing : r.z;
       doorways.push({ x: r.x, y: r.y, z: z === undefined ? NaN : z, leap: r.leap !== undefined, drop: r.drop !== undefined });
     }
-    this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice() };
+    this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice(), aheadEnd };
   }
 }
