@@ -146,6 +146,22 @@ describe('the program rewrite, executed on the real generated sources', () => {
     for (const list of lists) for (const s of list) { if (!s.fragment.includes('retailColor')) continue; n++; expect(s.fragment, s.name).not.toContain(GLSL_COLOR_PATH); expect(s.fragment, s.name).toContain(GLSL_COLOR_PATH_LINEAR); }
     expect(n).toBeGreaterThanOrEqual(10);
   });
+  it('with multiDraw on (a browser with WEBGL_multi_draw and ?acgl2exec=multidraw) each program is rewritten exactly once: the gl_DrawID variants are in the base list, linear, and the build does not throw', () => {
+    const md = programSources({ ...P, multiDraw: true, linearLight: true });
+    const mdBase = programSources({ ...P, multiDraw: true });
+    expect(md.map((s) => s.name)).toEqual(mdBase.map((s) => s.name));
+    for (const n of ['meshMulti', 'cellMulti']) {
+      const f = md.find((s) => s.name === n)!.fragment;
+      expect(f, n).toContain(GLSL_COLOR_PATH_LINEAR);
+      expect(f, n).not.toContain(GLSL_COLOR_PATH);
+      expect(f.split(GLSL_COLOR_PATH_LINEAR).length - 1, `${n} holds the linear path once`).toBe(1);
+    }
+    // the lazy path (setExecutorOptions turning multidraw on later) builds the same text
+    const lazy = multiProgramSources({ ...P, linearLight: true });
+    for (const s of lazy) expect(md.find((m) => m.name === s.name)!.fragment, s.name).toBe(s.fragment);
+    // and it is still the pre-U1 text without linear light
+    expect(programSources({ ...P, multiDraw: true }).find((s) => s.name === 'meshMulti')!.fragment).toBe(multiProgramSources(P).find((s) => s.name === 'meshMulti')!.fragment);
+  });
   it('the linear colour path decodes the light sum, mixes fog in linear, never clamps the colour at 1 and encodes only for a display target', () => {
     const t = GLSL_COLOR_PATH_LINEAR.replace(/\s+/g, ' ');
     expect(t).toContain('texel * acSRGBToLinear( clamp( light + vec3(emissive), 0.0, emissive > 0.001 ? 1.0 : lightMax ) )');

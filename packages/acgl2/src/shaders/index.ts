@@ -53,7 +53,7 @@ function plainProgramSources(p: ShaderParams): ProgramSource[] {
     { name: 'veil', vertex: skyVeilVertex(), fragment: skyVeilFragment() },
     { name: 'veilstars', vertex: skyVeilStarsVertex(), fragment: skyVeilStarsFragment() },
   ];
-  if (p.multiDraw) out.push(...multiProgramSources(p));
+  if (p.multiDraw) out.push(...plainMultiProgramSources(p)); // the plain form: `programSources` rewrites the whole list for linear light once, and the public `multiProgramSources` would have rewritten these already
   return out;
 }
 
