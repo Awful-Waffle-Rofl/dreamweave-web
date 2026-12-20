@@ -589,7 +589,7 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
           if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
           else effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
           // The NPC (any of the placed copies the navto may reach) hands back what its Give emote rewards: a later step can need that item.
-          if (base === 'Give') effects.push(...giveRewards(ctx.pb, copies.map((c) => c.wcid)));
+          if (base === 'Give') effects.push(...giveRewards(ctx, copies.map((c) => c.wcid)));
         } else {
           actions.push(shard(`give ${w.itemWcid}`), shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
           effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
@@ -608,14 +608,19 @@ const notesOf = (got: Acquired): string[] => got.notes ?? [];
 
 /**
  * Strict: what an NPC hands back for an item given to it. The playbook names an item's givers (`give:<npc>`) but not which hand-in earns which item, so every
- * item whose source is a give from `npc` counts as held after the hand-in (the same `ifMissing` max as a hasItem pickup: handing in twice earns no second copy
+ * item whose ONLY walkable route is a give from `npc` counts as held after the hand-in (the same `ifMissing` max as a hasItem pickup: handing in twice earns no second copy
  * in the plan). Only a hand-in earns it: a talk to the NPC does not, and an NPC that never received anything has given nothing yet, so `acquire`'s give rule
  * still reports a gap for an item whose giver was never visited with something to hand over.
  */
-function giveRewards(pb: Playbook, npcs: readonly number[]): Effect[] {
+function giveRewards(ctx: Ctx, npcs: readonly number[]): Effect[] {
   const out: Effect[] = [];
-  for (const [wcid, sources] of Object.entries(pb.items ?? {})) {
-    if (sources.some((x) => x.kind === 'give' && typeof x.source === 'number' && npcs.includes(x.source))) out.push({ kind: 'item', wcid: Number(wcid), n: 1, consumed: false, ifMissing: true });
+  const none = { ...ctx, held: () => 0 };
+  for (const [wcid, sources] of Object.entries(ctx.pb.items ?? {})) {
+    if (!sources.some((x) => x.kind === 'give' && typeof x.source === 'number' && npcs.includes(x.source))) continue;
+    // Only an item whose one walkable route IS the give: one that also drops, spawns or sits in a chest is acquired that way (its plan is unchanged), and the
+    // hand-in is not evidence that this copy came from the NPC.
+    if (acquire(none, Number(wcid)).giveOnly !== true) continue;
+    out.push({ kind: 'item', wcid: Number(wcid), n: 1, consumed: false, ifMissing: true });
   }
   return out;
 }
@@ -640,6 +645,8 @@ interface Acquired {
   setup?: SetupItem;
   /** Plan notes the acquisition earned (the leaf carries them into the step's notes): today only the cut of a long dropper list. */
   notes?: string[];
+  /** The gap is the give rule's: the item's only route a plan can walk is a `give:<npc>` that was never earned (see `giveRewards`). */
+  giveOnly?: true;
 }
 
 /**
@@ -696,7 +703,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
     return { actions: strictTakeFrom(ctx, wcid, holder), held: false, gap: null };
   }
   const giver = sources.find((s) => s.kind === 'give');
-  if (giver !== undefined) return { actions: [], held: false, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
+  if (giver !== undefined) return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
   // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
   // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
   if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
@@ -873,7 +880,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);
       if (got.gap !== null) return leaf('gap', [], [got.gap]);
-      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }, ...giveRewards(ctx.pb, [npc])], setupOf(got));
+      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }, ...giveRewards(ctx, [npc])], setupOf(got));
     }
     return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
   }

@@ -19,6 +19,7 @@ const KEY = 801; // handed to the giver
 const REWARD = 802; // given back (give:GIVER)
 const REWARD_B = 803;
 const REWARD_C = 804;
+const ALSO_PLACED = 805; // given by the giver AND lying in the world
 const CHEST_A = 811;
 const CHEST_B = 812;
 const CHEST_C = 813;
@@ -33,12 +34,12 @@ const stepOf = (p: Plan, id: string): PlannedStep => p.steps.find((s) => s.id ==
 
 function pbOf(guides: Guide[], writers: Record<string, Writer[]> = {}): Playbook {
   const weenies: Playbook['weenies'] = { [String(GIVER)]: { type: 10, name: 'Giver' }, [String(OTHER)]: { type: 10, name: 'Other' } };
-  for (const w of [KEY, REWARD, REWARD_B, REWARD_C, CHEST_A, CHEST_B, CHEST_C]) weenies[String(w)] = { type: 1, name: `Thing ${w}` };
+  for (const w of [KEY, ALSO_PLACED, REWARD, REWARD_B, REWARD_C, CHEST_A, CHEST_B, CHEST_C]) weenies[String(w)] = { type: 1, name: `Thing ${w}` };
   return {
     schema: 2, guidesSha: '0123456789abcdef', guides: Object.fromEntries(guides.map((g) => [g.id, g])), dropped: [], writers, weenies, carriers: {},
     items: {
       [String(KEY)]: [placed], [String(CHEST_A)]: [placed], [String(CHEST_B)]: [placed], [String(CHEST_C)]: [placed],
-      [String(REWARD)]: [givenBy(GIVER)], [String(REWARD_B)]: [givenBy(GIVER)], [String(REWARD_C)]: [givenBy(GIVER)],
+      [String(ALSO_PLACED)]: [placed, givenBy(GIVER)], [String(REWARD)]: [givenBy(GIVER)], [String(REWARD_B)]: [givenBy(GIVER)], [String(REWARD_C)]: [givenBy(GIVER)],
     },
   };
 }
@@ -51,7 +52,9 @@ describe('a later step that needs an NPC give-reward', () => {
     expect(stepOf(p, 'turnin').mode).toBe('real');
     expect(stepOf(p, 'use').mode).toBe('real');
     expect(stepOf(p, 'use').actions).toEqual([]);
-    expect(p.mode).toBe('full');
+    // `use` reads done as soon as the hand-in earns the item, so its pre assertion is dropped as a latch (the hasItem fixture only): wired, never a gap.
+    expect(p.mode).toBe('wired');
+    expect(stepOf(p, 'use').note).toContain('latched-by:turnin');
     expect(p.notes.filter((n) => n.includes('strict gap'))).toEqual([]);
   });
 
@@ -80,6 +83,13 @@ describe('a later step that needs an NPC give-reward', () => {
   it('a Refuse-trigger writer hands nothing back: the reward is still a gap', () => {
     const g = guideOf('G', [step('turnin', { stamp: 'Q' }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
     expect(stepOf(planG(pbOf([g], { q: [give(GIVER, KEY, 'Refuse')] })), 'use').mode).toBe('gap');
+  });
+
+  it('an item the NPC gives but that also has a walkable route is still acquired that way (the hand-in is no evidence it came from the NPC)', () => {
+    const g = guideOf('G', [step('turnin', { handIn: KEY, npc: GIVER }, { npc: GIVER }), step('use', { hasItem: ALSO_PLACED })]);
+    const use = stepOf(planG(pbOf([g])), 'use');
+    expect(use.mode).toBe('real');
+    expect(use.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp')).toBe(true);
   });
 
   it('a hand-in that comes AFTER the step does not help it (order matters)', () => {
