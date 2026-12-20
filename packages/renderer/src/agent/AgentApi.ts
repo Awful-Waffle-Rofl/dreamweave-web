@@ -711,6 +711,11 @@ export interface WalkOptions {
    */
   enterPortal?: boolean;
   /**
+   * With enterPortal: the critical-health stop stays on. A run into a portal skips it (getting through is the escape), which is wrong for a long approach
+   * walk that only ends at the portal (routeNodes runUseStep's walk, up to 50 m).
+   */
+  keepCriticalStop?: boolean;
+  /**
    * A map-coordinate goal's height (global z, metres): which storey of a dungeon or building the point is on. A
    * VirindiTank nav point carries one (its Z, map units × 240). Without it the storey nearest your feet is taken.
    */
@@ -12597,7 +12602,7 @@ export class AgentApi {
       // them), but not a run into a portal (getting through is the escape) or a routine's own walk (stopWhenAttacked
       // false: it heals by its own rules). Casting a heal needs you standing, and a flee walk ran a 146-HP mage down to 26
       // while it answered "still in progress" (Arcanist, 2026-10-16 19:58Z).
-      if (opts.stopWhenAttacked !== false && !opts.enterPortal && !me.s.dead && me.s.health.max > 0) {
+      if (opts.stopWhenAttacked !== false && (!opts.enterPortal || opts.keepCriticalStop) && !me.s.dead && me.s.health.max > 0) {
         const hp = me.s.health;
         const frac = hp.current / hp.max;
         const bigHit = critLastHp !== null && critLastHp - hp.current >= hp.max * AgentApi.CRITICAL_HIT_FRAC && frac < AgentApi.VITALS_LOW_DEFAULT;
