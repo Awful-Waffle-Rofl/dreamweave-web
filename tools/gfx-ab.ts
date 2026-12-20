@@ -32,6 +32,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
@@ -291,7 +292,7 @@ async function mainCost(argv: string[]): Promise<number> {
         try {
           for (const key of o.keys) {
             if (run.stopped) break;
-            const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs }, deadline, Date.now, logR);
+            const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs, ...(o.overPreset ? { base: presetEffects(o.preset) } : {}) }, deadline, Date.now, logR);
             run.results.push(r.result);
             run.stopped = r.stopped;
             logR(`[gfx-ab] ${sc.name} ${key}: ${r.result.reads}`);

@@ -58,6 +58,12 @@ export interface PostFrameApi {
   /** Resolve, run the stages, composite onto the default framebuffer (left bound, the viewport the whole buffer). Call `Acgl2.invalidateGlState()` after. */
   end(): void;
   /**
+   * Ultra's linear light is in force for the frame whose `begin` just returned (U1): the scene target is float AND the enabled grade stage encodes it for the display (`PostStage.linearOutput`). The host
+   * draws that frame in linear light (`FrameInput.linearLight`, a linear clear colour, no HDR ceiling); false when the stage is off or the context cannot render to float, and the frame is then the gamma
+   * frame it always was. Valid after `begin()`. Optional: a chain without it never is.
+   */
+  linearActive?(): boolean;
+  /**
    * The scene target the frame is drawing into holds float colour (RGBA16F), so a colour above 1.0 survives to the stages. Valid after `begin()`; false before it and when the chain is not
    * the target. The host lifts the HDR light ceiling only while this is true. Optional: a chain without it never has an HDR target.
    */
@@ -116,6 +122,11 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /**
+   * Ultra's `linearLight` effect is on this frame: the host copies it in before `active()` (as `grade`). The built-in grade stage then runs even with the `grade` effect off (it is the encode), declares
+   * `linearOutput` and is never applied inline. The scene is drawn in linear light only if the target is also float (`linearActive()`).
+   */
+  linearLight = false;
   /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
@@ -143,6 +154,9 @@ export class PostChain implements PostFrameApi {
   private hdrBroken = false;
   /** The scene target could not be made (`disable`): `active()` is false until the context is restored. */
   private broken = false;
+  private linearWanted = false;
+  private linearNow = false;
+  private warnedLinear = false;
   private warnedHdr = false;
   private warnedSamples = false;
   private readonly log: (msg: string) => void;
@@ -152,7 +166,7 @@ export class PostChain implements PostFrameApi {
   constructor(private readonly gl: WebGL2RenderingContext, opts: PostChainOptions = {}) {
     this.log = opts.log ?? ((m) => console.warn(m));
     this.idleFrames = opts.idleFrames ?? POST_IDLE_FRAMES;
-    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, depth: null, hdr: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, depth: null, hdr: false, linear: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
     // The built-in identity stage: on only under the `identity` debug mode (tests, the smoke, the cost measurement).
     this.register(createIdentityStage(() => this.debug === 'identity'));
   }
@@ -175,6 +189,9 @@ export class PostChain implements PostFrameApi {
 
   /** The scene target holds RGBA16F colour right now (set by `begin`, cleared when the targets are freed). */
   hdrTarget(): boolean { return this.gpu !== null && this.gpu.format === 'rgba16f'; }
+
+  /** The frame `begin` just prepared is a linear-light frame (see PostFrameApi.linearActive). */
+  linearActive(): boolean { return this.gpu !== null && this.linearNow; }
 
   /** The registered stage ids in run order (enabled or not). */
   stageIds(): string[] { return this.stages.map((s) => s.id); }
@@ -199,6 +216,9 @@ export class PostChain implements PostFrameApi {
     if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
+    let lin = false;
+    for (let i = 0; i < n; i++) if (en[i].linearOutput === true) lin = true;
+    this.linearWanted = lin;
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity';
     this.wantHdr = on && hdr;
     this.wantDepth = on && depth;
@@ -219,6 +239,11 @@ export class PostChain implements PostFrameApi {
     if (g === null || g.width !== width || g.height !== height || g.format !== format || g.depthTexture !== depthTexture) {
       if (g !== null) this.freeTargets();
       g = this.buildWithFallback(width, height, format, depthTexture);
+    }
+    this.linearNow = this.linearWanted && g.format === 'rgba16f';
+    if (this.linearWanted && !this.linearNow && !this.warnedLinear) {
+      this.warnedLinear = true;
+      this.log('[acgl2] linearLight needs a float scene target (EXT_color_buffer_float) and this context has none, or refused the one it was given: the frame uses the gamma path');
     }
     return g.sceneFb;
   }
@@ -241,10 +266,12 @@ export class PostChain implements PostFrameApi {
     gl.bindVertexArray(this.vao);
     gl.activeTexture(gl.TEXTURE0);
     const c = this.ctx;
-    c.width = w; c.height = h; c.hdr = g.format === 'rgba16f';
+    c.width = w; c.height = h; c.hdr = g.format === 'rgba16f'; c.linear = this.linearNow;
     c.depth = this.wantDepth ? g.depthTex : null;
     let cur = g.texA, curIsA = true, passes = 0;
-    const en = this.enabledStages, nEn = this.enabledN;
+    const en = this.enabledStages;
+    // The last stage is skipped when it is only there for linear light and the frame is not one (no float target: the gamma frame needs no encode and no grade, the composite copies it).
+    const nEn = this.enabledN > 0 && !this.linearNow && en[this.enabledN - 1].gammaIdle?.() === true ? this.enabledN - 1 : this.enabledN;
     // A final stage that declared `direct` writes onto the default framebuffer itself and the composite copy is skipped, unless the markers need the scene depth carried onto the canvas.
     const withDepth = this.keepDepth && g.depthTex !== null;
     const direct = nEn > 0 && en[nEn - 1].direct === true && !withDepth;
@@ -280,14 +307,14 @@ export class PostChain implements PostFrameApi {
     if (withDepth) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.depthFunc(gl.LESS); }
     gl.bindVertexArray(null);
     gl.depthMask(true);
-    c.color = null as unknown as WebGLTexture; c.depth = null;
+    c.color = null as unknown as WebGLTexture; c.depth = null; c.linear = false;
     this.frames++;
     this.lastPasses = passes;
   }
 
   /** The context was lost: every GL object is gone. Forget them (no delete); the next `begin` builds new ones. Stages forget theirs. */
   contextLost(): void {
-    this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0;
+    this.gpu = null; this.vao = null; this.copyProgram = null; this.copyDepthProgram = null; this.idle = 0; this.linearNow = false; this.warnedLinear = false;
     // A new context may do what the old one refused (a float target, the multisampled set): both verdicts are forgotten with it.
     this.broken = false; this.hdrBroken = false; this.floatOk = null;
     for (const s of this.stages) s.contextLost?.();
@@ -460,6 +487,7 @@ export class PostChain implements PostFrameApi {
   }
 
   private freeTargets(): void {
+    this.linearNow = false;
     if (this.gpu !== null) { this.free(this.gpu); this.gpu = null; }
   }
 }
