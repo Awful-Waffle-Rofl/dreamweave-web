@@ -57,7 +57,7 @@ describe('gpu-pass-lib: records and statistics', () => {
   it('paired: mean difference b - a and a Student-t half width', () => {
     const p = paired([1, 2, 3, 4], [2, 4, 4, 6]);
     expect(p.reps).toBe(4);
-    expect(p.mean).toBe(1.25);
+    expect(p.mean).toBe(1.5);
     // differences 1, 2, 1, 2: sd = sqrt(1/3), half = t(3) * sd / 2
     expect(p.half).toBeCloseTo(3.182 * Math.sqrt(1 / 3) / 2, 6);
     expect(paired([1, 1, 1], [1, 1, 1])).toMatchObject({ mean: 0, half: 0, reps: 3 });

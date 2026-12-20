@@ -18,7 +18,7 @@ import { diffThreshold } from './acgl2-reference-lib.ts';
 import { MEASURE_ARM } from './acgl2-verify-lib.ts';
 import { measureChunk, type BuildPage } from './acgl2-verify-run.ts';
 import { median, percentile } from './gfx-ab-lib.ts';
-import { chunkMean, orderPasses, paired, passTable, type GpuRec, type PairedStat, type PassTable } from './gpu-pass-lib.ts';
+import { chunkMean, orderPasses, paired, passTable, tCritical975, type GpuRec, type PairedStat, type PassTable } from './gpu-pass-lib.ts';
 
 export const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -304,7 +304,7 @@ export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean)
 /** One measured chunk. */
 export interface CostRecord { rep: number; arm: string; cpu: number[]; total: number[]; /** Per-pass GPU records of the measured frames (`--gpu-passes`). */ gpu?: GpuRec[]; /** The grade-mode frames this chunk (warm frames included) drew; null on a build without the report. */ frames?: GradeCounts | null }
 
-export { tCritical975 } from './gpu-pass-lib.ts';
+export { tCritical975 };
 
 /** Per-frame values of one column of one chunk: cpu, total, or sync = total - cpu (clamped at 0: a frame cannot finish before it returned). */
 export function columnOf(r: CostRecord, c: CostColumn): number[] {
