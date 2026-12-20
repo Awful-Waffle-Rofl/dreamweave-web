@@ -627,10 +627,70 @@ export function walksNoFall(d: CellDoor, c: number): boolean {
   return d.b !== 0xFFFF && !tooLow(d) && passable(d, c, 0);
 }
 
-function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): RoutePoint[] | null {
+/** How far either side of a wall doorway's centre the sill probe reads the floor (m): a stride's worth. */
+export const SILL_PROBE_M = 0.5;
+export interface Sill {
+  /** The far floor's height over the near one (m): positive is a step or ledge UP when passing the doorway out of the near cell. */
+  rise: number;
+  /** A point on the near cell's floor a stride before the doorway, and one on the far cell's floor a stride past it. */
+  near: Vec3; far: Vec3;
+}
+/**
+ * The sill rise of wall doorway `d` passed out of cell `from` (one of its two cells): the far cell's floor a stride past the
+ * doorway over the near cell's floor a stride before it, read from the cells' walkable floors. null when the graph has no floors
+ * or centres to say, or either floor is missing there (no verdict: treat it as walkable, as the route search always has).
+ * A ledge a body has to jump onto reads above WALK_STEP_UP_M; a stair top or a threshold reads under it.
+ */
+export function sillRise(g: CellGraph, d: CellDoor, from: number): Sill | null {
+  if (d.b === 0xFFFF || Math.abs(d.normal.z) > 0.7) return null;
+  const to = from === d.a ? d.b : from === d.b ? d.a : null;
+  const ca = g.centers?.get(d.a);
+  const fl = g.floors?.get(from >>> 0), tl = to === null ? undefined : g.floors?.get(to >>> 0);
+  if (to === null || !ca || !fl || !tl) return null;
+  const hl = Math.hypot(d.normal.x, d.normal.y);
+  if (hl < 1e-6) return null;
+  const nx = d.normal.x / hl, ny = d.normal.y / hl;
+  // Which way is cell `a`: along the normal when the centre is on its positive side.
+  const towardA = nx * (ca.x - d.at.x) + ny * (ca.y - d.at.y) >= 0 ? 1 : -1;
+  const sgn = from === d.a ? towardA : -towardA;
+  const feet = d.bottom ?? d.at.z;
+  const nxp = d.at.x + sgn * nx * SILL_PROBE_M, nyp = d.at.y + sgn * ny * SILL_PROBE_M;
+  const fxp = d.at.x - sgn * nx * SILL_PROBE_M, fyp = d.at.y - sgn * ny * SILL_PROBE_M;
+  const nz = floorUnder(fl, nxp, nyp, feet + CLIMB_REACH_M), fz = floorUnder(tl, fxp, fyp, feet + CLIMB_REACH_M + 1);
+  if (nz === null || fz === null) return null;
+  return { rise: fz - nz, near: { x: nxp, y: nyp, z: nz }, far: { x: fxp, y: fyp, z: fz } };
+}
+/**
+ * What a sill rise asks of a body: 'walk' (a step: WALK_STEP_UP_M, the stride the collision climbs), 'steep' (up to
+ * STAIR_SILL_RISE_M: a ramp or a stair's last riser may be walked, a ledge cannot: the walk is kept, priced as a walk, and
+ * left for the verifier to refuse, with the hop beside it), 'jump' (above that: a ledge, never walked).
+ */
+export function sillClass(rise: number): 'walk' | 'steep' | 'jump' {
+  return rise <= WALK_STEP_UP_M + 0.01 ? 'walk' : rise <= STAIR_SILL_RISE_M ? 'steep' : 'jump';
+}
+
+/** One edge out of a node of the door net: to door node `to`, through cell `cell`; `leap` is the gap's width when it is a leap across an air cell. */
+export interface DoorEdge { to: string; cell: number; leap?: number }
+/**
+ * The door net a route search runs over: its nodes are the doorways (keyed a<b, the two cells' copies merged), plus START and GOAL,
+ * and `edgesFrom` lists the moves the route's own rules allow out of a node (a doorway of the same cell, a fall through a floor
+ * opening, a leap across an air cell, the goal). `findRoute` and the whole-route planner (routePlanner.ts) both read it, so one
+ * set of rules says which doorways join.
+ */
+export interface DoorNet {
+  START: string; GOAL: string;
+  /** Doorway key -> where a body goes through it (the route point). */
+  pos: Map<string, RoutePoint>;
+  door: Map<string, CellDoor>;
+  cellsOf: Map<string, number[]>;
+  posOf(n: string): RoutePoint;
+  cellsAt(n: string): number[];
+  edgesFrom(n: string): DoorEdge[];
+}
+
+export function buildDoorNet(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): DoorNet {
   const maxDrop = opts.maxDrop ?? Infinity;
   fromCell >>>= 0; toCell >>>= 0;
-  if (fromCell === toCell) return [to];
   const key = (d: CellDoor): string => (d.a < d.b ? `${d.a}:${d.b}` : `${d.b}:${d.a}`);
   // Node positions: average both sides' centroid copies (they coincide up to float error).
   const pos = new Map<string, RoutePoint>();
@@ -653,13 +713,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   }
   const doorsIn = (cell: number): string[] => (g.doors.get(cell) ?? []).filter(usable).map(key);
   const START = 'start', GOAL = 'goal';
-  const best = new Map<string, number>([[START, 0]]);
-  const prev = new Map<string, string>();
-  const open = new Set<string>([START]);
-  const done = new Set<string>();
   const posOf = (n: string): RoutePoint => (n === START ? from : n === GOAL ? to : pos.get(n)!);
-  // Doors reached by a leap across an air cell, and the gap's width.
-  const leapTo = new Map<string, number>();
   const floorSide = (n: string, c: number): boolean => (cellsOf.get(n) ?? []).some((x) => x !== c && !g.airCells?.has(x));
   /** From wall doorway `n` into air cell `c` across to wall doorway `m` of it: the gap's width when a jump makes it. */
   const leapAcross = (n: string, m: string, c: number): number | undefined => {
@@ -694,17 +748,13 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
-  while (open.size) {
-    let n = '', nd = Infinity;
-    for (const o of open) { const d = best.get(o)!; if (d < nd) { nd = d; n = o; } }
-    open.delete(n);
-    if (n === GOAL) break;
-    done.add(n);
+  const edgesFrom = (n: string): DoorEdge[] => {
+    const out: DoorEdge[] = [];
     for (const c of cellsAt(n)) {
       const next = doorsIn(c);
       if (c === toCell) next.push(GOAL);
       for (const m of next) {
-        if (m === n || done.has(m)) continue;
+        if (m === n) continue;
         const dm = door.get(m);
         if (dm && !passable(dm, c, maxDrop)) continue;
         // In a cell with no floor the only way on is down through its floor opening (from where we
@@ -715,11 +765,36 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
           leap = leapAcross(n, m, c);
           if (leap === undefined) continue;
         }
-        const d = nd + dist(posOf(n), posOf(m)) + (posOf(m).drop !== undefined ? DROP_PENALTY_M : 0) + (leap !== undefined ? LEAP_PENALTY_M : 0);
-        if (d < (best.get(m) ?? Infinity)) {
-          best.set(m, d); prev.set(m, n); open.add(m);
-          if (leap !== undefined) leapTo.set(m, leap); else leapTo.delete(m);
-        }
+        out.push(leap === undefined ? { to: m, cell: c } : { to: m, cell: c, leap });
+      }
+    }
+    return out;
+  };
+  return { START, GOAL, pos, door, cellsOf, posOf, cellsAt, edgesFrom };
+}
+
+function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): RoutePoint[] | null {
+  fromCell >>>= 0; toCell >>>= 0;
+  if (fromCell === toCell) return [to];
+  const { START, GOAL, door, cellsOf, posOf, edgesFrom } = buildDoorNet(g, fromCell, from, toCell, to, avoid, bodySized, opts);
+  const best = new Map<string, number>([[START, 0]]);
+  const prev = new Map<string, string>();
+  const open = new Set<string>([START]);
+  const done = new Set<string>();
+  // Doors reached by a leap across an air cell, and the gap's width.
+  const leapTo = new Map<string, number>();
+  while (open.size) {
+    let n = '', nd = Infinity;
+    for (const o of open) { const d = best.get(o)!; if (d < nd) { nd = d; n = o; } }
+    open.delete(n);
+    if (n === GOAL) break;
+    done.add(n);
+    for (const { to: m, leap } of edgesFrom(n)) {
+      if (done.has(m)) continue;
+      const d = nd + dist(posOf(n), posOf(m)) + (posOf(m).drop !== undefined ? DROP_PENALTY_M : 0) + (leap !== undefined ? LEAP_PENALTY_M : 0);
+      if (d < (best.get(m) ?? Infinity)) {
+        best.set(m, d); prev.set(m, n); open.add(m);
+        if (leap !== undefined) leapTo.set(m, leap); else leapTo.delete(m);
       }
     }
   }
