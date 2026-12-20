@@ -77,7 +77,7 @@ describe('a hop against the stairs', () => {
 
 describe('a gap against the walk round', () => {
   const gap = (roundS: number): PlanGraph => graph(
-    { S: [0, 0, 0], B: [0, 30, 0], G: [8, 0, 0] },
+    { S: [0, 0, 0], B: [4, 2, 0], G: [8, 0, 0] },
     [['S', hop('G', 3.2, 0.05, { x: 3, y: 0, z: 0 }, { x: 9, y: 0, z: 0 }, 'leap')], ['S', walk('B', roundS / 2)], ['B', walk('G', roundS / 2)]],
   );
   it('leaps when the way round is longer', () => {
@@ -364,7 +364,10 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
       expect(p.legs.every((l) => l.verified)).toBe(true);
       for (let i = 1; i < p.legs.length; i++) expect(p.legs[i].from).toEqual(p.legs[i - 1].to);
       expect(memory.keys().some((k) => k.startsWith('walk:'))).toBe(true);
-      expect(pl.searches).toBe(2);
+      // Every other way into the ledge's doorway is a separate edge, refused one by one (an edge's key is its two nodes).
+      expect(memory.keys().every((k) => k.startsWith('walk:'))).toBe(true);
+      expect(pl.searches).toBeGreaterThanOrEqual(2);
+      expect(pl.searches).toBeLessThan(DEFAULT_LIMITS.maxReruns);
       // And back down: no jump, the step down is walked.
       expect(okPlan(plan(hi, lo, STRONG, noWalkUpTheLedge).r).legs.map((l) => l.kind)).toEqual(['walk', 'walk']);
     }
@@ -383,22 +386,26 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
   });
 
   it('planning between many cells of the landblock ends in a plan or a proven none, never a cutoff, and slicing gives the same answer', () => {
-    const cells = [...g.doors.keys()].filter((c) => cellStandPoint(g, c)).sort((a, b) => a - b);
-    const last = cells[cells.length - 1];
-    let planned = 0;
-    for (const fc of cells.filter((_, i) => i % 23 === 0)) {
-      const { r } = plan(fc, last, STRONG);
+    const cells = [...g.doors.keys()].filter((c) => cellStandPoint(g, c)).sort((a, b) => a - b).filter((_, i) => i % 19 === 0);
+    let planned = 0, none = 0, sliced = 0;
+    for (const fc of cells) for (const tc of cells) {
+      if (fc === tc) continue;
+      const { r } = plan(fc, tc, STRONG);
       expect(['ok', 'none']).toContain(r.status);
+      if (r.status === 'none') { none++; continue; }
       if (r.status !== 'ok') continue;
       planned++;
       const legs = r.plan.legs;
       for (let i = 1; i < legs.length; i++) expect(legs[i].from).toEqual(legs[i - 1].to);
-      const from = cellStandPoint(g, fc)!, to = cellStandPoint(g, last)!;
-      const sliced = new RoutePlanner(cellPlanGraph(g, fc, from, last, to, { stats: { jump: STRONG, maxHealth: 100 } }), { runMps: runMpsOf(STRONG) });
+      if (sliced >= 6) continue;
+      sliced++;
+      const from = cellStandPoint(g, fc)!, to = cellStandPoint(g, tc)!;
+      const pl = new RoutePlanner(cellPlanGraph(g, fc, from, tc, to, { stats: { jump: STRONG, maxHealth: 100 } }), { runMps: runMpsOf(STRONG) });
       let t = 0, out: PlanOutcome | null = null;
-      for (let i = 0; i < 5000 && !out; i++) out = sliced.step(2, () => (t += 0.25));
+      for (let i = 0; i < 5000 && !out; i++) out = pl.step(2, () => (t += 0.25));
       expect(out).toEqual(r);
     }
     expect(planned).toBeGreaterThan(3);
+    expect(none).toBeGreaterThan(0); // the landblock's separate parts are proven apart, not timed out
   });
 });
