@@ -416,9 +416,12 @@ export class JumpDrive {
     if (!s.charging) {
       const end = s.chargeEnd ? `${s.chargeEnd.why} at ${Math.round(s.chargeEnd.atMs)} ms (frame ${Math.round(now)} ms)` : 'no reason recorded by the controller';
       // The controller ended the charge on its own and the jump went (the key was seen up, so it released at the power it had): the launch is the record, not a loss.
-      if (s.airborne || (s.launch && s.launch.seq > this.baseLaunchSeq)) {
+      // Only a release or a launch counts: a cancel (an attack request, a server takeover, a refused release) is a loss even when the body is in the air for another reason.
+      // A `released` that predates this attempt's press is a leftover of an earlier charge (the controller keeps the last end), not this one.
+      if ((s.chargeEnd?.why === 'released' && s.chargeEnd.atMs >= (r.pressFrameAt ?? 0)) || (s.launch && s.launch.seq > this.baseLaunchSeq)) {
         r.spaceUpAt = now;
-        r.powerAtRelease = s.launch?.power ?? s.power;
+        // The launch's own power: by this frame the trigger has zeroed the controller's power bar, so `s.power` would record 0.
+        r.powerAtRelease = s.launch?.power ?? null;
         r.posAtRelease = s.body;
         r.retries.push({ at: now, why: 'released-early', detail: end });
         this.releasedAt = now;

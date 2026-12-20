@@ -802,6 +802,62 @@ describe('the drive reads state from the host at the frame time given', () => {
   });
 });
 
+describe('a charge that ends: only a release or a launch is a jump', () => {
+  const at = { x: 0, y: 0, z: 0 };
+  /** A scripted controller: two idle frames, a standing charge, then `end` forever. */
+  function drive(end: Partial<JumpControllerState>, maxAttempts = 1): JumpDrive {
+    let n = 0;
+    const script: JumpControllerState[] = [
+      { charging: false, standing: false, power: 0, airborne: false, body: at },
+      { charging: false, standing: false, power: 0, airborne: false, body: at },
+      { charging: true, standing: true, power: 0.1, chargeStartMs: 5, airborne: false, body: at },
+      { charging: false, standing: false, power: 0.37, airborne: false, body: at, ...end },
+    ];
+    const io: JumpDriveIO = { key: () => {}, state: () => script[Math.min(n++, script.length - 1)]!, cancelCharge: () => {}, paceShift: () => false };
+    const d = new JumpDrive(io, { mode: { dir: 'F', pace: 'run' }, power: 0.4, ceilingMs: 10_000, maxAttempts }, 1);
+    for (let t = 0; t < 4; t++) d.frame(t * 100);
+    return d;
+  }
+  const launch = (power: number): JumpControllerState['launch'] => ({ seq: 1, t: 300, power, standing: true, local: { x: 0, y: 1, z: 3 } });
+
+  it('a cancel while the body is in the air for another reason is a loss, not a launch', () => {
+    for (const why of ['attack-request', 'lose-control-to-server', 'release-refused', 'escape']) {
+      const d = drive({ airborne: true, chargeEnd: { why, atMs: 290 } });
+      expect(d.record.retries.map((x) => x.why)).toEqual(['charge-lost']);
+      expect(d.record.retries[0]!.detail).toContain(why);
+      expect(d.record.outcome).toBe('charge-lost');
+      expect(d.record.powerAtRelease).toBeNull();
+    }
+  });
+
+  it('a release is the launch even before the launch record shows, and its power is the launch\'s own (the bar reads 0 by then), never the controller\'s', () => {
+    const early = drive({ airborne: true, power: 0.37, chargeEnd: { why: 'released', atMs: 290 } });
+    expect(early.record.retries.map((x) => x.why)).toEqual(['released-early']);
+    expect(early.record.powerAtRelease).toBeNull(); // not the 0.37 the controller's bar happens to read
+    const seen = drive({ airborne: true, power: 0, chargeEnd: { why: 'released', atMs: 290 }, launch: launch(0.33) });
+    expect(seen.record.retries.map((x) => x.why)).toEqual(['released-early']);
+    expect(seen.record.powerAtRelease).toBe(0.33);
+  });
+
+  it('a `released` left over from an earlier charge (before this press) does not make a cancel into a launch', () => {
+    const stale = drive({ airborne: true, chargeEnd: { why: 'released', atMs: 2 } }); // this charge began at 5 ms
+    expect(stale.record.retries.map((x) => x.why)).toEqual(['charge-lost']);
+    const fresh = drive({ airborne: true, chargeEnd: { why: 'released', atMs: 5 } });
+    expect(fresh.record.retries.map((x) => x.why)).toEqual(['released-early']);
+  });
+
+  it('an advanced launch sequence is a launch whatever the recorded end says', () => {
+    const d = drive({ airborne: true, chargeEnd: null, launch: launch(0.31) });
+    expect(d.record.retries.map((x) => x.why)).toEqual(['released-early']);
+    expect(d.record.powerAtRelease).toBe(0.31);
+  });
+
+  it('a charge that ended on the ground with no launch and no release is a loss as before', () => {
+    const d = drive({ airborne: false, chargeEnd: { why: 'attack-request', atMs: 290 } });
+    expect(d.record.retries.map((x) => x.why)).toEqual(['charge-lost']);
+  });
+});
+
 describe('a charge that drops: why, and a retry', () => {
   /** Frames until `stop`, running `each` before the drive's own frame. */
   function runUntil(r: Rig, d: JumpDrive, each: (frame: number) => void, max = 4000): number {
