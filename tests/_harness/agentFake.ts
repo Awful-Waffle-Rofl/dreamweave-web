@@ -6,6 +6,8 @@
 import { expect, vi } from 'vitest';
 import { compassToYaw, type AgentApi, type FellowshipInfo, type AgentHost, type AgentHostObject, type AgentHostSelf } from '../../packages/renderer/src/agent/AgentApi.ts';
 import { getJumpVelocity } from '@ac/shared';
+import { modeVelocity, type JumpMode } from '../../packages/renderer/src/agent/jumpCalc.ts';
+import { FakeJumpController, localLaunch } from './fakeJumpController.ts';
 import { coastQuantum, type GroundVelocity } from '../../packages/renderer/src/player/LandingCoast.ts';
 import { PLAYER_STEP_DOWN_HEIGHT } from '../../packages/renderer/src/world/fallPhysics.ts';
 import type { AgentItem, AgentSpell } from '../../packages/renderer/src/agent/types.ts';
@@ -269,7 +271,24 @@ export class FakeHost implements AgentHost {
   airborne: { vx: number; vy: number; vz: number } | null = null;
   /** The velocity a landing left on the body (m/s, x east / z north), coasting until friction stops it. */
   coast: GroundVelocity | null = null;
-  private chargeAt: number | null = null;
+  /**
+   * The jump controller the agent's jump drive reads (AgentHost.jumpState): charge, standing, power bar, frames at the fake's
+   * physics rate, in main.ts's order (the agent's frame hook, then the release, then update; tests/_harness/fakeJumpController.ts).
+   */
+  readonly jc = new FakeJumpController({
+    chargeSeconds: () => 1,
+    keys: () => this.keys,
+    airborne: () => this.inAir(),
+    body: () => this.bodyPoint(),
+  });
+  /** Called as a launch is made, after the body leaves (a test that pushes the body about, as something the plan didn't see). */
+  onLaunch: (() => void) | null = null;
+  protected inAir(): boolean { return this.airborne !== null; }
+  protected bodyPoint(): { x: number; y: number; z: number } { return { x: this.me.x + this.ox, y: this.me.y + this.oy, z: this.me.z }; }
+  protected frameCb: ((nowMs: number) => void) | null = null;
+  onFrame = (cb: (nowMs: number) => void): void => { this.frameCb = cb; };
+  get jumpState(): AgentHost['jumpState'] { return this.floors ? (t) => this.jc.state(t) : undefined; }
+  get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return this.floors ? () => this.jc.cancel() : undefined; }
   /** Every launch: power, forward speed, where from. */
   launches: Array<{ power: number; forward: number; walk: boolean; x: number; y: number; z: number }> = [];
   private get ox(): number { return ((HOLTBURG >>> 24) & 0xff) * 192; }
@@ -300,12 +319,29 @@ export class FakeHost implements AgentHost {
     }
     return { x: px, y: py };
   }
-  private launchOf(power: number, walk: boolean): { forward: number; up: number; chargeSeconds: number } {
-    return { forward: walk ? 3.12 : 4, up: getJumpVelocity(0, this.jumpSkill, power), chargeSeconds: 1 };
+  private launchOf(power: number, walk: boolean, mode?: JumpMode): { forward: number; side: number; up: number; chargeSeconds: number } {
+    const v = mode ? modeVelocity(mode, 1) : { side: 0, forward: walk ? 3.12 : 4 };
+    return { forward: v.forward, side: v.side, up: getJumpVelocity(0, this.jumpSkill, power), chargeSeconds: 1 };
+  }
+  /** The release a frame launches: the held keys' velocity (jumpCalc.modeVelocity), flown from the body's facing. */
+  private launchFromController(power: number): { local: { x: number; y: number; z: number } } {
+    const v = localLaunch(this.keys, this.runDefault);
+    // The jump's pace (jumpLaunch's `walk`): the hold-run key against RunAsDefaultMovement, as the body's.
+    const walk = this.keys.has('ShiftLeft') === this.runDefault;
+    const l = this.launchOf(power, walk);
+    const fx = -Math.sin(this.me.yaw), fy = -Math.cos(this.me.yaw);
+    this.launches.push({ power, forward: v.forward, walk, x: this.me.x, y: this.me.y, z: this.me.z });
+    this.airborne = { vx: v.forward * fx + v.side * fy, vy: v.forward * fy - v.side * fx, vz: l.up };
+    this.onLaunch?.();
+    return { local: { x: v.side, y: v.forward, z: l.up } };
   }
   private physics3d(dtMs: number): void {
     const dt = 1 / 30;
     for (let t = 0; t < dtMs / 1000 - 1e-9; t += dt) {
+      // A rendered frame: the agent's hook (its jump drive), then the controller's release and update.
+      const tk = this.t - dtMs + (t + dt) * 1000;
+      this.frameCb?.(tk);
+      if (this.floors) this.jc.frame(tk, (power) => this.launchFromController(power));
       if (this.airborne) {
         const a = this.airborne;
         const m = this.airMove(this.me.x, this.me.y, this.me.z, a.vx * dt, a.vy * dt);
@@ -319,6 +355,7 @@ export class FakeHost implements AgentHost {
         this.me.x = m.x; this.me.y = m.y;
         if (nv < 0 && g !== null && nz <= g) {
           this.me.z = g; this.landings.push({ x: m.x, y: m.y, z: g, vz: nv }); this.airborne = null;
+          this.jc.noteTouchdown(tk, { x: m.x + this.ox, y: m.y + this.oy, z: g }, nv);
           // The landing keeps the jump's velocity and coasts (player/LandingCoast.ts; BUG.planner-live-jump-gap).
           this.coast = a.vx || a.vy ? { x: a.vx, z: a.vy } : null;
           continue;
@@ -340,7 +377,7 @@ export class FakeHost implements AgentHost {
         continue;
       }
       // Charging a standing long jump: the held forward key doesn't move the body.
-      if (this.chargeAt !== null || !this.keys.has('KeyW')) continue;
+      if (this.jc.charging || !this.keys.has('KeyW')) continue;
       // A walk when the hold-run key flips RunAsDefaultMovement (Shift with the option on, none with it off).
       const speed = this.keys.has('ShiftLeft') === this.runDefault ? 3.12 : 4;
       const nx = this.me.x + -Math.sin(this.me.yaw) * speed * dt;
@@ -352,19 +389,8 @@ export class FakeHost implements AgentHost {
   }
   landings: Array<{ x: number; y: number; z: number; vz: number }> = [];
   key = (code: string, down: boolean) => {
-    if (code === 'Space' && this.floors) {
-      if (down && !this.keys.has('Space') && !this.airborne) this.chargeAt = Date.now();
-      if (!down && this.keys.has('Space') && this.chargeAt !== null) {
-        const power = Math.min(1, Math.max(0.001, (Date.now() - this.chargeAt) / 1000));
-        this.chargeAt = null;
-        // The jump's pace (jumpLaunch's `walk`): the hold-run key against RunAsDefaultMovement, as the body's.
-        const walk = this.keys.has('ShiftLeft') === this.runDefault;
-        const l = this.launchOf(power, walk);
-        const forward = this.keys.has('KeyW') ? l.forward : 0;
-        this.launches.push({ power, forward, walk, x: this.me.x, y: this.me.y, z: this.me.z });
-        this.airborne = { vx: -Math.sin(this.me.yaw) * forward, vy: -Math.cos(this.me.yaw) * forward, vz: l.up };
-      }
-    }
+    // Space goes to the controller, which launches on the frame that reads its release (physics3d's frame).
+    if (code === 'Space' && this.floors) this.jc.space(down);
     if (down) this.keys.add(code); else this.keys.delete(code);
   };
   get navFloor(): AgentHost['navFloor'] {
@@ -379,7 +405,7 @@ export class FakeHost implements AgentHost {
   get navCeiling(): AgentHost['navCeiling'] { return undefined; }
   get jumpLaunch(): AgentHost['jumpLaunch'] {
     if (!this.floors) return undefined;
-    return (power, walk) => this.launchOf(power, walk);
+    return (power, walk, mode) => this.launchOf(power, walk, mode);
   }
   /** The client's probe stand-in: walk the body in 5 cm steps until a wall (agent global metres). */
   get navProbe(): AgentHost['navProbe'] {

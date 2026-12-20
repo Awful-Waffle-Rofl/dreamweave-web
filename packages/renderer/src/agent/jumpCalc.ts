@@ -126,23 +126,23 @@ export function launchUp(stats: JumpStats, extent: number): number {
 }
 
 /**
- * What the agent's `jumpLaunch` host callback returns for a standing long jump (forward key, at the walking or running pace):
- * the forward speed, the upward speed at `power` and the charge time, from the character's state. main.ts returns this
- * and tests/verify-jump-calc-parity.ts calls it, so the wiring that runs live is the one pinned.
+ * What the agent's `jumpLaunch` host callback returns for a standing long jump: the horizontal launch velocity of the
+ * keys the jump holds (`forward` ahead, `side` to the right, both m/s), the upward speed at `power` and the charge time,
+ * from the character's state. `walkOrMode` is a pace (forward at the walking or running pace: the walker's usual jump) or
+ * a JumpMode (any of the 17: eight directions at either pace, or straight up). main.ts returns this and
+ * tests/verify-jump-calc-parity.ts calls it, so the wiring that runs live is the one pinned.
  */
 export function jumpLaunchFor(
   state: { jumpSkillCurrent: number; staminaCurrent: number; burden: number; runRate: number; stanceId: number },
   power: number,
-  walk: boolean,
-): { forward: number; up: number; chargeSeconds: number } {
+  walkOrMode: boolean | JumpMode,
+): { forward: number; side: number; up: number; chargeSeconds: number } {
   const stats = jumpStatsFrom(state);
-  return {
-    // The walking forward speed is capped at 4 x run rate like every state velocity; a run rate under 0.78 would bite, and the
-    // run rate formula never gives under 1.0 (the old inline body, which never capped it, is identical for every reachable rate).
-    forward: modeVelocity({ dir: 'F', pace: walk ? 'walk' : 'run' }, stats.runRate).forward,
-    up: launchUp(stats, power),
-    chargeSeconds: stats.chargeSeconds,
-  };
+  const mode: JumpMode = typeof walkOrMode === 'boolean' ? { dir: 'F', pace: walkOrMode ? 'walk' : 'run' } : walkOrMode;
+  // The walking forward speed is capped at 4 x run rate like every state velocity; a run rate under 0.78 would bite, and the
+  // run rate formula never gives under 1.0 (the old inline body, which never capped it, is identical for every reachable rate).
+  const v = modeVelocity(mode, stats.runRate);
+  return { forward: v.forward, side: v.side, up: launchUp(stats, power), chargeSeconds: stats.chargeSeconds };
 }
 
 /** CanJump: a load of 2.0 or more refuses the jump. */
