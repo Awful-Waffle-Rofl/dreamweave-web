@@ -341,7 +341,7 @@ describe('the bump programs', () => {
     expect(norm(frag(list, 'mesh'))).toContain('if (bon) lit += bpSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf, v_dif);');
     expect(norm(frag(list, 'cell'))).toContain('if (bon) cellLit += bpCellSpecular(gn, bn, v_rel, bpDisp(texel.rgb), bvar, bdf, v_lset, v_dif);');
     expect(norm(frag(list, 'land'))).toContain('pxLit += bpSpecular(gn, bn, v_rel, bpDisp(c), bvar, bdf, 1.0);');
-    expect(frag(list, 'cell')).not.toContain('bpSunSpec');
+    expect(frag(list, 'cell')).not.toContain('bpSunSpec(gn, n, u_sunDir.xyz'); // the function is in the math chunk, the sun's CALL is not in the cell
     expect(frag(list, 'cell')).not.toContain('u_sunDir.xyz, v, shin');
     // the light itself is F1a's, at the bumped normal
     expect(norm(frag(list, 'mesh'))).toContain('pxSurfaceLight(gn, bn, u_ambient.w, v_dif, u_look.y, v_rel)');
@@ -371,10 +371,10 @@ describe('the bump programs', () => {
     for (const s of [0, 1, 2]) expect(frag(programSources({ ...P_BOTH, bump: s }), 'mesh')).toContain(`* ${(BUMP.heightM * s).toFixed(5)};`);
   });
   it('the linear forms decode the light colour once and add a linear BRDF scalar; the display form adds display amounts', () => {
-    expect(frag(programSources(P_BOTH), 'mesh')).toContain('acSRGBToLinear(u_sunColor.rgb) * (ks * bpBlinn(');
-    expect(frag(programSources(P_PX), 'mesh')).toContain('vec3 s = u_sunColor.rgb * (ks * bpBlinn(');
-    expect(glslBpCellSpecular(true)).toContain('acSRGBToLinear(l.col.rgb * (dif / d))');
-    expect(glslBpCellSpecular(false)).toContain('sum += l.col.rgb * (dif / d) *');
+    expect(frag(programSources(P_BOTH), 'mesh')).toContain('acSRGBToLinear(u_sunColor.rgb) * bpSunSpec(');
+    expect(frag(programSources(P_PX), 'mesh')).toContain('vec3 s = u_sunColor.rgb * bpSunSpec(');
+    expect(glslBpCellSpecular(true)).toContain('acSRGBToLinear(l.col.rgb * (dif / max(d, 0.5)))');
+    expect(glslBpCellSpecular(false)).toContain('sum += l.col.rgb * (dif / max(d, 0.5)) *');
     expect(glslBpDisp(true)).toContain('sqrt(max(c, vec3(0.0)))');
     expect(glslBpDisp(false)).toContain('return c;');
     // the cell loop is the diffuse loop's: same range, static skip and cutoff
