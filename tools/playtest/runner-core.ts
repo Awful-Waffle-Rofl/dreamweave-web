@@ -34,6 +34,8 @@ export interface AgentPort {
   /** `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`). */
   walkTo(target: string): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
+  /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
+  appraise?(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
   attack(target: string): Promise<{ ok: boolean; text: string }>;

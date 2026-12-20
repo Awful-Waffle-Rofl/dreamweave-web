@@ -1,0 +1,5 @@
+{
+  "_comment": "What a strict playtest run needs of its character before a guide starts (tools/playtest/run-setup.ts). items: given in every attempt's setup when none is held (reset inv empties the pack first). clearFlags: character PropertyBools cleared once per session by @setproperty. 49563 = Facility Hub Portal Gem; PropertyBool 107 = RecallsDisabled, set on a character that never left the Training Academy, which leaves the server's nav with no recall.",
+  "items": [{ "wcid": 49563, "name": "Facility Hub Portal Gem" }],
+  "clearFlags": [{ "property": "PropertyBool.RecallsDisabled", "id": 107 }]
+}

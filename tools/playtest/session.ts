@@ -126,6 +126,7 @@ export function makeAgentPort(profile: string): AgentPort {
   return {
     walkTo: (target) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: 3, timeout_s: 60, profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target }),
+    appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
     attack: (target) => tool('ac_attack', { target }, true),
     travel: async (timeoutMs, arriveIn) => {
