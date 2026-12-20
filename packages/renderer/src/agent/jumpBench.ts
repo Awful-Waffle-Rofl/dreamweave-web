@@ -485,9 +485,13 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   let stats: PlanStats | null = null;
   let consecutiveErrors = 0;
   let padChecked = false;
+  /** `@modifyskill` has moved the base at least once in this run: it acts on this character, so a later move of nothing is a clamp. */
+  let targetProven = false;
   let lastSkill: number | null = null;
   /** The sum of the `@modifyskill` deltas that went through: the debt when no read can be trusted. */
   let net = 0;
+  /** A `@modifyskill` was sent and the base has not been read since: the owed record still carries it as `pending`. */
+  let sentUnread = false;
 
   /** Every page call is bounded: a wedged page ends the row (or the final restore), never the run. */
   const call = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
@@ -500,8 +504,10 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     // Recorded BEFORE it is sent: a kill between the send and the record would otherwise leave a changed skill with no trace at all.
     o.onOwed?.(net === 0 ? 0 : -net, `sending @modifyskill Jump ${delta}`, delta);
     await call('@modifyskill', () => host.modifySkill(delta));
-    net += delta;
-    owe(`after @modifyskill Jump ${delta}`);
+    // The server clamps InitLevel, so the sent delta may move the base by less: until the read-back, the record stays the one made before the send
+    // (the confirmed debt plus this change as `pending`), not the full delta as a debt. `syncNet` confirms it from the base as READ. `net` is only
+    // the estimate for a run that never gets to read.
+    net += delta; result.owedDelta = net === 0 ? 0 : -net; sentUnread = true;
   };
   const readSkill = (): Promise<SkillRead | null> => call('the Jump skill read', () => host.jumpSkill());
 
@@ -555,7 +561,7 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   const syncNet = (r: SkillRead): void => {
     if (result.skillBefore === null) return;
     const n = r.base - result.skillBefore;
-    if (n !== net) { net = n; owe(`the base reads ${r.base}`); }
+    if (n !== net || sentUnread) { const was = net; net = n; sentUnread = false; owe(n !== was ? `the base reads ${r.base}` : `the base reads ${r.base}: the last @modifyskill landed in full`); }
   };
 
   /**
@@ -585,13 +591,27 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
       if (next === null) return { read: null, error: 'the Jump skill cannot be read back after @modifyskill' };
       syncNet(next);
       if (next.current - next.base !== bonus) return { read: next.current, error: null, fatal: changed(next) };
-      if (next.base === prev.base) return { read: next.current, error: null, fatal: `@modifyskill Jump ${asked} changed nothing (the base stays ${next.base}): the command was refused or acted on another creature` };
+      let probed: SkillRead | null = null;
+      if (next.base === prev.base && !targetProven) {
+        // Nothing yet shows that `@modifyskill` acts on this character: a base already at the floor (or the ceiling) changes nothing too. Ask the
+        // other way by 1; if THAT moves the base the command works and the first one was the clamp, otherwise it is a refusal or the wrong creature.
+        const probe = asked > 0 ? -1 : 1;
+        await modify(probe);
+        await host.sleep(tm.skillSettleMs);
+        probed = await readSkill();
+        if (probed === null) return { read: null, error: 'the Jump skill cannot be read back after @modifyskill' };
+        syncNet(probed);
+        if (probed.current - probed.base !== bonus) return { read: probed.current, error: null, fatal: changed(probed) };
+        if (probed.base === next.base) return { read: probed.current, error: null, fatal: `@modifyskill Jump ${asked} and then ${probe} changed nothing (the base stays ${probed.base}): the command was refused or acted on another creature` };
+      }
+      if (next.base !== prev.base || probed !== null) targetProven = true;
       if (next.current === level) return { read: next.current, error: null };
       const moved = next.current - prev.current;
-      if (Math.sign(moved) === Math.sign(asked) && Math.abs(moved) < Math.abs(asked)) {
+      // The target is proven, so a move of nothing is the clamp too (InitLevel already at 0 or 65535), not a refusal.
+      if (moved === 0 || (Math.sign(moved) === Math.sign(asked) && Math.abs(moved) < Math.abs(asked))) {
         // The server clamped InitLevel (0..65535): this current value is the end of the reachable range in that direction, and every level past it is skipped without being asked.
         if (asked < 0) reach.min = next.current; else reach.max = next.current;
-        return { read: next.current, error: null, skip: `the server moved the Jump skill by ${moved} of the ${asked} asked (@modifyskill clamps InitLevel to 0..65535), so Jump ${level} is out of reach: the ${asked < 0 ? 'lowest' : 'highest'} this character can be set to is ${next.current}` };
+        return { read: (probed ?? next).current, error: null, skip: `the server moved the Jump skill by ${moved} of the ${asked} asked (@modifyskill clamps InitLevel to 0..65535), so Jump ${level} is out of reach: the ${asked < 0 ? 'lowest' : 'highest'} this character can be set to is ${next.current}` };
       }
       prev = next;
     }

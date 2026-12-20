@@ -441,7 +441,7 @@ describe('runBench', () => {
     const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [300], modes: ['up'], powers: [0.3, 0.6] } })));
     expect(res.rows).toHaveLength(0);
     expect(res.aborted).toMatch(/changed nothing/);
-    expect(w.modifyCalls).toEqual([200]); // asked once, not again
+    expect(w.modifyCalls).toEqual([200, -1]); // asked once, then proved with a single -1 that also changes nothing: not asked again
     // A launch that read another skill than the cell asked for (stamina out reads as 0) is an error row, not a pass.
     const w2 = makeWorld({ skill: 150 });
     const res2 = await clock.run(runBench(makeHost(w2, clock, { headingDeg: 0 }, (m, p, ww) => recordFor(m, p, { skill: 0, stats: ww.stats })), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
@@ -493,6 +493,54 @@ describe('runBench', () => {
     expect(w.modifyCalls).toEqual([-15080, 225]); // the second row did not send another; the 225 is the restore
     expect(owed.some(([d, why]) => d === 225 && /base reads 15000/.test(why))).toBe(true); // what is owed follows the base READ, not the 15080 sent
     expect(res.skillRestoredTo).toBe(15225); expect(res.owedDelta).toBe(0);
+  });
+
+  it('a clamp that moves nothing skips the row (InitLevel already at the floor), proves the target with one probe, and the run goes on', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 50, minBase: 50 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [30, 60], modes: ['up'], powers: [0.3] } })));
+    expect(res.aborted).toBeNull();
+    expect(res.rows.map((r) => r.status)).toEqual(['skipped', 'pass']);
+    expect(res.rows[0]!.reasons[0]).toMatch(/moved the Jump skill by 0 of the -20 asked.*Jump 30 is out of reach.*lowest this character can be set to is 50/);
+    // -20 moved nothing, +1 proved the command works (the first request was the clamp), then 60 was set from the 51 it left, and the restore.
+    expect(res.rows[0]!.skillRead).toBe(51); // what the skill reads now, after the probe
+    expect(w.modifyCalls).toEqual([-20, 1, 9, -10]);
+    expect(res.skillRestoredTo).toBe(50); expect(res.owedDelta).toBe(0); expect(w.skill).toBe(50);
+  });
+
+  it('once an earlier @modifyskill has moved the base, a move of nothing is the clamp without a probe', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 100, minBase: 90 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [90, 20, 10], modes: ['up'], powers: [0.3] } })));
+    expect(res.aborted).toBeNull();
+    expect(res.rows.map((r) => r.status)).toEqual(['pass', 'skipped', 'skipped']);
+    expect(res.rows[1]!.reasons[0]).toMatch(/moved the Jump skill by 0 of the -70 asked/);
+    expect(w.modifyCalls).toEqual([-10, -70, 10]); // no +1 probe: the target was proven by the first move; the third row did not ask; the restore
+    expect(res.skillRestoredTo).toBe(100); expect(res.owedDelta).toBe(0);
+  });
+
+  it('confirms the record from the read-back when a send landed in full: the pending is cleared', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 100 });
+    const seen: Array<[number, string, number | null | undefined]> = [];
+    await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    const i = seen.findIndex(([, , p]) => p === 50);
+    expect(i).toBeGreaterThan(-1);
+    expect(seen[i + 1]![0]).toBe(-50); expect(seen[i + 1]![2] ?? null).toBeNull(); expect(seen[i + 1]![1]).toMatch(/base reads 150/);
+  });
+
+  it('does not record the full sent delta as the debt before the read-back: a clamped send keeps the record that was made before it', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5, minBase: 15000 });
+    const seen: Array<[number, string, number | null | undefined]> = [];
+    const first: number[] = [];
+    const host = makeHost(w, clock);
+    const read = host.jumpSkill;
+    // At the first read after the clamped send, the last record is what a kill would have left.
+    let afterSend = false; const orig = host.modifySkill;
+    host.modifySkill = async (d) => { await orig(d); if (first.length === 0 && d === -15080) afterSend = true; };
+    host.jumpSkill = async () => { if (afterSend) { first.push(seen.length); afterSend = false; } return read(); };
+    await clock.run(runBench(host, opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    const last = seen[first[0]! - 1]!;
+    expect(last[0]).toBe(0); expect(last[2]).toBe(-15080); // confirmed 0 owed, the 15080 only as pending
+    expect(seen.slice(0, first[0]!).some(([d]) => d === 15080)).toBe(false); // the clamp moved 225: 15080 was never a debt
+    expect(seen.some(([d, why]) => d === 225 && /base reads 15000/.test(why))).toBe(true);
   });
 
   it('skips (not errors) the skill levels below the reachable floor, asks the server once, and does not abort the run', async () => {
