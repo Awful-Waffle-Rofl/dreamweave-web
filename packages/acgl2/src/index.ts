@@ -16,6 +16,7 @@ import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UN
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
 import { linearParams, linearizeProgram } from './shaders/linearLight.js';
+import { perTermGrassProgram } from './shaders/pixelLight.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
@@ -429,6 +430,11 @@ export interface Acgl2Init {
    * pays neither the chain rebuild nor the second compile of a later `setLinearLight(true)`. Absent or false: the gamma frame.
    */
   linearLight?: boolean;
+  /**
+   * Start with the per-pixel lighting programs (F1a): a player who is already on Ultra at install compiles the per-pixel text once, not the per-vertex text first and the per-pixel set after it. A link failure falls back to the
+   * per-vertex programs at `finishPrograms` (latched, logged once), exactly as a later `FrameInput.pixelLight` does.
+   */
+  pixelLight?: boolean;
 }
 
 /** A dynamic band size for a host that poses server objects: 4096 parts (a humanoid is about 25, so roughly 160 of them; 16 rows of the part texture). */
@@ -569,6 +575,10 @@ export class Acgl2 {
   /** F1a: the program set being built for a change of `FrameInput.pixelLight` (null when none), and the value it is built for. */
   private pxNext: ProgramSet | null = null;
   private pxTarget = false;
+  /** The pending per-pixel set was built with the gl_DrawID programs in it (the executor's multidraw answer when it started, or compiled into it since). */
+  private pxMulti = false;
+  /** The parameters the pending set was built from (a multidraw switch while it builds compiles the multi programs of THESE). */
+  private pxParams: ShaderParams | null = null;
   /** F1a: why the per-pixel programs failed to link (they are off for good, until a context restore), or null. */
   private pixelLightFailure: string | null = null;
   private programFailure: string | null = null;
@@ -673,6 +683,7 @@ export class Acgl2 {
     this.linearOn = init.linearLight === true;
     this.filterSpace = this.linearOn ? 'linear' : this.baseSpace;
     this.shaderParams = this.linearOn ? linearParams(this.baseParams) : this.baseParams;
+    if (init.pixelLight === true) this.shaderParams = { ...this.shaderParams, pixelLight: true };
     // The gl_DrawID programs are an extra compile and link: build them up front only when multidraw is already switched on,
     // else lazily in setExecutorOptions (multidraw defaults off).
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(init.executor) }));
@@ -894,6 +905,7 @@ export class Acgl2 {
     if (!this.programs) return this.programFailure;
     if (this.programsDone) return this.programFailure;
     const fail = this.programs.finish();
+    if (fail && this.shaderParams.pixelLight === true && this.pixelLightFallback(fail)) return this.finishPrograms(); // F1a: the per-pixel text did not link: the per-vertex text is built in its place, the renderer lives
     this.programsDone = true;
     if (fail) { this.programFailure = fail; this.healthState = { ok: false, reason: fail }; return fail; }
     this.pipelines = makeStandardPipelines(this.gl, this.programs, this.pipelineOptions());
@@ -902,6 +914,23 @@ export class Acgl2 {
     if (this.fadeResolved) this.shadowPass.setFadePrograms(this.fadeSet);
     if (this.swayKey !== 0) this.shadowPass.setSwayPrograms(this.swaySet);
     return null;
+  }
+
+  /**
+   * F1a: the standard set was built with the per-pixel lighting (at install with `Acgl2Init.pixelLight`, or again after a context restore) and did not link. Latch the failure, drop `pixelLight` from the parameters and build the per-vertex
+   * set in its place, so the look is lost and the world is not (a bad driver must not turn one effect into a dead renderer). Returns true when a replacement set was started (the caller resolves it).
+   */
+  private pixelLightFallback(fail: string): boolean {
+    if (!this.programs) return false;
+    this.pixelLightFailure = fail;
+    console.warn(`[acgl2] the per-pixel lighting programs failed to link; the lighting stays per vertex (${fail})`);
+    const { pixelLight: _was, ...rest } = this.shaderParams;
+    this.shaderParams = rest;
+    const old = this.programs;
+    (this as { programs: ProgramSet | null }).programs = this.newSet(programSources({ ...rest, multiDraw: this.wantsMulti(this.executor.options) }));
+    this.multiBuilt = this.wantsMulti(this.executor.options);
+    old.dispose();
+    return true;
   }
 
   /** The sun-shadow caster list and receiver state (M6; `draw/ShadowPass.ts`). Null until the programs are linked. */
@@ -1659,7 +1688,7 @@ export class Acgl2 {
    * F1a: follow `FrameInput.pixelLight`. The per-pixel variant is a different program TEXT (`ShaderParams.pixelLight`), so a change builds a whole new standard program set in the background (its grade twins too, while the inline grade is
    * in play) and keeps drawing with the old one until it has linked; then the new set replaces it in one step: the pipeline table and the shadow pass are rebuilt over it, and the lazily built feature sets (detail fade, foliage sway, the water
    * land programs) are freed to be built again from the new parameters by the frames that ask for them (until then those features draw with the base programs, as on their first frame). A link failure keeps the old programs for good and logs once: the
-   * look is lost, the world is not. The sets the change leaves alone (grass, the sky and the horizon programs live in the new set too, unchanged text) need no handling. Nothing here blocks a draw.
+   * look is lost, the world is not. The sky and the horizon programs live in the new set too; the grass programs, which light per vertex with a different sum under both keys, are freed with the others when linear light is on. Nothing here blocks a draw.
    */
   private applyPixelLight(on: boolean): void {
     const current = this.shaderParams.pixelLight === true;
@@ -1669,10 +1698,14 @@ export class Acgl2 {
       if (on === current || (on && this.pixelLightFailure !== null)) return;
       const { pixelLight: _was, ...rest } = this.shaderParams;
       const next: ShaderParams = on ? { ...rest, pixelLight: true } : rest;
-      this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.wantsMulti(this.executor.options) }));
+      this.pxMulti = this.wantsMulti(this.executor.options);
+      this.pxParams = next;
+      this.pxNext = this.newSet(programSources({ ...next, multiDraw: this.pxMulti }));
       this.pxTarget = on;
       return;
     }
+    // Multidraw was switched on while the set was building: `setExecutorOptions` compiled the gl_DrawID programs into the OLD set, so this one gets them too (the pipeline table needs `meshMulti`), and the swap waits for those links as well.
+    if (!this.pxMulti && this.pxParams !== null && this.wantsMulti(this.executor.options)) { this.pxNext.compile(multiProgramSources(this.pxParams)); this.pxMulti = true; }
     if (!this.setReady(this.pxNext)) return;
     const set = this.pxNext;
     this.pxNext = null;
@@ -1687,13 +1720,14 @@ export class Acgl2 {
     this.shaderParams = on ? { ...rest, pixelLight: true } : rest;
     const old = this.programs;
     (this as { programs: ProgramSet | null }).programs = set;
-    this.multiBuilt = this.wantsMulti(this.executor.options);
+    this.multiBuilt = this.pxMulti;
     // The feature sets were built from the old parameters: free them, and let the frames that ask build them again.
     this.fadeSet?.dispose(); this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null;
     this.swaySet?.dispose(); this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null;
     this.waterProgs?.dispose(); this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null;
     this.water2Progs?.dispose(); this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null;
     this.a2cTable = null;
+    if (this.linearOn && (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null)) this.grassRelease(); // F3: under both keys the grass vertex light is the per-term form, so the grass programs are built again from the new parameters
     this.pipelines = makeStandardPipelines(this.gl, set, this.pipelineOptions());
     this.shadowPass?.dispose();
     this.shadowPass = new ShadowPass(this.gl, this.cache, set);
@@ -1852,7 +1886,7 @@ export class Acgl2 {
       }
       if (this.grassProgState === 'none') {
         this.grassCompiled |= need;
-        this.grassProgs = this.newSet(this.linearOn ? grassProgramSources(grassProgramsOfMask(this.grassCompiled)).map(linearizeProgram) : grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassProgs = this.newSet(this.linearOn ? this.grassFamily(grassProgramSources(grassProgramsOfMask(this.grassCompiled))) : grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
@@ -1888,6 +1922,11 @@ export class Acgl2 {
   }
 
   /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
+  /** The grass programs of the linear family: the colour path decodes the finished sum (U1), and under both keys the vertex light adds decoded terms like the ground does (F3, shaders/pixelLight.ts). */
+  private grassFamily(src: ProgramSource[]): ProgramSource[] {
+    return (this.shaderParams.pixelLight === true ? src.map(perTermGrassProgram) : src).map(linearizeProgram);
+  }
+
   private grassRelease(): void {
     const pass = this.grassPass, progs = this.grassProgs;
     this.grassPass = null; this.grassProgs = null; this.grassField = null;

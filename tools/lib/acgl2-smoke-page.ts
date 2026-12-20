@@ -21,8 +21,10 @@ import {
 import { GRADE_LINEAR_FRAGMENT } from '../../packages/acgl2/src/shaders/grade.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { compilePostProgram } from '../../packages/acgl2/src/post/shaders.js';
-import { fadeProgramSources, multiProgramSources, partsPerRow, programSources, surfacesPerRow, swayProgramSources, waterLevel2ProgramSources, waterProgramSources } from '../../packages/acgl2/src/index.js';
+import { fadeProgramSources, grassProgramSources, multiProgramSources, partsPerRow, programSources, surfacesPerRow, swayProgramSources, waterLevel2ProgramSources, waterProgramSources } from '../../packages/acgl2/src/index.js';
 import { linearLitColor, srgbToLinear } from '../../packages/acgl2/src/shaders/linearLightMirror.js';
+import { linearizeProgram } from '../../packages/acgl2/src/shaders/linearLight.js';
+import { perTermGrassProgram } from '../../packages/acgl2/src/shaders/pixelLight.js';
 import { cellLightLinearMirror, pixelLinearLitColor } from '../../packages/acgl2/src/shaders/pixelLightMirror.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
@@ -303,6 +305,7 @@ function main(): unknown {
     const families: Array<[string, ReturnType<typeof programSources>]> = [
       ['standard', programSources(P2)], ['multi', multiProgramSources(P2)], ['fade', fadeProgramSources(P2, true, true)],
       ['sway', swayProgramSources(P2, { single: true, multi: true, fadeSingle: true, fadeMulti: true })], ['water', waterProgramSources(P2)], ['water level 2', waterLevel2ProgramSources(P2)],
+      ['grass (all four styles, per-term vertex light)', grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']).map(perTermGrassProgram).map(linearizeProgram)],
     ];
     for (const [name, src] of families) {
       const set = new ProgramSet(gl, a.caps, src);
