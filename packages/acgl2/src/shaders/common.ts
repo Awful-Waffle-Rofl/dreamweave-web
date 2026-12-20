@@ -203,6 +203,12 @@ export interface ShaderParams {
   waterLevel2?: boolean;
   /** The colour arrays are SRGB8_ALPHA8 (TextureArraysOptions.filterSpace 'linear'): every colour sample is encoded back to gamma space. A measurement mode, off by default. */
   linearTex?: boolean;
+  /**
+   * Ultra's linear light (U1, shaders/linearLight.ts): the colour arrays are SRGB8_ALPHA8 with linear-averaged mips, the lit programs (land, mesh, cell, particle) take linear texels, decode retail's display-domain light sum,
+   * mix fog in linear and write LINEAR colour into a float target; the programs that compute in display space (sky, horizon, water) re-encode their texels (`linearTex`) and decode once at the end. Absent: today's program
+   * text, byte for byte. Never combine with `linearTex` for a lit program: the source constructors in shaders/index.ts hand each program the right pair.
+   */
+  linearLight?: boolean;
   /** The V4 detail-fade variant of the mesh and cell programs (shaders/index.ts `fadeProgramSources`): masks the surface slot and runs `detailFadeDiscard`. Unset: today's program text, exactly. */
   fade?: boolean;
   /** F1a (the Ultra `pixelLight` effect, shaders/pixelLight.ts): the `land`, `mesh` and `cell` programs light per fragment. Absent or false: today's program text, byte for byte. The host turns it on by `FrameInput.pixelLight`; `Acgl2` rebuilds its programs when it changes. */

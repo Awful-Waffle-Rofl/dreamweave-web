@@ -74,3 +74,40 @@ export function shadowedMirror(light: Vec3, share: Vec3, coord: Vec3, a: { on: b
   const f = 1 + (lit(c) - 1) * a.strength;
   return light.map((v, k) => Math.max(v - share[k] * (1 - f), 0)) as Vec3;
 }
+
+// ---- both keys (pixelLight + linearLight): the terms are decoded one by one and added in LINEAR light ----------------------------------------------------------------------------------------------
+
+/** `acSRGBToLinear` (GLSL_COLOR_FUNCS), per channel, continued above 1 by the power branch. */
+const decode = (c: number): number => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+/** `acLinearToSRGB` (GLSL_LINEAR_ENCODE): a negative input reads 0. */
+const encode = (c: number): number => { const v = Math.max(c, 0); return v < 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; };
+
+/**
+ * `pxSurfaceLight` of GLSL_PX_SURFACE_LIGHT_LINEAR: decode(ambient term) + decode(sun term) * shadow visibility, clamped (the one clamp step) to the decoded display ceiling. `visibility` 1 = lit, 0 = fully
+ * shadowed. The result is LINEAR light, ready to multiply a linear texel.
+ */
+export function fragmentLightLinearMirror(f: LightFrame, nInterp: ArrayLike<number>, ambientScale: number, diffuse: number, ceilMax: number, visibility = 1): Vec3 {
+  const t = lightTerms(f, normalize(nInterp), ambientScale, diffuse);
+  const cap = decode(ceilMax);
+  return [0, 1, 2].map((k) => clamp(decode(t.ambient[k]) + decode(t.sun[k]) * visibility, 0, cap)) as Vec3;
+}
+
+/**
+ * `retailColorCeil` of GLSL_COLOR_PATH_PX_LINEAR for one pixel. `texel` is the LINEAR texel, `light` the LINEAR light factor (not display-domain: that is the one difference from `linearLitColor`), `emissive` and
+ * `lightMax` display-domain statements (decoded here), `fogColor` display-domain. `encodeOut` is `u_fogParams.z > 0.5`.
+ */
+export function pixelLinearLitColor(texel: ArrayLike<number>, light: ArrayLike<number>, emissive: number, fog: number, fogColor: ArrayLike<number>, additive: boolean, lightMax: number, encodeOut: boolean): Vec3 {
+  const cap = decode(emissive > 0.001 ? 1 : lightMax);
+  const out: Vec3 = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    let c = texel[i] * Math.min(Math.max(light[i] + decode(emissive), 0), cap);
+    if (!additive && fog > 0) c = c * (1 - fog) + decode(fogColor[i]) * fog;
+    out[i] = encodeOut ? encode(c) : c;
+  }
+  return out;
+}
+
+/** The cell's linear sum, `cellLightPx` of GLSL_CELL_LIGHT_PIXEL_LINEAR: every display-domain term decoded once (the baked colour, the ambient and each dynamic light's own term), added, clamped to 1.0. */
+export function cellLightLinearMirror(terms: ReadonlyArray<ArrayLike<number>>): Vec3 {
+  return [0, 1, 2].map((k) => clamp(terms.reduce((s, t) => s + decode(t[k]), 0), 0, 1)) as Vec3;
+}

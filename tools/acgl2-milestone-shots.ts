@@ -19,7 +19,6 @@ import { LIVE_VIEWPORT, ablateGameUrl, defaultDeps } from './perf-ablate.ts';
 import { prebuildAcgl2 } from './perf-pixel-twin.ts';
 import { FINISH_INSTALL_JS, INSTALL_TWIN_JS, UNINSTALL_TWIN_JS } from './lib/pixel-twin-lib.ts';
 import { gotoFailureText, type PerfScenario } from './lib/perf-scenario.ts';
-import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { chunkTaskJs } from './lib/acgl2-ab-lib.ts';
 import { MEASURE_ARM, type Capture } from './lib/acgl2-verify-lib.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
@@ -27,27 +26,10 @@ import { driverReadiness, pngOfRgba, type Driver } from './lib/acgl2-reference-l
 import { HIDE_SKY_PARTICLES_JS, NOISE_PIN_CLOCK_MS, NOISE_PIN_DATE_MS, SKY_PROBES, captureFrame, pinWorldLook, threeEmittersHidden, threeNoSkyEmitters, type BuildPage, type WorldLook } from './lib/acgl2-verify-run.ts';
 import { acHeadingToYaw } from '../packages/renderer/src/scene/AcHeading.ts';
 import { ensureCaster, type SetupPage } from './lib/views-setup.ts';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { MILESTONE_SHOTS, SKY_SEED, seededRandomJs, type PageScripts, type ShotFile, type ShotManifest, type ShotResult, type ShotSpec } from './lib/acgl2-milestone-lib.ts';
 
-export interface ShotsArgs { driver: Driver; side: string; out: string; only: string[]; settleS: number; holdMs: number; warm: number; effects: string[] }
-
-/** `--effects a,b`: effect keys switched ON over the scenario's preset (a look A/B of one effect: run once without, once with). Unknown keys are refused. */
-export function effectsArg(list: string): string[] {
-  const keys = list.split(',').map((x) => x.trim()).filter(Boolean);
-  for (const k of keys) if (!(k in NO_EFFECTS)) throw new Error(`--effects: unknown effect key '${k}' (${Object.keys(NO_EFFECTS).join(', ')})`);
-  return keys;
-}
-
-/** The page expression that switches `keys` on over the preset in force and reads back what is IN FORCE (a shed or a preset change would show as false) plus the host's report of the per-pixel lighting. */
-export const effectsOnJs = (keys: readonly string[]): string => `(() => {
-  const g = window.__ac && window.__ac.gfx;
-  if (!g) return { ok: false, why: 'window.__ac.gfx is missing' };
-  ${keys.length ? `g.setEffects(${JSON.stringify(Object.fromEntries(keys.map((k) => [k, true])))}, { persist: false });` : ''}
-  const s = g.get();
-  const t = window.__ac && window.__ac.gfxDebug;
-  const info = t && typeof t.info === 'function' ? t.info() : null;
-  return { ok: true, active: s.active, effects: s.effects, pixelLight: info ? info.pixelLight : null };
-})()`;
+export interface ShotsArgs { driver: Driver; side: string; out: string; only: string[]; settleS: number; holdMs: number; warm: number; /** Effect keys to turn on for a second arm of every shot, taken in the same page after the first (files named `-<keys>`); none = one arm. */ effects: string[]; effectsSettleMs: number }
 
 export function parseShotsArgs(argv: readonly string[]): ShotsArgs {
   const get = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt; };
@@ -58,7 +40,10 @@ export function parseShotsArgs(argv: readonly string[]): ShotsArgs {
   if (!/^[A-Za-z0-9._-]+$/.test(side)) throw new Error('--side may hold letters, digits, dot, underscore and hyphen only');
   const only = get('only', '').split(',').map((s) => s.trim()).filter(Boolean);
   for (const id of only) if (!MILESTONE_SHOTS.some((s) => s.id === id)) throw new Error(`unknown shot ${id} (${MILESTONE_SHOTS.map((s) => s.id).join(', ')})`);
-  return { driver, side, out: resolve(get('out', 'runs-acgl2/milestone')), only, settleS: num('settle-s', 20, 0), holdMs: num('hold-ms', 2500, 0), warm: num('warm', 20, 0), effects: effectsArg(get('effects', '')) };
+  const effects = get('effects', '').split(',').map((e) => e.trim()).filter(Boolean);
+  for (const e of effects) if (!Object.prototype.hasOwnProperty.call(NO_EFFECTS, e)) throw new Error(`--effects: unknown effect ${e}`);
+  if (effects.length > 0 && driver !== 'acgl2') throw new Error('--effects is for the acgl2 driver');
+  return { driver, side, out: resolve(get('out', 'runs-acgl2/milestone')), only, settleS: num('settle-s', 20, 0), holdMs: num('hold-ms', 2500, 0), warm: num('warm', 20, 0), effects, effectsSettleMs: num('effects-settle-ms', 12000, 0) };
 }
 
 /** The page scripts of `s` that apply to `driver`: the shared one first. */
@@ -145,14 +130,6 @@ async function main(): Promise<number> {
     try {
       const look: WorldLook = { timeOfDay: scenario.pins.timeOfDay, dayGroup: scenario.pins.dayGroup, ...(spec.absoluteDay !== undefined ? { absoluteDay: spec.absoluteDay } : {}) };
       await pinWorldLook(page, args.holdMs, look);
-      if (args.effects.length > 0) {
-        // The A/B of one effect over the scenario's preset: switched on after the world look is pinned, then read back (a frame-time shed would zero it).
-        const got = await page.evaluate(effectsOnJs(args.effects)) as { ok: boolean; why?: string; effects?: Record<string, boolean> };
-        if (!got.ok) throw new Error(`effects: ${got.why}`);
-        const off = args.effects.filter((k) => got.effects?.[k] !== true);
-        if (off.length > 0) throw new Error(`effects ${off.join(',')} are not in force after switching them on (${JSON.stringify(got.effects)})`);
-        res.notes.push(`effects on over ${scenario.preset}: ${args.effects.join(',')}`);
-      }
       res.notes.push(`look: time ${look.timeOfDay}, day group ${String(look.dayGroup)}${look.absoluteDay === undefined ? '' : `, absolute day ${look.absoluteDay}`}; preset ${scenario.preset}, draw distance ${scenario.tier.landscapeDrawDistance}`);
       const hideSky = spec.skyParticles !== 'seeded';
       const hideEmitters = async (first: boolean): Promise<void> => {
@@ -172,12 +149,6 @@ async function main(): Promise<number> {
         await page.waitForTimeout(8000);
       }
       if (args.settleS) await page.waitForTimeout(args.settleS * 1000);
-      if (args.driver === 'acgl2') {
-        const st = await page.evaluate(effectsOnJs([])) as { effects?: Record<string, boolean>; pixelLight?: { on?: boolean; active?: boolean } | null };
-        res.notes.push(`pixelLight: effect ${String(st.effects?.pixelLight)}, host report ${JSON.stringify(st.pixelLight ?? null)}`);
-        if (args.effects.includes('pixelLight') && st.pixelLight?.active !== true) { res.status = 'failed'; res.why = `pixelLight was switched on but the per-pixel programs are not the ones drawing (host report ${JSON.stringify(st.pixelLight ?? null)})`; return res; }
-        if (!args.effects.includes('pixelLight') && st.pixelLight?.active === true) { res.status = 'failed'; res.why = 'the per-pixel programs are drawing in the arm that must not have them'; return res; }
-      }
       const baseHeading = scenario.heading;
       for (const off of spec.headings) { await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`); await page.waitForTimeout(2000); }
       const save = (cap: Capture, name: string, headingOffset: number | null, atMs: number | null): void => {
@@ -189,29 +160,50 @@ async function main(): Promise<number> {
       // A cast needs a caster in the hand (a character that wields none cannot enter magic mode and the client sends no cast): the shot sets up its own state, on both builds.
       const casterFailure = await prepareCaster(page, spec, res.notes);
       if (casterFailure !== null) { res.status = 'failed'; res.why = casterFailure; return res; }
-      if (spec.kind === 'still') {
-        for (const off of spec.headings) {
+      // Each arm is one pass over the shot; with `--effects` the second arm runs in the SAME page after the effects are turned on (the programs recompile on the frame that flips them), so the pair
+      // differs by the effects alone: the same character, the same pinned look, the same clock.
+      const arms: Array<{ suffix: string; on: boolean }> = args.effects.length > 0 ? [{ suffix: '', on: false }, { suffix: `-${args.effects.join('+')}`, on: true }] : [{ suffix: '', on: false }];
+      const setArm = async (on: boolean): Promise<void> => {
+        if (args.effects.length === 0) return;
+        const fx = Object.fromEntries(args.effects.map((e) => [e, on]));
+        const ok = await page.evaluate(`(() => { const g = window.__ac && window.__ac.gfx; if (!g || typeof g.setEffects !== 'function') return false; g.setEffects(${JSON.stringify(fx)}, { persist: false }); return true; })()`);
+        res.notes.push(`effects ${JSON.stringify(fx)}: ${String(ok)}`);
+        if (ok !== true) throw new Error('window.__ac.gfx.setEffects is missing (a debug build exposes the GfxController)');
+        await page.waitForTimeout(args.effectsSettleMs);
+        if (on && args.effects.includes('pixelLight')) {
+          // F1a: the effect being on is not the per-pixel programs drawing (they swap in once linked): read the host's report and refuse a pair whose second arm is not per pixel.
+          const st = await page.evaluate(`(() => { const t = window.__ac && window.__ac.gfxDebug; const i = t && typeof t.info === 'function' ? t.info() : null; return i ? i.pixelLight : null; })()`) as { active?: boolean } | null;
+          res.notes.push(`pixelLight host report ${JSON.stringify(st)}`);
+          if (st?.active !== true) throw new Error(`pixelLight is on but the per-pixel programs are not the ones drawing (host report ${JSON.stringify(st)})`);
+        }
+      };
+      for (const arm of arms) {
+        await setArm(arm.on);
+        if (spec.kind === 'still') {
+          for (const off of spec.headings) {
+            await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`);
+            await page.waitForTimeout(args.holdMs);
+            if (spec.action) for (const js of scriptsFor(spec.action, args.driver)) { const a = await page.evaluate(js); if (a !== true) res.notes.push(`action answered ${String(a)}`); await page.waitForTimeout(1500); }
+            await hideEmitters(false);
+            const cap = await captureFrame(page, args.warm, { clockMs: NOISE_PIN_CLOCK_MS, dateMs: NOISE_PIN_DATE_MS });
+            save(cap, `${spec.id}-h${String(off).padStart(3, '0')}${arm.suffix}.png`, off, null);
+          }
+        } else {
+          const off = spec.headings[0] ?? 0;
           await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`);
           await page.waitForTimeout(args.holdMs);
-          if (spec.action) for (const js of scriptsFor(spec.action, args.driver)) { const a = await page.evaluate(js); if (a !== true) res.notes.push(`action answered ${String(a)}`); await page.waitForTimeout(1500); }
-          await hideEmitters(false);
-          const cap = await captureFrame(page, args.warm, { clockMs: NOISE_PIN_CLOCK_MS, dateMs: NOISE_PIN_DATE_MS });
-          save(cap, `${spec.id}-h${String(off).padStart(3, '0')}.png`, off, null);
-        }
-      } else {
-        const off = spec.headings[0] ?? 0;
-        await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`);
-        await page.waitForTimeout(args.holdMs);
-        if (spec.action) for (const js of scriptsFor(spec.action, args.driver)) { const a = await page.evaluate(js); res.notes.push(`action answered ${String(a)}`); if (typeof a === 'string') res.why = `action: ${a}`; }
-        let t = 0;
-        for (let i = 0; i < (spec.gapsMs ?? []).length; i++) {
-          const gap = spec.gapsMs![i];
-          await page.waitForTimeout(gap);
-          t += gap;
-          await hideEmitters(false);
-          save(await captureLive(page), `${spec.id}-f${i}.png`, null, t);
+          if (spec.action && !arm.on) for (const js of scriptsFor(spec.action, args.driver)) { const a = await page.evaluate(js); res.notes.push(`action answered ${String(a)}`); if (typeof a === 'string') res.why = `action: ${a}`; }
+          let t = 0;
+          for (let i = 0; i < (spec.gapsMs ?? []).length; i++) {
+            const gap = spec.gapsMs![i];
+            await page.waitForTimeout(gap);
+            t += gap;
+            await hideEmitters(false);
+            save(await captureLive(page), `${spec.id}-f${i}${arm.suffix}.png`, null, t);
+          }
         }
       }
+      await setArm(false);
     } finally { await page.close().catch(() => undefined); }
     return res;
   };

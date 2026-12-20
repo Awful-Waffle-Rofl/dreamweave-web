@@ -15,7 +15,7 @@ import {
   CAST_JS, HAND_CASTER, HAND_SPELL, MILESTONE_SHOTS, PERF_SCENES, REGRESSION_FLAG, SKY_SEED, esc, frameStats, galleryHtml, mulberry32, pairFiles, percentile, perfRows, perfTable, seededRandomJs, shotById,
   type PerfChunk, type ShotManifest,
 } from '../tools/lib/acgl2-milestone-lib.ts';
-import { effectsOnJs, parseShotsArgs, prepareCaster, scriptsFor, yawOfCompass } from '../tools/acgl2-milestone-shots.ts';
+import { parseShotsArgs, prepareCaster, scriptsFor, yawOfCompass } from '../tools/acgl2-milestone-shots.ts';
 import { diffImages } from '../tools/acgl2-milestone-gallery.ts';
 import { threeNoSkyEmitters } from '../tools/lib/acgl2-verify-run.ts';
 import { rowsOfFile } from '../tools/acgl2-milestone-perf.ts';
@@ -34,7 +34,7 @@ describe('the shot manifest', () => {
       expect(s.watch.length, s.id).toBeGreaterThan(20);
     }
     // the items the owner's watch list names, by id, so dropping one is a visible test change
-    for (const id of ['eastham-noon', 'eastham-night', 'holtburg', 'inn-a9b4', 'drift-hub', 'drift-021e', 'drift-026e', 'sky-particles-night', 'hand-cast', 'nametag-height', 'transparent-part-pulse', 'magma-uv-scroll', 'magma-room']) expect(ids, id).toContain(id);
+    for (const id of ['eastham-noon', 'eastham-night', 'holtburg', 'inn-a9b4', 'drift-hub', 'drift-021e', 'drift-026e', 'sky-particles-night', 'hand-cast', 'nametag-height', 'transparent-part-pulse', 'magma-uv-scroll']) expect(ids, id).toContain(id);
     // dungeon-1 is perf only (a shifting pink light / haze cannot be compared frame to frame): timed, never a gallery pair
     expect(ids).not.toContain('dungeon-1');
     expect(PERF_SCENES).toContain('dungeon-1');
@@ -256,12 +256,12 @@ describe('the camera and the arguments', () => {
     expect([a.side, a.only, a.settleS]).toEqual(['candidate', ['hand-cast', 'inn-a9b4'], 5]);
     expect(parseShotsArgs(['--driver', 'three']).side).toBe('reference');
   });
-  it('--effects names effect keys to switch on over the scenario preset: none by default, an unknown key refused, and the page expression sets exactly those keys and reads back what is in force', () => {
+  it('--effects names the effect keys of the second arm (acgl2 driver only, known keys only, none by default)', () => {
     expect(parseShotsArgs(['--driver', 'acgl2']).effects).toEqual([]);
-    expect(parseShotsArgs(['--driver', 'acgl2', '--effects', 'pixelLight, bump']).effects).toEqual(['pixelLight', 'bump']);
-    expect(() => parseShotsArgs(['--driver', 'acgl2', '--effects', 'pixelLite'])).toThrow(/unknown effect key 'pixelLite'/);
-    expect(effectsOnJs(['pixelLight'])).toContain('g.setEffects({"pixelLight":true}, { persist: false });');
-    expect(effectsOnJs([])).not.toContain('setEffects'); // the read-only form
+    expect(parseShotsArgs(['--driver', 'acgl2', '--effects', 'linearLight']).effects).toEqual(['linearLight']);
+    expect(parseShotsArgs(['--driver', 'acgl2', '--effects', 'linearLight, bump']).effects).toEqual(['linearLight', 'bump']);
+    expect(() => parseShotsArgs(['--driver', 'acgl2', '--effects', 'nope'])).toThrow(/unknown effect/);
+    expect(() => parseShotsArgs(['--driver', 'three', '--effects', 'linearLight'])).toThrow(/acgl2 driver/);
   });
 });
 

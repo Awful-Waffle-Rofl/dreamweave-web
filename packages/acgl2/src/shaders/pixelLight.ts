@@ -16,10 +16,20 @@
  * path of the `linearLight` effect (U1). The ceiling clamp is ONE step, `pxClampLight`, called once per surface with the ceiling it is given (`u_look.y` for land and mesh, 1.0 for the cell); lifting the
  * clamp under linear light means changing that call's argument, not the sum.
  *
+ * With BOTH `pixelLight` and `linearLight` on (`pxLinear`), the terms are summed in LINEAR light instead (the "Both keys" section below): each display-domain input is decoded once and the decoded terms are added.
+ *
  * ---- Room for F1b (bump from albedo, specular) ---------------------------------------------------------------------------------------------------------------------------
  * The fragment lighting runs on `n = pxShadingNormal(gn)`, today the geometric normal itself. F1b replaces that function's body with the perturbed normal (it needs the fragment's `v_rel`, uv and albedo, all
  * in scope at the call) and adds its specular term to the lit sum after `pxSurfaceLight`. Nothing of either is implemented here. The shadow's normal offset keeps the geometric normal `gn`.
  */
+
+import type { ShaderParams } from './common.js';
+
+/** True when the program family lights per fragment AND in linear light: the fragment sums decoded terms (shaders/pixelLightLinear.ts). Neither flag alone selects it. */
+export function pxLinear(p: ShaderParams): boolean { return p.pixelLight === true && p.linearLight === true; }
+
+/** The first line of every per-pixel linear colour-path chunk: `linearLitFragment` (shaders/linearLight.ts) leaves a fragment that carries it as it is, because the lit sum it receives is already linear. */
+export const PX_LINEAR_MARK = '// pixelLight+linearLight: the light sum is linear\n';
 
 /** The sun term for a unit normal `n`: the same expression as `vertexLightD`'s and `sunShareD`'s sun product, `diffuse` the part material's (1 for land). Not clamped, not shadowed. */
 export const GLSL_PX_SUN = `vec3 pxSun(vec3 n, float diffuse) {
@@ -67,6 +77,13 @@ vec3 pxShadowed(vec3 light, vec3 sunShare, vec3 rel, vec3 gn) {
   float f = mix(1.0, texture(u_shMap, c), u_shA.y);
   return max(light - sunShare * (1.0 - f), vec3(0.0));
 }
+float pxShadowVisibility(vec3 rel, vec3 gn) {
+  if (u_shA.x < 0.5) return 1.0;
+  vec3 c = pxShadowCoord(rel, gn);
+  c.z -= u_shA.w;
+  if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return 1.0;
+  return mix(1.0, texture(u_shMap, c), u_shA.y);
+}
 `;
 
 /**
@@ -79,5 +96,22 @@ export const GLSL_PX_SURFACE_LIGHT = `vec3 pxSurfaceLight(vec3 gn, vec3 n, float
 }
 `;
 
+/**
+ * ---- Both keys (pixelLight + linearLight) ---------------------------------------------------------------------------------------------------------------------------------------
+ * The retail light terms are display-domain amounts (an ambient of 0.5 is "half the displayed brightness"). The linear path of U1 decodes the FINISHED sum once. With the sum computed per fragment we can do what
+ * the physics wants instead: decode each input term once (the hemisphere-tinted ambient, the sun, the glow lights, and in the cell the baked colour and every dynamic light) and ADD the decoded terms, so
+ * two lights add as light does. The shadow scales the decoded sun term by the shadow visibility (the per-vertex path subtracts the sun share, which is the same thing before the ceiling). The result is a LINEAR
+ * light factor: the colour path that consumes it (shaders/pixelLightLinear.ts) multiplies it into the linear texel and decodes nothing. Same signature as the display-domain `pxSurfaceLight`, so the call
+ * sites do not change. The ceiling clamp is still the one `pxClampLight` step; its argument is the display-domain ceiling decoded.
+ */
+export const GLSL_PX_SURFACE_LIGHT_LINEAR = `vec3 pxSurfaceLight(vec3 gn, vec3 n, float ambientScale, float diffuse, float ceilMax, vec3 rel) {
+  vec3 sun = acSRGBToLinear(pxSun(n, diffuse)) * pxShadowVisibility(rel, gn);
+  return pxClampLight(acSRGBToLinear(pxAmbient(n, ambientScale)) + sun, acSRGBToLinear(vec3(ceilMax)).x);
+}
+`;
+
 /** Everything `land` and `mesh` need in the fragment stage under `pixelLight`, in dependency order. */
 export const GLSL_PX_FRAGMENT = `${GLSL_PX_SUN}${GLSL_PX_AMBIENT}${GLSL_PX_CLAMP}${GLSL_PX_SHADING_NORMAL}${GLSL_PX_SHADOW}${GLSL_PX_SURFACE_LIGHT}`;
+
+/** `GLSL_PX_FRAGMENT` for the program family with both keys on (needs `acSRGBToLinear`, shaders/common.ts GLSL_COLOR_FUNCS, before it). */
+export const GLSL_PX_FRAGMENT_LINEAR = `${GLSL_PX_SUN}${GLSL_PX_AMBIENT}${GLSL_PX_CLAMP}${GLSL_PX_SHADING_NORMAL}${GLSL_PX_SHADOW}${GLSL_PX_SURFACE_LIGHT_LINEAR}`;

@@ -18,10 +18,15 @@ import { GLSL_CELL_LIGHT, GLSL_CELL_LIGHT_PIXEL } from '../packages/acgl2/src/sh
 import { gradeTwinFragment } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { fadeProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
 import {
-  GLSL_PX_AMBIENT, GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, GLSL_PX_SHADOW, GLSL_PX_SUN, GLSL_PX_SURFACE_LIGHT,
+  GLSL_PX_AMBIENT, GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, GLSL_PX_SHADOW, GLSL_PX_SUN, GLSL_PX_SURFACE_LIGHT, GLSL_PX_SURFACE_LIGHT_LINEAR, PX_LINEAR_MARK,
 } from '../packages/acgl2/src/shaders/pixelLight.js';
+import { GLSL_CELL_LIGHT_PIXEL_LINEAR } from '../packages/acgl2/src/shaders/cell.js';
+import { GLSL_COLOR_PATH, GLSL_DETAIL_FRAGMENT } from '../packages/acgl2/src/shaders/common.js';
+import { GLSL_COLOR_PATH_LINEAR, GLSL_DETAIL_FRAGMENT_LINEAR, linearizeProgram } from '../packages/acgl2/src/shaders/linearLight.js';
+import { GLSL_COLOR_PATH_PX_LINEAR, GLSL_DETAIL_FRAGMENT_PX_LINEAR } from '../packages/acgl2/src/shaders/pixelLightLinear.js';
+import { linearLitColor, srgbToLinear } from '../packages/acgl2/src/shaders/linearLightMirror.js';
 import {
-  fragmentLightMirror, normalize, shadowCoordMirror, shadowedMirror, sunShareMirror, vertexLightMirror, type LightFrame, type Vec3,
+  cellLightLinearMirror, fragmentLightLinearMirror, fragmentLightMirror, lightTerms, normalize, pixelLinearLitColor, shadowCoordMirror, shadowedMirror, sunShareMirror, vertexLightMirror, type LightFrame, type Vec3,
 } from '../packages/acgl2/src/shaders/pixelLightMirror.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from '../packages/acgl2/src/shaders/shadow.js';
 import { cellVertexLight } from '../packages/acgl2/src/shaders/cellLightMirror.js';
@@ -46,7 +51,7 @@ const close = (got: ArrayLike<number>, want: ArrayLike<number>, digits = 6): voi
 function programHashes(extra: Partial<ShaderParams> = {}): Record<string, { vertex: string; fragment: string }> {
   const out: Record<string, { vertex: string; fragment: string }> = {};
   const add = (tag: string, list: ProgramSource[]): void => { for (const p of list) out[`${tag}/${p.name}`] = { vertex: sha(p.vertex), fragment: sha(p.fragment) }; };
-  for (const [tag, base] of [['base', {}], ['linearTex', { linearTex: true }]] as const) {
+  for (const [tag, base] of [['base', {}], ['linearTex', { linearTex: true }], ['linearLight', { linearLight: true }]] as const) {
     const p: ShaderParams = { partsPerRow: 256, surfacesPerRow: 512, ...base, ...extra };
     add(tag, programSources({ ...p, multiDraw: true }));
     add(tag, fadeProgramSources(p, true, true));
@@ -59,11 +64,11 @@ function programHashes(extra: Partial<ShaderParams> = {}): Record<string, { vert
 const GOLDEN = JSON.parse(readFileSync(new URL('./_harness/acgl2PixelLightOffGolden.json', import.meta.url), 'utf8')) as Record<string, { vertex: string; fragment: string }>;
 
 describe('off = today: Classic..High programs are byte for byte what they were', () => {
-  it('the golden covers every program of the matrix (54), plain, fade, sway, water and the linearTex measurement mode', () => {
-    expect(Object.keys(GOLDEN)).toHaveLength(54);
+  it('the golden covers every program of the matrix (81), plain, fade, sway, water, the linearTex measurement mode and the linearLight family of U1', () => {
+    expect(Object.keys(GOLDEN)).toHaveLength(81);
     expect(Object.keys(programHashes())).toEqual(Object.keys(GOLDEN));
   });
-  it('flag absent: every program source hashes to the pre-change golden (computed from origin/main before this change)', () => {
+  it('flag absent: every program source hashes to the pre-change golden (computed from origin/main before this change; the linearLight family from origin/main after U1)', () => {
     expect(programHashes()).toEqual(GOLDEN);
   });
   it('flag false: the same, exactly', () => {
@@ -368,6 +373,38 @@ describe('Acgl2 follows FrameInput.pixelLight', () => {
     for (const f of fresh) expect(known.has(sha(f)), f.slice(0, 80)).toBe(true);
     expect(fresh.length).toBe(original.length - 2);
   });
+  it('a linearLight flip while the per-pixel set is on drops it; the per-pixel set of the NEW family (both keys) is built on the next ask, and a flip back is per-vertex gamma again', () => {
+    const r = rig();
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    r.a.setLinearLight(true);
+    expect(r.a.pixelLightActive, 'the family changed: the per-pixel set of the old family is gone').toBe(false);
+    expect(r.a.finishPrograms()).toBeNull();
+    const n = r.fake.shaderSources().length;
+    expect(r.a.linkPixelLightNow(true)).toBeNull();
+    expect(r.a.pixelLightActive).toBe(true);
+    expect(r.a.linearLight).toBe(true);
+    const fresh = r.fake.shaderSources().slice(n);
+    expect(fresh.some((x) => x.includes(PX_LINEAR_MARK)), 'the new per-pixel set is the one with the linear colour path').toBe(true);
+    expect(fresh.some((x) => x.includes('pxSurfaceLight') && !x.includes(PX_LINEAR_MARK) && /^#version/.test(x) && x.includes('retailColorCeil')), 'and none of its lit programs is the display-domain per-pixel text').toBe(false);
+    r.a.setLinearLight(false);
+    expect(r.a.pixelLightActive).toBe(false);
+    expect(r.a.finishPrograms()).toBeNull();
+    expect(r.a.health.ok).toBe(true);
+  });
+  it('a per-pixel set still building when linearLight flips is discarded, never swapped in over the new family', () => {
+    let done = false;
+    const r = rig({}, { extensions: ['KHR_parallel_shader_compile'], completion: () => done });
+    r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true }); // building, not linked
+    const deletedBefore = r.fake.deleted('program').length;
+    r.a.setLinearLight(true);
+    expect(r.fake.deleted('program').length, 'the in-flight set of the old family was freed').toBeGreaterThan(deletedBefore);
+    done = true;
+    expect(r.a.finishPrograms()).toBeNull();
+    const n = r.fake.shaderSources().length;
+    for (let i = 0; i < 4 && !r.a.pixelLightActive; i++) r.a.beginFrame({ ...frame([0, 0, 0]), pixelLight: true, linearLight: true });
+    expect(r.a.pixelLightActive).toBe(true);
+    expect(r.fake.shaderSources().slice(n).some((x) => x.includes(PX_LINEAR_MARK))).toBe(true);
+  });
   it('a link failure of the pixel set keeps the per-vertex programs for good, logs once, and leaves the renderer healthy', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -396,6 +433,119 @@ describe('Acgl2 follows FrameInput.pixelLight', () => {
     expect(fade.some((s) => s.includes('detailFadeDiscard') && s.includes('pxSurfaceLight') || s.includes('detailFadeDiscard') && s.includes('cellLightPx'))).toBe(true);
     expect(fade.some((s) => s.includes('detailFadeDiscard') && s.includes('v_light'))).toBe(false);
     expect(afterSwap).toBeGreaterThan(n);
+  });
+});
+
+// ---- 8. both keys: pixelLight + linearLight -----------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+/** `GLSL_COLOR_FUNCS`' `acSRGBToLinear` as a stub for the evaluator (it has no `pow`): the same function, per channel. */
+const decodeV = (c: ArrayLike<number>): number[] => Array.from(c, srgbToLinear);
+
+describe('both keys: the per-fragment terms are decoded one by one and added in linear light', () => {
+  const surfaceLinear = (c: typeof FRAMES[number], vis: number) => {
+    const nm = { u_sunColor: [...c.f.sunColor, 0], u_sunDir: [...c.f.sunDir, 0], u_ambient: [...c.f.ambient, c.scale], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] };
+    const hemi = glslFunction(hemiSrc, { names: nm });
+    const sun = glslFunction(GLSL_PX_SUN, { names: nm });
+    const amb = glslFunction(GLSL_PX_AMBIENT, { names: nm, fns: { hemiTint: (n) => hemi(n) } });
+    const clampLight = glslFunction(GLSL_PX_CLAMP);
+    return glslFunction(GLSL_PX_SURFACE_LIGHT_LINEAR, { fns: {
+      pxSun: (n, d) => sun(n, d), pxAmbient: (n, k) => amb(n, k), pxClampLight: (v, m) => clampLight(v, m), pxShadowVisibility: () => vis,
+      acSRGBToLinear: (v) => decodeV(v as number[]),
+    } });
+  };
+  it('the shipped GLSL equals the mirror: decode(ambient) + decode(sun) * visibility, clamped to the decoded ceiling, on every frame, normal and visibility', () => {
+    for (const c of FRAMES) for (const n of NORMALS) for (const vis of [1, 0.4, 0]) {
+      const got = surfaceLinear(c, vis)(n, n, c.scale, c.dif, c.ceil, [0, 0, 0]) as number[];
+      const want = fragmentLightLinearMirror(c.f, n, c.scale, c.dif, c.ceil, vis);
+      close(got, want, 6);
+    }
+  });
+  it('one term decodes to exactly what decoding the finished sum gives (the U1 path), two terms add as light does and so sum to LESS than the decoded display sum', () => {
+    const f: LightFrame = { ambient: [0.3, 0.3, 0.3], sunColor: [0, 0, 0], sunDir: [0, 1, 0], hemi: false };
+    const n: Vec3 = [0, 1, 0];
+    close(fragmentLightLinearMirror(f, n, 1, 1, 8), decodeV([0.3, 0.3, 0.3]), 9); // ambient alone: the finished display sum is the one term
+    const both: LightFrame = { ...f, sunColor: [0.5, 0.5, 0.5] };
+    const got = fragmentLightLinearMirror(both, n, 1, 1, 8), displaySum = decodeV([0.8, 0.8, 0.8]);
+    for (let k = 0; k < 3; k++) { expect(got[k]).toBeLessThan(displaySum[k] - 0.05); expect(got[k]).toBeCloseTo(srgbToLinear(0.3) + srgbToLinear(0.5), 9); }
+  });
+  it('the shadow scales only the sun term: fully shadowed is the ambient alone, and it is the one clamp step that caps the sum', () => {
+    const c = FRAMES[1];
+    const n = normalize([0.1, 0.9, 0.3]);
+    close(fragmentLightLinearMirror(c.f, n, c.scale, c.dif, 8, 0), decodeV(lightTerms(c.f, n, c.scale, c.dif).ambient), 9);
+    const bright = FRAMES[2];
+    const capped = fragmentLightLinearMirror(bright.f, [0, 1, 0.1], bright.scale, bright.dif, 0.6);
+    for (const v of capped) expect(v).toBeCloseTo(srgbToLinear(0.6), 9); // the ceiling is the decoded display ceiling
+  });
+  it('the colour path: with the light already linear it is the U1 path with the one decode of the sum removed (one-term light, emissive, fog, a bright light, an emissive cap)', () => {
+    const texel = [0.2, 0.5, 0.8].map(srgbToLinear) as [number, number, number];
+    for (const [light, em, fog, max] of [[0.5, 0, 0, 8], [0.9, 0, 0.3, 8], [1.2, 0, 0, 1.3], [0.4, 0.3, 0.2, 8], [3, 0, 0, 8]] as const) {
+      const display: [number, number, number] = [light, light, light], lin: [number, number, number] = [srgbToLinear(light), srgbToLinear(light), srgbToLinear(light)];
+      const u1 = linearLitColor(texel, display, em, fog, [0.4, 0.4, 0.5], false, max, true);
+      const px = pixelLinearLitColor(texel, lin, em, fog, [0.4, 0.4, 0.5], false, max, true);
+      close(px, u1, 9);
+    }
+  });
+  it('the shipped colour-path chunk is U1\'s without the light decode: it names no decode of `light`, U1\'s does; the detail chunk forms its factor from encode(light)', () => {
+    expect(GLSL_COLOR_PATH_LINEAR).toContain('acSRGBToLinear( clamp( light');
+    expect(GLSL_COLOR_PATH_PX_LINEAR).not.toContain('acSRGBToLinear( clamp( light');
+    expect(GLSL_COLOR_PATH_PX_LINEAR.startsWith(PX_LINEAR_MARK)).toBe(true);
+    expect(GLSL_DETAIL_FRAGMENT_LINEAR).toContain('acSRGBToLinear( l )');
+    expect(GLSL_DETAIL_FRAGMENT_PX_LINEAR).not.toContain('acSRGBToLinear( l )');
+    expect(GLSL_DETAIL_FRAGMENT_PX_LINEAR).toContain('acLinearToSRGB( lL )');
+  });
+  it('the cell: the same loop as the display-domain variant, each term decoded, one clamp; the mirror adds decoded terms', () => {
+    const stripDecode = (src: string): string => { // remove every `acSRGBToLinear(` and its closing parenthesis
+      let out = src;
+      for (;;) {
+        const at = out.indexOf('acSRGBToLinear(');
+        if (at < 0) return out;
+        let depth = 0, i = at + 'acSRGBToLinear'.length;
+        for (; i < out.length; i++) { if (out[i] === '(') depth++; else if (out[i] === ')' && --depth === 0) break; }
+        out = out.slice(0, at) + out.slice(at + 'acSRGBToLinear'.length, i) + out.slice(i + 1);
+      }
+    };
+    expect(norm(stripDecode(GLSL_CELL_LIGHT_PIXEL_LINEAR))).toBe(norm(GLSL_CELL_LIGHT_PIXEL));
+    expect((GLSL_CELL_LIGHT_PIXEL_LINEAR.match(/pxClampLight\(/g) ?? []).length).toBe(2); // the definition and the one call
+    expect(GLSL_CELL_LIGHT_PIXEL_LINEAR).toContain('sum += acSRGBToLinear(l.col.rgb');
+    close(cellLightLinearMirror([[0.2, 0.2, 0.2], [0.3, 0.3, 0.3]]), [srgbToLinear(0.2) + srgbToLinear(0.3), srgbToLinear(0.2) + srgbToLinear(0.3), srgbToLinear(0.2) + srgbToLinear(0.3)], 9);
+    for (const v of cellLightLinearMirror([[1, 1, 1], [1, 1, 1]])) expect(v).toBe(1); // clamped at the cell's ceiling
+  });
+  const P2: ShaderParams = { partsPerRow: 256, surfacesPerRow: 512, pixelLight: true, linearLight: true };
+  const fragOf = (list: ProgramSource[], name: string): string => list.find((x) => x.name === name)!.fragment;
+  it('the land, mesh and cell programs of every variant take the per-pixel linear path: the marker, no gamma path, no U1 path, one main, no vertex light', () => {
+    const lists = [programSources({ ...P2, multiDraw: true }), fadeProgramSources(P2, true, true), swayProgramSources(P2, { single: true, multi: true, fadeSingle: true, fadeMulti: true })];
+    let seen = 0;
+    for (const list of lists) for (const src of list) {
+      if (!/^(mesh|cell|land)/.test(src.name) || src.name.startsWith('meshSh')) continue;
+      seen++;
+      expect(src.fragment, src.name).toContain(PX_LINEAR_MARK);
+      expect(src.fragment, src.name).toContain(GLSL_COLOR_PATH_PX_LINEAR);
+      expect(src.fragment, src.name).not.toContain(GLSL_COLOR_PATH);
+      expect(src.fragment, src.name).not.toContain(GLSL_COLOR_PATH_LINEAR);
+      expect(src.fragment, src.name).not.toContain('v_light');
+      expect(src.fragment.split('void main()').length - 1, src.name).toBe(1);
+      expect(linearizeProgram(src).fragment, `${src.name}: the U1 rewrite leaves it alone`).toBe(src.fragment);
+    }
+    expect(seen).toBeGreaterThan(12);
+    expect(fragOf(lists[0], 'land')).toContain(GLSL_PX_SURFACE_LIGHT_LINEAR);
+    expect(fragOf(lists[0], 'land')).toContain('glow = acSRGBToLinear(glowLight(v_rel, gn));');
+    expect(fragOf(lists[0], 'mesh')).toContain('lit += acSRGBToLinear(glowLight(v_rel, gn));');
+    expect(fragOf(lists[0], 'cell')).toContain('sum += acSRGBToLinear(l.col.rgb');
+    expect(fragOf(lists[0], 'mesh')).toContain(GLSL_DETAIL_FRAGMENT_PX_LINEAR);
+    expect(fragOf(lists[0], 'mesh')).not.toContain(GLSL_DETAIL_FRAGMENT);
+  });
+  it('programs the per-pixel family does not touch keep U1\'s path (the particle), and the water programs, which run in display space, keep the display-domain per-pixel light', () => {
+    const list = programSources({ ...P2, multiDraw: true });
+    expect(fragOf(list, 'particle')).toContain(GLSL_COLOR_PATH_LINEAR);
+    for (const w of [waterProgramSources(P2), waterLevel2ProgramSources(P2)]) {
+      const land = fragOf(w, 'land');
+      expect(land).toContain(GLSL_PX_SURFACE_LIGHT);
+      expect(land).not.toContain(GLSL_PX_SURFACE_LIGHT_LINEAR);
+      expect(land).not.toContain(PX_LINEAR_MARK);
+    }
+  });
+  it('linearLight alone (no pixelLight) is exactly U1\'s text: the golden above pins every program of that family', () => {
+    for (const src of programSources({ partsPerRow: 256, surfacesPerRow: 512, linearLight: true, multiDraw: true })) expect(src.fragment, src.name).not.toContain(PX_LINEAR_MARK);
   });
 });
 

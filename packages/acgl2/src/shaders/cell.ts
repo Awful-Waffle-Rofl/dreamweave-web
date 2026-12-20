@@ -31,7 +31,8 @@ import {
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
-import { GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL } from './pixelLight.js';
+import { GLSL_PX_CLAMP, GLSL_PX_SHADING_NORMAL, pxLinear } from './pixelLight.js';
+import { GLSL_COLOR_PATH_PX_LINEAR, GLSL_DETAIL_FRAGMENT_PX_LINEAR } from './pixelLightLinear.js';
 
 /**
  * Vertex-stage light sum. `pos` is camera-relative (the light positions are too), `n` the world normal, `baked` the colour attribute.
@@ -112,6 +113,38 @@ vec3 cellLightPx(vec3 pos, vec3 n, vec3 baked, int lset, float dif) {
 }
 `;
 
+/**
+ * `GLSL_CELL_LIGHT_PIXEL` with both Ultra keys on (shaders/pixelLight.ts "Both keys"): `cellLightPx` returns LINEAR light. Every display-domain input is decoded once and the decoded terms are added: the baked
+ * static vertex colour, the hemisphere-tinted ambient, and each dynamic light's own `col * N.L / d * dif` term (the same loop, the same hard cutoff and skips as `cellLightSumPx`). The delayed object light
+ * decodes its ambient and its sun term. The clamp is the same single `pxClampLight` step at the cell's ceiling (1.0 display, 1.0 linear). Needs `acSRGBToLinear` (GLSL_COLOR_FUNCS) before it.
+ */
+export const GLSL_CELL_LIGHT_PIXEL_LINEAR = `${GLSL_CELL_AMBIENT}${GLSL_PX_CLAMP}${GLSL_PX_SHADING_NORMAL}vec3 cellLightSumPx(vec3 pos, vec3 n, vec3 baked, int set, float dif) {
+  bool obj = set >= ${LIGHT_SET_OBJECT_BASE - 1};
+  if (obj) set -= ${LIGHT_SET_OBJECT_BASE};
+  vec3 sum = (obj ? vec3(0.0) : acSRGBToLinear(baked)) + acSRGBToLinear(cellAmbient() * hemiTint(n));
+  if (set >= 0 && set < u_lightCount.y) {
+    for (int k = 0; k < ${LIGHT_SET_SIZE}; k++) {
+      int idx = u_lightSets[set * 2 + (k >> 2)][k & 3];
+      if (idx < 0 || idx >= u_lightCount.x) break;
+      Light l = u_lights[idx];
+      if (l.col.w > 0.5 && !obj) continue;
+      vec3 lv = l.pos.xyz - pos;
+      float d = length(lv);
+      if (d >= l.pos.w || d <= 0.0) continue;
+      sum += acSRGBToLinear(l.col.rgb * (max(0.0, dot(n, lv) / d) / d) * dif);
+    }
+  }
+  return sum;
+}
+vec3 cellDelayedSumPx(vec3 n, float dif) {
+  return acSRGBToLinear(cellAmbient() * hemiTint(n)) + acSRGBToLinear(u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * dif);
+}
+vec3 cellLightPx(vec3 pos, vec3 n, vec3 baked, int lset, float dif) {
+  bool delayed = u_pass != 0 && lset >= ${LIGHT_SET_OBJECT_BASE - 1};
+  return pxClampLight(delayed ? cellDelayedSumPx(n, dif) : cellLightSumPx(pos, n, baked, lset, dif), 1.0);
+}
+`;
+
 export function cellVertex(p: ShaderParams): string {
   return `${GLSL_VERSION}${multiDrawHeader(p)}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
@@ -163,7 +196,7 @@ flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${p.fade ? GLSL_DETAIL_FADE : ''}${GLSL_DETAIL_FRAGMENT}${p.pixelLight ? GLSL_CELL_LIGHT_PIXEL : ''}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLinear(p) ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${GLSL_PART_FADE}${GLSL_A2C_COVERAGE}${p.fade ? GLSL_DETAIL_FADE : ''}${pxLinear(p) ? GLSL_DETAIL_FRAGMENT_PX_LINEAR : GLSL_DETAIL_FRAGMENT}${p.pixelLight ? (pxLinear(p) ? GLSL_CELL_LIGHT_PIXEL_LINEAR : GLSL_CELL_LIGHT_PIXEL) : ''}void main() {
   g_hazeRel = v_rel;
   vec2 dduvx = dFdx( v_duv ), dduvy = dFdy( v_duv );
   ivec2 st = surfaceTexel(v_slot${p.fade ? ' & 16777215' : ''});

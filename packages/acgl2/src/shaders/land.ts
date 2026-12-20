@@ -20,7 +20,8 @@
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
-import { GLSL_PX_FRAGMENT } from './pixelLight.js';
+import { GLSL_PX_FRAGMENT, GLSL_PX_FRAGMENT_LINEAR, pxLinear } from './pixelLight.js';
+import { GLSL_COLOR_PATH_PX_LINEAR } from './pixelLightLinear.js';
 import { GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2 } from './water.js';
 import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
@@ -81,6 +82,7 @@ export function landFragment(p: ShaderParams): string {
   const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
   // F1a: under `pixelLight` the lit sum is the fragment's own (`pxLit`, computed at the top of main); otherwise the interpolated vertex light through the shadow receiver, exactly as before.
   const lit = p.pixelLight ? 'pxLit' : 'shadedLight(v_light)';
+  const pxLin = pxLinear(p); // both keys: the lit sum and the glow are LINEAR light (shaders/pixelLightLinear.ts)
   const finalColor = w2 ? `retailColorWater2(texel.rgb, ${lit} + glow, v_fog, v_rel, wW, v_side == 8)` : w ? `retailColorWater(texel.rgb, ${lit} + glow, v_fog, v_rel, wW)` : `retailColorCeil(texel.rgb, ${lit} + glow, 0.0, v_fog, false, u_look.y)`;
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${p.pixelLight ? '' : GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
@@ -96,7 +98,7 @@ flat in int v_block;
 flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${p.pixelLight ? GLSL_PX_FRAGMENT : ''}
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${pxLin ? GLSL_COLOR_PATH_PX_LINEAR : GLSL_COLOR_PATH}${p.pixelLight ? (pxLin ? GLSL_PX_FRAGMENT_LINEAR : GLSL_PX_FRAGMENT) : ''}
 // CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
 const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
 const int SW_C[4] = int[4](0, 3, 2, 1);
@@ -124,7 +126,7 @@ ${wDecl}void main() {
 ${p.pixelLight ? `  vec3 gn = normalize(v_nrm); // F1a: one normalised normal for the sum, the shadow offset and the glow (shaders/pixelLight.ts)
   vec3 pxLit = pxSurfaceLight(gn, pxShadingNormal(gn), 1.0, 1.0, u_look.y, v_rel);
 ` : ''}  vec3 glow = vec3(0.0);
-  if (u_lightCount.z > 0) glow = glowLight(v_rel, ${p.pixelLight ? 'gn' : 'normalize(v_nrm)'});
+  if (u_lightCount.z > 0) glow = ${pxLin ? 'acSRGBToLinear(' : ''}glowLight(v_rel, ${p.pixelLight ? 'gn' : 'normalize(v_nrm)'})${pxLin ? ')' : ''};
   if (v_side == 0) {
     // A block packed without cell layers (block-offset w = 0): the base texture of the surface record in u_draw.y, plain uv.
     ivec2 st = surfaceTexel(v_slot);

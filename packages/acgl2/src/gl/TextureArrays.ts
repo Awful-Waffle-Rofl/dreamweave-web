@@ -73,6 +73,9 @@ export function mipSize(w: number, h: number, level: number): [number, number] {
 const SRGB_TO_LIN = new Float32Array(256);
 for (let i = 0; i < 256; i++) { const c = i / 255; SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
 function linToSrgbByte(v: number): number { const c = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; return Math.round(Math.min(1, Math.max(0, c)) * 255); }
+/** `linToSrgbByte` tabulated at 16 bits of linear light (the mean of four decoded bytes is a multiple of 1/1020, so the table is finer than the input; error under 0.05 of a byte): a linear chain of a whole session is millions of texels, and a `pow` per channel of each was seconds. */
+const LIN_TO_SRGB_BYTE = new Uint8Array(65536);
+for (let i = 0; i < 65536; i++) LIN_TO_SRGB_BYTE[i] = linToSrgbByte(i / 65535);
 
 /**
  * A full mip chain (level 0 first) by 2x2 box filtering. Every channel is averaged in GAMMA space (retail's mip generation) unless
@@ -97,7 +100,7 @@ export function buildMipChain(level0: Uint8Array, w: number, h: number, space: F
         const o = (y * cw + x) * 4;
         for (let c = 0; c < 4; c++) {
           dst[o + c] = lin && c < 3
-            ? linToSrgbByte((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) / 4)
+            ? LIN_TO_SRGB_BYTE[((SRGB_TO_LIN[src[p[0] + c]] + SRGB_TO_LIN[src[p[1] + c]] + SRGB_TO_LIN[src[p[2] + c]] + SRGB_TO_LIN[src[p[3] + c]]) * 16383.75 + 0.5) | 0]
             : Math.round((src[p[0] + c] + src[p[1] + c] + src[p[2] + c] + src[p[3] + c]) / 4);
         }
       }
@@ -127,6 +130,8 @@ interface LayerRec {
   covApplied: boolean;
   /** In the coverage queue (`coverageQueue`): its chain differs from what the effect wants. */
   covQueued: boolean;
+  /** Its mip chain is still the previous filter space's (a spread `setFilterSpace` has not reached it yet). */
+  spaceStale?: boolean;
   /** The first mip level the next upload of this layer writes (0 = the whole chain; a coverage flip changes levels 1 and up only). Reset to the level count after an upload. */
   dirtyFrom: number;
 }
@@ -213,6 +218,9 @@ export interface TextureArraysOptions {
   filterSpace?: FilterSpace;
 }
 
+/** The default clock of `stepSpace`: one function for the life of the module (a default-parameter closure would allocate on every frame's call). */
+const clockNow = (): number => performance.now();
+
 export class TextureArrays {
   private readonly buckets: Bucket[] = [];
   private readonly byKey = new Map<string, Bucket>();
@@ -221,8 +229,9 @@ export class TextureArrays {
   private readonly maxTotalBytes: number;
   private readonly startLayers: number;
   private readonly startBucketBytes: number;
-  /** The space this array filters in (see FilterSpace). */
-  readonly filterSpace: FilterSpace;
+  /** The space this array filters in (see FilterSpace). Changes only through `setFilterSpace`. */
+  private space: FilterSpace;
+  get filterSpace(): FilterSpace { return this.space; }
   /** EXT_texture_filter_anisotropic's TEXTURE_MAX_ANISOTROPY_EXT, or 0 when the device lacks it. */
   private readonly anisoParam: number;
   /** The device's largest anisotropy (1 without the extension). */
@@ -251,10 +260,64 @@ export class TextureArrays {
     this.maxTotalBytes = opts.maxTotalBytes ?? MAX_TOTAL_BYTES;
     this.startLayers = opts.startLayers ?? START_LAYERS;
     this.startBucketBytes = opts.startBucketBytes ?? START_BUCKET_BYTES;
-    this.filterSpace = opts.filterSpace ?? 'gamma';
+    this.space = opts.filterSpace ?? 'gamma';
     const ext = gl.getExtension('EXT_texture_filter_anisotropic') as { TEXTURE_MAX_ANISOTROPY_EXT: number; MAX_TEXTURE_MAX_ANISOTROPY_EXT: number } | null;
     this.anisoParam = ext ? ext.TEXTURE_MAX_ANISOTROPY_EXT : 0;
     this.maxAnisotropy = ext ? Math.max(1, Math.floor(Number(gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) || 1)) : 1;
+  }
+
+  /**
+   * Switch the space these textures are stored and filtered in (Ultra's linear light turns it on, leaving Ultra turns it off; see FilterSpace). Every bucket's GL texture is re-created in the other
+   * format (SRGB8_ALPHA8 or RGBA8) and re-uploaded by the next `flush` (the old one is deleted there), and every live layer's mip chain is rebuilt from its level 0 in the new space (the
+   * coverage chains of cut-out layers are dropped and re-queued if the effect is on: they were built from the old chain). A layer's handle does not change. The work is the whole chain set
+   * once (a table-driven box filter), on the frame that asks, or with `spread` queued for `stepSpace` (a few ms a frame); a call with the space it already has does nothing.
+   */
+  setFilterSpace(space: FilterSpace, spread = false): void {
+    if (space === this.space) return;
+    this.space = space;
+    this.spaceQueue.length = 0; // a switch back before the last one finished: everything is rebuilt from level 0 again, so nothing of the old queue is owed
+    for (const b of this.buckets) {
+      for (const rec of b.live.values()) {
+        rec.cov = null; rec.covTop = 0; rec.covApplied = false;
+        if (spread) { rec.spaceStale = true; this.spaceQueue.push(rec); } else { this.rebuildChain(b, rec, false); }
+      }
+      b.fullUpload = true; // the next flush makes the texture again in the new format and uploads every live layer
+      b.pending.length = 0;
+    }
+  }
+
+  /** Layers whose mip chain is still the old space's (see `setFilterSpace(space, true)`), oldest first. */
+  private readonly spaceQueue: LayerRec[] = [];
+  /** How many layers still hold the old space's chain. */
+  get spacePending(): number { return this.spaceQueue.length; }
+
+  private rebuildChain(b: Bucket, rec: LayerRec, upload: boolean): void {
+    rec.levels = buildMipChain(rec.levels[0], b.width, b.height, this.space);
+    rec.spaceStale = false;
+    rec.cov = null; rec.covTop = 0; rec.covApplied = false; // a coverage chain built from the old levels is not this layer's any more
+    if (this.covOn && rec.cutoutRef > 0) this.queueCoverage(rec);
+    if (!upload) return;
+    rec.dirtyFrom = Math.min(rec.dirtyFrom, 1); // level 0 is the same bytes: only levels 1 and up changed
+    if (!b.fullUpload && !b.pending.includes(rec.layer)) b.pending.push(rec.layer);
+  }
+
+  /**
+   * Rebuild the chains a spread `setFilterSpace` left, for about `budgetMs` of work (always at least one layer, so the queue drains). Level 0 is right from the switch (the format flips at
+   * once); only the smaller levels of a layer still waiting are the old space's, for the few frames the queue takes. Called once per frame; an empty queue costs a length check.
+   */
+  stepSpace(budgetMs: number, now: () => number = clockNow): void {
+    const q = this.spaceQueue;
+    if (q.length === 0) return;
+    const t0 = now();
+    let taken = 0;
+    for (let i = 0; i < q.length; i++) {
+      const rec = q[i];
+      taken++;
+      const b = this.buckets[rec.bucket];
+      if (b && b.live.get(rec.layer) === rec && rec.spaceStale) this.rebuildChain(b, rec, true);
+      if (now() - t0 >= budgetMs) break;
+    }
+    q.splice(0, taken);
   }
 
   /**
@@ -370,7 +433,7 @@ export class TextureArrays {
     }
     const b = this.bucketFor(key);
     if (!b) return null;
-    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height, this.filterSpace);
+    const chain = Array.isArray(levels) ? levels : buildMipChain(levels, b.width, b.height, this.space);
     if (chain.length !== b.mipLevels) throw new Error(`TextureArrays.acquire: ${chain.length} mip levels given, ${b.mipLevels} needed for ${b.width}x${b.height}`);
     for (let l = 0; l < chain.length; l++) {
       const [w, h] = mipSize(b.width, b.height, l);
@@ -450,7 +513,7 @@ export class TextureArrays {
         if (!primed) { this.cache.unpackDefaults(); primed = true; }
         const tex = gl.createTexture();
         this.cache.bindTextureArray(TEX_UNIT_ARRAY, tex);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, this.filterSpace === 'linear' ? gl.SRGB8_ALPHA8 : gl.RGBA8, b.width, b.height, b.capacity);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY, b.mipLevels, this.space === 'linear' ? gl.SRGB8_ALPHA8 : gl.RGBA8, b.width, b.height, b.capacity);
         const wrap = b.wrap === 'clamp' ? gl.CLAMP_TO_EDGE : gl.REPEAT;
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
