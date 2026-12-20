@@ -22295,7 +22295,7 @@ async function main() {
     if (now - agentRouteAt >= 250) {
       agentRouteAt = now;
       const snap = tracker.snapshot();
-      if (gameUI.worldHiddenByPortalSpace || teleportBusy.value || !snap.active) agentRoute.clear();
+      if (gameUI.worldHiddenByPortalSpace || teleportBusy.value || (!snap.active && !snap.bench)) agentRoute.clear();
       else {
         const c = agentRouteCtx, inDungeon = playerInDungeon;
         const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : null;

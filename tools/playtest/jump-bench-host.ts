@@ -25,6 +25,13 @@ export function makePageHost(page: EvalPage, cfg: BenchConfig, clock: HostClock)
     now: () => clock.now(),
     sleep: (ms) => clock.sleep(ms),
     after: (ms, fn) => clock.after(ms, fn),
+    // The ground rings (agent/walkRoute.ts bench*): `walkRoute` is on the agent surface, and each call is a no-op when the page's route switch is off.
+    rings: {
+      async row(source, target, tolM) { await page.evaluate(`window.__acAgent.walkRoute.benchRow(${js(source)}, ${js(target)}, ${js(tolM)})`); },
+      async plan(target) { await page.evaluate(`window.__acAgent.walkRoute.benchPlan(${js(target)})`); },
+      async landed(at, ok) { await page.evaluate(`window.__acAgent.walkRoute.benchLanded(${js(at)}, ${js(ok)})`); },
+      async end() { await page.evaluate('window.__acAgent.walkRoute.benchEnd()'); },
+    },
 
     async jumpSkill() {
       const v = await page.evaluate(`(() => { const a = window.__acAgent; if (!a || typeof a.skills !== 'function') return null; const k = a.skills().find((s) => s.name === 'Jump'); return k ? { base: k.base, current: k.buffed } : null; })()`) as { base?: unknown; current?: unknown } | null;
