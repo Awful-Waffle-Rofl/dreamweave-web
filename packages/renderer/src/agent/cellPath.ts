@@ -23,7 +23,7 @@ import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TerrainCollision } from '@ac/shared';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
-import { buildSurfaceGraph, lineOnSurfaces, surfaceRoute, type SurfaceGraph } from './surfaceGraph.js';
+import { buildSurfaceGraph, lineOnSurfaces, lineStoreyGap, surfaceRoute, type SurfaceGraph } from './surfaceGraph.js';
 
 export interface Vec3 { x: number; y: number; z: number }
 
@@ -923,6 +923,8 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
 
 /** A leg rising at least this (m) inside one cell is checked against the cell's surfaces: a stair's flight, not a doorstep or a ramp. */
 export const STOREY_LEG_MIN_RISE_M = 1.5;
+/** ... and its straight line is at least this far (m) off the floors under it somewhere: the agent's storey gap (AgentApi.FLOOR_APART_M). */
+export const STOREY_LEG_GAP_M = 2.5;
 const surfaces = new WeakMap<CellGraph, Map<number, SurfaceGraph>>();
 /** The cell's walkable surfaces joined (surfaceGraph.ts), built once per graph and cell. */
 export function cellSurfaces(g: CellGraph, cell: number): SurfaceGraph | null {
@@ -947,6 +949,9 @@ export function surfaceLeg(g: CellGraph, cell: number, a: RoutePoint, b: RoutePo
   if (Math.abs(pa.z - pb.z) < STOREY_LEG_MIN_RISE_M) return null;
   const sg = cellSurfaces(g, cell);
   if (!sg || lineOnSurfaces(sg.polys, pa, pb, WALK_STEP_UP_M)) return null;
+  // Only a line through a stairwell is routed over the surfaces: one that stays within a storey of the floors under it (a ramp and its landing, cut
+  // across the bend) was walked straight before, and still is.
+  if (lineStoreyGap(sg.polys, pa, pb) < STOREY_LEG_GAP_M) return null;
   const r = surfaceRoute(sg, pa, pb);
   return r && r.length > 1 ? r.slice(0, -1) : null;
 }

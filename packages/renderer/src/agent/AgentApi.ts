@@ -10946,10 +10946,6 @@ export class AgentApi {
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
 
-  walkTo(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
-    return this.walkToCore(target, opts).then((r) => this.tagElevatedGoal(r, target, opts));
-  }
-
   /**
    * A walk to map coordinates at a height (WalkOptions.z) that ended without arriving, with the body come up to the goal's place seen from above
    * (ELEVATED_NEAR_M) but still a storey or more from its height, says so (`elevated`): the goal is up a stair or on a roof the walk found no way
@@ -10965,7 +10961,7 @@ export class AgentApi {
     return { ...r, elevated: true, message: `${r.message} [elevated goal: it is ${Math.abs(apart).toFixed(0)} m ${apart > 0 ? 'above' : 'below'} you, and no way to that height was found]` };
   }
 
-  private walkToCore(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
+  walkTo(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
     if (!opts.lastSeenAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
@@ -14335,7 +14331,9 @@ export class AgentApi {
     const routeToken = this.walkRoute.begin();
     return this.startTask(label, (now) => {
       idleGate = ''; idleDetail = ''; idleMoving = false; idleExpectedMs = -1;
-      const r = walkMemo.step(() => walkStep(now));
+      // The elevated tag is put on the answer where the walk makes it, not by a wrapper promise: an extra promise hop moves every walk's answer a microtask later.
+      const r0 = walkMemo.step(() => walkStep(now));
+      const r = r0 && !r0.ok ? this.tagElevatedGoal(r0 as WalkResult, target, opts) : r0;
       if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;

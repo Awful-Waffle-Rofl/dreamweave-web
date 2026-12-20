@@ -222,3 +222,21 @@ export function lineOnSurfaces(polys: FloorPoly[], a: Vec3, b: Vec3, tol: number
   }
   return true;
 }
+
+/**
+ * The most the straight line from `a` to `b` is off the floors that lie under it: at each half metre along it, the distance from the line's
+ * height to the nearest surface under that point, the largest over the line (0 when no surface is under any of it). A line a storey or more
+ * from the floors beneath it passes through a stairwell; a ramp and its landing, however bent, keeps close to them.
+ */
+export function lineStoreyGap(polys: FloorPoly[], a: Vec3, b: Vec3): number {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  const n = Math.max(1, Math.ceil(len / 0.5));
+  let worst = 0;
+  for (let i = 0; i <= n; i++) {
+    const k = i / n, x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k;
+    let nearest = Infinity;
+    for (const f of polys) if (insideXY(f.pts, x, y)) nearest = Math.min(nearest, Math.abs(zOn(f, x, y) - z));
+    if (Number.isFinite(nearest)) worst = Math.max(worst, nearest);
+  }
+  return worst;
+}

@@ -19,7 +19,7 @@ import {
   findRoute, findRouteViaOutside, loadCellGraph, outsideSurfaces, roofExit, surfaceLeg, WALK_STEP_UP_M,
   type CellDoor, type CellGraph, type FloorPoly, type RoutePoint, type Vec3,
 } from '../packages/renderer/src/agent/cellPath.ts';
-import { buildSurfaceGraph, SURFACE_SEAM_M, surfaceAt, surfaceRoute } from '../packages/renderer/src/agent/surfaceGraph.ts';
+import { buildSurfaceGraph, lineStoreyGap, SURFACE_SEAM_M, surfaceAt, surfaceRoute } from '../packages/renderer/src/agent/surfaceGraph.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -189,6 +189,18 @@ describe('findRoute inside a cell whose floors climb storeys', () => {
     const g: CellGraph = { landblock: LB, doors: new Map([[CELL, []]]), floors: new Map([[CELL, [ramp]]]), complete: true };
     const to = { x: 7, y: 1, z: 2.625 };
     expect(findRoute(g, CELL, { x: 1, y: 1, z: 0.375 }, CELL, to)).toEqual([to]);
+  });
+
+  it('a climb the straight line stays within a storey of (a flat floor, then a ramp to a landing: the stair-top case) is left one straight leg', () => {
+    const flat = poly([{ x: 5, y: 5, z: 0 }, { x: 11, y: 5, z: 0 }, { x: 11, y: 15, z: 0 }, { x: 5, y: 15, z: 0 }]);
+    const ramp = poly([{ x: 11, y: 5, z: 0 }, { x: 14, y: 5, z: 3 }, { x: 14, y: 15, z: 3 }, { x: 11, y: 15, z: 0 }]);
+    const landing = poly([{ x: 14, y: 5, z: 3 }, { x: 16, y: 5, z: 3 }, { x: 16, y: 15, z: 3 }, { x: 14, y: 15, z: 3 }]);
+    const g: CellGraph = { landblock: LB, doors: new Map([[CELL, []]]), floors: new Map([[CELL, [flat, ramp, landing]]]), complete: true };
+    expect(lineStoreyGap([flat, ramp, landing], { x: 6, y: 10, z: 0 }, { x: 15, y: 10, z: 3 })).toBeLessThan(2.5);
+    expect(surfaceLeg(g, CELL, { x: 6, y: 10, z: 0 }, { x: 15, y: 10, z: 3 })).toBeNull();
+    // The spiral's line from its base to its top is many storeys off the floors under it.
+    const s = spiral();
+    expect(lineStoreyGap(s.polys, s.start, s.goal)).toBeGreaterThan(2.5);
   });
 
   it('a leg on one floor, or with an end on no surface, is left a straight leg (never worse than before)', () => {
