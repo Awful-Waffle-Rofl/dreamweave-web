@@ -40,10 +40,12 @@ describe('planRoute: from the outdoors of one landblock to a building room in th
   let host: FakeHost;
   let api: AgentApi;
   let asks: Ask[];
+  let closedSeen: Array<Array<{ x: number; y: number; z: number }> | undefined>;
   /** The route the fake graph gives, by landblock: only when asked in B's frame, from B's outdoor cell. */
   const routeIn = (lb: number, pts: Route) => {
-    host.route = ((fromCell: number, from: Ask['from'], toCell: number, to: Ask['to']) => {
+    host.route = ((fromCell: number, from: Ask['from'], toCell: number, to: Ask['to'], opts?: { closed?: Array<{ x: number; y: number; z: number }> }) => {
       asks.push({ fromCell, from: { ...from }, toCell, to: { ...to } });
+      closedSeen.push(opts?.closed);
       return (fromCell & 0xffff0000) >>> 0 === lb && (toCell & 0xffff0000) >>> 0 === lb ? [...pts, to] : null;
     }) as unknown as typeof host.route;
   };
@@ -56,6 +58,7 @@ describe('planRoute: from the outdoors of one landblock to a building room in th
     host = new FakeHost();
     api = new AgentApi(host);
     asks = [];
+    closedSeen = [];
     // 6.5 m short of the seam: A's local y 185.5 is B's -6.5.
     host.me.cell = A_OUT; host.me.x = 75.1; host.me.y = 185.5; host.me.z = 18;
   });
@@ -102,6 +105,72 @@ describe('planRoute: from the outdoors of one landblock to a building room in th
     host.route = (() => null) as unknown as typeof host.route;
     expect(planOf(api)(globalOf(B_ROOM, GOAL), goalObject())).toEqual([]);
     expect(lines.filter((l) => /no doorway route/.test(l))).toEqual([]);
+  });
+
+  it('a diagonal neighbour (one landblock over in both x and y) is planned in its frame too', () => {
+    const D = 0x7c310000; // x + 1, y + 1 of A (0x7b30)
+    const D_ROOM = (D | 0x0108) >>> 0;
+    routeIn(D, [{ x: 4, y: 6, z: 18, feet: 18 }]);
+    // 3 m short of the corner: A-local (190, 189) is D-local (-2, -3).
+    host.me.x = 190; host.me.y = 189;
+    const o = { guid: 0x7c310001, name: 'Corner Thing', itemType: 0, objectDescFlags: 0, cell: D_ROOM, x: 20, y: 20, z: 22 } as AgentHostObject;
+    const r = planOf(api)(globalOf(D_ROOM, o), o);
+    expect(asks[0].fromCell).toBe((D | 0x0001) >>> 0);
+    expect(asks[0].from.x).toBeCloseTo(-2, 6);
+    expect(asks[0].from.y).toBeCloseTo(-3, 6);
+    expect(r).toHaveLength(1);
+    const want = globalOf(D, { x: 4, y: 6 });
+    expect(r[0].x).toBeCloseTo(want.x, 6);
+    expect(r[0].y).toBeCloseTo(want.y, 6);
+  });
+
+  it('a landblock two away (in x, in y, or both) is not planned: no route asked, no graph built, [] as before', () => {
+    for (const far of [0x7b320000, 0x7d300000, 0x7d320000, 0x79300000]) {
+      asks = [];
+      routeIn(far, [{ x: 4, y: 6, z: 18, feet: 18 }]);
+      const room = (far | 0x0108) >>> 0;
+      const o = { guid: 0x7b3f0001, name: 'Far Thing', itemType: 0, objectDescFlags: 0, cell: room, x: 20, y: 20, z: 22 } as AgentHostObject;
+      expect(planOf(api)(globalOf(room, o), o)).toEqual([]);
+      expect(asks).toEqual([]);
+    }
+  });
+
+  it('the re-plan after crossing the seam (body now outdoors in B) takes the ordinary same-landblock path', () => {
+    routeIn(B, [{ x: B_DOOR.x, y: B_DOOR.y, z: B_DOOR.z, feet: B_DOOR.z }]);
+    host.me.cell = B_OUT; host.me.x = 75.1; host.me.y = 2; host.me.z = 18;
+    const r = planOf(api)(globalOf(B_ROOM, GOAL), goalObject());
+    expect(asks[0].fromCell).toBe(B_OUT);
+    expect(asks[0].from).toEqual({ x: 75.1, y: 2, z: 18 });
+    expect(asks[0].toCell).toBe(B_ROOM);
+    const door = globalOf(B, B_DOOR);
+    expect(r).toHaveLength(1);
+    expect(r[0].x).toBeCloseTo(door.x, 6);
+    expect(r[0].y).toBeCloseTo(door.y, 6);
+  });
+
+  it('lastNoRoute stays null on the cross path (no same-landblock "what stands between" note)', () => {
+    const last = () => (api as unknown as { lastNoRoute: unknown }).lastNoRoute;
+    routeIn(B, [{ x: B_DOOR.x, y: B_DOOR.y, z: B_DOOR.z, feet: B_DOOR.z }]);
+    planOf(api)(globalOf(B_ROOM, GOAL), goalObject());
+    expect(last()).toBeNull();
+    host.route = (() => null) as unknown as typeof host.route; // no route at all in B's frame
+    planOf(api)(globalOf(B_ROOM, GOAL), goalObject());
+    expect(last()).toBeNull();
+  });
+
+  it('the locked-door filter takes the GOAL landblock\'s doors (in its frame), not the body\'s', () => {
+    routeIn(B, [{ x: B_DOOR.x, y: B_DOOR.y, z: B_DOOR.z, feet: B_DOOR.z }]);
+    const locked = (api as unknown as { lockedDoors: Map<number, unknown> }).lockedDoors;
+    const entry = (cell: number, x: number, y: number, z: number) => ({ cell, x, y, z, why: 'locked', at: 0, sides: [] as string[], tries: 2 });
+    const inB = globalOf(B, { x: 76, y: 10 });
+    const inA = globalOf(A, { x: 70, y: 180 });
+    locked.set(0x7b310010, entry(B_ROOM, inB.x, inB.y, 18)); // the door's global position, as lockedDoors keeps it
+    locked.set(0x7b300010, entry((A | 0x0105) >>> 0, inA.x, inA.y, 18));
+    planOf(api)(globalOf(B_ROOM, GOAL), goalObject());
+    const shut = closedSeen[0] ?? [];
+    expect(shut).toHaveLength(1); // B's door only
+    expect(shut[0].x).toBeCloseTo(76, 6); // in B's local frame
+    expect(shut[0].y).toBeCloseTo(10, 6);
   });
 
   // ---- Controls: nothing else moves ----

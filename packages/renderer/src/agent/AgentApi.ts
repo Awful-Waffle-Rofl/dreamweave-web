@@ -14969,8 +14969,12 @@ export class AgentApi {
     // cell under us (startCell) as the start, our position in its local coordinates (`from`, which may lie outside 0..192), the
     // goal an ordinary same-landblock one just below. No route in that frame: none, and the walk goes at it straight, as before.
     const goalLb = o && o.cell ? (o.cell & 0xffff0000) >>> 0 : 0;
-    const crossIn = !!(o && o.cell && interior(o.cell) && !interior(s.cell) && goalLb !== ((s.cell & 0xffff0000) >>> 0));
-    const lb = crossIn ? goalLb : (s.cell & 0xffff0000) >>> 0;
+    // Only a neighbouring landblock (diagonals included): a farther goal would build that landblock's graph and stream its cells
+    // on every planRoute call (the follow, combat and doorway checks make many), so it keeps "none" and the walk goes at it.
+    const myLb = (s.cell & 0xffff0000) >>> 0;
+    const crossIn = !!(o && o.cell && interior(o.cell) && !interior(s.cell) && goalLb !== myLb
+      && Math.abs((goalLb >>> 24) - (myLb >>> 24)) <= 1 && Math.abs(((goalLb >>> 16) & 0xff) - ((myLb >>> 16) & 0xff)) <= 1);
+    const lb = crossIn ? goalLb : myLb;
     const origin = toGlobal(lb, 0, 0);
     const here = crossIn ? toGlobal(s.cell, s.x, s.y) : null;
     const from = here ? { x: here.x - origin.x, y: here.y - origin.y, z: s.z } : { x: s.x, y: s.y, z: s.z };
@@ -14979,6 +14983,7 @@ export class AgentApi {
     // landscape or in another landblock) is "outside" (cell index 1) at its offset from our origin.
     let toCell: number, to: { x: number; y: number; z: number };
     if (o && o.cell && (o.cell & 0xffff0000) >>> 0 === lb) { toCell = o.cell; to = { x: o.x, y: o.y, z: o.z }; }
+    else if (o && o.cell && interior(o.cell) && !interior(s.cell)) return []; // inside a building of a farther landblock: walk at it
     else {
       // Outdoors (or into another landblock, a building there included: from inside ours, its doorways first,
       // and that building's own route once its landblock is ours; leaving the Holtburg scrivener tower's upper
