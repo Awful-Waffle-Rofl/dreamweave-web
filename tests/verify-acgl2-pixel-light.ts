@@ -92,7 +92,7 @@ const NORMALS: Vec3[] = [[0, 1, 0], [0, -1, 0], [1, 0, 0], normalize([0.3, 0.6, 
 
 const hemiSrc = GLSL_BLOCKS.slice(GLSL_BLOCKS.indexOf('vec3 hemiTint('));
 const vertexLightSrc = ((): string => { const s = vertexLight('u_ambient.w', true, true); return s.slice(0, s.indexOf('vec3 vertexLight(vec3 n)')); })();
-const names = (c: typeof FRAMES[number]): Record<string, number[]> => ({ u_ambient: [...c.f.ambient, c.scale], u_sunColor: [...c.f.sunColor, 0], u_sunDir: [...c.f.sunDir, 0], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] });
+const names = (c: typeof FRAMES[number]): Record<string, number[]> => ({ u_ambient: [...Array.from(c.f.ambient), c.scale], u_sunColor: [...Array.from(c.f.sunColor), 0], u_sunDir: [...Array.from(c.f.sunDir), 0], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] });
 /** The shipped per-vertex light (vertexLightD) and the shipped per-fragment pieces, evaluated from their GLSL text. */
 function shipped(c: typeof FRAMES[number]) {
   const nm = names(c);
@@ -434,7 +434,7 @@ describe('the host: the effect reaches FrameInput.pixelLight', () => {
       let during = false, input: boolean | undefined;
       host.frameHook!({} as WorldCanvas, () => { during = pixelLightRecord.on; input = builder.build(true).pixelLight; });
       expect({ during, input, after: pixelLightRecord.on }).toEqual({ during: true, input: true, after: false });
-      expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().pixelLight).toEqual({ on: false });
+      expect((bag[GFX_DEBUG_TOOLS] as GfxDebugTools).info().pixelLight).toEqual({ on: false, active: false });
     } finally { inst.uninstall(); pixelLightRecord.on = false; }
   });
 });

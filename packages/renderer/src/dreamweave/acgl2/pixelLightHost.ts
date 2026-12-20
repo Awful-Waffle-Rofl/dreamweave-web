@@ -8,6 +8,9 @@ import { pixelLightRecord, type PixelLightRecord } from '@ac/world-geom/records/
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 
+/** What acgl2 drew the last frame with: true while its land, mesh and cell programs are the per-pixel variants (they are swapped in once linked, so this trails `on` by the compile). Written by frame.ts, read by the debug report. */
+export const pixelLightDrawn = { active: false };
+
 export interface PixelLightHostOptions {
   /** The record the hook writes (tests inject their own). Default: the shared one the frame input reads. */
   record?: PixelLightRecord;
@@ -33,5 +36,5 @@ export const installPixelLight: GfxFeatureInstaller = (rt) => {
   const host = new PixelLightHost();
   // Not `rendersWithThree`: the switch is data acgl2 reads.
   rt.pipeline.addFrameHook({ id: 'pixelLight', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
-  rt.debugInfo('pixelLight', () => ({ on: pixelLightRecord.on }));
+  rt.debugInfo('pixelLight', () => ({ on: pixelLightRecord.on, active: pixelLightDrawn.active })); // `active`: the per-pixel programs are the ones drawing
 };
