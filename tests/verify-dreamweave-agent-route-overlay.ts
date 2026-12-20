@@ -611,8 +611,8 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
     const { t, token } = started();
     t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 10, 5], true, { path: [walkLeg(5, 0), walkLeg(10, 0), walkLeg(10, 10)] })]));
     const s = t.snapshot();
-    expect(s.segments).toHaveLength(3);
-    expect(s.segments[2].b).toEqual(P(10, 10));
+    expect(s.segments).toHaveLength(4); // body marker plus a segment per step
+    expect(s.segments[3].b).toEqual(P(10, 10));
   });
 
   it('draws an unverified leg as ahead (the dim line) and a verified one as not', () => {
