@@ -439,7 +439,11 @@ export type Effect =
    * `ifMissing`: the give is skipped when the pack already holds `n`, so the pack ends with max(existing, n), not the sum.
    * `spend` (strict): `n` of an item ALREADY in the pack is handed away: the count drops (never below 0), nothing is added.
    */
-  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean; spend?: true };
+  /**
+   * `assumed` (strict): the item is ASSUMED to arrive, not seen to: an NPC's give-reward credited after a hand-in (see `giveRewards`). Plans may rely on it (and
+   * assert it first), but a step ends early only when the done condition holds without it, or can be met by any one of several items.
+   */
+  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean; spend?: true; assumed?: true };
 
 interface State {
   stamps: Map<string, number>;
@@ -505,6 +509,8 @@ interface Ctx {
    * when the step began. An allOf inside the step stops planning its remaining leaves then: the assertion that decides the step is already met.
    */
   satisfied?: () => boolean;
+  /** Strict: `held` without the assumed effects (what the plan has SEEN arrive). `acquire` asserts an item it relies on that is not in it. */
+  heldCertain?: (wcid: number) => number;
   opts: PlanOptions;
 }
 
@@ -607,20 +613,35 @@ const setupOf = (got: Acquired): SetupItem[] => (got.setup === undefined ? [] : 
 const notesOf = (got: Acquired): string[] => got.notes ?? [];
 
 /**
- * Strict: what an NPC hands back for an item given to it. The playbook names an item's givers (`give:<npc>`) but not which hand-in earns which item, so every
- * item whose ONLY walkable route is a give from `npc` counts as held after the hand-in (the same `ifMissing` max as a hasItem pickup: handing in twice earns no second copy
- * in the plan). Only a hand-in earns it: a talk to the NPC does not, and an NPC that never received anything has given nothing yet, so `acquire`'s give rule
- * still reports a gap for an item whose giver was never visited with something to hand over.
+ * The items whose ONLY walkable route is a `give:<npc>` from `npc` (one that also drops, spawns or sits in a chest is acquired that way). Cached per playbook:
+ * the answer does not depend on the step or on what the pack holds.
+ */
+const giveOnlyCache = new WeakMap<Playbook, Map<number, number[]>>();
+function giveOnlyItems(ctx: Ctx, npc: number): number[] {
+  let byNpc = giveOnlyCache.get(ctx.pb);
+  if (byNpc === undefined) {
+    byNpc = new Map();
+    const none = { ...ctx, held: () => 0, heldCertain: undefined };
+    for (const [wcid, sources] of Object.entries(ctx.pb.items ?? {})) {
+      if (!sources.some((x) => x.kind === 'give') || acquire(none, Number(wcid), 1, true).giveOnly !== true) continue;
+      for (const g of new Set(sources.filter((x) => x.kind === 'give' && typeof x.source === 'number').map((x) => x.source as number))) byNpc.set(g, [...(byNpc.get(g) ?? []), Number(wcid)]);
+    }
+    giveOnlyCache.set(ctx.pb, byNpc);
+  }
+  return byNpc.get(npc) ?? [];
+}
+
+/**
+ * Strict: what an NPC hands back for an item given to it. The playbook names an item's givers (`give:<npc>`) but NOT which hand-in earns which item (its
+ * `items` give source is `{ source }` only, and a writer is `{ wcid, trigger, itemWcid }`), so the reward is credited only when it cannot be any other: the
+ * NPC has exactly ONE give-only item. An NPC that gives several earns none of them here (a later step that needs one stays the give-rule gap, with a note
+ * naming the missing mapping). The credit is `assumed`. A hand-in earns it, a talk does not.
  */
 function giveRewards(ctx: Ctx, npcs: readonly number[]): Effect[] {
   const out: Effect[] = [];
-  const none = { ...ctx, held: () => 0 };
-  for (const [wcid, sources] of Object.entries(ctx.pb.items ?? {})) {
-    if (!sources.some((x) => x.kind === 'give' && typeof x.source === 'number' && npcs.includes(x.source))) continue;
-    // Only an item whose one walkable route IS the give: one that also drops, spawns or sits in a chest is acquired that way (its plan is unchanged), and the
-    // hand-in is not evidence that this copy came from the NPC.
-    if (acquire(none, Number(wcid)).giveOnly !== true) continue;
-    out.push({ kind: 'item', wcid: Number(wcid), n: 1, consumed: false, ifMissing: true });
+  for (const npc of npcs) {
+    const items = giveOnlyItems(ctx, npc);
+    if (items.length === 1 && !out.some((e) => e.kind === 'item' && e.wcid === items[0])) out.push({ kind: 'item', wcid: items[0], n: 1, consumed: false, ifMissing: true, assumed: true });
   }
   return out;
 }
@@ -660,8 +681,12 @@ interface Acquired {
  *     any other source the planner cannot walk (create elsewhere, treasure, recipe) is a gap.
  * More than one of an item that is not already held is a gap: `fightLoot` ends when one is held.
  */
-function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
-  if (ctx.held(wcid) >= n) return { actions: [], held: true, gap: null };
+function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
+  if (ctx.held(wcid) >= n) {
+    // Held only because a hand-in is ASSUMED to have earned it (`giveRewards`): say so in the plan, so a reward the NPC does not give fails here, by name.
+    if (ctx.heldCertain !== undefined && ctx.heldCertain(wcid) < n) return { actions: [shard(`assert item ${wcid} >=${n}`)], held: true, gap: null };
+    return { actions: [], held: true, gap: null };
+  }
   const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
   if (n > 1) return { actions: [], held: false, gap: `${label}: strict plans acquire one at a time, ${n} wanted` };
   const sources = ctx.pb.items?.[String(wcid)] ?? [];
@@ -703,7 +728,12 @@ function acquire(ctx: Ctx, wcid: number, n = 1): Acquired {
     return { actions: strictTakeFrom(ctx, wcid, holder), held: false, gap: null };
   }
   const giver = sources.find((s) => s.kind === 'give');
-  if (giver !== undefined) return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step` };
+  if (giver !== undefined) {
+    // An NPC that gives several items: the playbook does not say which hand-in earns which, so none is assumed (see `giveRewards`).
+    const several = !scan && typeof giver.source === 'number' && giveOnlyItems(ctx, giver.source).length > 1;
+    const why = several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, giver.source as number).length} such items and the playbook has no hand-in-to-reward mapping, so no hand-in is assumed to earn this one` : '';
+    return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step${why}` };
+  }
   // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
   // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
   if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
@@ -981,7 +1011,7 @@ function hasDetector(c: Condition): boolean {
   return 'kill' in c || 'enter' in c || 'talk' in c || 'handIn' in c;
 }
 
-function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, latches: Latches, held: Held): PlannedWithMeta {
+function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, latches: Latches, held: Held, heldCertain: Held = held): PlannedWithMeta {
   const gs = guide.steps[idx];
   const optional = gs.optional === true;
   const base = { id: gs.id, idx, optional };
@@ -995,10 +1025,16 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   // What this step has acquired so far, on top of what the pack held when it began (see Ctx.note).
   const local = new Map<number, number>();
   const heldHere: Held = (wcid) => held(wcid) + (local.get(wcid) ?? 0);
-  const note = noteInto(local, heldHere);
+  // The same, counting only what the plan has SEEN arrive (no `assumed` effect): the early stop of an allOf and the assert before a consumer read it.
+  const localCertain = new Map<number, number>();
+  const heldHereCertain: Held = (wcid) => heldCertain(wcid) + (localCertain.get(wcid) ?? 0);
+  const noteAll = noteInto(local, heldHere);
+  const noteCertain = noteInto(localCertain, heldHereCertain);
+  const note = (effects: Effect[]): void => { noteAll(effects); noteCertain(effects.filter((e) => !(e.kind === 'item' && e.assumed === true))); };
   const alreadyDone = packSatisfies(gs.done, held);
-  const satisfied = opts.strict === true ? (): boolean => !alreadyDone && packSatisfies(gs.done, heldHere) : undefined;
-  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, held: heldHere, note, ...(satisfied !== undefined ? { satisfied } : {}), opts };
+  // Stop early only on certain satisfaction: the done condition holds from items seen to arrive, or it is an anyOf (any ONE of the items ends it).
+  const satisfied = opts.strict === true ? (): boolean => !alreadyDone && (packSatisfies(gs.done, heldHereCertain) || ('anyOf' in gs.done && packSatisfies(gs.done, heldHere))) : undefined;
+  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, held: heldHere, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true ? { heldCertain: heldHereCertain } : {}), opts };
   const notes: string[] = [];
   let sub: PlannedStep[] | undefined;
   let mode: StepMode | null = null;
@@ -1006,7 +1042,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   let effects: Effect[] = [];
   let setupItems: SetupItem[] = [];
 
-  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note, satisfied) : null;
+  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note, satisfied, heldHereCertain) : null;
   if (wrap !== null && 'sub' in wrap) {
     const live = wrap.sub.filter((s) => s.step.mode !== 'skip');
     if (live.length > 0) {
@@ -1062,7 +1098,7 @@ function noteInto(local: Map<number, number>, heldHere: Held): (effects: Effect[
 }
 
 /** The inner guide's steps up to `through`, planned as unasserted sub-steps; or why that is not possible. */
-function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches, held: Held, note: (effects: Effect[]) => void, satisfied?: () => boolean): { sub: PlannedSub[] } | { missing: string } {
+function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches, held: Held, note: (effects: Effect[]) => void, satisfied?: () => boolean, heldCertain?: Held): { sub: PlannedSub[] } | { missing: string } {
   const link = wrapper.guide!;
   const inner = pb.guides[link.id];
   if (inner === undefined) return { missing: `wrapped guide ${link.id} is not in the playbook` };
@@ -1079,7 +1115,7 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
       continue;
     }
     // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
-    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), opts };
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true && heldCertain !== undefined ? { heldCertain } : {}), opts };
     const l = planCondition(ctx, is.done);
     note(l.effects);
     sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done) });
@@ -1154,6 +1190,10 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
   const retained = emptyState();
   applyEffects(retained, req.effects, false);
   const held: Held = (wcid) => retained.items.get(wcid) ?? 0;
+  // The pack as the plan has SEEN it: the same effects without the assumed ones (an NPC's reward credited after a hand-in).
+  const retainedCertain = emptyState();
+  applyEffects(retainedCertain, req.effects, false);
+  const heldCertain: Held = (wcid) => retainedCertain.items.get(wcid) ?? 0;
   const planned: PlannedWithMeta[] = [];
   for (let i = 0; i < guide.steps.length; i++) {
     const latches: Latches = (effects) => {
@@ -1161,9 +1201,10 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
       applyEffects(after, effects, true);
       return newHits(guide, i + 1, retained, after).length > 0;
     };
-    const p = planStep(pb, guide, i, opts, latches, held);
+    const p = planStep(pb, guide, i, opts, latches, held, heldCertain);
     planned.push(p);
     applyEffects(retained, p.effects, false);
+    applyEffects(retainedCertain, p.effects.filter((e) => !(e.kind === 'item' && e.assumed === true)), false);
   }
 
   // A manual step is done only once a later step is: defer its post assertion to the next step that is not skipped.

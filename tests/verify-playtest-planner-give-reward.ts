@@ -1,25 +1,30 @@
 /**
- * tools/playtest planner, strict mode: an NPC's give-reward counts as held after the hand-in. A `give:<npc>` item is only usable when the pack already
- * holds it (`acquire` rule 4), and nothing recorded that a hand-in to that NPC puts it there, so a later step that needs the reward (the guide's own
- * `return`) came out as a gap although the run had just earned it. Pure: no browser, no shard; the fixture below is a made-up playbook.
+ * tools/playtest planner, strict mode: an NPC's give-reward counts as held after the hand-in, when it can be nothing else. A `give:<npc>` item is only usable
+ * when the pack already holds it (`acquire` rule 4), and nothing recorded that a hand-in to that NPC puts it there, so a later step that needs the reward
+ * (the guide's own `return`) came out as a gap although the run had just earned it. The playbook does NOT say which hand-in earns which item (a give source is
+ * `{ source }`, a writer is `{ wcid, trigger, itemWcid }`), so:
  *
- *  - a hand-in (a `handIn` step, or a Give-trigger stamp writer) to the giver makes every `give:<giver>` item held;
- *  - without that hand-in, or after a hand-in to somebody else, or after only a talk, the item is still a gap;
- *  - a wrapped step whose own done condition is `anyOf hasItem` stops planning the remaining belongings of an allOf once one exchange has earned a reward
- *    (the HauntedMansion pattern: its `item` step is `anyOf` three rewards, its inner `heirlooms` step is `allOf` three Give stamps);
- *  - a step whose done condition is NOT a pack check keeps every part of its allOf.
+ *  - an NPC with exactly ONE give-only item (SOLO below): any hand-in to it (a `handIn` step, or a Give-trigger stamp writer) earns that item; the credit is
+ *    ASSUMED, so the consumer step starts with `assert item <reward> >=1` and the step that earned it is not cut short on the strength of it alone;
+ *  - an NPC with SEVERAL (GIVER below, the HauntedMansion Greelving shape): no hand-in earns any of them, and the gap names the missing mapping;
+ *  - without a hand-in, after a hand-in to somebody else, after only a talk or a Refuse writer, it is still a gap;
+ *  - a wrapped step stops planning the rest of an allOf only on CERTAIN satisfaction: its own done condition is an anyOf, or holds from items seen to arrive.
+ * Pure: no browser, no shard; the fixture is a made-up playbook.
  */
 import { describe, expect, it } from 'vitest';
 import type { Condition, Guide, GuideStep, ItemSource, Playbook, Writer } from '../tools/playtest/playbook.ts';
 import { describeAction, planGuide, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
-const GIVER = 900;
+const GIVER = 900; // gives REWARD, REWARD_B, REWARD_C: three give-only items
 const OTHER = 901;
-const KEY = 801; // handed to the giver
-const REWARD = 802; // given back (give:GIVER)
+const SOLO = 910; // gives SOLO_REWARD only
+const KEY = 801; // handed in
+const REWARD = 802;
 const REWARD_B = 803;
 const REWARD_C = 804;
-const ALSO_PLACED = 805; // given by the giver AND lying in the world
+const ALSO_PLACED = 805; // given by GIVER AND lying in the world: not give-only
+const SOLO_REWARD = 806;
+const CARRIER = 807; // a ground item that carries the stamp Q
 const CHEST_A = 811;
 const CHEST_B = 812;
 const CHEST_C = 813;
@@ -31,121 +36,173 @@ const placed: ItemSource = { kind: 'placed', landblock: '0x0101' } as ItemSource
 const givenBy = (npc: number): ItemSource => ({ kind: 'give', source: npc });
 const lines = (s: PlannedStep): string[] => s.actions.map(describeAction);
 const stepOf = (p: Plan, id: string): PlannedStep => p.steps.find((s) => s.id === id)!;
+const walksTo = (s: PlannedStep, wcid: number): boolean => lines(s).some((l) => l.includes(String(wcid)));
 
-function pbOf(guides: Guide[], writers: Record<string, Writer[]> = {}): Playbook {
-  const weenies: Playbook['weenies'] = { [String(GIVER)]: { type: 10, name: 'Giver' }, [String(OTHER)]: { type: 10, name: 'Other' } };
-  for (const w of [KEY, ALSO_PLACED, REWARD, REWARD_B, REWARD_C, CHEST_A, CHEST_B, CHEST_C]) weenies[String(w)] = { type: 1, name: `Thing ${w}` };
+function pbOf(guides: Guide[], writers: Record<string, Writer[]> = {}, carriers: Playbook['carriers'] = {}): Playbook {
+  const weenies: Playbook['weenies'] = { [String(GIVER)]: { type: 10, name: 'Giver' }, [String(OTHER)]: { type: 10, name: 'Other' }, [String(SOLO)]: { type: 10, name: 'Solo' } };
+  for (const w of [KEY, ALSO_PLACED, REWARD, REWARD_B, REWARD_C, SOLO_REWARD, CARRIER, CHEST_A, CHEST_B, CHEST_C]) weenies[String(w)] = { type: 1, name: `Thing ${w}` };
   return {
-    schema: 2, guidesSha: '0123456789abcdef', guides: Object.fromEntries(guides.map((g) => [g.id, g])), dropped: [], writers, weenies, carriers: {},
+    schema: 2, guidesSha: '0123456789abcdef', guides: Object.fromEntries(guides.map((g) => [g.id, g])), dropped: [], writers, weenies, carriers,
     items: {
-      [String(KEY)]: [placed], [String(CHEST_A)]: [placed], [String(CHEST_B)]: [placed], [String(CHEST_C)]: [placed],
-      [String(ALSO_PLACED)]: [placed, givenBy(GIVER)], [String(REWARD)]: [givenBy(GIVER)], [String(REWARD_B)]: [givenBy(GIVER)], [String(REWARD_C)]: [givenBy(GIVER)],
+      [String(KEY)]: [placed], [String(CARRIER)]: [placed], [String(CHEST_A)]: [placed], [String(CHEST_B)]: [placed], [String(CHEST_C)]: [placed],
+      [String(ALSO_PLACED)]: [placed, givenBy(GIVER)],
+      [String(REWARD)]: [givenBy(GIVER)], [String(REWARD_B)]: [givenBy(GIVER)], [String(REWARD_C)]: [givenBy(GIVER)],
+      [String(SOLO_REWARD)]: [givenBy(SOLO)],
     },
   };
 }
 const planG = (pb: Playbook, id = 'G'): Plan => planGuide(pb, id, { strict: true, weaponWcid: 331 });
+const turnin = (npc: number): GuideStep => step('turnin', { handIn: KEY, npc }, { npc });
+const assertOf = (wcid: number): string => `shard assert item ${wcid} >=1`;
 
-describe('a later step that needs an NPC give-reward', () => {
-  it('after a hand-in step to the giver: the reward is held, so the step is real and plans nothing', () => {
-    const g = guideOf('G', [step('turnin', { handIn: KEY, npc: GIVER }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
-    const p = planG(pbOf([g]));
+describe('an NPC with exactly one give-only item: a hand-in earns it', () => {
+  it('after a hand-in step: the consumer step is real, starts with an assert of the reward, and the plan is wired (the hasItem step latches)', () => {
+    const p = planG(pbOf([guideOf('G', [turnin(SOLO), step('use', { hasItem: SOLO_REWARD })])]));
     expect(stepOf(p, 'turnin').mode).toBe('real');
-    expect(stepOf(p, 'use').mode).toBe('real');
-    expect(stepOf(p, 'use').actions).toEqual([]);
-    // `use` reads done as soon as the hand-in earns the item, so its pre assertion is dropped as a latch (the hasItem fixture only): wired, never a gap.
+    const use = stepOf(p, 'use');
+    expect(use.mode).toBe('real');
+    expect(lines(use)).toEqual([assertOf(SOLO_REWARD)]);
+    expect(use.note).toContain('latched-by:turnin');
     expect(p.mode).toBe('wired');
-    expect(stepOf(p, 'use').note).toContain('latched-by:turnin');
     expect(p.notes.filter((n) => n.includes('strict gap'))).toEqual([]);
   });
 
-  it('after a Give-trigger stamp writer that takes the item: the reward is held', () => {
-    const g = guideOf('G', [step('turnin', { stamp: 'Q' }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
-    const p = planG(pbOf([g], { q: [give(GIVER, KEY)] }));
+  it('after a Give-trigger stamp writer that takes the item: the same', () => {
+    const g = guideOf('G', [step('turnin', { stamp: 'Q' }, { npc: SOLO }), step('use', { hasItem: SOLO_REWARD })]);
+    const p = planG(pbOf([g], { q: [give(SOLO, KEY)] }));
     expect(stepOf(p, 'turnin').mode).toBe('real');
-    expect(lines(stepOf(p, 'turnin')).some((l) => l.includes(`give ${KEY}`) || l.includes(String(KEY)))).toBe(true);
-    expect(stepOf(p, 'use')).toMatchObject({ mode: 'real', actions: [] });
+    expect(stepOf(p, 'turnin').actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(true);
+    expect(lines(stepOf(p, 'use'))).toEqual([assertOf(SOLO_REWARD)]);
   });
 
-  it('control, no hand-in: the same step is still a gap that names the giver', () => {
-    const p = planG(pbOf([guideOf('G', [step('use', { hasItem: REWARD })])]));
+  it('the assert is the consumer step\'s FIRST action, before its hand-in (a later step that hands the reward on)', () => {
+    const g = guideOf('G', [turnin(SOLO), step('pass', { handIn: SOLO_REWARD, npc: OTHER }, { npc: OTHER })]);
+    const pass = stepOf(planG(pbOf([g])), 'pass');
+    expect(pass.mode).toBe('real');
+    expect(pass.actions[0]).toEqual({ kind: 'shard', verb: `assert item ${SOLO_REWARD} >=1` });
+    expect(pass.actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(true);
+  });
+
+  it('control, no hand-in: still the give-rule gap that names the giver', () => {
+    const p = planG(pbOf([guideOf('G', [step('use', { hasItem: SOLO_REWARD })])]));
     expect(stepOf(p, 'use').mode).toBe('gap');
-    expect(stepOf(p, 'use').note).toContain(`only given by npc ${GIVER}`);
+    expect(stepOf(p, 'use').note).toContain(`only given by npc ${SOLO}`);
     expect(p.mode).toBe('partial-gap');
   });
 
-  it('control, a hand-in to a DIFFERENT npc, or only a talk to the giver: still a gap', () => {
-    const other = guideOf('G', [step('turnin', { handIn: KEY, npc: OTHER }, { npc: OTHER }), step('use', { hasItem: REWARD })]);
-    expect(stepOf(planG(pbOf([other])), 'use').mode).toBe('gap');
-    const talk = guideOf('G', [step('talk', { talk: GIVER }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
-    expect(stepOf(planG(pbOf([talk])), 'use').mode).toBe('gap');
+  it('control: a hand-in to a different NPC, only a talk, a Refuse writer, or a hand-in AFTER the step: still a gap', () => {
+    const modeOfUse = (steps: GuideStep[], writers: Record<string, Writer[]> = {}): string => stepOf(planG(pbOf([guideOf('G', steps)], writers)), 'use').mode;
+    expect(modeOfUse([turnin(OTHER), step('use', { hasItem: SOLO_REWARD })])).toBe('gap');
+    expect(modeOfUse([step('talk', { talk: SOLO }, { npc: SOLO }), step('use', { hasItem: SOLO_REWARD })])).toBe('gap');
+    expect(modeOfUse([step('turnin', { stamp: 'Q' }, { npc: SOLO }), step('use', { hasItem: SOLO_REWARD })], { q: [give(SOLO, KEY, 'Refuse')] })).toBe('gap');
+    expect(modeOfUse([step('use', { hasItem: SOLO_REWARD }), turnin(SOLO)])).toBe('gap');
   });
 
-  it('a Refuse-trigger writer hands nothing back: the reward is still a gap', () => {
-    const g = guideOf('G', [step('turnin', { stamp: 'Q' }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
-    expect(stepOf(planG(pbOf([g], { q: [give(GIVER, KEY, 'Refuse')] })), 'use').mode).toBe('gap');
-  });
-
-  it('an item the NPC gives but that also has a walkable route is still acquired that way (the hand-in is no evidence it came from the NPC)', () => {
-    const g = guideOf('G', [step('turnin', { handIn: KEY, npc: GIVER }, { npc: GIVER }), step('use', { hasItem: ALSO_PLACED })]);
-    const use = stepOf(planG(pbOf([g])), 'use');
-    expect(use.mode).toBe('real');
-    expect(use.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp')).toBe(true);
-  });
-
-  it('a hand-in that comes AFTER the step does not help it (order matters)', () => {
-    const g = guideOf('G', [step('use', { hasItem: REWARD }), step('turnin', { handIn: KEY, npc: GIVER }, { npc: GIVER })]);
-    expect(stepOf(planG(pbOf([g])), 'use').mode).toBe('gap');
-  });
-
-  it('non-strict plans are unchanged: the hand-in records no reward', () => {
-    const g = guideOf('G', [step('turnin', { handIn: KEY, npc: GIVER }, { npc: GIVER }), step('use', { hasItem: REWARD })]);
-    const p = planGuide(pbOf([g]), 'G', { pickups: true });
-    // The non-strict hasItem leaf is the shard shortcut it always was.
+  it('non-strict plans are unchanged: no reward is recorded', () => {
+    const p = planGuide(pbOf([guideOf('G', [turnin(SOLO), step('use', { hasItem: SOLO_REWARD })])]), 'G', { pickups: true });
     expect(stepOf(p, 'use').mode).toBe('shortcut');
   });
 });
 
-/** The HauntedMansion shape: the wrapper's done is anyOf of the rewards; the inner step is an allOf of three Give stamps, each taking a different chest item. */
-function wrapped(done: Condition): Playbook {
-  const inner = guideOf('I', [step('talk', { talk: GIVER }, { npc: GIVER }), step('belongings', { allOf: [{ stamp: 'QA' }, { stamp: 'QB' }, { stamp: 'QC' }] }, { npc: GIVER, optional: true })]);
-  const outer = guideOf('G', [
-    step('item', done, { npc: GIVER, guide: { id: 'I', through: 'belongings' } }),
-    step('return', { stamp: 'R' }, { npc: OTHER }),
-  ]);
-  return pbOf([outer, inner], {
-    qa: [give(GIVER, CHEST_A)], qb: [give(GIVER, CHEST_B)], qc: [give(GIVER, CHEST_C)],
-    r: [give(OTHER, REWARD, 'Refuse')],
+describe('an NPC that gives several items: no hand-in earns any of them (F1, F5)', () => {
+  const afterTurnin = (needs: number): Plan => planG(pbOf([guideOf('G', [turnin(GIVER), step('use', { hasItem: needs })])]));
+
+  it('each of its rewards stays a gap after a hand-in, and the gap names the missing mapping', () => {
+    for (const reward of [REWARD, REWARD_B, REWARD_C]) {
+      const use = stepOf(afterTurnin(reward), 'use');
+      expect(use.mode, `reward ${reward}`).toBe('gap');
+      expect(use.note).toContain(`only given by npc ${GIVER}`);
+      expect(use.note).toContain('gives 3 such items');
+      expect(use.note).toContain('no hand-in-to-reward mapping');
+    }
+    expect(afterTurnin(REWARD).mode).toBe('partial-gap');
   });
+
+  it('the same after a Give-stamp writer exchange, and a give-only count ignores an item that also has a walkable route', () => {
+    const g = guideOf('G', [step('turnin', { stamp: 'Q' }, { npc: GIVER }), step('use', { hasItem: REWARD_B })]);
+    expect(stepOf(planG(pbOf([g], { q: [give(GIVER, KEY)] })), 'use').mode).toBe('gap');
+    // GIVER gives four items, one of them (ALSO_PLACED) also lies in the world: the note counts the three that are give-only.
+    expect(stepOf(afterTurnin(REWARD), 'use').note).toContain('gives 3 such items');
+  });
+
+  it('an item the NPC gives but that also has a walkable route is still acquired that way', () => {
+    const use = stepOf(afterTurnin(ALSO_PLACED), 'use');
+    expect(use.mode).toBe('real');
+    expect(use.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp')).toBe(true);
+  });
+});
+
+describe('competing writers for one stamp: a Give writer with a reward against a ground carrier (F4)', () => {
+  const guide = guideOf('G', [step('q', { stamp: 'Q' }, { npc: SOLO }), step('use', { hasItem: SOLO_REWARD })]);
+
+  it('the Give writer is the route (a placed writer beats a carrier), and the later step relies on its reward', () => {
+    const p = planG(pbOf([guide], { q: [give(SOLO, KEY)] }, { q: [CARRIER] }));
+    const q = stepOf(p, 'q');
+    expect(q.mode).toBe('real');
+    expect(q.actions.some((a) => a.kind === 'agent' && a.op === 'give' && a.target.wcid === SOLO)).toBe(true);
+    expect(q.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp' && a.target.wcid === CARRIER)).toBe(false);
+    expect(lines(stepOf(p, 'use'))).toEqual([assertOf(SOLO_REWARD)]);
+  });
+
+  it('control: with only the ground carrier the stamp is a pickup and the reward is never earned, so the later step is a gap', () => {
+    const p = planG(pbOf([guide], {}, { q: [CARRIER] }));
+    const q = stepOf(p, 'q');
+    expect(q.actions.some((a) => a.kind === 'agent' && a.op === 'pickUp' && a.target.wcid === CARRIER)).toBe(true);
+    expect(q.actions.some((a) => a.kind === 'agent' && a.op === 'give')).toBe(false);
+    expect(stepOf(p, 'use').mode).toBe('gap');
+  });
+});
+
+/** A wrapper step over an inner guide whose `belongings` step is an allOf of three Give stamps, each taking a different chest item, all to `npc`. */
+function wrapped(done: Condition, npc: number): Playbook {
+  const inner = guideOf('I', [step('talk', { talk: npc }, { npc }), step('belongings', { allOf: [{ stamp: 'QA' }, { stamp: 'QB' }, { stamp: 'QC' }] }, { npc, optional: true })]);
+  const outer = guideOf('G', [step('item', done, { npc, guide: { id: 'I', through: 'belongings' } }), step('return', { stamp: 'R' }, { npc: OTHER })]);
+  return pbOf([outer, inner], { qa: [give(npc, CHEST_A)], qb: [give(npc, CHEST_B)], qc: [give(npc, CHEST_C)], r: [give(OTHER, SOLO_REWARD, 'Refuse')] });
 }
-const anyReward: Condition = { anyOf: [{ hasItem: REWARD }, { hasItem: REWARD_B }, { hasItem: REWARD_C }] };
+const belongingsOf = (p: Plan): PlannedStep => stepOf(p, 'item').sub!.find((s) => s.id === 'item/belongings')!;
+const allThree = (s: PlannedStep): boolean => [CHEST_A, CHEST_B, CHEST_C].every((c) => walksTo(s, c));
 
-describe('a wrapped step whose done condition one reward satisfies (HauntedMansion pattern)', () => {
-  it('the done condition is anyOf hasItem: only the first exchange is planned, and the later return step is real, not a gap', () => {
-    const p = planG(wrapped(anyReward));
-    const item = stepOf(p, 'item');
-    expect(item.mode).toBe('real');
-    const belongings = item.sub!.find((s) => s.id === 'item/belongings')!;
-    const walked = lines(belongings).filter((l) => l.includes(`${CHEST_A}`) || l.includes(`${CHEST_B}`) || l.includes(`${CHEST_C}`));
-    expect(walked.some((l) => l.includes(`${CHEST_A}`))).toBe(true);
-    expect(walked.some((l) => l.includes(`${CHEST_B}`) || l.includes(`${CHEST_C}`))).toBe(false);
-    expect(belongings.note).toContain('2 later parts of this allOf not planned');
+describe('a wrapped step stops an allOf early only on certain satisfaction (F2)', () => {
+  it('the done condition is an anyOf: one exchange earns SOLO_REWARD, the other two belongings are not planned, and the later return is real', () => {
+    const p = planG(wrapped({ anyOf: [{ hasItem: SOLO_REWARD }, { hasItem: 888 }] }, SOLO));
+    const b = belongingsOf(p);
+    expect(walksTo(b, CHEST_A)).toBe(true);
+    expect(walksTo(b, CHEST_B) || walksTo(b, CHEST_C)).toBe(false);
+    expect(b.note).toContain('2 later parts of this allOf not planned');
+    expect(stepOf(p, 'item').mode).toBe('real');
     expect(stepOf(p, 'return')).toMatchObject({ mode: 'real' });
-    expect(p.mode).not.toBe('partial-gap');
   });
 
-  it('control: when the done condition is not a pack check, every belonging is still planned', () => {
-    const p = planG(wrapped({ stamp: 'QC' }));
-    const belongings = stepOf(p, 'item').sub!.find((s) => s.id === 'item/belongings')!;
-    for (const chest of [CHEST_A, CHEST_B, CHEST_C]) expect(lines(belongings).some((l) => l.includes(String(chest)))).toBe(true);
-    expect(belongings.note ?? '').not.toContain('not planned');
+  it('probe C: done is allOf[hasItem R1, hasItem R2] and the inner step is two exchanges with an NPC that gives both: BOTH exchanges are planned (or a gap), never one', () => {
+    const inner = guideOf('I', [step('both', { allOf: [{ stamp: 'QA' }, { stamp: 'QB' }] }, { npc: GIVER })]);
+    const outer = guideOf('G', [step('item', { allOf: [{ hasItem: REWARD }, { hasItem: REWARD_B }] }, { npc: GIVER, guide: { id: 'I', through: 'both' } })]);
+    const p = planG(pbOf([outer, inner], { qa: [give(GIVER, CHEST_A)], qb: [give(GIVER, CHEST_B)] }));
+    const item = stepOf(p, 'item');
+    const both = item.sub!.find((s) => s.id === 'item/both')!;
+    expect(item.mode === 'gap' || (walksTo(both, CHEST_A) && walksTo(both, CHEST_B))).toBe(true);
+    expect(both.note ?? '').not.toContain('not planned');
+    expect(walksTo(both, CHEST_A) && walksTo(both, CHEST_B)).toBe(true);
   });
 
-  it('control: when the pack already satisfies the done condition before the step, nothing is dropped', () => {
-    // A setup-given item (no source anywhere) satisfies the step's own check from the start; the step is not shortened on that account.
-    const pb = wrapped({ anyOf: [{ hasItem: 777 }, { hasItem: REWARD }] });
-    const g = pb.guides.G;
-    g.requires = [{ hasItem: 777 }];
-    const belongings = stepOf(planG(pb), 'item').sub!.find((s) => s.id === 'item/belongings')!;
-    for (const chest of [CHEST_A, CHEST_B, CHEST_C]) expect(lines(belongings).some((l) => l.includes(String(chest)))).toBe(true);
+  it('the done condition is an allOf of the ASSUMED reward alone: not certain, so every belonging is planned', () => {
+    const p = planG(wrapped({ allOf: [{ hasItem: SOLO_REWARD }] }, SOLO));
+    expect(allThree(belongingsOf(p))).toBe(true);
+    expect(belongingsOf(p).note ?? '').not.toContain('not planned');
+  });
+
+  it('control: a done condition that is not a pack check keeps every belonging, and so does one the pack already satisfies before the step', () => {
+    expect(allThree(belongingsOf(planG(wrapped({ stamp: 'QC' }, SOLO))))).toBe(true);
+    const pb = wrapped({ anyOf: [{ hasItem: 777 }, { hasItem: SOLO_REWARD }] }, SOLO);
+    pb.guides.G.requires = [{ hasItem: 777 }];
+    expect(allThree(belongingsOf(planG(pb)))).toBe(true);
+  });
+
+  it('HauntedMansion shape (an NPC giving three rewards, anyOf done): no reward is credited, so all three exchanges are planned and the later return is a gap that names the mapping', () => {
+    const pb = wrapped({ anyOf: [{ hasItem: REWARD }, { hasItem: REWARD_B }, { hasItem: REWARD_C }] }, GIVER);
+    pb.writers.r = [give(OTHER, REWARD, 'Refuse')];
+    const p = planG(pb);
+    expect(allThree(belongingsOf(p))).toBe(true);
+    expect(stepOf(p, 'return').mode).toBe('gap');
+    expect(stepOf(p, 'return').note).toContain('no hand-in-to-reward mapping');
   });
 });
