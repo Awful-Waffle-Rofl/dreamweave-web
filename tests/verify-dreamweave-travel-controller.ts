@@ -357,12 +357,38 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'portal', lastStep: { index: 0, kind: 'usePortal' } });
   });
 
-  it('a walk the server never confirms fails stuck', async () => {
+  it('a walk the server never confirms fails no-advance (the walker arrived by its own count: not stuck)', async () => {
     const t = setup({ auto: { walk: { result: 'ok', message: '' } } });
     t.store.apply(snap([WALK], 0));
     const trip = track(t.controller.follow());
     await t.tick(2 * CONFIRM_ARRIVE_MS + 1000);
-    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'no-advance' });
+  });
+
+  it('a walk to a goal at a height it found no way to ends the trip at once as elevated-goal, after ONE walk', async () => {
+    const t = setup({ auto: { walk: { result: 'elevated', message: 'stopped 15.0 m short [elevated goal: it is 15 m above you]' } } });
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(2 * CONFIRM_ARRIVE_MS + 1000);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
+    expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(1);
+  });
+
+  it('the terrain the host reports reaches the follower: a walk step well above it is handed to the host as elevated, one on it is not', async () => {
+    const above = setup();
+    above.host.groundZ = (): number => WALK.z - 15;
+    const seen: Array<boolean | undefined> = [];
+    above.host.walk = (a): Promise<HostResult> => { seen.push(a.elevated); return Promise.resolve({ result: 'ok', message: '' }); };
+    above.store.apply(snap([WALK], 0));
+    track(above.controller.follow());
+    await above.tick(50);
+    const flat = setup();
+    flat.host.groundZ = (): number => WALK.z;
+    flat.host.walk = (a): Promise<HostResult> => { seen.push(a.elevated); return Promise.resolve({ result: 'ok', message: '' }); };
+    flat.store.apply(snap([WALK], 0));
+    track(flat.controller.follow());
+    await flat.tick(50);
+    expect(seen).toEqual([true, false]);
   });
 
   it('a gem not carried fails missing-item at once', async () => {

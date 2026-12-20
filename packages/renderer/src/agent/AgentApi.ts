@@ -1433,6 +1433,9 @@ export function segmentDistance(p: { x: number; y: number }, a: { x: number; y: 
 }
 
 /** What walkTo writes for a caller's giveUp (WalkOpts.progress). */
+/** What walkTo answers. `elevated`: it did not arrive, and the goal is at a height (WalkOptions.z) the body found no way up or down to (AgentApi.tagElevatedGoal). */
+export type WalkResult = AgentResult & { attacked?: boolean; aggro?: boolean; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason; elevated?: boolean };
+
 export interface WalkProgress {
   /**
    * Distinct (aim, tier) search starts beyond the first tier (the wider box, jumps and drops, the wide straight search); only ever grows.
@@ -10646,7 +10649,24 @@ export class AgentApi {
     const on = (ref: number) => rooms.filter((f) => dungeon || Math.abs(f.z - ref) <= AgentApi.COORDS_STOREY_M).sort((a, b) => Math.abs(a.z - ref) - Math.abs(b.z - ref))[0];
     const best = (land !== undefined && land !== null ? on(land) : undefined) ?? on(z ?? s.z);
     if (best) return { cell: best.cell, x, y, z: best.z };
+    // A height asked for that holds no room, well off the ground under it (a roof, a balcony, a ledge up a stair): the goal is that height on the
+    // landscape cell under the point, not the ground under it. Dropping the height walked the body to the foot of the stair and "arrived" there.
+    if (!dungeon && z !== undefined && x >= 0 && y >= 0 && x < LANDBLOCK_SIZE && y < LANDBLOCK_SIZE) {
+      const ground = this.groundZAt(g.x, g.y);
+      if (ground !== null && Math.abs(z - ground) >= AgentApi.FLOOR_APART_M) {
+        return { cell: (lb | (1 + Math.floor(x / CELL_LENGTH) * 8 + Math.floor(y / CELL_LENGTH))) >>> 0, x, y, z };
+      }
+    }
     return dungeon && near ? 'no-room' : null;
+  }
+
+  /** A walk to a goal at a height says `elevated` only when it ended this near the goal's place seen from above (m): it got to the foot of the way up. */
+  static readonly ELEVATED_NEAR_M = 12;
+
+  /** The terrain's height (global metres, as the client's landscape gives it) under a global point; null where the host cannot say. */
+  groundZAt(x: number, y: number): number | null {
+    const h = this.host.navTerrain?.(x, y)?.height;
+    return h === undefined || h === null ? null : h;
   }
 
   /**
@@ -10926,7 +10946,26 @@ export class AgentApi {
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
 
-  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason }> {
+  walkTo(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
+    return this.walkToCore(target, opts).then((r) => this.tagElevatedGoal(r, target, opts));
+  }
+
+  /**
+   * A walk to map coordinates at a height (WalkOptions.z) that ended without arriving, with the body come up to the goal's place seen from above
+   * (ELEVATED_NEAR_M) but still a storey or more from its height, says so (`elevated`): the goal is up a stair or on a roof the walk found no way
+   * to, which is not a walk that could not get on. One that was attacked or stopped at a door keeps its own answer; one far off keeps it too.
+   */
+  private tagElevatedGoal(r: WalkResult, target: number | string, opts: WalkOptions): WalkResult {
+    if (r.ok || r.elevated || r.attacked || r.aggro || r.reason || opts.z === undefined || typeof target !== 'string') return r;
+    const coords = parseMapCoords(target), me = this.liveMe();
+    if (!coords || !me || Math.hypot(me.g.x - coords.x, me.g.y - coords.y) > AgentApi.ELEVATED_NEAR_M) return r;
+    const ground = this.groundZAt(coords.x, coords.y);
+    if (ground === null || Math.abs(opts.z - ground) < AgentApi.FLOOR_APART_M || Math.abs(me.s.z - opts.z) < AgentApi.FLOOR_APART_M) return r;
+    const apart = opts.z - me.s.z;
+    return { ...r, elevated: true, message: `${r.message} [elevated goal: it is ${Math.abs(apart).toFixed(0)} m ${apart > 0 ? 'above' : 'below'} you, and no way to that height was found]` };
+  }
+
+  private walkToCore(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
     if (!opts.lastSeenAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
