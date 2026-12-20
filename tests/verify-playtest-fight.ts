@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  corpseName, decideKit, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+  corpseName, decideKit, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
@@ -387,10 +387,10 @@ describe('fightLoot', () => {
     expect(rec.result).toBe('pass');
   });
 
-  it('the guide budget grows with a fight: engage windows once, 60 s per kill the cap allows', () => {
+  it('the guide budget grows with a fight: engage windows once, the blocker-clearing allowance once, 60 s per kill the cap allows', () => {
     const plain = defaultGuideTimeoutMs(planOf([shard('ping')]), true);
     const loot = defaultGuideTimeoutMs(planOf([fightLoot(12)]), true);
-    expect(loot - plain).toBe((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS + 12 * 60_000) - 0);
+    expect(loot - plain).toBe(FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS + FIGHT_BLOCKERS_TOTAL_MS + 12 * 60_000);
   });
 });
 
