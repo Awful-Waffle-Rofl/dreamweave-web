@@ -1058,4 +1058,104 @@ describe('travel controller: a trip with a known target arrives at it, not at th
     expect(trip.out).toBeNull();
     expect(t.stops).toHaveLength(0);
   });
+
+  it('a portal that lands late (the landing is not seen for a few passes): the body is in the set when the route advances to the known-target walk, and the trip ends there', async () => {
+    const t = setup();
+    t.where.lb = null; // in portal space the landblock is unknown
+    t.store.apply(snap([PORTAL, CASTLE_ROOM], 0, 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0']);
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    await t.tick(3000); // several loop passes inside the confirm-jump wait, the landing still unseen
+    expect(trip.out).toBeNull();
+    t.where.lb = ROOM_LB;
+    t.store.apply(snap([PORTAL, CASTLE_ROOM], 1, 0)); // the server replans from the landing: the walk is now the current, last step
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
+    expect(t.log).toEqual(['usePortal@0', 'halt']); // no walk
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------ arriveIn: being in the set is the floor
+
+describe('travel controller: a failure after the body entered the set ends the trip arrived', () => {
+  const SET = [0xdf61];
+  const OUT = 0xdf60;
+  const IN = 0xdf61;
+
+  it('a known-target walk that enters the set and then stalls: arrived inside the set, not a timeout', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    t.where.lb = IN;
+    await t.tick(DEFAULT_TRAVEL_LIMITS.progressMs + 5 * PROGRESS_POLL_MS);
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
+    expect(t.stops).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the same stall OUTSIDE the set still fails timeout (control)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick(DEFAULT_TRAVEL_LIMITS.progressMs + 5 * PROGRESS_POLL_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+
+  it('a walk that reports ok inside the set but is never credited by the server (no-advance): arrived inside the set', async () => {
+    const t = setup({ auto: { walk: { result: 'ok', message: 'arrived' } } });
+    t.where.lb = IN; // the walk's whole life is spent in the set
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick(30_000);
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
+    expect(t.log.filter((l) => l.startsWith('walk')).length).toBeGreaterThanOrEqual(2); // it did try the walk, and was never credited
+  });
+
+  it('the same no-advance OUTSIDE the set still fails (control)', async () => {
+    const t = setup({ auto: { walk: { result: 'ok', message: 'arrived' } } });
+    t.where.lb = OUT;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick(30_000);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'no-advance' });
+  });
+
+  it('a server clear with a failure reason (NoRoute) after the body entered the set: arrived inside the set', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    t.where.lb = IN;
+    t.store.apply(cleared(NavClearReason.NoRoute));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
+  });
+
+  it('a NoRoute clear OUTSIDE the set still fails (control)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    t.store.apply(cleared(NavClearReason.NoRoute));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'noroute' });
+  });
+
+  it('a cancellation inside the set stays cancelled', async () => {
+    const t = setup();
+    t.where.lb = IN;
+    t.store.apply(snap([CASTLE_ROOM], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET }));
+    await t.tick(100);
+    t.controller.cancel();
+    await t.tick(100);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'cancelled' });
+  });
 });

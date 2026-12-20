@@ -296,6 +296,16 @@ export class TravelController {
     return new Finish(this.outcome('failed', reason, said, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
   }
 
+  /**
+   * A failure inside the loop (a stall, a step that failed, no server advance, a server clear such as NoRoute, the route timeout) on an `arriveIn` trip whose body
+   * is already in the set: being in the set is the floor for success (the server's spot can sit behind doors that later steps open), so the trip ends arrived.
+   * A cancellation stays cancelled.
+   */
+  private failUnlessInSet(reason: TravelFailReason, detail: string): Finish {
+    const lb = reason === 'cancelled' ? null : this.insideSet();
+    return lb !== null ? this.arrivedInSet(lb) : this.fail(reason, detail);
+  }
+
   private arrived(): Finish {
     return new Finish(this.outcome('arrived', null, 'arrived', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
   }
@@ -394,7 +404,7 @@ export class TravelController {
     let attempt: Attempt | null = null;
     for (;;) {
       if (this.cancelled) throw this.fail('cancelled', 'cancelled');
-      if (now() - this.t0 >= this.limits.routeMs) throw this.fail('timeout', `the trip took longer than ${Math.round(this.limits.routeMs / 1000)} s`);
+      if (now() - this.t0 >= this.limits.routeMs) throw this.failUnlessInSet('timeout', `the trip took longer than ${Math.round(this.limits.routeMs / 1000)} s`);
       // An `arriveIn` trip is done the moment the character stands in its set (a portal landed there, or a walk entered it): before the next step is decided.
       // Not while the step to walk is the route's last, a walk to a known cell and point (that trip arrives at the point), unless a jump has just landed the body in the set.
       const state = store.state;
@@ -402,7 +412,6 @@ export class TravelController {
       if (state.kind === 'route' && (indicator === null || state.indicator === indicator)) this.targetWalk = this.isKnownTargetWalk(state.steps, state.current);
       const inSet = this.insideSet();
       if (inSet !== null && (!this.targetWalk || this.justJumped)) throw this.arrivedInSet(inSet);
-      this.justJumped = false;
       if (state.kind === 'route') {
         this.total = state.steps.length;
         this.lastCurrent = state.current;
@@ -434,7 +443,7 @@ export class TravelController {
 
       switch (action.kind) {
         case 'done': throw this.arrived();
-        case 'failed': throw this.fail(action.reason, action.detail);
+        case 'failed': throw this.failUnlessInSet(action.reason, action.detail);
         case 'wait': {
           this.whereNow = `waiting (${action.why}) after step ${this.lastStep ? this.lastStep.index + 1 : 0}${this.lastStep ? ` ${this.lastStep.kind}` : ''} of ${this.total ?? '?'}`;
           if (action.why === 'confirm-arrival' || action.why === 'confirm-jump') {
@@ -459,7 +468,7 @@ export class TravelController {
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);
-          if (res === 'stalled') throw this.fail('timeout', this.stallWhy);
+          if (res === 'stalled') throw this.failUnlessInSet('timeout', this.stallWhy);
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
           this.blocker = res.reason;
@@ -496,7 +505,7 @@ export class TravelController {
       if (f.why) return;
       // An `arriveIn` trip ends when a step takes the character into its set, even part of the way through a walk.
       // A walk to the route's known target does not end at the set's edge: it goes on to the point.
-      const lb = action.kind === 'walk' && action.cell !== undefined && action.cell !== 0 && this.total !== null && action.step === this.total - 1 ? null : this.insideSet();
+      const lb = action.kind === 'walk' && this.targetWalk ? null : this.insideSet();
       if (lb !== null) { this.inSetAt = lb; f.trip('inset'); return; }
       this.sampleProgress(action);
       const quiet = this.deps.now() - this.progressAt;
