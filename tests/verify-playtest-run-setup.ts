@@ -10,11 +10,11 @@ import { EXIT } from '../tools/playtest/runner-core.ts';
 import { BufferChatSource, ShardControl } from '../tools/playtest/shard-control.ts';
 
 const CFG: RunSetup = { items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }] };
-const SET_OK = 'Simb Two (0x50000003): PropertyBool.RecallsDisabled = false';
-const MONSTER = 'Drudge Slave (0x7A000123): PropertyBool.RecallsDisabled = false';
+const SET_OK = 'Simb Two (50000003): PropertyBool.RecallsDisabled = false';
+const MONSTER = 'Drudge Slave (7A000123): PropertyBool.RecallsDisabled = false';
 
 /** A character the fake server answers for: `held` is its pack; `setproperty` the chat line the server prints for @setproperty (null: it prints nothing). */
-function rig(o: { held?: number[]; setproperty?: string | null | string[]; appraiseOk?: boolean; assertStatus?: string } = {}) {
+function rig(o: { held?: number[]; setproperty?: string | null | string[]; appraiseOk?: boolean; assertStatus?: string; after?: string } = {}) {
   const chat = new BufferChatSource();
   const sent: string[] = [];
   const logs: string[] = [];
@@ -27,7 +27,10 @@ function rig(o: { held?: number[]; setproperty?: string | null | string[]; appra
       sent.push(line);
       const m = /#(\S+) assert item (\d+)/.exec(line);
       if (m) chat.push(o.assertStatus !== undefined ? `@@T1 ${m[1]} assert-item ${o.assertStatus} loading` : `@@T1 ${m[1]} assert-item ${(o.held ?? []).includes(Number(m[2])) ? 'PASS' : 'FAIL'} have=0`);
-      else if (line.startsWith('@setproperty') && o.setproperty !== null) chat.push(Array.isArray(o.setproperty) ? (o.setproperty.shift() ?? SET_OK) : o.setproperty ?? SET_OK);
+      else if (line.startsWith('@setproperty') && o.setproperty !== null) {
+        chat.push(Array.isArray(o.setproperty) ? (o.setproperty.shift() ?? SET_OK) : o.setproperty ?? SET_OK);
+        if (o.after !== undefined) chat.push(o.after); // the audit-channel line the server queues after the player's own reply
+      }
     },
   });
   const ports: RunSetupPorts = {
@@ -106,18 +109,59 @@ describe('ShardControl.admin cancel', () => {
 describe('clearFlagCommand: a leading + on a character name (admin names print with it)', () => {
   const flag = CFG.clearFlags[0];
   it.each([
-    ['+Simb Five', 'Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
-    ['+Simb Five', '+Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
-    ['Simb Five', 'Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
-    ['Simb Five', '+Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
+    ['+Simb Five', 'Simb Five (50000019): PropertyBool.RecallsDisabled = false'],
+    ['+Simb Five', '+Simb Five (50000019): PropertyBool.RecallsDisabled = false'],
+    ['Simb Five', 'Simb Five (50000019): PropertyBool.RecallsDisabled = false'],
+    ['Simb Five', '+Simb Five (50000019): PropertyBool.RecallsDisabled = false'],
   ])('who %s confirms the line "%s"', (who, line) => {
     expect(clearFlagCommand(flag, who).expect.test(line)).toBe(true);
   });
 
   it('a + does not let another name through: a different object, or a name that only ends in the character\'s, still fails', () => {
-    for (const line of ['Drudge (0x1): PropertyBool.RecallsDisabled = false', '++Simb Five (0x1): PropertyBool.RecallsDisabled = false', 'Not Simb Five (0x1): PropertyBool.RecallsDisabled = false']) {
+    for (const line of ['Drudge (50000019): PropertyBool.RecallsDisabled = false', '++Simb Five (50000019): PropertyBool.RecallsDisabled = false', 'Not Simb Five (50000019): PropertyBool.RecallsDisabled = false']) {
       expect(clearFlagCommand(flag, '+Simb Five').expect.test(line), line).toBe(false);
     }
+  });
+});
+
+describe('the server\'s real line format: ObjectGuid prints WITHOUT 0x (ACE ObjectGuid.ToString is Full.ToString("X8"))', () => {
+  const flag = CFG.clearFlags[0];
+  const REAL = '+Simb Five (50000019): PropertyBool.RecallsDisabled = false'; // copied from the live run 7 ACE log
+  const AUDIT = '+Simb Five changed a property for +Simb Five (50000019): PropertyBool.RecallsDisabled = false'; // PlayerManager.BroadcastToAuditChannel, after the player's own reply
+  const AUDIT_OTHER = '+Simb Five changed a property for Drudge Slave (7A000123): PropertyBool.RecallsDisabled = false';
+
+  it('the line the live server printed confirms, with and without a leading 0x on the guid', () => {
+    const { expect: ok } = clearFlagCommand(flag, '+Simb Five');
+    expect(ok.test(REAL)).toBe(true);
+    expect(ok.test('+Simb Five (0x50000019): PropertyBool.RecallsDisabled = false')).toBe(true);
+    expect(ok.test('+Simb Five (): PropertyBool.RecallsDisabled = false')).toBe(false);
+    expect(ok.test('+Simb Five (50000019x): PropertyBool.RecallsDisabled = false')).toBe(false);
+  });
+
+  it('a monster\'s line in the real format is still the wrong object', () => {
+    const c = clearFlagCommand(flag, '+Simb Five');
+    expect(c.expect.test('Drudge Slave (7A000123): PropertyBool.RecallsDisabled = false')).toBe(false);
+    expect(c.other.test('Drudge Slave (7A000123): PropertyBool.RecallsDisabled = false')).toBe(true);
+  });
+
+  it('the audit-channel line is never a confirmation, for the character or for another object (it starts with the ISSUER\'s name)', () => {
+    const c = clearFlagCommand(flag, '+Simb Five');
+    expect(c.expect.test(AUDIT)).toBe(false);
+    expect(c.expect.test(AUDIT_OTHER)).toBe(false);
+    expect(c.other.test(AUDIT_OTHER)).toBe(true); // it names another object: wrong-object evidence, repeated once at most
+  });
+
+  it('the player\'s own reply comes first and the audit line after it, so the clear confirms on the first try with no repeat', async () => {
+    const r = rig({ setproperty: [REAL], after: AUDIT });
+    await applyRunSetup(CFG, { ...r.ports, who: '+Simb Five' });
+    expect(r.sent.filter((l) => l.startsWith('@setproperty'))).toHaveLength(1);
+    expect(r.logs[r.logs.length - 1]).toContain(REAL);
+  });
+
+  it('an audit line for ANOTHER object alone (no reply of the character\'s own) does not confirm; it repeats the pair once and then fails', async () => {
+    const r = rig({ setproperty: [AUDIT_OTHER, AUDIT_OTHER] });
+    await expect(applyRunSetup(CFG, { ...r.ports, who: '+Simb Five' })).rejects.toThrow(/was not confirmed .*Drudge Slave \(7A000123\)/);
+    expect(r.sent.filter((l) => l.startsWith('@setproperty'))).toHaveLength(2);
   });
 });
 
@@ -163,7 +207,7 @@ describe('applyRunSetup', () => {
   });
 
   it('a confirmation for a DIFFERENT property or value is not a confirmation', async () => {
-    for (const line of ['Simb Two (0x50000003): PropertyBool.RecallsDisabled = true', 'Simb Two (0x50000003): PropertyBool.IsAdmin = false']) {
+    for (const line of ['Simb Two (50000003): PropertyBool.RecallsDisabled = true', 'Simb Two (50000003): PropertyBool.IsAdmin = false']) {
       await expect(applyRunSetup(CFG, rig({ setproperty: line }).ports), line).rejects.toThrow(RunSetupError);
     }
   });
@@ -179,12 +223,12 @@ describe('applyRunSetup', () => {
 
   it('a confirmation that names ANOTHER object (@setproperty acts on the last appraised one) is not a confirmation: a monster\'s line fails the setup', async () => {
     const r = rig({ setproperty: MONSTER });
-    await expect(applyRunSetup(CFG, { ...r.ports, who: 'Simb Two' })).rejects.toThrow(/was not confirmed .*Drudge Slave \(0x7A000123\)/);
+    await expect(applyRunSetup(CFG, { ...r.ports, who: 'Simb Two' })).rejects.toThrow(/was not confirmed .*Drudge Slave \(7A000123\)/);
     expect(r.sent.filter((l) => l.startsWith('@setproperty'))).toHaveLength(2); // the pair is repeated once, and this rig answers the monster both times
   });
 
   it('a name that merely CONTAINS the character\'s, or a line that quotes it, does not confirm', async () => {
-    for (const line of ['Not Simb Two (0x1): PropertyBool.RecallsDisabled = false', 'Simb Twofold (0x1): PropertyBool.RecallsDisabled = false', 'Simb Two says, "Simb Two (0x1): PropertyBool.RecallsDisabled = false"']) {
+    for (const line of ['Not Simb Two (50000019): PropertyBool.RecallsDisabled = false', 'Simb Twofold (50000019): PropertyBool.RecallsDisabled = false', 'Simb Two says, "Simb Two (50000019): PropertyBool.RecallsDisabled = false"']) {
       await expect(applyRunSetup(CFG, rig({ setproperty: line }).ports), line).rejects.toThrow(RunSetupError);
     }
     expect(clearFlagCommand(CFG.clearFlags[0], 'Simb Two').expect.test(SET_OK)).toBe(true);

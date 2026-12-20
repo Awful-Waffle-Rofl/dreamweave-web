@@ -108,10 +108,10 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 /**
  * The one command that clears a flag, the line that confirms it, and the line that proves it hit ANOTHER object. `@setproperty` acts on the LAST APPRAISED object and the
  * agent appraises monsters, corpses and doors on its own, so the server's `<obj.Name> (<guid>): <prop> = false` for a monster looks just like the character's: only
- * a line that starts with the character's own name confirms (a leading `+`, which the server prints on staff names, is optional on both sides) (HandleSetProperty answers `{obj.Name} ({obj.Guid}): {prop} = {value}`).
+ * a line that starts with the character's own name confirms (a leading `+`, which the server prints on staff names, is optional on both sides) (HandleSetProperty answers `{obj.Name} ({obj.Guid}): {prop} = {value}`; ObjectGuid.ToString is `X8`, so the guid prints WITHOUT 0x: `+Simb Five (50000019): ...`, and a 0x is tolerated). The audit-channel line that follows it starts with the ISSUER's name (`X changed a property for Y (guid): ...`): it never confirms, and for another object Y it counts as a wrong-object line.
  */
 export function clearFlagCommand(f: RunSetupFlag, who: string): { line: string; expect: RegExp; other: RegExp } {
-  const tail = `\\(0x[0-9A-Fa-f]+\\): ${escapeRe(f.property)} = false\\s*$`;
+  const tail = `\\((?:0x)?[0-9A-Fa-f]+\\): ${escapeRe(f.property)} = false\\s*$`;
   return { line: `@setproperty ${f.property} false`, expect: new RegExp(`^\\+?${escapeRe(who.replace(/^\+/, ''))} ${tail}`, 'i'), other: new RegExp(`${tail}`, 'i') };
 }
 
