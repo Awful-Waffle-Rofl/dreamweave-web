@@ -17694,6 +17694,8 @@ export class AgentApi {
       inventory: () => this.inventory(),
       spells: (f?: string, max?: number) => this.spells(f, max),
       characterSheet: () => this.characterSheet(),
+      // The skill rows (name, base, buffed): the jump bench reads the Jump skill it sets (tools/playtest/jump-bench.ts).
+      skills: () => this.skillList(),
       corpses: () => this.corpsesLine(),
       allegiance: async () => { if (this.host.refreshSocial) { this.host.refreshSocial('allegiance'); await sleep(1200); } return this.allegiance(); },
       fellowship: (a?: string, n?: string) => this.fellowship(a, n),

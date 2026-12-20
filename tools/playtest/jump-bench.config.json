@@ -1,0 +1,21 @@
+{
+  "_comment": "The jump bench's pad and matrix. The landblock and cell live ONLY in this file. Pad chosen offline from the dat and the world DB (see the PR body); not yet walked live.",
+  "pad": {
+    "label": "landblock 0xF3DA, the middle of an all-flat outdoor landblock (heights all 0, grass and sand, no scenery, no static objects, no spawns); its eight neighbours are flat too",
+    "landblock": "0xF3DA",
+    "x": 96,
+    "y": 96,
+    "z": 0.1,
+    "headingDeg": 0,
+    "halfExtentM": 80,
+    "ceilingM": null
+  },
+  "commands": {
+    "teleport": "@teleloc {cell} [{x} {y} {z}] 1 0 0 0",
+    "modifySkill": "@modifyskill Jump {delta}",
+    "heal": "@heal",
+    "stamina": "@setvital stamina {max}"
+  },
+  "skills": [50, 150, 300, 600, 1500],
+  "powers": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+}
