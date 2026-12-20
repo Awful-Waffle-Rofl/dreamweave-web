@@ -29,7 +29,7 @@ import { ensureCaster, type SetupPage } from './lib/views-setup.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { MILESTONE_SHOTS, SKY_SEED, seededRandomJs, type PageScripts, type ShotFile, type ShotManifest, type ShotResult, type ShotSpec } from './lib/acgl2-milestone-lib.ts';
 
-export interface ShotsArgs { driver: Driver; side: string; out: string; only: string[]; settleS: number; holdMs: number; warm: number; /** Effect keys to turn on for a second arm of every shot, taken in the same page after the first (files named `-<keys>`); none = one arm. */ effects: string[]; effectsSettleMs: number }
+export interface ShotsArgs { driver: Driver; side: string; out: string; only: string[]; settleS: number; holdMs: number; warm: number; /** Effect keys to turn on for a second arm of every shot, taken in the same page after the first (files named `-<keys>`); none = one arm. */ effects: string[]; effectsSettleMs: number; /** F1b: with `bump` among the effects, one effects-on arm per strength (the debug value `bumpStrength`, files named `-<keys>-bump<n>`); none = the one on arm at the default strength. */ bumpStrengths: number[] }
 
 export function parseShotsArgs(argv: readonly string[]): ShotsArgs {
   const get = (name: string, dflt: string): string => { const i = argv.indexOf(`--${name}`); return i >= 0 && argv[i + 1] !== undefined && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt; };
@@ -43,7 +43,10 @@ export function parseShotsArgs(argv: readonly string[]): ShotsArgs {
   const effects = get('effects', '').split(',').map((e) => e.trim()).filter(Boolean);
   for (const e of effects) if (!Object.prototype.hasOwnProperty.call(NO_EFFECTS, e)) throw new Error(`--effects: unknown effect ${e}`);
   if (effects.length > 0 && driver !== 'acgl2') throw new Error('--effects is for the acgl2 driver');
-  return { driver, side, out: resolve(get('out', 'runs-acgl2/milestone')), only, settleS: num('settle-s', 20, 0), holdMs: num('hold-ms', 2500, 0), warm: num('warm', 20, 0), effects, effectsSettleMs: num('effects-settle-ms', 12000, 0) };
+  const bumpStrengths = get('bump-strengths', '').split(',').map((e) => e.trim()).filter(Boolean).map(Number);
+  for (const v of bumpStrengths) if (!Number.isFinite(v) || v < 0) throw new Error('--bump-strengths takes non-negative numbers, for example 0,1,2');
+  if (bumpStrengths.length > 0 && !effects.includes('bump')) throw new Error('--bump-strengths needs --effects to include bump');
+  return { driver, side, out: resolve(get('out', 'runs-acgl2/milestone')), only, settleS: num('settle-s', 20, 0), holdMs: num('hold-ms', 2500, 0), warm: num('warm', 20, 0), effects, effectsSettleMs: num('effects-settle-ms', 12000, 0), bumpStrengths };
 }
 
 /** The page scripts of `s` that apply to `driver`: the shared one first. */
@@ -162,8 +165,9 @@ async function main(): Promise<number> {
       if (casterFailure !== null) { res.status = 'failed'; res.why = casterFailure; return res; }
       // Each arm is one pass over the shot; with `--effects` the second arm runs in the SAME page after the effects are turned on (the programs recompile on the frame that flips them), so the pair
       // differs by the effects alone: the same character, the same pinned look, the same clock.
-      const arms: Array<{ suffix: string; on: boolean }> = args.effects.length > 0 ? [{ suffix: '', on: false }, { suffix: `-${args.effects.join('+')}`, on: true }] : [{ suffix: '', on: false }];
-      const setArm = async (on: boolean): Promise<void> => {
+      const onSuffix = `-${args.effects.join('+')}`;
+      const arms: Array<{ suffix: string; on: boolean; bump?: number }> = args.effects.length === 0 ? [{ suffix: '', on: false }] : [{ suffix: '', on: false }, ...(args.bumpStrengths.length > 0 ? args.bumpStrengths.map((b) => ({ suffix: `${onSuffix}-bump${b}`, on: true, bump: b })) : [{ suffix: onSuffix, on: true }])];
+      const setArm = async (on: boolean, bump?: number): Promise<void> => {
         if (args.effects.length === 0) return;
         const fx = Object.fromEntries(args.effects.map((e) => [e, on]));
         const ok = await page.evaluate(`(() => { const g = window.__ac && window.__ac.gfx; if (!g || typeof g.setEffects !== 'function') return false; g.setEffects(${JSON.stringify(fx)}, { persist: false }); return true; })()`);
@@ -176,9 +180,21 @@ async function main(): Promise<number> {
           res.notes.push(`pixelLight host report ${JSON.stringify(st)}`);
           if (st?.active !== true) throw new Error(`pixelLight is on but the per-pixel programs are not the ones drawing (host report ${JSON.stringify(st)})`);
         }
+        if (on && args.effects.includes('bump')) {
+          // F1b: the same for the bump programs; a strength arm sets the debug value first (a program rebuild: the strength is in the shader text) and waits again.
+          if (bump !== undefined) {
+            const ok2 = await page.evaluate(`(() => { const t = window.__ac && window.__ac.gfxDebug; return !!t && typeof t.set === 'function' && t.set('bumpStrength', ${JSON.stringify(bump)}) === true; })()`);
+            res.notes.push(`bumpStrength ${bump}: ${String(ok2)}`);
+            if (ok2 !== true) throw new Error('window.__ac.gfxDebug.set(bumpStrength) is missing or refused (a debug build exposes it)');
+            await page.waitForTimeout(args.effectsSettleMs);
+          }
+          const bs = await page.evaluate(`(() => { const t = window.__ac && window.__ac.gfxDebug; const i = t && typeof t.info === 'function' ? t.info() : null; return i ? i.bump : null; })()`) as { active?: boolean; strength?: number } | null;
+          res.notes.push(`bump host report ${JSON.stringify(bs)}`);
+          if (bs?.active !== true) throw new Error(`bump is on but the bump programs are not the ones drawing (host report ${JSON.stringify(bs)})`);
+        }
       };
       for (const arm of arms) {
-        await setArm(arm.on);
+        await setArm(arm.on, arm.bump);
         if (spec.kind === 'still') {
           for (const off of spec.headings) {
             await page.evaluate(`window.acDebug.setPlayerYaw(${yawOfCompass(baseHeading + off)})`);

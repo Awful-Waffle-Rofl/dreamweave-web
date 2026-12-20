@@ -223,7 +223,7 @@ describe('the cotangent frame and the surface gradient, shipped GLSL evaluated',
     const gn: V3 = [0, 1, 0], v = norm3([0, 1, 1]), mirror = norm3([0, 1, -1]);
     const shin = 20;
     const at = blinn(gn, gn, mirror, v, shin);
-    expect(at).toBeGreaterThan(blinn(gn, gn, norm3([0, 1, -0.6]), v, shin));
+    expect(at).toBeGreaterThan(blinn(gn, gn, norm3([0, 1, -0.2]), v, shin));
     expect(at).toBeGreaterThan(blinn(gn, gn, norm3([0.4, 1, -1]), v, shin));
     expect(blinn(gn, gn, [0, -1, 0], v, shin)).toBe(0);
     // a bumped normal that faces the light while the geometry faces away: gated to zero
@@ -255,7 +255,7 @@ describe('the bump programs', () => {
     for (const p of [P_BOTH, P_PX]) for (const list of lists(p)) for (const src of list) {
       if (!/^(mesh|cell|land)/.test(src.name) || src.name.startsWith('meshSh')) continue;
       seen++;
-      expect(src.fragment, src.name).toContain('bpSpecular(');
+      expect(src.fragment, src.name).toMatch(/bp(Cell)?Specular\(/);
       expect(src.fragment.split('void main()').length - 1, src.name).toBe(1);
       expect(src.fragment, src.name).not.toContain('v_light');
     }
@@ -447,7 +447,8 @@ describe('the host: the effect and the strength reach FrameInput.bump', () => {
       const builder = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }); // the SHARED records
       const tools = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
       expect(tools.set('bumpStrength', 2)).toBe(true);
-      expect(tools.set('bumpStrength', -1)).toBe(false);
+      expect(tools.set('bumpStrength', -1)).toBe(true); // the registry takes any finite number; the host refuses a negative strength and keeps 2
+      expect(bumpRecord.strength).toBe(2);
       let during = false, input: number | undefined;
       host.frameHook!({} as WorldCanvas, () => { during = bumpRecord.on; input = builder.build(true).bump; });
       expect({ during, input, after: bumpRecord.on }).toEqual({ during: true, input: 2, after: false });

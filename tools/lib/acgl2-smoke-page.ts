@@ -334,6 +334,47 @@ function main(): unknown {
       check('pixel light + linear light with multidraw on: the gl_DrawID programs link and draw the same pixel as without', mdBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(bothBuf, x, y) }; }), mdFail ?? mdPx ?? undefined);
       a.setExecutorOptions({ coalesce: false, multidraw: false });
     }
+    // ---- F1b over F1a over U1 (all three Ultra keys): the bump and specular programs. Every family of the combination links (standard, multi, fade, sway, water, water level 2: the water programs are F1a's, the bump
+    // never takes them); the standard programs relink as the bump variant and are the ones in use; a FLAT texture (the solid colour parts) under ambient light alone draws the pixel the both-keys programs drew (zero height
+    // gradient is the geometric normal, and no light means no specular), the gl_DrawID programs of the combination draw the same pixel; and a texture WITH a gradient (the 8x8 black and white checker) under a sun draws a different
+    // picture than the both-keys programs did, so the taps, the derivatives and the tilt run on this driver (the control: the same draw without the bump is the reference).
+    {
+      const PB = { ...P2, bump: 1 };
+      const bumpFamilies: Array<[string, ReturnType<typeof programSources>]> = [
+        ['standard', programSources(PB)], ['multi', multiProgramSources(PB)], ['fade', fadeProgramSources(PB, true, true)],
+        ['sway', swayProgramSources(PB, { single: true, multi: true, fadeSingle: true, fadeMulti: true })], ['water', waterProgramSources(PB)], ['water level 2', waterLevel2ProgramSources(PB)],
+      ];
+      for (const [name, src] of bumpFamilies) {
+        const set = new ProgramSet(gl, a.caps, src);
+        const f = set.finish();
+        set.dispose();
+        results.push({ name: `bump + pixel light + linear light: the ${name} programs link on this driver`, samples: [], ok: f === null, note: f ?? `${src.length} programs` });
+      }
+      e.err('bump: program families');
+      const checkerRows = rowsOf(PIPE_MESH_OPAQUE, checkerLayer.bucket, [[1, 6]]);
+      frame(both); const noBumpChecker = draw(checkerRows);
+      const bumpFail = a.linkPixelLightNow(true, 20000, 1);
+      results.push({ name: 'bump: the standard programs relink as the bump variant and are the ones in use (state)', samples: [], ok: bumpFail === null && a.bumpActive, note: bumpFail ?? '' });
+      frame(ambientOnly); const flatBuf = draw(rows3);
+      check('bump: a flat texture under ambient light draws the both-keys pixel (zero height gradient, no light for a specular)', flatBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(ambBuf, x, y) }; }));
+      frame(both); const bumpChecker = draw(checkerRows);
+      let differing = 0;
+      for (let i = 0; i < bumpChecker.length; i++) if (Math.abs(bumpChecker[i] - noBumpChecker[i]) > 2) differing++;
+      results.push({ name: 'bump: a texture with a gradient (the checker) under a sun draws a different picture than without the bump (the taps and the tilt run), and nothing is NaN-black where the flat one is lit', samples: [], ok: differing > 0, note: `${differing} channel values differ by more than 2` });
+      if (a.caps.multiDraw != null) {
+        a.setExecutorOptions({ coalesce: false, multidraw: true });
+        const mdFail = a.finishPrograms();
+        const mdPx = a.linkPixelLightNow(true, 20000, 1);
+        frame(ambientOnly); const mdFlat = draw(rows3);
+        check('bump with multidraw on: the gl_DrawID programs link and draw the same flat pixel as without', mdFlat, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(flatBuf, x, y) }; }), mdFail ?? mdPx ?? undefined);
+        frame(both); const mdChecker = draw(checkerRows);
+        let mdDiffer = 0;
+        for (let i = 0; i < mdChecker.length; i++) if (Math.abs(mdChecker[i] - bumpChecker[i]) > 2) mdDiffer++;
+        results.push({ name: 'bump with multidraw on: the checker picture is the one the plain bump programs drew', samples: [], ok: mdDiffer === 0, note: `${mdDiffer} channel values differ` });
+        a.setExecutorOptions({ coalesce: false, multidraw: false });
+      }
+      e.err('bump: frames');
+    }
     a.setLinearLight(false);
     a.finishPrograms();
     if (PIXEL_LIGHT) { const again = a.linkPixelLightNow(true); results.push({ name: 'pixel light: back on after the combined block (the scenarios below run per pixel)', samples: [], ok: again === null && a.pixelLightActive, note: again ?? '' }); }
@@ -914,6 +955,12 @@ function main(): unknown {
       a.lights!.update(a.lightTable);
       const bothBuf = draw(rowsFor([cellParts[1]]), hostile);
       check('pixel light + linear light: the cell program sums the decoded baked colour and ambient and draws the mirror pixel', bothBuf, [{ part: 1, want: expectCell(cellParts[1], true, undefined, undefined, 1, 1, true) }], linFail ?? bothFail ?? undefined);
+      // F1b: the same cell part under the bump programs (the cell texture is flat, the part has no light set): the same pixel.
+      const cellBumpFail = a.linkPixelLightNow(true, 20000, 1);
+      frame({ ambient: AMB });
+      a.lights!.update(a.lightTable);
+      const cellBumpBuf = draw(rowsFor([cellParts[1]]), hostile);
+      check('bump: the cell program with the bump draws the same pixel for a flat texture and no light set (no specular without a light)', cellBumpBuf, [{ part: 1, want: expectCell(cellParts[1], true, undefined, undefined, 1, 1, true) }], cellBumpFail ?? undefined);
       a.setLinearLight(false);
       a.finishPrograms();
       if (PIXEL_LIGHT) a.linkPixelLightNow(true);

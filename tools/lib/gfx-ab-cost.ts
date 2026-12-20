@@ -76,7 +76,7 @@ Options:
   --chunk <n>               measured frames per chunk (default 100)
   --warm <n>                unmeasured frames before each chunk (default 30)
   --settle-ms <n>           wait after each switch (default 400)
-  --preset <p>              preset in force while switching (low|medium|high, default high); the key under test is the only effect on in the on arm
+  --preset <p>              preset in force while switching (low|medium|high|ultra, default high; ultra with --over-preset measures one Ultra key on top of the rest, e.g. --preset ultra --over-preset --effects bump: off = Ultra without bump, on = Ultra); the key under test is the only effect on in the on arm
   --over-preset             both arms start from the preset's own effects: off = the preset as shipped, on = the preset plus the key (the shipped-versus-candidate cost of one key)
   --pixel-threshold <n>     per-channel delta (of 255) a pixel must exceed in the on/off pixel check (default 4)
   --tolerance-ms <x>        the bar, ms (default 0.1): a column reads as a difference only if its 95% paired interval excludes 0 and |mean| >= x; a result whose cpu or total
@@ -134,7 +134,7 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
       case '--settle-ms': o.settleMs = numOpt(a, val(), 0, true); break;
       case '--preset': {
         const p = val();
-        if (p !== 'low' && p !== 'medium' && p !== 'high') throw new CostUsageError(`--preset is low, medium or high (classic switches every effect off, so no key could be measured), got '${p}'`);
+        if (p !== 'low' && p !== 'medium' && p !== 'high' && p !== 'ultra') throw new CostUsageError(`--preset is low, medium, high or ultra (classic switches every effect off, so no key could be measured), got '${p}'`);
         o.preset = p;
         break;
       }
