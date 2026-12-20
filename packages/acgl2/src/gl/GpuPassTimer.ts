@@ -59,6 +59,8 @@ export interface GpuTimerStats {
   why: string;
   mode: GpuTimerMode;
   capacity: number;
+  /** Frames the timer saw while on (the frame number the next record would carry, minus 1), timed or not. */
+  seen: number;
   /** Frames that were opened in a ring slot. */
   frames: number;
   /** Frames completed and reported. */
@@ -323,7 +325,7 @@ export class GpuPassTimer {
   stats(): GpuTimerStats {
     return {
       enabled: this.on, available: this.ext !== null, why: this.why, mode: this.mode, capacity: this.capacity,
-      frames: this.st.frames, completed: this.st.completed, queries: this.st.queries, disjoint: this.st.disjoint, dropped: this.st.dropped, nested: this.st.nested, abandoned: this.st.abandoned,
+      seen: this.frameNo, frames: this.st.frames, completed: this.st.completed, queries: this.st.queries, disjoint: this.st.disjoint, dropped: this.st.dropped, nested: this.st.nested, abandoned: this.st.abandoned,
       inflight: this.inflight.length, pool: this.pool,
     };
   }
