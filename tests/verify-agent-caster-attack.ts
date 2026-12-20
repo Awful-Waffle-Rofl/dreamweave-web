@@ -125,6 +125,30 @@ describe('a caster attacks with spells', () => {
     expect(Math.abs(api.self()!.heading - 90)).toBeLessThan(1);
   });
 
+  it('an elemental wand: its examined element picks the bolt (casterSpellFor now sees the wand\'s ints)', () => {
+    host.appraised.push(WAND);
+    host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] }); // DamageType Fire
+    make();
+    expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Bolt I at Sparring Golem/);
+  });
+
+  it('the auto profile\'s DreamWeaveAlwaysArcs setting casts the arc, not the bolt', () => {
+    const t = table(122, 120);
+    t.spells.set(2739, { name: 'Flame Arc I', desc: '', category: 120, school: 1, bitfield: 0x1000, power: 1, baseMana: 10 });
+    (host as unknown as { spellTableData: () => unknown }).spellTableData = () => t;
+    host.spells = () => [
+      { id: 27, name: 'Flame Bolt I', school: 'War', level: 1, category: 120, power: 1, projectile: true, range: 30 },
+      { id: 2739, name: 'Flame Arc I', school: 'War', level: 1, category: 120, power: 1, projectile: true, range: 30 },
+    ];
+    make();
+    host.appraised.push(WAND);
+    host.appraisalDatas.set(WAND, { int: { 45: 0x10 }, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+    expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Bolt I /);
+    api.stopAttacking();
+    vi.spyOn(api.routine, 'profileSettings').mockReturnValue({ DreamWeaveAlwaysArcs: true });
+    expect(api.attack('Sparring Golem').message).toMatch(/^casting Flame Arc I at Sparring Golem \(#80003001\): arc \(always\)/);
+  });
+
   it('a higher War Magic skill picks the higher bolt the macro would', async () => {
     warBuffed = 100;
     make();

@@ -48,6 +48,7 @@ const TABLE: Array<[number, CombatSpellTableEntry]> = [
   [2934, { name: 'Tusker Fists', category: 230, school: 1, bitfield: 0x83, power: 325 }],
   [1845, { name: 'Hammering Crawler', category: 230, school: 1, bitfield: 0x3, power: 200 }],
   [58, { name: 'Acid Stream I', category: 117, school: 1, bitfield: 0x3, power: 1 }],
+  [59, { name: 'Acid Stream II', category: 117, school: 1, bitfield: 0x3, power: 50 }],
 ];
 const FAMILIES: CombatFamilies = buildCombatFamilies({ spells: new Map(TABLE) });
 const spell = (id: number): PlanSpell => {
@@ -681,11 +682,55 @@ describe('BUG.vtank-same-name-weapon-swap: several carried items of one name (li
   });
 
   it('ammunition: two equal stacks of one name, the one in the quiver stays', () => {
-    const bow: PlanItem = { guid: 7001, name: 'Yumi', itemType: 0x100, equipped: true, ammoType: 1, ints: { 45: 0x2 } };
+    const bow: PlanItem = { guid: 7001, name: 'Yumi', itemType: 0x100, equipped: true, ammoType: 1, ints: { 45: 0x20 } };
     const arrows = (guid: number, equipped = false): PlanItem => ({ guid, name: 'Arrow', itemType: 0x100, fits: 'MissileAmmo', ammoType: 1, stack: 50, ints: { 45: 0x2, 44: 5 }, ...(equipped ? { equipped: true, slot: 'MissileAmmo' } : {}) });
     for (const items of [[bow, arrows(7002), arrows(7003, true)], [bow, arrows(7003, true), arrows(7002)]]) {
       const a = planCombat(input({ stance: 'missile', rows: [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Pierce })], items, itemNames: ['Yumi'], wielded: { weapon: 'Yumi' } }));
       expect(a?.kind === 'equip' ? a.item.guid : null, items.map((i) => i.guid).join()).toBe(null);
     }
+  });
+});
+
+const ARCS = { AttackDistance: 30, DreamWeaveAlwaysArcs: true };
+describe('planCombat: the auto profile (DreamWeaveAlwaysArcs) always prefers an arc', () => {
+  const rows = [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Fire })];
+  const arcAndHigherBolt = [spell(85), spell(2743)]; // Bolt VI (250) beats Arc V (200)
+  it('DreamWeaveAlwaysArcs on: the arc, even with a higher-level bolt known and UseArcs left at No', () => {
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt }))).toMatchObject({ spell: { id: 85 } }); // off: unchanged
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, settings: { AttackDistance: 30, DreamWeaveAlwaysArcs: false } }))).toMatchObject({ spell: { id: 85 } });
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, settings: ARCS }))).toMatchObject({ spell: { id: 2743 }, why: 'arc (always) at Drudge Skulker' });
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, settings: { ...ARCS, UseArcs: 1 } }))).toMatchObject({ spell: { id: 2743 } });
+    // ArcRange 5 with the target at 3 m would hold the arc back under UseArcs At Range.
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, settings: { ...ARCS, UseArcs: 2, ArcRange: 5 } }))).toMatchObject({ spell: { id: 2743 } });
+  });
+  it('DreamWeaveAlwaysArcs on beats the streak finisher; with no castable arc it falls back to the bolt', () => {
+    const sRows = [row('<DEFAULT>', { on: ['S'], damage: VT_DAMAGE.Fire })];
+    expect(planCombat(input({ rows: sRows, spells: [spell(1800), spell(2743)] }))).toMatchObject({ spell: { id: 1800 } });
+    expect(planCombat(input({ rows: sRows, spells: [spell(1800), spell(2743)], settings: ARCS }))).toMatchObject({ spell: { id: 2743 } });
+    expect(planCombat(input({ rows, spells: [spell(85)], settings: ARCS }))).toMatchObject({ spell: { id: 85 } });
+  });
+  it('a plain wand picks the element that has a castable arc over one with a stronger bolt', () => {
+    const plain: PlanItem = { guid: 902, name: 'Plain Wand', itemType: 0x8000, equipped: true };
+    // Acid takes double damage here, so without DreamWeaveAlwaysArcs the acid bolt wins; fire is the only element with an arc.
+    const auto = [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Auto })];
+    const base = { rows: auto, items: [plain], itemNames: [], wielded: { weapon: 'Plain Wand' }, spells: [spell(84), spell(2739), spell(59)],
+      monsterFacts: () => ({ weak: ['acid', 'fire'] as CombatElement[], maxHealth: 100, resist: { acid: 2, fire: 1 } }) };
+    expect(planCombat(input(base))).toMatchObject({ spell: { id: 59 } });
+    expect(planCombat(input({ ...base, settings: ARCS }))).toMatchObject({ spell: { id: 2739 } });
+    // Nothing has an arc: the same bolt choice as before.
+    expect(planCombat(input({ ...base, spells: [spell(84), spell(59)], settings: ARCS }))).toMatchObject({ spell: { id: 59 } });
+  });
+  it('an elemental wand whose element has no arc casts that element\'s bolt, not another element\'s arc', () => {
+    const acidWand: PlanItem = { guid: 903, name: 'Acid Wand', itemType: 0x8000, equipped: true, ints: { 45: 0x20 } };
+    const auto = [row('<DEFAULT>', { on: ['A'], damage: VT_DAMAGE.Auto })];
+    expect(planCombat(input({ rows: auto, items: [acidWand], itemNames: [], wielded: { weapon: 'Acid Wand' }, spells: [spell(59), spell(2739)], settings: ARCS }))).toMatchObject({ spell: { id: 59 } });
+    // And its own element's arc when it has one.
+    const fireWand: PlanItem = { ...acidWand, name: 'Fire Wand', ints: { 45: 0x10 } };
+    expect(planCombat(input({ rows: auto, items: [fireWand], itemNames: [], wielded: { weapon: 'Fire Wand' }, spells: [spell(59), spell(85), spell(2739)], settings: ARCS }))).toMatchObject({ spell: { id: 2739 } });
+  });
+  it('a blocked line of fire still blocks the arc', () => {
+    const blocked = { monsters: [mon(1, 'Drudge Skulker', 3, 0, { blocked: true })], settings: { ...ARCS, UseProjectileAwareness: true } };
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, ...blocked }))).toBeNull();
+    expect(planCombat(input({ rows, spells: arcAndHigherBolt, ...blocked, settings: { ...blocked.settings, DreamWeaveAlwaysArcs: false } }))).toBeNull(); // as without it
   });
 });

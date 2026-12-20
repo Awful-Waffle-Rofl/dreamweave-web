@@ -1801,6 +1801,9 @@ export class RoutineEngine {
     return this.vt ? this.vt.plannedSpellRange(m) : undefined;
   }
 
+  /** DreamWeave fork (auto-play): the running profile's macro settings (empty while none runs), for the planners AgentApi runs on its own. */
+  profileSettings(): Record<string, string | number | boolean> { return this.profile?.settings ?? {}; }
+
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
