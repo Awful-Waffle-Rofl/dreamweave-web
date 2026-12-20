@@ -10,7 +10,7 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, type WallSeg, doorstep, doorwayOpenFrom, doorwaysFaceApart, findRouteViaOutside, loadCellGraph, outdoorBlocked, walkFeasible, walkStats, wallSeg, VIA_WALK_BUDGET } from '../packages/renderer/src/agent/cellPath.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, type WallSeg, doorstep, doorwayOpenFrom, doorwaysFaceApart, findRoute, findRouteViaOutside, loadCellGraph, outdoorBlocked, walkFeasible, walkStats, wallSeg, VIA_WALK_BUDGET } from '../packages/renderer/src/agent/cellPath.ts';
 import { TerrainCollision } from '@ac/shared';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
@@ -448,85 +448,54 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     expect(doorwayOpenFrom(g, terrace, drop)).toBe(false);
   });
 
-  // Where each of the castle's 61 rooms' route from the run-10 drop starts (landblock frame, x y to 0.1 m) and its point count, as planned at 349068ef
-  // (the first head that handled this castle completely): the gate house's doorways (87, 0.5), (94.5, 12.3) and so on, never an aim straight at a doorway behind
-  // the front wall. Taken from that head's own routes.
-  const GOLDEN: Array<[number, [number, number] | null, number?]> = [
-  [0xdf610100, [87.0, 0.5], 10],
-  [0xdf610101, [87.0, 0.5], 15],
-  [0xdf610102, [87.0, 0.5], 13],
-  [0xdf610103, [87.0, 0.5], 14],
-  [0xdf610104, [75.9, 3.5], 12],
-  [0xdf610105, [87.0, 0.5], 11],
-  [0xdf610106, [87.0, 0.5], 9],
-  [0xdf610107, [87.0, 0.5], 9],
-  [0xdf610108, [87.0, 0.5], 13],
-  [0xdf610109, [87.0, 0.5], 12],
-  [0xdf61010a, [87.0, 0.5], 12],
-  [0xdf61010b, [80.6, 25.2], 1],
-  [0xdf61010c, [87.0, 0.5], 12],
-  [0xdf61010d, [87.0, 0.5], 11],
-  [0xdf61010e, [87.0, 0.5], 11],
-  [0xdf61010f, [87.0, 0.5], 14],
-  [0xdf610110, [94.5, 12.3], 9],
-  [0xdf610111, [94.5, 12.3], 10],
-  [0xdf610112, [94.5, 12.3], 11],
-  [0xdf610113, [94.5, 12.3], 5],
-  [0xdf610114, [94.5, 12.3], 4],
-  [0xdf610115, [94.5, 12.3], 3],
-  [0xdf610116, [87.0, 0.5], 10],
-  [0xdf610117, [87.0, 0.5], 10],
-  [0xdf610118, [87.0, 0.5], 9],
-  [0xdf610119, [87.0, 0.5], 9],
-  [0xdf61011a, [84.3, 3.7], 1],
-  [0xdf61011b, [87.0, 0.5], 12],
-  [0xdf61011c, [87.0, 0.5], 5],
-  [0xdf61011d, [87.0, 0.5], 4],
-  [0xdf61011e, [87.0, 0.5], 12],
-  [0xdf61011f, [87.0, 0.5], 5],
-  [0xdf610120, [87.0, 0.5], 10],
-  [0xdf610121, [87.0, 0.5], 13],
-  [0xdf610122, [87.0, 0.5], 14],
-  [0xdf610123, [87.0, 0.5], 3],
-  [0xdf610124, [70.5, 12.3], 3],
-  [0xdf610125, [87.0, 0.5], 11],
-  [0xdf610126, [87.0, 0.5], 12],
-  [0xdf610127, [87.0, 0.5], 9],
-  [0xdf610128, null],
-  [0xdf610129, [87.0, 0.5], 10],
-  [0xdf61012a, [73.5, 12.3], 3],
-  [0xdf61012b, [73.5, 12.3], 4],
-  [0xdf61012c, [73.5, 12.3], 5],
-  [0xdf61012d, [58.6, 10.6], 1],
-  [0xdf61012e, [87.0, 0.5], 9],
-  [0xdf61012f, null],
-  [0xdf610130, [60.3, 22.5], 3],
-  [0xdf610131, [60.3, 22.5], 4],
-  [0xdf610132, [73.5, 35.7], 3],
-  [0xdf610133, [80.0, 84.0], 4],
-  [0xdf610134, [80.0, 84.0], 3],
-  [0xdf610135, [80.0, 84.0], 5],
-  [0xdf610136, [80.0, 84.0], 6],
-  [0xdf610137, [80.0, 84.0], 6],
-  [0xdf610138, [60.0, 56.0], 4],
-  [0xdf610139, [60.0, 56.0], 3],
-  [0xdf61013a, [60.0, 56.0], 5],
-  [0xdf61013b, [60.0, 56.0], 6],
-  [0xdf61013c, [60.0, 56.0], 6]
-  ];
-  it('every one of the 61 rooms is planned from the run-10 drop as at 349068ef: the same first aim and the same number of points (the ceiling is not hit on the way)', () => {
-    expect(GOLDEN.length).toBe(61);
+  // Every room of the castle, planned from the run-10 drop. Invariants over the graph's own data (no coordinates, no snapshot of an earlier head's routes):
+  // the walls never take a route away that the no-walls plan had; the first aim is never the doorstep of an outside doorway the walls close from the drop
+  // (the failure that run 10 died on) unless no way in is open (the room's own doorways are all behind walls: the plan is then the no-walls one); and one
+  // planning call stays within the ceiling.
+  const opts = { maxDrop: 12, jumpAcross: 3 };
+  const rooms = (): number[] => [...g.centers!.keys()].filter((c) => (c & 0xffff) >= 0x100).sort((a, b) => a - b);
+  const closedFromDrop = (): CellDoor[] => {
+    const gq = { ...g };
+    return [...g.doors.values()].flat().filter((d) => d.b === 0xFFFF && !doorwayOpenFrom(gq, d, drop));
+  };
+  const aimsAt = (p: { x: number; y: number }, d: CellDoor): boolean => { const s = doorstep(g, d); return Math.hypot(p.x - s.x, p.y - s.y) < 0.05; };
+
+  it('every room: a route wherever the no-walls plan has one, a first aim that is not a closed doorway\'s doorstep, and one planning call within the ceiling', () => {
+    expect(rooms().length).toBe(61);
+    const closed = closedFromDrop();
+    const exits = [...g.doors.values()].flat().filter((d) => d.b === 0xFFFF);
+    expect(closed.length, 'the walls close some outside doorway from the drop').toBeGreaterThan(0);
     const bad: string[] = [];
-    for (const [cell, aim, count] of GOLDEN) {
+    for (const cell of rooms()) {
       const goal = g.centers!.get(cell)!;
       walkStats.expanded = 0;
-      const r = findRouteViaOutside({ ...g }, 0xdf610001, drop, cell, goal, { maxDrop: 12, jumpAcross: 3 });
-      const got = r ? `${r[0].x.toFixed(1)},${r[0].y.toFixed(1)}/${r.length}` : 'null';
-      const want = aim ? `${aim[0].toFixed(1)},${aim[1].toFixed(1)}/${count}` : 'null';
-      if (got !== want) bad.push(`0x${cell.toString(16)}: ${got}, wanted ${want}`);
+      const r = findRouteViaOutside({ ...g }, 0xdf610001, drop, cell, goal, opts);
       expect(walkStats.expanded).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+      const plain = findRouteViaOutside({ ...g, walls: undefined }, 0xdf610001, drop, cell, goal, opts);
+      if (plain && !r) bad.push(`0x${cell.toString(16)}: no route, but the no-walls plan has one`);
+      if (r && closed.some((d) => aimsAt(r[0], d))) {
+        // Only where nothing is open to go in by: no open outside doorway has an inside way to the room, and the plan is the no-walls one.
+        const openWay = exits.some((e) => !closed.includes(e) && findRoute(g, e.a, e.at, cell, goal));
+        const sameAsPlain = !!plain && Math.hypot(plain[0].x - r[0].x, plain[0].y - r[0].y) < 0.05;
+        if (openWay || !sameAsPlain) bad.push(`0x${cell.toString(16)}: first aim ${r[0].x.toFixed(1)},${r[0].y.toFixed(1)} is a closed doorway's doorstep (open way ${openWay}, as no-walls ${sameAsPlain})`);
+      }
     }
     expect(bad).toEqual([]);
+  }, 120_000);
+
+  it('the baron\'s room goes in by the gate; the four rooms the no-walls plan sent at a closed doorway (0x104, 0x110, 0x111, 0x112) do not', () => {
+    const closed = closedFromDrop();
+    const baron = findRouteViaOutside({ ...g }, 0xdf610001, drop, 0xdf610120, g.centers!.get(0xdf610120)!, opts)!;
+    expect(Math.hypot(baron[0].x + OX - 42903.0, baron[0].y + OY - 18624.5)).toBeLessThan(0.6);
+    for (const c of [0xdf610104, 0xdf610110, 0xdf610111, 0xdf610112]) {
+      const goal = g.centers!.get(c)!;
+      const r = findRouteViaOutside({ ...g }, 0xdf610001, drop, c, goal, opts)!;
+      const plain = findRouteViaOutside({ ...g, walls: undefined }, 0xdf610001, drop, c, goal, opts)!;
+      expect(r, `0x${c.toString(16)}`).not.toBeNull();
+      // Control: with the walls switched off the plan does aim at a closed doorway; with them it does not.
+      expect(closed.some((d) => aimsAt(plain[0], d)), `0x${c.toString(16)} no-walls aim`).toBe(true);
+      expect(closed.some((d) => aimsAt(r[0], d)), `0x${c.toString(16)} aim`).toBe(false);
+    }
   }, 120_000);
 
   it('a real PathSearch from the drop to the gate\'s doorstep finds it well under the 4000-point cap; the old first aim still hits it (control)', async () => {
