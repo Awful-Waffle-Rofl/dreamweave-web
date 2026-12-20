@@ -64,6 +64,8 @@ export interface TravelHost {
   talk(a: TalkAction, ctl: ActionControl): Promise<HostResult>;
   recall(a: RecallAction, ctl: ActionControl): Promise<HostResult>;
   useGem(a: GemAction, ctl: ActionControl): Promise<HostResult>;
+  /** The terrain's height (agent global metres) under a point, or null: tells a step at a height of its own (a roof) from one on the ground (navFollow stepElevated). */
+  groundZ?(x: number, y: number): number | null;
   /** Stops any movement; called when a trip ends. */
   halt?(): void;
   /** The landblock id (the cell's top 16 bits, `0x01E2`) the character stands in, or null when unknown. Absent: a trip with `arriveIn` never ends inside a set. */
@@ -405,7 +407,8 @@ export class TravelController {
         const last: FollowLast | null = attempt && key !== null && attempt.key === key
           ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt }
           : null;
-        action = decideFollow({ state, indicator, me: this.deps.host.position(), last });
+        const groundZ = this.deps.host.groundZ;
+        action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}) });
       }
 
       switch (action.kind) {

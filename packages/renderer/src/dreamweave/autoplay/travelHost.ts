@@ -120,7 +120,7 @@ export const HOP_RECOVER_PORTAL_M = 10;
 export const HOP_PAIR_M = 3;
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
-type WalkAnswer = { ok: boolean; message: string; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
+type WalkAnswer = { ok: boolean; message: string; elevated?: boolean; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -161,11 +161,12 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   const classifyWalk = (r: WalkAnswer): FollowResult => {
     if (r.ok) return 'ok';
     if (r.attacked || r.aggro) return 'attacked';
+    if (r.elevated) return 'elevated';
     return /\btimed out\b/i.test(r.message) ? 'timeout' : 'stuck';
   };
 
   /** A walk by map coordinates, to the step's place. */
-  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<WalkAnswer> {
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated = false): Promise<WalkAnswer> {
     // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
     // answers "off the map", so say so here instead of making two doomed attempts.
     if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
@@ -197,7 +198,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     };
     const noProgress = (): string | null => {
       const m = me();
-      if (!indoor || !m) return null;
+      if (!(indoor || elevated) || !m) return null;
       const d = Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z);
       if (d < best - NO_PROGRESS_M) {
         best = d; bestAt = now(); lastNearerAt = bestAt;
@@ -229,7 +230,8 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return api.walkTo(mapCoordsText(point), {
       within,
       timeoutMs,
-      ...(indoor ? { z: point.z } : {}),
+      ...(indoor || elevated ? { z: point.z } : {}),
+      ...(elevated && !indoor ? { elevated: true } : {}),
       giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
       progress,
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
@@ -404,7 +406,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (!macroOwnsFight) api.stopAttacking();
       if (!done) break;
       if (api.eventsSince(mark).some((e) => e.type === 'death')) break;
-      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated);
     }
     return r;
   }
@@ -420,9 +422,10 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   return {
     position: me,
     landblock,
+    groundZ: (x, y) => api.groundZAt?.(x, y) ?? null,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
-      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated);
       if (!r.ok && r.hemmedBy?.length && !r.attacked && !r.aggro) r = await walkThroughHemmers(a, ctl, r);
       if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);

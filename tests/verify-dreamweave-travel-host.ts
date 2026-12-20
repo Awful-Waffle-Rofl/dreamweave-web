@@ -31,7 +31,9 @@ interface FakeOpts {
   pos?: { x: number; y: number; z: number };
   nearby?: Array<Record<string, unknown>>;
   inventory?: Array<{ guid: number; name: string }>;
-  walk?: { ok: boolean; message: string; attacked?: boolean };
+  walk?: { ok: boolean; message: string; attacked?: boolean; elevated?: boolean };
+  /** The terrain's height the fake api's groundZAt answers (default: unknown). */
+  ground?: number | null;
   /** Answers to successive walkTo calls (the last repeats); wins over `walk`. */
   walks?: Array<{ ok: boolean; message: string; attacked?: boolean }>;
   /** Where the character stands now, read on every `self()`. */
@@ -72,6 +74,7 @@ function fakeApi(o: FakeOpts = {}) {
     use: async (t: number | string) => { calls.push(`use ${String(t)}`); o.onUse?.(); if (o.portalOnUse) portal(); return { ok: true, message: 'used' }; },
     walkTo: async (target: string | number, opts: Record<string, unknown>) => { walkArgs.push({ target: String(target), opts }); if (o.walkImpl) return o.walkImpl(walkArgs.length - 1, opts); if (o.walks) return o.walks[Math.min(walkArgs.length - 1, o.walks.length - 1)]!; return o.walk ?? { ok: true, message: 'arrived' }; },
     vendorOpen: () => false,
+    groundZAt: () => o.ground ?? null,
   };
   return { api: api as unknown as AgentApi, calls, walkArgs };
 }
@@ -122,6 +125,30 @@ describe('travel host: walk', () => {
     expect(await host({ walk: { ok: false, message: 'timed out 12.0 m short after 90 s' } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'timeout' });
     expect(await host({ walk: { ok: false, message: 'stuck 12.0 m short' } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'stuck' });
     expect(await host({ walk: { ok: false, message: 'a Drudge attacked', attacked: true } }).host.walk(walkAction(), ALIVE)).toMatchObject({ result: 'attacked' });
+  });
+
+  it('a walk to a step at a height of its own (elevated) carries z, though it is not indoor; one that is not does not', async () => {
+    const roof = host();
+    await roof.host.walk(walkAction({ elevated: true }), ALIVE);
+    expect(roof.walkArgs[0]!.opts).toMatchObject({ z: 12, elevated: true });
+    const upstairs = host();
+    await upstairs.host.walk(walkAction({ indoor: true, elevated: true }), ALIVE);
+    expect(upstairs.walkArgs[0]!.opts).toMatchObject({ z: 12 });
+    expect(upstairs.walkArgs[0]!.opts).not.toHaveProperty('elevated'); // an indoor step's height is its room's, never a roof's
+    const ground = host();
+    await ground.host.walk(walkAction({ elevated: false }), ALIVE);
+    expect(ground.walkArgs[0]!.opts).not.toHaveProperty('z');
+  });
+
+  it('a walk that did not arrive because its goal is at a height it found no way to answers elevated, not stuck; attacked still wins', async () => {
+    const climb = { ok: false, message: 'stopped 15.0 m short [elevated goal: it is 15 m above you, and no way to that height was found]', elevated: true };
+    expect(await host({ walk: climb }).host.walk(walkAction({ elevated: true }), ALIVE)).toMatchObject({ result: 'elevated' });
+    expect(await host({ walk: { ...climb, attacked: true } }).host.walk(walkAction({ elevated: true }), ALIVE)).toMatchObject({ result: 'attacked' });
+  });
+
+  it('the host gives the controller the terrain height under a point (the agent\'s groundZAt), null when it cannot say', () => {
+    expect(host({ ground: 31.5 }).host.groundZ!(1000, 2000)).toBe(31.5);
+    expect(host().host.groundZ!(1000, 2000)).toBeNull();
   });
 
   it('a dungeon-frame step (the golden portal, cell 0x00070145, local 60,-80): precise text, the storey passed as z', async () => {

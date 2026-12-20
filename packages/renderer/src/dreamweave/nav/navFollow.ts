@@ -34,6 +34,10 @@ export const TRAVEL_FAIL_REASONS = [
   'stopped',
   /** A walk could not make progress (the walker's own give-up) and its retry did not either. */
   'stuck',
+  /** A walk reported arrival twice and the server never moved the route on (the body is somewhere the server does not count as the place). */
+  'no-advance',
+  /** The step's place is at a height (a roof, a ledge up a stair) the walk found no way to: it is not stuck on the ground, there is no way up from here. */
+  'elevated-goal',
   /** A step, the wait for the server's plan, or the whole route ran out of time. */
   'timeout',
   /** A portal could not be found or used, or using it did not move the route on. */
@@ -69,6 +73,11 @@ export const CONFIRM_ARRIVE_MS = 5000;
 export const CONFIRM_JUMP_MS = 8000;
 /** Landblock edge, metres (the server's local x/y are within one landblock). */
 export const LANDBLOCK_M = 192;
+/**
+ * A step this far above or below the ground under it (metres) is at a height of its own: its walk carries the height, so the walker
+ * judges arrival in 3D. The agent's own storey gap (AgentApi.FLOOR_APART_M): a smaller gap is a slope the walker already takes in stride.
+ */
+export const ELEVATED_GOAL_M = 2.5;
 
 /** Where the character stands, in the agent's global metres (x east, y north, z up) and its realm when known. */
 export interface FollowMe { x: number; y: number; z: number; realm: number | null }
@@ -79,6 +88,8 @@ export type FollowResult =
   | 'ok'
   /** A walk that gave up (the walker's stall rules ended it). */
   | 'stuck'
+  /** A walk that did not arrive because its goal is at a height the walker found no way to (AgentApi walkTo `elevated`). */
+  | 'elevated'
   /** The action's own time ran out. */
   | 'timeout'
   /** It was tried and refused or did nothing (the portal would not take, the NPC did not answer). */
@@ -109,6 +120,8 @@ export interface FollowInput {
   indicator: number | null;
   me: FollowMe | null;
   last: FollowLast | null;
+  /** The terrain's height (global metres) under a point, or null when unknown: what tells a step up a tower from a step on the ground. */
+  groundAt?: (x: number, y: number) => number | null;
 }
 
 export interface GlobalPoint { x: number; y: number; z: number }
@@ -125,7 +138,8 @@ export type FollowWaitWhy =
   | 'confirm-jump';
 
 export type FollowAction =
-  | { kind: 'walk'; step: number; label: string; point: GlobalPoint; within: number; indoor: boolean; distanceM: number | null }
+  /** `elevated`: the step's height is well off the ground under it, so the walk carries `point.z` (as an indoor walk does) and arrival is judged in 3D. */
+  | { kind: 'walk'; step: number; label: string; point: GlobalPoint; within: number; indoor: boolean; elevated?: boolean; distanceM: number | null }
   | { kind: 'usePortal'; step: number; label: string; name: string; point: GlobalPoint; indoor: boolean; to: Landing; locked: boolean; distanceM: number | null }
   | { kind: 'talk'; step: number; label: string; name: string; point: GlobalPoint; indoor: boolean; to: Landing; distanceM: number | null }
   /** `command` ("/dn") is typed; `spell` ("Lifestone Recall") is cast. Exactly one is set. */
@@ -231,7 +245,7 @@ function clearedAction(reason: number): FollowAction {
  * ends the trip with that kind's reason (or the walker's: stuck, timeout, attacked; a missing item or spell ends it at once).
  */
 export function decideFollow(input: FollowInput): FollowAction {
-  const { state, indicator, me, last } = input;
+  const { state, indicator, me, last, groundAt } = input;
   switch (state.kind) {
     case 'none':
     case 'pending':
@@ -259,7 +273,7 @@ export function decideFollow(input: FollowInput): FollowAction {
     const verdict = afterAttempt(mine, what, index, step, me);
     if (verdict) return verdict;
   }
-  return actionFor(what, index, step, me);
+  return actionFor(what, index, step, me, groundAt);
 }
 
 /** What to do about an action already tried at this step: a verdict (wait, fail), or null to try it (again). */
@@ -269,7 +283,8 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
     if (last.waitedMs < confirm) return { kind: 'wait', why: what === 'walk' ? 'confirm-arrival' : 'confirm-jump' };
     if (last.tries >= MAX_TRIES) {
       const near = what === 'walk' && me ? ` (${distanceTo(me, stepPoint(step)).toFixed(1)} m from it)` : '';
-      return failed(kindReason(what), index, `${what} at step ${index + 1} reported done, but the server did not move the route on${near}`);
+      // A walk that arrived by its own count and was not credited is not stuck: the walker moved, the server's place is elsewhere (a floor off).
+      return failed(what === 'walk' ? 'no-advance' : kindReason(what), index, `${what} at step ${index + 1} reported done, but the server did not move the route on${near}`);
     }
     return null;
   }
@@ -283,6 +298,8 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
     return last.tries >= MAX_TRIES ? failed(kindReason(what), index, `step ${index + 1}: not found near its place`) : null;
   }
   if (last.result === 'attacked') return failed('attacked', index, `attacked on the way to step ${index + 1}`);
+  // The goal is up a stair or on a roof and the walker found no way to its height: a second walk meets the same wall.
+  if (last.result === 'elevated') return failed('elevated-goal', index, `step ${index + 1} is at a height the walk found no way to`);
   if (last.tries >= MAX_TRIES) {
     if (last.result === 'timeout') return failed('timeout', index, `step ${index + 1} ran out of time`);
     if (last.result === 'stuck') return failed('stuck', index, `no way on at step ${index + 1}`);
@@ -291,14 +308,22 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
   return null;
 }
 
-function actionFor(what: FollowActionKind, index: number, step: NavStep, me: FollowMe | null): FollowAction {
+/** Whether a step's own height is well off the ground under it (needs the terrain: false when the host cannot say). */
+export function stepElevated(step: NavStep, groundAt?: (x: number, y: number) => number | null): boolean {
+  if (!groundAt) return false;
+  const p = stepPoint(step);
+  const ground = groundAt(p.x, p.y);
+  return ground !== null && Math.abs(p.z - ground) >= ELEVATED_GOAL_M;
+}
+
+function actionFor(what: FollowActionKind, index: number, step: NavStep, me: FollowMe | null, groundAt?: (x: number, y: number) => number | null): FollowAction {
   const label = step.label;
   const point = stepPoint(step);
   const distanceM = me ? distanceTo(me, point) : null;
   const to: Landing = { cell: step.toCell, x: step.toX, y: step.toY, z: step.toZ };
   switch (what) {
     case 'walk':
-      return { kind: 'walk', step: index, label, point, within: WALK_WITHIN_M, indoor: indoorStep(step), distanceM };
+      return { kind: 'walk', step: index, label, point, within: WALK_WITHIN_M, indoor: indoorStep(step), elevated: !indoorStep(step) && stepElevated(step, groundAt), distanceM };
     case 'usePortal':
       return { kind: 'usePortal', step: index, label, name: portalName(label), point, indoor: indoorStep(step), to, locked: (step.flags & NavStepFlag.Locked) !== 0, distanceM };
     case 'talk':
