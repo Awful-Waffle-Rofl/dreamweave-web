@@ -29,7 +29,7 @@ import {
 } from '../packages/renderer/src/agent/jumpBench.js';
 import { renderReport, summarize } from '../packages/renderer/src/agent/jumpBenchReport.js';
 import {
-  OwedLedger, atomicWriteFileSync, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, ledgerFileFor, parseSettleToken, makeOwedWriter, markSettled, scanDebts, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
+  OwedLedger, atomicWriteFileSync, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, ledgerFileFor, parseSettleToken, settleToken, makeOwedWriter, markSettled, scanDebts, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
 } from '../tools/playtest/jump-bench-lib.js';
 import { makePageHost } from '../tools/playtest/jump-bench-host.js';
 
@@ -782,8 +782,8 @@ describe('an unpaid debt from an earlier run', () => {
     const text = debtRefusal(debts);
     expect(text).toContain(join(root, 'b-owes')); expect(text).toContain('@modifyskill Jump -50');
     expect(text).toMatch(/c-unverified.*never verified.*the page is gone/); expect(text).toMatch(/d-garbage.*amount UNKNOWN/);
-    // The exact token to copy: the full dir and the record's own `at` (`unreadable` for a file with none).
-    expect(text).toContain(`--debt-settled ${join(root, 'b-owes')}@T0`); expect(text).toContain(`--debt-settled ${join(root, 'd-garbage')}@unreadable`);
+    // The exact token to copy: the full dir and the record's own `at` (`unreadable:<mtime>:<size>` for a file with none).
+    expect(text).toContain(`--debt-settled ${join(root, 'b-owes')}@T0`); expect(text).toMatch(new RegExp(`--debt-settled ${join(root, 'd-garbage').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@unreadable:[0-9.]+:[0-9]+`));
     expect(findUnpaidDebts(join(root, 'nothing-here'), [])).toEqual([]);
   });
 
@@ -956,20 +956,30 @@ describe('the debt records', () => {
     } finally { e.mockRestore(); l.mockRestore(); }
   });
 
-  it('an unreadable owed.json is settled by <dir>@unreadable, for good, until the file changes', () => {
+  it('an unreadable owed.json is settled by its own token, for good, but a LATER unreadable file in the same dir is not', () => {
     const root = runsRoot({ 'bad': '{nope' }); const bad = join(root, 'bad');
-    const first = scanDebts({ root, settled: [`${bad}@unreadable`] });
+    const token = settleToken(scanDebts({ root, settled: [] }).unpaid[0]!);
+    expect(token).toMatch(/@unreadable:[0-9.]+:5$/);
+    const first = scanDebts({ root, settled: [token] });
     expect(first.unpaid).toEqual([]); expect(first.acknowledged).toHaveLength(1);
     markSettled(first.acknowledged, 'T2');
     expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]); // no flag needed any more
-    expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]);
-    // The file changes (another kill, still unreadable): a different file, blocked again.
+    // The file is rewritten with other garbage (another kill): the OLD token must not clear it.
     writeFileSync(join(bad, 'owed.json'), '{nope, and longer');
     expect(scanDebts({ root, settled: [] }).unpaid).toHaveLength(1);
-    // A token with an `at` never acknowledges an unreadable record, and `unreadable` never acknowledges a dated one.
+    expect(scanDebts({ root, settled: [token] }).unpaid).toHaveLength(1);
+    // Its own token does.
+    expect(scanDebts({ root, settled: [settleToken(scanDebts({ root, settled: [] }).unpaid[0]!)] }).unpaid).toEqual([]);
+    // A dated token never acknowledges an unreadable record, and an unreadable token never a dated one.
     expect(scanDebts({ root, settled: [`${bad}@T0`] }).unpaid).toHaveLength(1);
     const dated = runsRoot({ 'd': owed(-5) });
-    expect(scanDebts({ root: dated, settled: [`${join(dated, 'd')}@unreadable`] }).unpaid).toHaveLength(1);
+    expect(scanDebts({ root: dated, settled: [`${join(dated, 'd')}@unreadable:1:1`] }).unpaid).toHaveLength(1);
+  });
+
+  it('a bare @unreadable is a usage error', () => {
+    expect(() => parseArgs(['--debt-settled', '/x/run@unreadable'], {})).toThrow(/names no file/);
+    expect(() => parseSettleToken('/x/run@unreadable')).toThrow(/names no file/);
+    expect(parseSettleToken('/x/run@unreadable:12.5:7')).toEqual({ dir: '/x/run', at: 'unreadable:12.5:7' });
   });
 
   it('settling a dir debt also settles its ledger twin, shown once in the refusal; a ledger record of another run stays', async () => {

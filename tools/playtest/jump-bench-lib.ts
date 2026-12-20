@@ -350,23 +350,27 @@ export interface UnpaidDebt {
 
 export interface DebtScan { unpaid: UnpaidDebt[]; acknowledged: UnpaidDebt[] }
 
-/** The `at` a `--debt-settled` token uses for a record that has none (an unreadable file). */
+/** A record with no `at` (an unreadable file) is named `unreadable:<fingerprint>`: the token is good for that file as it is, never for a later one. */
 export const UNREADABLE_AT = 'unreadable';
+const unreadableAt = (d: Pick<UnpaidDebt, 'fingerprint'>): string => `${UNREADABLE_AT}:${d.fingerprint}`;
 
 /** `<run dir>@<at>`: the record itself, not the dir (a later debt in the same dir has another `at`). The dir may contain `@`; the `at` is after the last one. */
 export function parseSettleToken(tok: string): { dir: string; at: string } {
   const i = tok.lastIndexOf('@');
-  if (i <= 0 || i === tok.length - 1) throw new UsageError(`--debt-settled "${tok}": name the record as <run dir>@<at> (the refusal prints the exact token), or <run dir>@${UNREADABLE_AT} for a file that cannot be read`);
-  return { dir: tok.slice(0, i), at: tok.slice(i + 1) };
+  if (i <= 0 || i === tok.length - 1) throw new UsageError(`--debt-settled "${tok}": name the record as <run dir>@<at> (the refusal prints the exact token), or the <run dir>@${UNREADABLE_AT}:<fingerprint> it prints for a file that cannot be read`);
+  const at = tok.slice(i + 1);
+  if (at === UNREADABLE_AT) throw new UsageError(`--debt-settled "${tok}": a bare @${UNREADABLE_AT} names no file; copy the whole token the refusal prints (<run dir>@${UNREADABLE_AT}:<fingerprint>)`);
+  return { dir: tok.slice(0, i), at };
 }
 
 /** The token that acknowledges this record, as the refusal prints it. */
-export function settleToken(d: Pick<UnpaidDebt, 'dir' | 'at'>): string { return `${d.dir}@${d.at ?? UNREADABLE_AT}`; }
+export function settleToken(d: Pick<UnpaidDebt, 'dir' | 'at' | 'fingerprint'>): string { return `${d.dir}@${d.at ?? unreadableAt(d)}`; }
 
-/** A record is acknowledged only by a token naming its FULL dir path and its own `at` (`unreadable` for a record with none). */
+/** A record is acknowledged only by a token naming its FULL dir path and its own `at` (`unreadable:<fingerprint>` for a record with none). */
 function isPaid(paid: ReadonlyArray<{ dir: string; at: string }>, d: UnpaidDebt): boolean {
+  const at = d.at ?? unreadableAt(d);
   const dir = resolve(d.dir);
-  return paid.some((p) => p.dir === dir && p.at === (d.at ?? UNREADABLE_AT));
+  return paid.some((p) => p.dir === dir && p.at === at);
 }
 
 function fingerprintOf(file: string): string | null { try { const st = statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return null; } }
