@@ -209,13 +209,17 @@ function thin(from: Vec3, pts: Vec3[]): Vec3[] {
   return out;
 }
 
+/** Half-metre steps along the line's own length (3D): a line straight up has run 0 and still has a length to be walked. */
+function lineSamples(a: Vec3, b: Vec3): number {
+  return Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) / 0.5));
+}
+
 /**
  * Whether the straight line from `a` to `b` stays on the surfaces: at every half metre along it a polygon lies under the line within
  * `tol` of its height there. A plain ramp passes; a line that cuts across a flight's turns, over its well, does not.
  */
 export function lineOnSurfaces(polys: FloorPoly[], a: Vec3, b: Vec3, tol: number): boolean {
-  const len = Math.hypot(b.x - a.x, b.y - a.y);
-  const n = Math.max(1, Math.ceil(len / 0.5));
+  const n = lineSamples(a, b);
   for (let i = 0; i <= n; i++) {
     const k = i / n, x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k;
     if (!polys.some((f) => insideXY(f.pts, x, y) && Math.abs(zOn(f, x, y) - z) <= tol)) return false;
@@ -229,8 +233,7 @@ export function lineOnSurfaces(polys: FloorPoly[], a: Vec3, b: Vec3, tol: number
  * from the floors beneath it passes through a stairwell; a ramp and its landing, however bent, keeps close to them.
  */
 export function lineStoreyGap(polys: FloorPoly[], a: Vec3, b: Vec3): number {
-  const len = Math.hypot(b.x - a.x, b.y - a.y);
-  const n = Math.max(1, Math.ceil(len / 0.5));
+  const n = lineSamples(a, b);
   let worst = 0;
   for (let i = 0; i <= n; i++) {
     const k = i / n, x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, z = a.z + (b.z - a.z) * k;

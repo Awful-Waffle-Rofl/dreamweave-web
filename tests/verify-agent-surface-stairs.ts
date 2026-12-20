@@ -16,10 +16,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { mapCoordsText } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import {
-  findRoute, findRouteViaOutside, loadCellGraph, outsideSurfaces, roofExit, surfaceLeg, WALK_STEP_UP_M,
+  findRoute, findRouteViaOutside, loadCellGraph, MAX_WALK_SLOPE, outsideSurfaces, roofExit, steeperThanWalkable, surfaceLeg, WALK_STEP_UP_M,
   type CellDoor, type CellGraph, type FloorPoly, type RoutePoint, type Vec3,
 } from '../packages/renderer/src/agent/cellPath.ts';
-import { buildSurfaceGraph, lineStoreyGap, SURFACE_SEAM_M, surfaceAt, surfaceRoute } from '../packages/renderer/src/agent/surfaceGraph.ts';
+import { buildSurfaceGraph, lineOnSurfaces, lineStoreyGap, SURFACE_SEAM_M, surfaceAt, surfaceRoute } from '../packages/renderer/src/agent/surfaceGraph.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -201,6 +201,51 @@ describe('findRoute inside a cell whose floors climb storeys', () => {
     // The spiral's line from its base to its top is many storeys off the floors under it.
     const s = spiral();
     expect(lineStoreyGap(s.polys, s.start, s.goal)).toBeGreaterThan(2.5);
+  });
+
+  const centreOf = (f: FloorPoly): Vec3 => { const n = f.pts.length, x = f.pts.reduce((t, p) => t + p.x, 0) / n, y = f.pts.reduce((t, p) => t + p.y, 0) / n; return { x, y, z: (f.d - f.n.x * x - f.n.y * y) / f.n.z }; };
+  const walkable = (from: Vec3, r: Vec3[]): void => { for (const l of legs(from, r)) { if (l.run > 0.3) expect(Math.abs(l.rise) / l.run).toBeLessThanOrEqual(MAX_WALK_SLOPE + 0.01); else expect(Math.abs(l.rise)).toBeLessThanOrEqual(WALK_STEP_UP_M + SEAM_DIP_M); } };
+
+  it('a hop between stacked loops (6.5 m up over under 2 m along, floors every 3 m under the line keeping its gap small) is routed over the stair, not left a line through the air', () => {
+    const s = spiral();
+    const g: CellGraph = { landblock: LB, doors: new Map([[CELL, []]]), floors: new Map([[CELL, s.polys]]), complete: true };
+    const cs = s.polys.map(centreOf);
+    const hops: Array<[Vec3, Vec3]> = [];
+    for (const a of cs) for (const b of cs) {
+      const run = Math.hypot(b.x - a.x, b.y - a.y);
+      if (b.z - a.z >= 3 && steeperThanWalkable(a, b) && !lineOnSurfaces(s.polys, a, b, WALK_STEP_UP_M)) hops.push([a, b]);
+    }
+    expect(hops.length).toBeGreaterThan(10);
+    expect(hops.some(([a, b]) => Math.abs(b.z - a.z - 6.5) < 0.01 && Math.hypot(b.x - a.x, b.y - a.y) < 2)).toBe(true); // the 6.5 m rise over under 2 m
+    expect(hops.some(([a, b]) => Math.hypot(b.x - a.x, b.y - a.y) < 0.01)).toBe(true); // and straight up
+    for (const [a, b] of hops) {
+      const leg = surfaceLeg(g, CELL, a, b);
+      expect(leg, JSON.stringify([a, b])).not.toBeNull();
+      walkable(a, leg!);
+    }
+  });
+
+  it('steeper than a body walks, on its own: stacked floors 2 m apart keep the line within the gap, a way up beside them still routes it', () => {
+    // Two floors one over the other (z 0 and z 4) with a ramp up beside them (4 m over 8 m), a connector at z 4 and a landing: the straight
+    // 4 m hop is never more than 2 m off a floor (the gap), but it is a climb straight up.
+    const A = poly([{ x: 0, y: 0, z: 0 }, { x: 4, y: 0, z: 0 }, { x: 4, y: 4, z: 0 }, { x: 0, y: 4, z: 0 }]);
+    const R = poly([{ x: 4, y: 0, z: 0 }, { x: 12, y: 0, z: 4 }, { x: 12, y: 4, z: 4 }, { x: 4, y: 4, z: 0 }]);
+    const L = poly([{ x: 12, y: 0, z: 4 }, { x: 16, y: 0, z: 4 }, { x: 16, y: 4, z: 4 }, { x: 12, y: 4, z: 4 }]);
+    const C = poly([{ x: 4, y: 0, z: 4 }, { x: 12, y: 0, z: 4 }, { x: 12, y: 4, z: 4 }, { x: 4, y: 4, z: 4 }]);
+    const B = poly([{ x: 0, y: 0, z: 4 }, { x: 4, y: 0, z: 4 }, { x: 4, y: 4, z: 4 }, { x: 0, y: 4, z: 4 }]);
+    const polys = [A, R, L, C, B];
+    const g: CellGraph = { landblock: LB, doors: new Map([[CELL, []]]), floors: new Map([[CELL, polys]]), complete: true };
+    const a = { x: 2, y: 2, z: 0 }, b = { x: 2, y: 2, z: 4 };
+    expect(lineStoreyGap(polys, a, b)).toBeLessThan(2.5);
+    expect(steeperThanWalkable(a, b)).toBe(true);
+    const leg = surfaceLeg(g, CELL, a, b);
+    expect(leg).not.toBeNull();
+    expect(leg!.some((p) => p.x > 8)).toBe(true); // out along the ramp, then back along the connector
+    walkable(a, leg!);
+    // The same rise at a walkable slope (the flight itself, 4 m over 8 m) is not steep and is left to the other tests' gates.
+    expect(steeperThanWalkable({ x: 4, y: 2, z: 0 }, { x: 12, y: 2, z: 4 })).toBe(false);
+    expect(steeperThanWalkable({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: MAX_WALK_SLOPE * 1.01 })).toBe(true);
+    expect(steeperThanWalkable({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: MAX_WALK_SLOPE * 0.99 })).toBe(false);
   });
 
   it('a leg on one floor, or with an end on no surface, is left a straight leg (never worse than before)', () => {
