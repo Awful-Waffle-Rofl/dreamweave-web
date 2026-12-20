@@ -132,6 +132,19 @@ export interface ExecOptions {
   weenieName?: (wcid: number) => string | null;
 }
 
+/**
+ * The failure reason of a `gap` step. A wrapped step's own note only says what it wraps ("wraps G through return"); the reason a sub-step cannot be done lives
+ * in that sub-step's note, so each gap sub-step is named after it, without the "unasserted" marker every sub-step note starts with.
+ */
+export function plannerGapMessage(step: PlannedStep): string {
+  const own = step.note ?? 'no way to complete this step';
+  const subs = (step.sub ?? []).filter((x) => x.mode === 'gap').map((x) => `${x.id}: ${(x.note ?? 'no way to complete this step').replace(/^unasserted; ?/, '')}`);
+  return subs.length === 0 ? `planner gap: ${own}` : `planner gap: ${own}; ${subs.join('; ')}`;
+}
+
+/** How long the assert of an assumed NPC reward is polled (the emote that hands it over can land after the hand-in returns). */
+export const ASSUMED_REWARD_POLL_MS = 10_000;
+
 export const DEFAULT_STEP_MS = 90_000;
 export const DEFAULT_WALK_TRIES = 6;
 /** A walk that a lever door stops this many times has the lever worked this many times; the next stop fails `stuck:timed-door` (the door keeps shutting before the walk is through). */
@@ -505,6 +518,18 @@ class Attempt implements AttemptApi {
   private note(rec: StepRecord | null, line: string): void { if (rec) rec.actions.push(redactSecrets(line)); }
 
   private async runShard(a: Extract<Action, { kind: 'shard' }>, label: string, rec: StepRecord | null): Promise<void> {
+    // The planner's `assert item <wcid> >=n` before a step that relies on an NPC's reward it only ASSUMED the hand-in earned. The emote can land a moment after
+    // the hand-in returns, so it is polled; a miss is the planner's assumption failing (a rerun cannot change it: guide-data, no retry), not a runner fault.
+    const reward = /^assert item (\d+) /.exec(a.verb.trim());
+    if (reward !== null) {
+      const r = await this.until(a.verb.trim().split(/\s+/).slice(1), ASSUMED_REWARD_POLL_MS, label);
+      this.note(rec, `${describeAction(a)} => ${describeResult(r)}`);
+      if (r.status === 'PASS') return;
+      // ERR names guide-data or runner by its reason, and a PEND that outlasts the window is env (the quest rows are still loading: no verdict on the assumption).
+      const unanswered = this.notAnswer(label, a.verb, r);
+      if (unanswered !== null) throw unanswered;
+      throw new GuideFailure(label, 'guide-data', `planner assumed npc reward ${reward[1]} after a hand-in; it did not arrive${a.mappedReward === true ? " (may be gated by level/skill on the NPC's branch)" : ''}`);
+    }
     if (a.ifMissing) {
       const args = ifMissingAssertArgs(a.verb);
       if (args === null) throw new GuideFailure(label, 'runner', `ifMissing action is not a give: ${a.verb}`);
@@ -1511,7 +1536,7 @@ class Attempt implements AttemptApi {
         if (step.post.kind === 'deferred') { rec.post = 'deferred-pending'; this.deferred.push({ rec, stepId: step.id, until: step.post.until }); }
         return;
       }
-      if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', `planner gap: ${step.note ?? 'no way to complete this step'}`);
+      if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', plannerGapMessage(step));
       this.log(`step ${step.id} (${step.mode}) ...`);
       this.leverStops = 0;
       const pre = assertArgs(step.pre);
