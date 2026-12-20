@@ -341,20 +341,41 @@ describe('a verdict belongs to one approach (F1)', () => {
   });
 });
 
-describe('a refused walk refuses every walk into that node (decision 1)', () => {
+describe('walk refusals are per edge, and wider only where the graph scopes them (decision 1, N1)', () => {
+  const scoped = (to: string, costS: number, scope: string): EdgeCandidate => ({ ...walk(to, costS), refuseInto: scope });
   const g = graph(
     { S: [0, 0], A: [4, 3], M: [8, 0], B: [4, -3], G: [16, 0] },
-    [['S', walk('M', 2.1)], ['S', walk('A', 2.5)], ['A', walk('M', 2.5)], ['S', walk('B', 2.5)], ['B', walk('M', 2.5)], ['M', walk('G', 2.5)]],
+    [['S', scoped('M', 2.1, 'M@low')], ['S', walk('A', 2.5)], ['A', scoped('M', 2.5, 'M@low')], ['S', walk('B', 2.5)], ['B', scoped('M', 2.5, 'M@low')], ['M', walk('G', 2.5)]],
   );
-  it('one refusal into M closes all three approaches at once: none after one verifier call', () => {
+  it('a scoped refusal (a steep sill walk up from the low side) closes every approach carrying the scope: none after one verifier call', () => {
     const memory = new AttemptMemory();
     const planner = new RoutePlanner(g, opts({ memory, verify: (e) => ({ ok: e.to !== 'M' }) }));
     expect(planner.solve()).toEqual({ status: 'none' });
     expect(planner.verifierCalls).toBe(1);
     expect(planner.searches).toBe(2);
-    expect(memory.keys()).toEqual(['into:M']);
+    expect(memory.keys()).toEqual(['into:M@low']);
   });
-  it('the goal is exempt: a refused walk into the goal closes only that edge, and the other approach is still planned', () => {
+  it('an unscoped refusal is one edge: S>M refused (a creature on that line) still plans S>A>M>G, with memory [walk:@0,0>M]', () => {
+    const plain = graph(
+      { S: [0, 0], A: [4, 3], M: [8, 0], G: [16, 0] },
+      [['S', walk('M', 2.1)], ['S', walk('A', 2.5)], ['A', walk('M', 2.5)], ['M', walk('G', 2.5)]],
+    );
+    const memory = new AttemptMemory();
+    const p = okPlan(solve(plain, { memory, verify: (e) => ({ ok: !(e.from === 'S' && e.to === 'M') }) }));
+    expect(p.legs.map((l) => `${l.from.x},${l.from.y}`)).toEqual(['0,0', '4,3', '8,0']);
+    expect(memory.keys()).toEqual(['walk:@0,0>M']); // a walk from the start is keyed by the start point (F2)
+  });
+  it('a refusal recorded at start P1 does not refuse the walk from a start P2 in the same attempt (N2)', () => {
+    const at = (sx: number): PlanGraph => graph({ S: [sx, 0], M: [9, 0], G: [16, 0] }, [['S', walk('M', 2.5)], ['M', walk('G', 2.5)]]);
+    const memory = new AttemptMemory();
+    expect(solve(at(0), { memory, verify: (e) => ({ ok: !(e.from === 'S' && e.to === 'M') }) })).toEqual({ status: 'none' });
+    expect(memory.keys()).toEqual(['walk:@0,0>M']);
+    const asked: string[] = [];
+    const p = okPlan(solve(at(3), { memory, verify: (e) => { asked.push(`${e.from}>${e.to}`); return { ok: true }; } }));
+    expect(asked).toContain('S>M');
+    expect(p.legs.length).toBe(2);
+  });
+  it('a refused walk into the goal closes only that edge, and the other approach is still planned', () => {
     const toGoal = graph(
       { S: [0, 0], A: [6, 3], B: [6, -3], G: [12, 0] },
       [['S', walk('A', 2)], ['A', walk('G', 2)], ['S', walk('B', 3)], ['B', walk('G', 3)]],
@@ -474,6 +495,18 @@ describe('cellPlanGraph on a hand-built CellGraph (no dats)', () => {
     expect(p.legs.map((l) => l.kind)).toEqual(['jump', 'walk']);
     expect(p.legs[0].to).toEqual({ x: 5.5, y: 0, z: 0.9 }); // the landing (SILL_PROBE_M past the doorway), not the doorway centre
     contiguous(p.legs);
+  });
+
+  it('a refused walk up a steep sill is refused from the low side only: a replan from the high cell still walks down (N1)', () => {
+    const cg = sillGraph(0.9);
+    const memory = new AttemptMemory();
+    okPlan(planOver(cg, X, from, Y, { x: 7.5, y: 0, z: 0.9 }, STRONG, {}, { verify: refuseWalkUp, memory }).solve());
+    expect(memory.keys().length).toBe(1);
+    expect(memory.keys()[0]).toMatch(new RegExp(`^into:${X}:${Y}@${X}$`));
+    const asked: string[] = [];
+    const down = okPlan(planOver(cg, Y, { x: 7.5, y: 0, z: 0.9 }, X, { x: 2.5, y: 0, z: 0 }, STRONG, {}, { memory, verify: (e) => { asked.push(e.kind); return { ok: true }; } }).solve());
+    expect(down.legs.map((l) => l.kind)).toEqual(['walk', 'walk']);
+    expect(asked).toContain('walk');
   });
 
   it('a 1.5 m sill is a jump: no walk edge at all; a character who cannot reach it has no edge (none)', () => {

@@ -127,7 +127,8 @@ export function cellPlanGraph(g: CellGraph, fromCell: number, from: Vec3, toCell
       if (cls !== 'jump') {
         out.push(guid !== undefined
           ? { kind: 'door', to: m, costS: doorCost(d, runMps), doorKey: m, doorGuid: guid }
-          : { kind: 'walk', to: m, costS: walkCost(d, runMps) });
+          // A steep sill: a refused walk up it is refused from every approach on this side (the walk back down is a different key).
+          : { kind: 'walk', to: m, costS: walkCost(d, runMps), ...(cls === 'steep' ? { refuseInto: `${m}@${e.cell}` } : {}) });
       }
       if (sill && cls !== 'walk' && guid === undefined) {
         const to = landingNode(m, n, 'up', sill.far);

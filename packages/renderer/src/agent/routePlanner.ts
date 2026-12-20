@@ -61,6 +61,13 @@ export interface EdgeCandidate {
   /** A door leg: the doorway's key (cellPath.doorKey for a CellGraph) and the Use target. */
   doorKey?: string;
   doorGuid?: number;
+  /**
+   * A WALK edge only: when the verifier refuses it, refuse every walk that carries the same `refuseInto` for the attempt, not just this edge.
+   * The graph sets it where one refusal really is about the destination seen from one side (a walk up a steep sill: every approach to the
+   * doorway from that cell fails alike), and names the side in the value (`<node>@<cell>`), so the way back down is not refused with it.
+   * Any other walk is refused per edge: a creature on one line says nothing of the other ways to the same node.
+   */
+  refuseInto?: string;
   jump?: EdgeJump;
 }
 
@@ -104,7 +111,7 @@ const grid = (v: number): number => Math.round(v / TAKEOFF_GRID_M);
  * The AttemptMemory key of an edge: a door by its doorway (refused both ways, from every approach), a jump, drop or leap by its take-off
  * (to TAKEOFF_GRID_M), the 8-sector direction of the flight, the landing (same grid and floor band of 2 m of height) and the mode, a walk by its
  * nodes (from the start node: the start POINT on the grid, since the start moves between re-plans of one attempt).
- * A refused WALK is remembered more widely than its key: see `into:` in RoutePlanner.
+ * A walk whose graph set `refuseInto` is refused under that wider key instead (EdgeCandidate.refuseInto).
  */
 export function edgeKey(kind: EdgeKind, from: string, c: Pick<EdgeCandidate, 'to' | 'doorKey' | 'jump'>, fromPt: NavPoint, toPt: NavPoint, isStart = false): string {
   if (c.doorKey !== undefined) return `door:${c.doorKey}`;
@@ -113,8 +120,8 @@ export function edgeKey(kind: EdgeKind, from: string, c: Pick<EdgeCandidate, 'to
   return `${kind}:${grid(t.x)},${grid(t.y)}:${sector8(l.x - t.x, l.y - t.y)}>${grid(l.x)},${grid(l.y)}:${Math.floor(l.z / 2)}:${c.jump?.mode ?? kind}`;
 }
 
-/** The memory key of "no walk into this node": a refused walk refuses every approach to its destination (the goal excepted), for the attempt. */
-export const intoKey = (node: string): string => `into:${node}`;
+/** The memory key of a scoped walk refusal (EdgeCandidate.refuseInto). */
+export const intoKey = (scope: string): string => `into:${scope}`;
 
 export interface PlannerLimits { maxNodes: number; maxReruns: number; maxVerifierCalls: number; wallMs: number; verifyAheadM: number }
 export const DEFAULT_LIMITS: Readonly<PlannerLimits> = Object.freeze({
@@ -260,7 +267,7 @@ export class RoutePlanner {
     if (++this.expanded > this.lim.maxNodes) { this.finish({ status: 'cutoff', why: 'nodes' }); return; }
     for (const e of this.edgesOf(name)) {
       if (e.doorKey !== undefined && this.locked.has(e.doorKey)) continue;
-      if (this.memory.has(e.key) || (e.kind === 'walk' && this.memory.has(intoKey(e.to)))) continue;
+      if (this.memory.has(e.key) || (e.refuseInto !== undefined && this.memory.has(intoKey(e.refuseInto)))) continue;
       const c = this.costOf(e);
       if (!Number.isFinite(c)) continue;
       const tid = this.idOf(e.to);
@@ -304,8 +311,8 @@ export class RoutePlanner {
     const e = this.path[this.vIdx];
     this.verifierCalls++;
     const v: EdgeVerdict = this.o.verify ? this.o.verify(e) : { ok: true };
-    // A refused walk closes every approach to its destination, except the goal: one blocked way to the target says nothing of the others.
-    if (!v.ok) { this.memory.refuse(e.kind === 'walk' && e.to !== this.graph.goal ? intoKey(e.to) : e.key); this.rerun(); return; }
+    // Per edge, unless the graph scoped this walk's refusal (refuseInto).
+    if (!v.ok) { this.memory.refuse(e.kind === 'walk' && e.refuseInto !== undefined ? intoKey(e.refuseInto) : e.key); this.rerun(); return; }
     const base = e.costS - (e.missRisk ?? 0) * MISS_COST_S;
     const missRisk = v.pHit !== undefined ? Math.min(1, Math.max(0, 1 - v.pHit)) : e.missRisk;
     // No edge is cheaper than its distance at top speed, whatever the verifier says: the search's heuristic needs that.
