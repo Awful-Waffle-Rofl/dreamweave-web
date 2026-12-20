@@ -190,6 +190,11 @@ export function makeAgentPort(profile: string): AgentPort {
       try { verdicts = await caller.call<unknown>('engageVerdicts', [ids]); } catch { verdicts = null; }
       return withEngage(objs, verdicts);
     },
+    // The page's own reading of the melee approach (a structured value). A page without the call, or a daemon that cannot answer, says nothing: the held clock alone decides.
+    approachState: async () => {
+      if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return null;
+      try { return approachStateOf(await callerFor(profile).call<unknown>('approachState', [])); } catch { return null; }
+    },
     routeLengths: async (points) => {
       const d = findDaemon(profile);
       if (!d) return points.map(() => null);
@@ -270,6 +275,15 @@ export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid:
     ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(typeof x.bearing === 'number' && Number.isFinite(x.bearing) ? { bearing: x.bearing } : {}),
     ...(typeof x.dz === 'number' && Number.isFinite(x.dz) ? { dz: x.dz } : {}), ...(x.dying === true ? { dying: true } : {}), ...(x.clearable === true ? { clearable: true } : {}),
   }));
+}
+
+/** The page's `approachState` answer as the fight reads it; anything that is not a full record of finite numbers (null, an older page's error text) is no state. */
+export function approachStateOf(raw: unknown): { guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number } | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  if (!num(r.guid) || !num(r.dist) || typeof r.inReach !== 'boolean' || !num(r.stuckMs) || !num(r.stalls)) return null;
+  return { guid: r.guid, dist: r.dist, inReach: r.inReach, stuckMs: r.stuckMs, stalls: r.stalls };
 }
 
 /**

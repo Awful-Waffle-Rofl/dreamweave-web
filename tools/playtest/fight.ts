@@ -72,6 +72,27 @@ export const FIGHT_STUCK_NEAR_M = 1;
  * being fought is never taken for held; far under FIGHT_STUCK_MS (90 s), which leaves the rest for clearing. A held fight with no clearable creature near it does nothing here.
  */
 export const FIGHT_HELD_MS = 12_000;
+/**
+ * An earlier start than FIGHT_HELD_MS, from the page's own reading of the melee approach (AgentPort.approachState): the target is selected, the fight's clock has shown no progress for
+ * this long (ms) and the approach reports the target out of melee reach with no progress (`approachHeld`). Under the approach watch's own stall (APPROACH_STALL_MS, 6 s), which
+ * steps aside and walks round, so a creature in the way is fought before the body is walked round it; over the two readings of the run-up (the body closing on a target in reach
+ * of its charge nears it by APPROACH_PROGRESS_M well inside this long). With no reading the held clock alone decides.
+ */
+export const FIGHT_APPROACH_STUCK_MS = 4000;
+
+/** The page's reading of the melee approach (AgentApi.approachState). */
+export interface ApproachSeen { guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number }
+
+/**
+ * Whether the approach reports a body held off its target: out of melee reach and getting nowhere (no progress for FIGHT_APPROACH_STUCK_MS, or already stalled and not progressing since).
+ * No reading, a target in reach (a miss is not a wall), or an approach that is still gaining (the page's clock restarts on a step nearer, a blow, a health change, a body under way)
+ * is not held.
+ */
+export function approachHeld(s: ApproachSeen | null | undefined): boolean {
+  if (s === null || s === undefined || s.inReach) return false;
+  return s.stalls >= 1 || s.stuckMs >= FIGHT_APPROACH_STUCK_MS;
+}
+
 /** A blocker being fought that shows no blow, no health change and no step nearer for this long (ms) is given up on for the step (skipped, the next one is tried). */
 export const FIGHT_BLOCKER_STUCK_MS = 30_000;
 /** At most this many blockers are fought in one step; the next held fight runs on to FIGHT_STUCK_MS. */
@@ -257,6 +278,16 @@ function segmentDist(p: { x: number; y: number }, a: { x: number; y: number }, b
 const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: number } | null =>
   typeof o.bearing === 'number' ? { x: o.dist * Math.sin((o.bearing * Math.PI) / 180), y: o.dist * Math.cos((o.bearing * Math.PI) / 180) } : null;
 
+/** An object is of the fought creature's kind: its class id or its name matches (the test pickBlockers uses to leave the target out). */
+export function isTargetKind(o: Pick<NearObject, 'wcid' | 'name'>, target: { wcid: number; name: string }): boolean {
+  return (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+}
+
+/** The guids of the live creatures of the target's kind among `objects` (not dying, not a corpse): what the approach reading must be about for it to say the TARGET is held off. */
+export function targetGuids(objects: readonly NearObject[], target: { wcid: number; name: string }): Set<number> {
+  return new Set(objects.filter((o) => isTargetKind(o, target) && o.dying !== true && o.kind !== 'corpse').map((o) => o.guid >>> 0));
+}
+
 /**
  * The creatures in the way of a fight, nearest the body first: what the page calls clearable (a live creature that is no player, pet or vendor and is attackable itself),
  * awake or not, that is not of the fought creature's kind (`wcid` or `name`) and not in `skip`, on the body's floor, and either within FIGHT_BLOCKER_BODY_M of the body or within
@@ -265,7 +296,7 @@ const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: numb
  */
 export function pickBlockers(objects: readonly NearObject[], target: { wcid: number; name: string }, skip: ReadonlySet<number>): Blocker[] {
   // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>`), so it stays what it was before blockers, a kill.
-  const isTarget = (o: NearObject): boolean => (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+  const isTarget = (o: NearObject): boolean => isTargetKind(o, target);
   const goal = objects.filter((o) => isTarget(o) && o.dying !== true && o.kind !== 'corpse').sort((a, b) => a.dist - b.dist)[0];
   const end = goal === undefined ? null : framePoint(goal);
   const body = { x: 0, y: 0 };
