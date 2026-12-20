@@ -70,7 +70,8 @@ export interface Target {
 
 export type Action =
   /** A `/test` verb, without the `@test` prefix or `#seq`. `ifMissing`: the executor skips it when `assert item <wcid> [n]` already passes. */
-  | { kind: 'shard'; verb: string; ifMissing?: boolean }
+  /** `mappedReward` (an `assert item` before a step that relies on an NPC's give-reward): the item's give source names the hand-in (`for`), so a miss may be a level/skill gate on the NPC's branch. */
+  | { kind: 'shard'; verb: string; ifMissing?: boolean; mappedReward?: true }
   /**
    * A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack
    * `target`. pickUp: pick up the ground item `target` (by wcid or name); its `fallback` is the exact Phase 1 action (a stamp set or a give ifMissing)
@@ -595,7 +596,7 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
           if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
           else effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
           // The NPC (any of the placed copies the navto may reach) hands back what its Give emote rewards: a later step can need that item.
-          if (base === 'Give') effects.push(...giveRewards(ctx, copies.map((c) => c.wcid)));
+          if (base === 'Give') effects.push(...giveRewards(ctx, copies.map((c) => c.wcid), w.itemWcid));
         } else {
           actions.push(shard(`give ${w.itemWcid}`), shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
           effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
@@ -612,20 +613,36 @@ function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
 const setupOf = (got: Acquired): SetupItem[] => (got.setup === undefined ? [] : [got.setup]);
 const notesOf = (got: Acquired): string[] => got.notes ?? [];
 
+/** An item whose ONLY walkable route is a `give:<npc>`, with the hand-ins the playbook says earn it (`for`) and whether some give source of it names none. */
+interface GiveOnly {
+  wcid: number;
+  /** The items whose hand-in to this NPC earns it (the playbook's `{ kind: 'give', source, for }`). */
+  handed: ReadonlySet<number>;
+  /** A give source of this NPC carries no `for`: which hand-in earns it, if any, is not known. */
+  unmapped: boolean;
+}
+
 /**
- * The items whose ONLY walkable route is a `give:<npc>` from `npc` (one that also drops, spawns or sits in a chest is acquired that way). Cached per playbook:
- * the answer does not depend on the step or on what the pack holds.
+ * The items whose ONLY walkable route is a `give:<npc>` from `npc` (one that also drops, spawns or sits in a chest is acquired that way), each with the hand-ins
+ * the playbook maps to it. Cached per playbook: the answer does not depend on the step or on what the pack holds.
  */
 // Keyed on the playbook object: `pb.items` must not change after the first strict plan of that playbook (the cache would keep the old answer).
-const giveOnlyCache = new WeakMap<Playbook, Map<number, number[]>>();
-function giveOnlyItems(ctx: Ctx, npc: number): number[] {
+const giveOnlyCache = new WeakMap<Playbook, Map<number, GiveOnly[]>>();
+function giveOnlyItems(ctx: Ctx, npc: number): GiveOnly[] {
   let byNpc = giveOnlyCache.get(ctx.pb);
   if (byNpc === undefined) {
     byNpc = new Map();
     const none = { ...ctx, held: () => 0, heldCertain: undefined };
     for (const [wcid, sources] of Object.entries(ctx.pb.items ?? {})) {
       if (!sources.some((x) => x.kind === 'give') || acquire(none, Number(wcid), 1, true).giveOnly !== true) continue;
-      for (const g of new Set(sources.filter((x) => x.kind === 'give' && typeof x.source === 'number').map((x) => x.source as number))) byNpc.set(g, [...(byNpc.get(g) ?? []), Number(wcid)]);
+      const per = new Map<number, { handed: Set<number>; unmapped: boolean }>();
+      for (const x of sources) {
+        if (x.kind !== 'give' || typeof x.source !== 'number') continue;
+        const e = per.get(x.source) ?? { handed: new Set<number>(), unmapped: false };
+        if (typeof x.for === 'number') e.handed.add(x.for); else e.unmapped = true;
+        per.set(x.source, e);
+      }
+      for (const [g, e] of per) byNpc.set(g, [...(byNpc.get(g) ?? []), { wcid: Number(wcid), ...e }]);
     }
     giveOnlyCache.set(ctx.pb, byNpc);
   }
@@ -633,16 +650,22 @@ function giveOnlyItems(ctx: Ctx, npc: number): number[] {
 }
 
 /**
- * Strict: what an NPC hands back for an item given to it. The playbook names an item's givers (`give:<npc>`) but NOT which hand-in earns which item (its
- * `items` give source is `{ source }` only, and a writer is `{ wcid, trigger, itemWcid }`), so the reward is credited only when it cannot be any other: the
- * NPC has exactly ONE give-only item. An NPC that gives several earns none of them here (a later step that needs one stays the give-rule gap, with a note
- * naming the missing mapping). The credit is `assumed`. A hand-in earns it, a talk does not.
+ * Strict: what an NPC hands back for the item `handed` given to it. Two rules, both credit the item as `assumed` (the consumer step asserts it first):
+ *  - MAPPED: the playbook's give source carries `for` (`{ kind: 'give', source: <npc>, for: <handed item> }`, the NPC's Give emote for that item pays it, directly
+ *    or through quest-keyed branch emotes): the item is credited after a hand-in of exactly `handed` to that NPC, and after no other;
+ *  - UNMAPPED (a source with no `for`): which hand-in earns it is not known (a plain `give:<npc>` can be a Use or HeartBeat emote), so it is credited only when it
+ *    cannot be any other item AND the playbook maps nothing else of this NPC: the NPC has exactly ONE give-only item, and it has no `for` source. An NPC with
+ *    several, or with a mapped item beside a plain one, credits no plain item (a later step that needs one stays the give-rule gap, with a note naming the
+ *    missing mapping).
+ * A hand-in earns it, a talk does not.
  */
-function giveRewards(ctx: Ctx, npcs: readonly number[]): Effect[] {
+function giveRewards(ctx: Ctx, npcs: readonly number[], handed: number): Effect[] {
   const out: Effect[] = [];
+  const credit = (wcid: number): void => { if (!out.some((e) => e.kind === 'item' && e.wcid === wcid)) out.push({ kind: 'item', wcid, n: 1, consumed: false, ifMissing: true, assumed: true }); };
   for (const npc of npcs) {
     const items = giveOnlyItems(ctx, npc);
-    if (items.length === 1 && !out.some((e) => e.kind === 'item' && e.wcid === items[0])) out.push({ kind: 'item', wcid: items[0], n: 1, consumed: false, ifMissing: true, assumed: true });
+    for (const i of items) if (i.handed.has(handed)) credit(i.wcid);
+    if (items.length === 1 && items[0].handed.size === 0) credit(items[0].wcid);
   }
   return out;
 }
@@ -685,7 +708,10 @@ interface Acquired {
 function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   if (ctx.held(wcid) >= n) {
     // Held only because a hand-in is ASSUMED to have earned it (`giveRewards`): say so in the plan, so a reward the NPC does not give fails here, by name.
-    if (ctx.heldCertain !== undefined && ctx.heldCertain(wcid) < n) return { actions: [shard(`assert item ${wcid} >=${n}`)], held: true, gap: null };
+    if (ctx.heldCertain !== undefined && ctx.heldCertain(wcid) < n) {
+      const mapped = (ctx.pb.items?.[String(wcid)] ?? []).some((x) => x.kind === 'give' && typeof x.for === 'number');
+      return { actions: [mapped ? { kind: 'shard', verb: `assert item ${wcid} >=${n}`, mappedReward: true } : shard(`assert item ${wcid} >=${n}`)], held: true, gap: null };
+    }
     return { actions: [], held: true, gap: null };
   }
   const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
@@ -730,10 +756,15 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   }
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) {
-    // An NPC that gives several items: the playbook does not say which hand-in earns which, so none is assumed (see `giveRewards`).
-    const several = !scan && typeof giver.source === 'number' && giveOnlyItems(ctx, giver.source).length > 1;
-    const why = several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, giver.source as number).length} such items and the playbook has no hand-in-to-reward mapping, so no hand-in is assumed to earn this one` : '';
-    return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}, and it is not in the pack from an earlier step${why}` };
+    const npc = typeof giver.source === 'number' ? giver.source : null;
+    const mapped = sources.filter((s) => s.kind === 'give' && s.source === giver.source && typeof s.for === 'number').map((s) => s.for as number);
+    const plain = sources.some((s) => s.kind === 'give' && s.source === giver.source && typeof s.for !== 'number');
+    // A mapped item is paid for a named hand-in only: say which, so a plan that never hands it in fails here, by name.
+    const forWhat = mapped.length > 0 && !plain ? ` for a hand-in of ${mapped.map((m) => `item ${m}`).join(' or ')}` : '';
+    // An NPC that gives several items, this one with no hand-in mapping: no plain give is assumed (see `giveRewards`), whether the others are mapped or not.
+    const several = !scan && npc !== null && (mapped.length === 0 || plain) && giveOnlyItems(ctx, npc).length > 1;
+    const why = several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, npc!).length} such items and the playbook has no hand-in-to-reward mapping for this one, so no hand-in is assumed to earn it` : '';
+    return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}${forWhat}, and it is not in the pack from an earlier step${why}` };
   }
   // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
   // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
@@ -911,7 +942,7 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);
       if (got.gap !== null) return leaf('gap', [], [got.gap]);
-      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }, ...giveRewards(ctx, [npc])], setupOf(got));
+      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }, ...giveRewards(ctx, [npc], item)], setupOf(got));
     }
     return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
   }

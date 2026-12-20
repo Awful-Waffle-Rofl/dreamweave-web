@@ -525,8 +525,10 @@ class Attempt implements AttemptApi {
       const r = await this.until(a.verb.trim().split(/\s+/).slice(1), ASSUMED_REWARD_POLL_MS, label);
       this.note(rec, `${describeAction(a)} => ${describeResult(r)}`);
       if (r.status === 'PASS') return;
-      if (r.status === 'ERR') throw new GuideFailure(label, 'runner', `${a.verb}: ${describeResult(r)}`);
-      throw new GuideFailure(label, 'guide-data', `planner assumed npc reward ${reward[1]} after a hand-in; it did not arrive`);
+      // ERR names guide-data or runner by its reason, and a PEND that outlasts the window is env (the quest rows are still loading: no verdict on the assumption).
+      const unanswered = this.notAnswer(label, a.verb, r);
+      if (unanswered !== null) throw unanswered;
+      throw new GuideFailure(label, 'guide-data', `planner assumed npc reward ${reward[1]} after a hand-in; it did not arrive${a.mappedReward === true ? " (may be gated by level/skill on the NPC's branch)" : ''}`);
     }
     if (a.ifMissing) {
       const args = ifMissingAssertArgs(a.verb);
