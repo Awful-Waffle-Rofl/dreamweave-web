@@ -8,10 +8,11 @@ import {
   AttemptMemory, DEFAULT_LIMITS, MAX_LAZY_RERUNS, MAX_LEVEL_A_NODES, MAX_VERIFIER_CALLS, PLAN_WALL_MS, RoutePlanner, VERIFY_AHEAD_M, edgeKey,
   type EdgeCandidate, type EdgeVerdict, type PlanEdge, type PlanGraph, type PlanOutcome, type RoutePlannerOptions,
 } from '../packages/renderer/src/agent/routePlanner.ts';
-import { MISS_COST_S } from '../packages/renderer/src/agent/navCost.ts';
+import { DROP_STEP_OFF_S, MISS_COST_S, dropCost, walkCost } from '../packages/renderer/src/agent/navCost.ts';
+import { dropDamage } from '../packages/renderer/src/agent/jumpPlan.ts';
 import type { NavPoint } from '../packages/renderer/src/agent/navPlanner.ts';
 import { cellPlanGraph, runMpsOf } from '../packages/renderer/src/agent/routePlannerCells.ts';
-import { loadCellGraph, sillClass, sillRise, cellStandPoint, WALK_STEP_UP_M, type CellGraph } from '../packages/renderer/src/agent/cellPath.ts';
+import { doorKey, loadCellGraph, sillClass, sillRise, cellStandPoint, WALK_STEP_UP_M, STAIR_SILL_RISE_M, LEAP_LAND_M, type CellDoor, type CellGraph, type FloorPoly } from '../packages/renderer/src/agent/cellPath.ts';
 import type { JumpStats } from '../packages/renderer/src/agent/jumpCalc.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
@@ -22,7 +23,7 @@ function graph(nodes: Record<string, [number, number, number?]>, edges: Array<[s
   const by = new Map<string, EdgeCandidate[]>();
   for (const [from, e] of edges) by.set(from, [...(by.get(from) ?? []), e]);
   return {
-    start, goal,
+    start, goal, runMps: RUN,
     point: (n): NavPoint => { const p = nodes[n]; return { x: p[0], y: p[1], z: p[2] ?? 0 }; },
     edgesFrom: (n) => by.get(n) ?? [],
   };
@@ -33,7 +34,7 @@ const door = (to: string, costS: number, doorKey: string): EdgeCandidate => ({ k
 const hop = (to: string, base: number, missRisk: number, takeoff: NavPoint, landing: NavPoint, kind: 'jump' | 'leap' = 'jump'): EdgeCandidate =>
   ({ kind, to, costS: base + missRisk * MISS_COST_S, missRisk, jump: { takeoff, landing, mode: 'F-run' } });
 
-const opts = (o: Partial<RoutePlannerOptions> = {}): RoutePlannerOptions => ({ runMps: RUN, ...o });
+const opts = (o: Partial<RoutePlannerOptions> = {}): RoutePlannerOptions => ({ ...o });
 const solve = (g: PlanGraph, o: Partial<RoutePlannerOptions> = {}): PlanOutcome => new RoutePlanner(g, opts(o)).solve();
 const okPlan = (r: PlanOutcome) => { if (r.status !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(r)}`); return r.plan; };
 
@@ -142,6 +143,16 @@ describe('refusals', () => {
     expect(to(9.5, 0, 0, 'FL-run')).not.toBe(base); // another mode
     expect(to(9.5, 0, 0, 'F-run', { x: 10, y: 0, z: 4 })).not.toBe(base); // another floor band
     expect(to(9.5, 0, 0, 'F-run', { x: 9.5, y: 1, z: 1 })).not.toBe(base); // another direction (north, not east)
+    expect(to(9.5, 0, 0, 'F-run', { x: 10.6, y: 0, z: 1 })).not.toBe(base); // the same flight line to another landing (a different doorway)
+    expect(to(9.5, 0, 0, 'F-run', { x: 9.95, y: 0.05, z: 1 })).toBe(base); // within the landing's grid cell
+  });
+
+  it('a walk from the start is keyed by the start POINT (on the 0.3 m grid), so a moved start is a different edge; elsewhere by its nodes', () => {
+    const at = (x: number, y: number): NavPoint => ({ x, y, z: 0 });
+    const k = (x: number, y: number, isStart: boolean): string => edgeKey('walk', isStart ? 'start' : 'N', { to: 'X' }, at(x, y), at(5, 5), isStart);
+    expect(k(1, 1, true)).toBe(k(1.04, 1.04, true));
+    expect(k(1, 1, true)).not.toBe(k(2, 1, true));
+    expect(k(1, 1, false)).toBe(k(2, 1, false));
   });
 
   it('a locked door is world state: the search never goes through it and the verifier never sees it', () => {
@@ -308,9 +319,205 @@ describe('verification depth', () => {
   });
 });
 
-const haveDat = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
+describe('a verdict belongs to one approach (F1)', () => {
+  // S>M door 2.3 s, S>A walk, A>M door 2.05 s (the SAME doorway, so the same door key), M>G walk. The verifier re-costs only S>M, to 30 s.
+  const g = graph(
+    { S: [0, 0], A: [4, 3], M: [8, 0], G: [16, 0] },
+    [['S', door('M', 2.3, '1:2')], ['S', walk('A', 2.5)], ['A', door('M', 2.05, '1:2')], ['M', walk('G', 2.5)]],
+  );
+  it('re-costing the far approach does not price or verify the near one: the answer is S>A>M>G at 7.05 s, and A>M was asked', () => {
+    const asked: string[] = [];
+    const p = okPlan(solve(g, { verify: (e) => { asked.push(`${e.from}>${e.to}`); return e.from === 'S' && e.to === 'M' ? { ok: true, costS: 30 } : { ok: true }; } }));
+    expect(p.legs.map((l) => l.kind)).toEqual(['walk', 'door', 'walk']);
+    expect(p.totalS).toBeCloseTo(7.05, 9);
+    expect(asked).toContain('A>M');
+    expect(p.legs.every((l) => l.verified)).toBe(true);
+  });
+  it('a door refusal is still shared by every approach (the memory key stays the doorway)', () => {
+    const memory = new AttemptMemory();
+    const r = solve(g, { memory, verify: (e) => ({ ok: e.kind !== 'door' }) });
+    expect(r.status).toBe('none'); // both approaches go through the one refused doorway
+    expect(memory.keys()).toEqual(['door:1:2']);
+  });
+});
+
+describe('a refused walk refuses every walk into that node (decision 1)', () => {
+  const g = graph(
+    { S: [0, 0], A: [4, 3], M: [8, 0], B: [4, -3], G: [16, 0] },
+    [['S', walk('M', 2.1)], ['S', walk('A', 2.5)], ['A', walk('M', 2.5)], ['S', walk('B', 2.5)], ['B', walk('M', 2.5)], ['M', walk('G', 2.5)]],
+  );
+  it('one refusal into M closes all three approaches at once: none after one verifier call', () => {
+    const memory = new AttemptMemory();
+    const planner = new RoutePlanner(g, opts({ memory, verify: (e) => ({ ok: e.to !== 'M' }) }));
+    expect(planner.solve()).toEqual({ status: 'none' });
+    expect(planner.verifierCalls).toBe(1);
+    expect(planner.searches).toBe(2);
+    expect(memory.keys()).toEqual(['into:M']);
+  });
+  it('a hop into the same node is its own edge: refusing the walk leaves it', () => {
+    const withHop = graph(
+      { S: [0, 0], M: [8, 0], G: [16, 0] },
+      [['S', walk('M', 2.1)], ['S', hop('M', 3, 0.05, { x: 7.5, y: 0, z: 0 }, { x: 8.5, y: 0, z: 1 })], ['M', walk('G', 2.5)]],
+    );
+    const p = okPlan(solve(withHop, { verify: (e) => ({ ok: e.kind !== 'walk' || e.to !== 'M' }) }));
+    expect(p.legs.map((l) => l.kind)).toEqual(['jump', 'walk']);
+  });
+});
+
+describe('the search is exact and a verifier cannot break its heuristic (F4)', () => {
+  /** A seeded stream (mulberry32). */
+  const rng = (seed: number) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  function randomGraph(seed: number, n: number): { g: PlanGraph; costs: Map<string, number> } {
+    const r = rng(seed);
+    const nodes: Record<string, [number, number]> = { S: [0, 0], G: [60, 40] };
+    for (let i = 0; i < n; i++) nodes[`n${i}`] = [r() * 60, r() * 40];
+    const names = Object.keys(nodes);
+    const edges: Array<[string, EdgeCandidate]> = []; const costs = new Map<string, number>();
+    for (const a of names) for (const b of names) {
+      if (a === b || r() > 0.12) continue;
+      const d = Math.hypot(nodes[a][0] - nodes[b][0], nodes[a][1] - nodes[b][1]);
+      const c = (d / RUN) * (1 + r() * 2) + (r() < 0.2 ? 1.3 : 0); // never under the distance at top speed
+      edges.push([a, walk(b, c)]); costs.set(`${a}>${b}`, c);
+    }
+    return { g: graph(nodes, edges), costs };
+  }
+  function dijkstra(costs: Map<string, number>): number {
+    const dist = new Map<string, number>([['S', 0]]); const done = new Set<string>();
+    for (;;) {
+      let u = '', best = Infinity;
+      for (const [k, v] of dist) if (!done.has(k) && v < best) { best = v; u = k; }
+      if (!u) return Infinity;
+      if (u === 'G') return best;
+      done.add(u);
+      for (const [k, c] of costs) { const [a, b] = k.split('>'); if (a === u && best + c < (dist.get(b) ?? Infinity)) dist.set(b, best + c); }
+    }
+  }
+  it('on 40 random graphs the A* total equals a Dijkstra oracle (ok and none agree)', () => {
+    let reached = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const { g, costs } = randomGraph(seed, 45);
+      const want = dijkstra(costs);
+      const r = solve(g, { limits: { maxNodes: 100000 } });
+      if (want === Infinity) { expect(r.status).toBe('none'); continue; }
+      reached++;
+      expect(okPlan(r).totalS).toBeCloseTo(want, 9);
+    }
+    expect(reached).toBeGreaterThan(20);
+  });
+  it('a re-cost under the distance bound is raised to it, so the heuristic stays admissible', () => {
+    const g = graph({ S: [0, 0], G: [40, 0] }, [['S', walk('G', 10)]]);
+    const p = okPlan(solve(g, { verify: () => ({ ok: true, costS: 0.001 }) }));
+    expect(p.legs[0].costS).toBeCloseTo(40 / RUN, 9);
+  });
+  it('the speed comes from the graph that priced the edges (no second copy to disagree)', () => {
+    const g = graph({ S: [0, 0], G: [40, 0] }, [['S', walk('G', 10)]]);
+    expect(g.runMps).toBe(RUN);
+    expect('runMps' in ({} as RoutePlannerOptions)).toBe(false);
+  });
+});
+
+describe('sillClass thresholds (F6)', () => {
+  it('walk to 0.60 and the 0.01 slack (0.61), steep from 0.62 to 1.01, jump above', () => {
+    expect(WALK_STEP_UP_M).toBe(0.6);
+    expect(STAIR_SILL_RISE_M).toBe(1.01);
+    const c = (r: number) => sillClass(r);
+    expect([c(-2), c(0), c(0.6), c(0.61)]).toEqual(['walk', 'walk', 'walk', 'walk']);
+    expect([c(0.62), c(0.9), c(1.0), c(1.01)]).toEqual(['steep', 'steep', 'steep', 'steep']);
+    expect([c(1.02), c(2.5)]).toEqual(['jump', 'jump']);
+  });
+});
+
+// ---- a hand-built CellGraph: runs in CI with no dats ----
+const LB = 0x01C60000;
+const X = LB | 0x100, Y = LB | 0x101, Z = LB | 0x102;
+const rect = (x0: number, y0: number, x1: number, y1: number, z: number): FloorPoly => ({
+  pts: [{ x: x0, y: y0, z }, { x: x1, y: y0, z }, { x: x1, y: y1, z }, { x: x0, y: y1, z }], n: { x: 0, y: 0, z: 1 }, d: z });
+const doorPair = (a: number, b: number, d: Omit<CellDoor, 'a' | 'b'>): [CellDoor, CellDoor] => [{ a, b, ...d }, { a: b, b: a, ...d }];
+const cellGraph = (doors: Array<[CellDoor, CellDoor]>, extra: Partial<CellGraph> = {}): CellGraph => {
+  const m = new Map<number, CellDoor[]>();
+  for (const [p, q] of doors) { m.set(p.a, [...(m.get(p.a) ?? []), p]); m.set(q.a, [...(m.get(q.a) ?? []), q]); }
+  return { landblock: LB, doors: m, ...extra };
+};
 const STRONG: JumpStats = { jumpSkill: 300, runRate: 1.8, burden: 0.5, chargeSeconds: 1 };
 const WEAK: JumpStats = { jumpSkill: 10, runRate: 1.0, burden: 0.5, chargeSeconds: 1 };
+const planOver = (cg: CellGraph, fc: number, from: NavPoint, tc: number, to: NavPoint, stats: JumpStats, o: Partial<Parameters<typeof cellPlanGraph>[5]> = {}, ro: Partial<RoutePlannerOptions> = {}) =>
+  new RoutePlanner(cellPlanGraph(cg, fc, from, tc, to, { stats: { jump: stats, maxHealth: 100 }, ...o }), ro);
+const contiguous = (legs: Array<{ from: NavPoint; to: NavPoint }>): void => { for (let i = 1; i < legs.length; i++) expect(legs[i].from).toEqual(legs[i - 1].to); };
+
+describe('cellPlanGraph on a hand-built CellGraph (no dats)', () => {
+  /** A wall doorway at x = 5 between X (floor 0, x 0..5) and Y (floor `rise`, x 5..10). */
+  const sillGraph = (rise: number): CellGraph => cellGraph(
+    [doorPair(X, Y, { at: { x: 5, y: 0, z: rise + 1.5 }, normal: { x: 1, y: 0, z: 0 }, bottom: rise, height: 3 })],
+    { centers: new Map([[X, { x: 2.5, y: 0, z: 1 }], [Y, { x: 7.5, y: 0, z: rise + 1 }]]), floors: new Map([[X, [rect(0, -5, 5, 5, 0)]], [Y, [rect(5, -5, 10, 5, rise)]]]) });
+  const from = { x: 2.5, y: 0, z: 0 };
+  /** The probe's verdict: a body does not walk up the sill (the walk out of the start into the doorway). */
+  const refuseWalkUp = (e: PlanEdge): EdgeVerdict => ({ ok: !(e.kind === 'walk' && e.from === 'start') });
+
+  it('a 0.9 m sill is steep: priced as a walk, and once the walk is refused the hop lands a stride past the doorway', () => {
+    const cg = sillGraph(0.9);
+    expect(sillRise(cg, cg.doors.get(X)![0], X)!.rise).toBeCloseTo(0.9, 9);
+    const p0 = okPlan(planOver(cg, X, from, Y, { x: 7.5, y: 0, z: 0.9 }, STRONG).solve());
+    expect(p0.legs.map((l) => l.kind)).toEqual(['walk', 'walk']);
+    const p = okPlan(planOver(cg, X, from, Y, { x: 7.5, y: 0, z: 0.9 }, STRONG, {}, { verify: refuseWalkUp }).solve());
+    expect(p.legs.map((l) => l.kind)).toEqual(['jump', 'walk']);
+    expect(p.legs[0].to).toEqual({ x: 5.5, y: 0, z: 0.9 }); // the landing (SILL_PROBE_M past the doorway), not the doorway centre
+    contiguous(p.legs);
+  });
+
+  it('a 1.5 m sill is a jump: no walk edge at all; a character who cannot reach it has no edge (none)', () => {
+    const cg = sillGraph(1.5);
+    const to = { x: 7.5, y: 0, z: 1.5 };
+    const strong = okPlan(planOver(cg, X, from, Y, to, STRONG).solve());
+    expect(strong.legs.map((l) => l.kind)).toEqual(['jump', 'walk']);
+    expect(planOver(cg, X, from, Y, to, WEAK).solve()).toEqual({ status: 'none' });
+  });
+
+  it('a door with a Use target on a steep sill is a door edge only (no hop), and a locked one (doorKey) is no way', () => {
+    const cg = sillGraph(0.9);
+    const to = { x: 7.5, y: 0, z: 0.9 };
+    const seen: string[] = [];
+    const doorGuidAt = (_p: unknown, key: string): number | undefined => { seen.push(key); return key === doorKey(X, Y) ? 4242 : undefined; };
+    const p = okPlan(planOver(cg, X, from, Y, to, STRONG, { doorGuidAt }).solve());
+    expect(seen).toContain(doorKey(X, Y));
+    expect(p.legs[0]).toMatchObject({ kind: 'door', doorGuid: 4242 });
+    expect(p.legs.some((l) => l.kind === 'jump')).toBe(false);
+    const locked = new Set([doorKey(X, Y)]);
+    expect(planOver(cg, X, from, Y, to, STRONG, { doorGuidAt }, { lockedDoors: locked }).solve()).toEqual({ status: 'none' });
+    expect(doorKey(Y, X)).toBe(`${X}:${Y}`); // smaller id first, whichever way round
+  });
+
+  it('a fall through a floor opening is a drop leg priced as walk + step-off + fall, ending where the body lands; too high is no edge', () => {
+    const hole = (z: number) => cellGraph([doorPair(X, Y, { at: { x: 0, y: 0, z }, normal: { x: 0, y: 0, z: 1 }, below: Y, climb: false, landing: 0, landingCell: Y })]);
+    const stats = { jump: STRONG, maxHealth: 100 };
+    const p = okPlan(planOver(hole(5), X, { x: -3, y: 0, z: 5 }, Y, { x: 0, y: 0, z: 0 }, STRONG).solve());
+    expect(p.legs.map((l) => l.kind)).toEqual(['drop', 'walk']);
+    const runMps = cellPlanGraph(hole(5), X, { x: 0, y: 0, z: 5 }, Y, { x: 0, y: 0, z: 0 }, { stats }).runMps;
+    expect(p.legs[0].costS).toBeCloseTo(walkCost(3, runMps) + dropCost({ stepOffS: DROP_STEP_OFF_S, heightM: 5, pMiss: 0, damage: dropDamage(5), maxHealth: 100 }), 9);
+    expect(p.legs[0].to).toEqual({ x: 0, y: 0, z: 0 });
+    contiguous(p.legs);
+    expect(dropDamage(40)).toBeGreaterThan(25);
+    expect(planOver(hole(40), X, { x: -3, y: 0, z: 40 }, Y, { x: 0, y: 0, z: 0 }, STRONG).solve()).toEqual({ status: 'none' });
+  });
+
+  it('a leap across an air cell ends LEAP_LAND_M past the far lip (F3), the next leg starts there, and a weak jumper has no edge', () => {
+    // A (X) | air cell (Y) | B (Z): wall doorways at x = 0 and x = 4, a 4 m gap.
+    const cg = cellGraph(
+      [doorPair(X, Y, { at: { x: 0, y: 0, z: 1.5 }, normal: { x: 1, y: 0, z: 0 }, bottom: 0, height: 3 }), doorPair(Y, Z, { at: { x: 4, y: 0, z: 1.5 }, normal: { x: 1, y: 0, z: 0 }, bottom: 0, height: 3 })],
+      { airCells: new Set([Y]) });
+    const o = { jumpAcross: 6 };
+    const p = okPlan(planOver(cg, X, { x: -2, y: 0, z: 0 }, Z, { x: 7, y: 0, z: 0 }, STRONG, o).solve());
+    expect(p.legs.map((l) => l.kind)).toEqual(['walk', 'leap', 'walk']);
+    expect(p.legs[1].from).toEqual({ x: 0, y: 0, z: 0 });
+    expect(p.legs[1].to.x).toBeCloseTo(4 + LEAP_LAND_M, 9);
+    expect(p.legs[1].to.y).toBeCloseTo(0, 9);
+    contiguous(p.legs);
+    expect(planOver(cg, X, { x: -2, y: 0, z: 0 }, Z, { x: 7, y: 0, z: 0 }, WEAK, o).solve()).toEqual({ status: 'none' });
+    expect(planOver(cg, X, { x: -2, y: 0, z: 0 }, Z, { x: 7, y: 0, z: 0 }, STRONG, {}).solve()).toEqual({ status: 'none' }); // no jumpAcross: no leaps
+  });
+});
+
+
+const haveDat = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
 /** The two ledge pairs of 0x01C6: a 0.9 m sill between two cells, up from the first to the second (found by reading its doorways, 2026-12-20). */
 const LEDGES: Array<[number, number]> = [[0x01C6017B, 0x01C601DA], [0x01C6019C, 0x01C601F0]];
 
@@ -329,7 +536,7 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
 
   const plan = (fc: number, tc: number, stats: JumpStats, verify?: RoutePlannerOptions['verify'], memory?: AttemptMemory) => {
     const from = cellStandPoint(g, fc)!, to = cellStandPoint(g, tc)!;
-    const pl = new RoutePlanner(cellPlanGraph(g, fc, from, tc, to, { stats: { jump: stats, maxHealth: 100 } }), { runMps: runMpsOf(stats), verify, memory });
+    const pl = new RoutePlanner(cellPlanGraph(g, fc, from, tc, to, { stats: { jump: stats, maxHealth: 100 } }), { verify, memory });
     return { pl, r: pl.solve() };
   };
   /** The collision probe's verdict on a ledge: a body does not walk up 0.9 m. */
@@ -363,11 +570,11 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
       expect(p.legs[0].damage).toBe(0);
       expect(p.legs.every((l) => l.verified)).toBe(true);
       for (let i = 1; i < p.legs.length; i++) expect(p.legs[i].from).toEqual(p.legs[i - 1].to);
-      expect(memory.keys().some((k) => k.startsWith('walk:'))).toBe(true);
-      // Every other way into the ledge's doorway is a separate edge, refused one by one (an edge's key is its two nodes).
-      expect(memory.keys().every((k) => k.startsWith('walk:'))).toBe(true);
-      expect(pl.searches).toBeGreaterThanOrEqual(2);
-      expect(pl.searches).toBeLessThan(DEFAULT_LIMITS.maxReruns);
+      expect(memory.keys().some((k) => k.startsWith('into:'))).toBe(true);
+      // A refused walk refuses every approach to the doorway at once: one refusal, one re-run, however many ways lead in.
+      expect(memory.keys().every((k) => k.startsWith('into:'))).toBe(true);
+      expect(memory.size).toBe(1);
+      expect(pl.searches).toBe(2);
       // And back down: no jump, the step down is walked.
       expect(okPlan(plan(hi, lo, STRONG, noWalkUpTheLedge).r).legs.map((l) => l.kind)).toEqual(['walk', 'walk']);
     }
@@ -385,6 +592,15 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
     expect(memory.keys().some((k) => k.startsWith('jump:'))).toBe(true);
   });
 
+  it('a locked doorway keyed by cellPath.doorKey is no way on the real graph either, and unlocked it is a door leg', () => {
+    const [lo, hi] = LEDGES[0];
+    const from = cellStandPoint(g, lo)!, to = cellStandPoint(g, hi)!;
+    const doorGuidAt = (_p: unknown, key: string): number | undefined => (key === doorKey(lo, hi) ? 99 : undefined);
+    const mk = (lockedDoors?: ReadonlySet<string>) => new RoutePlanner(cellPlanGraph(g, lo, from, hi, to, { stats: { jump: STRONG, maxHealth: 100 }, doorGuidAt }), { lockedDoors });
+    expect(mk(new Set([doorKey(lo, hi)])).solve()).toEqual({ status: 'none' });
+    expect(okPlan(mk().solve()).legs[0]).toMatchObject({ kind: 'door', doorGuid: 99 });
+  });
+
   it('planning between many cells of the landblock ends in a plan or a proven none, never a cutoff, and slicing gives the same answer', () => {
     const cells = [...g.doors.keys()].filter((c) => cellStandPoint(g, c)).sort((a, b) => a - b).filter((_, i) => i % 19 === 0);
     let planned = 0, none = 0, sliced = 0;
@@ -400,7 +616,7 @@ describe.skipIf(!haveDat)('the real dungeon 0x01C6 (cellPlanGraph over its cell 
       if (sliced >= 6) continue;
       sliced++;
       const from = cellStandPoint(g, fc)!, to = cellStandPoint(g, tc)!;
-      const pl = new RoutePlanner(cellPlanGraph(g, fc, from, tc, to, { stats: { jump: STRONG, maxHealth: 100 } }), { runMps: runMpsOf(STRONG) });
+      const pl = new RoutePlanner(cellPlanGraph(g, fc, from, tc, to, { stats: { jump: STRONG, maxHealth: 100 } }), {});
       let t = 0, out: PlanOutcome | null = null;
       for (let i = 0; i < 5000 && !out; i++) out = pl.step(2, () => (t += 0.25));
       expect(out).toEqual(r);

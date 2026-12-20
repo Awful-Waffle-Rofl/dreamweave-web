@@ -669,6 +669,12 @@ export function sillClass(rise: number): 'walk' | 'steep' | 'jump' {
   return rise <= WALK_STEP_UP_M + 0.01 ? 'walk' : rise <= STAIR_SILL_RISE_M ? 'steep' : 'jump';
 }
 
+/**
+ * A doorway's node key in the door net: its two cells, the smaller id first, `${a}:${b}` (the two cells' copies of one doorway share it).
+ * It is also the key a caller puts in the route planner's `lockedDoors` set.
+ */
+export const doorKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
+
 /** One edge out of a node of the door net: to door node `to`, through cell `cell`; `leap` is the gap's width when it is a leap across an air cell. */
 export interface DoorEdge { to: string; cell: number; leap?: number }
 /**
@@ -691,7 +697,7 @@ export interface DoorNet {
 export function buildDoorNet(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, avoid: Vec3[], bodySized: boolean, opts: RouteOptions = {}): DoorNet {
   const maxDrop = opts.maxDrop ?? Infinity;
   fromCell >>>= 0; toCell >>>= 0;
-  const key = (d: CellDoor): string => (d.a < d.b ? `${d.a}:${d.b}` : `${d.b}:${d.a}`);
+  const key = (d: CellDoor): string => doorKey(d.a, d.b);
   // Node positions: average both sides' centroid copies (they coincide up to float error).
   const pos = new Map<string, RoutePoint>();
   const door = new Map<string, CellDoor>();

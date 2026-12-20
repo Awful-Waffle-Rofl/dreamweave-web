@@ -15,6 +15,12 @@
  * CellGraph), the verifier, the locked doors, the attempt memory and the clock. It reads no host, no DOM and no timer, and
  * `step(budgetMs, now)` runs in slices so a frame can afford it.
  *
+ * WIRING PRECONDITION (the step that wires walkTo to this): a steep sill (cellPath.sillClass 'steep', 0.6 to 1.01 m up) keeps its WALK edge
+ * priced as a plain walk beside the hop, so the verifier MUST refuse a walk up such a sill, or the plan climbs it on foot. Beyond the
+ * verified window, and with no verifier at all, such a doorway is planned as a walk. The planner does not know the rule; the verifier owns it.
+ * Likewise a hop up a sill is priced with no ceiling or far-limit check (no `headroom`/`maxDistance` to solveJump): the verifier does that
+ * check against the real collision.
+ *
  * Knowledge rules (owner, 2026-12-20): a refusal lives in the AttemptMemory of ONE attempt (one action on one target) and is
  * thrown away with it; nothing crosses attempts. A locked door the server reported is world state, not memory: it comes in
  * as `lockedDoors`.
@@ -52,7 +58,7 @@ export interface EdgeCandidate {
   /** The chance this edge fails (the miss term of costS). */
   missRisk?: number;
   damage?: number;
-  /** A door leg: the doorway's key (a<b) and the Use target. */
+  /** A door leg: the doorway's key (cellPath.doorKey for a CellGraph) and the Use target. */
   doorKey?: string;
   doorGuid?: number;
   jump?: EdgeJump;
@@ -62,6 +68,11 @@ export interface EdgeCandidate {
 export interface PlanGraph {
   start: string;
   goal: string;
+  /**
+   * The fastest the body covers ground, m/s: the search's heuristic speed and the floor of any re-cost (no edge is cheaper than its
+   * horizontal distance over this). The graph that priced the edges supplies it, so the two cannot disagree.
+   */
+  runMps: number;
   point(node: string): NavPoint;
   edgesFrom(node: string): EdgeCandidate[];
 }
@@ -87,18 +98,23 @@ export class AttemptMemory {
 }
 
 const sector8 = (dx: number, dy: number): number => (((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8);
+const grid = (v: number): number => Math.round(v / TAKEOFF_GRID_M);
 
 /**
- * The AttemptMemory key of an edge: a door by its doorway (`a<b`: refused both ways), a jump, drop or leap by its take-off
- * (to TAKEOFF_GRID_M), the 8-sector direction of the flight, the landing's floor band (2 m of height) and the mode, a walk by its nodes.
+ * The AttemptMemory key of an edge: a door by its doorway (refused both ways, from every approach), a jump, drop or leap by its take-off
+ * (to TAKEOFF_GRID_M), the 8-sector direction of the flight, the landing (same grid and floor band of 2 m of height) and the mode, a walk by its
+ * nodes (from the start node: the start POINT on the grid, since the start moves between re-plans of one attempt).
+ * A refused WALK is remembered more widely than its key: see `into:` in RoutePlanner.
  */
-export function edgeKey(kind: EdgeKind, from: string, c: Pick<EdgeCandidate, 'to' | 'doorKey' | 'jump'>, fromPt: NavPoint, toPt: NavPoint): string {
+export function edgeKey(kind: EdgeKind, from: string, c: Pick<EdgeCandidate, 'to' | 'doorKey' | 'jump'>, fromPt: NavPoint, toPt: NavPoint, isStart = false): string {
   if (c.doorKey !== undefined) return `door:${c.doorKey}`;
-  if (kind === 'walk' || kind === 'door') return `walk:${from}>${c.to}`;
+  if (kind === 'walk' || kind === 'door') return isStart ? `walk:@${grid(fromPt.x)},${grid(fromPt.y)}>${c.to}` : `walk:${from}>${c.to}`;
   const t = c.jump?.takeoff ?? fromPt, l = c.jump?.landing ?? toPt;
-  const gx = Math.round(t.x / TAKEOFF_GRID_M), gy = Math.round(t.y / TAKEOFF_GRID_M);
-  return `${kind}:${gx},${gy}:${sector8(l.x - t.x, l.y - t.y)}:${Math.floor(l.z / 2)}:${c.jump?.mode ?? kind}`;
+  return `${kind}:${grid(t.x)},${grid(t.y)}:${sector8(l.x - t.x, l.y - t.y)}>${grid(l.x)},${grid(l.y)}:${Math.floor(l.z / 2)}:${c.jump?.mode ?? kind}`;
 }
+
+/** The memory key of "no walk into this node": a refused walk refuses every approach to its destination, for the attempt. */
+export const intoKey = (node: string): string => `into:${node}`;
 
 export interface PlannerLimits { maxNodes: number; maxReruns: number; maxVerifierCalls: number; wallMs: number; verifyAheadM: number }
 export const DEFAULT_LIMITS: Readonly<PlannerLimits> = Object.freeze({
@@ -110,10 +126,11 @@ export interface RoutePlannerOptions {
   verify?: (edge: PlanEdge) => EdgeVerdict;
   /** This attempt's refusals. Absent: a fresh, empty one. */
   memory?: AttemptMemory;
-  /** Doorway keys (a<b) the server reported locked: world state, so they outlive an attempt (the caller owns the set). */
+  /**
+   * Doorway keys the server reported locked: world state, so they outlive an attempt (the caller owns the set). For a CellGraph the key is
+   * `${a}:${b}` of the two cells with the smaller id first: build it with cellPath.doorKey(a, b). A fake graph names its own keys.
+   */
   lockedDoors?: ReadonlySet<string>;
-  /** The fastest the body covers ground, m/s: the search's heuristic speed. */
-  runMps: number;
   target?: RoutePlan['target'];
   epoch?: number;
   limits?: Partial<PlannerLimits>;
@@ -195,14 +212,20 @@ export class RoutePlanner {
       const fromPt = this.graph.point(node);
       list = this.graph.edgesFrom(node).map((c): PlanEdge => {
         const toPt = this.graph.point(c.to);
-        return { ...c, from: node, fromPt, toPt, key: edgeKey(c.kind, node, c, fromPt, toPt) };
+        return { ...c, from: node, fromPt, toPt, key: edgeKey(c.kind, node, c, fromPt, toPt, node === this.graph.start) };
       });
       this.cache.set(node, list);
     }
     return list;
   }
 
-  private costOf(e: PlanEdge): number { return this.verdicts.get(e.key)?.costS ?? e.costS; }
+  /**
+   * The verdict cache key: a cost and a verified mark belong to ONE approach (its from-node), though a door's or hop's memory key is
+   * shared by every approach to it (an approach from further away walks further).
+   */
+  private vk(e: PlanEdge): string { return `${e.from}|${e.key}`; }
+
+  private costOf(e: PlanEdge): number { return this.verdicts.get(this.vk(e))?.costS ?? e.costS; }
 
   private idOf(name: string): number {
     let id = this.ids.get(name);
@@ -212,7 +235,7 @@ export class RoutePlanner {
 
   private h(name: string): number {
     const p = this.graph.point(name), q = this.graph.point(this.graph.goal);
-    return Math.hypot(q.x - p.x, q.y - p.y) / this.o.runMps;
+    return Math.hypot(q.x - p.x, q.y - p.y) / this.graph.runMps;
   }
 
   private beginSearch(): void {
@@ -237,7 +260,7 @@ export class RoutePlanner {
     if (++this.expanded > this.lim.maxNodes) { this.finish({ status: 'cutoff', why: 'nodes' }); return; }
     for (const e of this.edgesOf(name)) {
       if (e.doorKey !== undefined && this.locked.has(e.doorKey)) continue;
-      if (this.memory.has(e.key)) continue;
+      if (this.memory.has(e.key) || (e.kind === 'walk' && this.memory.has(intoKey(e.to)))) continue;
       const c = this.costOf(e);
       if (!Number.isFinite(c)) continue;
       const tid = this.idOf(e.to);
@@ -270,7 +293,7 @@ export class RoutePlanner {
   /** One verifier call, or the end of the pass. */
   private verifyUnit(): void {
     // Edges already verified (an earlier pass) are skipped; the pass ends at the horizon.
-    while (this.vIdx < this.path.length && this.startCum[this.vIdx] < this.horizon && this.verdicts.has(this.path[this.vIdx].key)) this.vIdx++;
+    while (this.vIdx < this.path.length && this.startCum[this.vIdx] < this.horizon && this.verdicts.has(this.vk(this.path[this.vIdx]))) this.vIdx++;
     if (this.vIdx < this.path.length && this.startCum[this.vIdx] >= this.horizon) this.vIdx = this.path.length;
     if (this.vIdx >= this.path.length) {
       if (!this.changed) { this.finish({ status: 'ok', plan: this.buildPlan() }); return; }
@@ -281,11 +304,13 @@ export class RoutePlanner {
     const e = this.path[this.vIdx];
     this.verifierCalls++;
     const v: EdgeVerdict = this.o.verify ? this.o.verify(e) : { ok: true };
-    if (!v.ok) { this.memory.refuse(e.key); this.rerun(); return; }
+    if (!v.ok) { this.memory.refuse(e.kind === 'walk' ? intoKey(e.to) : e.key); this.rerun(); return; }
     const base = e.costS - (e.missRisk ?? 0) * MISS_COST_S;
     const missRisk = v.pHit !== undefined ? Math.min(1, Math.max(0, 1 - v.pHit)) : e.missRisk;
-    const costS = v.costS ?? (v.pHit !== undefined ? base + (missRisk ?? 0) * MISS_COST_S : e.costS);
-    this.verdicts.set(e.key, { costS, spec: v.spec, path: v.path, missRisk });
+    // No edge is cheaper than its distance at top speed, whatever the verifier says: the search's heuristic needs that.
+    const floorS = Math.hypot(e.toPt.x - e.fromPt.x, e.toPt.y - e.fromPt.y) / this.graph.runMps;
+    const costS = Math.max(floorS, v.costS ?? (v.pHit !== undefined ? base + (missRisk ?? 0) * MISS_COST_S : e.costS));
+    this.verdicts.set(this.vk(e), { costS, spec: v.spec, path: v.path, missRisk });
     if (Math.abs(costS - e.costS) > 1e-9) this.changed = true;
     this.vIdx++;
   }
@@ -297,7 +322,7 @@ export class RoutePlanner {
 
   private buildPlan(): RoutePlan {
     const legs: PlanLeg[] = this.path.map((e): PlanLeg => {
-      const v = this.verdicts.get(e.key);
+      const v = this.verdicts.get(this.vk(e));
       const leg: PlanLeg = { kind: e.kind, from: e.fromPt, to: e.toPt, costS: this.costOf(e), verified: v !== undefined };
       if (v?.spec) leg.jump = v.spec;
       if (v?.path) leg.path = v.path;
