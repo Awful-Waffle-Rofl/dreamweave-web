@@ -42,7 +42,7 @@ describe('wallSeg: a steep polygon seen from above', () => {
  *   goal room G (centre (14, 20), floor 5): its only door EG at x 12, onto a terrace 5 m up, 24 m off the gate's axis. No door joins G to A or B.
  * The front wall at y -1 runs from x -40 to 40 with the gate's 3 m gap, so a body at x 10 south of it cannot walk to the terrace within the planner's box. `joined`: a door from the gate cell A into the goal room G as well.
  */
-function castle(withWalls: boolean, joined = false, o: { contacts?: boolean; tunnel?: boolean; extraWalls?: WallSeg[]; contactAt?: { x: number; y: number; z: number }; raised?: number } = {}): CellGraph {
+function castle(withWalls: boolean, joined = false, o: { contacts?: boolean; tunnel?: boolean; extraWalls?: WallSeg[]; contactAt?: { x: number; y: number; z: number }; raised?: number; terrain?: boolean } = {}): CellGraph {
   const A = 0x12340100, B = 0x12340101, G = 0x12340102;
   // tunnel: the gate house is ONE cell, an arch on each side (A's inner arch EB, no B).
   const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }, extra: Partial<CellDoor> = {}): CellDoor =>
@@ -72,6 +72,7 @@ function castle(withWalls: boolean, joined = false, o: { contacts?: boolean; tun
       { x0: -12.5, y0: -1, x1: 40, y1: -1, zMin: 0, zMax: 4 },
       ...(o.extraWalls ?? []),
     ] } : {}),
+    ...(o.terrain ? { terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 } } : {}),
     complete: true,
   };
 }
@@ -360,6 +361,39 @@ describe('the kept answers are not shared across a wall, and a start off the lan
   });
 });
 
+describe('a start off the landblock stands on the ground: a raised doorstep at the other end does not lift the band', () => {
+  const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
+  const flat = { heights: new Array(81).fill(0), bx: 0, by: 0 };
+  it('a ground wall between an off-block start and a doorstep 8 m up still blocks the line', () => {
+    const g: CellGraph = { landblock: 0x12340000, doors: new Map(), complete: true, terrain: flat, walls: [{ x0: -50, y0: 20, x1: 50, y1: 20, zMin: 0, zMax: 4 }] };
+    expect(outdoorBlocked(g, v(10, -40, 0), v(10, 60, 8))).toBe(true);
+    // Control: the same start in the block (y 5): the same answer, so the off-block end is read as the in-block one would be.
+    expect(outdoorBlocked(g, v(10, 5, 0), v(10, 60, 8))).toBe(true);
+  });
+  it('the route from an off-block start to a raised terrace doorway (no stair foot known) still goes in by the gate, with terrain in the graph', () => {
+    const r = findRouteViaOutside(castle(true, false, { terrain: true, contacts: false }), 0x12340001, v(10, -30, 0), 0x12340102, v(14, 18, 5))!;
+    expect(near(r[0], -14, -1.5)).toBe(true);
+    expect(r.some((p) => near(p, 10.5, 18))).toBe(true);
+  });
+});
+
+describe('one meter for all the passes of a route, and a ceiling the walls-aware route fits under', () => {
+  it('a goal behind a low door (the first pass, body-sized openings only, finds nothing) from a start beside a wall (nothing kept): all passes together stay within the ceiling', () => {
+    const X = 0x12340300, Z = 0x12340302;
+    const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }, extra: Partial<CellDoor> = {}): CellDoor => ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true, ...extra });
+    const walls: WallSeg[] = [{ x0: -297, y0: -1, x1: 400, y1: -1, zMin: 0, zMax: 4 }, { x0: -400, y0: -1, x1: -303, y1: -1, zMin: 0, zMax: 4 }];
+    const north: CellDoor[] = [];
+    for (let i = 0; i < 100; i++) north.push(door(X, 0xFFFF, v(i, 12, 1.5), v(0, 1, 0)));
+    const low = (a: number, b: number) => door(a, b, v(30, 40, 0.8), v(0, 1, 0), { height: 0.8, bottom: 0 });
+    const g: CellGraph = { landblock: 0x12340000, complete: true, walls, doors: new Map([[X, [...north, low(X, Z)]], [Z, [low(Z, X)]]]), centers: new Map([[X, v(30, 30)], [Z, v(30, 50)]]) };
+    walkStats.expanded = 0;
+    const r = findRouteViaOutside(g, 0x12340001, v(0, -3, 0), Z, v(30, 50, 1.5));
+    expect(r).not.toBeNull();
+    expect(walkStats.expanded).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+    expect(walkStats.expanded).toBeGreaterThan(VIA_WALK_BUDGET - 400);
+  });
+});
+
 describe('the wall band follows the ground', () => {
   // A hillside rising 0.5 m per m east; a wall at x 20 stands on the ground there (zMin 10, zMax 14), 2 m of it above the body's reach from the lower end's height.
   const hill = { heights: Array.from({ length: 81 }, (_, i) => 12 * Math.floor(i / 9)), bx: 0, by: 0 };
@@ -413,6 +447,87 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     expect(doorwayOpenFrom(g, gate, drop)).toBe(true);
     expect(doorwayOpenFrom(g, terrace, drop)).toBe(false);
   });
+
+  // Where each of the castle's 61 rooms' route from the run-10 drop starts (landblock frame, x y to 0.1 m) and its point count, as planned at 349068ef
+  // (the first head that handled this castle completely): the gate house's doorways (87, 0.5), (94.5, 12.3) and so on, never an aim straight at a doorway behind
+  // the front wall. Taken from that head's own routes.
+  const GOLDEN: Array<[number, [number, number] | null, number?]> = [
+  [0xdf610100, [87.0, 0.5], 10],
+  [0xdf610101, [87.0, 0.5], 15],
+  [0xdf610102, [87.0, 0.5], 13],
+  [0xdf610103, [87.0, 0.5], 14],
+  [0xdf610104, [75.9, 3.5], 12],
+  [0xdf610105, [87.0, 0.5], 11],
+  [0xdf610106, [87.0, 0.5], 9],
+  [0xdf610107, [87.0, 0.5], 9],
+  [0xdf610108, [87.0, 0.5], 13],
+  [0xdf610109, [87.0, 0.5], 12],
+  [0xdf61010a, [87.0, 0.5], 12],
+  [0xdf61010b, [80.6, 25.2], 1],
+  [0xdf61010c, [87.0, 0.5], 12],
+  [0xdf61010d, [87.0, 0.5], 11],
+  [0xdf61010e, [87.0, 0.5], 11],
+  [0xdf61010f, [87.0, 0.5], 14],
+  [0xdf610110, [94.5, 12.3], 9],
+  [0xdf610111, [94.5, 12.3], 10],
+  [0xdf610112, [94.5, 12.3], 11],
+  [0xdf610113, [94.5, 12.3], 5],
+  [0xdf610114, [94.5, 12.3], 4],
+  [0xdf610115, [94.5, 12.3], 3],
+  [0xdf610116, [87.0, 0.5], 10],
+  [0xdf610117, [87.0, 0.5], 10],
+  [0xdf610118, [87.0, 0.5], 9],
+  [0xdf610119, [87.0, 0.5], 9],
+  [0xdf61011a, [84.3, 3.7], 1],
+  [0xdf61011b, [87.0, 0.5], 12],
+  [0xdf61011c, [87.0, 0.5], 5],
+  [0xdf61011d, [87.0, 0.5], 4],
+  [0xdf61011e, [87.0, 0.5], 12],
+  [0xdf61011f, [87.0, 0.5], 5],
+  [0xdf610120, [87.0, 0.5], 10],
+  [0xdf610121, [87.0, 0.5], 13],
+  [0xdf610122, [87.0, 0.5], 14],
+  [0xdf610123, [87.0, 0.5], 3],
+  [0xdf610124, [70.5, 12.3], 3],
+  [0xdf610125, [87.0, 0.5], 11],
+  [0xdf610126, [87.0, 0.5], 12],
+  [0xdf610127, [87.0, 0.5], 9],
+  [0xdf610128, null],
+  [0xdf610129, [87.0, 0.5], 10],
+  [0xdf61012a, [73.5, 12.3], 3],
+  [0xdf61012b, [73.5, 12.3], 4],
+  [0xdf61012c, [73.5, 12.3], 5],
+  [0xdf61012d, [58.6, 10.6], 1],
+  [0xdf61012e, [87.0, 0.5], 9],
+  [0xdf61012f, null],
+  [0xdf610130, [60.3, 22.5], 3],
+  [0xdf610131, [60.3, 22.5], 4],
+  [0xdf610132, [73.5, 35.7], 3],
+  [0xdf610133, [80.0, 84.0], 4],
+  [0xdf610134, [80.0, 84.0], 3],
+  [0xdf610135, [80.0, 84.0], 5],
+  [0xdf610136, [80.0, 84.0], 6],
+  [0xdf610137, [80.0, 84.0], 6],
+  [0xdf610138, [60.0, 56.0], 4],
+  [0xdf610139, [60.0, 56.0], 3],
+  [0xdf61013a, [60.0, 56.0], 5],
+  [0xdf61013b, [60.0, 56.0], 6],
+  [0xdf61013c, [60.0, 56.0], 6]
+  ];
+  it('every one of the 61 rooms is planned from the run-10 drop as at 349068ef: the same first aim and the same number of points (the ceiling is not hit on the way)', () => {
+    expect(GOLDEN.length).toBe(61);
+    const bad: string[] = [];
+    for (const [cell, aim, count] of GOLDEN) {
+      const goal = g.centers!.get(cell)!;
+      walkStats.expanded = 0;
+      const r = findRouteViaOutside({ ...g }, 0xdf610001, drop, cell, goal, { maxDrop: 12, jumpAcross: 3 });
+      const got = r ? `${r[0].x.toFixed(1)},${r[0].y.toFixed(1)}/${r.length}` : 'null';
+      const want = aim ? `${aim[0].toFixed(1)},${aim[1].toFixed(1)}/${count}` : 'null';
+      if (got !== want) bad.push(`0x${cell.toString(16)}: ${got}, wanted ${want}`);
+      expect(walkStats.expanded).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+    }
+    expect(bad).toEqual([]);
+  }, 120_000);
 
   it('a real PathSearch from the drop to the gate\'s doorstep finds it well under the 4000-point cap; the old first aim still hits it (control)', async () => {
     const dn = await dungeonNav(0xdf610000, { statics: true, surface: true, neighbours: [0xdf600000] });

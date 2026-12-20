@@ -633,7 +633,8 @@ const DETOUR_FLOOR_M = 20;
 export const walkStats = { calls: 0, expanded: 0, last: 0 };
 
 /** A shared allowance a planning call spends its walk-around checks from; `over` says it ran out (the answers after that are not to be trusted or kept). */
-export interface WalkMeter { left: number; over: boolean }
+export interface WalkMeter { left: number; over: boolean; /** The kept answers this meter has been charged for already (a question asked twice in one planning call is paid once). */ paid?: Map<CellDoor, Set<string>> }
+export const newWalkMeter = (): WalkMeter => ({ left: VIA_WALK_BUDGET, over: false });
 
 const WALL_BUCKET_M = 8;
 const wallBuckets = new WeakMap<WallSeg[], Map<number, WallSeg[]>>();
@@ -679,9 +680,9 @@ function bandRef(g: CellGraph, a: Vec3, b: Vec3): (x: number, y: number) => numb
   const ground = (x: number, y: number): number => TerrainCollision.sampleHeight(t.heights, x, y, t.bx, t.by);
   // An end off the landblock (a drop in the next block over) would sample the edge's height, not its own: its offset is not read.
   const inBlock = (p: Vec3): boolean => p.x >= 0 && p.x <= 192 && p.y >= 0 && p.y <= 192;
+  // An end off the block counts as standing on the ground (offset 0): dropping it from the minimum would let a raised doorstep at the other end lift the band over every ground wall.
   const offs = [a, b].filter(inBlock).map((p) => p.z - ground(p.x, p.y));
-  if (!offs.length) { const z = Math.min(a.z, b.z); return () => z; }
-  const off = Math.min(...offs);
+  const off = offs.length < 2 ? Math.min(0, ...offs) : Math.min(...offs);
   return (x, y) => ground(x, y) + off;
 }
 
@@ -779,7 +780,7 @@ export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { b
     if (hit) {
       // A kept answer costs the planning call what it cost when it was worked out, so a call that repeats an earlier one meets the same ceiling.
       const m = opts.meter;
-      if (m && !m.over) { m.left -= hit.cost; if (m.left < 0) m.over = true; }
+      if (m && !m.over && !paidFor(m, e, k)) { m.left -= hit.cost; if (m.left < 0) m.over = true; }
       return hit.open;
     }
   }
@@ -796,8 +797,18 @@ export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { b
     if (!per) { per = new Map(); memo.byDoor.set(e, per); }
     per.set(k, { open: answer, cost: walkStats.expanded - spent });
     memo.n++;
+    if (opts.meter) paidFor(opts.meter, e, k); // worked out in this call: already paid for
   }
   return answer;
+}
+
+/** Marks a kept answer as paid for by this meter; true if it already was. */
+function paidFor(m: WalkMeter, e: CellDoor, k: string): boolean {
+  const per = (m.paid ??= new Map()).get(e) ?? new Set<string>();
+  m.paid.set(e, per);
+  if (per.has(k)) return true;
+  per.add(k);
+  return false;
 }
 
 /** Whether a wall that reaches into the body's span at `p` (feet) has its box within `r` of it. */
@@ -1587,15 +1598,16 @@ export function findRouteViaOutside(g: CellGraph, fromCell: number, from: Vec3, 
   // A goal behind a counter (a shopkeeper in his booth): no body walks to it; the route goes to where a player stands
   // to deal with it, across the counter. The route used to climb through the counter as "any opening beats none"
   // and the walk stood at it for 45 s (Renald the Elder, behind Holtburg's street window 0xA9B4014F, 2026-10-12).
-  let r = isInterior(toCell) && !opts.bodyOnly ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }) : null;
+  const meter = newWalkMeter(); // one allowance for all the passes below
+  let r = isInterior(toCell) && !opts.bodyOnly ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }, meter) : null;
   if (!r && isInterior(toCell)) {
     const spot = counterSpot(g, toCell, to);
     if (spot) {
-      const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true });
+      const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true }, meter);
       if (there) r = [...there.slice(0, -1), { ...spot.at, across: true }];
     }
   }
-  r ??= routeViaOutside(g, fromCell, from, toCell, to, opts);
+  r ??= routeViaOutside(g, fromCell, from, toCell, to, opts, meter);
   return r && r.filter((p, i) => i === 0 || !samePoint(p, r![i - 1]));
 }
 
@@ -1694,7 +1706,7 @@ function perchExits(g: CellGraph, p: Vec3, closed: Vec3[] | undefined): CellDoor
  */
 export const PERCH_EXITS_MAX = 2;
 
-function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, opts: RouteOptions): RoutePoint[] | null {
+function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, opts: RouteOptions, meter: WalkMeter = newWalkMeter()): RoutePoint[] | null {
   const fromIn = isInterior(fromCell), toIn = isInterior(toCell);
   // An outdoor end on a balcony (a building's upper outdoor surface, reached only through its upper doorways): the
   // Master Scrivener of War Magic stands on the 0x49B6 scriveners' balcony at z 243, outdoor cell 0x49B60006 (ACE
@@ -1712,13 +1724,13 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
     if (toPerch.length) {
       // To a doorway onto the goal's balcony (from the landscape, a room of any building, or another balcony), and out.
       for (const b of toPerch.slice(0, PERCH_EXITS_MAX)) {
-        const into = routeViaOutside(g, fromCell, from, b.a, withFeet(b, b.at), opts);
+        const into = routeViaOutside(g, fromCell, from, b.a, withFeet(b, b.at), opts, meter);
         if (into) consider([...into, doorstep(g, b), to]);
       }
     } else {
       // Off a balcony: to its doorway's step, in, then on as from that room.
       for (const b of fromPerch.slice(0, PERCH_EXITS_MAX)) {
-        const out = routeViaOutside(g, b.a, b.at, toCell, to, opts);
+        const out = routeViaOutside(g, b.a, b.at, toCell, to, opts, meter);
         if (out) consider([doorstep(g, b), withFeet(b, b.at), ...out]);
       }
     }
@@ -1748,7 +1760,6 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
   // None of those has an inside way to the goal (the gate house's passage opens on a courtyard, whose stair climbs to the goal's own doorway):
   // in by an open doorway, through the building to another doorway on the outside, and across the outside to the one the goal's rooms open from.
   // One allowance for all of this call's walk-around checks: past it the walls are no longer consulted and the route is the old one.
-  const meter: WalkMeter = { left: VIA_WALK_BUDGET, over: false };
   const via = (list: CellDoor[]): RoutePoint[] | null => {
     const open = outdoorEnd ? list.filter((e) => doorwayOpenFrom(g, e, outdoorEnd, { meter })) : list;
     if (meter.over) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
@@ -1805,6 +1816,7 @@ function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: 
   let best: RoutePoint[] | null = null, bestLen = Infinity;
   const firsts = [...open].sort((a, b) => dist(a.at, from) - dist(b.at, from)).slice(0, CHAIN_FIRST_MAX);
   let legs = 0;
+  const reach = new Map<CellDoor, Map<CellDoor, boolean>>();
   for (const e1 of firsts) {
     const s1 = doorstep(g, e1);
     for (const e2 of all) {
@@ -1818,10 +1830,16 @@ function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: 
       for (const e3 of finals) {
         if (e3 === e1 || e3.a === e2.a) continue;
         const s3 = doorstep(g, e3);
-        // The outside walk from the one to the other: to the doorstep, or, up a ramp or stair, to where its surfaces meet the terrain.
+        // The outside walk from the one to the other: to the doorstep, or, up a ramp or stair, to where its surfaces meet the terrain. Asked once per pair.
         if (meter.over) return best;
-        const reached = doorwayOpenFrom(g, e3, s2, { meter });
-        if (meter.over) return best; // the ceiling: the best route so far stands
+        let seen = reach.get(e2);
+        if (!seen) reach.set(e2, seen = new Map());
+        let reached = seen.get(e3);
+        if (reached === undefined) {
+          reached = doorwayOpenFrom(g, e3, s2, { meter });
+          if (meter.over) return best; // the ceiling: the best route so far stands
+          seen.set(e3, reached);
+        }
         if (!reached) continue;
         const route = [doorstep(g, e1), withFeet(e1, e1.at), ...leg, s2, s3, withFeet(e3, e3.at), ...intoGoal(e3)!];
         const len = length(from, route);
