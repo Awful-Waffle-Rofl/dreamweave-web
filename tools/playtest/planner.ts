@@ -616,6 +616,7 @@ const notesOf = (got: Acquired): string[] => got.notes ?? [];
  * The items whose ONLY walkable route is a `give:<npc>` from `npc` (one that also drops, spawns or sits in a chest is acquired that way). Cached per playbook:
  * the answer does not depend on the step or on what the pack holds.
  */
+// Keyed on the playbook object: `pb.items` must not change after the first strict plan of that playbook (the cache would keep the old answer).
 const giveOnlyCache = new WeakMap<Playbook, Map<number, number[]>>();
 function giveOnlyItems(ctx: Ctx, npc: number): number[] {
   let byNpc = giveOnlyCache.get(ctx.pb);
