@@ -314,11 +314,11 @@ describe('the door look-ahead\'s limits', () => {
   const looked = (): string[] => lines.filter((l) => /closed door lies on the run ahead/.test(l));
   const uses = (g: number): number => host.sent.filter((s) => s === `use ${g.toString(16)}`).length;
 
-  it('a lag catch-up (a 25 m step in one tick) is no pace: the door 17 m on is not looked for at 250 m/s', () => {
+  it('a lag catch-up (a 25 m step in one tick) is no pace: the door 10 m on is not looked for at 250 m/s', () => {
     host.wall = (_x, y) => y > 200;
     host.objs.get(GOAL)!.x = 90;
     host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 80, y: 40, z: 94 }, to]) as typeof host.route;
-    door(DOOR, 62, 40);
+    door(DOOR, 55, 40);
     let i = 0;
     const real = host.physics.bind(host);
     host.physics = (dt: number) => { if (i === 0) { i++; return; } if (i === 1) { i++; host.me.x = 45; return; } real(dt); };
@@ -355,6 +355,8 @@ describe('the door look-ahead\'s limits', () => {
 
   it('a door on the line the straight way cannot reach (a wall across the run before it) is left alone, not searched for', () => {
     host.wall = (x) => x > 41.5 && x < 42.5;
+    host.objs.get(GOAL)!.x = 60;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 56, y: 40, z: 94 }, to]) as typeof host.route;
     door(BEHIND, 46, 40);
     void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
     for (let k = 0; k < 120; k++) run(api, host, 100);
