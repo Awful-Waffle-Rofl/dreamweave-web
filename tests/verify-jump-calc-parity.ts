@@ -143,7 +143,10 @@ describe('main.ts jumpLaunch: the same numbers as before it delegated to jumpCal
   }
   /** The callback's body now: main.ts returns jumpLaunchFor(state, power, walk), the function called here. */
   function now(skillCurrent: number, stamina: number, burden: number, runRate: number, stanceId: number, power: number, walk: boolean) {
-    return jumpLaunchFor({ jumpSkillCurrent: skillCurrent, staminaCurrent: stamina, burden, runRate, stanceId }, power, walk);
+    // The former body had no `side` (a forward jump has none): the pace form of jumpLaunchFor adds it as 0, and the rest is compared as it was.
+    const { side, ...rest } = jumpLaunchFor({ jumpSkillCurrent: skillCurrent, staminaCurrent: stamina, burden, runRate, stanceId }, power, walk);
+    expect(side).toBe(0);
+    return rest;
   }
 
   it('over skills, stamina, loads (including 2+ and the exhausted), run rates, stances, powers and both paces: identical, bit for bit', () => {

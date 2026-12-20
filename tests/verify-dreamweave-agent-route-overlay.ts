@@ -562,13 +562,9 @@ describe('the route mirror never changes or ends a walk (a gap jumped on a fake 
   it('a jump that lands off its plan leaves a red landed marker, where the body really came down', async () => {
     gap();
     api.walkRoute.setEnabled(true);
-    const key = host.key;
-    host.key = (code: string, down: boolean) => {
-      key(code, down);
-      // The launch is pushed 3 m back from its take-off (anything the plan did not see): the first landing misses.
-      if (code === 'Space' && !down && host.airborne && !pushed) { pushed = true; host.airborne = null; host.me.y -= 3; }
-    };
     let pushed = false;
+    // The launch is pushed 3 m back from its take-off (anything the plan did not see): the first landing misses.
+    host.onLaunch = () => { if (!pushed) { pushed = true; host.airborne = null; host.me.y -= 3; } };
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { seen, o } = await walkSeeingLanding();
     expect(seen).not.toBeNull();

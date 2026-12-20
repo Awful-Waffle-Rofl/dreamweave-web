@@ -1,4 +1,5 @@
 import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
+import type { GpuPassHandle } from './gpuPassHandle.js';
 /**
  * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
  * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
@@ -140,6 +141,8 @@ export interface Acgl2Handle {
   objectFeed?(): unknown;
   /** The hidden-doorway rule's host surface (acgl2 `DoorwayQueries`), set when the instance is built; absent before the first enable. */
   doorwayQuery?: DoorwayQueryHandle;
+  /** U0b: the per-pass GPU timer (acgl2 `GpuPassTimer`), off until a perf tool enables it. Absent before the first enable and on a core without it. */
+  gpuPass?: GpuPassHandle;
 }
 
 /** What the host's gate pass needs of the hidden-doorway rule (install.ts builds it over the Acgl2 instance). */
