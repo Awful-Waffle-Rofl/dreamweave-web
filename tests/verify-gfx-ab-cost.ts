@@ -340,6 +340,29 @@ describe('gfx-ab cost mode: pure helpers', () => {
     expect(Object.values(armEffects('lights', false)).some(Boolean)).toBe(false);
   });
 
+  it('--over names a preset whose effects are both arms\' base: the key is off in one and on in the other, everything else is the preset\'s own', () => {
+    expect(parseCostArgs([]).over).toBeNull();
+    expect(parseCostArgs(['--over', 'ultra']).over).toBe('ultra');
+    expect(() => parseCostArgs(['--over', 'classic'])).toThrow(/--over is/);
+    const base = presetEffects('high');
+    const off = armEffects('pixelLight', false, base), on = armEffects('pixelLight', true, base);
+    expect(off.shadows && on.shadows && off.lights && on.lights).toBe(true);
+    expect([off.pixelLight, on.pixelLight]).toEqual([false, true]);
+    expect(Object.keys(on).filter((k) => on[k as keyof typeof on] !== off[k as keyof typeof off])).toEqual(['pixelLight']);
+    expect(armEffects('pixelLight', false).shadows).toBe(false); // the default stays all-off
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: on }, 'pixelLight', true, base)).not.toThrow();
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: armEffects('pixelLight', true) }, 'pixelLight', true, base)).toThrow(/effect shadows is false in force, wanted true/);
+    expect(switchEffectJs('pixelLight', true, base)).toContain('"shadows":true');
+  });
+  it('a run with over: high switches the key over High\'s own effects, in the timed chunks and in the pixel-check capture', async () => {
+    const r = await run('pixelLight', { dCpu: 0.5, changesPixels: true }, 12, { over: 'high' });
+    expect(r.result.reads).toBe('difference');
+    expect(r.switches.length).toBeGreaterThan(10);
+    const vecs = r.captureTasks.flatMap((js) => JSON.parse(/const seqList = (\[.*\]);/.exec(js)![1]) as Array<Record<string, boolean>>);
+    expect(vecs.length).toBe(6);
+    for (const v of vecs) expect([v.shadows, v.lights, v.hemi]).toEqual([true, true, true]); // High's effects stay on in both arms
+    expect(vecs.filter((v) => v.pixelLight).length).toBe(1);
+  });
   it('the switch expression carries the full vector and persist:false, and checkSwitch accepts exactly that state', () => {
     const js = switchEffectJs('shadows', true);
     expect(js).toContain('"shadows":true');
