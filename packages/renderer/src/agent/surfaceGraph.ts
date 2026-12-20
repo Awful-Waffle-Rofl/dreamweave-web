@@ -103,6 +103,28 @@ function edgeOnPoly(a: FloorPoly, b: FloorPoly, seam: number): { x: number; y: n
   return best;
 }
 
+/**
+ * The point of polygon `f` nearest (x, y) seen from above, nudged a hair inside it: a crossing lands ON the surface stepped onto, not in the
+ * gap between two treads (a waypoint over no floor is one a body cannot stand on).
+ */
+function onto(f: FloorPoly, x: number, y: number): Vec3 {
+  let px = x, py = y;
+  if (!insideXY(f.pts, x, y)) {
+    let best = Infinity;
+    for (let i = 0; i < f.pts.length; i++) {
+      const a = f.pts[i], b = f.pts[(i + 1) % f.pts.length];
+      const ex = b.x - a.x, ey = b.y - a.y, l2 = ex * ex + ey * ey;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / l2)) : 0;
+      const cx = a.x + ex * t, cy = a.y + ey * t, d = Math.hypot(x - cx, y - cy);
+      if (d < best) { best = d; px = cx; py = cy; }
+    }
+    const mx = f.pts.reduce((t, p) => t + p.x, 0) / f.pts.length, my = f.pts.reduce((t, p) => t + p.y, 0) / f.pts.length;
+    const l = Math.hypot(mx - px, my - py) || 1;
+    px += ((mx - px) / l) * 0.03; py += ((my - py) / l) * 0.03;
+  }
+  return { x: px, y: py, z: zOn(f, px, py) };
+}
+
 /** Joins the polygons of one cell by edge overlap (see the file's header). `seam` 0 joins only polygons whose outlines touch exactly. */
 export function buildSurfaceGraph(polys: FloorPoly[], opts: SurfaceOptions = {}): SurfaceGraph {
   const stepUp = opts.stepUp ?? SURFACE_STEP_UP_M, seam = opts.seam ?? SURFACE_SEAM_M;
@@ -119,8 +141,8 @@ export function buildSurfaceGraph(polys: FloorPoly[], opts: SurfaceOptions = {})
       if (!at) continue;
       const zi = zOn(polys[i], at.x, at.y), zj = zOn(polys[j], at.x, at.y);
       if (Math.abs(zi - zj) > stepUp + 1e-6) continue;
-      adj[i].push({ to: j, at: { x: at.x, y: at.y, z: zj } });
-      adj[j].push({ to: i, at: { x: at.x, y: at.y, z: zi } });
+      adj[i].push({ to: j, at: onto(polys[j], at.x, at.y) });
+      adj[j].push({ to: i, at: onto(polys[i], at.x, at.y) });
     }
   }
   return { polys, adj };

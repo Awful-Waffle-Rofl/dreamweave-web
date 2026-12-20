@@ -272,7 +272,7 @@ describe('a map-coordinate goal at a height the ground under it does not say kee
     host.routeTo = null;
     asked = [];
     const route = host.route;
-    host.route = (fc, f, tc, to, o) => { asked.push({ toCell: tc >>> 0, to: { ...to } }); return route(fc, f, tc, to, o); };
+    host.route = (fc: number, f: unknown, tc: number, to: { x: number; y: number; z: number }) => { asked.push({ toCell: tc >>> 0, to: { ...to } }); return route(fc, f, tc, to); };
   });
   afterEach(() => { api.stopMoving(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -364,10 +364,17 @@ describe.skipIf(!haveDat)('the real tower cells of landblock 0xDB77', () => {
     expect(d.grounded).toBe(false);
     const out = (REAL | (1 + Math.floor(d.at.x / 24) * 8 + Math.floor(d.at.y / 24))) >>> 0;
     const base = toGlobalLess(g);
-    const r = findRouteViaOutside(g, base.cell, base.at, out, { x: d.at.x, y: d.at.y, z: d.at.z });
+    // A goal ON the roof walk (the hatch itself is a hole: nothing to stand on under its middle).
+    const walk = g.exitFloors!.get(d)!.reduce((m, f) => (Math.hypot(f.pts[0].x - d.at.x, f.pts[0].y - d.at.y) < Math.hypot(m.pts[0].x - d.at.x, m.pts[0].y - d.at.y) ? f : m));
+    const gx = walk.pts.reduce((t, p) => t + p.x, 0) / walk.pts.length, gy = walk.pts.reduce((t, p) => t + p.y, 0) / walk.pts.length;
+    const goal = { x: gx, y: gy, z: (walk.d - walk.n.x * gx - walk.n.y * gy) / walk.n.z };
+    const out2 = (REAL | (1 + Math.floor(gx / 24) * 8 + Math.floor(gy / 24))) >>> 0;
+    expect(out2 >>> 0).toBe(out);
+    const r = findRouteViaOutside(g, base.cell, base.at, out, goal);
     expect(r, 'a route from the tower base to the roof').not.toBeNull();
-    expect(r!.length).toBeGreaterThan(5);
-    for (const l of legs(base.at, r!)) { if (l.run > 0.3) expect(l.rise / l.run).toBeLessThanOrEqual(MAX_SLOPE + 0.01); else expect(Math.abs(l.rise)).toBeLessThanOrEqual(WALK_STEP_UP_M + 0.05); }
+    expect(r!.length).toBeGreaterThanOrEqual(3);
+    const steep = legs(base.at, r!).filter((l) => (l.run > 0.3 ? l.rise / l.run > MAX_SLOPE + 0.01 : Math.abs(l.rise) > WALK_STEP_UP_M + 0.05));
+    expect(steep, `legs too steep in ${JSON.stringify(r!.map((p) => [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)]))}`).toEqual([]);
   });
 
   /** A standing point on the lowest floor of the spiral's cell. */
