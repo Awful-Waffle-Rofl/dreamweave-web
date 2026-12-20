@@ -187,7 +187,7 @@ describe('persistence', () => {
     expect(c.get().effects.bloom).toBe(true);
   });
   it.each([
-    ['not json', '{nope'], ['null', 'null'], ['array', '[]'], ['unknown preset', '{"chosen":"ultra","overrides":{}}'],
+    ['not json', '{nope'], ['null', 'null'], ['array', '[]'], ['unknown preset', '{"chosen":"extreme","overrides":{}}'],
     ['numeric preset', '{"chosen":2}'], ['bad overrides', '{"chosen":"high","overrides":[]}'],
     ['unknown effect', '{"chosen":"high","overrides":{"fog":true}}'], ['non-boolean effect', '{"chosen":"high","overrides":{"ao":1}}'],
   ])('falls back to classic on garbage: %s', (_n, raw) => {
