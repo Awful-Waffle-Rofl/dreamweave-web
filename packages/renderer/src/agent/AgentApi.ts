@@ -14964,20 +14964,28 @@ export class AgentApi {
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
-    const lb = (s.cell & 0xffff0000) >>> 0;
+    // The frame the route is planned in: our landblock's, unless an outdoor body is bound for a room of a building in another
+    // landblock. That building's doorways are in ITS landblock's cell graph, so the plan is made in the goal's frame: its outdoor
+    // cell under us (startCell) as the start, our position in its local coordinates (`from`, which may lie outside 0..192), the
+    // goal an ordinary same-landblock one just below. No route in that frame: none, and the walk goes at it straight, as before.
+    const goalLb = o && o.cell ? (o.cell & 0xffff0000) >>> 0 : 0;
+    const crossIn = !!(o && o.cell && interior(o.cell) && !interior(s.cell) && goalLb !== ((s.cell & 0xffff0000) >>> 0));
+    const lb = crossIn ? goalLb : (s.cell & 0xffff0000) >>> 0;
     const origin = toGlobal(lb, 0, 0);
+    const here = crossIn ? toGlobal(s.cell, s.x, s.y) : null;
+    const from = here ? { x: here.x - origin.x, y: here.y - origin.y, z: s.z } : { x: s.x, y: s.y, z: s.z };
+    const startCell = crossIn ? (lb | 0x0001) >>> 0 : s.cell;
     // The goal in our landblock's frame. An outdoor goal (coordinates, or an object on the
     // landscape or in another landblock) is "outside" (cell index 1) at its offset from our origin.
     let toCell: number, to: { x: number; y: number; z: number };
     if (o && o.cell && (o.cell & 0xffff0000) >>> 0 === lb) { toCell = o.cell; to = { x: o.x, y: o.y, z: o.z }; }
-    else if (o && o.cell && interior(o.cell) && !interior(s.cell)) return []; // inside a building of another landblock: walk at it
     else {
       // Outdoors (or into another landblock, a building there included: from inside ours, its doorways first,
       // and that building's own route once its landblock is ours; leaving the Holtburg scrivener tower's upper
       // floor for a fellow in the next landblock found "no walkable way" with no route out, 2026-10-11).
  toCell = (lb | 0x0001) >>> 0; to = { x: gl.x - origin.x, y: gl.y - origin.y, z: s.z }; }
     // Each end in the room whose floor its feet stand on (feetCell), not the one the server names for it.
-    const fromCell = this.feetCell(s.cell, s);
+    const fromCell = this.feetCell(startCell, from);
     toCell = this.feetCell(toCell, to, s.z);
     // Landscape to landscape is a straight line, unless an end in this landblock stands on a building's balcony (an
     // outdoor surface reached only through the building: cellPath perchExits). The Master Scrivener of War Magic on
@@ -14986,7 +14994,7 @@ export class AgentApi {
     const outdoorPair = !interior(fromCell) && !interior(toCell);
     const inBlock = (p: { x: number; y: number }): boolean => p.x >= 0 && p.y >= 0 && p.x < LANDBLOCK_SIZE && p.y < LANDBLOCK_SIZE;
     // (Two outdoor ends share a landcell as often as not: the scrivener and the street under him are both 0x49B60006.)
-    if (outdoorPair ? !(inBlock(to) && inBlock(s)) : fromCell === toCell) return [];
+    if (outdoorPair ? !(inBlock(to) && inBlock(from)) : fromCell === toCell) return [];
     const kit = this.jumpKit();
     // 'never' (WalkOptions.noDrops): neither a drop nor a leap is planned.
     const never = noDropFirst === 'never';
@@ -15003,7 +15011,7 @@ export class AgentApi {
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     // `alsoNoLeap` (global metres): leaps left out of this one route without being remembered (walkTo asking whether a way round a leap exists).
     const noLeap = jumpAcross > 0 ? [...this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })), ...alsoNoLeap.map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z ?? s.z }))] : [];
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, { x: s.x, y: s.y, z: s.z }, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;
@@ -15016,11 +15024,11 @@ export class AgentApi {
         this.lastLockedOnly = (on.length ? on : locked).map((l) => l.guid);
       }
     }
-    if (!pts && !quiet && !outdoorPair) this.trace(`walk route: no doorway route from cell 0x${(fromCell >>> 0).toString(16)} to cell 0x${(toCell >>> 0).toString(16)}${shut.length ? ` (${shut.length} left out: door(s) that would not open, or doorway(s) this walk couldn't get into)` : ''}`);
+    if (!pts && !quiet && !outdoorPair && !crossIn) this.trace(`walk route: no doorway route from cell 0x${(fromCell >>> 0).toString(16)} to cell 0x${(toCell >>> 0).toString(16)}${shut.length ? ` (${shut.length} left out: door(s) that would not open, or doorway(s) this walk couldn't get into)` : ''}`);
     // Both ends in this landblock's rooms with no route between: what stands between them (a rift, a shaft), for the
     // walk's answer (barrierNote).
     this.lastNoRoute = !pts && interior(fromCell) && interior(toCell) && ((fromCell ^ toCell) & 0xffff0000) === 0
-      ? { fromCell, toCell, maxDrop, from: { x: s.x, y: s.y, z: s.z }, to, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) } : null;
+      ? { fromCell, toCell, maxDrop, from, to, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) } : null;
     // A doorway is reached at its floor (feet height), not at its centroid halfway up the opening.
     // The last point is the goal itself, unless the goal is across a counter: then it is where to stand (cellPath.counterSpot).
     return pts ? (pts[pts.length - 1]?.across ? pts : pts.slice(0, -1)).map((p) => ({
