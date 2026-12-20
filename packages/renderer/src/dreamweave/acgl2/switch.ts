@@ -183,7 +183,7 @@ export interface Acgl2Knobs {
   shadow: boolean | null;
   /**
    * Passive grass (grassHost.ts): `?acgl2grass=1` (also `on`, `true`, `yes`) forces it on at the default density, `0` (also `off`, `false`, `no`) forces it off, a positive number forces it on at that
-   * density, and no parameter or anything else (`null`) leaves it to the `grass` Enhanced effect. Medium, High and Ultra only either way. Read once, at handle creation.
+   * density, and no parameter or anything else (`null`) leaves it to the `grass` Enhanced effect. Medium and High only either way. Read once, at handle creation.
    */
   grass: boolean | number | null;
   /**

@@ -20,11 +20,6 @@ export interface PostStageContext {
   /** True when the colour textures are RGBA16F (an enabled stage declared `hdr` and the context can render to float), false for RGBA8. */
   readonly hdr: boolean;
   /**
-   * The picture is LINEAR light (Ultra's linear light, U1): true only when a stage that declared `linearOutput` is enabled AND the scene target really is float. The stage that encodes for the display
-   * (the grade) reads it to pick its linear program; every other stage sees a linear picture and must treat it as one. False for every gamma frame.
-   */
-  readonly linear?: boolean;
-  /**
    * Draw one fullscreen triangle with the program the stage made current (`gl.useProgram`). The chain has set the state a fullscreen pass wants (no blend, depth, cull, scissor, stencil;
    * colour mask on; texture unit 0 active); the vertex shader of `compilePostProgram` positions it and gives `v_uv`.
    */
@@ -46,13 +41,6 @@ export interface PostStage {
    * declare it: it stays the F1 fixed-cost reference (stage plus copy).
    */
   readonly direct?: boolean;
-  /**
-   * The stage is the one that ENCODES a linear scene target for the display (Ultra's linear light): while it is enabled the world is drawn in linear light, provided the scene target is float
-   * (`PostChain.linearActive()`); without a float target the frame is a gamma frame and `ctx.linear` is false. Read once a frame, like `enabled`. At most one stage should declare it.
-   */
-  readonly linearOutput?: boolean;
-  /** Read at `end` for the LAST enabled stage: true when the stage is enabled only for linear light and the frame turned out not to be a linear one, so the chain leaves it out of that frame. */
-  gammaIdle?(): boolean;
   /** The stage reads `ctx.depth`: the chain resolves the scene depth into a texture while it is enabled. */
   readonly needsDepth?: boolean;
   /** Whether the stage runs this frame. Read once per frame, before the world is drawn; keep it allocation-free. */

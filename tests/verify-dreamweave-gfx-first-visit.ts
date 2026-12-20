@@ -228,7 +228,7 @@ describe('migrateFarTerrainDetail: players saved before the far-terrain row exis
     expect(migrateFarTerrainDetail(corrupt.deps)).toBe(false);
     expect(corrupt.written).toEqual([]);
   });
-  it('a stored Ultra choice is left alone: the far-terrain upgrade is for Medium and High only (Ultra is a real preset now, not an unknown one)', () => {
+  it('a stored choice of the withdrawn Ultra preset is left alone: the far-terrain upgrade is for Medium and High only (the settings store reads it as High; this raw migration does not)', () => {
     const s = saved('ultra', without('high'));
     expect(migrateFarTerrainDetail(s.deps)).toBe(false);
     expect(s.written).toEqual([]);

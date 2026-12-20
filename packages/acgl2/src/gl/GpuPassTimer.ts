@@ -1,5 +1,5 @@
 /**
- * The per-pass GPU timer (U0b of the Ultra tier): one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query around each acgl2 pass (the shadow pass, sky pass 0, opaque, sky pass 1, alpha, the
+ * The per-pass GPU timer (U0b, kept when the Ultra look was withdrawn): one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query around each acgl2 pass (the shadow pass, sky pass 0, opaque, sky pass 1, alpha, the
  * post chain's resolve, each post stage and its composite, the deferred markers), read a few frames late. Three-free and host-free.
  *
  * OFF IS FREE. A timer that is not enabled issues no GL call at all (no query object, no extension lookup, no `getParameter`): `begin`, `end`, `beginFrame`, `frameBegin` and `frameEnd` return

@@ -14,12 +14,7 @@ export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
 const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /** GLSL: `acGradeCore(colour, fragCoord, size, exposure, saturation)`: the graded colour of one pixel of a `size` picture. */
-/**
- * The core text for a light-source restore ramp. `GLSL_GRADE_CORE` (below) is the shipped one; the Ultra linear-light stage (shaders/linearLight.ts) asks for a ramp no pixel reaches, because under
- * linear light a lit surface is not capped at the HDR ceiling any more, so "brighter than a lit surface can be" no longer identifies a light source (it would flatten every unclamped highlight to its clipped colour).
- */
-export function gradeCoreGlsl(ramp: readonly [number, number]): string {
-  return `float shoulder1( float x ) {
+export const GLSL_GRADE_CORE = `float shoulder1( float x ) {
   const float k = 0.75;
   return x <= k ? x : k + ( 1.0 - k ) * ( 1.0 - exp( - ( x - k ) / ( 1.0 - k ) ) );
 }
@@ -30,7 +25,7 @@ vec3 shoulder( vec3 x, float w ) {
   return mix( hue, min( x, vec3( 1.0 ) ), w );
 }
 vec3 acGradeCore( vec3 s0, vec2 fc, vec2 size, float exposure, float saturation ) {
-  float wSrc = smoothstep( ${f(ramp[0])}, ${f(ramp[1])}, max( max( s0.r, s0.g ), s0.b ) );
+  float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
   vec3 c = s0;
   c *= exposure;
   c = shoulder( c, wSrc );
@@ -47,6 +42,3 @@ vec3 acGradeCore( vec3 s0, vec2 fc, vec2 size, float exposure, float saturation 
   return c;
 }
 `;
-}
-
-export const GLSL_GRADE_CORE = gradeCoreGlsl(GRADE_SOURCE_RAMP);

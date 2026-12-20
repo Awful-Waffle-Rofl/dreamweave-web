@@ -13,7 +13,6 @@ import {
 } from '../tools/lib/gfx-ab-cost.ts';
 import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
-import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 
 const W = 8, H = 4;
 const LIVE_STEP = String(1000 / 60);
@@ -341,19 +340,6 @@ describe('gfx-ab cost mode: pure helpers', () => {
     expect(Object.values(armEffects('lights', false)).some(Boolean)).toBe(false);
   });
 
-  it('--over-preset: both arms share the preset\'s own effects, the key alone differs; the switch and its check carry that base (U1: High versus High plus linearLight)', () => {
-    const high = presetEffects('high');
-    const off = armEffects('linearLight', false, high), on = armEffects('linearLight', true, high);
-    expect(Object.entries(on).filter(([k, v]) => v !== off[k as keyof typeof off]).map(([k]) => k)).toEqual(['linearLight']);
-    expect(Object.entries(off).filter(([k, v]) => v !== high[k as keyof typeof high])).toEqual([]);
-    expect(on.grade).toBe(true); // the preset's effects stay on in both arms
-    expect(parseCostArgs(['--over-preset']).overPreset).toBe(true);
-    expect(parseCostArgs([]).overPreset).toBe(false);
-    expect(switchEffectJs('linearLight', true, high)).toContain('"grade":true');
-    expect(() => checkSwitch({ ok: true, active: 'high', effects: on }, 'linearLight', true, high)).not.toThrow();
-    expect(() => checkSwitch({ ok: true, active: 'high', effects: on }, 'linearLight', true)).toThrow(/in force/); // the all-off base would have wanted every other effect off
-  });
-
   it('the switch expression carries the full vector and persist:false, and checkSwitch accepts exactly that state', () => {
     const js = switchEffectJs('shadows', true);
     expect(js).toContain('"shadows":true');
@@ -511,7 +497,6 @@ describe('gfx-ab cost mode: arguments', () => {
   it('refuses a key that is not an effect, classic as the switching preset, too few reps, and a control outside the run', () => {
     expect(() => parseCostArgs(['--effects', 'lights,nope'])).toThrow(/unknown effect key 'nope'/);
     expect(() => parseCostArgs(['--preset', 'classic'])).toThrow(/classic switches every effect off/);
-    expect(parseCostArgs(['--preset', 'ultra', '--over-preset', '--effects', 'bump']).preset).toBe('ultra'); // F1b: one Ultra key on top of the rest of Ultra
     expect(() => parseCostArgs(['--reps', '3'])).toThrow(/>= 6/);
     expect(() => parseCostArgs(['--effects', 'lights', '--expect-diff', 'shadows@eastham-square'])).toThrow(/not in --effects/);
     expect(() => parseCostArgs(['--scenes', 'dungeon-1', '--expect-diff', 'lights@eastham-square'])).toThrow(/not in --scenes/);

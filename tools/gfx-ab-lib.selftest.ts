@@ -320,7 +320,6 @@ eq('browserDirFor: native Linux (no WSL_DISTRO_NAME) keeps the host path and nev
 // --- parseArgs ---
 const d = parseArgs([], '2026-12-01T10:20:30.456Z');
 eq('defaults', [d.presets, d.scenes.length, d.expect, d.png, d.identicalMaxDiff, d.identicalPct, d.gpu], [['classic', 'low', 'medium', 'high'], 3, null, false, 2, 99.9, true]);
-eq('--presets ultra names Ultra explicitly (classic stays in), and the default leaves it out', [parseArgs(['--presets', 'ultra']).presets, d.presets.includes('ultra')], [['classic', 'ultra'], false]);
 eq('label default has no colon or dot', /^gfx-ab-[0-9TZ-]+$/.test(d.label), true);
 const o = parseArgs(['--presets', 'high,low', '--expect-identical', '--viewport', '800x600', '--scenes', 'dungeon', '--attach', '--no-gpu']);
 eq('parsed flags', [o.presets, o.expect, o.viewport, o.scenes, o.gpu], [['classic', 'low', 'high'], 'identical', { width: 800, height: 600 }, ['dungeon'], false]);

@@ -40,15 +40,14 @@ describe('presets', () => {
   });
   it('grass is in no preset yet (owner approval pending): off in NO_EFFECTS and every preset', () => {
     expect(NO_EFFECTS.grass).toBe(false);
-    for (const p of ['classic', 'low', 'medium', 'high', 'ultra'] as const) expect(presetEffects(p).grass).toBe(false);
+    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).grass).toBe(false);
   });
-  it('horizon is on for Medium, High and Ultra (owner): off in Classic, Low and NO_EFFECTS', () => {
+  it('horizon is on for Medium and High only (owner): off in Classic, Low and NO_EFFECTS', () => {
     expect(NO_EFFECTS.horizon).toBe(false);
     expect(presetEffects('classic').horizon).toBe(false);
     expect(presetEffects('low').horizon).toBe(false);
     expect(presetEffects('medium').horizon).toBe(true);
     expect(presetEffects('high').horizon).toBe(true);
-    expect(presetEffects('ultra').horizon).toBe(true);
   });
   it('default to classic with no effects', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
@@ -61,7 +60,6 @@ describe('presets', () => {
       low: ['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'sky', 'skydetail', 'water'],
       medium: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'sky', 'skydetail', 'water', 'waterdetail'],
       high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
-      ultra: ['aniso', 'ao', 'bloom', 'bump', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'linearLight', 'pixelLight', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
     };
     for (const p of GFX_PRESET_ORDER) {
       c.setPreset(p, { persist: false });
@@ -196,6 +194,42 @@ describe('persistence', () => {
     s.m.set(GFX_STORAGE_KEY, raw);
     expect(createGfxSettings({ storage: s, url: GFX_URL }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
   });
+  describe('a blob saved while the Ultra preset existed (withdrawn)', () => {
+    const load = (raw: string): { c: ReturnType<typeof createGfxSettings>; s: MemStorage } => {
+      const s = new MemStorage();
+      s.m.set(GFX_STORAGE_KEY, raw);
+      return { c: createGfxSettings({ storage: s, url: GFX_URL }), s };
+    };
+    it('chosen ultra loads as High, with High\'s effects, and a read does not rewrite the blob', () => {
+      const raw = '{"chosen":"ultra","overrides":{}}';
+      const { c, s } = load(raw);
+      expect(c.get()).toEqual({ chosen: 'high', active: 'high', effects: presetEffects('high'), chosenEffects: presetEffects('high') });
+      expect(s.getItem(GFX_STORAGE_KEY)).toBe(raw);
+      expect(s.writes).toBe(0);
+    });
+    it('keeps the other overrides and drops overrides of the three retired keys', () => {
+      const { c } = load('{"chosen":"ultra","overrides":{"ao":false,"linearLight":true,"pixelLight":false,"bump":true,"grass":true}}');
+      expect(c.get().chosen).toBe('high');
+      expect(c.get().effects).toEqual({ ...presetEffects('high'), ao: false, grass: true });
+      expect(Object.keys(c.get().effects)).toEqual(Object.keys(NO_EFFECTS));
+    });
+    it('a retired key stored under another preset is dropped the same way; a non-boolean value of one is still garbage', () => {
+      expect(load('{"chosen":"medium","overrides":{"bump":true}}').c.get()).toMatchObject({ chosen: 'medium', effects: presetEffects('medium') });
+      expect(load('{"chosen":"ultra","overrides":{"bump":1}}').c.get().chosen).toBe('classic');
+    });
+    it('the next write stores High and no retired key', () => {
+      const { c, s } = load('{"chosen":"ultra","overrides":{"linearLight":true,"ao":false}}');
+      c.setEffects({ bloom: false });
+      expect(stored(s)).toEqual({ chosen: 'high', overrides: { ao: false, bloom: false } });
+    });
+    it('a software renderer still pins it to classic, and the neighbours of the retired names stay unknown', () => {
+      const s = new MemStorage();
+      s.m.set(GFX_STORAGE_KEY, '{"chosen":"ultra","overrides":{}}');
+      expect(createGfxSettings({ storage: s, isSoftware: () => true }).get().chosen).toBe('classic');
+      expect(load('{"chosen":"ultra2","overrides":{}}').c.get().chosen).toBe('classic');
+      expect(load('{"chosen":"toString","overrides":{}}').c.get().chosen).toBe('classic');
+    });
+  });
   it('works with storage that throws on read and write, and with none', () => {
     for (const storage of [new ThrowingStorage(), null]) {
       const c = createGfxSettings({ storage });
@@ -322,79 +356,5 @@ describe('chosenEffects (Wave C: what compiles)', () => {
     const c = createGfxSettings({ storage: new MemStorage(), isSoftware: () => true });
     c.setPreset('high');
     expect(c.get().chosenEffects).toEqual(NO_EFFECTS);
-  });
-});
-
-describe('the Ultra preset and its three effect keys', () => {
-  // Pinned from origin/main before Ultra existed (the 19 keys it had, as sorted lists). They must never move.
-  const BEFORE: Record<string, string[]> = {
-    classic: [],
-    low: ['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'sky', 'skydetail', 'water'],
-    medium: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'sky', 'skydetail', 'water', 'waterdetail'],
-    high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
-  };
-  const NEW_KEYS = ['linearLight', 'pixelLight', 'bump'] as const;
-  const OLD_KEYS = ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'shadows', 'smoothing', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail', 'watermirror', 'haze', 'farShading', 'horizon', 'grass'];
-
-  it('is the last preset, above High', () => {
-    expect(GFX_PRESET_ORDER).toEqual(['classic', 'low', 'medium', 'high', 'ultra']);
-  });
-  it('the three keys exist, default off in NO_EFFECTS, and the old 19 keys are unchanged in name and order', () => {
-    expect(Object.keys(NO_EFFECTS)).toEqual([...OLD_KEYS, ...NEW_KEYS]);
-    for (const k of NEW_KEYS) expect(NO_EFFECTS[k]).toBe(false);
-  });
-  it('Classic, Low, Medium and High carry exactly their pre-Ultra effect records: every old key as before, the new keys off', () => {
-    for (const [p, list] of Object.entries(BEFORE)) {
-      const e = presetEffects(p as GfxPreset);
-      expect(on(e), p).toEqual(list);
-      for (const k of NEW_KEYS) expect(e[k], `${p}.${k}`).toBe(false);
-      expect(Object.keys(e)).toEqual([...OLD_KEYS, ...NEW_KEYS]);
-    }
-  });
-  it('Ultra is High plus linearLight, pixelLight and bump, and nothing else', () => {
-    const u = presetEffects('ultra');
-    expect(on(u)).toEqual([...BEFORE.high, ...NEW_KEYS].sort());
-    expect({ ...u, linearLight: false, pixelLight: false, bump: false }).toEqual({ ...presetEffects('high') });
-  });
-  it('a preset change to Ultra persists, and a shed from Ultra lands on High (no new keys)', () => {
-    const st = new MemStorage();
-    const c = createGfxSettings({ storage: st });
-    c.setPreset('ultra');
-    expect(stored(st)).toEqual({ chosen: 'ultra', overrides: {} });
-    expect(createGfxSettings({ storage: st }).get().chosen).toBe('ultra');
-    expect(c.shed()).toBe(true);
-    expect(c.get().active).toBe('high');
-    expect(c.get().effects).toEqual(presetEffects('high'));
-    expect(c.get().chosenEffects).toEqual(presetEffects('ultra'));
-    expect(c.restore()).toBe(true);
-    expect(c.get().active).toBe('ultra');
-  });
-  it('stored settings from before Ultra load unchanged, get the new keys false, and are not rewritten by a read', () => {
-    for (const chosen of ['classic', 'low', 'medium', 'high'] as const) {
-      const blob = JSON.stringify({ chosen, overrides: { shadows: false, ao: true, grass: true } });
-      const st = new MemStorage();
-      st.m.set(GFX_STORAGE_KEY, blob);
-      const c = createGfxSettings({ storage: st });
-      const s = c.get();
-      expect(s.chosen).toBe(chosen);
-      expect(s.active).toBe(chosen);
-      if (chosen !== 'classic') {
-        expect(s.effects).toEqual({ ...presetEffects(chosen), shadows: false, ao: true, grass: true });
-        for (const k of NEW_KEYS) expect(s.effects[k], `${chosen}.${k}`).toBe(false);
-      }
-      expect(st.getItem(GFX_STORAGE_KEY)).toBe(blob);
-      expect(st.writes).toBe(0);
-    }
-    // A later write keeps the old overrides and adds nothing the caller did not set.
-    const st = new MemStorage();
-    st.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { ao: false } }));
-    const c = createGfxSettings({ storage: st });
-    c.setEffects({ bloom: false });
-    expect(stored(st)).toEqual({ chosen: 'high', overrides: { ao: false, bloom: false } });
-  });
-  it('the three keys are accepted as stored overrides', () => {
-    const st = new MemStorage();
-    st.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { pixelLight: true } }));
-    expect(createGfxSettings({ storage: st }).get().effects.pixelLight).toBe(true);
   });
 });

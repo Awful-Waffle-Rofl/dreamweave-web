@@ -108,7 +108,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'grade', 'aniso', 'foliage', 'sky', 'clouds', 'skydetail', 'haze', 'horizon', 'water', 'waterdetail', 'grass'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(21); // F1b installBump, F1a installPixelLight, V4 added installDetailFade, V5 installFoliage, E14 installHazeColour, V3 installContactShadows, V1 installMipChain, E5 installGrade, E11 installWater, W3 installGrass
+    expect(GFX_FEATURES.length).toBe(19); // V4 added installDetailFade, V5 installFoliage, E14 installHazeColour, V3 installContactShadows, V1 installMipChain, E5 installGrade, E11 installWater, W3 installGrass
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

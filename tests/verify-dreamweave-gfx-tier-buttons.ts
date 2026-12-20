@@ -53,12 +53,12 @@ async function fixture(opts: { settings?: Record<string, boolean | number | stri
 }
 
 describe('tier buttons', () => {
-  it('shows five buttons in order Classic, Low, Medium, High, Ultra inside [data-dw-gfx-tiers]', async () => {
+  it('shows four buttons in order Classic, Low, Medium, High inside [data-dw-gfx-tiers]', async () => {
     const f = await fixture({ settings: { ...TIER_ROWS.classic } });
     expect(f.group.hasAttribute('data-dw-gfx-tiers')).toBe(true);
     const btns = [...f.group.querySelectorAll('button')];
-    expect(btns.map((b) => b.textContent)).toEqual(['Classic', 'Low', 'Medium', 'High', 'Ultra']);
-    expect(btns.map((b) => b.getAttribute('data-tier'))).toEqual(['classic', 'low', 'medium', 'high', 'ultra']);
+    expect(btns.map((b) => b.textContent)).toEqual(['Classic', 'Low', 'Medium', 'High']);
+    expect(btns.map((b) => b.getAttribute('data-tier'))).toEqual(['classic', 'low', 'medium', 'high']);
   });
 
   it('lights Medium when the rows match Medium and the controller chose it, with no Custom caption', async () => {
@@ -95,7 +95,7 @@ describe('tier buttons', () => {
     expect(f.log.rerenders).toBe(1);
   });
 
-  it('software: all five disabled, the reason shows, and a click does nothing', async () => {
+  it('software: all four disabled, the reason shows, and a click does nothing', async () => {
     const f = await fixture({ software: true });
     for (const b of f.group.querySelectorAll('button')) expect((b as HTMLButtonElement).disabled).toBe(true);
     expect(f.box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);

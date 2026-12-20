@@ -1,8 +1,5 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
-import { GRADE_HDR_CEILING } from '@ac/world-geom/records/grade.js';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
-import { pixelLightDrawn } from './pixelLightHost.js';
-import { bumpDrawn } from './bumpHost.js';
 import { gradeDrawn, gradeDrawnSeen, gradeFrames, type GradeFrameMode } from './gradeState.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
@@ -15,8 +12,6 @@ export interface Acgl2FrameApi {
   /** U0b: the per-pass GPU timer's whole-frame bracket (the clear included), called around the frame and ended in a finally. Absent, or the timer off: no call has an effect and no GL call is made. */
   gpuFrameBegin?(): void;
   gpuFrameEnd?(): void;
-  /** U1: Ultra's linear light is in force on the instance (its last `setLinearLight`). Absent: false. A frame with no pixels carries this answer instead of asking for the opposite. */
-  readonly linearLight?: boolean;
   /** F1: the world markers, drawn on the default framebuffer after the post composite (every frame `drawAlpha` deferred them). Absent: the frame never defers them. */
   drawMarkers?(t: DrawTarget): void;
   /** F1: the marker pass has something to draw this frame, so the post composite keeps the scene depth for it. Absent: false. */
@@ -29,10 +24,6 @@ export interface Acgl2FrameApi {
   gradeEpoch?: number;
   /** Cumulative counts of what `beginFrame` actually did: frames drawn graded (twins bound AND a picture size packed), twins bound with no size, and plain programs. Absent: no inline grade. */
   readonly gradeStats?: { readonly graded: number; readonly twinsNoSize: number; readonly plain: number };
-  /** F1a: the lighting programs in use are the per-pixel variants. Absent: never. */
-  readonly pixelLightActive?: boolean;
-  /** F1b: the bump and specular variants of those programs are the ones in use. Absent: never. */
-  readonly bumpActive?: boolean;
 }
 
 export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
@@ -118,15 +109,8 @@ export interface Acgl2FrameDeps {
 }
 
 const CLEAR_RGB = new Float32Array(3);
-/** The same clear colour decoded to linear light: what an Ultra linear-light scene target is cleared to (U1). */
-const CLEAR_LINEAR = new Float32Array(3);
 /** The post chain's scene target as the passes see it (one reused object; written once a frame). */
 const SCENE: DrawTarget = { framebuffer: null, width: 0, height: 0 };
-
-/** The sRGB decode (display to linear) of a component, continued above 1 by the same power law (what the shaders' `acSRGBToLinear` does). */
-export function srgbToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
 
 /** The sRGB transfer of a linear component (three's `LinearToSRGB`, what `Color.getRGB(.., SRGBColorSpace)` applies per channel). */
 export function linearToSrgb(c: number): number {
@@ -252,23 +236,8 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // every later frame, and the grade could never be switched off.
     if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
-    // U1: Ultra's linear light. Only a frame the chain really built a float scene target for (and whose grade stage encodes it) is linear: it is cleared to the fog colour decoded to linear, the programs write linear
-    // colour (outputSrgb false) and the light ceiling is the linear one. A frame the chain could not give that target (no EXT_color_buffer_float, a refused target, a failed link) keeps the gamma path and the
-    // retail HDR ceiling: the chain logged why once.
-    const linear = post !== null && post.linearActive?.() === true;
-    // A frame with no pixels (a hidden or not-yet-laid-out canvas) is invisible: it keeps whatever answer the instance holds, so a minimize and restore or the first layout does not flip the colour arrays
-    // and recompile every program twice for nothing. A permanent fallback (no float target, a refused one) is not this case: `post` is non-null there and the answer really is false.
-    const hold = !linear && !(width >= 1 && height >= 1) && acgl2?.linearLight === true;
-    if (input) {
-      input.linearLight = linear || hold;
-      if (linear) input.outputSrgb = false;
-      else if (input.hdrCeiling !== undefined && input.hdrCeiling > GRADE_HDR_CEILING) input.hdrCeiling = GRADE_HDR_CEILING;
-    }
-    const clear = clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true);
-    let clearOut = clear;
-    if (linear) { CLEAR_LINEAR[0] = srgbToLinear(clear[0]); CLEAR_LINEAR[1] = srgbToLinear(clear[1]); CLEAR_LINEAR[2] = srgbToLinear(clear[2]); clearOut = CLEAR_LINEAR; }
     acgl2?.gpuFrameBegin?.();
-    clearTarget(world.getContext(), scene.framebuffer, width, height, clearOut);
+    clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
     phase = null;
     if (!acgl2 || !input) { finished = true; return { frameMs }; }
@@ -276,8 +245,6 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
-    pixelLightDrawn.active = acgl2.pixelLightActive === true;
-    bumpDrawn.active = acgl2.bumpActive === true;
     if (acgl2.gradeStats !== undefined) { const g = acgl2.gradeStats; gradeDrawn.graded = g.graded; gradeDrawn.twinsNoSize = g.twinsNoSize; gradeDrawn.plain = g.plain; gradeDrawnSeen.on = true; } // what beginFrame bound and packed, not what this file meant
     d.shadow?.();
     const probeOn = probeBegin(world, d.gpuProbe);

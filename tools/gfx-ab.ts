@@ -32,7 +32,6 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
-import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import type { GfxEffects, GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { BufferSizeError, GPU_USAGE, GpuUsageError, DRAWING_BUFFER_JS, bufferProblem, checkOf, formatGpuScene, parseGpuArgs, runGpuScene, runLiveWindows, summarize, variantsOf, type BufferReading, type GpuSceneResult } from './lib/gfx-ab-gpu.ts';
 import { COST_USAGE, CostUsageError, readEffectsJs, costExitCode, runCostScenes, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
@@ -302,7 +301,7 @@ async function mainCost(argv: string[]): Promise<number> {
     const run: CostRun = { results: [] as CostResult[], stopped: null };
     try {
       const byName = new Map(scenarios.map((sc) => [sc.name, sc]));
-      await runCostScenes(run, scenarios.map((sc) => sc.name), o.keys, { ...o, ...(o.overPreset ? { base: presetEffects(o.preset) } : {}) }, (name) => openScene(byName.get(name)!), deadline, Date.now, logR);
+      await runCostScenes(run, scenarios.map((sc) => sc.name), o.keys, o, (name) => openScene(byName.get(name)!), deadline, Date.now, logR);
     } finally { await deps.closeOwnPages(); }
     const text = formatCostReport(run, o);
     console.log(text);
