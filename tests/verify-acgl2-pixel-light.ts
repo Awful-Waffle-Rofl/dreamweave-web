@@ -443,7 +443,7 @@ const decodeV = (c: ArrayLike<number>): number[] => Array.from(c, srgbToLinear);
 
 describe('both keys: the per-fragment terms are decoded one by one and added in linear light', () => {
   const surfaceLinear = (c: typeof FRAMES[number], vis: number) => {
-    const nm = { u_sunColor: [...c.f.sunColor, 0], u_sunDir: [...c.f.sunDir, 0], u_ambient: [...c.f.ambient, c.scale], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] };
+    const nm = { u_sunColor: [...Array.from(c.f.sunColor), 0], u_sunDir: [...Array.from(c.f.sunDir), 0], u_ambient: [...Array.from(c.f.ambient), c.scale], u_look: [c.f.hemi ? 1 : 0, c.ceil, 0, 0] };
     const hemi = glslFunction(hemiSrc, { names: nm });
     const sun = glslFunction(GLSL_PX_SUN, { names: nm });
     const amb = glslFunction(GLSL_PX_AMBIENT, { names: nm, fns: { hemiTint: (n) => hemi(n) } });
@@ -478,12 +478,19 @@ describe('both keys: the per-fragment terms are decoded one by one and added in 
   });
   it('the colour path: with the light already linear it is the U1 path with the one decode of the sum removed (one-term light, emissive, fog, a bright light, an emissive cap)', () => {
     const texel = [0.2, 0.5, 0.8].map(srgbToLinear) as [number, number, number];
-    for (const [light, em, fog, max] of [[0.5, 0, 0, 8], [0.9, 0, 0.3, 8], [1.2, 0, 0, 1.3], [0.4, 0.3, 0.2, 8], [3, 0, 0, 8]] as const) {
+    for (const [light, em, fog, max] of [[0.5, 0, 0, 8], [0.9, 0, 0.3, 8], [1.2, 0, 0, 1.3], [3, 0, 0, 8]] as const) {
       const display: [number, number, number] = [light, light, light], lin: [number, number, number] = [srgbToLinear(light), srgbToLinear(light), srgbToLinear(light)];
       const u1 = linearLitColor(texel, display, em, fog, [0.4, 0.4, 0.5], false, max, true);
       const px = pixelLinearLitColor(texel, lin, em, fog, [0.4, 0.4, 0.5], false, max, true);
       close(px, u1, 9);
     }
+  });
+  it('the emissive term is added in linear light and caps the sum at 1.0 display, like the display-domain path caps its sum', () => {
+    const texel: [number, number, number] = [0.5, 0.5, 0.5];
+    const got = pixelLinearLitColor(texel, [srgbToLinear(0.4), srgbToLinear(0.4), srgbToLinear(0.4)], 0.3, 0, [0, 0, 0], false, 8, false);
+    for (const v of got) expect(v).toBeCloseTo(0.5 * (srgbToLinear(0.4) + srgbToLinear(0.3)), 9);
+    const capped = pixelLinearLitColor(texel, [5, 5, 5], 0.3, 0, [0, 0, 0], false, 8, false);
+    for (const v of capped) expect(v).toBeCloseTo(0.5 * 1, 9); // an emissive surface is held to display 1.0, decoded 1.0
   });
   it('the shipped colour-path chunk is U1\'s without the light decode: it names no decode of `light`, U1\'s does; the detail chunk forms its factor from encode(light)', () => {
     expect(GLSL_COLOR_PATH_LINEAR).toContain('acSRGBToLinear( clamp( light');
@@ -494,14 +501,14 @@ describe('both keys: the per-fragment terms are decoded one by one and added in 
     expect(GLSL_DETAIL_FRAGMENT_PX_LINEAR).toContain('acLinearToSRGB( lL )');
   });
   it('the cell: the same loop as the display-domain variant, each term decoded, one clamp; the mirror adds decoded terms', () => {
-    const stripDecode = (src: string): string => { // remove every `acSRGBToLinear(` and its closing parenthesis
+    const stripDecode = (src: string): string => { // remove every `acSRGBToLinear(` call, keeping its argument: the display-domain variant is what is left
       let out = src;
       for (;;) {
         const at = out.indexOf('acSRGBToLinear(');
         if (at < 0) return out;
         let depth = 0, i = at + 'acSRGBToLinear'.length;
         for (; i < out.length; i++) { if (out[i] === '(') depth++; else if (out[i] === ')' && --depth === 0) break; }
-        out = out.slice(0, at) + out.slice(at + 'acSRGBToLinear'.length, i) + out.slice(i + 1);
+        out = out.slice(0, at) + out.slice(at + 'acSRGBToLinear('.length, i) + out.slice(i + 1);
       }
     };
     expect(norm(stripDecode(GLSL_CELL_LIGHT_PIXEL_LINEAR))).toBe(norm(GLSL_CELL_LIGHT_PIXEL));
@@ -537,8 +544,8 @@ describe('both keys: the per-fragment terms are decoded one by one and added in 
   it('programs the per-pixel family does not touch keep U1\'s path (the particle), and the water programs, which run in display space, keep the display-domain per-pixel light', () => {
     const list = programSources({ ...P2, multiDraw: true });
     expect(fragOf(list, 'particle')).toContain(GLSL_COLOR_PATH_LINEAR);
-    for (const w of [waterProgramSources(P2), waterLevel2ProgramSources(P2)]) {
-      const land = fragOf(w, 'land');
+    for (const [w, name] of [[waterProgramSources(P2), 'landWater'], [waterLevel2ProgramSources(P2), 'landWater2']] as const) {
+      const land = fragOf(w, name);
       expect(land).toContain(GLSL_PX_SURFACE_LIGHT);
       expect(land).not.toContain(GLSL_PX_SURFACE_LIGHT_LINEAR);
       expect(land).not.toContain(PX_LINEAR_MARK);
