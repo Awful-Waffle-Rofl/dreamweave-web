@@ -103,6 +103,24 @@ describe('ShardControl.admin cancel', () => {
   });
 });
 
+describe('clearFlagCommand: a leading + on a character name (admin names print with it)', () => {
+  const flag = CFG.clearFlags[0];
+  it.each([
+    ['+Simb Five', 'Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
+    ['+Simb Five', '+Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
+    ['Simb Five', 'Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
+    ['Simb Five', '+Simb Five (0x1): PropertyBool.RecallsDisabled = false'],
+  ])('who %s confirms the line "%s"', (who, line) => {
+    expect(clearFlagCommand(flag, who).expect.test(line)).toBe(true);
+  });
+
+  it('a + does not let another name through: a different object, or a name that only ends in the character\'s, still fails', () => {
+    for (const line of ['Drudge (0x1): PropertyBool.RecallsDisabled = false', '++Simb Five (0x1): PropertyBool.RecallsDisabled = false', 'Not Simb Five (0x1): PropertyBool.RecallsDisabled = false']) {
+      expect(clearFlagCommand(flag, '+Simb Five').expect.test(line), line).toBe(false);
+    }
+  });
+});
+
 describe('applyRunSetup', () => {
   it('a character with the flag to clear and no gem: appraises itself, clears the flag with @setproperty, and logs one line per action', async () => {
     const r = rig();
