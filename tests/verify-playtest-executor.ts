@@ -348,6 +348,8 @@ describe('classification', () => {
 
     it('a reward that lands late (within the window) passes: the assert is polled, not read once', async () => {
       const r = rig();
+      r.w.required = ['s0'];
+      r.agent.onAct = () => { r.w.done.add('s0'); };
       r.w.override = (l, w) => { if (l.startsWith('assert item') && w.now >= 4500) w.inv.set('802', 1); return undefined; };
       const rec = await guideOf(r, withAssert());
       expect(rec).toMatchObject({ result: 'pass' });
