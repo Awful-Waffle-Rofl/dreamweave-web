@@ -116,6 +116,8 @@ export function hopStaysInGoalLandblock(toCell: number | null, goalLb: string, n
 export const UNKNOWN_LANDING_EXIT_WORDS = /\b(exit|leave|return|recall|town|surface)\b/i;
 /** After a hop that left the area, the portal at the arrival point within this (metres) is used to go back. */
 export const HOP_RECOVER_PORTAL_M = 10;
+/** The hop's paired portal stands this near (metres, 3D) to where the hop set the body down. */
+export const HOP_PAIR_M = 3;
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
 type WalkAnswer = { ok: boolean; message: string; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
@@ -276,18 +278,36 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return items.find((i) => i.name.toLowerCase() === want) ?? items.find((i) => want.length >= 20 && i.name.toLowerCase().startsWith(want)) ?? null;
   }
 
-  /** After a hop that left the area: uses the nearest portal within HOP_RECOVER_PORTAL_M of the arrival point; true when the body stands in the goal's or the origin's landblock again. */
-  async function goBack(ctl: ActionControl, goalLb: string, originLb: string, lbOf: (x: number, y: number) => string): Promise<boolean> {
+  /**
+   * After a hop that left the area: goes back by a portal at the arrival point (within HOP_RECOVER_PORTAL_M), chosen in this order, a portal whose landing the nav
+   * knows to lie outside the goal's and the origin's landblocks never among them:
+   *  1. one whose known landing is in the goal's or the origin's landblock;
+   *  2. the hop's paired portal: the one standing within HOP_PAIR_M of where the hop set the body down (a portal lands you beside its pair);
+   *  3. the nearest one, a guess (a hub or town portal would take the body further out; the answer says so).
+   * `ok` is true when the body stands in the goal's or the origin's landblock again; `guess` when the portal came from rule 3.
+   */
+  async function goBack(ctl: ActionControl, goalLb: string, originLb: string, lbOf: (x: number, y: number) => string): Promise<{ ok: boolean; guess: boolean }> {
     const m = me();
-    if (!m) return false;
-    const q = api.nearby(HOP_RECOVER_PORTAL_M).filter((o) => o.kind === 'portal').sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
-    if (!q) return false;
+    if (!m) return { ok: false, guess: false };
+    const lbOfCell = (c: number): string => `${(c >>> 24) & 0xff},${(c >>> 16) & 0xff}`;
+    const near = api.nearby(HOP_RECOVER_PORTAL_M).filter((o) => o.kind === 'portal' && o.dist <= HOP_RECOVER_PORTAL_M);
+    const stands = (o: AgentObject) => ({ ...objectPoint(m, o), z: m.z + o.dz });
+    const peers = near.map((o) => ({ guid: o.guid, at: stands(o) }));
+    const landing = (o: AgentObject): number | null => opts.portalLanding?.(o, stands(o), peers) ?? null;
+    const byDist = (x: AgentObject, y: AgentObject): number => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz);
+    const inArea = (c: number): boolean => lbOfCell(c) === goalLb || lbOfCell(c) === originLb;
+    const usable = near.filter((o) => { const c = landing(o); return c === null || inArea(c); }).sort(byDist);
+    const known = usable.find((o) => { const c = landing(o); return c !== null && inArea(c); });
+    const pair = usable.find((o) => Math.hypot(o.dist, o.dz) <= HOP_PAIR_M);
+    const q = known ?? pair ?? usable[0];
+    if (!q) return { ok: false, guess: false };
+    const guess = q !== known && q !== pair;
     const mark = api.currentSeq();
     const u = await runUseStep(ctxFor(ctl), { kind: 'use-portal', id: q.guid }, { point: null, usePortalDistance });
-    if (!u.ok) return false;
+    if (!u.ok) return { ok: false, guess };
     await waitArrival(ctl, mark);
     const now2 = me();
-    return !!now2 && (lbOf(now2.x, now2.y) === goalLb || lbOf(now2.x, now2.y) === originLb);
+    return { ok: !!now2 && (lbOf(now2.x, now2.y) === goalLb || lbOf(now2.x, now2.y) === originLb), guess };
   }
 
   /**
@@ -342,7 +362,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
         // Remember it for this trip, then go back by the portal at the arrival point; stuck only when that fails too.
         bad.add(p.guid);
         const back = await goBack(ctl, goalLb, originLb, lbOf);
-        if (!back) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used}); no way back at the arrival point` };
+        if (!back.ok) return { result: 'stuck', message: `left the goal's landblock through ${p.name} (hop ${used}); no way back at the arrival point${back.guess ? ' (the portal tried was the nearest, a guess)' : ''}` };
         if (!ctl.alive()) break;
         last = `${p.name} led out of the area and was left again`;
         continue;

@@ -660,15 +660,15 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
     // and the portal is not tried again in this trip.
     const LEADS_OUT = 0x5000_0040;
     const BACK = 0x5000_0041;
-    const outRig = (backWorks: boolean) => {
+    const outRig = (backWorks: boolean, arrival: Array<ReturnType<typeof portalAt>> = [portalAt(BACK, 'Hall Door', 3)], landings: Record<number, number> = {}) => {
       let x = near.x;
       let n = 0;
       const o: FakeOpts = {
         pos: near, posNow: () => ({ x, y: near.y, z: 0 }), nearby: [portalAt(LEADS_OUT, 'Quiet Pool')], portalOnUse: true, walkImpl: async (_n, wo) => (wo.giveUp !== undefined && wo.within === 3 ? NO_ROUTE : OK),
-        onUse: () => { n++; if (n === 1) { x = near.x + 5000; o.nearby = [portalAt(BACK, 'Hall Door', 3)]; } else if (backWorks) { x = near.x; o.nearby = [portalAt(LEADS_OUT, 'Quiet Pool')]; } },
+        onUse: () => { n++; if (n === 1) { x = near.x + 5000; o.nearby = arrival; } else if (backWorks) { x = near.x; o.nearby = [portalAt(LEADS_OUT, 'Quiet Pool')]; } },
       };
       let epoch = 0;
-      const h = host(o, { ...landing({}), tripEpoch: () => epoch });
+      const h = host(o, { ...landing(landings), tripEpoch: () => epoch });
       return { h, o, nextTrip: () => { epoch++; } };
     };
 
@@ -687,6 +687,31 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
       o.nearby = [portalAt(LEADS_OUT, 'Quiet Pool')];
       await h.host.walk(indoorWalk(), ALIVE);
       expect(uses(h).filter((u) => u === `use ${LEADS_OUT}`).length).toBeGreaterThan(1); // tried again: the memory ended with the trip
+    });
+
+    const HUB = 0x5000_0042;
+    it('the way back prefers a portal whose landing is KNOWN to return, over a nearer hub portal that is only the nearest', async () => {
+      const { h } = outRig(true, [portalAt(HUB, 'Hall Door', 5), portalAt(BACK, 'Side Door', 8)], { [BACK]: GOAL_CELL });
+      await h.host.walk(indoorWalk(), ALIVE);
+      expect(uses(h)).toEqual([`use ${LEADS_OUT}`, `use ${BACK}`]);
+    });
+
+    it('a portal known to lead further out is never the way back, even when it is the nearest', async () => {
+      const { h } = outRig(true, [portalAt(HUB, 'Hall Door', 2), portalAt(BACK, 'Side Door', 8)], { [HUB]: OUTSIDE_CELL });
+      await h.host.walk(indoorWalk(), ALIVE);
+      expect(uses(h)).toEqual([`use ${LEADS_OUT}`, `use ${BACK}`]);
+    });
+
+    it('with no known landing the paired portal (within 3 m of the arrival) is used; a portal only found by being nearest is called a guess in the failure', async () => {
+      const paired = outRig(true, [portalAt(HUB, 'Hall Door', 6), portalAt(BACK, 'Side Door', 2.5)]);
+      await paired.h.host.walk(indoorWalk(), ALIVE);
+      expect(uses(paired.h)).toEqual([`use ${LEADS_OUT}`, `use ${BACK}`]);
+      const guessed = outRig(false, [portalAt(HUB, 'Hall Door', 6)]);
+      const r = await guessed.h.host.walk(indoorWalk(), ALIVE);
+      expect(r.message).toContain('no way back');
+      expect(r.message).toContain('a guess');
+      const pairedFail = outRig(false, [portalAt(BACK, 'Side Door', 2.5)]);
+      expect((await pairedFail.h.host.walk(indoorWalk(), ALIVE)).message).not.toContain('a guess');
     });
 
     it('leads out and no portal brings the body back: stuck, naming the portal and the failed way back', async () => {
