@@ -51,11 +51,20 @@ describe('a walk to a step whose room lies in the next landblock', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
   /** Records the cell of the goal object each planRoute call is given (undefined: none). */
-  type PlanFn = (g: unknown, o: { cell?: number } | null, ...rest: unknown[]) => unknown;
-  const watchPlans = (into: Array<number | undefined>): void => {
+  type GoalObj = { cell: number; x: number; y: number; z: number };
+  type PlanFn = (g: unknown, o: GoalObj | null, ...rest: unknown[]) => unknown;
+  const watchGoals = (into: Array<GoalObj | undefined>): void => {
     const a = api as unknown as { planRoute: PlanFn };
     const plan = a.planRoute.bind(api);
-    a.planRoute = (g, o, ...rest) => { into.push(o?.cell); return plan(g, o, ...rest); };
+    a.planRoute = (g, o, ...rest) => { into.push(o ? { cell: o.cell, x: o.x, y: o.y, z: o.z } : undefined); return plan(g, o, ...rest); };
+  };
+  const watchPlans = (into: Array<number | undefined>): void => {
+    const goals: Array<GoalObj | undefined> = [];
+    watchGoals(goals);
+    // Mirrors each new goal's cell into `into` as it is recorded.
+    const a = api as unknown as { planRoute: PlanFn };
+    const inner = a.planRoute;
+    a.planRoute = (g, o, ...rest) => { const r = inner(g, o, ...rest); into.push(goals[goals.length - 1]?.cell); return r; };
   };
 
   /** Runs `p` on the simulated clock (the host's own clock and the fake timers; the body is held still) until it settles, a bounded number of simulated seconds. */
@@ -116,5 +125,64 @@ describe('a walk to a step whose room lies in the next landblock', () => {
     const g = toGlobal(B_OUT, 80, 30);
     await settle(api.walkTo(mapCoordsText(g), { within: 3, timeoutMs: 10_000, knownGoal: { cell: (B | 0x0006) >>> 0, x: g.x, y: g.y, z: 18 } }));
     expect(seen.every((c) => c === undefined)).toBe(true);
+  });
+
+  // ---- The scoping rule: a dungeon keeps coordsCell ----
+
+  /** What a walk's goal objects were, in order, for the given walk options. */
+  async function goalsOf(opts: { knownGoal?: { cell: number; x: number; y: number; z: number } }): Promise<Array<GoalObj | undefined>> {
+    const seen: Array<GoalObj | undefined> = [];
+    watchGoals(seen);
+    const g = goalGlobal();
+    await settle(api.walkTo(mapCoordsText(g), { within: 3, timeoutMs: 10_000, z: g.z, ...opts }), 60);
+    return [...seen]; // a copy: a later walk's watcher wraps this one and goes on pushing into `seen`
+  }
+  const known = () => ({ cell: B_ROOM, ...goalGlobal() });
+
+  it('the body in a sealed (dungeon) cell: knownGoal changes nothing, the goal is what coordsCell gives (the body\'s own cell)', async () => {
+    const DUNGEON_ROOM = (B | 0x0120) >>> 0;
+    host.cellSealed = (c: number) => c === DUNGEON_ROOM; // the body's room is sealed (a dungeon); the goal's room is not, so only the body's guard can hold knownGoal back
+    host.me.cell = DUNGEON_ROOM; host.me.x = 70; host.me.y = 30; host.me.z = 18;
+    const without = await goalsOf({});
+    const withKnown = await goalsOf({ knownGoal: known() });
+    expect(without.length).toBeGreaterThan(0);
+    expect(without[0]?.cell).toBe(DUNGEON_ROOM); // coordsCell: the dungeon frame, the body's cell
+    expect(withKnown).toEqual(without);
+  });
+
+  it('the goal cell sealed (a dungeon room) while the body is on the landscape: knownGoal changes nothing', async () => {
+    host.cellSealed = (c: number) => c === B_ROOM; // only the goal's room is sealed
+    const without = await goalsOf({});
+    const withKnown = await goalsOf({ knownGoal: known() });
+    expect(without.length).toBeGreaterThan(0);
+    expect(without.every((o) => o === undefined)).toBe(true);
+    expect(withKnown).toEqual(without);
+  });
+
+  it('control: with cellSealed false for both cells the very same knownGoal is taken (the two guards above are what held it back)', async () => {
+    host.cellSealed = () => false;
+    const withKnown = await goalsOf({ knownGoal: known() });
+    expect(withKnown.length).toBeGreaterThan(0);
+    expect(withKnown[0]?.cell).toBe(B_ROOM);
+  });
+
+  // ---- The other travel actions carry the cell too ----
+
+  it('travel host: a usePortal action with a cell approaches the portal planned in B\'s frame, to that cell', async () => {
+    const act = { kind: 'usePortal', step: 0, label: 'Take Portal', name: 'Portal', point: goalGlobal(), cell: B_ROOM, indoor: true, to: { cell: B_OUT, x: 1, y: 1, z: 1 }, locked: false, distanceM: 40 } as const;
+    await settle(travelHost().usePortal(act, { alive: () => true }), 200);
+    expect(asks.some((a) => a.fromCell === B_OUT && a.toCell === B_ROOM)).toBe(true);
+  });
+
+  it('control: the same usePortal action with no cell asks for no room route', async () => {
+    const { cell: _cell, ...noCell } = { kind: 'usePortal', step: 0, label: 'Take Portal', name: 'Portal', point: goalGlobal(), cell: B_ROOM, indoor: true, to: { cell: B_OUT, x: 1, y: 1, z: 1 }, locked: false, distanceM: 40 } as const;
+    await settle(travelHost().usePortal(noCell, { alive: () => true }), 200);
+    expect(asks.filter((a) => a.toCell === B_ROOM)).toEqual([]);
+  });
+
+  it('travel host: a talk action with a cell approaches the same way', async () => {
+    const act = { kind: 'talk', step: 0, label: 'Talk to Someone', name: 'Someone', point: goalGlobal(), cell: B_ROOM, indoor: true, to: { cell: B_OUT, x: 1, y: 1, z: 1 }, distanceM: 40 } as const;
+    await settle(travelHost().talk(act, { alive: () => true }), 200);
+    expect(asks.some((a) => a.fromCell === B_OUT && a.toCell === B_ROOM)).toBe(true);
   });
 });

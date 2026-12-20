@@ -734,6 +734,9 @@ export interface WalkOptions {
    * no room for a goal in the next one (no doorway route, a walk into the wall: Castle step, 2026-12-20). Taken only for a room of a building on the
    * landscape (an interior cell, neither the body's nor the goal's a dungeon): a dungeon's coordinates are its own frame, and a landscape goal has no
    * room to name, so those keep coordsCell. `z` is the goal's own height.
+   * "Dungeon" is the host's `cellSealed(cell) === true`: a host that cannot say (no `cellSealed`, or it answers null for an unreadable cell) counts as not a
+   * dungeon, so the known goal is taken. A sealed room (no SeenOutside) of a building on the landscape, a windowless inner room, counts as a dungeon here too,
+   * as it does in coordsCell's own room filter, and keeps the derived goal.
    */
   knownGoal?: { cell: number; x: number; y: number; z: number };
   /**
