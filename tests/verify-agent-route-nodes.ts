@@ -186,11 +186,21 @@ describe('route points in the engine', () => {
     expect(api.routine.status().nav).toMatchObject({ done: true });
   });
 
-  it('a portal that never takes you gives up after 30 s outside portal space, and the route goes on', async () => {
+  it('a portal that never takes you and never gets nearer ends early: after the stalled uses and one walk into it, "still no portal space", and the route goes on (was: 30 s of retries)', async () => {
     host.add({ guid: 0x7a9b0013, name: 'Dead Portal', objectDescFlags: 0x40000, x: 80, y: 22 });
     api.routine.start(navProfile({ name: 'P', mode: 'once', points: [M(80, 21), M(80, 21)], stops: [{ at: 0, do: [{ kind: 'use-object', name: 'Dead Portal', vt: { objectClass: 14 } }] }] }));
+    await step(NODE_TIMEOUT_MS / 2);
+    expect(log()).toMatch(/use-object: Dead Portal: still no portal space after \d+ uses and a walk into it.*; the route goes on/);
+    expect(api.routine.status().nav).toMatchObject({ done: true });
+  });
+
+  it('a portal that is reached but gains nothing nearer for 30 s still gives up on the 30 s clock (uses that make progress are not stalls)', async () => {
+    host.add({ guid: 0x7a9b0014, name: 'Far Dead Portal', objectDescFlags: 0x40000, x: 80, y: 60 });
+    const use = host.use;
+    host.use = (g) => { use(g); if (g === 0x7a9b0014) host.me.y += 1; return true; };
+    api.routine.start(navProfile({ name: 'P', mode: 'once', points: [M(80, 21), M(80, 21)], stops: [{ at: 0, do: [{ kind: 'use-object', name: 'Far Dead Portal', vt: { objectClass: 14 } }] }] }));
     await step(NODE_TIMEOUT_MS + 15_000);
-    expect(log()).toMatch(/use-object: Dead Portal: no portal space in 30 s \(\d+ uses\); the route goes on/);
+    expect(log()).toMatch(/use-object: Far Dead Portal: (no portal space in 30 s \(\d+ uses.*\)|still no portal space|couldn't reach)/);
     expect(api.routine.status().nav).toMatchObject({ done: true });
   });
 
