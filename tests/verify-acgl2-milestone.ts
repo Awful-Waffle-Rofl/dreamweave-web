@@ -256,6 +256,13 @@ describe('the camera and the arguments', () => {
     expect([a.side, a.only, a.settleS]).toEqual(['candidate', ['hand-cast', 'inn-a9b4'], 5]);
     expect(parseShotsArgs(['--driver', 'three']).side).toBe('reference');
   });
+  it('--effects names the effect keys of the second arm (acgl2 driver only, known keys only, none by default)', () => {
+    expect(parseShotsArgs(['--driver', 'acgl2']).effects).toEqual([]);
+    expect(parseShotsArgs(['--driver', 'acgl2', '--effects', 'linearLight']).effects).toEqual(['linearLight']);
+    expect(parseShotsArgs(['--driver', 'acgl2', '--effects', 'linearLight, bump']).effects).toEqual(['linearLight', 'bump']);
+    expect(() => parseShotsArgs(['--driver', 'acgl2', '--effects', 'nope'])).toThrow(/unknown effect/);
+    expect(() => parseShotsArgs(['--driver', 'three', '--effects', 'linearLight'])).toThrow(/acgl2 driver/);
+  });
 });
 
 describe('the sky emitter hide note', () => {

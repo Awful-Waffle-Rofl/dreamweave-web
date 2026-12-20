@@ -8,9 +8,10 @@
  *     texture seen from far away keeps the brightness of the surface it paints (a gamma chain is darker once decoded: a 0/255 checker's 128 mip decodes to 0.216, its true mean is 0.5).
  *   - The retail LIGHT stays what retail authors it as: a display-domain factor (an ambient of 0.5 means "half the displayed brightness"). The vertex stage sums it exactly as it does
  *     under High (F1a moves that sum to the fragment stage; this path is indifferent to where it is computed) and the fragment stage decodes the FINISHED sum once, with the same sRGB
- *     transfer the textures were decoded with: `linear = decode(texel_g) * decode(light_g)`. For a pure power-law transfer that is exactly `decode(texel_g * light_g)` (the product the
- *     retail pipeline displays), so a lit surface lands on the displayed value High gives it at every sun angle, not just at noon: the calibration is exact by construction, with the sRGB
- *     toe (below 0.04) the only residual. Nothing is clamped at the HDR ceiling any more (the host raises Frame.look.y to LINEAR_LIGHT_CEILING), so a sum above 1.3 survives into the float target.
+ *     transfer the textures were decoded with: `linear = decode(texel_g) * decode(light_g)`. For a pure power law that is exactly `decode(texel_g * light_g)`, the product the retail
+ *     pipeline displays; the sRGB curve is a power law with an offset and a linear toe, so the match is close and not exact: light 1.0 (a noon sun over a clamped sum) is exact, a mid-grey lit
+ *     to 0.5-0.9 lands within 1-4 of 255 levels of High, and a DARK lit surface (display product under about 0.2) comes out darker than High (0.2 x 0.5: 25 levels under High, 20 under Ultra).
+ *     That is the one character change of the swap, and a true one: linear light has more contrast in the shadows. Nothing is clamped at the HDR ceiling any more (the host raises Frame.look.y to LINEAR_LIGHT_CEILING), so a sum above 1.3 survives into the float target.
  *   - Fog is mixed in linear: the fog colour (retail's display-domain colour, tinted by the haze probe exactly as under High) is decoded once and the surface is mixed toward it in linear light.
  *   - Alpha blending, the particles' additive blends and the MSAA resolve all happen on linear values, because the target stores them.
  *   - Retail's detail modulate (`retailColorDetail`) multiplies the DESTINATION by `src + 1 - a`, a display-domain factor: the detail image stays a plain RGBA8, the factor is formed in the
