@@ -9,7 +9,7 @@
 #   test    VITE_ACJS_URL_OVERRIDES=1 ACJS_AGENT_TEST_BUILD=1 (never deployed; docs/agent-play.md)
 # and three runs of tools/check-built-assets.mjs, which scans the BUILT assets/*.js (never the source, never .map):
 #   player          must pass
-#   test            must FAIL, naming __acAgent, dwAgentApi, norender, dwAgentTravel, dwDialogPolicy and dwAgentAutoplay (it is not a player bundle)
+#   test            must FAIL, naming __acAgent, dwAgentApi, norender, dwAgentTravel, dwDialogPolicy, dwAgentAutoplay and dwAgentRoute (it is not a player bundle)
 #   test --expect-agent   must pass (the positive control: the markers really are in the test bundle)
 # Exit 0 proven; 1 a check failed; 2 a build failed. Every build runs under timeout and at low priority.
 set -u

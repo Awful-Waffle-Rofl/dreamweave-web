@@ -21,6 +21,7 @@ import { agentTestApiAllowed, automationAllowed } from '../dreamweave/edition.js
 import { HostTickMemo, memoizedHost } from './hostTickMemo.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
+import { WalkRouteTracker } from './walkRoute.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
 import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus } from './doorUnlock.ts';
@@ -1798,6 +1799,8 @@ export class AgentApi {
   /** When the walk last steered (host ms), for the time its next step covers; null: none yet. */
   private steerAt: number | null = null;
   /** A rolling leg arrived with W held: tick() lets go at `until` unless a walk has taken over (steer.ts ROLL_HOLD_MS). */
+  /** Auto Play P3 F28: the walker's planned route as data for the in-world route overlay (walkRoute.ts). Off until the agent test bundle switches it on. */
+  readonly walkRoute = new WalkRouteTracker();
   private rollHold: { until: number } | null = null;
   private lastDialogCount = 0;
   private dyingSeen = new Set<number>();
@@ -11477,6 +11480,12 @@ export class AgentApi {
     let prev: { x: number; y: number } | null = null;
     // A jump under way: settling at the take-off, then in the air until `until`.
     let jumping: { spec: JumpSpec; phase: 'settle' | 'air'; until: number } | null = null;
+    // The goal walkStep last computed (its own `goal()` call), for the route overlay's mirror: the mirror never calls `goal()` itself, so it cannot throw inside the walk.
+    let tickGoal: { x: number; y: number; z?: number } | null = null;
+    // The route overlay's mirror must never end or change a walk: a throw from it switches the overlay off and the walk goes on.
+    const mirror = (what: string, fn: () => void): void => {
+      try { fn(); } catch (e) { this.walkRoute.setEnabled(false); this.trace(`walk: route overlay off (${what} threw: ${e instanceof Error ? e.message : String(e)})`); }
+    };
     // Jumps and drops that came down off the plan, by take-off (to the half metre), and in all: each one plans again
     // from where it landed, so a jump that never carries replanned the same leap every 4 s for minutes (AC1999 start
     // dungeon 0x017E012E, 2026-10-16: the body rose and came down on its take-off 30 times).
@@ -12369,6 +12378,7 @@ export class AgentApi {
         }
       }
       const gl = goal();
+      tickGoal = gl;
       if (!me || !gl) {
         release();
         // A fellow out of the client's world on the way (a dungeon keeps only the rooms in sight of yours): on to where
@@ -13156,6 +13166,7 @@ export class AgentApi {
         if (Math.hypot(to.x - here.x, to.y - here.y) < 1.5 && Math.abs(here.z - to.z) < 1) {
           if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - here.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, here); }
           this.trace(`walk landed at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)})`);
+          mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', to, here, false));
           // Down a one-way drop with stay_with and the fellow not down here yet: wait for them at the bottom (below).
           if (opts.stayWith && isDrop(j.spec) && j.spec.from.z - here.z >= AgentApi.FLOOR_APART_M) {
             const fb = this.fellowsAt().find((x) => x.name.toLowerCase() === opts.stayWith!.toLowerCase());
@@ -13193,6 +13204,7 @@ export class AgentApi {
         const stayedN = stayedFrom.length / 2;
         const noStamina = !!me.s.stamina && me.s.stamina.current <= 0;
         const giveUp = stayed ? noStamina || stayedN >= AgentApi.JUMP_STAYED_TRIES : misses >= AgentApi.JUMP_MISS_TRIES || offPlan >= AgentApi.JUMP_OFF_PLAN_MAX;
+        mirror('landed', () => this.walkRoute.landed(routeToken, kind, to, here, true));
         this.trace(`walk ${kind} landed off the plan at (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}), not (${to.x.toFixed(1)}, ${to.y.toFixed(1)}, z ${to.z.toFixed(1)})${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
         if (giveUp) {
           release();
@@ -14144,13 +14156,16 @@ export class AgentApi {
     // A new walk takes over a rolling leg's held keys, and starts its steering from the nominal tick.
     this.rollHold = null;
     this.steerAt = null;
+    // The route overlay's mirror (walkRoute.ts): read-only, off outside the agent test bundle. A replaced walk's cleanup carries its own token, so it cannot end this one.
+    const routeToken = this.walkRoute.begin();
     return this.startTask(label, (now) => {
       idleGate = ''; idleDetail = ''; idleMoving = false; idleExpectedMs = -1;
       const r = walkMemo.step(() => walkStep(now));
+      if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
-    }, () => { if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {
+    }, () => { this.walkRoute.end(routeToken); if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {
       kind: 'walk', ...(opts.quietDone ? { quiet: true } : {}),
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.
@@ -17527,6 +17542,8 @@ export class AgentApi {
   surface(): Record<string, unknown> {
     const s: Record<string, unknown> = {
       version: this.version,
+      // The route overlay's switch and what it draws: `__acAgent.walkRoute.setEnabled(false)` turns the planned-route markers off.
+      walkRoute: { enabled: () => this.walkRoute.enabled, setEnabled: (on: boolean) => { this.walkRoute.setEnabled(on === true); return this.walkRoute.enabled; }, snapshot: () => this.walkRoute.snapshot() },
       observe: (o?: ObserveOptions) => this.playerObserve(o ?? {}),
       // Who and where you are without reading the chat (observe consumes it): a daemon attached to a player's own tab waits on this.
       self: () => this.self(),
