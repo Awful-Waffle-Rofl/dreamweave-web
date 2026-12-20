@@ -1,4 +1,5 @@
 import type { Action, Plan } from './planner.ts';
+import { MELEE_ENGAGE_M } from '../../packages/renderer/src/dreamweave/autoplay/engage.ts';
 
 /**
  * Strict playtest, fight-and-loot (docs: the strict playtest design, step 6): the pure pieces the executor's `fight` / `fightLoot` loop and the
@@ -83,6 +84,11 @@ export const FIGHT_BLOCKER_POLL_MS = 1000;
 export const FIGHT_BLOCKER_SETTLE_MS = 1000;
 /** A clearable creature this near (m) to the straight line from the body to the target is in the way. */
 export const FIGHT_BLOCKER_LINE_M = 3;
+/**
+ * A creature on the line beyond this far (m) from the body is not picked unless it is within FIGHT_BLOCKER_BODY_M: the page's engage rule refuses anything past the weapon's
+ * reach (melee 8 m, engage.ts MELEE_ENGAGE_M; Nav is off), so Auto Fight aimed at it would do nothing for FIGHT_BLOCKER_STUCK_MS. A longer weapon only costs a nearer pick first.
+ */
+export const FIGHT_BLOCKER_REACH_M = MELEE_ENGAGE_M;
 /** A clearable creature this near (m) to the body is in the way whatever the line (it holds the body itself). */
 export const FIGHT_BLOCKER_BODY_M = 3;
 /** A creature on another floor, this far (m) above or below the body, is not in the way. */
@@ -263,7 +269,7 @@ export function pickBlockers(objects: readonly NearObject[], target: { wcid: num
     if (Math.abs(o.dz ?? 0) > FIGHT_BLOCKER_DZ_M) continue;
     const p = framePoint(o);
     const near = o.dist <= FIGHT_BLOCKER_BODY_M;
-    const between = p !== null && goal !== undefined && end !== null && o.dist <= goal.dist && segmentDist(p, body, end) <= FIGHT_BLOCKER_LINE_M;
+    const between = p !== null && goal !== undefined && end !== null && o.dist <= FIGHT_BLOCKER_REACH_M && o.dist <= goal.dist && segmentDist(p, body, end) <= FIGHT_BLOCKER_LINE_M;
     if (!near && !between) continue;
     out.push({ guid: o.guid, name: o.name, ...(o.wcid !== undefined ? { wcid: o.wcid } : {}), dist: o.dist, aim: o.wcid ?? o.name });
   }
@@ -279,7 +285,8 @@ export class BlockerClock {
   private best: number;
   private health: number | undefined;
   private blowsSeen = 0;
-  constructor(now: number, dist: number) { this.last = now; this.best = dist; }
+  /** `blows` is the count Auto Fight had when this blocker was taken on: only a rise above it is progress. */
+  constructor(now: number, dist: number, blows = 0) { this.last = now; this.best = dist; this.blowsSeen = blows; }
   blows(now: number, n: number | undefined): void {
     if (typeof n !== 'number') return;
     if (n > this.blowsSeen) this.last = now;

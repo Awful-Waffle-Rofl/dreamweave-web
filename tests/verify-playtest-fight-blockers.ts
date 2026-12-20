@@ -8,9 +8,9 @@
  * death it saw as a target death (quest or not), as AgentAutoplay does. The page half pins that the page's own nearby list names a sleeping creature clearable.
  */
 import { describe, expect, it } from 'vitest';
-import { runPlan, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
+import { defaultGuideTimeoutMs, FIGHT_BLOCKERS_S, runPlan, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  BlockerClock, corpseName, FIGHT_BLOCKER_BODY_M, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_HELD_MS, FIGHT_STUCK_MS, FightProgress, KillTally, pickBlockers, type FightScene, type NearObject,
+  BlockerClock, corpseName, FIGHT_BLOCKER_BODY_M, FIGHT_BLOCKER_REACH_M, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_HELD_MS, FIGHT_STUCK_MS, FightProgress, KillTally, pickBlockers, type FightScene, type NearObject,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
@@ -80,6 +80,12 @@ class Hall {
   loots: number[] = [];
   /** Held by something that is no creature to fight (an NPC or a wall): the boss is out of reach whatever the hall holds. */
   held = false;
+  /** A blow lands this often (ms) while Auto Fight is aimed at a creature it can reach (not while it is held off the boss); undefined: the answers carry no blow count. */
+  blowEveryMs: number | undefined;
+  private fightingMs = 0;
+  private lastAdvance = 0;
+  /** The boss stays the selected target while Auto Fight is aimed at a blocker (stopping an attack does not clear the selection). */
+  stickyBoss = false;
   private running = false;
   private startedAt = 0;
   private aim: string | number | undefined;
@@ -106,6 +112,8 @@ class Hall {
   }
   /** Runs Auto Fight on to `now`: the aimed creature dies `killMs` after the aim began (or after the last kill). */
   advance(now: number): void {
+    if (this.running && this.victim() !== null) this.fightingMs += Math.max(0, now - this.lastAdvance);
+    this.lastAdvance = now;
     for (;;) {
       const v = this.victim();
       if (v === null || !Number.isFinite(v.killMs)) return;
@@ -133,7 +141,7 @@ class Hall {
     if (!this.running) { this.running = true; this.startedAt = this.w.now; this.aimSince = this.w.now; }
     const aim = o.questTarget?.[0];
     if (aim !== this.aim) { this.aim = aim; this.aimSince = this.w.now; }
-    return { ok: true, targetDied: this.died() };
+    return { ok: true, targetDied: this.died(), ...(this.blowEveryMs ? { blows: Math.floor(this.fightingMs / this.blowEveryMs) } : {}) };
   };
   loot = async (container: number): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
     this.loots.push(container);
@@ -145,7 +153,7 @@ class Hall {
     this.advance(this.w.now);
     const now = this.w.now;
     if (this.boss().diedAt !== undefined && this.boss().diedAt! <= now) this.w.done.add('s0'); // the server credits the kill step
-    const s = this.selected();
+    const s = this.stickyBoss && this.running && this.alive(this.boss()) ? this.boss() : this.selected();
     return {
       dead: false,
       targetName: s?.name ?? null,
@@ -302,6 +310,50 @@ describe('a fight held off its target by creatures in the way', () => {
   });
 });
 
+describe('clearing, bounded by its own clocks', () => {
+  it('F1: a blocker taking blows is not given up: 50 s to kill, no health reading, a rising blow count, and the blocker dies instead of being skipped', async () => {
+    const { hall, ports, logs } = rig([boss(), guard(0, { killMs: 50_000 })]);
+    hall.blowEveryMs = 5000; // read at Auto Fight's 10 s status call
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure) + logs.filter((l) => /step s0/.test(l)).join('\n')).toBe('pass');
+    expect(logs.some((l) => /gave up on blocker/.test(l))).toBe(false);
+    expect(diedOrder(hall)).toEqual([7100, BOSS]);
+  });
+
+  it('F1 control: the same blocker with no blow count is given up after its 30 s', async () => {
+    const { hall, ports, logs } = rig([boss(), guard(0, { killMs: 50_000 })]);
+    await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(logs.some((l) => /gave up on blocker/.test(l))).toBe(true);
+    expect(hall.mobs.find((m) => m.wcid === 7100)?.diedAt).toBeUndefined();
+  });
+
+  it('F3: the boss staying the selected target while a blocker is fought does not end the step as fight-stuck at 90 s: a 100 s blocker (always nearer) is still cleared and the boss killed', async () => {
+    const wall = guard(0, { killMs: 100_000 });
+    const { hall, ports, w } = rig([boss(), wall]);
+    hall.stickyBoss = true;
+    // The blocker's own clock needs progress for 100 s: the body closes on it a metre every 25 s.
+    let t0 = -1;
+    const base = hall.objectsNear;
+    hall.objectsNear = async () => {
+      if (t0 < 0 && hall.autoplays.some((o) => o.questTarget?.[0] === 7100)) t0 = w.now;
+      if (t0 >= 0) wall.dist = Math.max(0.5, 3.5 - Math.floor((w.now - t0) / 25_000));
+      return base();
+    };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(diedOrder(hall)).toEqual([7100, BOSS]);
+    expect(w.now).toBeGreaterThan(FIGHT_STUCK_MS); // it went past the point where the target's own clock would have ended it
+  });
+
+  it('F5: every fight\'s default budget carries the clearing allowance', () => {
+    const plain = defaultGuideTimeoutMs(planOf([shard('navto npc 1')]));
+    const withFight = defaultGuideTimeoutMs(planOf([fightLoot(3)]));
+    // The same action count, so the difference is the fight's own term: engage and escalation windows, the clearing, and a kill's budget each.
+    expect(FIGHT_BLOCKERS_S).toBe(FIGHT_BLOCKERS_TOTAL_MS / 1000);
+    expect(withFight - plain).toBe((80 + FIGHT_BLOCKERS_S + 60 * 3) * 1000);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------------------------------------------ the pick
 
 describe('pickBlockers', () => {
@@ -323,7 +375,14 @@ describe('pickBlockers', () => {
   it('off the line (more than the line distance) and behind the target are left out; just off the line and just in front of the target are kept', () => {
     expect(pick([boss0, obj({ guid: 2, dist: 8, bearing: 90 })])).toEqual([]);
     expect(pick([boss0, obj({ guid: 3, dist: 14, bearing: 0 })])).toEqual([]);
-    expect(pick([boss0, obj({ guid: 4, dist: 8, bearing: 20 }), obj({ guid: 5, dist: 11, bearing: 5 })])).toEqual([4, 5]);
+    expect(pick([boss0, obj({ guid: 4, dist: 8, bearing: 20 }), obj({ guid: 5, dist: 7, bearing: 5 })])).toEqual([5, 4]);
+  });
+  it('F4: a creature on the line beyond the engage reach is not picked (Auto Fight would be refused it); at the reach it is', () => {
+    expect(FIGHT_BLOCKER_REACH_M).toBe(8);
+    expect(pick([boss0, obj({ guid: 2, dist: FIGHT_BLOCKER_REACH_M + 1, bearing: 0 })])).toEqual([]);
+    expect(pick([boss0, obj({ guid: 3, dist: FIGHT_BLOCKER_REACH_M, bearing: 0 })])).toEqual([3]);
+    // Within the body's reach it is picked whatever the line (it holds the body itself).
+    expect(pick([boss0, obj({ guid: 4, dist: FIGHT_BLOCKER_BODY_M, bearing: 180 })])).toEqual([4]);
   });
   it('within the body\'s reach counts whatever the line, with the target in view or not', () => {
     expect(pick([boss0, obj({ guid: 2, dist: FIGHT_BLOCKER_BODY_M, bearing: 180 })])).toEqual([2]);

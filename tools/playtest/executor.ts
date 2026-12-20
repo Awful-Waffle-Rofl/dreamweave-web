@@ -189,18 +189,20 @@ export const TRAVEL_BUDGET_CAP_S = 3600;
 /** Seconds a guide's budget grows by for each `fight` / `fightLoot`: the engage and escalation windows once, then this much per kill it may take. */
 export const FIGHT_BASE_S = (FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000;
 export const FIGHT_KILL_S = 60;
+/** Clearing blockers (FIGHT_BLOCKERS_TOTAL_MS) is time a held fight may spend before its target, so every fight's budget carries it: clearing must not end as a runner timeout. */
+export const FIGHT_BLOCKERS_S = FIGHT_BLOCKERS_TOTAL_MS / 1000;
 
 /**
  * `min(1800, 120 + 90 * actions)` seconds, in ms, where actions counts the setup and every step's actions, plus TRAVEL_BUDGET_S for every `travel` action in the
  * steps, all capped at TRAVEL_BUDGET_CAP_S. A plan without travel actions keeps its old budget exactly. `strict`: a pickup may wait STRICT_LOCATE_MS for its item, so
  * each `pickUp` action adds that too (else a slow pickup would end as a runner timeout instead of strict `notpresent`). A `fight` / `fightLoot` adds FIGHT_BASE_S
- * (the engage and escalation windows) plus FIGHT_KILL_S per kill it may take (the count, or the cap).
+ * (the engage and escalation windows) plus FIGHT_BLOCKERS_S (the clearing allowance) plus FIGHT_KILL_S per kill it may take (the count, or the cap).
  */
 export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const n = plan.setup.length + plan.steps.reduce((k, s) => k + s.actions.length, 0);
   const travels = plan.steps.reduce((k, s) => k + s.actions.filter(isTravel).length, 0);
   const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
-  const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
+  const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
   const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
   return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes) * 1000;
 }
@@ -1343,10 +1345,18 @@ class Attempt implements AttemptApi {
     // so the 10 s status call and a resume after a loot never put the aim back on the target mid-clearing.
     let aim: string | number = creatureWcid;
     const opts = (): { attack: boolean; nav: boolean; questTarget: Array<string | number> } => ({ attack: true, nav, questTarget: [aim] });
+    // Auto Fight's count of blows landed since its run began, fed to the fight's no-progress clock and, while a blocker is being fought, to that blocker's.
+    let blowsNow: number | undefined;
+    let clock: BlockerClock | null = null;
+    const noteBlows = (n: number | undefined): void => {
+      if (typeof n === 'number') blowsNow = n;
+      progress.blows(this.now(), n);
+      clock?.blows(this.now(), n);
+    };
     const start = async (doing: string): Promise<void> => {
       const r = await this.autoplayCall(opts());
       tally.reading(r.targetDied);
-      progress.blows(this.now(), r.blows);
+      noteBlows(r.blows);
       if (!r.ok) throw this.autoFightFailure(label, r, doing);
     };
     // The loot holds the run (page `hold`) and carries on from it: the controller keeps its loadout, weapon pick and quest rule, so no start gathers them again (the full
@@ -1360,7 +1370,7 @@ class Attempt implements AttemptApi {
       if (holdOk) {
         const h = await this.holdCall('pause');
         holdStopped(h);
-        if (h.ok && h.held === true) { runHeld = true; tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
+        if (h.ok && h.held === true) { runHeld = true; tally.reading(h.targetDied); noteBlows(h.blows); return; }
         // An older page does not know `hold`: it answers the call as a plain on/off (ok, no `held` field), which is no hold.
         if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
         this.log(`step ${label}: Auto Fight hold refused (${(h.message ?? '').slice(0, 120)}); ${holdOk ? 'stopping and starting it around this loot' : 'stopping and starting it around each loot from here'}`);
@@ -1374,7 +1384,7 @@ class Attempt implements AttemptApi {
         runHeld = false;
         const h = await this.holdCall('resume');
         holdStopped(h);
-        if (h.ok && h.held !== undefined) { tally.reading(h.targetDied); progress.blows(this.now(), h.blows); return; }
+        if (h.ok && h.held !== undefined) { tally.reading(h.targetDied); noteBlows(h.blows); return; }
         // The run went while held by itself (takeover, a stop of the player's): its count starts again from zero, which `start` and the tally already take.
         if (h.unsupported === true || (h.ok && h.held === undefined)) holdOk = false;
         this.log(`step ${label}: Auto Fight was not going to resume (${(h.message ?? '').slice(0, 120)}); starting it again`);
@@ -1439,14 +1449,14 @@ class Attempt implements AttemptApi {
         // Switching to a blocker: the count read here is the quest creature's up to now. Switching back: the count read here still holds the blocker's death.
         const r = await this.autoplayCall(opts());
         tally.reading(r.targetDied);
-        progress.blows(this.now(), r.blows);
+        noteBlows(r.blows);
         tally.setAside(true);
         if (!r.ok) throw this.autoFightFailure(label, r, 'when aiming at a blocker');
       } else {
         const r = await this.autoplayCall(opts());
         tally.reading(r.targetDied);
         tally.setAside(false);
-        progress.blows(this.now(), r.blows);
+        noteBlows(r.blows);
         if (!r.ok) throw this.autoFightFailure(label, r, 'when aiming back at the target');
       }
     };
@@ -1455,12 +1465,14 @@ class Attempt implements AttemptApi {
       if (clearing === null) clearingSince = this.now();
       this.log(`step ${label}: clearing blocker ${b.name} ${b.dist.toFixed(1)} m between you and ${creature}`);
       this.note(rec, `clearing blocker ${b.name} ${b.dist.toFixed(1)} m between you and ${creature}`);
-      clearing = { blocker: b, clock: new BlockerClock(this.now(), b.dist) };
+      clock = new BlockerClock(this.now(), b.dist, blowsNow ?? 0);
+      clearing = { blocker: b, clock };
       await aimAt(b);
     };
     const endClearing = async (why: string): Promise<void> => {
       clearedMs += this.now() - clearingSince;
       clearing = null;
+      clock = null;
       this.log(`step ${label}: ${why}; aiming at ${creature} again (${begun} blocker(s) fought so far)`);
       this.note(rec, `${why}; aiming at ${creature} again`);
       await aimAt(null);
@@ -1541,6 +1553,9 @@ class Attempt implements AttemptApi {
           progress.reading(this.now(), engagedNow, sc);
           // Held off the target: the clearable creatures between the body and it are fought first (see `clearing`). Nothing is done for a held fight with none in the way.
           if (clearing !== null) {
+            // The target can stay the selected target while a blocker is fought (stopping an attack does not clear the selection): the target's own stuck clock does not run
+            // meanwhile. What bounds the clearing is the blocker's clock and the caps.
+            progress.restart(this.now());
             lastEngaged = this.now();
             if (this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) { lastBlockerRead = this.now(); await clearStep(sc); }
           } else if (engagedNow && progress.stuckMs(this.now()) >= FIGHT_HELD_MS && this.now() - lastBlockerRead >= FIGHT_BLOCKER_POLL_MS) {
@@ -1575,7 +1590,7 @@ class Attempt implements AttemptApi {
           lastStatus = this.now();
           const r = await this.autoplayCall(opts()); // the same options while it runs: its stop reason and kill count, no change
           tally.reading(r.targetDied);
-          progress.blows(this.now(), r.blows);
+          noteBlows(r.blows);
           if (!r.ok) throw this.autoFightFailure(label, r, 'during the fight');
         }
         if (loot === null && tally.kills >= want) {
@@ -1633,7 +1648,7 @@ class Attempt implements AttemptApi {
           this.note(rec, `nothing engaged within ${FIGHT_ENGAGE_MS / 1000} s: Auto Fight now Attack plus Nav`);
           const r = await this.autoplayCall(opts());
           tally.reading(r.targetDied);
-          progress.blows(this.now(), r.blows);
+          noteBlows(r.blows);
           if (!r.ok) throw this.autoFightFailure(label, r, 'when escalating to Attack plus Nav');
           lastEngaged = this.now();
         }

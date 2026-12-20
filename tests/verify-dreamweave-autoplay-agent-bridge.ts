@@ -195,6 +195,38 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(c.hasQuestTarget).toBe(false);
     });
 
+    // The strict fight re-aims a held run at the creatures holding it off its target by calling the page's autoplay again with another questTarget (tools/playtest/executor.ts runFight).
+    it('re-aim: a second setRun with another rule while fighting does not restart the run, flips the filter at once, makes the macro let go of the target it is attacking (keepTarget) and attack the other', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 3); // the nearer one: only the rule keeps the macro off it
+      const c = controller();
+      // A swing the fake never finishes holds the macro's next order (host.pending): finish each one.
+      const fightStep = async (ms: number) => { for (let t = 0; t < ms; t += 100) { if (host.pending) { host.pending = false; api.pushAttackDone(); } await step(100); } };
+      const keep = (g: number, dist: number) => (api.routine as unknown as { vt: { keepTarget: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null } }).vt.keepTarget!({ guid: g, dist, bearing: 0 });
+      await c.setRun(true, false, (g) => g === GOLEM);
+      const filter = api.routine.targetFilter;
+      await fightStep(3000);
+      expect(attacked(GOLEM), host.sent.join(',')).toBe(true);
+      expect(attacked(WASP)).toBe(false);
+      expect(keep(GOLEM, 5)).toBe(true);
+      const starts = host.sent.length;
+      await c.setRun(true, false, (g) => g === WASP);
+      // Not restarted: the same run, the same installed filter object, no stop in between.
+      expect(c.state).toEqual({ fight: true, patrol: false });
+      expect(api.routine.targetFilter).toBe(filter);
+      expect(c.lastStopReason).toBeNull();
+      // The filter reads the new rule at once, and the macro's keep-the-target test with it.
+      expect(probe(GOLEM)).toBe(false);
+      expect(probe(WASP, 3)).toBe(true);
+      expect(keep(GOLEM, 5)).toBe(false);
+      expect(keep(WASP, 3)).toBe(true);
+      // The real macro: the attack on the golem is broken off ("no longer a target") and the wasp is attacked; a few seconds pass between the two, which a blocker's own clock allows for.
+      await fightStep(16_000);
+      expect(attacked(WASP), JSON.stringify(host.sent)).toBe(true);
+      expect(api.routine.history().join('\n')).toMatch(/no longer a target/);
+      c.stop('player');
+    });
+
     it('the HUD\'s call (no rule argument) leaves a rule alone while the run goes', async () => {
       const c = controller();
       await c.setRun(true, false, (g) => g === GOLEM);
