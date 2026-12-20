@@ -160,6 +160,16 @@ describe('ApproachWatch (unit)', () => {
     expect(g.state()).toBeNull();
   });
 
+  it('state: stuckMs is the age at the last reading, so a reading gap shorter than APPROACH_GAP_MS does not inflate it', () => {
+    const w = mk();
+    w.observe({ guid: 1, dist: 2.8, inReach: false });
+    feed(w, 2000, still(2.8, { inReach: false }));
+    t += APPROACH_GAP_MS - 500; // the macro was busy: no reading, but not yet stale
+    expect(w.state()).toMatchObject({ stuckMs: 2000 });
+    t += 1000; // now stale
+    expect(w.state()).toBeNull();
+  });
+
   it('state: progress (nearer, a blow, a health change, a body under way) keeps stuckMs small; in reach is reported as such', () => {
     const near = mk();
     near.observe({ guid: 1, dist: 12, inReach: false });

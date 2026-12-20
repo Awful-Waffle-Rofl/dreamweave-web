@@ -105,9 +105,9 @@ export class ApproachWatch {
     const w = this.w;
     const r = this.last;
     if (!w || !r || r.guid !== w.guid) return null;
-    const t = this.now();
-    if (t - w.lastAt > APPROACH_GAP_MS) return null;
-    return { guid: w.guid, dist: r.dist, inReach: r.inReach === true, stuckMs: Math.max(0, t - w.progressAt), stalls: w.stalls };
+    if (this.now() - w.lastAt > APPROACH_GAP_MS) return null;
+    // The age at the last reading, not at this call: a reading gap (up to APPROACH_GAP_MS) is not time the approach was watched making no progress.
+    return { guid: w.guid, dist: r.dist, inReach: r.inReach === true, stuckMs: Math.max(0, w.lastAt - w.progressAt), stalls: w.stalls };
   }
 
   /**

@@ -42,7 +42,7 @@ import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -1579,8 +1579,12 @@ class Attempt implements AttemptApi {
             // for FIGHT_APPROACH_STUCK_MS. Either way a creature Auto Fight would engage must be there to clear (the pick below); a page with no reading leaves the clock alone to decide.
             lastBlockerRead = this.now();
             const clockHeld = progress.stuckMs(this.now()) >= FIGHT_HELD_MS;
-            const early = !clockHeld && approachHeld(await readApproach());
-            const first = clockHeld || early ? await nextBlocker() : null;
+            // Early: the reading must be about the TARGET (a live creature of its kind among the objects read now; an approach to a minion, or to nothing in view, says nothing about
+            // the target), and the same objects feed the pick.
+            const reading = clockHeld ? null : await readApproach();
+            const objs = approachHeld(reading) ? await readObjects() : null;
+            const early = reading !== null && objs !== null && targetGuids(objs, { wcid: creatureWcid, name: creature }).has(reading.guid >>> 0);
+            const first = clockHeld ? await nextBlocker() : early ? pickFrom(objs) : null;
             if (first !== null && early) this.log(`step ${label}: held off ${creature} by the approach (out of reach, no progress for ${Math.round(FIGHT_APPROACH_STUCK_MS / 1000)} s): clearing before the ${Math.round(FIGHT_HELD_MS / 1000)} s clock`);
             if (first !== null) await beginBlocker(first);
             else if ((clockHeld || early) && capReached() && !capLogged) { capLogged = true; this.note(rec, `held off ${creature}, but the blocker cap is reached (${begun} blocker(s)); the fight runs on to ${Math.round(FIGHT_STUCK_MS / 1000)} s of no progress`); }

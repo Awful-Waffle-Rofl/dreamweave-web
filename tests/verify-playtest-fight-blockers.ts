@@ -438,6 +438,18 @@ describe('a held body is cleared as soon as the approach shows it (live run 9, C
     expect(t.firstAimAt(7100)!).toBeGreaterThanOrEqual(10_000 + FIGHT_APPROACH_STUCK_MS - 1000);
   });
 
+  it('a reading about another creature (a minion, or nothing in view) is no reading about the target: exactly the 12 s control', async () => {
+    const old = await control();
+    for (const guid of [0x9100, 0x1234]) {
+      const { hall, ports, w } = rig(castle());
+      hall.approachState = async () => ({ guid, dist: 2.8, inReach: false, stuckMs: 9000, stalls: 2 });
+      const t = track(hall, w);
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+      expect(t.firstAimAt(7100), `guid ${guid.toString(16)}`).toBe(old);
+    }
+  });
+
   it('the approach reports a stall already (stalls 1) with no distance gained: clearing starts once the fight shows no progress for the same four seconds', async () => {
     const { hall, ports, w } = rig(castle());
     hall.approachState = async () => ({ guid: 0x9000, dist: 2.8, inReach: false, stuckMs: 0, stalls: 1 });

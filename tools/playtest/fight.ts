@@ -278,6 +278,16 @@ function segmentDist(p: { x: number; y: number }, a: { x: number; y: number }, b
 const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: number } | null =>
   typeof o.bearing === 'number' ? { x: o.dist * Math.sin((o.bearing * Math.PI) / 180), y: o.dist * Math.cos((o.bearing * Math.PI) / 180) } : null;
 
+/** An object is of the fought creature's kind: its class id or its name matches (the test pickBlockers uses to leave the target out). */
+export function isTargetKind(o: Pick<NearObject, 'wcid' | 'name'>, target: { wcid: number; name: string }): boolean {
+  return (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+}
+
+/** The guids of the live creatures of the target's kind among `objects` (not dying, not a corpse): what the approach reading must be about for it to say the TARGET is held off. */
+export function targetGuids(objects: readonly NearObject[], target: { wcid: number; name: string }): Set<number> {
+  return new Set(objects.filter((o) => isTargetKind(o, target) && o.dying !== true && o.kind !== 'corpse').map((o) => o.guid >>> 0));
+}
+
 /**
  * The creatures in the way of a fight, nearest the body first: what the page calls clearable (a live creature that is no player, pet or vendor and is attackable itself),
  * awake or not, that is not of the fought creature's kind (`wcid` or `name`) and not in `skip`, on the body's floor, and either within FIGHT_BLOCKER_BODY_M of the body or within
@@ -286,7 +296,7 @@ const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: numb
  */
 export function pickBlockers(objects: readonly NearObject[], target: { wcid: number; name: string }, skip: ReadonlySet<number>): Blocker[] {
   // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>`), so it stays what it was before blockers, a kill.
-  const isTarget = (o: NearObject): boolean => (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+  const isTarget = (o: NearObject): boolean => isTargetKind(o, target);
   const goal = objects.filter((o) => isTarget(o) && o.dying !== true && o.kind !== 'corpse').sort((a, b) => a.dist - b.dist)[0];
   const end = goal === undefined ? null : framePoint(goal);
   const body = { x: 0, y: 0 };
