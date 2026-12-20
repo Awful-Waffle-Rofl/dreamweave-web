@@ -473,7 +473,7 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
  */
 export function outsideSurfaces(d: CellDoor, centre: Vec3 | undefined, polys: FloorPoly[], ground: (x: number, y: number) => number, step: number): { floors: FloorPoly[]; grounded: boolean } | null {
   if (d.b !== 0xFFFF || d.bottom === undefined) return null;
-  const roof = roofExit(d);
+  const roof = roofExit(d, centre);
   if (!roof && !(walkableExit(d) || lowDoorway(d))) return null;
   let q: { x: number; y: number }, feet: number;
   /** Where the surfaces outside the doorway are first looked for: under a wall doorway's outside step, along a roof opening's rim. */
@@ -541,10 +541,11 @@ function openingRim(d: CellDoor): Array<{ x: number; y: number }> {
 }
 
 /**
- * A ceiling opening to the outside (CellPortal OtherCellId 0xFFFF, normal pointing down): the way out of a stair's top cell onto the roof
- * over it. No wall doorway, so walkableExit and lowDoorway say no to it; groundExits links it to the outdoor surface above it all the same.
+ * A ceiling opening to the outside (CellPortal OtherCellId 0xFFFF, a horizontal opening above the middle of its cell's geometry): the way out of a stair's
+ * top cell onto the roof over it. Classified by where it is, not by its polygon's winding (the normal's sign says which way the polygon was drawn, not
+ * which side is up); a cell whose middle is unknown has none. No wall doorway, so walkableExit and lowDoorway say no to it; groundExits links it to the outdoor surface above it all the same.
  */
-export const roofExit = (d: CellDoor): boolean => d.b === 0xFFFF && d.normal.z < -0.7;
+export const roofExit = (d: CellDoor, centre?: Vec3): boolean => d.b === 0xFFFF && !!centre && Math.abs(d.normal.z) > 0.7 && d.at.z > centre.z;
 
 /** Whether `p` (feet) stands on one of the surfaces outside doorway `d`: already up on its porch. */
 function standsOutside(g: CellGraph, d: CellDoor, p: Vec3): boolean {

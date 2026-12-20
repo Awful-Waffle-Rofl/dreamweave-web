@@ -236,6 +236,13 @@ describe('nav follow: a step at a height of its own carries it (elevated)', () =
     expect(decide(goldenAt(2), { groundAt: () => at.z - ELEVATED_GOAL_M + 0.01 })).toMatchObject({ elevated: false });
   });
 
+  it('an indoor step (a room above or under the ground) is never elevated, however far the terrain is from its height', () => {
+    const upstairs: NavStep = { ...WALK, flags: WALK.flags | NavStepFlag.Indoor };
+    expect(decide(routeState([upstairs], 0), { groundAt: () => at.z - 15 })).toMatchObject({ kind: 'walk', indoor: true, elevated: false });
+    const room: NavStep = { ...WALK, cell: (WALK.cell & 0xffff0000) | 0x0105 };
+    expect(decide(routeState([room], 0), { groundAt: () => at.z + 15 })).toMatchObject({ kind: 'walk', indoor: true, elevated: false });
+  });
+
   it('a host that cannot say (no terrain, or null under the point) says nothing is elevated', () => {
     expect(decide(goldenAt(2))).toMatchObject({ kind: 'walk', elevated: false });
     expect(decide(goldenAt(2), { groundAt: () => null })).toMatchObject({ kind: 'walk', elevated: false });

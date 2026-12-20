@@ -130,7 +130,11 @@ describe('travel host: walk', () => {
   it('a walk to a step at a height of its own (elevated) carries z, though it is not indoor; one that is not does not', async () => {
     const roof = host();
     await roof.host.walk(walkAction({ elevated: true }), ALIVE);
-    expect(roof.walkArgs[0]!.opts).toMatchObject({ z: 12 });
+    expect(roof.walkArgs[0]!.opts).toMatchObject({ z: 12, elevated: true });
+    const upstairs = host();
+    await upstairs.host.walk(walkAction({ indoor: true, elevated: true }), ALIVE);
+    expect(upstairs.walkArgs[0]!.opts).toMatchObject({ z: 12 });
+    expect(upstairs.walkArgs[0]!.opts).not.toHaveProperty('elevated'); // an indoor step's height is its room's, never a roof's
     const ground = host();
     await ground.host.walk(walkAction({ elevated: false }), ALIVE);
     expect(ground.walkArgs[0]!.opts).not.toHaveProperty('z');

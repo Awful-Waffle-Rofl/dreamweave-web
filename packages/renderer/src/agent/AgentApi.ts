@@ -716,6 +716,12 @@ export interface WalkOptions {
    */
   z?: number;
   /**
+   * The goal is on the landscape at a height of its own (a roof, a deck, a ledge up a stair): `z` is kept on the outdoor cell under the point when no room
+   * of a building is at that height (coordsCell), and a walk that ends near it a storey short answers `elevated` (tagElevatedGoal). Set by a caller that knows
+   * the goal is outdoors (an indoor goal's own height is never taken for one).
+   */
+  elevated?: boolean;
+  /**
    * Answer as soon as a monster starts coming at you (its server MoveTo / TurnTo aimed at you, or closing on you:
    * {@link AgentApi.comingAt}) instead of walking on until it hits: its name, level, distance and how. One already
    * coming at you when the walk began doesn't stop it (you walked knowing). ac_walk_to and ac_follow: on unless
@@ -1432,10 +1438,10 @@ export function segmentDistance(p: { x: number; y: number }, a: { x: number; y: 
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
-/** What walkTo writes for a caller's giveUp (WalkOpts.progress). */
 /** What walkTo answers. `elevated`: it did not arrive, and the goal is at a height (WalkOptions.z) the body found no way up or down to (AgentApi.tagElevatedGoal). */
 export type WalkResult = AgentResult & { attacked?: boolean; aggro?: boolean; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason; elevated?: boolean };
 
+/** What walkTo writes for a caller's giveUp (WalkOpts.progress). */
 export interface WalkProgress {
   /**
    * Distinct (aim, tier) search starts beyond the first tier (the wider box, jumps and drops, the wide straight search); only ever grows.
@@ -10630,7 +10636,7 @@ export class AgentApi {
    * farther off is the landscape (null). Elsewhere only buildings' rooms within COORDS_STOREY_M of the height count,
    * else null (the landscape). A host that can't say keeps a dungeon walk to a near point in your own cell.
    */
-  private coordsCell(g: { x: number; y: number }, z?: number): { cell: number; x: number; y: number; z: number } | 'no-room' | null {
+  private coordsCell(g: { x: number; y: number }, z?: number, elevated = false): { cell: number; x: number; y: number; z: number } | 'no-room' | null {
     const s = this.host.self();
     if (!s || !s.cell) return null;
     const lb = (s.cell & 0xffff0000) >>> 0;
@@ -10651,7 +10657,7 @@ export class AgentApi {
     if (best) return { cell: best.cell, x, y, z: best.z };
     // A height asked for that holds no room, well off the ground under it (a roof, a balcony, a ledge up a stair): the goal is that height on the
     // landscape cell under the point, not the ground under it. Dropping the height walked the body to the foot of the stair and "arrived" there.
-    if (!dungeon && z !== undefined && x >= 0 && y >= 0 && x < LANDBLOCK_SIZE && y < LANDBLOCK_SIZE) {
+    if (elevated && !dungeon && z !== undefined && x >= 0 && y >= 0 && x < LANDBLOCK_SIZE && y < LANDBLOCK_SIZE) {
       const ground = this.groundZAt(g.x, g.y);
       if (ground !== null && Math.abs(z - ground) >= AgentApi.FLOOR_APART_M) {
         return { cell: (lb | (1 + Math.floor(x / CELL_LENGTH) * 8 + Math.floor(y / CELL_LENGTH))) >>> 0, x, y, z };
@@ -10947,18 +10953,22 @@ export class AgentApi {
   static readonly CELL_LOAD_NEAR_M = 40;
 
   /**
-   * A walk to map coordinates at a height (WalkOptions.z) that ended without arriving, with the body come up to the goal's place seen from above
-   * (ELEVATED_NEAR_M) but still a storey or more from its height, says so (`elevated`): the goal is up a stair or on a roof the walk found no way
-   * to, which is not a walk that could not get on. One that was attacked or stopped at a door keeps its own answer; one far off keeps it too.
+   * A walk to a landscape goal at a height of its own (WalkOptions.elevated) that ended without arriving, with the body come up to the goal's place seen from
+   * above (ELEVATED_NEAR_M) but still a storey or more from its height, says so (`elevated`): the way up (a stair, a ramp) was not found or not walked. The
+   * walk's other endings keep their own answer: attacked, stopped at a door, timed out, hemmed in, a goal in a room of a building (an upper floor or a cellar
+   * is the building's own height, never elevated) and anything inside a dungeon. The cause is not known here, so the text says only what was seen.
    */
   private tagElevatedGoal(r: WalkResult, target: number | string, opts: WalkOptions): WalkResult {
-    if (r.ok || r.elevated || r.attacked || r.aggro || r.reason || opts.z === undefined || typeof target !== 'string') return r;
+    if (r.ok || r.elevated || r.attacked || r.aggro || r.reason || r.hemmedBy?.length || !opts.elevated || opts.z === undefined || typeof target !== 'string') return r;
+    if (/\btimed out\b/i.test(r.message)) return r;
     const coords = parseMapCoords(target), me = this.liveMe();
-    if (!coords || !me || Math.hypot(me.g.x - coords.x, me.g.y - coords.y) > AgentApi.ELEVATED_NEAR_M) return r;
+    if (!coords || !me || this.inDungeon(me.s.cell) || Math.hypot(me.g.x - coords.x, me.g.y - coords.y) > AgentApi.ELEVATED_NEAR_M) return r;
+    const goal = this.coordsCell(coords, opts.z, true);
+    if (typeof goal !== 'object' || !goal || (goal.cell & 0xffff) >= 0x100) return r;
     const ground = this.groundZAt(coords.x, coords.y);
     if (ground === null || Math.abs(opts.z - ground) < AgentApi.FLOOR_APART_M || Math.abs(me.s.z - opts.z) < AgentApi.FLOOR_APART_M) return r;
     const apart = opts.z - me.s.z;
-    return { ...r, elevated: true, message: `${r.message} [elevated goal: it is ${Math.abs(apart).toFixed(0)} m ${apart > 0 ? 'above' : 'below'} you, and no way to that height was found]` };
+    return { ...r, elevated: true, message: `${r.message} [elevated goal: it is ${Math.abs(apart).toFixed(0)} m ${apart > 0 ? 'above' : 'below'} you and the walk ended near it without getting to its height]` };
   }
 
   walkTo(target: number | string, opts: WalkOptions = {}): Promise<WalkResult> {
@@ -11036,7 +11046,7 @@ export class AgentApi {
       const where = (): { cell: number; x: number; y: number; z: number } | null => {
         const s = (this.liveMe()?.s ?? null);
         const lb = s?.cell ? (s.cell & 0xffff0000) >>> 0 : 0;
-        if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z); }
+        if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z, opts.elevated === true); }
         return typeof at === 'object' ? at : null;
       };
       coordsAt = () => { where(); return at; };

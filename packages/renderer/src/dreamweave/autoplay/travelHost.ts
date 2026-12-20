@@ -198,6 +198,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       within,
       timeoutMs,
       ...(indoor || elevated ? { z: point.z } : {}),
+      ...(elevated && !indoor ? { elevated: true } : {}),
       giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
       progress,
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),

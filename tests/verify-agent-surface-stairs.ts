@@ -224,11 +224,26 @@ describe('a ceiling opening to the outside links to the surface above it', () =>
     return [rect(x - 2, y - 2, x - 1, y + 2), rect(x + 1, y - 2, x + 2, y + 2), rect(x - 1, y - 2, x + 1, y - 1), rect(x - 1, y + 1, x + 1, y + 2)];
   };
 
-  it('a roof exit is a ceiling opening (normal down, outside), not a wall doorway', () => {
-    const { roof } = tower();
-    expect(roofExit(roof)).toBe(true);
-    expect(roofExit({ ...roof, normal: { x: 1, y: 0, z: 0 } })).toBe(false);
-    expect(roofExit({ ...roof, b: CELL })).toBe(false);
+  it('a roof exit is an opening to the outside ABOVE the middle of its cell, whichever way its polygon is wound; a floor opening, a wall doorway or an unknown middle is not', () => {
+    const { g, roof } = tower();
+    const centre = g.centers!.get(CELL)!; // the middle of the tower's geometry, half way up
+    expect(roofExit(roof, centre)).toBe(true); // wound downward
+    expect(roofExit({ ...roof, normal: { x: 0, y: 0, z: 1 } }, centre)).toBe(true); // wound upward: the same hatch
+    const floorOpening = { ...roof, at: { ...roof.at, z: Z0 } }; // an opening to the outside at the foot of the tower
+    expect(roofExit(floorOpening, centre)).toBe(false);
+    expect(roofExit({ ...floorOpening, normal: { x: 0, y: 0, z: -1 } }, centre)).toBe(false); // wound the way a ceiling would be: still not one
+    expect(roofExit({ ...roof, normal: { x: 1, y: 0, z: 0 } }, centre)).toBe(false);
+    expect(roofExit({ ...roof, b: CELL }, centre)).toBe(false);
+    expect(roofExit(roof, undefined)).toBe(false);
+  });
+
+  it('a roof hatch wound upward still links to the roof ring; a floor opening wound downward gets no outdoor surfaces', () => {
+    const s = spiral();
+    const { g, roof } = tower(s);
+    const up = outsideSurfaces({ ...roof, normal: { x: 0, y: 0, z: 1 } }, g.centers!.get(CELL), roofRing(s), ground, WALK_STEP_UP_M);
+    expect(up?.floors.length).toBe(4);
+    const floorOpening = { ...roof, at: { ...roof.at, z: Z0 }, bottom: Z0, normal: { x: 0, y: 0, z: -1 } };
+    expect(outsideSurfaces(floorOpening, g.centers!.get(CELL), roofRing(s), ground, WALK_STEP_UP_M)).toBeNull();
   });
 
   it('outsideSurfaces: the roof over the opening is its outdoor surface, and it does not meet the ground (a perch, not a porch)', () => {
@@ -298,23 +313,23 @@ describe('a map-coordinate goal at a height the ground under it does not say kee
   const text = (): string => mapCoordsText({ x: GX, y: GY });
 
   it('with the height given the walk plans to the goal AT that height, on the outdoor cell under the point (not the ground z)', async () => {
-    await settle(api.walkTo(text(), { within: 3, z: TOP, timeoutMs: 20_000 }), 3000);
+    await settle(api.walkTo(text(), { within: 3, z: TOP, elevated: true, timeoutMs: 20_000 }), 3000);
     expect(asked.length).toBeGreaterThan(0);
     expect(asked[0].toCell).toBe((LB | (1 + Math.floor(6.5 / 24) * 8 + Math.floor(20.5 / 24))) >>> 0);
     expect(asked[0].to.z).toBeCloseTo(TOP, 3);
   });
 
   it('a body that comes to the foot of the stair has NOT arrived (the arrival is judged in 3D) and the answer says the goal is elevated', async () => {
-    const r = await settle(api.walkTo(text(), { within: 3, z: TOP, timeoutMs: 60_000 }), 90_000);
+    const r = await settle(api.walkTo(text(), { within: 3, z: TOP, elevated: true, timeoutMs: 60_000 }), 90_000);
     expect(r).not.toBeNull();
     expect(r!.ok).toBe(false);
     expect(r!.elevated).toBe(true);
-    expect(r!.message).toMatch(/elevated goal: it is 15 m above you/);
+    expect(r!.message).toMatch(/elevated goal: it is 15 m above you and the walk ended near it without getting to its height/);
     expect(r!.message).not.toMatch(/^arrived/);
   });
 
   it('the same walk at ground height arrives, with no elevated tag (the control: the tag is the height, not the place)', async () => {
-    const r = await settle(api.walkTo(text(), { within: 3, z: Z0, timeoutMs: 60_000 }), 30_000);
+    const r = await settle(api.walkTo(text(), { within: 3, z: Z0, elevated: true, timeoutMs: 60_000 }), 30_000);
     expect(r?.ok).toBe(true);
     expect(r?.elevated).toBeUndefined();
   });
@@ -323,6 +338,56 @@ describe('a map-coordinate goal at a height the ground under it does not say kee
     const r = await settle(api.walkTo(text(), { within: 3, timeoutMs: 60_000 }), 30_000);
     expect(r?.ok).toBe(true);
     expect(asked.every((a) => Math.abs(a.to.z - TOP) > 1)).toBe(true);
+  });
+
+  it('a height WITHOUT the outdoor flag (an indoor step whose room is not loaded) keeps the old landscape goal: no z carried onto the outdoor cell, no elevated answer', async () => {
+    const r = await settle(api.walkTo(text(), { within: 3, z: TOP, timeoutMs: 60_000 }), 30_000);
+    expect(r?.ok).toBe(true);
+    expect(r?.elevated).toBeUndefined();
+    expect(asked.every((a) => Math.abs(a.to.z - TOP) > 1)).toBe(true);
+  });
+
+  it('NOT elevated: a goal in a room of a building (an upper floor) fails as it always did, with or without the flag; the building height is not a roof', async () => {
+    host.floorsAt = (lb, x, y) => (lb === LB && x >= 0 && x <= 8 && y >= 0 && y <= 8 ? [{ cell: CELL, z: Z0 }] : lb === LB && x >= 5 && x <= 8 && y >= 19 && y <= 22 ? [{ cell: (LB | 0x0105) >>> 0, z: Z0 + 6 }] : []);
+    for (const elevated of [false, true]) {
+      const r = await settle(api.walkTo(text(), { within: 3, z: Z0 + 6, ...(elevated ? { elevated } : {}), timeoutMs: 60_000 }), 90_000);
+      expect(r?.ok, `elevated=${elevated}`).toBe(false);
+      expect(r?.elevated, `elevated=${elevated}`).toBeUndefined();
+      expect(r?.message ?? '').not.toMatch(/elevated goal/);
+    }
+  });
+
+  it('NOT elevated: a goal in a cellar (a room under the ground) fails as it always did', async () => {
+    host.floorsAt = (lb, x, y) => (lb === LB && x >= 5 && x <= 8 && y >= 19 && y <= 22 ? [{ cell: (LB | 0x0106) >>> 0, z: Z0 - 6 }] : []);
+    const r = await settle(api.walkTo(text(), { within: 3, z: Z0 - 6, timeoutMs: 60_000 }), 90_000);
+    expect(r?.ok).toBe(false);
+    expect(r?.elevated).toBeUndefined();
+  });
+
+  it('NOT elevated: a roof walk that runs out of time keeps its timeout answer', async () => {
+    const r = await settle(api.walkTo(text(), { within: 3, z: TOP, elevated: true, timeoutMs: 1000 }), 20_000);
+    expect(r?.ok).toBe(false);
+    expect(r?.message).toMatch(/timed out/i);
+    expect(r?.elevated).toBeUndefined();
+  });
+
+  it('NOT elevated: a hemmed-in, attacked or door-stopped answer is left as it is; an answer from inside a dungeon too', () => {
+    const tag = (r: Record<string, unknown>): { elevated?: boolean } => (api as unknown as { tagElevatedGoal(r: unknown, t: string, o: unknown): { elevated?: boolean } }).tagElevatedGoal({ ok: false, message: 'stopped 15.0 m short', ...r }, text(), { z: TOP, elevated: true });
+    expect(tag({}).elevated).toBe(true); // the control: the same answer with nothing special is tagged
+    expect(tag({ hemmedBy: [{ guid: 1, name: 'Drudge', dist: 1 }] }).elevated).toBeUndefined();
+    expect(tag({ attacked: true }).elevated).toBeUndefined();
+    expect(tag({ reason: { kind: 'locked-door', doors: [] } }).elevated).toBeUndefined();
+    host.cellSealed = () => true;
+    host.me.cell = CELL;
+    expect(tag({}).elevated).toBeUndefined();
+  });
+
+  it('a bridge deck 6 m over a gully: a body standing on the deck reaches a goal on it (z kept, 3D arrival)', async () => {
+    host.me.z = Z0 + 6; // on the deck; the terrain under it is the gully floor
+    const r = await settle(api.walkTo(text(), { within: 3, z: Z0 + 6, elevated: true, timeoutMs: 60_000 }), 30_000);
+    expect(r?.ok).toBe(true);
+    expect(r?.elevated).toBeUndefined();
+    expect(asked.some((a) => Math.abs(a.to.z - (Z0 + 6)) < 0.01)).toBe(true);
   });
 
   it('groundZAt is the terrain the host gives, null where it cannot say', () => {
@@ -369,7 +434,7 @@ describe.skipIf(!haveDat)('the real tower cells of landblock 0xDB77', () => {
   });
 
   it('the roof exit of the tower links to an outdoor surface that is not the ground, and a goal on it is routable from the base', () => {
-    const roofs = [...g.doors.values()].flat().filter((d) => roofExit(d));
+    const roofs = [...g.doors.values()].flat().filter((d) => roofExit(d, g.centers?.get(d.a)));
     expect(roofs.length, 'a ceiling opening to the outside').toBeGreaterThan(0);
     const d = roofs.find((x) => g.exitFloors?.get(x)?.length) ?? roofs[0]!;
     expect(g.exitFloors?.get(d)?.length ?? 0, 'the roof surface over the opening').toBeGreaterThan(0);

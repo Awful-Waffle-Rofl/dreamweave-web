@@ -732,8 +732,9 @@ describe('climbAim: a floor opening a stair climbs through is aimed at where a b
     expect(a.x).toBeGreaterThan(13.9);
     expect(a.x).toBeLessThan(16.1);
     const r = findRoute(g, LOW, v(6, 6, 0), UP, v(10, 10, 3))!;
-    expect(r[0]).toMatchObject({ floor: true, z: 3 });
-    expect(r[0].x).toBeGreaterThan(13.9);
+    const aim = r.find((p) => p.floor)!;
+    expect(aim).toMatchObject({ floor: true, z: 3 });
+    expect(aim.x).toBeGreaterThan(13.9);
     // Seen from above, the descent starts through the same point.
     const down = findRoute(g, UP, v(10, 10, 3), LOW, v(6, 6, 0))!;
     expect(down.some((p) => p.floor && p.x > 13.9 && p.z === 3)).toBe(true);

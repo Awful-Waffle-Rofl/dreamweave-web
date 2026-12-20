@@ -323,7 +323,7 @@ function actionFor(what: FollowActionKind, index: number, step: NavStep, me: Fol
   const to: Landing = { cell: step.toCell, x: step.toX, y: step.toY, z: step.toZ };
   switch (what) {
     case 'walk':
-      return { kind: 'walk', step: index, label, point, within: WALK_WITHIN_M, indoor: indoorStep(step), elevated: stepElevated(step, groundAt), distanceM };
+      return { kind: 'walk', step: index, label, point, within: WALK_WITHIN_M, indoor: indoorStep(step), elevated: !indoorStep(step) && stepElevated(step, groundAt), distanceM };
     case 'usePortal':
       return { kind: 'usePortal', step: index, label, name: portalName(label), point, indoor: indoorStep(step), to, locked: (step.flags & NavStepFlag.Locked) !== 0, distanceM };
     case 'talk':
