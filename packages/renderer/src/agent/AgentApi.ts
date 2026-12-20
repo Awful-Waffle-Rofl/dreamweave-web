@@ -17733,7 +17733,12 @@ export class AgentApi {
     const s: Record<string, unknown> = {
       version: this.version,
       // The route overlay's switch and what it draws: `__acAgent.walkRoute.setEnabled(false)` turns the planned-route markers off.
-      walkRoute: { enabled: () => this.walkRoute.enabled, setEnabled: (on: boolean) => { this.walkRoute.setEnabled(on === true); return this.walkRoute.enabled; }, snapshot: () => this.walkRoute.snapshot() },
+      walkRoute: { enabled: () => this.walkRoute.enabled, setEnabled: (on: boolean) => { this.walkRoute.setEnabled(on === true); return this.walkRoute.enabled; }, snapshot: () => this.walkRoute.snapshot(),
+        // The jump bench's rings (tools/playtest/jump-bench-host.ts): take-off, planned touchdown with its tolerance, where it came down. Drawn only while the switch above is on.
+        benchRow: (source: { x: number; y: number; z: number }, target: { x: number; y: number; z: number } | null, tolM: number) => this.walkRoute.benchRow(source, target, tolM),
+        benchPlan: (target: { x: number; y: number; z: number }) => this.walkRoute.benchPlan(target),
+        benchLanded: (at: { x: number; y: number; z: number }, ok: boolean) => this.walkRoute.benchLanded(at, ok === true),
+        benchEnd: () => this.walkRoute.benchEnd() },
       observe: (o?: ObserveOptions) => this.playerObserve(o ?? {}),
       // Who and where you are without reading the chat (observe consumes it): a daemon attached to a player's own tab waits on this.
       self: () => this.self(),

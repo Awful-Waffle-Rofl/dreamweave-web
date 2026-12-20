@@ -33,6 +33,15 @@ export interface WalkRouteDoorway extends WalkRoutePoint { readonly leap: boolea
 /** Where a jump or drop really came down, and the landing it planned. `off`: it landed off the plan. */
 export interface WalkRouteLanding { readonly at: WalkRoutePoint; readonly plan: WalkRoutePoint; readonly off: boolean; readonly kind: 'jump' | 'drop' }
 
+/** The jump bench's rings for the current jump (jumpBench.ts): the take-off spot, the planned touchdown with its tolerance, and where the last few jumps really came down. */
+export interface WalkRouteBench {
+  readonly source: WalkRoutePoint | null;
+  readonly target: WalkRoutePoint | null;
+  /** The target ring's radius: the touchdown tolerance, m. */
+  readonly tolM: number;
+  readonly landings: ReadonlyArray<{ readonly at: WalkRoutePoint; readonly ok: boolean }>;
+}
+
 export interface WalkRouteSnapshot {
   /** The tracker's switch (a snapshot with it off is empty). */
   readonly enabled: boolean;
@@ -47,7 +56,12 @@ export interface WalkRouteSnapshot {
   readonly landings: ReadonlyArray<WalkRouteLanding>;
   /** Where the line ahead was cut at WALK_ROUTE_MAX_AHEAD_M (the route goes on past it), or null when the line reaches the goal. */
   readonly aheadEnd: WalkRoutePoint | null;
+  /** The bench's rings; absent (or null) when no bench round is drawing. Drawn without a walk under way. */
+  readonly bench?: WalkRouteBench | null;
 }
+
+/** The bench keeps this many touchdown markers (the spread of the last few jumps). */
+export const WALK_ROUTE_BENCH_LANDINGS_KEPT = 6;
 
 /** The last few landings kept (oldest dropped). */
 export const WALK_ROUTE_LANDINGS_KEPT = 4;
@@ -90,6 +104,12 @@ export class WalkRouteTracker {
   private planDone = -1;
   private planLen = -1;
   private dirty = true;
+  private benchSource: WalkRoutePoint | null = null;
+  private benchTarget: WalkRoutePoint | null = null;
+  private benchTol = 0;
+  private benchLandings: Array<{ at: WalkRoutePoint; ok: boolean }> = [];
+  private benchOn = false;
+  private benchSnap: WalkRouteBench | null = null;
 
   get enabled(): boolean { return this.on; }
   setEnabled(on: boolean): void {
@@ -176,10 +196,59 @@ export class WalkRouteTracker {
     this.rebuild();
   }
 
+  /**
+   * A bench row starts: the take-off spot and (when known) the planned touchdown with its tolerance radius. Clears the last row's source and target
+   * rings and keeps the touchdown markers (the last WALK_ROUTE_BENCH_LANDINGS_KEPT). Ignored while the tracker is off.
+   */
+  benchRow(source: WalkRoutePoint, target: WalkRoutePoint | null, tolM: number): void {
+    if (!this.on) return;
+    this.benchOn = true;
+    this.benchSource = { x: source.x, y: source.y, z: source.z };
+    this.benchTarget = target ? { x: target.x, y: target.y, z: target.z } : null;
+    this.benchTol = tolM;
+    this.benchRebuild();
+  }
+
+  /** The planned touchdown of the row under way, once it is known (the first jump has no plan until it has launched). */
+  benchPlan(target: WalkRoutePoint): void {
+    if (!this.on || !this.benchOn) return;
+    this.benchTarget = { x: target.x, y: target.y, z: target.z };
+    this.benchRebuild();
+  }
+
+  /** Where the jump really came down; `ok` = within the tolerance of the target (green), else red. */
+  benchLanded(at: WalkRoutePoint, ok: boolean): void {
+    if (!this.on || !this.benchOn) return;
+    this.benchLandings.push({ at: { x: at.x, y: at.y, z: at.z }, ok });
+    while (this.benchLandings.length > WALK_ROUTE_BENCH_LANDINGS_KEPT) this.benchLandings.shift();
+    this.benchRebuild();
+  }
+
+  /** The bench is over: nothing of it is drawn. */
+  benchEnd(): void {
+    if (!this.benchOn) return;
+    this.benchOn = false;
+    this.benchSource = null; this.benchTarget = null; this.benchLandings = [];
+    this.benchRebuild();
+  }
+
+  private benchRebuild(): void {
+    this.benchSnap = this.benchOn ? { source: this.benchSource, target: this.benchTarget, tolM: this.benchTol, landings: this.benchLandings.slice() } : null;
+    this.dirty = true;
+    this.rebuild();
+  }
+
   /** What to draw now (the same object until something changes). */
   snapshot(): WalkRouteSnapshot { return this.snap; }
 
+  /** The walk's snapshot, with the bench's rings added when a bench round is drawing. */
   private rebuild(): void {
+    if (!this.dirty) return;
+    this.build();
+    if (this.on && this.benchSnap) this.snap = { ...this.snap, enabled: true, bench: this.benchSnap };
+  }
+
+  private build(): void {
     if (!this.dirty) return;
     this.dirty = false;
     if (!this.on) { this.snap = OFF; return; }

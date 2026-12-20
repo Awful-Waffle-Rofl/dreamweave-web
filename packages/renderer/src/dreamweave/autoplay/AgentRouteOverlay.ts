@@ -22,7 +22,7 @@ import type { WalkRouteSnapshot } from '../../agent/walkRoute.js';
 import { BLEND_NORMAL, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 
 /** What a drawn item is. */
-export const RouteMark = { Walk: 0, Doorway: 1, TakeOff: 2, LandingPlan: 3, Arc: 4, LandedOk: 5, LandedOff: 6, Portal: 7, PortalCore: 8, Ahead: 9, AheadEnd: 10 } as const;
+export const RouteMark = { Walk: 0, Doorway: 1, TakeOff: 2, LandingPlan: 3, Arc: 4, LandedOk: 5, LandedOff: 6, Portal: 7, PortalCore: 8, Ahead: 9, AheadEnd: 10, BenchSource: 11, BenchTarget: 12, BenchScale: 13, BenchOk: 14, BenchOff: 15 } as const;
 
 /** Each kind's colour (sRGB hex). Walk dots are cyan, doorways yellow, jumps and drops magenta (rings and arc), a landing as planned green, off the plan red, a portal blue; the unsearched straight line ahead is dim orange (it is a guess, not a path), ended by an orange ring where it is cut. */
 export const ROUTE_HEX: Readonly<Record<number, number>> = {
@@ -31,9 +31,12 @@ export const ROUTE_HEX: Readonly<Record<number, number>> = {
   [RouteMark.LandedOk]: 0x5aff7a, [RouteMark.LandedOff]: 0xff3030,
   [RouteMark.Portal]: 0x6a7bff, [RouteMark.PortalCore]: 0x6a7bff,
   [RouteMark.Ahead]: 0xff9a3c, [RouteMark.AheadEnd]: 0xff9a3c,
+  // The jump bench: the take-off ring is cyan, the target ring (radius = the touchdown tolerance) white, a faint 1 m ring of the same white for scale, a touchdown dot green inside the tolerance and red outside.
+  [RouteMark.BenchSource]: 0x4fd8ff, [RouteMark.BenchTarget]: 0xffffff, [RouteMark.BenchScale]: 0xffffff,
+  [RouteMark.BenchOk]: 0x5aff7a, [RouteMark.BenchOff]: 0xff3030,
 };
 /** The linear r, g, b the items carry, by kind. */
-export const ROUTE_COLORS: ReadonlyArray<readonly [number, number, number]> = Array.from({ length: 11 }, (_, k) => linearOfHex(ROUTE_HEX[k]));
+export const ROUTE_COLORS: ReadonlyArray<readonly [number, number, number]> = Array.from({ length: 16 }, (_, k) => linearOfHex(ROUTE_HEX[k]));
 
 /** Spacing of the walking trail's dots and the count of an arc's, metres / dots. */
 export const ROUTE_DOT_SPACING_M = 1.5;
@@ -45,10 +48,12 @@ export const ROUTE_MAX_MARKS = 512;
 const LIFT_M = 0.12;
 const LANDBLOCK_M = 192;
 /** Item sizes: the dot mesh is 0.18 m in radius, the ring 0.72-1.0 m. */
-const SCALE: ReadonlyArray<number> = [1, 0.8, 1.25, 1.1, 0.9, 3, 3, 1.8, 4, 0.8, 1.4];
-const IS_RING: ReadonlyArray<boolean> = [false, true, true, true, false, false, false, true, false, false, true];
+const SCALE: ReadonlyArray<number> = [1, 0.8, 1.25, 1.1, 0.9, 3, 3, 1.8, 4, 0.8, 1.4, 1.25, 1, 1, 1.2, 1.2];
+const IS_RING: ReadonlyArray<boolean> = [false, true, true, true, false, false, false, true, false, false, true, true, true, true, false, false];
+/** The bench target ring's mesh is 0.72-1.0 m, so scaling it by the tolerance puts its OUTER edge at the tolerance; the scale ring is the unscaled 1 m one. */
+export const BENCH_SCALE_RING_M = 1;
 /** Item opacity by kind: the line ahead is dimmer than a searched path. */
-const ALPHA: ReadonlyArray<number> = [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.5, 0.85];
+const ALPHA: ReadonlyArray<number> = [0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.5, 0.85, 0.9, 0.95, 0.3, 0.95, 0.95];
 /** As Patrol's: depth-tested (walls hide the route), never depth-written; the polygon offset beats z-fighting with the floor. */
 const OFFSET_FACTOR = -2, OFFSET_UNITS = -2, ORDER = 11;
 
@@ -71,6 +76,7 @@ export class AgentRouteOverlay {
   private readonly ringMesh: number;
   private readonly at = new Float64Array(ROUTE_MAX_MARKS * 3);
   private readonly kind = new Uint8Array(ROUTE_MAX_MARKS);
+  private readonly scl = new Float32Array(ROUTE_MAX_MARKS);
   private n = 0;
   /** Reused result of `place` (no per-call object). */
   private px = 0; private py = 0; private pz = 0;
@@ -87,6 +93,8 @@ export class AgentRouteOverlay {
 
   /** How many items are laid out (tests). */
   get count(): number { return this.n; }
+  /** Item `i`'s scale: for a bench target ring, its outer radius in metres (tests). */
+  scaleAt(i: number): number { return this.scl[i]; }
   /** The kind of item `i` (tests). */
   kindAt(i: number): number { return this.kind[i]; }
   /** Item `i`'s render place (tests). */
@@ -100,7 +108,21 @@ export class AgentRouteOverlay {
   update(snap: WalkRouteSnapshot | null, ctx: RouteViewCtx): void {
     this.n = 0;
     this.seen = snap;
-    if (!snap || !snap.enabled || !snap.active) return;
+    if (!snap || !snap.enabled) return;
+    // The bench's rings come first and need no walk: the take-off ring, the target ring at the touchdown tolerance, a faint 1 m ring for scale, and the last few touchdowns.
+    const bench = snap.bench;
+    if (bench) {
+      if (bench.target && this.place(ctx, bench.target.x, bench.target.y, bench.target.z)) {
+        this.add(RouteMark.BenchTarget, this.px, this.py, this.pz, Math.max(0.05, bench.tolM));
+        this.add(RouteMark.BenchScale, this.px, this.py, this.pz, BENCH_SCALE_RING_M);
+      }
+      if (bench.source && this.place(ctx, bench.source.x, bench.source.y, bench.source.z)) this.add(RouteMark.BenchSource, this.px, this.py, this.pz);
+      for (let i = 0; i < bench.landings.length; i++) {
+        const l = bench.landings[i];
+        if (this.place(ctx, l.at.x, l.at.y, l.at.z)) this.add(l.ok ? RouteMark.BenchOk : RouteMark.BenchOff, this.px, this.py, this.pz);
+      }
+    }
+    if (!snap.active) return;
     // The markers that carry meaning come first, so a long trail can never push them past the cap; the walking dots fill what is left.
     const segs = snap.segments;
     const doors = snap.doorways;
@@ -164,10 +186,11 @@ export class AgentRouteOverlay {
     return true;
   }
 
-  private add(kind: number, x: number, y: number, z: number): void {
+  private add(kind: number, x: number, y: number, z: number, scale: number = SCALE[kind]): void {
     if (this.n >= ROUTE_MAX_MARKS) return;
     const i = this.n++;
     this.kind[i] = kind;
+    this.scl[i] = scale;
     this.at[i * 3] = x; this.at[i * 3 + 1] = y; this.at[i * 3 + 2] = z;
   }
 
@@ -177,7 +200,7 @@ export class AgentRouteOverlay {
     for (let i = 0; i < this.n; i++) {
       const k = this.kind[i];
       const it = rec.next();
-      const c = ROUTE_COLORS[k], s = SCALE[k];
+      const c = ROUTE_COLORS[k], s = this.scl[i];
       it.mesh = IS_RING[k] ? this.ringMesh : this.dotMesh;
       it.x = this.at[i * 3]; it.y = this.at[i * 3 + 1]; it.z = this.at[i * 3 + 2];
       it.sx = it.sy = it.sz = s;

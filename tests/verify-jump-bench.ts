@@ -802,6 +802,68 @@ describe('an unpaid debt from an earlier run', () => {
   });
 });
 
+describe('the ground rings of a bench row', () => {
+  type Call = { fn: string; args: unknown[]; body?: { x: number; y: number; z: number } };
+  function withRings(w: World, clock: SimClock, rec: Parameters<typeof makeHost>[3], calls: Call[], throwing = false): BenchHost {
+    const host = makeHost(w, clock, { headingDeg: 0 }, rec);
+    const note = (fn: string, ...args: unknown[]): Promise<void> => { calls.push({ fn, args, body: { x: w.body.x, y: w.body.y, z: w.body.z } }); if (throwing) throw new Error('page gone'); return Promise.resolve(); };
+    host.rings = { row: (s, t, tol) => note('row', s, t, tol), plan: (t) => note('plan', t), landed: (a, ok) => note('landed', a, ok), end: () => note('end') };
+    return host;
+  }
+  const rec = (m: JumpMode, p: number, w: World): JumpRecord => recordFor(m, p, { skill: w.skill, stats: w.stats, heading: w.body.headingDeg, touchOff: p > 0.5 ? { x: 1, y: 0 } : undefined });
+
+  it('issues the source, the target with the tolerance, and the touchdown with the verdict, row by row, ending clean', async () => {
+    const clock = new SimClock(); const w = makeWorld(); const calls: Call[] = [];
+    const res = await clock.run(runBench(withRings(w, clock, rec, calls), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3, 0.6] } })));
+    expect(calls.map((c) => c.fn)).toEqual(['row', 'plan', 'landed', 'row', 'plan', 'landed', 'end']);
+    // Row 1: no stats yet, so no target before the jump; the source is where the body was settled; the tolerance is the touchdown tolerance (0.3 m).
+    const [row1, plan1, land1, row2, plan2, land2] = calls as [Call, Call, Call, Call, Call, Call];
+    expect(row1.args[0]).toEqual(row1.body); expect(row1.args[1]).toBeNull(); expect(row1.args[2]).toBe(0.3);
+    // The plan is the judged plan's touchdown, and the touchdown marker is the first ground contact: on the plan = green.
+    const j1 = judgeJump(res.rows[0]!.record!, ask(RUN_F, 0.3, w.body.headingDeg));
+    expect(plan1.args[0]).toEqual(j1.plan!.touch);
+    expect(land1.args).toEqual([res.rows[0]!.record!.touchdown!.at, true]);
+    // Row 2: the target is known before the jump (from row 1's launch stats), around the new source; the jump came down 1 m off: red.
+    const src2 = row2.args[0] as { x: number; y: number; z: number };
+    expect(src2).toEqual(row2.body);
+    const known = planFlight(RUN_F, 0.6, { ...w.stats, jumpSkill: 150 }, src2, w.body.headingDeg).touch;
+    expect(row2.args[1]).toEqual(known);
+    expect(row2.args[2]).toBe(0.3);
+    expect(land2.args[1]).toBe(false); expect(land2.args[0]).toEqual(res.rows[1]!.record!.touchdown!.at);
+    expect(plan2.args[0]).not.toEqual(land2.args[0]);
+  });
+
+  it('judges green or red by the touchdown tolerance, not by the row verdict', async () => {
+    // A jump on the target whose peak is off fails the row, but its touchdown marker is green.
+    const clock = new SimClock(); const w = makeWorld(); const calls: Call[] = [];
+    const peakOff = (m: JumpMode, p: number, ww: World): JumpRecord => recordFor(m, p, { skill: ww.skill, stats: ww.stats, heading: ww.body.headingDeg, peakOff: 1 });
+    const res = await clock.run(runBench(withRings(w, clock, peakOff, calls), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] } })));
+    expect(res.rows[0]!.status).toBe('fail');
+    expect(calls.find((c) => c.fn === 'landed')!.args[1]).toBe(true);
+    // A touchdown 0.31 m off is red, 0.29 m is green.
+    for (const [off, ok] of [[0.31, false], [0.29, true]] as const) {
+      const w2 = makeWorld(); const c2: Call[] = [];
+      await clock.run(runBench(withRings(w2, clock, (m, p, ww) => recordFor(m, p, { skill: ww.skill, stats: ww.stats, heading: ww.body.headingDeg, touchOff: { x: off, y: 0 } }), c2), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
+      expect(c2.find((c) => c.fn === 'landed')!.args[1]).toBe(ok);
+    }
+  });
+
+  it('never fails a row because the rings could not be drawn, and a host with no rings runs as before', async () => {
+    const clock = new SimClock(); const w = makeWorld(); const calls: Call[] = [];
+    const res = await clock.run(runBench(withRings(w, clock, rec, calls, true), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] } })));
+    expect(res.rows[0]!.status).toBe('pass'); expect(calls.length).toBeGreaterThan(0);
+    const w2 = makeWorld();
+    const res2 = await clock.run(runBench(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] } })));
+    expect(res2.rows[0]!.status).toBe('pass');
+  });
+
+  it('draws nothing for a row that never launched, and ends the rings when the run aborts', async () => {
+    const clock = new SimClock(); const w = makeWorld({ airborneForever: true }); const calls: Call[] = [];
+    await clock.run(runBench(withRings(w, clock, rec, calls), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] }, timing: { settleTimeoutMs: 1500 } })));
+    expect(calls.map((c) => c.fn)).toEqual(['end']);
+  });
+});
+
 describe('the signal handlers', () => {
   it('are registered once each and removed again', () => {
     const on = new Map<string, () => void>(); const log: string[] = [];

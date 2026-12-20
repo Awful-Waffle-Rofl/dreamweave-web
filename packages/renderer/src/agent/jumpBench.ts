@@ -334,12 +334,30 @@ export interface BenchBody {
 
 export interface SkillRead { base: number; current: number }
 
+/**
+ * The rings the page draws on the ground for each bench jump (agent/walkRoute.ts bench*, drawn by AgentRouteOverlay): the take-off spot, the planned
+ * touchdown with a ring of the touchdown tolerance, and a green or red marker where the jump really came down. Cosmetic: a failing call never
+ * fails a row.
+ */
+export interface BenchRings {
+  /** A row starts (after the settle): clears the last row's source and target rings, keeps the touchdown markers. `target` is null until a launch has taught the plan its stats. */
+  row(source: JumpPoint, target: JumpPoint | null, tolM: number): Promise<void>;
+  /** The planned touchdown, once the launch record has the stats the plan needs. */
+  plan(target: JumpPoint): Promise<void>;
+  /** The first ground contact; `ok` is within the touchdown tolerance of the plan. */
+  landed(at: JumpPoint, ok: boolean): Promise<void>;
+  /** The bench is over. */
+  end(): Promise<void>;
+}
+
 /** What the loop needs of the world; the live tool implements it over the page, a test over a fake. */
 export interface BenchHost {
   now(): number;
   sleep(ms: number): Promise<void>;
   /** The Jump skill now: `current` (buffed, what the launch reads) and `base` (what `@modifyskill` changes), or null when it cannot be read. */
   jumpSkill(): Promise<SkillRead | null>;
+  /** The ground rings; absent on a host with no overlay. */
+  rings?: BenchRings;
   /** Run `fn` after `ms` of the injected clock; the returned function cancels it (so no timer outlives the call it guarded). */
   after(ms: number, fn: () => void): () => void;
   /** Appraise yourself, then `@modifyskill Jump <delta>` (the server's command acts on the LAST APPRAISED creature). */
@@ -578,6 +596,13 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     return { read: prev.current, error: `the Jump skill reads ${prev.current} after @modifyskill, not ${level}` };
   };
 
+  /** A ring call: bounded like every page call, and never fatal (the rings are for the watcher; a page that cannot draw them must not fail a jump). */
+  const ring = async (label: string, fn: (r: BenchRings) => Promise<void>): Promise<void> => {
+    const r = host.rings;
+    if (!r) return;
+    try { await call(label, () => fn(r)); } catch { /* cosmetic */ }
+  };
+
   /** One row. Returns false when the whole run must stop. */
   const runRow = async (cell: MatrixCell, index: number): Promise<boolean> => {
     const at = (): number => host.now();
@@ -614,6 +639,11 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     }
     padChecked = true;
     const heading = placed.body.headingDeg;
+    // The rings on the ground: the take-off spot now, and the planned touchdown when a launch has already taught the plan its stats (the first jump
+    // draws it once it has landed). The last row's source and target rings are cleared here; the touchdown markers stay.
+    const source: JumpPoint = { x: placed.body.x, y: placed.body.y, z: placed.body.z };
+    const planned = stats ? planFlight(cell.mode, cell.power, { ...stats, jumpSkill: cell.skill }, source, heading).touch : null;
+    await ring('the row rings', (r) => r.row(source, planned, tol.touchdownM));
     const ran = await withTimeout(() => host.jump(cell.mode, cell.power), tm.jumpTimeoutMs, (ms, f) => host.after(ms, f));
     if (!ran.ok) {
       if ('timedOut' in ran) { try { await call('the jump abort', async () => { await host.abortJump?.(); }); } catch { /* the row is already an error */ } }
@@ -632,6 +662,13 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     if (rec.launch?.jumpSkill !== undefined && rec.launch.jumpSkill !== cell.skill) {
       status = 'error';
       reasons = [`the launch read Jump ${rec.launch.jumpSkill}, the cell asked for ${cell.skill}`, ...reasons];
+    }
+    // Where it really came down, green inside the tolerance of the plan and red outside it (the judgement's own touchdown test, not the row's verdict: a
+    // jump can land on the target and still fail for its peak or its charge).
+    if (j.plan && rec.touchdown?.at && j.touchErrM !== null) {
+      const td = rec.touchdown.at, target = j.plan.touch, ok = j.touchErrM <= tol.touchdownM;
+      await ring('the planned touchdown ring', (r) => r.plan(target));
+      await ring('the touchdown marker', (r) => r.landed(td, ok));
     }
     const row = rowOf(cell, sk.read, at(), status, reasons, j, rec, heading);
     // At rest the character's animation must be back on the ground: a body on the ground whose animation still plays the fall is a stuck pose. Flagged, never failed.
@@ -657,6 +694,7 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
       if (!go) break;
     }
   } finally {
+    await ring('the ring clean-up', (r) => r.end());
     // The skill was changed on the character for good (@modifyskill saves it): put the BASE back whatever happened (a buff on top is not ours to
     // restore), and verify it by reading it back. Nothing here may throw: the debt is reported instead.
     if (result.skillBefore !== null) {
