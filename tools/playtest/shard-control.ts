@@ -251,6 +251,9 @@ export function randomSeqPrefix(bytes: (n: number) => Buffer = randomBytes): str
   return out;
 }
 
+/** What an admin command answered: `ok` when the expected confirmation line came, with that line; otherwise why not (a failure line the server printed, or the silence). */
+export interface AdminResult { ok: boolean; text: string }
+
 export class ShardControl {
   private n = 0;
   private readonly command: string;
@@ -306,6 +309,30 @@ export class ShardControl {
       const done = assemblePages(mine);
       if (done) return done;
       if (this.now() - start >= timeoutMs) throw new ShardTimeout(line, this.now() - start, seen.slice(-10));
+      await this.sleep(this.pollMs);
+    }
+  }
+
+  /**
+   * Send one ordinary ACE admin command (`@setproperty PropertyBool.X false`, any Developer command that is not a `/test` verb) and wait for the server's own chat line
+   * about it: `ok` with the first line matching `expect`, or not ok with the first line matching `fail` (the server refused), or not ok when neither came within
+   * `timeoutMs`. Such a command has no `@@T1` reply and no seq, so the answer is read from the chat the command's own output goes to; lines already in the chat before
+   * the send are never an answer.
+   */
+  async admin(line: string, o: { expect: RegExp; fail?: RegExp; timeoutMs?: number; cancelled?: () => boolean }): Promise<AdminResult> {
+    if (!/^@[\x20-\x7e]+$/.test(line)) throw new Error('an admin command must start with @ and be printable ASCII on one line');
+    if (o.cancelled?.()) throw new Error('cancelled');
+    const timeoutMs = o.timeoutMs ?? this.timeoutMs;
+    await this.opts.chat.poll();
+    await this.opts.send(line);
+    const start = this.now();
+    for (;;) {
+      for (const raw of await this.opts.chat.poll()) {
+        const text = raw.replace(LOG_TIME, '');
+        if (o.expect.test(text)) return { ok: true, text };
+        if (o.fail?.test(text)) return { ok: false, text: `the server answered: ${text}` };
+      }
+      if (this.now() - start >= timeoutMs) return { ok: false, text: `no confirmation of "${line}" within ${timeoutMs} ms` };
       await this.sleep(this.pollMs);
     }
   }

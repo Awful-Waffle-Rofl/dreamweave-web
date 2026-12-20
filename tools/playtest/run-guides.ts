@@ -36,6 +36,9 @@
  *                    costing about 4 cores of software rendering; failure screenshots draw one frame on demand); --render turns that off. One session draws, as before.
  *   --dist <dir>     serve this already built agent test bundle (default with --sessions > 1: build the worktree into dist/playtest/<stamp>, reused while HEAD, tracked changes
  *                    and the VITE_ and ACJS_ env are unchanged; --rebuild forces a build). A diagnostics-on TEST build: never deploy it. With --sessions 1 and --dist the same static server serves the single run.
+ *   --run-setup <f>  a strict run first makes sure the character holds the configured items and has the configured blocking flags clear (run-setup.ts; default tools/playtest/run-setup.json:
+ *                    the Facility Hub Portal Gem, and the Training Academy's RecallsDisabled flag, which leaves the server's nav with no recall). --no-run-setup leaves it out. A command
+ *                    the server does not confirm exits 2.
  *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
  *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
@@ -68,6 +71,7 @@ import { loadChainFile, parseGuideList, parseShard, shardSlice, stepReadsDetecto
 import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts';
 import { writeAttemptFiles } from './evidence.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
+import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
 
@@ -117,6 +121,10 @@ export interface RunArgs {
   reloadLb: boolean;
   /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
   dialogRules: string | null;
+  /** `--run-setup <file>`: the run setup config (run-setup.ts); null = the tracked default. */
+  runSetup: string | null;
+  /** `--no-run-setup`: a strict run skips the setup (clearing blocking flags, holding the configured items). */
+  noRunSetup: boolean;
   help: boolean;
 }
 
@@ -150,8 +158,8 @@ export const USAGE = [
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
-const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-reload-lb', 'help']);
+const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-setup', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-reload-lb', 'no-run-setup', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -242,6 +250,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     samples: !bools.has('no-samples'),
     reloadLb: !bools.has('no-reload-lb'),
     dialogRules: get('dialog-rules') ?? null,
+    runSetup: get('run-setup') ?? null,
+    noRunSetup: bools.has('no-run-setup'),
     help,
   };
   if (get('viewport') !== undefined) {
@@ -433,6 +443,22 @@ async function main(): Promise<number> {
           if (d.fail !== null) { console.error(mask(`${tag(specs[i].k)} cannot run its fights: ${d.fail}`)); return EXIT.SETUP; }
           if (d.warn !== null) console.warn(mask(`${tag(specs[i].k)} WARNING: ${d.warn}`));
           if (d.kit !== null) { kits[i] = kitOptions(d.kit); console.log(mask(`${tag(specs[i].k)} kit: ${d.kit.items.map((k) => `${k.name} (${k.wcid})`).join(', ')} for ${d.kit.skill}`)); }
+        }
+      }
+
+      // Strict: the run setup (run-setup.ts, the tracked run-setup.json). The character's blocking flags (the Training Academy's RecallsDisabled) are cleared once now, and the
+      // configured items (the Facility Hub Portal Gem) join every attempt's setup after the guide's own `reset inv`. A command the server did not confirm is a setup failure.
+      if (args.strict && !args.noRunSetup) {
+        let cfg: ReturnType<typeof loadRunSetup>;
+        try { cfg = loadRunSetup(args.runSetup ?? undefined); } catch (e) { console.error(mask((e as Error).message)); return EXIT.SETUP; }
+        for (let i = 0; i < opened.length; i++) {
+          const s = opened[i].session;
+          try { await applyRunSetup(cfg, { control: s.control, appraise: s.agent.appraise?.bind(s.agent), log: (l) => console.log(mask(n > 1 ? `${tag(specs[i].k)} ${l}` : l)) }); } catch (e) {
+            if (!(e instanceof RunSetupError)) throw e;
+            console.error(mask(`${tag(specs[i].k)} run setup failed: ${e.message}`));
+            return EXIT.SETUP;
+          }
+          kits[i] = withRunSetup(kits[i], cfg);
         }
       }
 

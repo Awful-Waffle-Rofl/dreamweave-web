@@ -10,6 +10,7 @@ import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { buildReport, computeTotals, renderSummary, type GuideRecord } from '../tools/playtest/report.ts';
 import { dialogPolicyFailureIsSetup, parseArgs, planOptions, resumeMatchesStrict, UsageError, wantsDialogPolicy } from '../tools/playtest/run-guides.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
+import { loadRunSetup, runSetupActions } from '../tools/playtest/run-setup.ts';
 import { classifyVerb, isSkipVerb, StrictGate, StrictViolation, STRICT_VERBS } from '../tools/playtest/strict.ts';
 
 const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
@@ -532,5 +533,41 @@ describe('report and CLI', () => {
     expect(parseArgs([...base, '--strict'], {})).toMatchObject({ strict: true, travel: true, pickups: true, optional: true });
     expect(parseArgs(base, {})).toMatchObject({ strict: false, travel: false, pickups: false, optional: false });
     expect(() => parseArgs(['--playbook', 'p.json', '--chain', 'c.json', '--strict'], {})).toThrow(UsageError);
+  });
+});
+
+describe('the run setup reaches the executor (run-setup.json -> extraSetup -> what the shard is sent)', () => {
+  const GEM = '49563';
+  const cfgActions = (): Action[] => runSetupActions(loadRunSetup());
+
+  it('an attempt whose pack holds no gem is sent `give 49563`, after the guide own reset inv and before its goto', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    const rec = await runPlan(planOf([stepOf('s0', [useNpc])]), ports, { strict: true, retries: 0, extraSetup: cfgActions() });
+    expect(rec.result).toBe('pass');
+    expect(w.sent).toContain(`assert item ${GEM} >=1`);
+    expect(w.sent.filter((l) => l === `give ${GEM}`)).toHaveLength(1);
+    expect(w.sent.indexOf(`give ${GEM}`)).toBeGreaterThan(w.sent.indexOf('reset inv'));
+    expect(w.sent.indexOf(`give ${GEM}`)).toBeLessThan(w.sent.indexOf('goto step G s0'));
+  });
+
+  it('an attempt whose pack already holds the gem gives no second one', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    w.inv.set(GEM, 1);
+    agent.onUse = () => { w.done.add('s0'); };
+    const rec = await runPlan(planOf([stepOf('s0', [useNpc])]), ports, { strict: true, retries: 0, extraSetup: cfgActions() });
+    expect(rec.result).toBe('pass');
+    expect(w.sent).toContain(`assert item ${GEM} >=1`);
+    expect(w.sent).not.toContain(`give ${GEM}`);
+  });
+
+  it('a config with no items adds nothing to the setup', async () => {
+    const { w, agent, ports } = rig();
+    w.required = ['s0'];
+    agent.onUse = () => { w.done.add('s0'); };
+    await runPlan(planOf([stepOf('s0', [useNpc])]), ports, { strict: true, retries: 0, extraSetup: runSetupActions({ items: [], clearFlags: [] }) });
+    expect(w.sent.filter((l) => l.startsWith('give ') || l.startsWith(`assert item ${GEM}`))).toEqual([]);
   });
 });
