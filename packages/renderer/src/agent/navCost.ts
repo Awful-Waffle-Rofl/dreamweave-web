@@ -30,7 +30,8 @@ export const FULL_CHARGE_S = 1.0;
  * TODO(calibration): jumpPlan's slop is a pass/fail bound the planner accepts, not a measured 1 sigma, so this over- or
  * under-states the real spread until a calibration pass measures it.
  */
-export const holdSigmaMs = (chargeSeconds: number = FULL_CHARGE_S): number => POWER_SLOP * chargeSeconds * 1000;
+export const holdSigmaMs = (chargeSeconds: number = FULL_CHARGE_S): number =>
+  POWER_SLOP * (Number.isFinite(chargeSeconds) && chargeSeconds > 0 ? chargeSeconds : FULL_CHARGE_S) * 1000;
 /** The hold sigma at a full charge, ms (50). */
 export const SIGMA_HOLD_MS = holdSigmaMs();
 
@@ -50,7 +51,8 @@ export function damageCost(damage: number, maxHealth: number, maxFraction = MAX_
   return DAMAGE_S_PER_HEALTH_FRACTION * f;
 }
 
-const clamp01 = (p: number): number => (p > 0 ? (p < 1 ? p : 1) : 0);
+/** Clamp to [0, 1]; NaN (an unknown risk) counts as certain failure, never as free. */
+const clamp01 = (p: number): number => (Number.isNaN(p) ? 1 : p > 0 ? (p < 1 ? p : 1) : 0);
 export interface JumpCostIn {
   faceS: number; holdMs: number; flightS: number;
   /** The coast after touchdown (`spec.settle - spec.flight`), NOT the full settle time of the jump spec. */

@@ -67,6 +67,14 @@ describe('guards', () => {
     expect(d(5)).toBeCloseTo(d(1), 9);
     expect(d(-5)).toBeCloseTo(d(0), 9);
   });
+  it('a NaN pMiss is never cheaper than a certain miss', () => {
+    expect(hop(NaN)).toBeGreaterThanOrEqual(hop(1));
+    expect(dropCost({ stepOffS: 0.4, heightM: 3, pMiss: NaN, damage: 0, maxHealth: 100 }))
+      .toBeGreaterThanOrEqual(dropCost({ stepOffS: 0.4, heightM: 3, pMiss: 1, damage: 0, maxHealth: 100 }));
+  });
+  it('holdSigmaMs falls back to a full charge for a bad charge time', () => {
+    for (const bad of [NaN, Infinity, -Infinity, 0, -1]) expect(holdSigmaMs(bad)).toBeCloseTo(POWER_SLOP * 1000, 9);
+  });
   it('walkCost is Infinity when it cannot move and has distance to go', () => {
     expect(walkCost(5, 0)).toBe(Infinity);
     expect(walkCost(5, -1)).toBe(Infinity);
