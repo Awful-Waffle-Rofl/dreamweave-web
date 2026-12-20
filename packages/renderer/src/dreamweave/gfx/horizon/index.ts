@@ -64,7 +64,7 @@ import { clearHorizonRing, horizonRing, removeHorizonSector, setHorizonSector, t
 import { LruMap } from '../../../utils/LruMap.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxWorldEnv } from '../env.js';
-import { HAZE_FOG_TARGET_M, MARGIN_M, farState } from '../haze/fogReach.js';
+import { HAZE_FOG_TARGET_M, MARGIN_M, farState, hazeTierOf } from '../haze/fogReach.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
 import { HORIZON_FALLBACK_COLOR, LAND_PENDING, type GfxLandHeights } from './landHeights.js';
 import { RING_WORLD_BLOCKS, buildRingSector, ringIncludesBlock, type RingBlockData, type RingSectorGeometry, type RingSectorInput } from './ringGeometry.js';
@@ -95,7 +95,6 @@ export const HORIZON_REACH_INFLATE_M = HORIZON_HYSTERESIS_BLOCKS * 192;
 export const HORIZON_RETRY_MS = 250;
 
 type Tier = keyof typeof HAZE_FOG_TARGET_M;
-const isTier = (t: string): t is Tier => t === 'low' || t === 'medium' || t === 'high';
 const cheb = (a: { x: number; y: number }, b: { x: number; y: number }): number => Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 
 /** The ring's published outer radius for a tier: the unscaled fog target plus two margins (the fog end sits a margin inside it). */
@@ -361,10 +360,10 @@ export function createHorizonInstaller(deps: HorizonInstallerDeps = {}): GfxFeat
         else { show(); farState.ringDrawnM = drawnOuter; }
         return;
       }
-      const tier = rt.state().active;
+      const tier = hazeTierOf(rt.state().active);
       const src = env.landHeights();
       const c = env.terrainCentre();
-      if (hidden || !isTier(tier) || !src || !c) {
+      if (hidden || tier === null || !src || !c) {
         farState.ringOuterM = null;
         farState.ringDrawnM = null;
         reason = hidden ?? 'no-source';

@@ -24,7 +24,7 @@ const STEPS = ['low', 'high', 'medium', 'classic', 'high'] as const;
 
 interface StepReport { preset: string; active: string | null; chosen: string | null; shed: boolean; built: boolean; healthOk: boolean; draws: number; fresh: boolean; ok: boolean }
 
-const PRESET_ORDER = ['classic', 'low', 'medium', 'high'];
+const PRESET_ORDER = ['classic', 'low', 'medium', 'high', 'ultra'];
 /** The frame stats that move on every frame; unchanged across a half-second gap means no frame was drawn between the two reads. */
 export function statsMoved(a: Record<string, number> | null, b: Record<string, number> | null): boolean {
   if (!a || !b) return false;
