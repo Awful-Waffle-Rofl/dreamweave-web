@@ -6,7 +6,7 @@
 import { runInNewContext } from 'node:vm';
 import { FRAME_PHASES, ROUTINE_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
 import { AP_SPAN_NAMES } from '../packages/renderer/src/dreamweave/autoplay/apSpans.ts';
-import { ACGL2_KEY, AP_COST_KEYS, COST_KEYS, CONTEXT_KEYS, EXTRA_COST_KEYS, ROUTINE_COST_KEYS, costOf, gpuSplitSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecorderOptions, type FrameRecording } from './lib/perf-frame-recorder.ts';
+import { ACGL2_KEY, AP_COST_KEYS, COST_KEYS, CONTEXT_KEYS, EXTRA_COST_KEYS, ROUTINE_COST_KEYS, costOf, gpuPassSummary, gpuSummary, meanCost, installFrameRecorderTask, readFrameRecorderTask, resetFrameRecorderTask, uninstallFrameRecorderTask, type FrameRecorderOptions, type FrameRecording } from './lib/perf-frame-recorder.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown): void => {
@@ -82,7 +82,7 @@ eq('context holds the counts', rec.frames[1].context, { drawCalls: 123, drawCall
 eq('no GPU timer extension: gpuMs is ABSENT from every frame (never 0), gpuTimer false', [rec.frames.some((f) => 'gpuMs' in f.cost), rec.context.gpuTimer, meanCost(rec.frames, 'gpuMs'), gpuSummary(rec.frames)], [false, false, null, { ms: null, measured: 0, frames: 4 }]);
 eq('no context key leaks into cost', rec.frames.every((f) => CONTEXT_KEYS.every((k) => !(k in f.cost))), true);
 eq('no cost key leaks into context', rec.frames.every((f) => Object.keys(f.context).every((k) => (CONTEXT_KEYS as readonly string[]).includes(k))), true);
-eq('session context (gpuTimer, gpuSplitTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuSplitTimer: false, gpuSplitWhy: 'no-extension', flushAtBegin: false, flushAfterShadow: false, serverObjects: 3, contentSize: { objects: 9 } });
+eq('session context (gpuTimer, gpuPassTimer, server objects, contentSize)', rec.context, { gpuTimer: false, gpuPassTimer: false, gpuPassWhy: 'no per-pass timer on this page', flushAtBegin: false, flushAfterShadow: false, serverObjects: 3, contentSize: { objects: 9 } });
 eq('costOf accepts a recorded frame (every cost key but the unmeasured gpuMs)', Object.keys(costOf(rec.frames[0])).length, COST_KEYS.length - 1);
 let threw = '';
 try { costOf({ cost: { drawCalls: 123 }, context: {} }); } catch (e) { threw = (e as Error).message; }
@@ -263,7 +263,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   eq('acgl2: a non-finite frameMs is omitted rather than recorded', (bad.run(readFrameRecorderTask()) as FrameRecording).frames.every((f) => !(ACGL2_KEY in f.cost)), true);
 }
 
-// gpuSplit: timestamp stamps along the frame (T0, S0, S1, F, E) become pre / shadow / gap / main; absent, never 0, when unmeasured.
+// The GPU timer: the legacy whole-sm.render query (no per-pass timer on the page), and the per-pass timer of acgl2 when the page has one. The three-era gpuSplit (TIMESTAMP stamps) was removed in U0b.
 {
   type Step = { pre: number; shadow: number; gap: number; main: number };
   const mk = (o: { rec?: FrameRecorderOptions; gl: (clock: () => number) => ReturnType<typeof fakeGl>; shadow?: boolean; mainDraws?: number; internalEmptyCall?: boolean; step?: Step }) => {
@@ -292,51 +292,87 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const read = (w: { run(js: string): unknown }): FrameRecording => w.run(readFrameRecorderTask()) as FrameRecording;
   const nsArr = Array.from({ length: 400 }, () => 7e6);
 
-  const w1 = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts }) });
-  for (let i = 0; i < 3; i++) { w1.frame(); w1.tick(10); }
-  const r1 = read(w1);
-  eq('split: pre 1 / shadow 3 / gap 5 / main 6 ms from the stamps; three internal empty shadowMap.render calls and the shadow pass own draws are not the first main draw', r1.frames.slice(1).map((f) => f.gpuSplit), [{ pre: 1, shadow: 3, gap: 5, main: 6 }, { pre: 1, shadow: 3, gap: 5, main: 6 }]);
-  eq('split: the whole-frame TIME_ELAPSED gpuMs is still there beside it, and gpuSplitTimer is true (why: ok)', [r1.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), r1.context.gpuSplitTimer, r1.context.gpuSplitWhy], [true, true, 'ok']);
-  eq('split: the four parts add up to E - T0 (15 ms)', r1.frames.slice(1).map((f) => { const g = f.gpuSplit!; return g.pre + g.shadow + g.gap + g.main; }), [15, 15]);
-  eq('split summary: mean and median per part, frames that carry one', (({ n, frames, mean, median }) => ({ n, frames, mean, median }))(gpuSplitSummary(r1.frames)!), { n: 3, frames: 3, mean: { pre: 1, shadow: 3, gap: 5, main: 6 }, median: { pre: 1, shadow: 3, gap: 5, main: 6 } });
-  eq('split summary: null (never 0) when no frame carries a split', gpuSplitSummary([{ cost: {}, context: {} }]), null);
-  eq('split: no stamp query is left behind but the ones still pending (every query is deleted once read)', [...w1.gl.live].length <= 14, true);
-  w1.run(uninstallFrameRecorderTask());
-  eq('uninstall puts shadowMap.render and renderBufferDirect back and deletes every stamp still in flight', [w1.renderer.shadowMap.render.length === 1 && typeof w1.renderer.renderBufferDirect === 'function', [...w1.gl.live].length], [true, 0]);
+  // The legacy path (no per-pass timer on the page): one whole-frame TIME_ELAPSED query per frame, gpuMs on every frame, no gpuPass.
+  const wLegacy = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts }) });
+  for (let i = 0; i < 3; i++) { wLegacy.frame(); wLegacy.tick(10); }
+  const rLegacy = read(wLegacy);
+  eq('legacy: every frame has the whole-frame gpuMs (7 ms), none has a gpuPass, the context says there is no per-pass timer', [rLegacy.frames.slice(1).map((f) => f.cost.gpuMs), rLegacy.frames.some((f) => 'gpuPass' in f), rLegacy.context.gpuTimer, rLegacy.context.gpuPassTimer], [[7, 7], false, true, false]);
+  eq('legacy: gpuSplit is gone (no key on any frame, none in the context)', [rLegacy.frames.some((f) => 'gpuSplit' in f), 'gpuSplitTimer' in rLegacy.context], [false, false]);
+  wLegacy.run(uninstallFrameRecorderTask());
 
-  const wNoShadow = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts }), shadow: false });
-  for (let i = 0; i < 3; i++) { wNoShadow.frame(); wNoShadow.tick(10); }
-  eq('no shadow pass in the frame: pre 0, shadow 0, gap = entry to the first draw (the pre step 1 and the gap 5), main 6', read(wNoShadow).frames.slice(1).map((f) => f.gpuSplit), [{ pre: 0, shadow: 0, gap: 6, main: 6 }, { pre: 0, shadow: 0, gap: 6, main: 6 }]);
+  // The per-pass timer: a fake of the page handle (acgl2's `gpuPass`: enable, drain, stats) that issues one record per drawn frame, alternating passes and whole-frame.
+  type PassRec = { frame: number; kind: 'passes' | 'frame'; ms: Record<string, number>; sumMs: number; frameMs: number | null };
+  const passHandle = (o: { available?: boolean } = {}) => {
+    let seen = 0; let on = false; let mode = ''; let cap = 0;
+    const recs: PassRec[] = []; const held: PassRec[] = [];
+    let hold = false;
+    return {
+      onFrame: (): void => {
+        seen++;
+        const r: PassRec = seen % 2 === 1 ? { frame: seen, kind: 'passes', ms: { opaque: 2 + seen, alpha: 1, 'post.composite': 0.5 }, sumMs: 3.5 + seen, frameMs: null } : { frame: seen, kind: 'frame', ms: {}, sumMs: 0, frameMs: 5 + seen };
+        (hold ? held : recs).push(r);
+      },
+      release: (): void => { hold = false; recs.push(...held.splice(0)); },
+      hold: (): void => { hold = true; },
+      skip: (): void => { seen++; },
+      info: () => ({ on, mode, cap }),
+      handle: {
+        enable: (want: boolean, opts?: { mode?: string; capacity?: number }): boolean => { if (o.available === false) return false; on = want; if (want) { mode = opts?.mode ?? ''; cap = opts?.capacity ?? 0; } return want; },
+        drain: (): PassRec[] => recs.splice(0),
+        stats: () => ({ seen, why: o.available === false ? 'no EXT_disjoint_timer_query_webgl2 on this context' : '' }),
+      },
+    };
+  };
+  const withPass = (ph: ReturnType<typeof passHandle>, frames: number, onDrawn: (i: number) => boolean = () => true) => {
+    let clock = 0;
+    const gl = fakeGl({ gpuNs: nsArr, ts: () => clock * 1e6 });
+    class Timer { enabled = true; frameMs = new Float64Array(FRAME_PHASES.length); begin() { this.frameMs.fill(0); } }
+    const renderer = { info: { render: { calls: 1, triangles: 1 } }, render(): void { clock += 1; }, getContext() { return gl; } };
+    let n = 0;
+    const smgr = { scene: { updateMatrixWorld() { /* none */ } }, renderer, render() { renderer.render(); n++; if (onDrawn(n)) ph.onFrame(); else ph.skip(); } };
+    const win: Record<string, unknown> = { __ac: { framePhases: new Timer(), sceneManager: smgr, acgl2: { enabled: true, frameMs: 1, stats: {}, gpuPass: ph.handle } } };
+    const ctx = { window: win, performance: { now: () => clock }, requestAnimationFrame: () => 1, Object, Math, Float64Array };
+    const run = (js: string): unknown => runInNewContext(js, ctx);
+    run(installFrameRecorderTask()); run('window.__ac.framePhases.begin()');
+    for (let i = 0; i < frames; i++) { smgr.render(); run('window.__ac.framePhases.begin()'); clock += 10; }
+    return { run, gl, smgr, win };
+  };
 
-  const wNoDraw = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts }), mainDraws: 0 });
-  for (let i = 0; i < 2; i++) { wNoDraw.frame(); wNoDraw.tick(10); }
-  eq('a frame with a shadow pass and no later draw: the rest of the frame is the gap, main is 0', read(wNoDraw).frames.slice(1).map((f) => f.gpuSplit), [{ pre: 1, shadow: 3, gap: 11, main: 0 }]);
+  const ph1 = passHandle();
+  const w2 = withPass(ph1, 5);
+  eq('per-pass timer: the recorder turns it on in alternate mode with a ring', ph1.info(), { on: true, mode: 'alternate', cap: 64 });
+  eq('per-pass timer: no legacy whole-frame query is issued (only one TIME_ELAPSED query can be active)', w2.gl.calls.filter((c) => c === 'begin' || c === 'beginQuery').length, 0);
+  const r2 = w2.run(readFrameRecorderTask()) as FrameRecording;
+  // Frame k of the recording is timer frame k (the first frame is not in the recording): 1 passes, 2 whole, 3 passes, 4 whole.
+  eq('per-pass timer: odd timer frames carry gpuPass (exact ms), even ones carry gpuMs (one or the other, never both)', r2.frames.map((f) => [f.gpuPass ?? null, f.cost.gpuMs ?? null]), [
+    [{ opaque: 3, alpha: 1, 'post.composite': 0.5 }, null], [null, 7], [{ opaque: 5, alpha: 1, 'post.composite': 0.5 }, null], [null, 9], [{ opaque: 7, alpha: 1, 'post.composite': 0.5 }, null],
+  ]);
+  eq('per-pass timer: the context says the timer ran', [r2.context.gpuTimer, r2.context.gpuPassTimer, r2.context.gpuPassWhy], [true, true, 'ok']);
+  const ps = gpuPassSummary(r2.frames)!;
+  eq('gpuPassSummary: median per pass over the frames that carry one, counts per pass', [ps.n, ps.frames, ps.median, ps.counts], [3, 5, { opaque: 5, alpha: 1, 'post.composite': 0.5 }, { opaque: 3, alpha: 3, 'post.composite': 3 }]);
+  eq('gpuPassSummary: null (never 0) when no frame carries one', gpuPassSummary(rLegacy.frames), null);
+  eq('gpuSummary still reads the whole-frame readings of the alternation', gpuSummary(r2.frames), { ms: 8, measured: 2, frames: 5 });
+  eq('reset drops the frames', [w2.run(resetFrameRecorderTask()), (w2.run(readFrameRecorderTask()) as FrameRecording).frames.length], [true, 0]);
+  w2.run(uninstallFrameRecorderTask());
+  eq('uninstall turns the per-pass timer back off', ph1.info().on, false);
 
-  const wNoTs = mk({ gl: () => fakeGl({ gpuNs: nsArr }) });
-  for (let i = 0; i < 3; i++) { wNoTs.frame(); wNoTs.tick(10); }
-  const rNoTs = read(wNoTs);
-  eq('no queryCounterEXT: no frame has a gpuSplit (absent, never 0), gpuSplitTimer false, the whole-frame gpuMs is unaffected, and the renderer is not wrapped', [rNoTs.frames.some((f) => 'gpuSplit' in f), rNoTs.context.gpuSplitTimer, rNoTs.context.gpuSplitWhy, rNoTs.frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), (wNoTs.renderer.renderBufferDirect as { orig?: boolean }).orig === true], [false, false, 'no-queryCounterEXT', true, true]);
+  // A frame acgl2 did not draw (frame 2 here) has neither reading, and the next frames line up again; results landing late attach to the right frames.
+  const ph2 = passHandle();
+  const w3 = withPass(ph2, 5, (i) => i !== 2);
+  eq('per-pass timer: a frame acgl2 did not draw has no reading, and the others keep theirs', (w3.run(readFrameRecorderTask()) as FrameRecording).frames.map((f) => (f.gpuPass ? 'pass' : f.cost.gpuMs !== undefined ? 'whole' : 'none')), ['pass', 'none', 'pass', 'whole', 'pass']);
+  const ph3 = passHandle();
+  ph3.hold();
+  const w4 = withPass(ph3, 4);
+  eq('per-pass timer: results that have not landed leave the frames unmeasured', (w4.run(readFrameRecorderTask()) as FrameRecording).frames.some((f) => 'gpuPass' in f || 'gpuMs' in f.cost), false);
+  ph3.release();
+  eq('...and once they land the frames carry them', (w4.run(readFrameRecorderTask()) as FrameRecording).frames.every((f) => 'gpuPass' in f || typeof f.cost.gpuMs === 'number'), true);
 
-  const wBits = mk({ gl: (ts) => { const g = fakeGl({ gpuNs: nsArr, ts }); g.getQuery = () => 0; return g; } });
-  for (let i = 0; i < 2; i++) { wBits.frame(); wBits.tick(10); }
-  eq('a timestamp counter of 0 bits: no split, and the context names it', [read(wBits).frames.some((f) => 'gpuSplit' in f), read(wBits).context.gpuSplitTimer, read(wBits).context.gpuSplitWhy], [false, false, 'counter-bits-0']);
+  // The timer is unavailable (no extension): the recorder falls back to the legacy whole-frame query, and says so.
+  const ph4 = passHandle({ available: false });
+  const w5 = withPass(ph4, 3);
+  const r5 = w5.run(readFrameRecorderTask()) as FrameRecording;
+  eq('per-pass timer unavailable: the legacy query is used (gpuMs on every frame), the context names why', [r5.frames.every((f) => typeof f.cost.gpuMs === 'number'), r5.context.gpuPassTimer, r5.context.gpuPassWhy], [true, false, 'no EXT_disjoint_timer_query_webgl2 on this context']);
 
-  let disj = false;
-  const wDis = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts, disjoint: () => disj }) });
-  wDis.frame(); disj = true; wDis.tick(10); wDis.frame(); disj = false; wDis.tick(10); wDis.frame();
-  const rDis = read(wDis);
-  eq('a disjoint GPU: the frames whose stamps were in flight have no split', rDis.frames.slice(1).map((f) => f.gpuSplit ?? null).slice(0, 1), [null]);
-
-  let landed = false;
-  const wLate = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts, ready: () => landed }) });
-  for (let i = 0; i < 3; i++) { wLate.frame(); wLate.tick(10); }
-  eq('results that never landed: no split, and the timer exists', [read(wLate).frames.some((f) => 'gpuSplit' in f), read(wLate).context.gpuSplitTimer], [false, true]);
-  landed = true;
-  eq('...and once they land the split appears', read(wLate).frames.slice(1).every((f) => !!f.gpuSplit), true);
-
-  const wBad = mk({ gl: (ts) => fakeGl({ gpuNs: nsArr, ts, stampThrows: true }) });
-  for (let i = 0; i < 3; i++) { wBad.frame(); wBad.tick(10); }
-  eq('a stamp that throws: no split on that frame, the frame still renders and keeps its gpuMs, nothing leaks', [read(wBad).frames.some((f) => 'gpuSplit' in f), read(wBad).frames.slice(1).every((f) => typeof f.cost.gpuMs === 'number'), [...wBad.gl.live].length <= 6], [false, true, true]);
   // Flush options: off by default; flushAtBegin flushes right after the query begins; flushAfterShadow after every REAL shadow call (also without timestamp support).
   {
   const run3 = (rec: FrameRecorderOptions | undefined, withTs: boolean) => {
@@ -351,7 +387,7 @@ eq('GPU timer present and landed: frames carry gpuMs in ms (ns / 1e6), never 0; 
   const afterSh = run3({ flushAfterShadow: true }, true);
   eq('flushAfterShadow: one flush per real shadow call (the carrier\'s empty-light call is not one), inside the query', [afterSh.calls.filter((c) => c === 'flush').length, afterSh.calls.slice(0, 3), afterSh.ctx.flushAfterShadow], [2, ['begin', 'flush', 'end'], true]);
   const noTs = run3({ flushAfterShadow: true }, false);
-  eq('flushAfterShadow works without timestamp support (the wrapper does not need the stamps), and no split is recorded', [noTs.calls.filter((c) => c === 'flush').length, noTs.ctx.gpuSplitTimer], [2, false]);
+  eq('flushAfterShadow works without timestamp support (the wrapper does not need the stamps)', noTs.calls.filter((c) => c === 'flush').length, 2);
   const both = run3({ flushAtBegin: true, flushAfterShadow: true }, true);
   eq('both options: 2 flushes per frame', both.calls.filter((c) => c === 'flush').length, 4);
 }

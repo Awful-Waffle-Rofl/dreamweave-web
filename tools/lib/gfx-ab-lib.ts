@@ -8,7 +8,7 @@ import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSet
 import { TIER_ROWS } from '../../packages/renderer/src/dreamweave/gfx/qualityTiers.ts';
 import { EXPECT_TABLES, resolveExpect, type GfxCapture, type GfxExpectation, type GfxExpectRow, type GfxSceneSel } from './gfx-ab-expect/index.ts';
 
-export const ALL_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
+export const ALL_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high', 'ultra'];
 
 export interface SceneDef {
   name: string;
@@ -126,7 +126,7 @@ Options:
   --png                     write the A and B frame of every row as PNG (verification/gfx-ab/<label>/)
   --identical-max-diff <n>  per-pixel channel tolerance, 0-255 (default 2)
   --identical-pct <p>       percent of pixels that must be within the tolerance (default 99.9)
-  --presets <a,b,...>       subset of classic,low,medium,high for the informational / identical rows (classic is always included; default all)
+  --presets <a,b,...>       subset of classic,low,medium,high,ultra for the informational / identical rows (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --viewport <WxH>          browser viewport (default the repo's 1568x775)
   --settle <ms>             wait after a teleport before measuring (default 8000)
@@ -277,7 +277,7 @@ export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({}
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
 /**
- * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
+ * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high' | 'ultra'): the preset and exactly its effects.
  * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; and the debug variants, each on
  * 'high':
  *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
@@ -304,7 +304,7 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   }
   const none = (): GfxEffects => ({ ...NO_EFFECTS });
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: none(), debug: {} };
-  if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
+  if (c === 'low' || c === 'medium' || c === 'high' || c === 'ultra') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
   if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
   if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
   if (typeof c === 'string' && c.startsWith('fx:')) {

@@ -69,6 +69,8 @@ export interface GpuTimerStats {
   queries: number;
   /** Frames dropped because a disjoint event overlapped them. */
   disjoint: number;
+  /** Frames dropped because the driver refused a query call or a result read failed. */
+  failed: number;
   /** Frames not timed because the ring was full. */
   dropped: number;
   /** A begin while a query was active (time attributed to the outer pass). */
@@ -104,6 +106,8 @@ interface Slot {
   names: string[];
   queries: WebGLQuery[];
   bad: boolean;
+  /** `bad` because a disjoint event overlapped the frame (the rest of the bad frames failed in the driver: a refused begin or end, a failed read). */
+  disj?: boolean;
 }
 
 const NONE = 0, PASS = 1, FRAME = 2;
@@ -132,7 +136,7 @@ export class GpuPassTimer {
   private done: GpuPassRecord[] = [];
   private last: GpuPassRecord | null = null;
   private pool = 0;
-  private readonly st = { frames: 0, completed: 0, queries: 0, disjoint: 0, dropped: 0, nested: 0, abandoned: 0 };
+  private readonly st = { frames: 0, completed: 0, queries: 0, disjoint: 0, failed: 0, dropped: 0, nested: 0, abandoned: 0 };
 
   constructor(gl: TimerGl) { this.gl = gl; }
 
@@ -278,10 +282,10 @@ export class GpuPassTimer {
         let disjoint = true;
         try { disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT) === true; } catch { disjoint = true; }
         // Reading the flag clears it, so every frame still in flight is marked now: one that has not landed yet would otherwise report a result the event overlapped.
-        if (disjoint) for (const x of this.inflight) x.bad = true;
+        if (disjoint) for (const x of this.inflight) { x.bad = true; x.disj = true; }
       }
       this.inflight.shift();
-      if (s.bad) { this.st.disjoint++; this.release(s); continue; }
+      if (s.bad) { if (s.disj) this.st.disjoint++; else this.st.failed++; this.release(s); continue; }
       let ok = true;
       const ms: Record<string, number> = {};
       let sum = 0, frameMs: number | null = null;
@@ -293,7 +297,7 @@ export class GpuPassTimer {
         else { ms[s.names[i]] = (ms[s.names[i]] ?? 0) + v; sum += v; }
       }
       this.release(s);
-      if (!ok) { this.st.disjoint++; continue; }
+      if (!ok) { this.st.failed++; continue; }
       const rec: GpuPassRecord = { frame: s.frame, kind: s.kind, ms, sumMs: sum, frameMs };
       this.done.push(rec);
       if (this.done.length > MAX_DONE) this.done.splice(0, this.done.length - MAX_DONE);
@@ -325,7 +329,7 @@ export class GpuPassTimer {
   stats(): GpuTimerStats {
     return {
       enabled: this.on, available: this.ext !== null, why: this.why, mode: this.mode, capacity: this.capacity,
-      seen: this.frameNo, frames: this.st.frames, completed: this.st.completed, queries: this.st.queries, disjoint: this.st.disjoint, dropped: this.st.dropped, nested: this.st.nested, abandoned: this.st.abandoned,
+      seen: this.frameNo, frames: this.st.frames, completed: this.st.completed, queries: this.st.queries, disjoint: this.st.disjoint, failed: this.st.failed, dropped: this.st.dropped, nested: this.st.nested, abandoned: this.st.abandoned,
       inflight: this.inflight.length, pool: this.pool,
     };
   }

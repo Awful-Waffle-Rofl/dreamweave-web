@@ -7,7 +7,16 @@
  * frames carry each pass (`n`).
  */
 import { median, percentile } from './gfx-ab-lib.ts';
-import { tCritical975 } from './gfx-ab-cost.ts';
+
+/** Two-sided 95% critical value of Student's t, df 1..30 from the table, then the Cornish-Fisher expansion around the normal quantile 1.96. NaN for df < 1. */
+export function tCritical975(df: number): number {
+  if (!(df >= 1)) return NaN;
+  const T = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
+  const d = Math.floor(df);
+  if (d <= 30) return T[d - 1];
+  const z = 1.959963984540054;
+  return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
+}
 
 export interface GpuRec {
   frame: number;
@@ -29,7 +38,7 @@ export function measuredRecords(records: readonly GpuRec[], seen0: number, seen1
 const PASS_ORDER = ['shadow', 'sky0', 'opaque', 'sky1', 'alpha', 'post.resolve'];
 export function orderPasses(names: Iterable<string>): string[] {
   const set = [...new Set(names)];
-  const rank = (n: string): number => { const i = PASS_ORDER.indexOf(n); return i >= 0 ? i : n === 'post.composite' ? 1000 : n === 'markers' ? 1001 : n.startsWith('post.') ? 100 : 500; };
+  const rank = (n: string): number => { const i = PASS_ORDER.indexOf(n); return i >= 0 ? i : n === 'post.composite' ? 1000 : n === 'markers' ? 1001 : n.startsWith('post.') ? 100 : 2000; };
   return set.sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
 }
 

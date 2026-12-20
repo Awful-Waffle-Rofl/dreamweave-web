@@ -220,7 +220,7 @@ describe('one query at a time: no nesting', () => {
     t.frameEnd();
     g.nextTask();
     expect(t.latest()).toBeNull();
-    expect(t.stats().disjoint).toBe(0);
+    expect(t.stats()).toMatchObject({ disjoint: 0, failed: 1 });
     frame(t, ['z']);
     g.nextTask();
     expect(t.latest()!.ms).toEqual({ z: 1 });

@@ -512,18 +512,17 @@ export function gpuLine(context: Record<string, unknown>): string | null {
 }
 
 /**
- * The GPU timeline split of a row (perf-frame-recorder.ts gpuSplit), base against ablated, as means per frame (the far cascade runs on 1 frame in 4, so a median hides it) with the medians
- * after. pre = sceneManager.render entry to the first shadow call; shadow = first to last real shadow call (GPU time, plus any wait for the CPU to feed it); gap = shadow end (or entry when
- * there is no shadow call) to the first later draw, which is where the CPU's scene walk lands as GPU idle time; main = that draw to the end. They add up to the whole span. Null when neither arm has a split.
+ * The GPU time of each acgl2 pass of a row (perf-frame-recorder.ts gpuPass, U0b), base against ablated, as medians over the frames that carry a per-pass reading (the recorder alternates per-pass and
+ * whole-frame readings, so about half of the frames do), with how many did. A pass absent from one arm is shown as `-` (it was not drawn there), never 0. Null when neither arm has a reading.
  */
-export function gpuSplitLine(context: Record<string, unknown>): string | null {
-  type S = { n: number; frames: number; mean: Record<string, number>; median: Record<string, number> };
-  const g = context.gpuSplit as { base?: S | null; ablated?: S | null } | undefined;
-  if (!g || !g.base || !g.ablated) return null;
-  const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '?');
-  const parts = ['pre', 'shadow', 'gap', 'main'].map((k) => `${k} ${f(g.base!.mean[k])} -> ${f(g.ablated!.mean[k])}`);
-  const med = ['pre', 'shadow', 'gap', 'main'].map((k) => `${f(g.base!.median[k])} -> ${f(g.ablated!.median[k])}`);
-  return `gpu split mean ms: ${parts.join(', ')}; medians ${med.join(' / ')}; stamps landed ${g.base.n}/${g.base.frames} base, ${g.ablated.n}/${g.ablated.frames} ablated frames`;
+export function gpuPassLine(context: Record<string, unknown>): string | null {
+  type S = { n: number; frames: number; median: Record<string, number>; counts: Record<string, number> };
+  const g = context.gpuPass as { base?: S | null; ablated?: S | null } | undefined;
+  if (!g || (!g.base && !g.ablated)) return null;
+  const names = [...new Set([...Object.keys(g.base?.median ?? {}), ...Object.keys(g.ablated?.median ?? {})])];
+  const f = (x: number | undefined): string => (typeof x === 'number' ? x.toFixed(2) : '-');
+  const parts = names.map((k) => `${k} ${f(g.base?.median[k])} -> ${f(g.ablated?.median[k])}`);
+  return `gpu per pass, median ms base -> ablated: ${parts.join(', ')}; readings ${g.base ? `${g.base.n}/${g.base.frames}` : 'none'} base, ${g.ablated ? `${g.ablated.n}/${g.ablated.frames}` : 'none'} ablated frames`;
 }
 
 /**
@@ -544,14 +543,13 @@ export function shadowTallyLines(context: Record<string, unknown>): string[] {
 }
 
 /**
- * The one terminal line that says the GPU timeline split is unavailable, and why. The recorder keeps the reason in `context.gpuSplitWhy` (no-extension, no-queryCounterEXT,
- * no-TIMESTAMP_EXT, counter-bits-N, probe-threw); without this line the summary just lacks the split line, which reads as "nothing to report". The recorder context is the same
- * for every row of a session, so the first row that carries it speaks for all. Null when the split is available or no row recorded a context.
+ * The one terminal line that says the per-pass GPU timer did not run, and why. The recorder keeps the reason in `context.gpuPassWhy`; without this line the summary just lacks the per-pass line, which
+ * reads as "nothing to report". The recorder context is the same for every row of a session, so the first row that carries it speaks for all. Null when the timer ran or no row recorded a context.
  */
-export function gpuSplitUnavailableLine(r: Pick<AblateResult, 'ablations'>): string | null {
+export function gpuPassUnavailableLine(r: Pick<AblateResult, 'ablations'>): string | null {
   for (const row of Object.values(r.ablations)) {
-    const rc = (row.context as { recorderContext?: { gpuSplitTimer?: unknown; gpuSplitWhy?: unknown } } | undefined)?.recorderContext;
-    if (rc && rc.gpuSplitTimer === false) return `  gpu split unavailable (timestamp queries): ${typeof rc.gpuSplitWhy === 'string' ? rc.gpuSplitWhy : 'reason not recorded'}`;
+    const rc = (row.context as { recorderContext?: { gpuPassTimer?: unknown; gpuPassWhy?: unknown } } | undefined)?.recorderContext;
+    if (rc && rc.gpuPassTimer === false) return `  gpu per-pass timer did not run: ${typeof rc.gpuPassWhy === 'string' ? rc.gpuPassWhy : 'reason not recorded'}`;
   }
   return null;
 }
@@ -567,8 +565,8 @@ export function formatSummary(r: AblateResult): string[] {
   const rw = refreshWarning(r.baseFrameRate);
   if (rw) lines.push(rw);
   if (r.options.gpuFlushAtBegin || r.options.gpuFlushAfterShadow) lines.push(`  GPU TIMER FLUSH ${[r.options.gpuFlushAtBegin ? 'at the query begin' : '', r.options.gpuFlushAfterShadow ? 'after every real shadow pass' : ''].filter(Boolean).join(' and ')} (gl.flush in every arm): the GPU numbers are NOT comparable with a run without the flag`);
-  const splitOff = gpuSplitUnavailableLine(r);
-  if (splitOff) lines.push(splitOff);
+  const passOff = gpuPassUnavailableLine(r);
+  if (passOff) lines.push(passOff);
   if (r.combat) lines.push(`  COMBAT scenario (not comparable with a standing crowd): ${r.combat.ok ? `the fight kept going (engaged at least ${r.combat.engagedMin} within ${r.combat.rangeM} m in every slice, base-slice chat lines median ${r.combat.baseLinesMedian} fewest ${r.combat.baseLinesMin}, ${r.combat.baseSilentSlices} silent of ${r.combat.baseSilentAllowed} tolerated, longest silent run ${r.combat.baseSilentRunMax}, last-third median ${r.combat.baseTailMedian})` : 'GATE FAILED (untrusted): ' + r.combat.reasons.join('; ')}`);
   else if (r.crowd) lines.push(`  crowd ${r.crowd.stationary ? 'stationary' : 'NOT STATIONARY (untrusted): ' + r.crowd.reasons.join('; ')} (${r.crowd.endCount}/${r.crowd.startCount} members, largest move ${r.crowd.maxMoveM.toFixed(2)} m)`);
   for (const [name, row] of Object.entries(r.ablations)) {
@@ -583,8 +581,8 @@ export function formatSummary(r: AblateResult): string[] {
     lines.push(`  ${''.padEnd(18)} ${frameRateRowLine(row.frameRate)}`);
     const gl = gpuLine(row.context);
     if (gl) lines.push(`  ${''.padEnd(18)} ${gl}`);
-    const sl = gpuSplitLine(row.context);
-    if (sl) lines.push(`  ${''.padEnd(18)} ${sl}`);
+    const pl = gpuPassLine(row.context);
+    if (pl) lines.push(`  ${''.padEnd(18)} ${pl}`);
     for (const tl of shadowTallyLines(row.context)) lines.push(`  ${''.padEnd(18)} ${tl}`);
   }
   return lines;
