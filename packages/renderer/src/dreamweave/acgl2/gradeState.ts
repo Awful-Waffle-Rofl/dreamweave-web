@@ -20,10 +20,3 @@ export const gradeDrawn = { graded: 0, twinsNoSize: 0, plain: 0 };
 
 /** Set by the first copy into `gradeDrawn`: a host whose acgl2 reports no `gradeStats` never copies, so its `gradeDrawn` report stays absent (null) instead of reading as zeros. */
 export const gradeDrawnSeen = { on: false };
-
-/**
- * Ultra's `linearLight` effect in the CHOSEN preset (U1f): written by the grade installer whenever the controller's effects change (`GfxRuntime.onEffects`, which also hears the state at install), and
- * read by the acgl2 install when it builds the instance, so a player already on Ultra starts in linear light. It is not the per-frame grade record (`GradeRecord.linear`): that record is written by the
- * frame hook and is false whenever no frame is running, which is when the instance is built.
- */
-export const gradeChosen = { linear: false };
