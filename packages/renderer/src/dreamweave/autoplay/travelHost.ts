@@ -28,6 +28,13 @@ export interface AgentTravelHostOptions {
   runPastAttackers?: boolean;
   /** How close to a portal it is used from, metres (VirindiTank's UsePortalDistance; default 3). */
   usePortalDistance?: number;
+  /**
+   * Where a portal standing at global metres `at` lands (a full cell id, from the nav route's own portal steps), or null when the nav does not say.
+   * walkViaPortals hops a portal only when its landing is in the goal's landblock: it is judged by where it leads, never by what it is called.
+   */
+  portalLanding?(portal: { guid: number; name: string }, at: { x: number; y: number; z: number }): number | null;
+  /** Receives a use-step trace line (routeNodes UseTrace) as a plain event, for the trip's travel-trace.jsonl. Absent: nothing is traced. */
+  trace?(ev: { k: 'use'; [field: string]: unknown }): void;
 }
 
 /** A walk to a portal or an NPC starts only when it is farther than this (the use then walks the rest itself). */
@@ -89,8 +96,15 @@ export const BODY_NEAR_M = 2.5;
 export const HEMMED_FIGHTS_MAX = 4;
 /** The longest one fight with a hemming monster is waited for (ms). */
 export const HEMMED_FIGHT_MS = 60_000;
-/** A portal that leaves the place (the dungeon's own way out) is never a hop. */
-export const LEAVES_PLACE = /\b(exit|leave|return|recall|town)\b/i;
+/**
+ * Whether a hop through a portal that lands in `toCell` stays in the goal's landblock. A portal is judged by its destination, never its name (2026-12-20,
+ * DangerousCave and HuntersLeap: a portal called "Surface" is no match for a name list and took the body to open sea). A landing the nav does not say (null) is
+ * allowed: walkViaPortals' own check after the hop still ends a hop that left the goal's and the origin's landblocks.
+ */
+export function hopStaysInGoalLandblock(toCell: number | null, goalLb: string): boolean {
+  if (toCell === null) return true;
+  return `${(toCell >>> 24) & 0xff},${(toCell >>> 16) & 0xff}` === goalLb;
+}
 
 /** What walkTo answers, as far as this host reads it: `teleported` (a portal or other forced move ended the walk; ok) and `reason` (a door the walk stopped at). */
 type WalkAnswer = { ok: boolean; message: string; hemmedBy?: Array<{ guid: number; name: string; dist: number }>; attacked?: boolean; aggro?: boolean; teleported?: boolean; viaPortalSpace?: boolean; reason?: WalkStopReason };
@@ -101,13 +115,12 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   const now = opts.now ?? ((): number => performance.now());
   const sleep = opts.sleep ?? defaultSleep;
   const usePortalDistance = opts.usePortalDistance ?? 3;
-  const ctxFor = (ctl: ActionControl): NodeCtx => ({ api, now, sleep, alive: () => ctl.alive() });
+  const ctxFor = (ctl: ActionControl): NodeCtx => ({ api, now, sleep, alive: () => ctl.alive(), ...(opts.trace ? { trace: opts.trace } : {}) });
 
   const me = (): FollowMe | null => {
     const p = api.self()?.pos;
     return p ? { x: p.x, y: p.y, z: p.z, realm: null } : null;
   };
-  const near = (p: GlobalPoint, within: number): boolean => { const m = me(); return !!m && Math.hypot(m.x - p.x, m.y - p.y) <= within; };
   const entered = (mark: number): boolean => api.status().screen === 'portal-space' || api.eventsSince(mark).some((e) => e.type === 'portal' && /entered/.test(e.text));
   const arrived = (mark: number): boolean => api.eventsSince(mark).some((e) => e.type === 'portal' && /arrived/.test(e.text));
 
@@ -210,7 +223,9 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
    * on to use anything there (it was not a stuck walk, and a use of the portal it just went through finds nothing).
    */
   async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<(HostResult & { teleported?: true; viaPortalSpace?: boolean }) | null> {
-    if (near(point, NEAR_USE_M)) return null;
+    // "Already there" is a 3D test: a portal 19 m off in x/y and 36 m above is on another storey, not within use range (BelligTowerBase, 2026-12-20).
+    const m = me();
+    if (m && Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z) <= NEAR_USE_M) return null;
     const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl);
     // viaPortalSpace false: the body was seen to jump with no portal space (a hop with no loading screen), so no arrival line will ever come.
     if (r.ok && r.teleported) return { result: 'ok', message: r.message.split('\n')[0] ?? '', teleported: true, viaPortalSpace: r.viaPortalSpace !== false };
@@ -263,7 +278,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       const m = me();
       if (!m) break;
       const p = api.nearby(HOP_PORTAL_MAX_M)
-        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && !LEAVES_PLACE.test(o.name) && Math.abs(o.dz) <= SAME_STOREY_M)
+        .filter((o) => o.kind === 'portal' && !tried.has(o.guid) && Math.abs(o.dz) <= SAME_STOREY_M && hopStaysInGoalLandblock(opts.portalLanding?.(o, { ...objectPoint(m, o), z: m.z + o.dz }) ?? null, goalLb))
         .sort((x, y) => Math.hypot(x.dist, x.dz) - Math.hypot(y.dist, y.dz))[0];
       if (!p) break;
       tried.add(p.guid);

@@ -1666,6 +1666,25 @@ describe('pickups: locate, respawn once, pick up for real, check the stamp', () 
     expect(computeTotals([rec]).pickups).toEqual({ real: 0, fallback: 0, held: 1 });
   });
 
+  it('a STRICT pickUp (no fallback) of an item the pack already holds is a no-op: no locate, no pickUp call, recorded held (Catacombs return step, 2026-12-20)', async () => {
+    const strictSteps = (wcid: number): Action[] => [shard(`navto item ${wcid}`), travelTo(shard(`goto item ${wcid}`)), pickUp(wcid)];
+    const held = rig();
+    held.w.required = ['s0'];
+    held.w.ground.set('5', { kind: 'live', live: true, name: 'Mi Krau-Li\'s Jitte' });
+    held.w.override = (line, w) => { if (line === 'assert item 5 >=1') return res('assert-item', 'PASS'); if (line === 'assert step G s0 done') w.done.add('s0'); return undefined; };
+    const rec = await runPlan(planOf([stepOf('s0', strictSteps(5), { pickup: true, travel: true })]), held.ports, { retries: 0, strict: true });
+    expect(held.agent.calls.filter((c) => c.startsWith('pickUp'))).toEqual([]);
+    expect(held.w.sent.some((l) => l.startsWith('locate') || l.startsWith('regen'))).toBe(false);
+    expect(rec.steps[0].pickups).toEqual([{ outcome: 'held', reason: null, fallbackUsed: false, regen: false, elapsedMs: expect.any(Number) }]);
+    expect(rec.fallbackSteps).toBeUndefined();
+    // control: the same plan with nothing in the pack picks the item up
+    const empty = rig();
+    empty.w.ground.set('5', { kind: 'live', live: true, name: 'Mi Krau-Li\'s Jitte' });
+    doneWhenHeld(empty, '5');
+    await runPlan(planOf([stepOf('s0', strictSteps(5), { pickup: true, travel: true })]), empty.ports, { retries: 0, strict: true });
+    expect(empty.agent.calls.filter((c) => c.startsWith('pickUp'))).toEqual(["pickUp Mi Krau-Li's Jitte"]);
+  });
+
   it('the held check comes AFTER the plan\'s own wait, and a wait before the group is kept', async () => {
     const r = rig();
     r.w.required = ['s0'];

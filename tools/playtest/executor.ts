@@ -979,6 +979,14 @@ class Attempt implements AttemptApi {
       if (outcome === 'fallback') await this.runFallback(a.fallback, label, rec, `pickup of ${wcid} failed (${reason})`, reasonToken(reason ?? 'unknown'));
     };
 
+    // A strict pickup (no fallback, no ifMissing check of its own) of an item the pack already holds is done: the ground item it would walk to is the one it carries, and a
+    // second pickup of it fails with "can't be picked up" (Catacombs of the Forgotten return step, 2026-12-20). The planner no longer plans one; this is its safety net.
+    if (a.fallback === undefined && a.ifMissing !== true && await this.itemHeld(label, wcid)) {
+      (rec.pickups ??= []).push({ outcome: 'held', reason: null, fallbackUsed: false, regen: false, elapsedMs: this.now() - t0 });
+      this.note(rec, `${describeAction(a)} => item ${wcid} is already held`);
+      return;
+    }
+
     let loc = await this.locate(wcid, label);
     if ('fail' in loc) return finish('fallback', loc.fail, `fallback: ${loc.fail}`);
     if (loc.kind !== 'live' && this.gate !== null) {

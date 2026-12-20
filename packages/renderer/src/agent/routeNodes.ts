@@ -30,6 +30,10 @@ export const NODE_TIMEOUT_MS = 30_000;
 export const PORTAL_TRIP_MAX_MS = 300_000;
 /** A portal exit this near where the portal was used is no trip (tried again). */
 export const PORTAL_EXIT_NEAR_M = 15;
+/** A use of a portal that did not bring the body this much nearer (metres) is a use that gained nothing. */
+export const PORTAL_USE_GAIN_M = 0.5;
+/** This many uses in a row with no portal space and no gain, and the step walks into the portal itself (once) instead of asking again. */
+export const PORTAL_STALLED_USES = 2;
 /** A checkpoint inches forward after waiting this long for the server. */
 export const CHECKPOINT_NUDGE_MS = 15_000;
 /** How long a used door gets to swing open. */
@@ -55,6 +59,8 @@ export interface NodeCtx {
   sleep(ms: number): Promise<void>;
   /** False once the run has stopped or moved on (the step ends at its next check). */
   alive(): boolean;
+  /** Receives one event per portal use (reply text, distance, walk-in), for the trip's travel-trace.jsonl. Absent: nothing is traced. */
+  trace?(ev: { k: 'use'; [field: string]: unknown }): void;
 }
 
 /** A point's stop actions. */
@@ -238,7 +244,9 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
   const reach = Math.min(50, Math.max(0.5, opts.usePortalDistance));
   if (o.dist > reach) {
     const walkMark = api.currentSeq();
-    const w = await api.walkTo(guid, { within: reach, timeoutMs: NODE_TIMEOUT_MS });
+    // enterPortal: this walk is sent into the portal being used, so the portal sentinel (AgentApi enforcePortalSentinel) lets it close in; without it the sentinel
+    // let go of the keys 5 m short of the portal being used (HauntedMansion, 2026-12-20: "portal sentinel: 5.0 m from Destroyed Portal to Holtburg").
+    const w = await api.walkTo(guid, { within: reach, timeoutMs: NODE_TIMEOUT_MS, enterPortal: true });
     if (!w.ok) return { ok: false, message: `couldn't reach ${o.name}: ${w.message.split('\n')[0]}; the route goes on` };
     // The walk itself went through a portal (this one, or another on the way): the trip is waited out and the step is done, not a second use
     // of a portal that is no longer there.
@@ -249,14 +257,47 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     }
   }
   let tries = 0;
+  let stalled = 0;
+  let walkedIn = false;
+  let lastReply = '';
+  let lastDist = portalDist(api, guid);
+  const said = (): string => (lastReply ? `; last use said: ${lastReply}` : '; the server gave no reply to the use');
+  // The step's own account of each use: the reply text and how far the portal stood, so a failed step can be read from the trace.
+  const traceUse = (ev: Record<string, unknown>): void => { try { ctx.trace?.({ k: 'use', portal: o.name, guid: guid >>> 0, ...ev }); } catch { /* a trace must never break a step */ } };
   while (ctx.alive()) {
-    if (elapsed() >= NODE_TIMEOUT_MS) return { ok: false, message: `${o.name}: no portal space in ${NODE_TIMEOUT_MS / 1000} s (${tries} uses); the route goes on` };
+    if (elapsed() >= NODE_TIMEOUT_MS) return { ok: false, message: `${o.name}: no portal space in ${NODE_TIMEOUT_MS / 1000} s (${tries} uses${walkedIn ? ', after a walk-in' : ''})${said()}; the route goes on` };
     const from = myPos(api);
     const mark = api.currentSeq();
     tries++;
     const r = await api.use(guid);
-    if (!r.ok && !entered(api, mark) && /couldn't reach|can't use|refused/i.test(r.message) && tries >= 3) return { ok: false, message: `${o.name}: ${r.message.split('\n')[0]}; the route goes on` };
-    if (!(await until(ctx, () => entered(api, mark), Math.max(0, Math.min(2000, NODE_TIMEOUT_MS - elapsed()))))) continue;
+    lastReply = r.message.split('\n')[0] ?? '';
+    const gotIn = entered(api, mark);
+    const dist = portalDist(api, guid);
+    traceUse({ ev: 'use', n: tries, ok: r.ok, reply: lastReply.slice(0, 200), distM: dist === null ? null : Math.round(dist * 100) / 100, portalSpace: gotIn });
+    if (!r.ok && !gotIn && /couldn't reach|can't use|refused/i.test(r.message) && tries >= 3) return { ok: false, message: `${o.name}: ${r.message.split('\n')[0]}; the route goes on` };
+    if (!(await until(ctx, () => entered(api, mark), Math.max(0, Math.min(2000, NODE_TIMEOUT_MS - elapsed()))))) {
+      // No portal space. A use that did not bring the body nearer is a stall; after PORTAL_STALLED_USES of them the body is walked into the portal on purpose
+      // (the sentinel lets a walk sent into the portal through), once. A second stall after that ends the step: asking again for 30 s changes nothing.
+      stalled = dist !== null && lastDist !== null && lastDist - dist >= PORTAL_USE_GAIN_M ? 0 : stalled + 1;
+      if (dist !== null) lastDist = dist;
+      if (!ctx.alive()) break;
+      if (stalled >= (walkedIn ? 1 : PORTAL_STALLED_USES)) {
+        if (walkedIn) return { ok: false, message: `${o.name}: still no portal space after ${tries} uses and a walk into it, ${dist === null ? 'distance unknown' : `${dist.toFixed(1)} m off`}${said()}; the route goes on` };
+        walkedIn = true;
+        const walkMark = api.currentSeq();
+        const w = await api.walkTo(guid, { within: 0.5, enterPortal: true, timeoutMs: NODE_TIMEOUT_MS, flee: true });
+        const after = portalDist(api, guid);
+        traceUse({ ev: 'walk-in', ok: w.ok, reply: w.message.split('\n')[0]?.slice(0, 200) ?? '', distM: after === null ? null : Math.round(after * 100) / 100, teleported: w.teleported === true });
+        if (w.teleported || entered(api, walkMark)) {
+          const trip = w.viaPortalSpace === false ? 0 : await waitArrival(ctx, walkMark);
+          return { ok: true, message: `went through ${o.name} on a walk into it (${tries} uses first); ${Math.round(trip / 1000)} s in portal space` };
+        }
+        if (!w.ok) return { ok: false, message: `${o.name}: no portal space after ${tries} uses, and the walk into it failed: ${w.message.split('\n')[0]}${said()}; the route goes on` };
+        if (after !== null) lastDist = after;
+        stalled = 0;
+      }
+      continue;
+    }
     spent = elapsed();
     const trip = await waitArrival(ctx, mark);
     started = ctx.now();
@@ -266,6 +307,12 @@ export async function runUseStep(ctx: NodeCtx, a: Extract<RoutineAction, { kind:
     return { ok: true, message: `went through ${o.name}${tries > 1 ? ` (${tries} uses)` : ''}; ${Math.round(trip / 1000)} s in portal space` };
   }
   return { ok: false, message: 'stopped' };
+}
+
+/** How far a portal stands from the body now (3D, metres), or null when it is not in view. */
+function portalDist(api: AgentApi, guid: number): number | null {
+  const o = api.nearby(120).find((x) => x.guid === guid);
+  return o ? Math.hypot(o.dist, o.dz) : null;
 }
 
 /**

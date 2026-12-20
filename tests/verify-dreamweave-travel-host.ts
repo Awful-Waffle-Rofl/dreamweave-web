@@ -9,7 +9,7 @@ import { parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
-import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, LEAVES_PLACE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_EXTRA_MAX_MS, NO_PROGRESS_MS, NO_PROGRESS_TIER_RESETS, createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
+import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_EXTRA_MAX_MS, NO_PROGRESS_MS, NO_PROGRESS_TIER_RESETS, createAgentTravelHost, hopStaysInGoalLandblock } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import type { GemAction, PortalAction, RecallAction, TalkAction, WalkAction } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
@@ -76,9 +76,9 @@ function fakeApi(o: FakeOpts = {}) {
   return { api: api as unknown as AgentApi, calls, walkArgs };
 }
 
-const host = (o: FakeOpts = {}) => {
+const host = (o: FakeOpts = {}, hostOpts: Parameters<typeof createAgentTravelHost>[1] = {}) => {
   const f = fakeApi(o);
-  return { ...f, host: createAgentTravelHost(f.api, { sleep: () => Promise.resolve(), now: (() => { let t = 0; return () => (t += 50); })() }) };
+  return { ...f, host: createAgentTravelHost(f.api, { sleep: () => Promise.resolve(), now: (() => { let t = 0; return () => (t += 50); })(), ...hostOpts }) };
 };
 
 const walkAction = (over: Partial<WalkAction> = {}): WalkAction => ({ kind: 'walk', step: 2, label: 'Walk to Pin 2', point: { x: 9000, y: 11000, z: 12 }, within: 3, indoor: false, distanceM: 500, ...over });
@@ -208,6 +208,20 @@ describe('travel host: portal and talk', () => {
     expect(h.walkArgs[0]!.opts).toMatchObject({ within: 8 });
   });
 
+  it('a portal 18 m off in x/y and 36 m above the body is on another storey: the host walks to it first, not straight to the use', async () => {
+    // BelligTowerBase, 2026-12-20: 18.9 m in x/y was inside NEAR_USE_M (20), the walk was skipped, and the use found nothing within reach.
+    const above = portalAction({ x: here.x + 18, y: here.y, z: here.z + 36 });
+    const h = host({ nearby: [{ ...portalObj, dist: 18, bearing: 90, dz: 36 }], portalOnUse: true });
+    await h.host.usePortal({ ...above, distanceM: 18 }, ALIVE);
+    // the host's own approach walk goes by map coordinates (text) to within APPROACH_WITHIN_M; the use step's walk to the portal goes by guid
+    const approachWalks = (w: Array<{ target: string; opts: Record<string, unknown> }>) => w.filter((x) => x.opts.within === 8);
+    expect(approachWalks(h.walkArgs)).toHaveLength(1);
+    // the control: the same 18 m with no height between is within use range, no approach walk
+    const level = host({ nearby: [{ ...portalObj, dist: 18, bearing: 90, dz: 0 }], portalOnUse: true });
+    await level.host.usePortal({ ...portalAction({ x: here.x + 18, y: here.y, z: here.z }), distanceM: 18 }, ALIVE);
+    expect(approachWalks(level.walkArgs)).toHaveLength(0);
+  });
+
   it('no portal near the place is missing', async () => {
     const h = host({ nearby: [] });
     expect(await h.host.usePortal(portalAction(), ALIVE)).toMatchObject({ result: 'missing' }); // the host's clock runs on: 30 s pass
@@ -238,6 +252,10 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
   const OK = { ok: true, message: 'arrived' };
   const uses = (h: { calls: string[] }): string[] => h.calls.filter((c) => c.startsWith('use '));
   const hostAt = (o: FakeOpts) => host({ pos: near, portalShift: 40, ...o });
+  // A portal is judged by where it leads. The nav names the landing cell of the portals on its route; the goal is in landblock (26, 46).
+  const GOAL_CELL = ((26 << 24) | (46 << 16) | 0x0100) >>> 0;
+  const OUTSIDE_CELL = ((7 << 24) | (7 << 16) | 0x0001) >>> 0;
+  const landing = (m: Record<number, number>) => ({ portalLanding: (p: { guid: number }) => m[p.guid] ?? null });
 
   it('the progress watch gives up after NO_PROGRESS_MS without the body coming nearer, and a nearer step resets it', async () => {
     let t = 0;
@@ -512,7 +530,7 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
   });
 
   it('indoors, a no-route walk uses the nearest portal that is not the way out, then walks again', async () => {
-    const h = hostAt({ nearby: [exit, central], portalOnUse: true, walks: [NO_ROUTE, OK] });
+    const h = host({ pos: near, portalShift: 40, nearby: [exit, central], portalOnUse: true, walks: [NO_ROUTE, OK] }, landing({ [exit.guid]: OUTSIDE_CELL }));
     const r = await h.host.walk(indoorWalk(), ALIVE);
     expect(r).toMatchObject({ result: 'ok' });
     expect(r.message).toContain('through Central Courtyard');
@@ -639,15 +657,38 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
     expect(uses(h)).toEqual([`use ${central.guid}`]);
   });
 
-  it('the dungeon\'s way out is never a hop, with no other portal the walk fails as before', async () => {
-    const h = hostAt({ nearby: [exit], portalOnUse: true, walks: [NO_ROUTE] });
+  it('the dungeon\'s way out (its destination outside the goal\'s landblock) is never a hop, with no other portal the walk fails as before', async () => {
+    const h = host({ pos: near, portalShift: 40, nearby: [exit], portalOnUse: true, walks: [NO_ROUTE] }, landing({ [exit.guid]: OUTSIDE_CELL }));
     expect(await h.host.walk(indoorWalk(), ALIVE)).toMatchObject({ result: 'stuck' });
     expect(uses(h)).toEqual([]);
     expect(h.walkArgs).toHaveLength(1);
   });
 
-  it.each([['Exit to Sanamar', true], ['Leave the Hall', true], ['Return to Town', true], ['Recall Point', true], ['Town Network', true], ['Returning Hall', false], ['Central Courtyard', false]])('LEAVES_PLACE on %s is %s', (name, leaves) => {
-    expect(LEAVES_PLACE.test(name)).toBe(leaves);
+  it('a portal whose destination lies outside the goal\'s landblock is not hopped, whatever it is called; with the same name and a destination inside it is', async () => {
+    for (const name of ['Surface', 'Exit to Sanamar', 'Quiet Pool']) {
+      const out = host({ pos: near, portalShift: 40, nearby: [portalAt(0x5000_0020, name)], portalOnUse: true, walks: [NO_ROUTE, OK, OK] }, landing({ 0x5000_0020: OUTSIDE_CELL }));
+      expect(await out.host.walk(indoorWalk(), ALIVE)).toMatchObject({ result: 'stuck' });
+      expect(uses(out)).toEqual([]);
+      expect(out.walkArgs).toHaveLength(1);
+      const inside = host({ pos: near, portalShift: 40, nearby: [portalAt(0x5000_0020, name)], portalOnUse: true, walks: [NO_ROUTE, OK, OK] }, landing({ 0x5000_0020: GOAL_CELL }));
+      expect(await inside.host.walk(indoorWalk(), ALIVE)).toMatchObject({ result: 'ok' });
+      expect(uses(inside)).toEqual([`use ${0x5000_0020}`]);
+    }
+  });
+
+  it('the nearer portal that leaves the landblock is passed over for a farther one that stays; a portal the nav does not place is still tried (the check after the hop ends a wrong one)', async () => {
+    const leaves = portalAt(0x5000_0021, 'Hall A', 4);
+    const stays = portalAt(0x5000_0022, 'Hall B', 9);
+    const h = host({ pos: near, portalShift: 40, nearby: [leaves, stays], portalOnUse: true, walks: [NO_ROUTE, OK, OK] }, landing({ 0x5000_0021: OUTSIDE_CELL, 0x5000_0022: GOAL_CELL }));
+    await h.host.walk(indoorWalk(), ALIVE);
+    expect(uses(h)).toEqual([`use ${0x5000_0022}`]);
+    const unknown = host({ pos: near, portalShift: 40, nearby: [portalAt(0x5000_0023, 'Hall C')], portalOnUse: true, walks: [NO_ROUTE, OK, OK] }, landing({}));
+    await unknown.host.walk(indoorWalk(), ALIVE);
+    expect(uses(unknown)).toEqual([`use ${0x5000_0023}`]);
+  });
+
+  it.each([[null, true], [GOAL_CELL, true], [OUTSIDE_CELL, false], [((26 << 24) | (47 << 16) | 0x0100) >>> 0, false], [((25 << 24) | (46 << 16) | 0x0100) >>> 0, false]])('hopStaysInGoalLandblock(%s) is %s', (cell, stays) => {
+    expect(hopStaysInGoalLandblock(cell, '26,46')).toBe(stays);
   });
 
   it('an outdoor walk, or one stopped by an attack, never hops, and a walk under attack that is interrupted is not hopped', async () => {

@@ -9,11 +9,12 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NavClearReason, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { NavClearReason, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
-import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
+import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelHostHooks, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 import { DEFAULT_TRAVEL_S, formatTravelOutcome, MAX_TRAVEL_S, TRAVEL_JOIN_SLACK_MS, parseTravelText, TOOL_BY_NAME, TOOL_CALLER, travelOutput, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { makeAgentPort, strictVitePort, vitePortFor } from '../tools/playtest/session.ts';
@@ -37,7 +38,7 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown } = {}) {
+function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown; hooks?: (h: AgentTravelHostHooks) => void } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
@@ -70,7 +71,7 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
   let running: () => boolean = () => { throw new Error('publishRunning was not called'); };
   const travel = makeAgentTravel({
     api: (o.self ? { self: o.self } : {}) as unknown as AgentApi, nav: () => current, ...(o.trace ? { trace: (ev: TravelTraceEvent) => { traced.push(ev); } } : {}), now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
-    log: (t) => logs.push(t), makeHost: () => host, publishRunning: (r) => { running = r; publishTripRunning(r); }, // main.ts passes agentTripState's publishRunning here
+    log: (t) => logs.push(t), makeHost: (_api, hooks) => { o.hooks?.(hooks); return host; }, publishRunning: (r) => { running = r; publishTripRunning(r); }, // main.ts passes agentTripState's publishRunning here
   });
   return { running: () => running(), store, feed, tags, traced, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
 }
@@ -311,6 +312,51 @@ describe('the travel trace (the trace dep): position samples, nav messages and s
     expect(pos.slice(0, 1)).toEqual([{ k: 'pos', ms: 0, cell: '0x8602021e', x: 100.12, y: 200.46, z: 3.5 }]);
     expect(pos.map((e) => e.ms).slice(0, 3)).toEqual([0, TRACE_POSITION_MS, TRACE_POSITION_MS * 2]);
     expect(ev[ev.length - 1]).toMatchObject({ k: 'trip', ev: 'end', result: 'arrived', reason: null });
+  });
+
+  it('a route\'s nav event says what its current step is: label, kind, cell, point and landing cell', async () => {
+    const t = pageRig({ trace: true, self: SELF });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+    const route = t.traced.find((e) => e.k === 'nav' && e.kind === 'route')!;
+    const at = stepPoint(WALK);
+    expect(route).toMatchObject({ label: WALK.label, stepKind: 'walk', cell: `0x${(WALK.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}`, point: { x: Math.round(at.x * 100) / 100, y: Math.round(at.y * 100) / 100, z: Math.round(at.z * 100) / 100 }, toCell: '0x00000000' });
+    expect(typeof route.label).toBe('string');
+    expect((route.label as string).length).toBeGreaterThan(0);
+  });
+
+  it('a use event the host reports reaches the trip\'s trace (portal name and guid, reply, distance), and only while a trip runs', async () => {
+    let hooks: AgentTravelHostHooks | null = null;
+    const t = pageRig({ trace: true, self: SELF, hooks: (h) => { hooks = h; } });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    t.store.apply(msg('snapshot', 0, [WALK], 0));
+    hooks!.trace({ k: 'use', ev: 'use', portal: 'Destroyed Portal to Holtburg', guid: 0x7bd81000, reply: 'nothing happens', distM: 2.4 });
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
+    expect(t.traced.filter((e) => e.k === 'use')).toEqual([{ k: 'use', ms: 0, ev: 'use', portal: 'Destroyed Portal to Holtburg', guid: 0x7bd81000, reply: 'nothing happens', distM: 2.4 }]);
+    const n = t.traced.length;
+    hooks!.trace({ k: 'use', ev: 'use', portal: 'late', guid: 1 });
+    expect(t.traced.length).toBe(n);
+  });
+
+  it('the landing the host is given comes from the route\'s own portal steps: the one standing at the portal, null elsewhere or with no route', async () => {
+    let hooks: AgentTravelHostHooks | null = null;
+    const t = pageRig({ trace: true, self: SELF, hooks: (h) => { hooks = h; } });
+    const p = t.travel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hooks!.portalLanding({ guid: 1, name: 'x' }, { x: 0, y: 0, z: 0 })).toBeNull(); // no route held yet
+    const portalStep = { ...WALK, kind: NavStepKind.Portal, toCell: 0x07070001 } as NavStep;
+    t.store.apply(msg('snapshot', 0, [portalStep], 0));
+    const at = stepPoint(portalStep);
+    expect(hooks!.portalLanding({ guid: 1, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z })).toBe(0x07070001);
+    expect(hooks!.portalLanding({ guid: 2, name: 'Surface' }, { x: at.x + 40, y: at.y, z: at.z })).toBeNull();
+    expect(hooks!.portalLanding({ guid: 3, name: 'Surface' }, { x: at.x + 2, y: at.y, z: at.z + 36 })).toBeNull(); // another storey
+    t.store.apply(msg('cleared', 0, [], 0, NavClearReason.Arrived));
+    await p;
   });
 
   it('a failed trip traces the Stop it sent, tagged travel, after the failure; the sampler stops with the trip', async () => {
