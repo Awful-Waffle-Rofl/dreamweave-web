@@ -1615,12 +1615,8 @@ describe('walk_to drops and jumps (AGENT.walk-drops-jumps)', () => {
     host.floors = (x, y) => (inX(x) && y > 0 && y < 60 ? (y < 30 || y > 32.5 ? [94, 50] : [50]) : []);
     host.add({ guid: 0x80000067, name: 'Far Ledge Post', x: 80, y: 40, z: 94 });
     let tries = 0;
-    const key = host.key;
-    host.key = (code: string, down: boolean) => {
-      key(code, down);
-      // Every launch is pushed back 3 m back from its take-off (anything the plan didn't see).
-      if (code === 'Space' && !down && host.airborne) { tries++; host.airborne = null; host.me.y -= 3; }
-    };
+    // Every launch is pushed back 3 m back from its take-off (anything the plan didn't see).
+    host.onLaunch = () => { tries++; host.airborne = null; host.me.y -= 3; };
     const lines: string[] = [];
     const log = vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
     const p = api.walkTo('Far Ledge Post', { within: 1.5, timeoutMs: 600_000 });

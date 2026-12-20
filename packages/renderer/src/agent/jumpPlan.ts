@@ -51,6 +51,7 @@
  * (the server's tick lands ~2% fast) and keeps it within fallBudget.
  */
 import type { NavPoint } from './navPlanner.js';
+import type { JumpDir } from './jumpCalc.js';
 import { advanceAirborneFrame, losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
 import { coastQuantum, landingGroundVelocity } from '../player/LandingCoast.js';
 
@@ -83,8 +84,12 @@ export interface JumpKit {
   floor(x: number, y: number, fromZ: number): number | null;
   /** One airborne transition: the body with its feet at `from.z` moved by (dx, dy) through the collision world; where it ends. */
   airStep(from: NavPoint, dx: number, dy: number): { x: number; y: number };
-  /** A standing long jump charged to `power` (0..1): forward speed along the facing and upward speed, m/s; `walk` = the walking pace (not the Shift key: AgentApi.paceShift maps it). */
-  launch(power: number, walk: boolean): { forward: number; up: number };
+  /**
+   * A standing long jump charged to `power` (0..1): the launch velocity of the keys it holds, m/s: `forward` along the facing
+   * (negative backward), `side` to its right (absent: 0) and `up`; `walk` = the walking pace (not the Shift key:
+   * AgentApi.paceShift maps it); `dir` the jump's mode (absent: forward; JumpMode's eight directions or 'none', straight up).
+   */
+  launch(power: number, walk: boolean, dir?: JumpDir): { forward: number; up: number; side?: number };
   /** Seconds of holding the jump key to charge it fully (ATTACK_POWERUP_TIME; 0.8 s in dual wield). */
   chargeSeconds: number;
   /**
@@ -115,6 +120,10 @@ export interface JumpSpec {
   holdMs: number;
   /** A walking jump (shorter); the agent holds the hold-run key for it as RunAsDefaultMovement says (AgentApi.paceShift). */
   walk: boolean;
+  /** The jump's mode when it is not a forward one (jumpCalc's eight directions, or straight up); absent: forward. */
+  mode?: JumpDir;
+  /** Unit direction to FACE when it is not `dir` (a sidestep or backward jump travels `dir` facing another way); absent: `dir`. */
+  facing?: { x: number; y: number };
   /** Seconds in the air. */
   flight: number;
   /** Seconds from the launch until the landing's coast has stopped the body at `to` (flight when it never coasts). */
@@ -320,6 +329,78 @@ export function touchdownOnFloor(kit: Pick<JumpKit, 'floor'>, l: Pick<Landing, '
   return f !== null && Math.abs(f - l.touch.z) < 0.25 && stableLanding(kit, l.touch);
 }
 
+/** How far round a planned touchdown an edge is looked for (m): a landing with a drop this close is a bounded surface (a platform, a ledge top). */
+export const EDGE_SCAN_M = 3;
+/** Floors within this of the surface's height are the same surface (m). */
+const SURFACE_Z_TOL_M = 0.25;
+
+/**
+ * Whether the planned touchdown is on a bounded surface: a drop of more than a metre within EDGE_SCAN_M of it in some direction
+ * (a platform, a ledge top, a landing whose far edge is a drop). On such a surface the edge holds the player (a player never
+ * slides off a ledge), so the jump is judged by `touchdownOnSurface`; open flat ground has no edge and keeps the point error.
+ */
+export function boundedSurface(kit: Pick<JumpKit, 'floor'>, touch: NavPoint): boolean {
+  for (let k = 0; k < 16; k++) {
+    const a = (k * Math.PI) / 8;
+    for (let r = 0.5; r <= EDGE_SCAN_M + 1e-9; r += 0.5) {
+      const f = kit.floor(touch.x + r * Math.cos(a), touch.y + r * Math.sin(a), touch.z + 0.5);
+      if (f !== null && f < touch.z - LANDING_EDGE_DROP_M) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the actual touchdown is on the surface the plan aimed at: the floor under it is the planned surface's height, the body's
+ * feet are on it, and the floor holds that height all the way along the line from the planned touchdown to it (so a touchdown
+ * past the edge, or on another platform across a gap, is not on it).
+ */
+export function touchdownOnSurface(kit: Pick<JumpKit, 'floor'>, planned: NavPoint, actual: NavPoint): boolean {
+  const f = kit.floor(actual.x, actual.y, actual.z + 0.5);
+  if (f === null || Math.abs(f - planned.z) > SURFACE_Z_TOL_M || Math.abs(actual.z - f) > SURFACE_Z_TOL_M) return false;
+  const d = Math.hypot(actual.x - planned.x, actual.y - planned.y);
+  const n = Math.max(1, Math.ceil(d / 0.25));
+  for (let i = 1; i < n; i++) {
+    const g = kit.floor(planned.x + ((actual.x - planned.x) * i) / n, planned.y + ((actual.y - planned.y) * i) / n, planned.z + 0.5);
+    if (g === null || Math.abs(g - planned.z) > SURFACE_Z_TOL_M) return false;
+  }
+  return true;
+}
+
+/** Open ground (no edge near the planned touchdown): a touchdown this near the planned point is on plan (m horizontal, m in z). */
+export const TOUCH_TOL_M = 0.75;
+export const TOUCH_TOL_Z_M = 0.5;
+
+export interface LandingVerdict {
+  /** 'surface': the planned touchdown has an edge near it, so on target = the touchdown is on that surface; 'point': open ground, on target = near the planned point. */
+  rule: 'surface' | 'point';
+  onTarget: boolean;
+  /** The touchdown against the planned touchdown, m: a measurement on both rules. */
+  errH: number;
+  errZ: number;
+  /** The slide from the touchdown to the rest, m: its own figure, never part of the verdict. */
+  slideM: number;
+}
+
+/**
+ * Judges a landed jump. The body slides after touching down on open ground, so the rest says nothing about the jump: the FIRST
+ * ground contact is compared with the planned touchdown (the end of the flight, JumpSpec.touch). A bounded target (a platform,
+ * a ledge top) holds the player at its edge, so it is on target when the touchdown is on that surface, the error only a measurement.
+ * `kit` null (no floor to ask) judges by the point. `touchdown` null (a host that keeps no touchdown record): the rest stands in for it.
+ */
+export function judgeLanding(kit: Pick<JumpKit, 'floor'> | null, planTouch: NavPoint, touchdown: NavPoint | null, rest: NavPoint): LandingVerdict {
+  const at = touchdown ?? rest;
+  const errH = Math.hypot(at.x - planTouch.x, at.y - planTouch.y);
+  const errZ = at.z - planTouch.z;
+  const slideM = Math.hypot(rest.x - at.x, rest.y - at.y, rest.z - at.z);
+  const bounded = !!kit && !!touchdown && boundedSurface(kit, planTouch);
+  // On a bounded target, being on the surface passes; so does a touchdown that is near the planned point (a slope or stairs puts the
+  // floor under a touchdown 0.6 m downhill 0.35 m lower than the planned one, which is not a miss).
+  const nearPoint = errH < TOUCH_TOL_M && Math.abs(errZ) < TOUCH_TOL_Z_M;
+  const onTarget = bounded ? touchdownOnSurface(kit!, planTouch, at) || nearPoint : nearPoint;
+  return { rule: bounded ? 'surface' : 'point', onTarget, errH, errZ, slideM };
+}
+
 /** The charge powers tried, gentlest first. A press shorter than ~0.15 s can't fit the forward key in after the charge starts. */
 const POWERS = [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1];
 /**
@@ -328,6 +409,20 @@ const POWERS = [0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1];
  * Arcanist from (89.6, −64.5) came down on the far lip's edge from where her body really stood, and into the pit.
  */
 const TAKEOFF_SLOP_M = 0.15;
+/**
+ * The speed a launch carries along the travel direction (the horizontal vector's length), and the direction to FACE for
+ * it to travel `u`: the launch vector is `forward` ahead and `side` to the right of the facing, so the facing is `u`
+ * turned back by the vector's angle from ahead. A forward launch faces `u`; the result then has no `facing`.
+ */
+function launchAlong(l: { forward: number; side?: number }, u: { x: number; y: number }, dir: JumpDir | undefined): { speed: number; extra: Pick<JumpSpec, 'mode' | 'facing'> } {
+  const side = l.side ?? 0;
+  const speed = Math.hypot(side, l.forward);
+  if (!dir || dir === 'F') return { speed, extra: {} };
+  const phi = Math.atan2(side, l.forward);
+  const c = Math.cos(phi), sn = Math.sin(phi);
+  return { speed, extra: { mode: dir, facing: { x: u.x * c - u.y * sn, y: u.x * sn + u.y * c } } };
+}
+
 /** A jump must land the same way when the key is held a frame or two longer or shorter. */
 const POWER_SLOP = 0.05;
 
@@ -337,22 +432,25 @@ const POWER_SLOP = 0.05;
  * `maxDamage` and a slightly shorter or longer charge lands on the same floor. At most `max`.
  */
 /** `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on. */
-export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean }): JumpSpec[] {
+export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean; dirs?: readonly JumpDir[] }): JumpSpec[] {
   const out: JumpSpec[] = [];
   const max = opts.max ?? 3;
   const minDistance = opts.minDistance ?? 0.6;
   const n = Math.hypot(dir.x, dir.y) || 1;
   const u = { x: dir.x / n, y: dir.y / n };
-  const fly = (power: number, walk: boolean, shift = 0): Landing | null => {
-    const l = kit.launch(power, walk);
+  // The modes tried, forward alone by default: `dir` is the way the body TRAVELS, so a sidestep or backward mode turns the facing.
+  const dirs = opts.dirs ?? ['F'];
+  const fly = (power: number, walk: boolean, jd: JumpDir, shift = 0): Landing | null => {
+    const l = kit.launch(power, walk, jd);
+    const { speed } = launchAlong(l, u, jd);
     // A take-off shifted along the jump only as far as the body gets there (never into the wall it stands against).
     const moved = shift ? kit.airStep({ x: from.x, y: from.y, z: from.z + 0.05 }, u.x * shift, u.y * shift) : from;
     const at = { x: moved.x, y: moved.y, z: from.z };
-    return simulateFlight(kit, at, u.x * l.forward, u.y * l.forward, l.up);
+    return simulateFlight(kit, at, u.x * speed, u.y * speed, l.up);
   };
-  for (const walk of [true, false]) {
+  for (const jd of dirs) for (const walk of [true, false]) {
     for (const power of POWERS) {
-      const to = fly(power, walk);
+      const to = fly(power, walk, jd);
       // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
       if (!to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance) continue;
       if (opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch))) continue;
@@ -363,11 +461,11 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
       // ...and when the body takes off a little short of or past the planned spot (the walk stops within a step of it).
       const tries: Array<[number, number]> = [[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]];
       const steady = tries.filter(([p]) => p > 0 && p <= 1).every(([p, shift]) => {
-        const o = fly(p, walk, shift);
+        const o = fly(p, walk, jd, shift);
         return !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
       });
       if (!steady) continue;
-      out.push({ from, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk, flight: to.t, settle: to.settle, touch: to.touch, damage });
+      out.push({ from, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk, ...launchAlong(kit.launch(power, walk, jd), u, jd).extra, flight: to.t, settle: to.settle, touch: to.touch, damage });
       if (out.length >= max) return out;
     }
   }
@@ -386,11 +484,12 @@ export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamag
   let best: JumpSpec | null = null;
   let bestErr = Infinity;
   for (let power = 0.15; power <= 1.0001; power += 0.025) {
-    const l = kit.launch(power, plan.walk);
-    const to = simulateFlight(kit, here, u.x * l.forward, u.y * l.forward, l.up);
+    const l = kit.launch(power, plan.walk, plan.mode);
+    const along = launchAlong(l, u, plan.mode);
+    const to = simulateFlight(kit, here, u.x * along.speed, u.y * along.speed, l.up);
     if (!to || Math.abs(to.z - plan.to.z) > 0.5 || expectedFallDamage(to.vz, kit.fall) > maxDamage || !stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
     const err = Math.hypot(to.x - plan.to.x, to.y - plan.to.y);
-    if (err < bestErr) { bestErr = err; best = { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) }; }
+    if (err < bestErr) { bestErr = err; best = { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, ...along.extra, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) }; }
   }
   return best && bestErr < 1.5 ? best : null;
 }

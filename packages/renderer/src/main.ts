@@ -116,6 +116,7 @@ import { StepSmoother, updateLocalStepLag, localStepSequenceDriven, forcedStepLa
 import { FrameClock } from './scene/FrameClock.js';
 import { CharacterAnimController, createLocalPlayerAnimController } from './animation/CharacterAnimController.js';
 import { jumpLaunchFor } from './agent/jumpCalc.js';
+import type { JumpLaunchInfo, JumpTouchdownInfo } from './agent/jumpDrive.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -4344,6 +4345,17 @@ async function main() {
     last: null as null | { peakY: number; airtime: number; launchHeight: number },
   };
   let isPlayerAirborne = false;
+  // AUTO-PLAY.jump-drive: the last launch and the last touchdown, for the agent's jump drive (AgentHost.jumpState). Numbered by one
+  // counter so a record newer than the one the drive started from is told by its seq.
+  let jumpRecordSeq = 0;
+  let jumpLaunchRecord: JumpLaunchInfo | null = null;
+  let jumpTouchdownRecord: JumpTouchdownInfo | null = null;
+  /** The body at a feet height, in the agent's global metres (outdoors the render world's own; in a dungeon its stream-offset frame put back). */
+  const agentBodyPoint = (feetY: number): { x: number; y: number; z: number } => {
+    if (!playerInDungeon) return { x: playerWorldX, y: playerWorldZ, z: feetY };
+    const off = dungeonRenderer.worldToLocal(0, 0);
+    return { x: playerWorldX + off.localX + ((dungeonLandblockId >>> 24) & 0xff) * 192, y: playerWorldZ + off.localY + ((dungeonLandblockId >>> 16) & 0xff) * 192, z: feetY };
+  };
   // GAP.7 — true falling. While airborne the character's feet track
   // airborneBaseY + playerWorldY (an ABSOLUTE height), not
   // groundY + playerWorldY: gluing the jump offset to live terrain
@@ -8967,6 +8979,8 @@ async function main() {
   let pairingChat: ((line: string) => boolean) | null = null;
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
+  /** AUTO-PLAY.jump-drive: the agent's per-frame step of its jump drive (AgentApi.jumpFrame), called with every frame's own time. */
+  let agentJumpFrame: ((nowMs: number) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
   let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: (isStale?: () => boolean) => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
@@ -19896,7 +19910,7 @@ async function main() {
             stepDown: playerStepDownHeight,
           };
         },
-        jumpLaunch: (power, walk) => {
+        jumpLaunch: (power, walk, mode) => {
           // As the jump release does (the frame loop's triggerJump branch): the Jump skill's current
           // value and the load into getJumpVelocity; the held keys' state velocity forward
           // (get_leave_ground_velocity). `walk` is the jump's pace (the agent maps it to the hold-run key
@@ -19911,8 +19925,20 @@ async function main() {
             burden: getPlayerBurdenRatio(),
             runRate: cameraController.runRate,
             stanceId: animController?.stanceId ?? MotionStance.NonCombat,
-          }, power, walk);
+          }, power, mode ?? walk);
         },
+        // AUTO-PLAY.jump-drive: the controller's own state at THIS frame's time, read by the drive in the frame loop (jumpDrive.ts).
+        jumpState: (nowMs) => ({
+          charging: animController?.jumpCharging ?? false,
+          standing: animController?.standingLongJump ?? false,
+          power: animController?.jumpPowerAt(nowMs / 1000) ?? 0,
+          ...(animController?.jumpChargeStartMs != null ? { chargeStartMs: animController.jumpChargeStartMs } : {}),
+          airborne: isPlayerAirborne,
+          body: agentBodyPoint(currentFeetY()),
+          launch: jumpLaunchRecord,
+          touchdown: jumpTouchdownRecord,
+        }),
+        cancelJumpCharge: () => animController?.cancelJumpCharge(),
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
         fallServer: () => (getString16Wire() === 'ace' ? 'ace' : 'gdle'),
@@ -20244,6 +20270,7 @@ async function main() {
         const err = e as Error | null;
         errorReporter?.report('error', `automation ${part} tick: ${String(err?.message ?? e)}`, { stack: err?.stack ?? null });
       };
+      agentJumpFrame = (nowMs) => agentApi.jumpFrame(nowMs);
       agentFrameTick = (mark, routineParts) => timedAgentTick({ agent: agentApi, ub: ubRuntime, ubOn: gameUI.automationAvailable, mag: magTools }, mark, agentTickFault, routineParts);
       // The routine engine catches its own step's faults (it stops the run and says why in chat); reported the same way.
       agentApi.routine.onFault = (e) => agentTickFault('routine', e);
@@ -22386,6 +22413,9 @@ async function main() {
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    // AUTO-PLAY.jump-drive: EVERY frame (the tick above is 10 Hz), before this frame reads the jump key's release below, so a
+    // release the drive makes is launched by the frame that made it, at the power this frame's own clock gives (jumpPowerAt(now)).
+    agentJumpFrame?.(now);
     autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
     portalUseCheck(now);
     const dt = Math.max(0, now - lastTime) / 1000;
@@ -22714,6 +22744,8 @@ async function main() {
         // jump_is_allowed; a refusal (in the air, a spell / sit / crouch
         // motion, too loaded) raises its line via onJumpRefused and no
         // jump happens.
+        // Whether the charge is a standing long jump, read BEFORE the release clears it (triggerJump ends the charge).
+        const chargeWasStanding = animController.standingLongJump;
         const power = animController.jumpCharging && !cameraController.isJumpHeld
           ? animController.triggerJump(cameraController, now / 1000)
           : null;
@@ -22762,6 +22794,13 @@ async function main() {
           const launch = jumpLaunchVelocity(cameraController, jumpVelocityY);
           jumpVelocityX = launch.world.x;
           jumpVelocityZ = launch.world.z;
+          // AUTO-PLAY.jump-drive: what this launch used, for the agent's per-jump record (the power triggerJump returned, whether
+          // the charge was standing, the local launch velocity and the skill, burden and run rate the numbers came from).
+          jumpLaunchRecord = {
+            seq: ++jumpRecordSeq, t: now, power, standing: chargeWasStanding,
+            local: { ...launch.local }, jumpSkill, burden: jumpBurden, runRate: cameraController.runRate,
+            at: agentBodyPoint(groundY + playerWorldY),
+          };
           // LeaveGround's set_local_velocity replaces whatever velocity was left.
           groundVelocity = null;
           playerWorldY = 0;
@@ -22864,6 +22903,8 @@ async function main() {
         jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
         jumpTelemetry.airtime += air.airtime;
         if (air.landed) {
+          // AUTO-PLAY.jump-drive: the touchdown's frame, place and vertical speed, for the agent's jump record.
+          jumpTouchdownRecord = { seq: ++jumpRecordSeq, t: now, at: agentBodyPoint(airborneBaseY + playerWorldY), impactVz: air.impactVelocityY };
           // RECON.transition-stepup-stepdown-port.a — landing on a terrain
           // face it cannot stand on keeps the body off a walkable: contact
           // without OnWalkable (no HitGround, Falling holds), its velocity

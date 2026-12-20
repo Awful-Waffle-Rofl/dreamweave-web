@@ -23,6 +23,7 @@ import { addCreatureObstacles } from '../../packages/renderer/src/world/Creature
 import type { CollisionKey } from '../../packages/renderer/src/world/DungeonCollision.ts';
 import { resolveObjectPhysics } from '../../packages/renderer/src/world/ObjectCollision.ts';
 import { FakeHost } from './agentFake.ts';
+import { FRAME_MS } from './fakeJumpController.ts';
 import type { Ac1999Fixture } from './ac1999Fixtures.ts';
 import type { DungeonNav } from './dungeonNav.js';
 
@@ -31,8 +32,7 @@ export interface DungeonWalkTarget { cell: number; x: number; y: number; z: numb
 export class DungeonHost extends FakeHost {
   /** Every trace line of the walk ([AC:Agent] …), for a failing test's message. */
   readonly traces: string[] = [];
-  private flight: { until: number; to: { x: number; y: number; z: number } } | null = null;
-  private chargeT: number | null = null;
+  private flight: { until: number; to: { x: number; y: number; z: number }; touch: { x: number; y: number; z: number } } | null = null;
   /** The body's sliding normal, kept across frames as main.ts's movementServices.slide is. */
   private readonly slide: { slidingNormal: unknown } = { slidingNormal: null };
   private readonly bx: number;
@@ -189,44 +189,62 @@ export class DungeonHost extends FakeHost {
       this.usesCancelled.push(this.pendingUse.guid);
       this.pendingUse = null;
     }
-    if (code === 'Space') {
-      // The charge is timed by the (fake) clock the key timers run on, to the millisecond as the client's is, not by the
-      // 100 ms page tick: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
-      if (down && !this.keys.has('Space') && !this.flight) this.chargeT = Date.now();
-      if (!down && this.keys.has('Space') && this.chargeT !== null) {
-        const power = Math.min(1, Math.max(0.001, (Date.now() - this.chargeT) / (this.nav.kit.chargeSeconds * 1000)));
-        this.chargeT = null;
-        const walk = this.keys.has('ShiftLeft');
-        const l = this.nav.kit.launch(power, walk);
-        const forward = this.keys.has('KeyW') ? l.forward : 0;
-        this.launches.push({ power, forward, walk, x: this.me.x, y: this.me.y, z: this.me.z });
-        // The NPCs' bodies stop a jump as they stop a step (the live body's flight meets them as walls): a hop planned
-        // through the Holtburg scriveners' Apprentice of Creature Magic landed back on its take-off (2026-10-18 10:05Z).
-        const bodies = this.creatureShapes.flatMap((sh) => sh());
-        let land: ReturnType<typeof simulateFlight>;
-        try {
-          land = simulateFlight(this.nav.kit, { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z },
-            -Math.sin(this.me.yaw) * forward, -Math.cos(this.me.yaw) * forward, l.up);
-        } finally {
-          for (const k of bodies) this.nav.col.removeKey(k);
-        }
-        if (land) {
-          this.flight = { until: this.t + land.t * 1000, to: { x: land.x - this.bx, y: land.y - this.by, z: land.z } };
-          this.landings.push({ ...this.flight.to, vz: land.vz });
-        }
-      }
-    }
+    // Space goes to the jump controller, which launches on the frame that reads its release (physics's frames).
+    if (code === 'Space') this.jc.space(down);
     if (down) this.keys.add(code); else this.keys.delete(code);
   };
+
+  /**
+   * The release a frame launches (the jump controller read Space up): a standing long jump at the held forward key's speed,
+   * flown through the real collision. The charge is the controller's own (frames at 60 Hz, the power bar read on the frame that
+   * releases), not the page tick's: a 625 ms hold read as 700 ms flew a charge the planner never checked (BUG.planner-live-jump-gap).
+   */
+  protected override inAir(): boolean { return this.flight !== null; }
+  protected override bodyPoint(): { x: number; y: number; z: number } { return { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z }; }
+  override get jumpState(): AgentHost['jumpState'] { return (t) => this.jc.state(t); }
+  override get cancelJumpCharge(): AgentHost['cancelJumpCharge'] { return () => this.jc.cancel(); }
+  private launchDungeonJump(power: number): { local: { x: number; y: number; z: number } } {
+    const walk = this.keys.has('ShiftLeft');
+    const l = this.nav.kit.launch(power, walk);
+    const forward = this.keys.has('KeyW') ? l.forward : 0;
+    this.launches.push({ power, forward, walk, x: this.me.x, y: this.me.y, z: this.me.z });
+    // The NPCs' bodies stop a jump as they stop a step (the live body's flight meets them as walls): a hop planned
+    // through the Holtburg scriveners' Apprentice of Creature Magic landed back on its take-off (2026-10-18 10:05Z).
+    const bodies = this.creatureShapes.flatMap((sh) => sh());
+    let land: ReturnType<typeof simulateFlight>;
+    try {
+      land = simulateFlight(this.nav.kit, { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z },
+        -Math.sin(this.me.yaw) * forward, -Math.cos(this.me.yaw) * forward, l.up);
+    } finally {
+      for (const k of bodies) this.nav.col.removeKey(k);
+    }
+    if (land) {
+      this.flight = { until: this.t + land.t * 1000, to: { x: land.x - this.bx, y: land.y - this.by, z: land.z }, touch: { x: land.touch.x, y: land.touch.y, z: land.touch.z } };
+      this.landings.push({ ...this.flight.to, vz: land.vz });
+    }
+    return { local: { x: 0, y: forward, z: l.up } };
+  }
 
   /** W held: the body moves along its facing at run (walk with Shift) speed through the real collision. */
   override physics(dtMs: number): void {
     this.serverUseStep();
+    // Rendered frames at 60 Hz through this tick: the agent's hook (its jump drive), then the controller's release and update.
+    const frames = Math.max(1, Math.round(dtMs / FRAME_MS));
+    for (let k = 1; k <= frames; k++) {
+      const tk = this.t - dtMs + (k * dtMs) / frames;
+      this.frameCb?.(tk);
+      this.jc.frame(tk, (power) => this.launchDungeonJump(power));
+    }
     if (this.flight) {
-      if (this.t >= this.flight.until) { Object.assign(this.me, this.flight.to); this.flight = null; this.updateCell(); }
+      if (this.t >= this.flight.until) {
+        // The first ground contact is the planned touch point; the body's coast then brings it to `to` (the rest).
+        const touch = this.flight.touch;
+        Object.assign(this.me, this.flight.to); this.flight = null; this.updateCell();
+        this.jc.noteTouchdown(this.t, touch, this.landings[this.landings.length - 1]?.vz ?? 0);
+      }
       return;
     }
-    if (this.chargeT !== null) return;
+    if (this.jc.charging) return;
     // Forward (W, run; walk with Shift), back (S) and the sidesteps (Z left, C right) a stall's recovery uses.
     const fx = -Math.sin(this.me.yaw), fy = -Math.cos(this.me.yaw);
     let vx = 0, vy = 0;
