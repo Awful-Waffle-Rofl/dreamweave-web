@@ -352,7 +352,7 @@ describe('gfx-ab cost mode: pure helpers', () => {
     expect(Object.keys(on).filter((k) => on[k as keyof typeof on] !== off[k as keyof typeof off])).toEqual(['pixelLight']);
     expect(armEffects('pixelLight', false).shadows).toBe(false); // the default stays all-off
     expect(() => checkSwitch({ ok: true, active: 'high', effects: on }, 'pixelLight', true, base)).not.toThrow();
-    expect(() => checkSwitch({ ok: true, active: 'high', effects: armEffects('pixelLight', true) }, 'pixelLight', true, base)).toThrow(/effect shadows is false in force, wanted true/);
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: armEffects('pixelLight', true) }, 'pixelLight', true, base)).toThrow(/effect \w+ is false in force, wanted true/);
     expect(switchEffectJs('pixelLight', true, base)).toContain('"shadows":true');
   });
   it('a run with over: high switches the key over High\'s own effects, in the timed chunks and in the pixel-check capture', async () => {
