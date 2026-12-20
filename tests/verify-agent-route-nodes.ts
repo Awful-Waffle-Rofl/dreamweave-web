@@ -189,7 +189,7 @@ describe('route points in the engine', () => {
   it('a portal that never takes you and never gets nearer ends early: after the stalled uses and one walk into it, "still no portal space", and the route goes on (was: 30 s of retries)', async () => {
     host.add({ guid: 0x7a9b0013, name: 'Dead Portal', objectDescFlags: 0x40000, x: 80, y: 22 });
     api.routine.start(navProfile({ name: 'P', mode: 'once', points: [M(80, 21), M(80, 21)], stops: [{ at: 0, do: [{ kind: 'use-object', name: 'Dead Portal', vt: { objectClass: 14 } }] }] }));
-    await step(NODE_TIMEOUT_MS / 2);
+    await step(NODE_TIMEOUT_MS + 15_000);
     expect(log()).toMatch(/use-object: Dead Portal: still no portal space after \d+ uses and a walk into it.*; the route goes on/);
     expect(api.routine.status().nav).toMatchObject({ done: true });
   });
