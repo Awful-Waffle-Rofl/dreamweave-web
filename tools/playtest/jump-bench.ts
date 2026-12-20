@@ -85,7 +85,7 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
   // dirs under the runs root, the dir this run will use (--resume / --out may point anywhere), and the character's ledger outside the tree, which a sim
   // job's own tree (and so its --pull'd dirs) never shows to the next job.
   const ledgerFile = ledgerFileFor(args.character, env);
-  const scan = scanDebts({ root: runsRoot, extraDirs: [runDir], ledgerFile, settled: args.debtSettled.map((d) => resolve(REPO, d)) });
+  const scan = scanDebts({ root: runsRoot, extraDirs: [runDir], ledgerFile, settled: args.debtSettled, cwd: REPO });
   if (scan.acknowledged.length) {
     try { markSettled(scan.acknowledged, new Date().toISOString()); console.log(`[jump-bench] debt acknowledged by --debt-settled: ${scan.acknowledged.map((d) => d.dir).join(', ')}`); } catch (e) { console.error(`[jump-bench] could not write the settled marker: ${(e as Error).message}`); return EXIT.SETUP; }
   }

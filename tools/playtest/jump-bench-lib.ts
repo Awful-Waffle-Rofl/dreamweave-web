@@ -2,7 +2,7 @@
  * jump-bench-lib: the pure parts of tools/playtest/jump-bench.ts (arguments, the config file, the pad's `@teleloc`, resuming from rows.jsonl, the
  * `sim submit` lines and the duration estimate). No page, no clock, no files except the two readers the tool hands a path to.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { launchUp } from '../../packages/renderer/src/agent/jumpCalc.ts';
@@ -110,7 +110,7 @@ export interface Args {
   refill: 'jump' | 'skill';
   resume: string | null;
   out: string | null;
-  /** Earlier run dirs whose Jump skill debt the owner has paid: `--debt-settled <dir>`, repeatable (or comma-separated). */
+  /** Earlier debts the owner has paid: `--debt-settled <run dir>@<at>` (the exact token the refusal prints), repeatable (or comma-separated). */
   debtSettled: string[];
   label: string;
   attach: string | undefined;
@@ -124,7 +124,7 @@ export interface Args {
 export const USAGE = [
   'usage: npx tsx tools/playtest/jump-bench.ts --character "<Developer/Admin character>" [--preset quick|full] [--skills 150,300] [--modes F-run,up] [--powers 0.3,1.0]',
   '         [--watch] [--pause-ms 1500] [--refill jump|skill] [--resume <verification/jump-bench/<stamp>>] [--out <dir>] [--label <name>] [--config <file>]',
-  '         [--debt-settled <run dir>]  (a run that left the Jump skill changed blocks the next one until its owed amount is paid and acknowledged here)',
+  '         [--debt-settled <run dir>@<at>]  (a run that left the Jump skill changed blocks the next one until its owed amount is paid and acknowledged here)',
   '         [--attach <cdp url>] [--port <vite port>] [--profile <ac-agent profile>] [--plan] [--help]',
   'This is a LIVE tool: it takes the live-stack lock, so it runs through `sim submit` only (--plan prints the lines).',
 ].join('\n');
@@ -147,7 +147,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     if (!VALUE.has(name)) throw new UsageError(`unknown flag --${name}`);
     const v = eq >= 0 ? a.slice(eq + 1) : argv[++i];
     if (v === undefined || v.startsWith('--')) throw new UsageError(`--${name} needs a value`);
-    if (name === 'debt-settled') settled.push(...v.split(',').map((x) => x.trim()).filter(Boolean)); else vals.set(name, v);
+    if (name === 'debt-settled') { for (const tok of v.split(',').map((x) => x.trim()).filter(Boolean)) { parseSettleToken(tok); settled.push(tok); } } else vals.set(name, v);
   }
   const list = <T>(name: string, conv: (s: string) => T): T[] | null => { const v = vals.get(name); return v === undefined ? null : v.split(',').map((s) => s.trim()).filter(Boolean).map(conv); };
   const numOf = (name: string, s: string): number => { const n = Number(s); if (!Number.isFinite(n)) throw new UsageError(`--${name}: "${s}" is not a number`); return n; };
@@ -344,11 +344,32 @@ export interface UnpaidDebt {
   file: string;
   /** The `at` of the record (a settled marker is only good for the record it acknowledged). */
   at: string | null;
+  /** A record with no `at` (an unreadable file) is told apart by the file's mtime and size: a settled marker is good for that file as it is. */
+  fingerprint: string | null;
 }
 
 export interface DebtScan { unpaid: UnpaidDebt[]; acknowledged: UnpaidDebt[] }
 
-function isPaid(paid: Set<string>, dir: string): boolean { return paid.has(resolve(dir)) || paid.has(basename(resolve(dir))); }
+/** The `at` a `--debt-settled` token uses for a record that has none (an unreadable file). */
+export const UNREADABLE_AT = 'unreadable';
+
+/** `<run dir>@<at>`: the record itself, not the dir (a later debt in the same dir has another `at`). The dir may contain `@`; the `at` is after the last one. */
+export function parseSettleToken(tok: string): { dir: string; at: string } {
+  const i = tok.lastIndexOf('@');
+  if (i <= 0 || i === tok.length - 1) throw new UsageError(`--debt-settled "${tok}": name the record as <run dir>@<at> (the refusal prints the exact token), or <run dir>@${UNREADABLE_AT} for a file that cannot be read`);
+  return { dir: tok.slice(0, i), at: tok.slice(i + 1) };
+}
+
+/** The token that acknowledges this record, as the refusal prints it. */
+export function settleToken(d: Pick<UnpaidDebt, 'dir' | 'at'>): string { return `${d.dir}@${d.at ?? UNREADABLE_AT}`; }
+
+/** A record is acknowledged only by a token naming its FULL dir path and its own `at` (`unreadable` for a record with none). */
+function isPaid(paid: ReadonlyArray<{ dir: string; at: string }>, d: UnpaidDebt): boolean {
+  const dir = resolve(d.dir);
+  return paid.some((p) => p.dir === dir && p.at === (d.at ?? UNREADABLE_AT));
+}
+
+function fingerprintOf(file: string): string | null { try { const st = statSync(file); return `${st.mtimeMs}:${st.size}`; } catch { return null; } }
 
 /** One owed.json or ledger file: the debt it shows, or null when it shows none. */
 function debtOfFile(file: string, source: 'dir' | 'ledger', dirOf: (j: Record<string, unknown>) => string): UnpaidDebt | null {
@@ -358,12 +379,13 @@ function debtOfFile(file: string, source: 'dir' | 'ledger', dirOf: (j: Record<st
     const delta = typeof j.owedDelta === 'number' ? j.owedDelta : null;
     const unverified = typeof j.unverified === 'string' ? j.unverified : null;
     const pending = typeof j.pending === 'number' ? j.pending : null;
-    const base = { dir: dirOf(j), pending, unverified, why: typeof j.why === 'string' ? j.why : '', source, file, at: typeof j.at === 'string' ? j.at : null };
+    const at = typeof j.at === 'string' ? j.at : null;
+    const base = { dir: dirOf(j), pending, unverified, why: typeof j.why === 'string' ? j.why : '', source, file, at, fingerprint: at === null ? fingerprintOf(file) : null };
     if (delta === null) return { ...base, owedDelta: null, why: `${basename(file)} has no owedDelta number` };
     if (delta !== 0 || unverified !== null || pending !== null) return { ...base, owedDelta: delta };
     return null;
   } catch (e) {
-    return { dir: dirOf({}), owedDelta: null, pending: null, unverified: null, why: `${basename(file)} cannot be read: ${(e as Error).message}`, source, file, at: null };
+    return { dir: dirOf({}), owedDelta: null, pending: null, unverified: null, why: `${basename(file)} cannot be read: ${(e as Error).message}`, source, file, at: null, fingerprint: fingerprintOf(file) };
   }
 }
 
@@ -372,18 +394,23 @@ function debtOfDir(dir: string): UnpaidDebt | null {
   const d = debtOfFile(join(dir, 'owed.json'), 'dir', () => dir);
   if (!d) return null;
   const marker = join(dir, 'settled.json');
-  if (d.at !== null && existsSync(marker)) {
-    try { if ((JSON.parse(readFileSync(marker, 'utf8')) as { owedAt?: unknown }).owedAt === d.at) return null; } catch { /* an unreadable marker settles nothing */ }
+  if (existsSync(marker)) {
+    // The marker is good for the record it names: its `at`, or for a record with none (an unreadable file) the file's fingerprint (mtime and size).
+    try {
+      const m = JSON.parse(readFileSync(marker, 'utf8')) as { owedAt?: unknown; fingerprint?: unknown };
+      if (d.at !== null ? m.owedAt === d.at : (m.owedAt ?? null) === null && typeof m.fingerprint === 'string' && m.fingerprint === d.fingerprint) return null;
+    } catch { /* an unreadable marker settles nothing */ }
   }
   return d;
 }
 
 /**
  * Every debt an earlier run left, from three places: the run dirs under the runs root, any other run dir this run will use (`--resume` / `--out`),
- * and the character's ledger outside the tree. A debt whose dir is listed in `settled` (by path or name) is `acknowledged`, not `unpaid`.
+ * and the character's ledger outside the tree. A record named by a `settled` token (`<full run dir>@<at>`; relative dirs resolve against `cwd`) is `acknowledged`, not `unpaid`.
+ * A dir's record and its ledger twin (the same run dir and `at`) are both returned, so one token acknowledges both; `debtRefusal` shows the pair once.
  */
-export function scanDebts(o: { root: string; extraDirs?: string[]; ledgerFile?: string | null; settled: string[] }): DebtScan {
-  const paid = new Set(o.settled.flatMap((d) => [resolve(d), basename(resolve(d))]));
+export function scanDebts(o: { root: string; extraDirs?: string[]; ledgerFile?: string | null; settled: string[]; cwd?: string }): DebtScan {
+  const paid = o.settled.map((t) => { const p = parseSettleToken(t); return { dir: resolve(o.cwd ?? process.cwd(), p.dir), at: p.at }; });
   const dirs: string[] = [];
   if (existsSync(o.root)) for (const name of readdirSync(o.root).sort()) dirs.push(join(o.root, name));
   for (const d of o.extraDirs ?? []) if (!dirs.some((x) => resolve(x) === resolve(d))) dirs.push(d);
@@ -391,17 +418,16 @@ export function scanDebts(o: { root: string; extraDirs?: string[]; ledgerFile?: 
   for (const dir of dirs) { const d = debtOfDir(dir); if (d) found.push(d); }
   if (o.ledgerFile) {
     const l = debtOfFile(o.ledgerFile, 'ledger', (j) => (typeof j.runDir === 'string' ? j.runDir : o.ledgerFile!));
-    // The ledger repeats the newest run's record: one debt, shown once (a ledger entry whose run dir was already found is the same debt).
-    if (l && !found.some((d) => d.at !== null && d.at === l.at && resolve(d.dir) === resolve(l.dir))) found.push(l);
+    if (l) found.push(l);
   }
   const unpaid: UnpaidDebt[] = []; const acknowledged: UnpaidDebt[] = [];
-  for (const d of found) (isPaid(paid, d.dir) ? acknowledged : unpaid).push(d);
+  for (const d of found) (isPaid(paid, d) ? acknowledged : unpaid).push(d);
   return { unpaid, acknowledged };
 }
 
 /** Back-compat: the unpaid debts among the run dirs under `root`. */
-export function findUnpaidDebts(root: string, settled: string[]): UnpaidDebt[] {
-  return scanDebts({ root, settled }).unpaid;
+export function findUnpaidDebts(root: string, settled: string[], cwd?: string): UnpaidDebt[] {
+  return scanDebts({ root, settled, ...(cwd ? { cwd } : {}) }).unpaid;
 }
 
 /**
@@ -410,7 +436,7 @@ export function findUnpaidDebts(root: string, settled: string[]): UnpaidDebt[] {
  */
 export function markSettled(debts: UnpaidDebt[], now: string, write: (file: string, text: string) => void = atomicWriteFileSync): void {
   for (const d of debts) {
-    if (d.source === 'dir') write(join(d.dir, 'settled.json'), JSON.stringify({ owedAt: d.at, settledAt: now, owedDelta: d.owedDelta, pending: d.pending, unverified: d.unverified }));
+    if (d.source === 'dir') write(join(d.dir, 'settled.json'), JSON.stringify({ owedAt: d.at, fingerprint: d.fingerprint, settledAt: now, owedDelta: d.owedDelta, pending: d.pending, unverified: d.unverified }));
     else write(d.file, JSON.stringify({ owedDelta: 0, pending: null, unverified: null, why: 'settled by the owner (--debt-settled)', at: now, apply: null, runDir: d.dir, settled: { was: { owedDelta: d.owedDelta, pending: d.pending, unverified: d.unverified, at: d.at } } }));
   }
 }
@@ -418,14 +444,17 @@ export function markSettled(debts: UnpaidDebt[], now: string, write: (file: stri
 /** The refusal printed when an earlier run's debt is unpaid: the amount, the dir, and how to acknowledge it. */
 export function debtRefusal(debts: UnpaidDebt[]): string {
   const L = ['[jump-bench] refusing to start: an earlier run left the Jump skill changed and nobody has paid it back:'];
-  for (const d of debts) {
+  // A dir's record and its ledger twin (same dir, same `at`) are one debt, shown once; one token acknowledges both.
+  const shown = debts.filter((d, i) => !(d.source === 'ledger' && d.at !== null && debts.some((e, k) => k !== i && e.source === 'dir' && e.at === d.at && resolve(e.dir) === resolve(d.dir))));
+  for (const d of shown) {
     const amount = d.owedDelta === null ? 'amount UNKNOWN'
       : d.owedDelta !== 0 ? `owed \`@modifyskill Jump ${d.owedDelta}\``
         : d.pending !== null ? 'nothing confirmed, but a change was being sent when the run died' : 'the restore was never verified, so the amount is unknown';
     const pend = d.pending !== null ? `; a \`@modifyskill Jump ${d.pending}\` was being sent and may not have landed: read the base Jump skill first` : '';
     L.push(`  - ${d.dir}${d.source === 'ledger' ? ' (from the character ledger ' + d.file + ')' : ''}: ${amount}${pend}${d.unverified ? ` (restore not verified: ${d.unverified})` : ''}${d.why ? ` [${d.why}]` : ''}`);
+    L.push(`      once paid: --debt-settled ${settleToken(d)}`);
   }
-  L.push('Pay it as the character (read the base Jump skill first), then re-run with `--debt-settled <run dir>` for each one: that writes a marker, so it is asked for once.');
+  L.push('Pay it as the character (read the base Jump skill first), then re-run with the `--debt-settled` token printed under each one: it names that record only (a later debt in the same dir needs its own token), and writes a marker, so it is asked for once.');
   return L.join('\n');
 }
 
