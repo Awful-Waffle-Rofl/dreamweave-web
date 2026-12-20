@@ -407,7 +407,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
-  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean }> } = { n: 0, inits: [] };
+  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean; pixelLight?: boolean }> } = { n: 0, inits: [] };
   const logs: string[] = [];
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
