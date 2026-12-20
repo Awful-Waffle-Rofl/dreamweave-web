@@ -12,7 +12,10 @@
  *   - the peak the drive adds to the record.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+
+vi.mock('../tools/lib/perf-preflight.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), runLive: (f: () => Promise<number>) => f() }));
+vi.mock('../tools/playtest/session.js', async (orig) => ({ ...(await orig<Record<string, unknown>>()), openPlaytestSession: async () => ({ ok: false, exit: 77 }) }));
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { main } from '../tools/playtest/jump-bench.js';
@@ -25,7 +28,7 @@ import {
 } from '../packages/renderer/src/agent/jumpBench.js';
 import { renderReport, summarize } from '../packages/renderer/src/agent/jumpBenchReport.js';
 import {
-  OwedLedger, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
+  OwedLedger, atomicWriteFileSync, debtRefusal, doneKeys, findUnpaidDebts, installOwedSignalHandlers, ledgerFileFor, makeOwedWriter, markSettled, scanDebts, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
 } from '../tools/playtest/jump-bench-lib.js';
 import { makePageHost } from '../tools/playtest/jump-bench-host.js';
 
@@ -718,8 +721,11 @@ describe('the owed amount', () => {
     await clock.run(runBenchGuarded(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] }, onRow: () => { if (filesAtFirstRow < 0) filesAtFirstRow = files.length; w.failSkillRead = true; } }), ledger));
     // The file was already written when the first row ended: a kill after any @modifyskill finds it.
     expect(filesAtFirstRow).toBeGreaterThanOrEqual(1);
-    expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: -50, apply: '@modifyskill Jump -50' });
-    expect(lines[0]).toMatch(/SKILL RESTORE OWED: apply `@modifyskill Jump -50`/);
+    // files[0] is the record made BEFORE the first @modifyskill was sent (pending 50, nothing confirmed yet), files[1] the confirmed debt.
+    expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: 0, pending: 50 });
+    expect(JSON.parse(files[1]!)).toMatchObject({ owedDelta: -50, pending: null, apply: '@modifyskill Jump -50' });
+    expect(lines[0]).toMatch(/SKILL RESTORE OWED: a `@modifyskill Jump 50` was being sent/);
+    expect(lines.some((l) => /SKILL RESTORE OWED: apply `@modifyskill Jump -50`/.test(l))).toBe(true);
     expect(lines[lines.length - 1]).toMatch(/SKILL RESTORE OWED.*restore not verified: the Jump skill read failed: the page is gone/);
   });
   it('prints on a run that THROWS, and says nothing when the skill was restored and verified', async () => {
@@ -735,8 +741,10 @@ describe('the owed amount', () => {
     await clock.run(runBenchGuarded(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } }), ledger2));
     expect(ledger2.owing).toBe(false); expect(ledger2.delta).toBe(0);
     expect(JSON.parse(l2.files[l2.files.length - 1]!)).toMatchObject({ owedDelta: 0, apply: null });
-    expect(l2.lines[l2.lines.length - 1]).toMatch(/SKILL RESTORE OWED/); // the line printed while it was owed; nothing is printed at the end
-    expect(l2.lines).toHaveLength(1);
+    expect(JSON.parse(l2.files[l2.files.length - 1]!).pending).toBeNull();
+    // Lines were printed while it was owed (the pending send, the debt, the pending restore); nothing is printed once it is paid.
+    expect(l2.lines.length).toBeGreaterThan(0); expect(l2.lines.every((l) => /SKILL RESTORE OWED/.test(l))).toBe(true);
+    const before = l2.lines.length; ledger2.finish(null); expect(l2.lines).toHaveLength(before);
   });
   it('is printed by the signal handler, synchronously, from what the ledger already knows', () => {
     const { io, lines } = ledgerIO();
@@ -763,7 +771,7 @@ describe('an unpaid debt from an earlier run', () => {
     for (const [dir, json] of Object.entries(files)) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, 'owed.json'), json); }
     return root;
   }
-  const owed = (delta: number, unverified: string | null = null): string => JSON.stringify({ owedDelta: delta, unverified, why: 'x' });
+  const owed = (delta: number, unverified: string | null = null): string => JSON.stringify({ owedDelta: delta, unverified, why: 'x', at: 'T0' });
 
   it('is refused with the amount and the run dir', () => {
     const root = runsRoot({ 'a-paid': owed(0), 'b-owes': owed(-50), 'c-unverified': owed(0, 'the page is gone'), 'd-garbage': '{nope', 'e-no-number': '{}' });
@@ -791,14 +799,118 @@ describe('an unpaid debt from an earlier run', () => {
 
   it('stops the tool before a run dir or a browser session exists, on a fresh start and on --resume', async () => {
     const root = runsRoot({ 'a-owes': owed(-300) });
+    const env = { DW_JUMP_BENCH_LEDGER_DIR: mkdtempSync(join(tmpdir(), 'jb-led-')) };
     const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
     try {
-      const fresh = await main(['--character', 'Tester', '--preset', 'quick'], {}, root);
-      const resumed = await main(['--character', 'Tester', '--resume', join(root, 'a-owes')], {}, root);
+      const fresh = await main(['--character', 'Tester', '--preset', 'quick'], env, root);
+      const resumed = await main(['--character', 'Tester', '--resume', join(root, 'a-owes')], env, root);
       expect(fresh).toBe(EXIT.SETUP); expect(resumed).toBe(EXIT.SETUP);
       expect(errs.join('\n')).toMatch(/refusing to start.*a-owes.*@modifyskill Jump -300/s);
       expect(readdirSync(root)).toEqual(['a-owes']); // no new run dir was made
     } finally { spy.mockRestore(); }
+  });
+
+  it('sees a debt left in a --resume or --out dir OUTSIDE the runs root', async () => {
+    const root = runsRoot({}); const outside = runsRoot({ 'elsewhere': owed(-120) });
+    const env = { DW_JUMP_BENCH_LEDGER_DIR: mkdtempSync(join(tmpdir(), 'jb-led-')) };
+    const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      expect(await main(['--character', 'Tester', '--resume', join(outside, 'elsewhere')], env, root)).toBe(EXIT.SETUP);
+      expect(await main(['--character', 'Tester', '--out', join(outside, 'elsewhere')], env, root)).toBe(EXIT.SETUP);
+      expect(errs.join('\n')).toMatch(/elsewhere.*@modifyskill Jump -120/s);
+      // The scan alone, without the extra dir, does not see it: the extra dir is what finds it.
+      expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]);
+      expect(scanDebts({ root, extraDirs: [join(outside, 'elsewhere')], settled: [] }).unpaid).toHaveLength(1);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('sees a debt in the character ledger when the run dirs did not come back (a sim job), and only for that character', async () => {
+    const root = runsRoot({}); // the sim job's dirs are not here
+    const ledgerDir = mkdtempSync(join(tmpdir(), 'jb-led-')); const env = { DW_JUMP_BENCH_LEDGER_DIR: ledgerDir };
+    writeFileSync(ledgerFileFor('Tester', env), JSON.stringify({ owedDelta: -450, pending: null, unverified: null, why: 'killed', at: 'T1', character: 'Tester', runDir: '/sim/job7/verification/jump-bench/20261220-quick' }));
+    const errs: string[] = []; const spy = vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errs.push(a.join(' ')); });
+    try {
+      expect(await main(['--character', 'Tester', '--preset', 'quick'], env, root)).toBe(EXIT.SETUP);
+      expect(errs.join('\n')).toMatch(/20261220-quick.*character ledger.*@modifyskill Jump -450/s);
+      expect(ledgerFileFor('Other One', env)).not.toBe(ledgerFileFor('Tester', env));
+      expect(scanDebts({ root, ledgerFile: ledgerFileFor('Other One', env), settled: [] }).unpaid).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('writes the settled marker when --debt-settled is given, and the next run starts without the flag', async () => {
+    const root = runsRoot({ '20261220-quick': owed(-300) });
+    const ledgerDir = mkdtempSync(join(tmpdir(), 'jb-led-')); const env = { DW_JUMP_BENCH_LEDGER_DIR: ledgerDir };
+    writeFileSync(ledgerFileFor('Tester', env), JSON.stringify({ owedDelta: -300, pending: null, unverified: null, why: 'killed', at: 'T1', character: 'Tester', runDir: '/gone/20261230-sim-run' }));
+    const logs: string[] = []; const e = vi.spyOn(console, 'error').mockImplementation(() => undefined); const l = vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+    try {
+      // Both the run dir and the ledger entry (its dir is not on this machine: matched by name) are acknowledged.
+      const code = await main(['--character', 'Tester', '--preset', 'quick', '--debt-settled', '20261220-quick', '--debt-settled', '20261230-sim-run'], env, root);
+      expect(code).toBe(77); // past the guard: the (mocked) session open is what ended it
+      expect(existsSync(join(root, '20261220-quick', 'settled.json'))).toBe(true);
+      expect(JSON.parse(readFileSync(ledgerFileFor('Tester', env), 'utf8'))).toMatchObject({ owedDelta: 0, settled: { was: { owedDelta: -300 } } });
+      // No flag now: both are settled for good.
+      expect(await main(['--character', 'Tester', '--preset', 'quick'], env, root)).toBe(77);
+    } finally { e.mockRestore(); l.mockRestore(); }
+  });
+});
+
+describe('the debt records', () => {
+  it('records the intended delta BEFORE @modifyskill is sent, as pending, and a kill mid-send leaves it', async () => {
+    const clock = new SimClock(); const w = makeWorld();
+    const seen: Array<[number, string, number | null | undefined]> = []; const atSend: Array<typeof seen> = [];
+    const host = makeHost(w, clock); const send = host.modifySkill.bind(host);
+    host.modifySkill = async (d) => { atSend.push([...seen]); await send(d); };
+    await clock.run(runBench(host, opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onOwed: (d, why, pending) => seen.push([d, why, pending]) })));
+    // At the first send the last record was already (0 confirmed, pending +50); at the restore's send, (-50 confirmed, pending -50).
+    expect(atSend[0]![atSend[0]!.length - 1]).toEqual([0, 'sending @modifyskill Jump 50', 50]);
+    expect(atSend[1]![atSend[1]!.length - 1]).toEqual([-50, 'sending @modifyskill Jump -50', -50]);
+    // A kill at the first send: the ledger the run died with is a debt (pending), though nothing was confirmed.
+    const { io, files } = (() => { const f: string[] = []; return { files: f, io: { writeFile: (j: string) => f.push(j), log: () => undefined, now: () => 't' } }; })();
+    const ledger = new OwedLedger(io); ledger.update(0, 'sending @modifyskill Jump 50', 50);
+    expect(ledger.owing).toBe(true); expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: 0, pending: 50 });
+    const root = mkdtempSync(join(tmpdir(), 'jb-pend-')); mkdirSync(join(root, 'run1')); writeFileSync(join(root, 'run1', 'owed.json'), files[0]!);
+    const unpaid = findUnpaidDebts(root, []);
+    expect(unpaid).toHaveLength(1); expect(unpaid[0]!.pending).toBe(50);
+    expect(debtRefusal(unpaid)).toMatch(/was being sent and may not have landed/);
+  });
+
+  it('writes through a temp file and a rename, so a failed write leaves the old record whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jb-atomic-')); const file = join(dir, 'owed.json');
+    atomicWriteFileSync(file, '{"v":1}'); atomicWriteFileSync(file, '{"v":2}');
+    expect(readFileSync(file, 'utf8')).toBe('{"v":2}'); expect(readdirSync(dir)).toEqual(['owed.json']); // no temp left behind
+    // The temp name is taken by a directory: the temp write fails, and the record written before is untouched (a direct write would have replaced it).
+    mkdirSync(`${file}.tmp-${process.pid}`);
+    expect(() => atomicWriteFileSync(file, '{"v":3}')).toThrow();
+    expect(readFileSync(file, 'utf8')).toBe('{"v":2}');
+    // It makes the dir when the ledger dir is new.
+    atomicWriteFileSync(join(dir, 'new', 'deep', 'x.json'), 'x'); expect(existsSync(join(dir, 'new', 'deep', 'x.json'))).toBe(true);
+  });
+
+  it('writes the run dir file and the character ledger, each tried even if the other fails', () => {
+    const base = mkdtempSync(join(tmpdir(), 'jb-w-')); const runDir = join(base, 'run'); const ledgerFile = ledgerFileFor('Mule Alpha', { DW_JUMP_BENCH_LEDGER_DIR: join(base, 'led') });
+    expect(basename(ledgerFile)).toBe('owed-Mule_Alpha.json');
+    makeOwedWriter({ runDir, ledgerFile, character: 'Mule Alpha' })('{"owedDelta":-5}');
+    expect(JSON.parse(readFileSync(join(runDir, 'owed.json'), 'utf8'))).toEqual({ owedDelta: -5 });
+    expect(JSON.parse(readFileSync(ledgerFile, 'utf8'))).toEqual({ owedDelta: -5, character: 'Mule Alpha', runDir });
+    const written: string[] = []; const errors: string[] = [];
+    makeOwedWriter({ runDir, ledgerFile, character: 'C', write: (f) => { if (f.endsWith(join('run', 'owed.json'))) throw new Error('disk full'); written.push(f); }, onError: (f) => errors.push(f) })('{}');
+    expect(written).toEqual([ledgerFile]); expect(errors).toEqual([join(runDir, 'owed.json')]);
+    expect(ledgerFileFor('x', {}, '/home/u')).toBe('/home/u/.cache/dw-jump-bench/owed-x.json');
+  });
+
+  it('settles a run dir record for good, but a LATER debt in the same dir blocks again', () => {
+    const root = mkdtempSync(join(tmpdir(), 'jb-s-')); mkdirSync(join(root, 'r1'));
+    const rec = (at: string, d: number): string => JSON.stringify({ owedDelta: d, pending: null, unverified: null, why: 'w', at });
+    writeFileSync(join(root, 'r1', 'owed.json'), rec('T1', -10));
+    const first = scanDebts({ root, settled: ['r1'] });
+    expect(first.unpaid).toEqual([]); expect(first.acknowledged).toHaveLength(1);
+    markSettled(first.acknowledged, 'T2');
+    expect(scanDebts({ root, settled: [] }).unpaid).toEqual([]);
+    writeFileSync(join(root, 'r1', 'owed.json'), rec('T3', -20)); // resumed and left a new debt
+    expect(scanDebts({ root, settled: [] }).unpaid.map((d) => d.owedDelta)).toEqual([-20]);
+    // A same-run duplicate in the ledger is one debt, not two.
+    const led = join(root, 'led.json'); writeFileSync(led, JSON.stringify({ owedDelta: -20, pending: null, unverified: null, why: 'w', at: 'T3', runDir: join(root, 'r1') }));
+    expect(scanDebts({ root, ledgerFile: led, settled: [] }).unpaid).toHaveLength(1);
   });
 });
 

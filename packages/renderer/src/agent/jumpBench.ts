@@ -409,8 +409,8 @@ export interface BenchOptions {
   maxConsecutiveErrors?: number;
   /** Each row as it ends (the tool appends it to rows.jsonl). */
   onRow?: (row: BenchRow) => void;
-  /** The Jump skill's debt: called with the delta the character still needs (`@modifyskill Jump <delta>`) after every change and at the end (0 = restored). */
-  onOwed?: (delta: number, why: string) => void;
+  /** The Jump skill's debt: called with the delta the character still needs (`@modifyskill Jump <delta>`) after every change and at the end (0 = restored), and BEFORE each `@modifyskill` is sent with `pending` = the delta about to be sent (it may or may not land: a kill in between leaves the record). */
+  onOwed?: (delta: number, why: string, pending?: number | null) => void;
   onProgress?: (p: BenchProgress) => void;
 }
 
@@ -479,6 +479,8 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   };
   const owe = (why: string): void => { const d = net === 0 ? 0 : -net; result.owedDelta = d; o.onOwed?.(d, why); };
   const modify = async (delta: number): Promise<void> => {
+    // Recorded BEFORE it is sent: a kill between the send and the record would otherwise leave a changed skill with no trace at all.
+    o.onOwed?.(net === 0 ? 0 : -net, `sending @modifyskill Jump ${delta}`, delta);
     await call('@modifyskill', () => host.modifySkill(delta));
     net += delta;
     owe(`after @modifyskill Jump ${delta}`);

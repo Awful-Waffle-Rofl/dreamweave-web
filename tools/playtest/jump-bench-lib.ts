@@ -2,8 +2,9 @@
  * jump-bench-lib: the pure parts of tools/playtest/jump-bench.ts (arguments, the config file, the pad's `@teleloc`, resuming from rows.jsonl, the
  * `sim submit` lines and the duration estimate). No page, no clock, no files except the two readers the tool hands a path to.
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { launchUp } from '../../packages/renderer/src/agent/jumpCalc.ts';
 import { runBench, type BenchHost, type BenchOptions, type BenchPad, type BenchResult } from '../../packages/renderer/src/agent/jumpBench.ts';
 import { ALL_MODE_KEYS, DEFAULT_TIMING, DEFAULT_TOLERANCES, POWERS_FULL, QUICK, SKILLS_FULL, matrixCells, modeFromKey, type BenchRow, type BenchTiming, type BenchTolerances, type MatrixSpec } from '../../packages/renderer/src/agent/jumpBench.ts';
@@ -246,28 +247,42 @@ export class OwedLedger {
   note = 'no skill change made yet';
   /** Set when the restore could not be verified (so `delta` 0 may mean "unknown"). */
   unverified: string | null = null;
+  /** A `@modifyskill Jump <n>` that was about to be sent when the record was made: it may or may not have landed. */
+  pending: number | null = null;
+  private lastLogged: string | null = null;
   constructor(private readonly io: OwedIO) {}
 
-  update(delta: number, why: string): void {
+  private record(): string {
+    return JSON.stringify({
+      owedDelta: this.delta, pending: this.pending, unverified: this.unverified, why: this.note, at: this.io.now(),
+      apply: this.delta === 0 ? null : `@modifyskill Jump ${this.delta}`,
+    });
+  }
+
+  update(delta: number, why: string, pending: number | null = null): void {
     this.delta = delta;
     this.note = why;
-    if (delta === 0) this.unverified = null;
-    this.io.writeFile(JSON.stringify({ owedDelta: delta, unverified: this.unverified, why, at: this.io.now(), apply: delta === 0 ? null : `@modifyskill Jump ${delta}` }));
-    if (delta !== 0) this.io.log(this.line());
+    this.pending = pending;
+    if (delta === 0 && pending === null) this.unverified = null;
+    this.io.writeFile(this.record());
+    if (this.owing) { const l = this.line(); if (l !== this.lastLogged) { this.lastLogged = l; this.io.log(l); } }
   }
 
   line(prefix = ''): string {
-    const how = this.delta !== 0 ? `apply \`@modifyskill Jump ${this.delta}\` as the character` : 'the amount is unknown: read the base Jump skill and compare it with the one in run.json / the first @modifyskill line';
-    return `[jump-bench] SKILL RESTORE OWED${prefix}: ${how} (${this.note})${this.unverified ? `; restore not verified: ${this.unverified}` : ''}`;
+    const parts: string[] = [];
+    if (this.delta !== 0) parts.push(`apply \`@modifyskill Jump ${this.delta}\` as the character`);
+    if (this.pending !== null) parts.push(`a \`@modifyskill Jump ${this.pending}\` was being sent and may or may not have landed (apply \`@modifyskill Jump ${-this.pending + this.delta}\` only if the base reads changed)`);
+    if (!parts.length) parts.push('the amount is unknown: read the base Jump skill and compare it with the one in run.json / the first @modifyskill line');
+    return `[jump-bench] SKILL RESTORE OWED${prefix}: ${parts.join('; ')} (${this.note})${this.unverified ? `; restore not verified: ${this.unverified}` : ''}`;
   }
 
   /** Whether something is owed or unknown. */
-  get owing(): boolean { return this.delta !== 0 || this.unverified !== null; }
+  get owing(): boolean { return this.delta !== 0 || this.pending !== null || this.unverified !== null; }
 
   /** The end of the run, however it ended: print the debt if there is one. */
   finish(restoreError: string | null): void {
     if (restoreError) this.unverified = restoreError;
-    this.io.writeFile(JSON.stringify({ owedDelta: this.delta, unverified: this.unverified, why: this.note, at: this.io.now(), apply: this.delta === 0 ? null : `@modifyskill Jump ${this.delta}` }));
+    this.io.writeFile(this.record());
     if (this.owing) this.io.log(this.line());
   }
 
@@ -279,7 +294,7 @@ export class OwedLedger {
 
 /** `runBench` with the debt reported on every way out: a normal end, a throw (a dead page, a failed row write). */
 export async function runBenchGuarded(host: BenchHost, o: BenchOptions, ledger: OwedLedger): Promise<BenchResult> {
-  const opts: BenchOptions = { ...o, onOwed: (d, why) => { ledger.update(d, why); o.onOwed?.(d, why); } };
+  const opts: BenchOptions = { ...o, onOwed: (d, why, pending) => { ledger.update(d, why, pending ?? null); o.onOwed?.(d, why, pending); } };
   try {
     const r = await runBench(host, opts);
     ledger.finish(r.restoreError);
@@ -290,48 +305,127 @@ export async function runBenchGuarded(host: BenchHost, o: BenchOptions, ledger: 
   }
 }
 
-export interface UnpaidDebt {
-  dir: string;
-  /** The delta to apply (`@modifyskill Jump <owedDelta>`); null when the file could not be read (the amount is unknown). */
-  owedDelta: number | null;
-  unverified: string | null;
-  why: string;
+/** Write `text` to `file` through a temp file in the same dir and a rename: a kill mid-write leaves the old file, never a truncated one. */
+export function atomicWriteFileSync(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  try { writeFileSync(tmp, text); renameSync(tmp, file); } catch (e) { try { rmSync(tmp, { force: true }); } catch { /* nothing to clean */ } throw e; }
+}
+
+/** The fixed place, outside any worktree and any sim job tree, where each character's debt is kept (`DW_JUMP_BENCH_LEDGER_DIR` overrides the dir). */
+export function ledgerFileFor(character: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
+  const dir = env.DW_JUMP_BENCH_LEDGER_DIR ?? join(home, '.cache', 'dw-jump-bench');
+  return join(dir, `owed-${character.replace(/[^A-Za-z0-9._-]/g, '_')}.json`);
 }
 
 /**
- * Earlier runs that left the character's Jump skill changed: every `<root>/*\/owed.json` that shows a nonzero or an unverified debt (or cannot be
- * read at all, which is a debt of unknown size). A dir listed in `settled` (by path or by its name) has been paid and acknowledged by the owner.
+ * The writer the ledger's `writeFile` seam uses: the run dir's owed.json and the character's ledger file, each atomic and each tried even when the
+ * other fails (a full disk in the run dir must not hide the debt from the ledger, or the reverse).
  */
-export function findUnpaidDebts(root: string, settled: string[]): UnpaidDebt[] {
-  if (!existsSync(root)) return [];
-  const paid = new Set(settled.flatMap((d) => [resolve(d), basename(resolve(d))]));
-  const out: UnpaidDebt[] = [];
-  for (const name of readdirSync(root).sort()) {
-    const dir = join(root, name);
-    const file = join(dir, 'owed.json');
-    if (!existsSync(file)) continue;
-    if (paid.has(resolve(dir)) || paid.has(name)) continue;
-    try {
-      const j = JSON.parse(readFileSync(file, 'utf8')) as { owedDelta?: unknown; unverified?: unknown; why?: unknown };
-      const delta = typeof j.owedDelta === 'number' ? j.owedDelta : null;
-      const unverified = typeof j.unverified === 'string' ? j.unverified : null;
-      if (delta === null) out.push({ dir, owedDelta: null, unverified, why: 'owed.json has no owedDelta number' });
-      else if (delta !== 0 || unverified !== null) out.push({ dir, owedDelta: delta, unverified, why: typeof j.why === 'string' ? j.why : '' });
-    } catch (e) {
-      out.push({ dir, owedDelta: null, unverified: null, why: `owed.json cannot be read: ${(e as Error).message}` });
-    }
+export function makeOwedWriter(o: { runDir: string; ledgerFile: string; character: string; write?: (file: string, text: string) => void; onError?: (file: string, e: unknown) => void }): (json: string) => void {
+  const write = o.write ?? atomicWriteFileSync;
+  return (json) => {
+    const targets: Array<[string, string]> = [[join(o.runDir, 'owed.json'), json], [o.ledgerFile, JSON.stringify({ ...JSON.parse(json) as object, character: o.character, runDir: o.runDir })]];
+    for (const [file, text] of targets) { try { write(file, text); } catch (e) { o.onError?.(file, e); } }
+  };
+}
+
+export interface UnpaidDebt {
+  /** The run dir the debt belongs to (a ledger entry's `runDir`, or the dir holding owed.json). */
+  dir: string;
+  /** The delta to apply (`@modifyskill Jump <owedDelta>`); null when the file could not be read (the amount is unknown). */
+  owedDelta: number | null;
+  /** A `@modifyskill` that was about to be sent when the run died: it may not have landed. */
+  pending: number | null;
+  unverified: string | null;
+  why: string;
+  /** Where it was found: a run dir's owed.json, or the character's ledger. */
+  source: 'dir' | 'ledger';
+  file: string;
+  /** The `at` of the record (a settled marker is only good for the record it acknowledged). */
+  at: string | null;
+}
+
+export interface DebtScan { unpaid: UnpaidDebt[]; acknowledged: UnpaidDebt[] }
+
+function isPaid(paid: Set<string>, dir: string): boolean { return paid.has(resolve(dir)) || paid.has(basename(resolve(dir))); }
+
+/** One owed.json or ledger file: the debt it shows, or null when it shows none. */
+function debtOfFile(file: string, source: 'dir' | 'ledger', dirOf: (j: Record<string, unknown>) => string): UnpaidDebt | null {
+  if (!existsSync(file)) return null;
+  try {
+    const j = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    const delta = typeof j.owedDelta === 'number' ? j.owedDelta : null;
+    const unverified = typeof j.unverified === 'string' ? j.unverified : null;
+    const pending = typeof j.pending === 'number' ? j.pending : null;
+    const base = { dir: dirOf(j), pending, unverified, why: typeof j.why === 'string' ? j.why : '', source, file, at: typeof j.at === 'string' ? j.at : null };
+    if (delta === null) return { ...base, owedDelta: null, why: `${basename(file)} has no owedDelta number` };
+    if (delta !== 0 || unverified !== null || pending !== null) return { ...base, owedDelta: delta };
+    return null;
+  } catch (e) {
+    return { dir: dirOf({}), owedDelta: null, pending: null, unverified: null, why: `${basename(file)} cannot be read: ${(e as Error).message}`, source, file, at: null };
   }
-  return out;
+}
+
+/** A run dir's debt, unless a `settled.json` there acknowledges this very record. */
+function debtOfDir(dir: string): UnpaidDebt | null {
+  const d = debtOfFile(join(dir, 'owed.json'), 'dir', () => dir);
+  if (!d) return null;
+  const marker = join(dir, 'settled.json');
+  if (d.at !== null && existsSync(marker)) {
+    try { if ((JSON.parse(readFileSync(marker, 'utf8')) as { owedAt?: unknown }).owedAt === d.at) return null; } catch { /* an unreadable marker settles nothing */ }
+  }
+  return d;
+}
+
+/**
+ * Every debt an earlier run left, from three places: the run dirs under the runs root, any other run dir this run will use (`--resume` / `--out`),
+ * and the character's ledger outside the tree. A debt whose dir is listed in `settled` (by path or name) is `acknowledged`, not `unpaid`.
+ */
+export function scanDebts(o: { root: string; extraDirs?: string[]; ledgerFile?: string | null; settled: string[] }): DebtScan {
+  const paid = new Set(o.settled.flatMap((d) => [resolve(d), basename(resolve(d))]));
+  const dirs: string[] = [];
+  if (existsSync(o.root)) for (const name of readdirSync(o.root).sort()) dirs.push(join(o.root, name));
+  for (const d of o.extraDirs ?? []) if (!dirs.some((x) => resolve(x) === resolve(d))) dirs.push(d);
+  const found: UnpaidDebt[] = [];
+  for (const dir of dirs) { const d = debtOfDir(dir); if (d) found.push(d); }
+  if (o.ledgerFile) {
+    const l = debtOfFile(o.ledgerFile, 'ledger', (j) => (typeof j.runDir === 'string' ? j.runDir : o.ledgerFile!));
+    // The ledger repeats the newest run's record: one debt, shown once (a ledger entry whose run dir was already found is the same debt).
+    if (l && !found.some((d) => d.at !== null && d.at === l.at && resolve(d.dir) === resolve(l.dir))) found.push(l);
+  }
+  const unpaid: UnpaidDebt[] = []; const acknowledged: UnpaidDebt[] = [];
+  for (const d of found) (isPaid(paid, d.dir) ? acknowledged : unpaid).push(d);
+  return { unpaid, acknowledged };
+}
+
+/** Back-compat: the unpaid debts among the run dirs under `root`. */
+export function findUnpaidDebts(root: string, settled: string[]): UnpaidDebt[] {
+  return scanDebts({ root, settled }).unpaid;
+}
+
+/**
+ * The owner acknowledged these debts (`--debt-settled`): write the marker that stops them blocking later runs. A run dir gets `settled.json` naming the
+ * record it acknowledged (a LATER debt in the same dir has another `at` and blocks again); the ledger is rewritten as paid.
+ */
+export function markSettled(debts: UnpaidDebt[], now: string, write: (file: string, text: string) => void = atomicWriteFileSync): void {
+  for (const d of debts) {
+    if (d.source === 'dir') write(join(d.dir, 'settled.json'), JSON.stringify({ owedAt: d.at, settledAt: now, owedDelta: d.owedDelta, pending: d.pending, unverified: d.unverified }));
+    else write(d.file, JSON.stringify({ owedDelta: 0, pending: null, unverified: null, why: 'settled by the owner (--debt-settled)', at: now, apply: null, runDir: d.dir, settled: { was: { owedDelta: d.owedDelta, pending: d.pending, unverified: d.unverified, at: d.at } } }));
+  }
 }
 
 /** The refusal printed when an earlier run's debt is unpaid: the amount, the dir, and how to acknowledge it. */
 export function debtRefusal(debts: UnpaidDebt[]): string {
   const L = ['[jump-bench] refusing to start: an earlier run left the Jump skill changed and nobody has paid it back:'];
   for (const d of debts) {
-    const amount = d.owedDelta === null ? 'amount UNKNOWN' : d.owedDelta !== 0 ? `owed \`@modifyskill Jump ${d.owedDelta}\`` : 'the restore was never verified, so the amount is unknown';
-    L.push(`  - ${d.dir}: ${amount}${d.unverified ? ` (restore not verified: ${d.unverified})` : ''}${d.why ? ` [${d.why}]` : ''}`);
+    const amount = d.owedDelta === null ? 'amount UNKNOWN'
+      : d.owedDelta !== 0 ? `owed \`@modifyskill Jump ${d.owedDelta}\``
+        : d.pending !== null ? 'nothing confirmed, but a change was being sent when the run died' : 'the restore was never verified, so the amount is unknown';
+    const pend = d.pending !== null ? `; a \`@modifyskill Jump ${d.pending}\` was being sent and may not have landed: read the base Jump skill first` : '';
+    L.push(`  - ${d.dir}${d.source === 'ledger' ? ' (from the character ledger ' + d.file + ')' : ''}: ${amount}${pend}${d.unverified ? ` (restore not verified: ${d.unverified})` : ''}${d.why ? ` [${d.why}]` : ''}`);
   }
-  L.push('Pay it as the character (read the base Jump skill first), then re-run with `--debt-settled <run dir>` for each one.');
+  L.push('Pay it as the character (read the base Jump skill first), then re-run with `--debt-settled <run dir>` for each one: that writes a marker, so it is asked for once.');
   return L.join('\n');
 }
 
