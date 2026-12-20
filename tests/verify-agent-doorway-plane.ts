@@ -12,7 +12,7 @@
  * Simulated clocks only. The real AgentApi on the fake host (tests/_harness/agentFake.ts) with a scripted body for the run.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, DOORWAY_PLANE_MARGIN_M, doorAlongRun, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, DOORWAY_PLANE_MARGIN_M, DOOR_LANE_M, DOOR_LOOKAHEAD_MAX_M, DOOR_SCAN_M, doorAlongRun, doorLookaheadReach, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
 import { findRoute, type CellDoor } from '../packages/renderer/src/agent/cellPath.ts';
 import { cellOf, smallGraph } from './_harness/plannerFakeGraph.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -38,6 +38,15 @@ describe('doorwayCrossed: a step crossing the doorway\'s plane inside its width'
     expect(doorwayCrossed(PLANE, { x: 1.2, y: 1 }, { x: -1.2, y: 1 }, { x: 10, y: 0 })).toBe(false);
     // With no next point either way counts.
     expect(doorwayCrossed(PLANE, { x: 1.2, y: 1 }, { x: -1.2, y: 1 }, null)).toBe(true);
+  });
+
+  it('with the point after the doorway on its plane (a turn along the wall), the side the route came from orients the crossing', () => {
+    const turn: DoorPlane = { ...PLANE, from: { x: -6, y: 0 } };
+    const along = { x: 0, y: 10 }; // on the plane
+    expect(doorwayCrossed(turn, { x: -1.2, y: 1 }, { x: 1.2, y: 1 }, along)).toBe(true);
+    expect(doorwayCrossed(turn, { x: 1.2, y: 1 }, { x: -1.2, y: 1 }, along)).toBe(false);
+    // The route's own side unknown and the next point on the plane: either way (nothing to orient by).
+    expect(doorwayCrossed(PLANE, { x: 1.2, y: 1 }, { x: -1.2, y: 1 }, along)).toBe(true);
   });
 
   it('crossing the plane outside the doorway\'s width (the wall beside it) is not passing it; the margin is a body\'s radius', () => {
@@ -126,14 +135,44 @@ describe('the walker passes a doorway it runs by at 2.4 m a tick', () => {
     expect(doorways()).toBe(0);
   });
 
-  it('the same run past a doorway with no plane: passed when the step\'s segment came within the step\'s own length of it', () => {
-    routeVia(false);
-    scripted([72.4, 74.8, 77.2, 79.6, 82.0, 84.4], 41);
-    void api.walkTo('Skeleton Warrior', { within: 1.5 });
-    run(api, host, 100);
-    for (const x of [74.8, 77.2]) { run(api, host, 100); expect(doorways(), `body at x ${x}`).toBe(1); }
-    run(api, host, 100); // x 79.6: the step 77.2 -> 79.6 ended 1.08 m from the doorway, inside its 2.4 m
-    expect(doorways()).toBe(0);
+  describe('a doorway with no plane (a leap, a floor hatch, a slanted split)', () => {
+    it('a fast run directly through it passes it, the tick its step does', () => {
+      routeVia(false);
+      scripted([72.4, 74.8, 77.2, 79.6, 82.0, 84.4], 40);
+      void api.walkTo('Skeleton Warrior', { within: 1.5 });
+      run(api, host, 100);
+      for (const x of [74.8, 77.2, 79.6]) { run(api, host, 100); expect(doorways(), `body at x ${x}`).toBe(1); }
+      run(api, host, 100); // x 82.0: the step 79.6 -> 82.0 went over the point
+      expect(doorways()).toBe(0);
+    });
+
+    for (const y of [42, 41.5]) {
+      it(`a run ${y - 40} m beside it does not pass it (a wall corner cut)`, () => {
+        routeVia(false);
+        scripted([72.4, 74.8, 77.2, 79.6, 82.0], y);
+        void api.walkTo('Skeleton Warrior', { within: 1.5 });
+        for (let i = 0; i < 6; i++) { run(api, host, 100); expect(doorways(), `step ${i}`).toBe(1); }
+      });
+    }
+
+    it('a run 6 m above it (another storey) does not pass it', () => {
+      routeVia(false);
+      scripted([72.4, 74.8, 77.2, 79.6, 82.0], 40);
+      const real = host.physics.bind(host);
+      host.physics = (dt: number) => { real(dt); host.me.z = 100; };
+      void api.walkTo('Skeleton Warrior', { within: 1.5 });
+      for (let i = 0; i < 6; i++) { run(api, host, 100); expect(doorways(), `step ${i}`).toBe(1); }
+    });
+
+    it('the slow walk is unchanged: passed on it (0.3 m), not before', () => {
+      routeVia(false);
+      host.wall = null;
+      void api.walkTo('Skeleton Warrior', { within: 1.5 });
+      let passedAt = -1;
+      for (let i = 0; i < 400 && passedAt < 0; i++) { run(api, host, 100); if (doorways() === 0) passedAt = host.me.x; }
+      expect(passedAt).toBeGreaterThan(79.4);
+      expect(passedAt).toBeLessThan(80.9);
+    });
   });
 
   it('a doorway the body runs by outside its width (the wall beside it) is not passed by the plane', () => {
@@ -181,6 +220,20 @@ describe('doorAlongRun: the nearest shut door on the run ahead', () => {
     expect(doorAlongRun(run0, path, [side, behind], 40, level)).toBeUndefined();
     expect(doorAlongRun(run0, path, [beyond], 12, level)).toBeUndefined();
     expect(doorAlongRun(run0, path, [up], 40, (d, z) => Math.abs(d.z - z) < 1.5)).toBeUndefined();
+  });
+
+  it('the lane is a doorway\'s width: a door 1.3 m off the line (a side room\'s, through the wall) is not on the run, one 0.5 m off is', () => {
+    expect(DOOR_LANE_M).toBeLessThan(0.8);
+    expect(doorAlongRun(run0, path, [{ x: 14, y: 1.3, z: 0 }], 40, level)).toBeUndefined();
+    const near = { x: 14, y: 0.5, z: 0 };
+    expect(doorAlongRun(run0, path, [near], 40, level)).toBe(near);
+  });
+
+  it('the reach is about a second of run at the pace, between 3 m and the cap', () => {
+    expect(doorLookaheadReach(0)).toBe(3);
+    expect(doorLookaheadReach(12)).toBe(12);
+    expect(doorLookaheadReach(300)).toBe(DOOR_LOOKAHEAD_MAX_M);
+    expect(DOOR_LOOKAHEAD_MAX_M).toBeLessThanOrEqual(25);
   });
 
   it('follows the corners of the path: a door round the bend counts, the straight line past the bend does not', () => {
@@ -231,5 +284,70 @@ describe('the walk opens a shut door two doorways on before the body reaches it'
     // The leaf is a wall at x 76: a stall fallback opens it with the body against it (x about 75.5, the leaf at 76); the look-ahead sees it a second of run ahead.
     expect(mine[0].bodyX).toBeLessThan(75);
     expect(usedAt.filter((u) => u.guid === OFF_DOOR)).toHaveLength(0);
+  });
+});
+
+describe('the door look-ahead\'s limits', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  let lines: string[];
+  const SIDE = 0x7860cccc, BEHIND = 0x7860dddd;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    lines = [];
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
+    host.me.cell = ROOM; host.me.x = 20; host.me.y = 40;
+    host.add({ guid: GOAL, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 160, y: 40 });
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 150, y: 40, z: 94 }, to]) as typeof host.route;
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  const door = (guid: number, x: number, y: number): void => { host.add({ guid, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, cell: ROOM, x, y }); };
+  const looked = (): string[] => lines.filter((l) => /closed door lies on the run ahead/.test(l));
+  const uses = (g: number): number => host.sent.filter((s) => s === `use ${g.toString(16)}`).length;
+
+  it('a lag catch-up (a 30 m step in one tick) is no pace: the door 20 m on is not looked for at 300 m/s', () => {
+    host.wall = (_x, y) => y > 200;
+    door(DOOR, 70, 40);
+    let i = 0;
+    const real = host.physics.bind(host);
+    host.physics = (dt: number) => { if (i === 0) { i++; return; } if (i === 1) { i++; host.me.x = 50; return; } real(dt); };
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 8; k++) run(api, host, 100);
+    expect(host.me.x).toBeGreaterThan(49);
+    expect(host.me.x).toBeLessThan(54);
+    expect(looked(), lines.join('\n')).toEqual([]);
+  });
+
+  it('a door 1.3 m off the line, behind a wall (a side room\'s), is not opened and starts no search', () => {
+    host.wall = (x, y) => x > 28 && x < 60 && y > 40.6 && y < 41;
+    door(SIDE, 40, 41.3);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 150; k++) run(api, host, 100);
+    expect(host.me.x).toBeGreaterThan(40);
+    expect(uses(SIDE)).toBe(0);
+    expect(looked(), lines.join('\n')).toEqual([]);
+    expect(lines.filter((l) => /door search|searching .*door/.test(l))).toEqual([]);
+  });
+
+  it('a door on the line the straight way cannot reach (a wall across the run before it) is left alone, not searched for', () => {
+    host.wall = (x) => x > 41.5 && x < 42.5;
+    door(BEHIND, 46, 40);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 120; k++) run(api, host, 100);
+    expect(uses(BEHIND)).toBe(0);
+    expect(looked(), lines.join('\n')).toEqual([]);
+  });
+
+  it('the shut doors are listed about twice a second, not every tick', () => {
+    host.wall = (_x, y) => y > 200;
+    for (let k = 0; k < 30; k++) host.add({ guid: 0x7000 + k, name: 'Barrel', cell: ROOM, x: 30 + k, y: 60 });
+    const nearby = vi.spyOn(api, 'nearby');
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 50; k++) run(api, host, 100); // 5 s
+    const scans = nearby.mock.calls.filter((c) => c[0] === DOOR_SCAN_M).length;
+    expect(scans).toBeGreaterThanOrEqual(1);
+    expect(scans).toBeLessThanOrEqual(10);
   });
 });
