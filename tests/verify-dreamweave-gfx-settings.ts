@@ -42,12 +42,13 @@ describe('presets', () => {
     expect(NO_EFFECTS.grass).toBe(false);
     for (const p of ['classic', 'low', 'medium', 'high', 'ultra'] as const) expect(presetEffects(p).grass).toBe(false);
   });
-  it('horizon is on for Medium and High only (owner): off in Classic, Low and NO_EFFECTS', () => {
+  it('horizon is on for Medium, High and Ultra (owner): off in Classic, Low and NO_EFFECTS', () => {
     expect(NO_EFFECTS.horizon).toBe(false);
     expect(presetEffects('classic').horizon).toBe(false);
     expect(presetEffects('low').horizon).toBe(false);
     expect(presetEffects('medium').horizon).toBe(true);
     expect(presetEffects('high').horizon).toBe(true);
+    expect(presetEffects('ultra').horizon).toBe(true);
   });
   it('default to classic with no effects', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
