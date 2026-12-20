@@ -1,4 +1,5 @@
 import type { Action, Plan } from './planner.ts';
+import { MELEE_ENGAGE_M } from '../../packages/renderer/src/dreamweave/autoplay/engage.ts';
 
 /**
  * Strict playtest, fight-and-loot (docs: the strict playtest design, step 6): the pure pieces the executor's `fight` / `fightLoot` loop and the
@@ -62,6 +63,36 @@ export const FIGHT_ESCALATED_ENGAGE_MS = 60_000;
 export const FIGHT_STUCK_MS = 90_000;
 /** Nearer the target than the best distance so far by this much (m) is progress. */
 export const FIGHT_STUCK_NEAR_M = 1;
+
+// ------------------------------------------------------------------------------------------------------------------------------------ blockers
+
+/**
+ * A fight is HELD (something stands between the body and the target) when the target is selected and the no-progress clock (FightProgress.stuckMs) has run this long (ms).
+ * Over FIGHT_PROGRESS_WINDOW_MS (6 s) and over the 10 s granularity of Auto Fight's blow count (a blow-only signal reaches the loop only at its status call), so a fight that is
+ * being fought is never taken for held; far under FIGHT_STUCK_MS (90 s), which leaves the rest for clearing. A held fight with no clearable creature near it does nothing here.
+ */
+export const FIGHT_HELD_MS = 12_000;
+/** A blocker being fought that shows no blow, no health change and no step nearer for this long (ms) is given up on for the step (skipped, the next one is tried). */
+export const FIGHT_BLOCKER_STUCK_MS = 30_000;
+/** At most this many blockers are fought in one step; the next held fight runs on to FIGHT_STUCK_MS. */
+export const FIGHT_BLOCKERS_MAX = 6;
+/** At most this long (ms, all blockers of the step together) is spent clearing; past it a held fight runs on to FIGHT_STUCK_MS. */
+export const FIGHT_BLOCKERS_TOTAL_MS = 240_000;
+/** How often the blocker's state is read while one is being fought (ms); the objects list is a heavier read than the scene. */
+export const FIGHT_BLOCKER_POLL_MS = 1000;
+/** After a blocker is seen gone, this long (ms) passes before Auto Fight is aimed elsewhere: the page reads deaths every 500 ms, and a death read after the switch would count for the quest creature. */
+export const FIGHT_BLOCKER_SETTLE_MS = 1000;
+/** A clearable creature this near (m) to the straight line from the body to the target is in the way. */
+export const FIGHT_BLOCKER_LINE_M = 3;
+/**
+ * A creature on the line beyond this far (m) from the body is not picked unless it is within FIGHT_BLOCKER_BODY_M: the page's engage rule refuses anything past the weapon's
+ * reach (melee 8 m, engage.ts MELEE_ENGAGE_M; Nav is off), so Auto Fight aimed at it would do nothing for FIGHT_BLOCKER_STUCK_MS. A longer weapon only costs a nearer pick first.
+ */
+export const FIGHT_BLOCKER_REACH_M = MELEE_ENGAGE_M;
+/** A clearable creature this near (m) to the body is in the way whatever the line (it holds the body itself). */
+export const FIGHT_BLOCKER_BODY_M = 3;
+/** A creature on another floor, this far (m) above or below the body, is not in the way. */
+export const FIGHT_BLOCKER_DZ_M = 4;
 /** At the kill cap, how long the last kill's corpse gets to show up in the scene (Auto Fight's own count can lead it by a poll) before the item counts as not dropped. */
 export const CORPSE_GRACE_MS = 6000;
 /** Looting one corpse: attempts (the corpse may still be settling or out of reach for one call). */
@@ -103,6 +134,9 @@ export class FightProgress {
     if (n > this.blowsSeen) { this.since = now; this.lastMove = now; }
     this.blowsSeen = n;
   }
+
+  /** The target was out of the way (a blocker cleared): the no-progress clock counts afresh from `now`, and the distance and health read afresh. */
+  restart(now: number): void { this.since = now; this.lastMove = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
 
   /** A kill (new corpse, or Auto Fight's own count): the target is a new one. */
   kill(now: number): void { this.since = now; this.lastMove = now; this.best = Number.POSITIVE_INFINITY; this.health = undefined; }
@@ -152,6 +186,8 @@ export class KillTally {
   private corpseKills = 0;
   private diedBase = 0;
   private diedNow = 0;
+  private aside = false;
+  private asideDied = 0;
 
   /** Corpses already on the ground when the fight starts are not this fight's kills. */
   ignore(guids: Iterable<number>): void { for (const g of guids) this.seen.add(g); }
@@ -163,23 +199,107 @@ export class KillTally {
     return out;
   }
 
+  /**
+   * While Auto Fight is aimed at a creature other than the quest's (a blocker), its own count of target deaths rises for the blocker's death too: every rise of it
+   * while `on` is a blocker's, and is kept out of `kills` / `died`. Turn it on after the count was read for the last quest kill and off after it was read for the blocker's.
+   */
+  setAside(on: boolean): void { this.aside = on; }
+  /** The target deaths Auto Fight counted while aimed at blockers. */
+  get blockerKills(): number { return this.asideDied; }
+  private total(): number { return this.diedBase + this.diedNow; }
+  private took(before: number): void { if (this.aside) this.asideDied += Math.max(0, this.total() - before); }
+
   /** A reading from a call made while Auto Fight keeps running (or just started): the count since it was last started from off. */
   reading(targetDied: number | undefined): void {
     if (typeof targetDied !== 'number') return;
+    const before = this.total();
     // A count that went DOWN is a silent restart (Auto Fight stopped by itself and the same-options call started it again from zero): keep what it had counted.
     if (targetDied < this.diedNow) this.diedBase += this.diedNow;
     this.diedNow = targetDied;
+    this.took(before);
   }
 
   /** Auto Fight was paused (both modules off): its final count joins the base and the next run starts again from zero. */
   paused(targetDied: number | undefined): void {
+    const before = this.total();
     this.diedBase += typeof targetDied === 'number' ? Math.max(targetDied, this.diedNow) : this.diedNow;
     this.diedNow = 0;
+    this.took(before);
   }
 
-  get kills(): number { return Math.max(this.corpseKills, this.diedBase + this.diedNow); }
-  get died(): number { return this.diedBase + this.diedNow; }
+  get kills(): number { return Math.max(this.corpseKills, this.died); }
+  /** Auto Fight's own count of quest-target deaths, blockers' left out. */
+  get died(): number { return Math.max(0, this.diedBase + this.diedNow - this.asideDied); }
   get corpses(): number { return this.corpseKills; }
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------ blockers
+
+/** One object of the page's nearby list, as the blocker pick reads it (AgentPort.objectsNear). */
+export interface NearObject { guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean }
+
+/** A creature in the way of the fight: what Auto Fight is aimed at (`aim`: its wcid, else its name) and what the trace says. */
+export interface Blocker { guid: number; name: string; wcid?: number; dist: number; aim: string | number }
+
+/** Distance (m) from point `p` to the segment `a`-`b`, all in the body's frame (metres, x east, y north). */
+function segmentDist(p: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: number } | null =>
+  typeof o.bearing === 'number' ? { x: o.dist * Math.sin((o.bearing * Math.PI) / 180), y: o.dist * Math.cos((o.bearing * Math.PI) / 180) } : null;
+
+/**
+ * The creatures in the way of a fight, nearest the body first: what the page calls clearable (a live creature that is no player, pet or vendor and is attackable itself),
+ * awake or not, that is not of the fought creature's kind (`wcid` or `name`) and not in `skip`, on the body's floor, and either within FIGHT_BLOCKER_BODY_M of the body or within
+ * FIGHT_BLOCKER_LINE_M of the straight line from the body to the nearest live creature of the target. With no target in view or no bearings only the body's reach counts.
+ */
+export function pickBlockers(objects: readonly NearObject[], target: { wcid: number; name: string }, skip: ReadonlySet<number>): Blocker[] {
+  // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>`), so it stays what it was before blockers, a kill.
+  const isTarget = (o: NearObject): boolean => (o.wcid !== undefined && o.wcid === target.wcid) || sameName(o.name, target.name);
+  const goal = objects.filter((o) => isTarget(o) && o.dying !== true && o.kind !== 'corpse').sort((a, b) => a.dist - b.dist)[0];
+  const end = goal === undefined ? null : framePoint(goal);
+  const body = { x: 0, y: 0 };
+  const out: Blocker[] = [];
+  for (const o of objects) {
+    if (o.clearable !== true || o.dying === true || isTarget(o) || skip.has(o.guid)) continue;
+    if (Math.abs(o.dz ?? 0) > FIGHT_BLOCKER_DZ_M) continue;
+    const p = framePoint(o);
+    const near = o.dist <= FIGHT_BLOCKER_BODY_M;
+    const between = p !== null && goal !== undefined && end !== null && o.dist <= FIGHT_BLOCKER_REACH_M && o.dist <= goal.dist && segmentDist(p, body, end) <= FIGHT_BLOCKER_LINE_M;
+    if (!near && !between) continue;
+    out.push({ guid: o.guid, name: o.name, ...(o.wcid !== undefined ? { wcid: o.wcid } : {}), dist: o.dist, aim: o.wcid ?? o.name });
+  }
+  return out.sort((a, b) => a.dist - b.dist);
+}
+
+/**
+ * The no-progress clock of ONE blocker being fought (FIGHT_BLOCKER_STUCK_MS): a blow landed, a change to its health while it is the selected target, or a step nearer to it
+ * (FIGHT_STUCK_NEAR_M) restarts it. Unlike FightProgress, a blocker that is not the selected target is not progress: Auto Fight may never have taken it.
+ */
+export class BlockerClock {
+  private last: number;
+  private best: number;
+  private health: number | undefined;
+  private blowsSeen = 0;
+  /** `blows` is the count Auto Fight had when this blocker was taken on: only a rise above it is progress. */
+  constructor(now: number, dist: number, blows = 0) { this.last = now; this.best = dist; this.blowsSeen = blows; }
+  blows(now: number, n: number | undefined): void {
+    if (typeof n !== 'number') return;
+    if (n > this.blowsSeen) this.last = now;
+    this.blowsSeen = n;
+  }
+  reading(now: number, dist: number, selected: boolean, health: number | undefined): void {
+    if (dist <= this.best - FIGHT_STUCK_NEAR_M) { this.best = dist; this.last = now; }
+    if (selected && health !== undefined) {
+      if (this.health !== undefined && health !== this.health) this.last = now;
+      this.health = health;
+    }
+  }
+  idleMs(now: number): number { return now - this.last; }
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------ kit

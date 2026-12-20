@@ -4460,6 +4460,7 @@ export class AgentApi {
     // "hp 32%" for a Spikey Armoredillo already dead (2026-10-12). Only its own death says so: a kill line by name was
     // as often a namesake's (diedShown).
     if ((o.itemType & IT.Creature) && this.diedShown(o.guid)) obj.dying = true;
+    if ((o.itemType & IT.Creature) && !obj.dying && this.clearableMonster(o.guid)) obj.clearable = true;
     if (obj.kind === 'monster') { const seen = this.seenText(o.name); if (seen) obj.seen = seen; }
     if (o.guid === this.host.targetGuid() && !obj.dying) {
       const h = this.host.targetHealth();
