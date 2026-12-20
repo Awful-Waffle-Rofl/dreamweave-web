@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
@@ -201,6 +202,8 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       monster(WASP, 6);
       const c = controller();
       expect(api.engageVerdicts([GOLEM])).toBeNull();
+      // A read method: answered while the player has control, as the other reads are.
+      expect(READ_METHODS.has('engageVerdicts')).toBe(true);
       await c.setRun(true, false, (g) => g === GOLEM);
       lof.set(WASP, { dist: 4, blockedAt: 1 });
       const GONE = 0x80009999;

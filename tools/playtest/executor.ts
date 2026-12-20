@@ -1485,14 +1485,10 @@ class Attempt implements AttemptApi {
     type Seen = NonNullable<Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>>>;
     const pickFrom = (objs: Seen | null): Blocker | null => (capReached() || objs === null ? null : pickBlockers(objs, { wcid: creatureWcid, name: creature }, skipped)[0] ?? null);
     const nextBlocker = async (): Promise<Blocker | null> => (capReached() ? null : pickFrom(await readObjects()));
-    /** The nearest live creature of the quest target in `objs`, with the page's verdict on whether Auto Fight would engage it. */
-    const targetIn = (objs: Seen): Seen[number] | undefined => objs.filter((o) => o.dying !== true && o.kind !== 'corpse' && (o.wcid !== undefined ? o.wcid === creatureWcid : sameName(o.name, creature))).sort((x, y) => x.dist - y.dist)[0];
-    // The blocker being fought is over (dead, gone, dropped, or given up): the target again, or the next blocker. After a death or a disappearance the target is looked at FIRST: Auto Fight can
-    // engage it now, so it is aimed at at once and no further blocker is picked here; if something still holds the body off it, the held test (FIGHT_HELD_MS) finds that out and clearing starts again.
-    const nextOrBack = async (why: string, objs: Seen | null, targetFirst: boolean): Promise<void> => {
-      const seen = objs ?? await readObjects();
-      if (targetFirst && seen !== null && targetIn(seen)?.engages === true) { await endClearing(`${why}; Auto Fight can engage ${creature} now`); return; }
-      const next = pickFrom(seen);
+    // The blocker being fought is over (dead, gone, dropped, or given up): the next one is aimed at, or the target again. Engageable is not unheld (Auto Fight can engage the target
+    // while a creature still holds the body off it), so a dead blocker is followed by the next one at once; the target is only aimed at when none is left to pick.
+    const nextOrBack = async (why: string, objs: Seen | null): Promise<void> => {
+      const next = pickFrom(objs ?? await readObjects());
       if (next === null) { await endClearing(why); return; }
       this.log(`step ${label}: ${why}`);
       this.note(rec, why);
@@ -1507,20 +1503,20 @@ class Attempt implements AttemptApi {
         if (cur === undefined || cur.dying === true) {
           // Dead (its Dead motion) or gone from view: the page reads deaths every 500 ms, so wait before the aim moves, or the death is read after it and counts for the target.
           await this.sleep(FIGHT_BLOCKER_SETTLE_MS);
-          await nextOrBack(`blocker ${c.blocker.name} ${cur === undefined ? 'gone' : 'dead'}`, await readObjects(), true);
+          await nextOrBack(`blocker ${c.blocker.name} ${cur === undefined ? 'gone' : 'dead'}`, await readObjects());
           return;
         }
         if (cur.engages === false) {
-          // Auto Fight's own engage rule refuses it now (its "not engaging ... no line of fire" line): aimed at, it would only sit out its clock.
-          skipped.add(c.blocker.guid);
-          await nextOrBack(`dropped blocker ${c.blocker.name}: Auto Fight will not engage it (${cur.notEngaging ?? 'refused by its engage rule'})`, objs, false);
+          // Auto Fight's own engage rule refuses it now (its "not engaging ... no line of fire" line): aimed at, it would only sit out its clock. Not added to `skipped`: a refusal can be
+          // momentary (the edge of its reach), and pickBlockers leaves it out while the verdict reads refused; the begun cap bounds any back and forth.
+          await nextOrBack(`dropped blocker ${c.blocker.name}: Auto Fight will not engage it (${cur.notEngaging ?? 'refused by its engage rule'})`, objs);
           return;
         }
         c.clock.reading(now, cur.dist, sc.targetName !== null && sameName(sc.targetName, c.blocker.name), sc.targetHealth);
       }
       if (c.clock.idleMs(now) >= FIGHT_BLOCKER_STUCK_MS) {
         skipped.add(c.blocker.guid);
-        await nextOrBack(`gave up on blocker ${c.blocker.name}: no blow, no change to its health and no nearer to it for ${Math.round(FIGHT_BLOCKER_STUCK_MS / 1000)} s`, null, false);
+        await nextOrBack(`gave up on blocker ${c.blocker.name}: no blow, no change to its health and no nearer to it for ${Math.round(FIGHT_BLOCKER_STUCK_MS / 1000)} s`, null);
       } else if (timeCapped()) {
         skipped.add(c.blocker.guid);
         await endClearing(`blocker cap reached (${begun} blocker(s), ${Math.round((clearedMs + (now - clearingSince)) / 1000)} s)`);

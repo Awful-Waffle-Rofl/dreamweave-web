@@ -218,8 +218,8 @@ describe('a fight held off its target by creatures in the way', () => {
     const { hall, ports, logs, w } = rig([boss(), guard(0), guard(1)]);
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', classification: null, failure: null });
-    // The aim: the boss at the start, the nearest minion, then the boss again at once (Auto Fight can engage it), and only when the held test finds it held again the next minion, then the boss.
-    expect(aims(hall).slice(0, 5)).toEqual([BOSS, 7100, BOSS, 7101, BOSS]);
+    // The aim: the boss at the start, the nearest minion, the next, the boss again.
+    expect(aims(hall).slice(0, 4)).toEqual([BOSS, 7100, 7101, BOSS]);
     expect(diedOrder(hall)).toEqual([7100, 7101, BOSS]);
     // Traced, once per switch, with the name, the distance and the target.
     expect(clearingLogs(logs)).toEqual([
@@ -331,17 +331,11 @@ describe('only what Auto Fight can engage is a blocker (live run 8, Castle: 62 s
     hall.autoplay = async (o) => { if (o.attack) aimedAt.push({ wcid: o.questTarget?.[0], at: w.now }); return base(o); };
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
     expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
-    expect(aims(hall)).toEqual([BOSS, 7100, BOSS, 7101, BOSS]);
+    expect(aims(hall)).toEqual([BOSS, 7100, 7101, BOSS]);
     expect(diedOrder(hall)).toEqual([7100, 7101, BOSS]);
     const second = hall.mobs.find((m) => m.wcid === 7101)!.diedAt!;
     const back = aimedAt.filter((a) => a.wcid === BOSS && a.at >= second)[0]!.at;
     expect(back - second).toBeLessThan(5000); // main: 2 x 30 s on the two it would not fight, then back
-  });
-
-  it('the first kill also sends the aim back to the target first (it can be engaged), so the next blocker is only taken when the target is held again', async () => {
-    const { hall, ports } = rig([boss(), guard(0), guard(1)]);
-    await runPlan(planOf([fightLoot(3)]), ports, OPTS);
-    expect(aims(hall).slice(0, 3)).toEqual([BOSS, 7100, BOSS]);
   });
 
   it('a page that gives no engage verdict (an older build) keeps the old behaviour: the next blocker straight after the first', async () => {
@@ -352,9 +346,10 @@ describe('only what Auto Fight can engage is a blocker (live run 8, Castle: 62 s
     expect(aims(hall).slice(0, 4)).toEqual([BOSS, 7100, 7101, BOSS]);
   });
 
-  it('a blocker the routine stops engaging after it was aimed at is dropped at once, not after its 30 s clock', async () => {
+  it('a blocker the routine stops engaging after it was aimed at is dropped at once, not after its 30 s clock; a refusal that passes does not shut it out: it is picked again and killed', async () => {
     let aimedAt = -1;
-    const flaky = guard(0, { engagesAt: (now) => (aimedAt >= 0 && now >= aimedAt + 2000 ? NO_LOF : null) });
+    // Refused from 2 s to 6 s after the first aim (the edge of its reach), engageable before and after.
+    const flaky = guard(0, { engagesAt: (now) => (aimedAt >= 0 && now >= aimedAt + 2000 && now < aimedAt + 6000 ? NO_LOF : null) });
     const { hall, ports, logs, w } = rig([boss(), flaky]);
     let droppedBack = -1;
     const base = hall.autoplay;
@@ -364,12 +359,25 @@ describe('only what Auto Fight can engage is a blocker (live run 8, Castle: 62 s
       return base(o);
     };
     const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
-    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' }); // the creature still holds the body and nothing else can be fought: fight-stuck, as before
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
     expect(logs.some((l) => /dropped blocker Hall Attendant: Auto Fight will not engage it \(no line of fire \(blocked 1 m along it by a wall\)\)/.test(l))).toBe(true);
     expect(logs.some((l) => /gave up on blocker/.test(l))).toBe(false);
-    expect(aims(hall).slice(0, 3)).toEqual([BOSS, 7100, BOSS]);
+    expect(aims(hall).slice(0, 5)).toEqual([BOSS, 7100, BOSS, 7100, BOSS]);
+    expect(clearingLogs(logs)).toHaveLength(2);
     expect(droppedBack - aimedAt).toBeLessThan(5000);
     expect(FIGHT_BLOCKER_STUCK_MS).toBeGreaterThan(5000);
+    expect(diedOrder(hall)).toEqual([7100, BOSS]);
+  });
+
+  it('a blocker that stays refused is dropped once and not picked again: the step ends fight-stuck as before', async () => {
+    let aimedAt = -1;
+    const refused = guard(0, { engagesAt: (now) => (aimedAt >= 0 && now >= aimedAt + 2000 ? NO_LOF : null) });
+    const { hall, ports, w } = rig([boss(), refused]);
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => { if (o.questTarget?.[0] === 7100 && aimedAt < 0) aimedAt = w.now; return base(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(aims(hall)).toEqual([BOSS, 7100, BOSS]);
   });
 });
 
