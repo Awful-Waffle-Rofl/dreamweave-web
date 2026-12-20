@@ -117,9 +117,10 @@ jobs:
 
       - name: Type check
         # tsc -b ran out of Node 20's default heap on the runner from 2026-11-08 (exit 134, every main
-        # run red at this step); a clean build fits in 4 GB.
+        # run red at this step), and out of 4 GB from 2026-12-20 (main at bc04c286 and every PR built on
+        # it). The ubuntu-latest runner has 16 GB, so 6 GB leaves room for the cache and the OS.
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build
 
       # @ac/acgl2 stays free of three.js and @ac/renderer: the compile graph of its tsconfig is checked.
