@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  chainSetup, checkServer, defaultGuideTimeoutMs, diffStamps, ifMissingAssertArgs, mergeDiffs, navtoOf, parseStampList, runBatch, runChain, runPlan, TRAVEL_BUDGET_CAP_S, TRAVEL_BUDGET_S,
+  ASSUMED_REWARD_POLL_MS, chainSetup, checkServer, defaultGuideTimeoutMs, diffStamps, ifMissingAssertArgs, mergeDiffs, navtoOf, parseStampList, plannerGapMessage, runBatch, runChain, runPlan, TRAVEL_BUDGET_CAP_S, TRAVEL_BUDGET_S,
   type BatchOptions, type ChainSpec, type ExecPorts,
 } from '../tools/playtest/executor.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
@@ -325,6 +325,56 @@ describe('classification', () => {
     const rec = await guideOf(r, planOf([stepOf('s0', [], { mode: 'gap', note: 'enter k: no pin' })], { mode: 'partial-gap' }));
     expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data' });
     expect(rec.failure?.reason).toContain('enter k: no pin');
+  });
+
+  it('a wrapped step that is a gap names the sub-step that is the gap, with its reason (no "unasserted" marker)', async () => {
+    const sub = (id: string, mode: PlannedStep['mode'], note: string): PlannedStep => stepOf(id, [], { mode, note, pre: { kind: 'none' }, post: { kind: 'none' } });
+    const wrapped = stepOf('item', [], {
+      mode: 'gap', note: 'wraps Inner through return',
+      sub: [sub('item/talk', 'real', 'unasserted'), sub('item/return', 'gap', 'unasserted; item 31363 "Axe": only given by npc 31364, and it is not in the pack from an earlier step')],
+    });
+    expect(plannerGapMessage(wrapped)).toBe('planner gap: wraps Inner through return; item/return: item 31363 "Axe": only given by npc 31364, and it is not in the pack from an earlier step');
+    // A step with no sub-steps keeps the old message exactly, and a wrapper with no gap sub-step adds nothing.
+    expect(plannerGapMessage(stepOf('s0', [], { mode: 'gap', note: 'enter k: no pin' }))).toBe('planner gap: enter k: no pin');
+    expect(plannerGapMessage(stepOf('s0', [], { mode: 'gap', sub: [sub('s0/a', 'real', 'unasserted')] }))).toBe('planner gap: no way to complete this step');
+    // The run's failure reason carries it.
+    const rec = await guideOf(rig(), planOf([wrapped], { mode: 'partial-gap' }));
+    expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data', failure: { step: 'item' } });
+    expect(rec.failure?.reason).toContain('item/return: item 31363 "Axe": only given by npc 31364');
+  });
+
+  describe('the assert of an assumed NPC reward is polled, and a miss is guide-data', () => {
+    const withAssert = (): Plan => planOf([stepOf('s0', [shard('assert item 802 >=1'), use(1, 'A')])]);
+
+    it('a reward that lands late (within the window) passes: the assert is polled, not read once', async () => {
+      const r = rig();
+      r.w.required = ['s0'];
+      r.agent.onAct = () => { r.w.done.add('s0'); };
+      r.w.override = (l, w) => { if (l.startsWith('assert item') && w.now >= 4500) w.inv.set('802', 1); return undefined; };
+      const rec = await guideOf(r, withAssert());
+      expect(rec).toMatchObject({ result: 'pass' });
+      const asserts = r.w.sent.filter((l) => l === 'assert item 802 >=1');
+      expect(asserts.length).toBeGreaterThan(1);
+      expect(r.agent.calls.length).toBeGreaterThan(0);
+    });
+
+    it('a reward that never arrives is guide-data after the window, naming the reward, and runBatch does not retry it', async () => {
+      const r = rig();
+      const t0 = r.w.now;
+      const out = await runBatch([withAssert()], r.ports, { playbookSha: SHA, retries: 1 });
+      const rec = out.guides[0];
+      expect(rec).toMatchObject({ result: 'fail', classification: 'guide-data', failure: { step: 's0', reason: 'planner assumed npc reward 802 after a hand-in; it did not arrive' } });
+      expect(r.logs.some((l) => l.includes('retrying with fresh setup'))).toBe(false);
+      expect(r.w.sent.filter((l) => l === 'assert item 802 >=1').length).toBeGreaterThan(3);
+      expect(r.w.now - t0).toBeGreaterThanOrEqual(ASSUMED_REWARD_POLL_MS);
+      expect(r.agent.calls).toEqual([]);
+    });
+
+    it('control: a plain shard verb that is not an assert item keeps the old single call', async () => {
+      const r = rig();
+      await guideOf(r, planOf([stepOf('s0', [shard('track G'), use(1, 'A')])]));
+      expect(r.w.sent.filter((l) => l.startsWith('assert item')).length).toBe(0);
+    });
   });
 
   it('a shard-only step whose post stays FAIL is guide-data, except a kill, which is content', async () => {
