@@ -21,6 +21,7 @@
  * Raw GL: the chain does not go through the GlStateCache. The host calls `Acgl2.invalidateGlState()` after `end()` (and after `begin()`'s clear, as it does today).
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
+import { GPU_PASS, postPassName, type GpuPassTimer } from '../gl/GpuPassTimer.js';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
 import { createIdentityStage } from './IdentityStage.js';
 
@@ -116,6 +117,11 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /** The per-pass GPU timer (U0b), set by the `Acgl2` instance: `end()` times its resolve, each stage and the composite as separate passes. Null (a bare chain) or off: no GL call. */
+  timer: GpuPassTimer | null = null;
+  private readonly passNames = new Map<string, string>();
+  /** The pass name of a stage, built once per id (a template per frame would allocate). */
+  private passName(id: string): string { let n = this.passNames.get(id); if (n === undefined) { n = postPassName(id); this.passNames.set(id, n); } return n; }
   /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
@@ -232,10 +238,14 @@ export class PostChain implements PostFrameApi {
     gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE); gl.disable(RASTERIZER_DISCARD);
     gl.colorMask(true, true, true, true);
     gl.depthMask(false);
+    const timer = this.timer;
     if (g.samples > 0) {
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, g.sceneFb);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, g.resolveFb);
-      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (g.depthTex !== null ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+      timer?.begin(GPU_PASS.postResolve);
+      try {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, g.sceneFb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, g.resolveFb);
+        gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | (g.depthTex !== null ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
+      } finally { timer?.end(); }
     }
     this.vao ??= gl.createVertexArray();
     gl.bindVertexArray(this.vao);
@@ -253,26 +263,30 @@ export class PostChain implements PostFrameApi {
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
-      en[i].render(c);
+      timer?.begin(this.passName(en[i].id));
+      try { en[i].render(c); } finally { timer?.end(); }
       cur = curIsA ? g.texB : g.texA;
       curIsA = !curIsA;
       passes++;
     }
     // The final composite onto the default framebuffer: an exact copy (texelFetch), with the scene depth written for the markers when asked. Skipped when a direct stage already drew there.
     if (!direct) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.viewport(0, 0, w, h);
-      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
-      gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
-      gl.bindTexture(gl.TEXTURE_2D, cur);
-      if (withDepth) {
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, g.depthTex);
-        gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); // a depth write needs the test enabled; ALWAYS makes it a plain store
-      } else {
-        gl.disable(gl.DEPTH_TEST);
-      }
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      timer?.begin(GPU_PASS.postComposite);
+      try {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
+        gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.colorMask(true, true, true, true);
+        gl.useProgram(withDepth ? (this.copyDepthProgram ??= this.compileComposite(POST_COPY_DEPTH_FRAGMENT, true)) : (this.copyProgram ??= this.compileComposite(POST_COPY_FRAGMENT, false)));
+        gl.bindTexture(gl.TEXTURE_2D, cur);
+        if (withDepth) {
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, g.depthTex);
+          gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS); gl.depthMask(true); // a depth write needs the test enabled; ALWAYS makes it a plain store
+        } else {
+          gl.disable(gl.DEPTH_TEST);
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      } finally { timer?.end(); }
       passes++;
     }
     // Leave nothing of ours bound (the host re-binds what it needs after `invalidateGlState`).

@@ -9,6 +9,9 @@ export interface Acgl2FrameApi {
   /** `deferMarkers` (F1): leave the world markers out; the frame draws them with `drawMarkers` after the post chain's composite. Absent or false: they draw at the end, as always. */
   drawAlpha(t: DrawTarget, deferMarkers?: boolean): void;
   invalidateGlState(): void;
+  /** U0b: the per-pass GPU timer's whole-frame bracket (the clear included), called around the frame and ended in a finally. Absent, or the timer off: no call has an effect and no GL call is made. */
+  gpuFrameBegin?(): void;
+  gpuFrameEnd?(): void;
   /** F1: the world markers, drawn on the default framebuffer after the post composite (every frame `drawAlpha` deferred them). Absent: the frame never defers them. */
   drawMarkers?(t: DrawTarget): void;
   /** F1: the marker pass has something to draw this frame, so the post composite keeps the scene depth for it. Absent: false. */
@@ -233,6 +236,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // every later frame, and the grade could never be switched off.
     if (input) { input.gradeInline = gradeInline; input.gradeWidth = gradeInline ? width : 0; input.gradeHeight = gradeInline ? height : 0; }
     if (input && input.hdrCeiling !== undefined && input.hdrCeiling > 1 && !gradeInline && !(post !== null && post.hdrTarget?.() === true)) input.hdrCeiling = 1;
+    acgl2?.gpuFrameBegin?.();
     clearTarget(world.getContext(), scene.framebuffer, width, height, clearColour(d.fog ?? sharedFog, d.background, CLEAR_RGB, d.dungeon === true));
     if (input) input.skyProbeClear = CLEAR_RGB; // the colour this frame was cleared to: a sky probe's faces clear to it where no sky draw covers them (read during the frame only)
     phase = null;
@@ -271,6 +275,7 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     if (phase === null) throw err;
     throw new Acgl2FrameError(phase, err);
   } finally {
+    acgl2?.gpuFrameEnd?.(); // U0b: ends the whole-frame query and closes the timer's frame (a no-op while the timer is off)
     // A frame that died part-way is a cleared frame, not half a world (best effort: a lost context ignores GL calls; the original error is the one to surface). It is the CANVAS that is
     // cleared, also when the world was drawing into the post chain's scene target: the canvas is what the player sees.
     if (!finished) {
