@@ -157,7 +157,7 @@ describe('the walker passes a doorway it runs by at 2.4 m a tick', () => {
 
     it('a run 6 m above it (another storey) does not pass it', () => {
       routeVia(false);
-      scripted([72.4, 74.8, 77.2, 79.6, 82.0], 40);
+      scripted([72.4, 74.8, 77.2, 79.6, 82.0], 40.6); // beside the point: only the fallback could pass it
       const real = host.physics.bind(host);
       host.physics = (dt: number) => { real(dt); host.me.z = 100; };
       void api.walkTo('Skeleton Warrior', { within: 1.5 });

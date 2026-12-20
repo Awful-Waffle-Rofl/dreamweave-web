@@ -1528,7 +1528,7 @@ export const DOOR_PACE_MAX_MPS = 20;
 export const DOOR_SCAN_REFRESH_MS = 600;
 export const DOOR_SCAN_M = 40;
 /** A shut door the straight probe stops farther than this (m) short of is behind something (a wall, a side room): left to the aim-door logic. */
-export const DOOR_LOOKAHEAD_STOP_M = 0.9;
+export const DOOR_LOOKAHEAD_STOP_M = 1.6;
 /** A planeless doorway is passed by the step's closest approach only on a step this long (m) or longer (a run's tick), within the radius below. */
 export const DOORWAY_FAST_STEP_M = 1;
 export const DOORWAY_FAST_RADIUS_M = 1;
