@@ -463,7 +463,7 @@ export interface Acgl2Dats extends LoaderSources {
  */
 /** The staging capacity of each sky particle layer (instances): the weather emitters are a few hundred particles. */
 const SKY_PARTICLE_CAPACITY = 4096;
-/** The most work (ms) one frame spends rebuilding colour-array mip chains after a linear-light switch (about 2.5 ms per 512 x 512 layer, so a world's worth takes about a second of frames, not one frame). */
+/** The most work (ms) one frame spends rebuilding colour-array mip chains after a linear-light switch. A 512 x 512 layer costs about 2.5 ms, so a frame rebuilds about one such layer (always at least one, whatever its size); smaller layers go several to a frame. A full 512-layer world of large layers therefore takes about 512 frames (several seconds), not one frame, with level 0 right from the switch. */
 const SPACE_STEP_MS = 3;
 
 /** Whether the sky (objects, gradient, weather layers) draws this frame: only with the landscape (retail GameSky::Draw runs inside LScape::draw). No world yet = the outdoor default. */
