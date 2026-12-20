@@ -177,6 +177,11 @@ export function makeAgentPort(profile: string): AgentPort {
       const o = await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]);
       return (o.nearby ?? []).filter((x) => x.kind === 'monster' || x.kind === 'npc').map((x) => ({ name: x.name, kind: x.kind, ...(x.dying === true ? { dying: true } : {}) }));
     },
+    objectsNear: async () => {
+      const d = findDaemon(profile);
+      if (!d) return [];
+      return objectsOf(await new AgentClient(d).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+    },
     routeLengths: async (points) => {
       const d = findDaemon(profile);
       if (!d) return points.map(() => null);
@@ -241,7 +246,7 @@ export function bodyGlobalOf(w: WhereAnswer | undefined): { x: number; y: number
 export interface ObservationSlice {
   me?: { dead?: boolean } | null;
   target?: { name?: string; dist?: number; health?: number } | null;
-  nearby?: Array<{ guid: number; name: string; kind: string; dist?: number; dying?: boolean }>;
+  nearby?: Array<{ guid: number; name: string; kind: string; wcid?: number; dist?: number; dying?: boolean }>;
 }
 const SCENE_RADIUS_M = 40;
 /** The door read for a lever door: how far round the character it is looked for (a door across a big hall) and how many doors the answer holds. */
@@ -249,6 +254,14 @@ const DOOR_RADIUS_M = 200;
 const DOOR_MAX_OBJECTS = 300;
 /** The list is filtered to corpses (the observe filter matches the object's kind) before the cut, so a crowd of monsters cannot push a corpse past `max`. */
 const SCENE_MAX_OBJECTS = 200;
+
+/** The objects of an observe answer that have a distance, in the page's order (nearest first), with their guid and (when the client knows it) wcid: `AgentPort.objectsNear`. */
+export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dying?: boolean }> {
+  return (o?.nearby ?? []).filter((x) => typeof x.dist === 'number' && Number.isFinite(x.dist)).map((x) => ({
+    guid: x.guid, name: x.name, kind: x.kind, dist: x.dist as number,
+    ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(x.dying === true ? { dying: true } : {}),
+  }));
+}
 
 /** The `container` objects of an observe answer (chests; a corpse is its own kind), in the page's order (nearest first). */
 export function containersOf(o: ObservationSlice | null | undefined): Array<{ guid: number; name: string; dist: number }> {

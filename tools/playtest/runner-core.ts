@@ -63,6 +63,12 @@ export interface AgentPort {
   bodyAt?(): Promise<LeverPoint | null>;
   /** The monsters and NPCs the page sees around the body now (observe's `nearby`: name, kind, and `dying`), or an empty list. Optional: absent, a baked walk keeps the spawn's own wcid. */
   creaturesNear?(): Promise<Array<{ name: string; kind: string; dying?: boolean }>>;
+  /**
+   * The objects the page sees around the body now, nearest first, with the guid and (when the client knows it) the weenie class id: how an agent action aims at ONE object
+   * of a plan's wcid when several visible objects share its name (three Wardens within 6 m of each other). `dist` is metres from the body. Optional: absent, the action
+   * resolves by name, as before.
+   */
+  objectsNear?(): Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; dying?: boolean }>>;
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;

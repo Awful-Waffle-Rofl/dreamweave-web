@@ -616,7 +616,7 @@ class Attempt implements AttemptApi {
   }
 
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
-  private async reach(label: string, name: string, what: string, act: () => Promise<{ ok: boolean; text: string }>): Promise<string> {
+  private async reach(label: string, name: string, what: string, act: (ref: string) => Promise<{ ok: boolean; text: string }>, aim?: (trace: boolean) => Promise<string | null>): Promise<string> {
     let failedWalks = 0;
     let last = '';
     const leverPasses = new Map<number, number>();
@@ -628,7 +628,9 @@ class Attempt implements AttemptApi {
     let read = false;
     for (let i = 0; i < this.walkTries; i++) {
       this.checkDeadline(label);
-      const w = await this.agentCall(() => this.ports.agent.walkTo(name));
+      // With an `aim` (an action whose plan names the target by wcid) the walk goes to the one object of that wcid when it is already in view, else to the name.
+      const toward = (aim ? await aim(false) : null) ?? name;
+      const w = await this.agentCall(() => this.ports.agent.walkTo(toward));
       // A door only a lever opens ended the walk (strict, with the playbook's map): work the lever, then walk again; not a failed walk.
       if (!w.ok && this.leverApplies(w.reason)) { await this.leverStop(w.reason!, label, this.current, leverPasses); i--; continue; }
       if (!w.ok) {
@@ -639,7 +641,9 @@ class Attempt implements AttemptApi {
         continue;
       }
       if (!read) { doneBefore = await this.readStepPost(label); read = true; }
-      const r = await this.agentCall(act);
+      // Resolved again now that the walk ended: the object may have come into view on the way, and its distance is the one the act is made from.
+      const ref = (aim ? await aim(true) : null) ?? name;
+      const r = await this.agentCall(() => act(ref));
       if (r.ok) return r.text.slice(0, 160);
       last = `${what}: ${r.text}`;
       if (firstActFailure === '') firstActFailure = `${what} (try ${i + 1}): ${r.text}`;
@@ -694,6 +698,52 @@ class Attempt implements AttemptApi {
     return hit;
   }
 
+  /**
+   * How an agent action aims at its target: the plan names it by wcid, and a display name is not enough (the FacilityHub holds three Wardens within 6 m of each other, and a
+   * name goes to the nearest). The returned function reads what the page sees and answers the `#<guid>` ref of the NEAREST visible object of that wcid, or null when none is
+   * visible (or the port cannot list objects, or the target has no wcid): the caller then uses the name. Each answer is traced on the step record (guid, wcid, name, distance,
+   * and whether it resolved by wcid or fell back to the name), so a wrong pick is read off the report.
+   */
+  private aimer(target: Target, name: string, rec: StepRecord, what: string): (trace: boolean) => Promise<string | null> {
+    return async (trace) => {
+      const wcid = target.wcid;
+      const list = this.ports.agent.objectsNear;
+      let seen: Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>> = [];
+      let why = '';
+      if (!Number.isFinite(wcid) || wcid <= 0) why = 'the plan carries no wcid';
+      else if (list === undefined) why = 'the port cannot list objects';
+      else {
+        try { seen = await this.agentCall(() => list.call(this.ports.agent)); } catch (e) {
+          if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
+          why = `the object list failed: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      }
+      if (why === '') {
+        const hits = seen.filter((o) => o.wcid === wcid);
+        // A creature already dying is not the one to talk to unless it is all there is; ties in distance keep the page's order.
+        const live = hits.filter((o) => o.dying !== true);
+        const pool = live.length > 0 ? live : hits;
+        const best = pool.reduce<(typeof pool)[number] | undefined>((b, o) => (b === undefined || o.dist < b.dist ? o : b), undefined);
+        if (best !== undefined) {
+          const ref = `#${(best.guid >>> 0).toString(16)}`;
+          if (trace) {
+            const line = `${what} -> ${ref} wcid=${wcid} "${best.name}" ${best.dist} m, by wcid (${hits.length} of that wcid in view; ${seen.filter((o) => o.name.toLowerCase() === best.name.toLowerCase()).length} of that name)`;
+            this.note(rec, line);
+            this.log(`aim: ${line}`);
+          }
+          return ref;
+        }
+        why = `no visible object has wcid ${wcid}`;
+      }
+      if (trace) {
+        const line = `${what} -> "${name}" wcid=${Number.isFinite(wcid) ? wcid : 'none'}, by name fallback (${why})`;
+        this.note(rec, line);
+        this.log(`aim: ${line}`);
+      }
+      return null;
+    };
+  }
+
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
     // travel / pickUp have their own procedures (doTravel, doPickUp); one reaching here is a fallback that is itself a travel or pickup, which no plan has.
     if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} cannot run as a fallback`);
@@ -705,10 +755,10 @@ class Attempt implements AttemptApi {
     try {
       let text: string;
       switch (a.op) {
-        case 'walkUse': text = await this.reach(label, target, `use ${target}`, () => ag.use(target)); break;
+        case 'walkUse': text = await this.reach(label, target, `use ${target}`, (ref) => ag.use(ref), this.aimer(picked, target, rec, 'use')); break;
         case 'give': {
           const item = a.item ? this.nameOf(a.item, false) : String(picked.wcid);
-          text = await this.reach(label, target, `give ${item} to ${target}`, () => ag.give(item, target));
+          text = await this.reach(label, target, `give ${item} to ${target}`, (ref) => ag.give(item, ref), this.aimer(picked, target, rec, `give ${item}`));
           break;
         }
         case 'useItem': {

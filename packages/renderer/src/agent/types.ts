@@ -26,6 +26,8 @@ export interface AgentObject {
   health?: number;
   /** Stack size for stackable items. */
   stack?: number;
+  /** Its weenie class id, when the client knows it (a playtest plan names its target by it: several objects share a name). */
+  wcid?: number;
   /** Creature level, when the server has sent it. */
   level?: number;
   /** Doors only: true when it stands open (Using an open door closes it), false when shut. */
