@@ -56,6 +56,12 @@ export interface WalkRouteSnapshot {
   readonly landings: ReadonlyArray<WalkRouteLanding>;
   /** Where the line ahead was cut at WALK_ROUTE_MAX_AHEAD_M (the route goes on past it), or null when the line reaches the goal. */
   readonly aheadEnd: WalkRoutePoint | null;
+  /**
+   * The landblock id (0xXXYY0000) the route was planned in, when the walker said (observe's `frame`). A dungeon's cells sit
+   * at local coordinates outside 0..192 m (landblock 0x8A02 reaches y -74), so the overlay trusts the points of a route
+   * planned in the viewer's own landblock without the 0..192 test.
+   */
+  readonly frame?: number;
   /** The bench's rings; absent (or null) when no bench round is drawing. Drawn without a walk under way. */
   readonly bench?: WalkRouteBench | null;
 }
@@ -97,6 +103,7 @@ export class WalkRouteTracker {
   private routeRef: ReadonlyArray<WalkRouteStepLike> | null = null;
   private routeLen = -1;
   private routeHead: WalkRouteStepLike | undefined;
+  private frame: number | undefined;
   private portal: WalkRoutePoint | null = null;
   private goal: WalkRoutePoint | null = null;
   private planRef: RoutePlan | null = null;
@@ -126,6 +133,7 @@ export class WalkRouteTracker {
     this.landings = [];
     this.legsRef = null; this.legsLen = -1; this.legsHead = undefined;
     this.routeRef = null; this.routeLen = -1; this.routeHead = undefined;
+    this.frame = undefined;
     this.portal = null; this.goal = null;
     this.planRef = null; this.planEpoch = -1; this.planDone = -1; this.planLen = -1;
     this.dirty = true;
@@ -151,19 +159,21 @@ export class WalkRouteTracker {
    * A MOVING goal (a follow of a walking player or monster) moves more than GOAL_SAME_M between most ticks, so the snapshot is
    * rebuilt on most of them: one small object graph per walk tick (no more than the walker's own per-tick work), and only while
    * the agent test bundle has the overlay on. A steady goal (a place, a door, a portal, a standing NPC) rebuilds nothing.
+   * `frame`: the landblock id the route is planned in (the snapshot carries it; see WalkRouteSnapshot.frame).
    */
-  observe(token: number, legs: ReadonlyArray<NavStep>, route: ReadonlyArray<WalkRouteStepLike>, goal: { x: number; y: number; z?: number } | null = null, goalIsPortal = false): void {
+  observe(token: number, legs: ReadonlyArray<NavStep>, route: ReadonlyArray<WalkRouteStepLike>, goal: { x: number; y: number; z?: number } | null = null, goalIsPortal = false, frame?: number): void {
     if (!this.on || token !== this.walkSeq || !this.live) return;
     const g = this.goal;
     const goalSame = goal === null ? g === null : g !== null && Math.abs(goal.x - g.x) < GOAL_SAME_M && Math.abs(goal.y - g.y) < GOAL_SAME_M;
     const wantPortal = goal !== null && goalIsPortal;
     const same = legs === this.legsRef && legs.length === this.legsLen && legs[0] === this.legsHead
       && route === this.routeRef && route.length === this.routeLen && route[0] === this.routeHead
-      && goalSame && wantPortal === (this.portal !== null);
+      && goalSame && wantPortal === (this.portal !== null) && frame === this.frame;
     if (same && !this.dirty) return;
     this.planRef = null;
     this.legsRef = legs; this.legsLen = legs.length; this.legsHead = legs[0];
     this.routeRef = route; this.routeLen = route.length; this.routeHead = route[0];
+    this.frame = frame;
     this.goal = goal ? pt(goal.x, goal.y, goal.z) : null;
     this.portal = wantPortal ? this.goal : null;
     this.dirty = true;
@@ -255,7 +265,7 @@ export class WalkRouteTracker {
     this.epochN++;
     if (this.live && this.planRef) { this.snap = this.buildPlan(this.planRef); return; }
     if (!this.live || !this.legsRef || !this.routeRef) {
-      this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [], aheadEnd: null };
+      this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [], aheadEnd: null, ...this.frameField() };
       return;
     }
     const segments: WalkRouteSegment[] = [];
@@ -307,8 +317,10 @@ export class WalkRouteTracker {
       const z = r.drop !== undefined && r.landing !== undefined ? r.landing : r.z;
       doorways.push({ x: r.x, y: r.y, z: z === undefined ? NaN : z, leap: r.leap !== undefined, drop: r.drop !== undefined });
     }
-    this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice(), aheadEnd };
+    this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice(), aheadEnd, ...this.frameField() };
   }
+
+  private frameField(): { frame?: number } { return this.frame === undefined ? {} : { frame: this.frame }; }
 
   private buildPlan(plan: RoutePlan): WalkRouteSnapshot {
     const segments: WalkRouteSegment[] = [];

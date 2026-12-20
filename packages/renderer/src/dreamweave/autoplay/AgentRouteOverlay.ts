@@ -69,7 +69,11 @@ export function agentRouteStartsOn(build: boolean, search: string): boolean {
 }
 
 /** What `update` needs about the view: Patrol's render context plus where the viewer's feet are in render axes (the walk's first stretch starts there). */
-export interface RouteViewCtx extends RouteRenderCtx { viewX: number; viewY: number; viewZ: number }
+export interface RouteViewCtx extends RouteRenderCtx {
+  viewX: number; viewY: number; viewZ: number;
+  /** The viewer's dungeon landblock id (0xXXYY0000), 0 or absent outdoors: a snapshot planned in this frame is drawn without the 0..192 m test (a dungeon's cells sit at negative local coordinates). */
+  lbId?: number;
+}
 
 export class AgentRouteOverlay {
   private readonly dotMesh: number;
@@ -82,6 +86,8 @@ export class AgentRouteOverlay {
   private px = 0; private py = 0; private pz = 0;
   /** The snapshot last laid out (a snapshot is a new object whenever the route changes; `update` still re-lays it, since the body moves). */
   private seen: WalkRouteSnapshot | null = null;
+  /** The snapshot being laid out was planned in the viewer's own dungeon landblock: `place` skips the 0..192 m test. */
+  private ownFrame = false;
 
   constructor(private readonly record: MarkerRecord) {
     const dot = flatRing(0, 0.18, 10), ring = flatRing(0.72, 1.0, 28);
@@ -108,6 +114,7 @@ export class AgentRouteOverlay {
   update(snap: WalkRouteSnapshot | null, ctx: RouteViewCtx): void {
     this.n = 0;
     this.seen = snap;
+    this.ownFrame = !!snap && !!ctx.inDungeon && snap.frame !== undefined && ctx.lbId !== undefined && ctx.lbId !== 0 && snap.frame === ctx.lbId;
     if (!snap || !snap.enabled) return;
     // The bench's rings come first and need no walk: the take-off ring, the target ring at the touchdown tolerance, a faint 1 m ring for scale, and the last few touchdowns.
     const bench = snap.bench;
@@ -176,7 +183,7 @@ export class AgentRouteOverlay {
   private place(ctx: RouteViewCtx, gx: number, gy: number, gz: number): boolean {
     let x = gx, z = gy;
     if (ctx.inDungeon) {
-      if (gx < ctx.lbX || gx >= ctx.lbX + LANDBLOCK_M || gy < ctx.lbY || gy >= ctx.lbY + LANDBLOCK_M) return false;
+      if (!this.ownFrame && (gx < ctx.lbX || gx >= ctx.lbX + LANDBLOCK_M || gy < ctx.lbY || gy >= ctx.lbY + LANDBLOCK_M)) return false;
       x = gx - ctx.lbX - ctx.offX; z = gy - ctx.lbY - ctx.offY;
     }
     let y = gz;
