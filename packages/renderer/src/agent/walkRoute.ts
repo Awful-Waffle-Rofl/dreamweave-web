@@ -13,6 +13,7 @@
  */
 import type { NavStep } from './navPlanner.js';
 import { GRAVITY, isDrop } from './jumpPlan.js';
+import type { RoutePlan } from './routePlan.js';
 
 export interface WalkRoutePoint { x: number; y: number; z: number }
 
@@ -84,6 +85,10 @@ export class WalkRouteTracker {
   private routeHead: WalkRouteStepLike | undefined;
   private portal: WalkRoutePoint | null = null;
   private goal: WalkRoutePoint | null = null;
+  private planRef: RoutePlan | null = null;
+  private planEpoch = -1;
+  private planDone = -1;
+  private planLen = -1;
   private dirty = true;
 
   get enabled(): boolean { return this.on; }
@@ -102,6 +107,7 @@ export class WalkRouteTracker {
     this.legsRef = null; this.legsLen = -1; this.legsHead = undefined;
     this.routeRef = null; this.routeLen = -1; this.routeHead = undefined;
     this.portal = null; this.goal = null;
+    this.planRef = null; this.planEpoch = -1; this.planDone = -1; this.planLen = -1;
     this.dirty = true;
     this.rebuild();
     return this.walkSeq;
@@ -111,7 +117,7 @@ export class WalkRouteTracker {
   end(token: number): void {
     if (token !== this.walkSeq || !this.live) return;
     this.live = false;
-    this.legsRef = null; this.routeRef = null;
+    this.legsRef = null; this.routeRef = null; this.planRef = null;
     this.dirty = true;
     this.rebuild();
   }
@@ -134,11 +140,29 @@ export class WalkRouteTracker {
     const same = legs === this.legsRef && legs.length === this.legsLen && legs[0] === this.legsHead
       && route === this.routeRef && route.length === this.routeLen && route[0] === this.routeHead
       && goalSame && wantPortal === (this.portal !== null);
-    if (same && !this.dirty) return;
+    if (same && !this.dirty && this.planRef === null) return;
+    this.planRef = null;
     this.legsRef = legs; this.legsLen = legs.length; this.legsHead = legs[0];
     this.routeRef = route; this.routeLen = route.length; this.routeHead = route[0];
     this.goal = goal ? pt(goal.x, goal.y, goal.z) : null;
     this.portal = wantPortal ? this.goal : null;
+    this.dirty = true;
+    this.rebuild();
+  }
+
+  /**
+   * Each walk tick (the planner's feed): the complete route plan. Walk legs become walk dots, door legs walk dots plus a doorway
+   * ring at the door, jump, drop and leap legs a jump arc; an unverified leg is drawn as `ahead` (the dim line). The window starts
+   * at `doneIdx` and is cut at WALK_ROUTE_MAX_AHEAD_M of line. A new `epoch`, a new `doneIdx` or a different leg count re-lays
+   * the snapshot out; the same plan seen again allocates nothing. A later `observe` takes over from the plan.
+   */
+  observePlan(token: number, plan: RoutePlan): void {
+    if (!this.on || token !== this.walkSeq || !this.live) return;
+    if (plan === this.planRef && plan.epoch === this.planEpoch && plan.doneIdx === this.planDone && plan.legs.length === this.planLen && !this.dirty) return;
+    this.planRef = plan; this.planEpoch = plan.epoch; this.planDone = plan.doneIdx; this.planLen = plan.legs.length;
+    this.legsRef = null; this.routeRef = null;
+    this.goal = pt(plan.target.x, plan.target.y, plan.target.z);
+    this.portal = null;
     this.dirty = true;
     this.rebuild();
   }
@@ -160,6 +184,7 @@ export class WalkRouteTracker {
     this.dirty = false;
     if (!this.on) { this.snap = OFF; return; }
     this.epochN++;
+    if (this.live && this.planRef) { this.snap = this.buildPlan(this.planRef); return; }
     if (!this.live || !this.legsRef || !this.routeRef) {
       this.snap = { enabled: true, active: this.live, epoch: this.epochN, segments: [], doorways: [], portals: this.portal ? [this.portal] : [], landings: this.live ? this.landings.slice() : [], aheadEnd: null };
       return;
@@ -214,5 +239,52 @@ export class WalkRouteTracker {
       doorways.push({ x: r.x, y: r.y, z: z === undefined ? NaN : z, leap: r.leap !== undefined, drop: r.drop !== undefined });
     }
     this.snap = { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: this.portal ? [this.portal] : [], landings: this.landings.slice(), aheadEnd };
+  }
+
+  private buildPlan(plan: RoutePlan): WalkRouteSnapshot {
+    const segments: WalkRouteSegment[] = [];
+    const doorways: WalkRouteDoorway[] = [];
+    let prev: WalkRoutePoint | null = null; // null: the body
+    let lineM = 0;
+    let aheadEnd: WalkRoutePoint | null = null;
+    /** Adds a walk stretch to `to`; returns false once the line is cut at the limit. */
+    const walkTo = (to: WalkRoutePoint, ahead: boolean): boolean => {
+      if (prev === null) { segments.push({ kind: 'walk', a: to, b: to, fromBody: true, ahead, lift: 0 }); prev = to; return true; }
+      const len = Math.hypot(to.x - prev.x, to.y - prev.y);
+      if (!(len > MIN_WALK_M)) return true;
+      if (lineM + len > WALK_ROUTE_MAX_AHEAD_M) {
+        const t = Math.max(0, (WALK_ROUTE_MAX_AHEAD_M - lineM) / len);
+        const end = { x: prev.x + (to.x - prev.x) * t, y: prev.y + (to.y - prev.y) * t, z: Number.isFinite(prev.z) && Number.isFinite(to.z) ? prev.z + (to.z - prev.z) * t : to.z };
+        segments.push({ kind: 'walk', a: prev, b: end, fromBody: false, ahead, lift: 0 });
+        aheadEnd = end;
+        return false;
+      }
+      segments.push({ kind: 'walk', a: prev, b: to, fromBody: false, ahead, lift: 0 });
+      lineM += len; prev = to;
+      return true;
+    };
+    const last = Math.min(plan.legs.length, Math.max(0, plan.doneIdx) + WALK_ROUTE_MAX_LEGS);
+    for (let i = Math.max(0, plan.doneIdx); i < last; i++) {
+      const leg = plan.legs[i];
+      const ahead = !leg.verified;
+      const from = pt(leg.from.x, leg.from.y, leg.from.z), to = pt(leg.to.x, leg.to.y, leg.to.z);
+      if (leg.kind === 'walk' || leg.kind === 'door') {
+        if (leg.path && leg.path.length > 0) {
+          for (const s of leg.path) if (!walkTo(pt(s.x, s.y, s.z), ahead)) return this.planSnap(segments, doorways, aheadEnd);
+        } else if (!walkTo(to, ahead)) return this.planSnap(segments, doorways, aheadEnd);
+        if (leg.kind === 'door') doorways.push({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2, z: (from.z + to.z) / 2, leap: false, drop: false });
+      } else {
+        if (!walkTo(from, ahead)) break;
+        const drop = leg.kind === 'drop' || (leg.kind !== 'leap' && isDrop(leg));
+        const flightS = leg.jump ? leg.jump.flight : drop ? Math.sqrt((2 * Math.max(0, leg.from.z - leg.to.z)) / GRAVITY) : 0.8;
+        segments.push({ kind: drop ? 'drop' : 'jump', a: from, b: to, fromBody: false, ahead, lift: liftOf(flightS) });
+        prev = to;
+      }
+    }
+    return this.planSnap(segments, doorways, aheadEnd);
+  }
+
+  private planSnap(segments: WalkRouteSegment[], doorways: WalkRouteDoorway[], aheadEnd: WalkRoutePoint | null): WalkRouteSnapshot {
+    return { enabled: true, active: true, epoch: this.epochN, segments, doorways, portals: [], landings: this.landings.slice(), aheadEnd };
   }
 }

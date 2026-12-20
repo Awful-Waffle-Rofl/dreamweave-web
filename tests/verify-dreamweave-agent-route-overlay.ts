@@ -13,6 +13,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { WALK_ROUTE_LANDINGS_KEPT, WALK_ROUTE_MAX_AHEAD_M, WalkRouteTracker, type WalkRouteSnapshot } from '../packages/renderer/src/agent/walkRoute.ts';
 import type { NavStep } from '../packages/renderer/src/agent/navPlanner.ts';
 import type { JumpSpec } from '../packages/renderer/src/agent/jumpPlan.ts';
+import type { PlanLeg, RoutePlan } from '../packages/renderer/src/agent/routePlan.ts';
 import {
   AgentRouteOverlay, ROUTE_ARC_DOTS, ROUTE_COLORS, ROUTE_DOT_SPACING_M, ROUTE_MAX_MARKS, RouteMark, agentRouteStartsOn, type RouteViewCtx,
 } from '../packages/renderer/src/dreamweave/autoplay/AgentRouteOverlay.ts';
@@ -576,5 +577,101 @@ describe('the route mirror never changes or ends a walk (a gap jumped on a fake 
     expect(o.countOf(RouteMark.LandedOk)).toBe(0);
     const land = seen!.landings[0];
     expect(Math.hypot(land.at.x - land.plan.x, land.at.y - land.plan.y)).toBeGreaterThan(1.5);
+  });
+});
+
+describe('WalkRouteTracker.observePlan (the planner feed)', () => {
+  const P = (x: number, y: number, z = 5) => ({ x, y, z });
+  const leg = (kind: PlanLeg['kind'], from: [number, number, number], to: [number, number, number], verified = true, extra: Partial<PlanLeg> = {}): PlanLeg =>
+    ({ kind, from: P(...from), to: P(...to), costS: 1, verified, ...extra });
+  const plan = (legs: PlanLeg[], epoch = 1, doneIdx = 0): RoutePlan => ({ epoch, target: { x: 100, y: 0 }, legs, totalS: 10, doneIdx });
+
+  it('maps legs to segments per kind: walk dots, door ring, jump arc, drop arc, leap arc', () => {
+    const { t, token } = started();
+    const jumpS = spec([10, 0, 5], [12, 0, 6], 0.6);
+    t.observePlan(token, plan([
+      leg('walk', [0, 0, 5], [10, 0, 5]),
+      leg('jump', [10, 0, 5], [12, 0, 6], true, { jump: jumpS }),
+      leg('door', [12, 0, 6], [14, 0, 6]),
+      leg('drop', [14, 0, 6], [16, 0, 2]),
+      leg('leap', [16, 0, 2], [22, 0, 2]),
+    ]));
+    const s = t.snapshot();
+    expect(s.segments.map((x) => x.kind)).toEqual(['walk', 'jump', 'walk', 'drop', 'walk', 'jump']);
+    expect(s.segments[0].fromBody).toBe(true);
+    expect(s.segments[1].lift).toBeGreaterThan(0);
+    expect(s.segments[1].a).toEqual(P(10, 0, 5));
+    expect(s.segments[1].b).toEqual(P(12, 0, 6));
+    expect(s.doorways).toHaveLength(1);
+    expect(s.doorways[0]).toMatchObject({ x: 13, y: 0, leap: false, drop: false });
+    expect(s.segments.every((x) => !x.ahead)).toBe(true);
+  });
+
+  it('a walk leg with a path draws a segment per path step', () => {
+    const { t, token } = started();
+    t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 10, 5], true, { path: [walkLeg(5, 0), walkLeg(10, 0), walkLeg(10, 10)] })]));
+    const s = t.snapshot();
+    expect(s.segments).toHaveLength(3);
+    expect(s.segments[2].b).toEqual(P(10, 10));
+  });
+
+  it('draws an unverified leg as ahead (the dim line) and a verified one as not', () => {
+    const { t, token } = started();
+    t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 0, 5], true), leg('walk', [10, 0, 5], [20, 0, 5], false)]));
+    expect(t.snapshot().segments.map((x) => x.ahead)).toEqual([false, true]);
+  });
+
+  it('draws from doneIdx on, leaving the passed legs out', () => {
+    const { t, token } = started();
+    const legs = [leg('walk', [0, 0, 5], [10, 0, 5]), leg('walk', [10, 0, 5], [20, 0, 5]), leg('walk', [20, 0, 5], [30, 0, 5])];
+    t.observePlan(token, plan(legs, 1, 0));
+    expect(t.snapshot().segments).toHaveLength(3);
+    t.observePlan(token, plan(legs, 1, 2));
+    const s = t.snapshot();
+    expect(s.segments).toHaveLength(1);
+    expect(s.segments[0].fromBody).toBe(true);
+    expect(s.segments[0].b).toEqual(P(30, 0));
+  });
+
+  it('cuts the line at WALK_ROUTE_MAX_AHEAD_M and marks where', () => {
+    const { t, token } = started();
+    const legs = [leg('walk', [0, 0, 5], [100, 0, 5]), leg('walk', [100, 0, 5], [200, 0, 5]), leg('walk', [200, 0, 5], [300, 0, 5])];
+    t.observePlan(token, plan(legs));
+    const s = t.snapshot();
+    expect(s.aheadEnd).not.toBeNull();
+    expect(s.aheadEnd!.x).toBeCloseTo(100 + (WALK_ROUTE_MAX_AHEAD_M - 100), 6);
+    expect(s.segments).toHaveLength(3); // body marker, the full first leg, the clipped second
+  });
+
+  it('allocates nothing for the same plan seen again; a new epoch re-lays out; a new doneIdx re-lays out', () => {
+    const { t, token } = started();
+    const p = plan([leg('walk', [0, 0, 5], [10, 0, 5]), leg('walk', [10, 0, 5], [20, 0, 5])], 1, 0);
+    t.observePlan(token, p);
+    const a = t.snapshot();
+    for (let i = 0; i < 5; i++) t.observePlan(token, p);
+    expect(t.snapshot()).toBe(a);
+    expect(t.snapshot().epoch).toBe(a.epoch);
+    t.observePlan(token, { ...p, epoch: 2, legs: [leg('walk', [0, 0, 5], [0, 30, 5])] });
+    const b = t.snapshot();
+    expect(b).not.toBe(a);
+    expect(b.epoch).toBeGreaterThan(a.epoch);
+    expect(b.segments).toHaveLength(1);
+    expect(b.segments[0].b).toEqual(P(0, 30));
+  });
+
+  it('is ignored when off or for a stale token, and observe takes over from a plan', () => {
+    const off = new WalkRouteTracker();
+    const tk = off.begin();
+    off.observePlan(tk, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
+    expect(off.snapshot().segments).toHaveLength(0);
+    const { t, token } = started();
+    t.observePlan(token + 99, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
+    expect(t.snapshot().segments).toHaveLength(0);
+    t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
+    expect(t.snapshot().segments).toHaveLength(1);
+    t.observe(token, [walkLeg(3, 0), walkLeg(3, 9)], [], null);
+    expect(t.snapshot().segments.map((x) => x.b.y)).toEqual([0, 9]);
+    t.end(token);
+    expect(t.snapshot().segments).toHaveLength(0);
   });
 });
