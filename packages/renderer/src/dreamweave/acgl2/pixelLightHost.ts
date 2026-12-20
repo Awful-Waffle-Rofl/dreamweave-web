@@ -2,14 +2,11 @@
  * The host half of acgl2's per-pixel lighting (the Ultra tier's F1a): WHEN it runs. acgl2 owns the lighting (shaders/pixelLight.ts, `FrameInput.pixelLight`); this file only reads the `pixelLight` effect once per
  * frame, before the frame input is built, and writes it into the pixelLight record (packages/world-geom/src/records/pixelLight.ts), which the frame input reads.
  *
- * The effect key is defined by the Ultra preset work (GfxSettings / contract); it is read through `PixelLightEffects` so this file compiles on a tree where the key is absent (it then reads false: nothing changes).
+ * The effect is on in the Ultra preset only (GfxSettings `ULTRA`); Classic..High never set it, so for them the record stays off and acgl2 never builds the per-pixel programs.
  */
 import { pixelLightRecord, type PixelLightRecord } from '@ac/world-geom/records/pixelLight.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
-
-/** The slice of the effects table this host reads. */
-export interface PixelLightEffects { pixelLight?: boolean }
 
 export interface PixelLightHostOptions {
   /** The record the hook writes (tests inject their own). Default: the shared one the frame input reads. */
@@ -25,7 +22,7 @@ export class PixelLightHost {
 
   /** The frame hook's `before`: write this frame's switch. */
   frame(ctx: Pick<GfxFrameContext, 'effects'>): void {
-    this.record.on = (ctx.effects as PixelLightEffects).pixelLight === true;
+    this.record.on = ctx.effects.pixelLight === true;
   }
 
   /** The frame hook's `after`: the frame is spent. */

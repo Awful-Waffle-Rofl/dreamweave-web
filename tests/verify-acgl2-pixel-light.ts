@@ -406,7 +406,7 @@ describe('the host: the effect reaches FrameInput.pixelLight', () => {
     const h = new PixelLightHost({ record });
     h.frame(ctx({ pixelLight: true })); expect(record.on).toBe(true);
     h.frame(ctx({ pixelLight: false })); expect(record.on).toBe(false);
-    h.frame(ctx({})); expect(record.on).toBe(false); // a tree without the Ultra preset: the key is absent
+    h.frame(ctx({})); expect(record.on).toBe(false); // a partial effects table (a test double): the key is absent
     h.frame(ctx({ pixelLight: true })); h.endFrame(); expect(record.on).toBe(false);
   });
   it('a dungeon does not switch it off (the cell lights per fragment under it), unlike the hemisphere tint', () => {
@@ -424,7 +424,7 @@ describe('the host: the effect reaches FrameInput.pixelLight', () => {
   it('the real install: GFX_FEATURES carries the installer, and a frame with effects.pixelLight on writes the record during the draw and clears it after', () => {
     expect(GFX_FEATURES).toContain(installPixelLight);
     const host = { frameHook: null, frameShed: null } as GfxSceneHost;
-    const effects = { ...NO_EFFECTS, pixelLight: true } as typeof NO_EFFECTS;
+    const effects = { ...NO_EFFECTS, pixelLight: true };
     const state: GfxState = { chosen: 'low', active: 'low', effects, chosenEffects: effects };
     const controller: GfxController = { get: () => state, subscribe: () => () => {}, setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false };
     const bag: Record<string, unknown> = {};
