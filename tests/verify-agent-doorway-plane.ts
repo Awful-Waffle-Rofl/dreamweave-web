@@ -353,7 +353,7 @@ describe('the door look-ahead\'s limits', () => {
     host.wall = (x) => x > 41.5 && x < 42.5;
     host.objs.get(GOAL)!.x = 60;
     host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 56, y: 40, z: 94 }, to]) as typeof host.route;
-    door(BEHIND, 46, 40);
+    door(BEHIND, 43.6, 40);
     void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
     for (let k = 0; k < 120; k++) run(api, host, 100);
     expect(uses(BEHIND)).toBe(0);
