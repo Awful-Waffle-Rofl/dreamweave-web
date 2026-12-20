@@ -30,7 +30,7 @@
  */
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 import type { ShardControl, ShardResult } from './shard-control.ts';
-import type { AgentPort } from './runner-core.ts';
+import type { AgentPort, TravelGoal } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
@@ -958,8 +958,37 @@ class Attempt implements AttemptApi {
     return pick;
   }
 
+  /**
+   * The next action's own place, for a `navto set` + `travel` pair that carries an `arriveIn` set: when the pair right after it is a `navto npc` + `travel` whose target has a baked
+   * spawn (the playbook's `spawns`, realm 0) inside that set, the trip goes straight there as one route instead of to the server's own spot in the set (which can be a loft off the
+   * way) and then, from wherever it stopped, to the spawn. The nearest such spawn to the body (the first when the body cannot be read). Null when the pair is not followed by one,
+   * the run has no `spawns`, the guide's realm is not 0, or no spawn lies in the set: the trip is then unchanged.
+   */
+  private async nextTargetGoal(step: PlannedStep, i: number, navto: string, travel: TravelAction): Promise<TravelGoal | null> {
+    if (!/^navto set /.test(navto) || travel.arriveIn === undefined || travel.arriveIn.length === 0 || this.o.spawns === undefined) return null;
+    const nextNavto = step.actions[i + 2];
+    const nextTravel = step.actions[i + 3];
+    if (nextNavto === undefined || nextNavto.kind !== 'shard' || nextTravel === undefined || !isTravel(nextTravel)) return null;
+    const wcids = navtoNpcWcids(nextNavto.verb);
+    if (wcids === null || !realmAllowsSpawnWalk(this.o.guideRealm?.(this.plan.guideId))) return null;
+    const inSet = new Set(travel.arriveIn);
+    const cands: CellPoint[] = [];
+    for (const w of wcids) for (const sp of this.o.spawns[String(w)] ?? []) {
+      if (sp.realm !== 0) continue;
+      const point = spawnPoint(sp);
+      if (inSet.has(point.cell >>> 16)) cands.push(point);
+    }
+    if (cands.length === 0) return null;
+    let body: CellPoint | null = null;
+    try { body = this.ports.agent.bodyAt === undefined ? null : await this.ports.agent.bodyAt(); } catch (e) {
+      if (DAEMON_LOSS.test(e instanceof Error ? e.message : String(e))) throw new AbortBatch('env', `lost the agent daemon or page: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
+    }
+    const best = body === null ? cands[0] : [...cands].sort((p, q) => straightM(body!, p) - straightM(body!, q))[0];
+    return { cell: best.cell, x: best.x, y: best.y, z: best.z };
+  }
+
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
-  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>(), tryBaked = true): Promise<void> {
+  private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>(), tryBaked = true, goal: TravelGoal | null = null): Promise<void> {
     if (tryBaked && navto !== null && await this.bakedWalk(navto, a, label, rec, leverPasses)) return;
     this.walkedSpawn = null; // the trip below is the server's route: no spawn is known to have been walked to
     const t0 = this.now();
@@ -980,7 +1009,8 @@ class Attempt implements AttemptApi {
     }
     let elapsedMs = 0;
     if (reason === null) {
-      const r = await this.fallibleAgentCall(() => this.ports.agent.travel(a.timeoutMs, ...(a.arriveIn !== undefined ? [a.arriveIn] : [])));
+      if (goal !== null) this.note(rec, `trip goal: the next action's own place, cell 0x${(goal.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')} (the route's last walk goes there, not to the server's spot)`);
+      const r = await this.fallibleAgentCall(() => goal !== null ? this.ports.agent.travel(a.timeoutMs, a.arriveIn, goal) : this.ports.agent.travel(a.timeoutMs, ...(a.arriveIn !== undefined ? [a.arriveIn] : [])));
       elapsedMs = ('elapsedMs' in r ? r.elapsedMs : undefined) ?? this.now() - t0;
       if (r.ok) {
         (rec.travel ??= []).push({ outcome: 'arrived', reason: null, fallbackUsed: false, elapsedMs });
@@ -989,7 +1019,7 @@ class Attempt implements AttemptApi {
       }
       // The trip ended stuck at a door only a lever opens (strict, with the playbook's map): work it, then send the route again; not a failed travel.
       const stop = 'blocker' in r ? r.blocker : undefined;
-      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses, false); }
+      if (this.leverApplies(stop)) { await this.leverStop(stop!, label, rec, leverPasses); return this.doTravel(navto, a, label, rec, leverPasses, false, goal); }
       reason = 'reason' in r && r.reason !== undefined && r.reason !== null ? r.reason : 'error';
       detail = r.text.slice(0, 200);
     }
@@ -1202,7 +1232,7 @@ class Attempt implements AttemptApi {
       if (a.kind === 'shard') {
         // A `navto` the plan put right before a `travel` is that travel's first half: its ERR is a travel failure (the fallback runs), not a step failure.
         const nx = step.actions[i + 1];
-        if (a.verb.startsWith('navto ') && nx !== undefined && isTravel(nx)) { await this.doTravel(a.verb, nx, step.id, rec); i++; continue; }
+        if (a.verb.startsWith('navto ') && nx !== undefined && isTravel(nx)) { await this.doTravel(a.verb, nx, step.id, rec, undefined, true, await this.nextTargetGoal(step, i, a.verb, nx)); i++; continue; }
         await this.runShard(a, step.id, rec);
         continue;
       }

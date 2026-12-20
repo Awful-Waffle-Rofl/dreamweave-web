@@ -28,10 +28,10 @@
  * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
  * tools/. The host (travelHost.ts) is the only part that reaches the headless agent runtime.
  */
-import { NavClearReason, NavStepKind } from '../nav/navWire.js';
+import { NavClearReason, NavStepKind, type NavStep } from '../nav/navWire.js';
 import type { NavState } from '../nav/navStore.js';
 import {
-  decideFollow, distanceTo, stepKey,
+  decideFollow, distanceTo, stepKey, stepPoint,
   type FollowAction, type FollowActionKind, type FollowLast, type FollowMe, type FollowResult, type TravelFailReason,
 } from '../nav/navFollow.js';
 
@@ -113,6 +113,9 @@ export const START_GAP_MS = 250;
 /** How often a confirm-wait looks again (the wait is also woken by every store change). */
 export const CONFIRM_POLL_MS = 250;
 
+/** A place a trip is for: a full cell id and the point in it (landblock-local metres). */
+export interface TripGoal { cell: number; x: number; y: number; z: number; within?: number }
+
 /** What a caller says about one trip. */
 export interface TripOptions {
   /** The caller cancels the trip this many ms after it begins: an action asks `remainingMs()` for the lesser of its own deadline and this. */
@@ -124,6 +127,13 @@ export interface TripOptions {
    * the landblock edge it crosses on the way. A portal, recall, gem or talk step that lands inside the set still ends the trip there.
    */
   arriveIn?: readonly number[];
+  /**
+   * The trip's own exact target (the next action's place, say), in place of the one the server's route ends at: the route's LAST step, when it is a walk, goes to
+   * this cell and point instead of the server's, as one walk with no stop at the landblock edge on the way. The trip is `arrived` when that walk arrives, not when the
+   * server clears the route (the server's own goal can be a spot well off the way). Portal, recall, gem and talk steps are done as the route says, and a route that
+   * does not end in a walk is unchanged. `within` (metres, default 3) is how close counts.
+   */
+  goal?: TripGoal;
 }
 
 export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
@@ -204,6 +214,10 @@ export class TravelController {
   private justJumped = false;
   /** The held route's step to walk is its last and a walk to a known cell and point (see isKnownTargetWalk): the trip's exact target. */
   private targetWalk = false;
+  /** TripOptions.goal of the running trip, or null. */
+  private goal: TripGoal | null = null;
+  /** The step being acted on is the goal walk: the server's Cleared(Arrived) (its own goal reached on the way) does not stop it. */
+  private goalWalking = false;
   private readonly limits: TravelLimits;
   /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
   private progressAt = 0;
@@ -282,6 +296,9 @@ export class TravelController {
     this.inSetAt = null;
     this.justJumped = false;
     this.targetWalk = false;
+    this.goalWalking = false;
+    const g = trip.goal;
+    this.goal = g !== undefined && [g.cell, g.x, g.y, g.z].every((n) => Number.isFinite(n)) && g.cell > 0 ? g : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -316,7 +333,14 @@ export class TravelController {
    */
   private isKnownTargetWalk(steps: readonly { kind: NavStepKind; cell: number }[], step: number): boolean {
     const s = steps[step];
-    return s !== undefined && step === steps.length - 1 && s.kind === NavStepKind.Walk && s.cell !== 0;
+    return s !== undefined && step === steps.length - 1 && s.kind === NavStepKind.Walk && (s.cell !== 0 || this.goal !== null);
+  }
+
+  /** The route's last walk step as a walk to the trip's own goal (TripOptions.goal). */
+  private goalWalkAction(w: WalkAction, goal: TripGoal): WalkAction {
+    const point = stepPoint({ cell: goal.cell, x: goal.x, y: goal.y, z: goal.z } as NavStep);
+    const me = this.deps.host.position();
+    return { ...w, label: 'Walk to the trip goal', point, cell: goal.cell, within: goal.within ?? 3, indoor: (goal.cell & 0xffff) >= 0x100, elevated: false, distanceM: me ? distanceTo(me, point) : w.distanceM };
   }
 
   /** The landblock the character stands in when it is one of the trip's `arriveIn` set, else null. */
@@ -341,7 +365,9 @@ export class TravelController {
     if (f && !f.why) {
       const st = this.deps.store.state;
       // A replan in flight (Pending) does not stop the step being walked; a different step, a Cleared or an empty store does.
-      if (st.kind !== 'pending' && stepKey(st) !== f.key) f.trip('superseded');
+      // The goal walk goes on when the server clears the route as arrived (its own goal reached on the way): the trip's goal is elsewhere.
+      const serverArrived = this.goalWalking && st.kind === 'cleared' && st.reason === NavClearReason.Arrived;
+      if (st.kind !== 'pending' && !serverArrived && stepKey(st) !== f.key) f.trip('superseded');
     }
     this.wake?.();
   };
@@ -440,6 +466,12 @@ export class TravelController {
         const groundZ = this.deps.host.groundZ;
         action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}) });
       }
+      // The trip's own goal replaces the server's end: the route's last walk step walks there.
+      this.goalWalking = false;
+      if (this.goal !== null && action.kind === 'walk' && state.kind === 'route' && action.step === state.steps.length - 1) {
+        action = this.goalWalkAction(action, this.goal);
+        this.goalWalking = true;
+      }
 
       switch (action.kind) {
         case 'done': throw this.arrived();
@@ -465,6 +497,12 @@ export class TravelController {
           const res = await this.execute(action, key);
           // Even when the server moved the route on under the step ('superseded'): that is how a landing portal is usually seen.
           this.justJumped = action.kind !== 'walk';
+          // The goal walk got there: the trip's own target is reached, whatever the server's route still says.
+          if (this.goalWalking && typeof res === 'object' && res.result === 'ok') {
+            this.goalWalking = false;
+            try { this.deps.stopRoute?.(); } catch { /* best effort */ }
+            throw new Finish(this.outcome('arrived', null, 'arrived at the trip goal', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+          }
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);

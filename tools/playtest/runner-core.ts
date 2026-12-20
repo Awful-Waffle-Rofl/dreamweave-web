@@ -30,6 +30,9 @@ export interface BuildIdentity {
 /** AgentPort.loot's options as ONE object (F13 adds `unlock`); the page's `loot` takes the same fields. */
 export interface LootPortOptions { max?: number; expectItem?: boolean; unlock?: boolean }
 
+/** A place the next action walks to (the full cell id and the landblock-local point): the trip's route ends there instead of at the server's own spot. */
+export interface TravelGoal { cell: number; x: number; y: number; z: number }
+
 export interface AgentPort {
   /** `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`). */
   walkTo(target: string): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
@@ -42,8 +45,9 @@ export interface AgentPort {
   /**
    * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
    * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them. `arriveIn` (landblock ids): the trip is done as soon as the body stands in one.
+   * `goal`: the next action's own place (see `TravelGoal`): the route's last walk goes there, as one walk, instead of to the server's spot.
    */
-  travel(timeoutMs: number, arriveIn?: number[]): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
+  travel(timeoutMs: number, arriveIn?: number[], goal?: TravelGoal): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
   /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
   pickUp(item: string): Promise<{ ok: boolean; text: string }>;
   /**

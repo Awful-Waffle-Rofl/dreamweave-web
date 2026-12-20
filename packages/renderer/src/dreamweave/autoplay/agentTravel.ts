@@ -63,6 +63,8 @@ export interface AgentTravelOptions {
    * instead of walking on to the server's spot (travelController.ts TripOptions.arriveIn). Non-numbers are dropped.
    */
   arriveIn?: number[];
+  /** The trip's own exact target (travelController.ts TripOptions.goal): the route's last walk goes there instead of to the server's spot. Dropped unless a cell and three finite numbers. */
+  goal?: { cell: number; x: number; y: number; z: number };
 }
 
 export interface AgentTravelDeps {
@@ -231,7 +233,9 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
     let final: TravelOutcome | null = null;
     try {
       const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
-      const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}) });
+      const g = opts.goal;
+      const goal = g !== undefined && g !== null && [g.cell, g.x, g.y, g.z].every((n) => typeof n === 'number' && Number.isFinite(n)) && g.cell > 0 ? { cell: g.cell, x: g.x, y: g.y, z: g.z } : null;
+      const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}) });
       // The budget's own cancel reads `cancelled`; say what it was.
       final = expired && out.result === 'failed' && out.reason === 'cancelled' ? { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` } : out;
       return final;

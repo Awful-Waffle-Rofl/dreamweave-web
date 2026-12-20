@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
-import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
+import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, stepPoint, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
   ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, PROGRESS_POLL_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
 } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
@@ -1207,5 +1207,94 @@ describe('travel controller: a failure after the body entered the set ends the t
     t.store.apply(snap([WALK_NO_CELL], 0, 5));
     await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stopped' });
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------ TripOptions.goal: the next action's own place
+
+describe('travel controller: a trip goal replaces the server\'s end', () => {
+  const SET = [0xdf61];
+  const OUT = 0xdf60;
+  const IN = 0xdf61;
+  /** The server's end: a loft off a side ramp (live run 9). */
+  const LOFT: NavStep = { ...WALK, cell: 0xdf61010f, x: 79.76, y: 33.35, z: 26.36, label: 'Walk to the loft' };
+  /** The next action's place: the baked spawn, in the same landblock, 20+ m from the loft. */
+  const GOAL = { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 };
+  const goalPoint = stepPoint({ ...WALK, cell: GOAL.cell, x: GOAL.x, y: GOAL.y, z: GOAL.z });
+  const loftPoint = stepPoint(LOFT);
+
+  it('run 9: the body walks to the goal, one walk, never to the server\'s point; crossing the set edge and the server\'s own Arrived on the way do not end or reset it', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([LOFT], 0));
+    const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await t.tick();
+    expect(t.log).toEqual(['walk@0']);
+    expect(t.calls[0]!.point).toEqual(goalPoint);
+    expect(t.calls[0]!.point).not.toEqual(loftPoint);
+    t.where.lb = IN; // the arch: in the set, far from the goal
+    await t.tick(6 * PROGRESS_POLL_MS);
+    expect(trip.out).toBeNull();
+    t.store.apply(cleared(NavClearReason.Arrived)); // the server's own 10 m goal reached on the way
+    await t.tick(100);
+    expect(trip.out).toBeNull();
+    expect(t.calls[0]!.ctl.alive()).toBe(true); // the same walk is still going
+    expect(t.log).toEqual(['walk@0']); // a single planned walk, no reset
+    expect(t.stops).toHaveLength(0);
+    t.calls[0]!.resolve({ result: 'ok', message: 'arrived' });
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'arrived at the trip goal' });
+    expect(t.log).toEqual(['walk@0', 'halt']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('no goal: the same route walks to the server\'s point (control)', async () => {
+    const t = setup();
+    t.where.lb = OUT;
+    t.store.apply(snap([LOFT], 0));
+    track(t.controller.follow({ arriveIn: SET }));
+    await t.tick();
+    expect(t.calls[0]!.point).toEqual(loftPoint);
+  });
+
+  it('a goal on a route that ends in a portal changes nothing: the portal runs, and a landing in the set ends the trip as today', async () => {
+    const t = setup();
+    t.where.lb = 0x0007;
+    t.store.apply(snap([PORTAL, LOFT], 0, 0));
+    const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0']);
+    t.where.lb = IN;
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, LOFT], 1, 0));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
+    expect(t.log).toEqual(['usePortal@0', 'halt']);
+  });
+
+  it('a goal on a route with portal then walk, the portal landing OUTSIDE the set: the walk goes to the goal', async () => {
+    const t = setup();
+    t.where.lb = 0x0007;
+    t.store.apply(snap([PORTAL, LOFT], 0, 0));
+    track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await t.tick();
+    t.where.lb = OUT;
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, LOFT], 1, 0));
+    await t.tick();
+    expect(t.log).toEqual(['usePortal@0', 'walk@1']);
+    expect(t.calls[1]!.point).toEqual(goalPoint);
+  });
+
+  it('a goal walk that fails inside the set still ends arrived inside the set (the floor)', async () => {
+    // The walk stalls with the body standing in the set.
+    const stall = setup();
+    stall.where.lb = OUT;
+    stall.store.apply(snap([LOFT], 0));
+    const trip = track(stall.controller.follow({ arriveIn: SET, goal: GOAL }));
+    await stall.tick();
+    stall.where.lb = IN;
+    await stall.tick(DEFAULT_TRAVEL_LIMITS.progressMs + 5 * PROGRESS_POLL_MS);
+    expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
   });
 });
