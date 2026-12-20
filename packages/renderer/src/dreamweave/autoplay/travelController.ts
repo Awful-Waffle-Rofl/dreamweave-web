@@ -28,7 +28,7 @@
  * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
  * tools/. The host (travelHost.ts) is the only part that reaches the headless agent runtime.
  */
-import { NavClearReason } from '../nav/navWire.js';
+import { NavClearReason, NavStepKind } from '../nav/navWire.js';
 import type { NavState } from '../nav/navStore.js';
 import {
   decideFollow, distanceTo, stepKey,
@@ -120,6 +120,8 @@ export interface TripOptions {
   /**
    * Landblock ids the trip is FOR (an "enter an area" step): the trip is `arrived` as soon as the character stands in a cell of one of them, after a portal step
    * or part of the way through a walk step, instead of walking on to the spot the server's route ends at. Needs the host's `landblock()`.
+   * Only for a trip with NO exact target: a route that ends in a walk to a known cell and point (a step with a cell) arrives at that point, never at
+   * the landblock edge it crosses on the way. A portal, recall, gem or talk step that lands inside the set still ends the trip there.
    */
   arriveIn?: readonly number[];
 }
@@ -198,6 +200,10 @@ export class TravelController {
   private arriveIn: ReadonlySet<number> | null = null;
   /** The landblock the character was found in when the trip ended inside the set. */
   private inSetAt: number | null = null;
+  /** A portal, recall, gem or talk step has just ended and the loop has not yet looked at where it landed (that look may end an `arriveIn` trip even before a known-target walk). */
+  private justJumped = false;
+  /** The held route's step to walk is its last and a walk to a known cell and point (see isKnownTargetWalk): the trip's exact target. */
+  private targetWalk = false;
   private readonly limits: TravelLimits;
   /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
   private progressAt = 0;
@@ -274,6 +280,8 @@ export class TravelController {
     this.tripEndsAt = trip.budgetMs !== undefined && trip.budgetMs > 0 ? this.t0 + trip.budgetMs : null;
     this.arriveIn = trip.arriveIn !== undefined && trip.arriveIn.length > 0 ? new Set(trip.arriveIn) : null;
     this.inSetAt = null;
+    this.justJumped = false;
+    this.targetWalk = false;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
 
@@ -290,6 +298,15 @@ export class TravelController {
 
   private arrived(): Finish {
     return new Finish(this.outcome('arrived', null, 'arrived', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+  }
+
+  /**
+   * True when `step` of the held route is its last step and a walk to a known cell and point: the trip's exact target. A walk that crosses the landblock
+   * seam on its way there has not arrived (the 2026-12-20 Castle walk ended at the entry arch, 20 m short of its room, and the next step planned afresh).
+   */
+  private isKnownTargetWalk(steps: readonly { kind: NavStepKind; cell: number }[], step: number): boolean {
+    const s = steps[step];
+    return s !== undefined && step === steps.length - 1 && s.kind === NavStepKind.Walk && s.cell !== 0;
   }
 
   /** The landblock the character stands in when it is one of the trip's `arriveIn` set, else null. */
@@ -379,9 +396,13 @@ export class TravelController {
       if (this.cancelled) throw this.fail('cancelled', 'cancelled');
       if (now() - this.t0 >= this.limits.routeMs) throw this.fail('timeout', `the trip took longer than ${Math.round(this.limits.routeMs / 1000)} s`);
       // An `arriveIn` trip is done the moment the character stands in its set (a portal landed there, or a walk entered it): before the next step is decided.
-      const inSet = this.insideSet();
-      if (inSet !== null) throw this.arrivedInSet(inSet);
+      // Not while the step to walk is the route's last, a walk to a known cell and point (that trip arrives at the point), unless a jump has just landed the body in the set.
       const state = store.state;
+      // The latch follows the held route (this trip's indicator) and stays put through the Cleared that ends it, so the server's Arrived is not pre-empted by the set.
+      if (state.kind === 'route' && (indicator === null || state.indicator === indicator)) this.targetWalk = this.isKnownTargetWalk(state.steps, state.current);
+      const inSet = this.insideSet();
+      if (inSet !== null && (!this.targetWalk || this.justJumped)) throw this.arrivedInSet(inSet);
+      this.justJumped = false;
       if (state.kind === 'route') {
         this.total = state.steps.length;
         this.lastCurrent = state.current;
@@ -433,6 +454,8 @@ export class TravelController {
           planWaitSince = null;
           const key = stepKey(state)!;
           const res = await this.execute(action, key);
+          // Even when the server moved the route on under the step ('superseded'): that is how a landing portal is usually seen.
+          this.justJumped = action.kind !== 'walk';
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);
@@ -472,7 +495,8 @@ export class TravelController {
     const watch = (): void => {
       if (f.why) return;
       // An `arriveIn` trip ends when a step takes the character into its set, even part of the way through a walk.
-      const lb = this.insideSet();
+      // A walk to the route's known target does not end at the set's edge: it goes on to the point.
+      const lb = action.kind === 'walk' && action.cell !== undefined && action.cell !== 0 && this.total !== null && action.step === this.total - 1 ? null : this.insideSet();
       if (lb !== null) { this.inSetAt = lb; f.trip('inset'); return; }
       this.sampleProgress(action);
       const quiet = this.deps.now() - this.progressAt;
