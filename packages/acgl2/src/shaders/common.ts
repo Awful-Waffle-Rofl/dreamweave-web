@@ -211,6 +211,8 @@ export interface ShaderParams {
   linearLight?: boolean;
   /** The V4 detail-fade variant of the mesh and cell programs (shaders/index.ts `fadeProgramSources`): masks the surface slot and runs `detailFadeDiscard`. Unset: today's program text, exactly. */
   fade?: boolean;
+  /** F1a (the Ultra `pixelLight` effect, shaders/pixelLight.ts): the `land`, `mesh` and `cell` programs light per fragment. Absent or false: today's program text, byte for byte. The host turns it on by `FrameInput.pixelLight`; `Acgl2` rebuilds its programs when it changes. */
+  pixelLight?: boolean;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
