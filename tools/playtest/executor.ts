@@ -1412,7 +1412,7 @@ class Attempt implements AttemptApi {
     // Creatures holding the body off the target (owner ruling 2026-12: a creature is never a route blocker, it is fought and killed, sleeping or not). When the target is selected
     // and nothing has moved for FIGHT_HELD_MS, the clearable creatures between the body and the target are fought one by one, nearest first: Auto Fight is re-aimed at each
     // (the same `questTarget` the fight starts with), then back at the target. Their deaths are not the quest creature's kills (KillTally.setAside) and their corpses are not
-    // its corpses (a blocker's corpse has its own name; a namesake's is kept out of the tally while aside). Capped by count and time, each blocker by its own no-progress clock.
+    // its corpses (a blocker's corpse has its own name, since a creature of the target's own name is never picked: pickBlockers). Capped by count and time, each blocker by its own no-progress clock.
     interface Clearing { blocker: Blocker; clock: BlockerClock }
     let lastEngaged = this.now();
     let clearing: Clearing | null = null;
