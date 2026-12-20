@@ -300,7 +300,7 @@ describe('the door look-ahead\'s limits', () => {
     host = new FakeHost();
     api = new AgentApi(host);
     lines = [];
-    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
+    vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(`x${host.me.x.toFixed(1)} ${String(m)}`); });
     host.me.cell = ROOM; host.me.x = 20; host.me.y = 40;
     host.add({ guid: GOAL, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 160, y: 40 });
     host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 150, y: 40, z: 94 }, to]) as typeof host.route;
@@ -358,6 +358,19 @@ describe('the door look-ahead\'s limits', () => {
     for (let k = 0; k < 120; k++) run(api, host, 100);
     expect(uses(BEHIND)).toBe(0);
     expect(lines.filter((l) => /going to open|closed door/.test(l)), lines.join('\n')).toEqual([]);
+  });
+
+  it('a door in the lane that the straight probe cannot reach (a pillar between, off the run) is not looked for until the way to it is clear', () => {
+    host.wall = (x, y) => x > 42.2 && x < 42.4 && y > 40.05 && y < 41.2;
+    host.objs.get(GOAL)!.x = 60;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 56, y: 40, z: 94 }, to]) as typeof host.route;
+    door(BEHIND, 45, 40.7); // 0.7 m off the run: in the lane
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 150; k++) run(api, host, 100);
+    const chose = lines.filter((l) => /going to open Door/.test(l));
+    // Looked for once the body is past the pillar (clear straight way), never while it stood in the pillar's lee.
+    expect(chose.length, lines.join('\n')).toBeGreaterThan(0);
+    for (const l of chose) expect(Number(/^x([\d.]+) /.exec(l)![1]), l).toBeGreaterThan(42.6);
   });
 
   it('the shut doors are listed about twice a second, not every tick', () => {
