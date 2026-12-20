@@ -222,9 +222,64 @@ function main(): unknown {
     }
   }
 
+  // ---- U1: Ultra's linear light on this real driver. Every program of the linear family (standard, multi, fade, sway, water, water level 2, and the post grade) links; a lit part drawn with the retail
+  // light sum (ambient 0.5, a display-domain factor) gives the SAME display pixel under linear light as under High (the calibration claim: decode(texel) * decode(light) = decode(texel * light));
+  // the same frame with a linear target (outputSrgb false) holds the decoded value; and turning linear light off again restores the High pixel exactly (the colour arrays go back to RGBA8).
+  {
+    const P = { partsPerRow: partsPerRow(a.caps), surfacesPerRow: surfacesPerRow(a.caps), linearLight: true };
+    const families: Array<[string, ReturnType<typeof programSources>]> = [
+      ['standard', programSources(P)], ['multi', multiProgramSources(P)], ['fade', fadeProgramSources(P, true, true)],
+      ['sway', swayProgramSources(P, { single: true, multi: true, fadeSingle: true, fadeMulti: true })], ['water', waterProgramSources(P)], ['water level 2', waterLevel2ProgramSources(P)],
+    ];
+    for (const [name, src] of families) {
+      const set = new ProgramSet(gl, a.caps, src);
+      const f = set.finish();
+      set.dispose();
+      results.push({ name: `linear light: the ${name} programs link on this driver`, samples: [], ok: f === null, note: f ?? `${src.length} programs` });
+    }
+    let gradeLinked = true; let gradeNote = '';
+    try { gl.deleteProgram(compilePostProgram(gl, GRADE_LINEAR_FRAGMENT)); } catch (err) { gradeLinked = false; gradeNote = err instanceof Error ? err.message : String(err); }
+    results.push({ name: 'linear light: the linear grade program links on this driver', samples: [], ok: gradeLinked, note: gradeNote });
+    e.err('linear light: program families');
+
+    const lit = { ambient: [0.5, 0.5, 0.5] };
+    frame(lit); const highBuf = draw(rows3);
+    results.push({ name: 'linear light: control - the High reference frame is not blank (every part reads above 20 in some channel, so the pixel comparisons below are not black against black)', samples: [], ok: [0, 1, 2].every((part) => { const [x, y] = centre(part); return px(highBuf, x, y).some((v) => v > 20); }), note: [0, 1, 2].map((part) => { const [x, y] = centre(part); return px(highBuf, x, y).join(','); }).join(' | ') });
+    a.setLinearLight(true);
+    const lin = a.finishPrograms();
+    results.push({ name: 'linear light: the standard programs relink after the switch (state)', samples: [], ok: lin === null && a.linearLight, note: lin ?? '' });
+    frame(lit); const ultraBuf = draw(rows3);
+    check('linear light: the display pixel of a lit part under linear light equals the High pixel (calibration: a straight swap of colour space)', ultraBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }));
+    frame({ ...lit, outputSrgb: false }); const linBuf = draw(rows3);
+    check('linear light: a linear target (outputSrgb false) holds the decoded colour', linBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y).map((v) => Math.round(srgbToLinear(v / 255) * 255)) }; }));
+    results.push({ name: 'linear light: control - the linear target is darker than the display one (the check above can fail)', samples: [], ok: [0, 1, 2].some((part) => { const [x, y] = centre(part); return px(linBuf, x, y).some((v, i) => v + 20 < px(ultraBuf, x, y)[i]); }) });
+    a.setLinearLight(false);
+    const back = a.finishPrograms();
+    frame(lit); const backBuf = draw(rows3);
+    check('linear light: switched off again, the High pixel is restored (the arrays are RGBA8 once more)', backBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }), back ?? undefined);
+    e.err('linear light: frames');
+
+    // The gl_DrawID programs under linear light (a browser with WEBGL_multi_draw and ?acgl2exec=multidraw): built once from the already rewritten list, the frame equals the High pixel.
+    if (a.caps.multiDraw != null) {
+      a.setLinearLight(true);
+      a.setExecutorOptions({ coalesce: false, multidraw: true });
+      const mdFail = a.finishPrograms();
+      frame(lit); const mdBuf = draw(rows3);
+      check('linear light with multidraw on: the gl_DrawID programs link and draw the High pixel', mdBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }), mdFail ?? undefined);
+      a.setLinearLight(false);
+      a.setExecutorOptions({ coalesce: false, multidraw: false });
+      a.finishPrograms();
+      e.err('linear light: multidraw');
+    }
+    // Put the instance back as the scenarios below expect it: the late program sets were dropped with the switch, so link the fade and sway variants again (as at the top).
+    const refade = a.linkFadeProgramsNow(a.caps.multiDraw != null), resway = a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
+    results.push({ name: 'linear light: after the round trip the fade and sway variants link again', samples: [], ok: !refade && !resway, note: refade ?? resway ?? undefined });
+  }
+
   // 0. texture scroll (A4.8): a part whose scroll flag is set samples its surface at uv + velocity * Frame time. The ramp texture's red grows with u and its green with v (8 texels,
   //    red = 256 u, green = 256 v between texel centres), the triangle's uv at part 1's centre pixel is about (0.5, 0.25), so velocity (+0.25, +0.125) at time 1 must read red +64, green +32:
   //    a flipped sign, a u/v swap or a lost time factor each reads something else, and the same time with the flag clear reads the base.
+
   {
     const ramp = new Uint8Array(8 * 8 * 4);
     for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) ramp.set([x * 32 + 16, y * 32 + 16, 0, 255], (y * 8 + x) * 4);
@@ -1726,43 +1781,6 @@ function main(): unknown {
     se.err('sky scenario');
     sky.dispose();
     sa.dispose();
-  }
-
-  // ---- U1: Ultra's linear light on this real driver. Every program of the linear family (standard, multi, fade, sway, water, water level 2, and the post grade) links; a lit part drawn with the retail
-  // light sum (ambient 0.5, a display-domain factor) gives the SAME display pixel under linear light as under High (the calibration claim: decode(texel) * decode(light) = decode(texel * light));
-  // the same frame with a linear target (outputSrgb false) holds the decoded value; and turning linear light off again restores the High pixel exactly (the colour arrays go back to RGBA8).
-  {
-    const P = { partsPerRow: partsPerRow(a.caps), surfacesPerRow: surfacesPerRow(a.caps), linearLight: true };
-    const families: Array<[string, ReturnType<typeof programSources>]> = [
-      ['standard', programSources(P)], ['multi', multiProgramSources(P)], ['fade', fadeProgramSources(P, true, true)],
-      ['sway', swayProgramSources(P, { single: true, multi: true, fadeSingle: true, fadeMulti: true })], ['water', waterProgramSources(P)], ['water level 2', waterLevel2ProgramSources(P)],
-    ];
-    for (const [name, src] of families) {
-      const set = new ProgramSet(gl, a.caps, src);
-      const f = set.finish();
-      set.dispose();
-      results.push({ name: `linear light: the ${name} programs link on this driver`, samples: [], ok: f === null, note: f ?? `${src.length} programs` });
-    }
-    let gradeLinked = true; let gradeNote = '';
-    try { gl.deleteProgram(compilePostProgram(gl, GRADE_LINEAR_FRAGMENT)); } catch (err) { gradeLinked = false; gradeNote = err instanceof Error ? err.message : String(err); }
-    results.push({ name: 'linear light: the linear grade program links on this driver', samples: [], ok: gradeLinked, note: gradeNote });
-    e.err('linear light: program families');
-
-    const lit = { ambient: [0.5, 0.5, 0.5] };
-    frame(lit); const highBuf = draw(rows3);
-    a.setLinearLight(true);
-    const lin = a.finishPrograms();
-    results.push({ name: 'linear light: the standard programs relink after the switch (state)', samples: [], ok: lin === null && a.linearLight, note: lin ?? '' });
-    frame(lit); const ultraBuf = draw(rows3);
-    check('linear light: the display pixel of a lit part under linear light equals the High pixel (calibration: a straight swap of colour space)', ultraBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }));
-    frame({ ...lit, outputSrgb: false }); const linBuf = draw(rows3);
-    check('linear light: a linear target (outputSrgb false) holds the decoded colour', linBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y).map((v) => Math.round(srgbToLinear(v / 255) * 255)) }; }));
-    results.push({ name: 'linear light: control - the linear target is darker than the display one (the check above can fail)', samples: [], ok: [0, 1, 2].some((part) => { const [x, y] = centre(part); return px(linBuf, x, y).some((v, i) => v + 20 < px(ultraBuf, x, y)[i]); }) });
-    a.setLinearLight(false);
-    const back = a.finishPrograms();
-    frame(lit); const backBuf = draw(rows3);
-    check('linear light: switched off again, the High pixel is restored (the arrays are RGBA8 once more)', backBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }), back ?? undefined);
-    e.err('linear light: frames');
   }
 
   out.glError = errors.length;
