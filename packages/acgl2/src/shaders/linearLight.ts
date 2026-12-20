@@ -18,12 +18,16 @@
  *     display domain and DECODED before it scales the linear destination, so a building wall keeps retail's modulate depth (decoding the detail texel first would darken it:
  *     d = 0.5, a = 0.5 gives a factor of 1.0 in retail and 0.87 if decoded first).
  *
+ * The grass is lit by the vertex light like the ground it stands on, so it takes the same colour path: its display-space tint constant is decoded before it enters `retailColorCeil`
+ * (`linearGrassFragment`), and its fog mixes in linear next to the terrain's.
+ *
  * Programs that compute in display space and are not lit by the vertex light (the sky objects, the horizon ring, the water variants) keep their own maths and decode ONCE at the end
  * (their `u_fogParams.z` branch, the same one a linear target always used); the sky gradient and the sky veil, which wrote raw colour, gain that decode here. The world markers draw on
  * the canvas after the composite, so they always encode.
  */
 import { GLSL_COLOR_PATH, GLSL_DETAIL_FRAGMENT } from './common.js';
 import type { ProgramSource } from './index.js';
+import type { ShaderParams } from './common.js';
 
 /** The scene is cleared to, and lit surfaces are clamped to, no more than this display-domain light (Frame.look.y) under linear light: a guard against a runaway sum, far above any real one. */
 export const LINEAR_LIGHT_CEILING = 8;
@@ -70,6 +74,8 @@ const LIT = new Set<string>([
   'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshMultiFade', 'cellMultiFade',
   'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway',
 ]);
+/** The grass programs: lit by the retail vertex light like the ground under them, but their colour is a display-space tint constant, not a texel (see `linearGrassFragment`). */
+const GRASS = new Set<string>(['grass', 'grassBlade', 'grassCard', 'grassShell']);
 /** The programs that wrote raw display colour and now decode once at the end. */
 const DECODE_TAIL = new Set<string>(['skygrad', 'veil', 'veilstars']);
 
@@ -83,6 +89,20 @@ export function linearLitFragment(fragment: string): string {
   if (out.includes(GLSL_DETAIL_FRAGMENT)) out = out.split(GLSL_DETAIL_FRAGMENT).join(GLSL_DETAIL_FRAGMENT_LINEAR);
   return out;
 }
+
+/**
+ * A grass fragment under linear light: the colour path becomes the linear one (so the fog mixes in linear, like the ground under the blades) and the tint it feeds `retailColorCeil` (a
+ * display-space constant: `v_col`, or `col` once shaded) is decoded first, because that function now takes a LINEAR texel. At light 1 the pixel is the tint, exactly as under High.
+ */
+export function linearGrassFragment(fragment: string): string {
+  const out = linearLitFragment(fragment);
+  const re = /retailColorCeil\((v_col|col),/g;
+  if (!re.test(out)) throw new Error('linearGrassFragment: the fragment has no retailColorCeil(tint, ...) call');
+  return out.replace(/retailColorCeil\((v_col|col),/g, 'retailColorCeil(acSRGBToLinear($1),');
+}
+
+/** The shader params of the linear-light program family: the base params, the texture sampler decoding (SRGB8_ALPHA8 arrays) and the linear colour path. */
+export function linearParams(base: ShaderParams): ShaderParams { return { ...base, linearTex: false, linearLight: true }; }
 
 /** The decode a raw-colour program ends with under linear light: `main` renamed and a new `main` that decodes what it wrote, where the target holds linear (`u_fogParams.z` 0). Needs the Frame block. */
 export function linearDecodeTail(fragment: string): string {
@@ -110,6 +130,7 @@ export function markerAlwaysEncode(fragment: string): string {
 /** One program source rewritten for linear light (identity for a program that has no linear form). */
 export function linearizeProgram(src: ProgramSource): ProgramSource {
   if (LIT.has(src.name)) return { ...src, fragment: linearLitFragment(src.fragment) };
+  if (GRASS.has(src.name)) return { ...src, fragment: linearGrassFragment(src.fragment) };
   if (DECODE_TAIL.has(src.name)) return { ...src, fragment: linearDecodeTail(src.fragment) };
   if (src.name === 'marker') return { ...src, fragment: markerAlwaysEncode(src.fragment) };
   return src;

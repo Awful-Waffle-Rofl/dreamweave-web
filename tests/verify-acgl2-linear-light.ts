@@ -21,13 +21,13 @@ import { linearDetailColor, linearLitColor, linearToSrgb, srgbToLinear } from '.
 import { retailDetailColor } from '../packages/acgl2/src/shaders/detailMirror.ts';
 import { GRADE_FRAGMENT, GRADE_LINEAR_FRAGMENT, GRADE_LINEAR_SOURCE_RAMP } from '../packages/acgl2/src/shaders/grade.ts';
 import { GLSL_GRADE_CORE, GRADE_SOURCE_RAMP } from '../packages/acgl2/src/shaders/gradeMath.ts';
-import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.ts';
+import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.ts';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.ts';
 import { TextureArrays, buildMipChain } from '../packages/acgl2/src/gl/TextureArrays.ts';
 import { GRADE_STAGE_ID, createGradeStage } from '../packages/acgl2/src/post/GradeStage.ts';
 import { Acgl2, PostChain } from '../packages/acgl2/src/index.ts';
-import { GRADE_HDR_CEILING, GRADE_LINEAR_CEILING, createGradeRecord } from '../packages/world-geom/src/records/grade.ts';
-import { GradeHost } from '../packages/renderer/src/dreamweave/acgl2/gradeHost.ts';
+import { GRADE_HDR_CEILING, GRADE_LINEAR_CEILING, createGradeRecord, gradeRecord } from '../packages/world-geom/src/records/grade.ts';
+import { GradeHost, installGrade } from '../packages/renderer/src/dreamweave/acgl2/gradeHost.ts';
 import { drawAcgl2Frame, linearToSrgb as hostLinearToSrgb, srgbToLinear as hostSrgbToLinear, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -162,12 +162,19 @@ describe('the program rewrite, executed on the real generated sources', () => {
     // and it is still the pre-U1 text without linear light
     expect(programSources({ ...P, multiDraw: true }).find((s) => s.name === 'meshMulti')!.fragment).toBe(multiProgramSources(P).find((s) => s.name === 'meshMulti')!.fragment);
   });
-  it('the linear colour path decodes the light sum, mixes fog in linear, never clamps the colour at 1 and encodes only for a display target', () => {
-    const t = GLSL_COLOR_PATH_LINEAR.replace(/\s+/g, ' ');
-    expect(t).toContain('texel * acSRGBToLinear( clamp( light + vec3(emissive), 0.0, emissive > 0.001 ? 1.0 : lightMax ) )');
-    expect(t).toContain('mix( c, acSRGBToLinear( acFogColor() ), f )');
-    expect(t).toContain('u_fogParams.z > 0.5 ? acLinearToSRGB( c ) : c');
-    expect(t).not.toMatch(/clamp\(\s*c\b/);
+  it('the grass programs take the linear colour path too, with the display-space tint decoded first (so their fog mixes in linear like the ground under them)', () => {
+    const src = grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']);
+    expect(src.map((x) => x.name)).toEqual(['grass', 'grassBlade', 'grassCard', 'grassShell']);
+    for (const g of src) {
+      expect(g.fragment, g.name).toContain(GLSL_COLOR_PATH); // the control: the unrewritten text is the gamma one
+      const lin = linearizeProgram(g).fragment;
+      expect(lin, g.name).toContain(GLSL_COLOR_PATH_LINEAR);
+      expect(lin, g.name).not.toContain(GLSL_COLOR_PATH);
+      expect(lin, g.name).toMatch(/retailColorCeil\(acSRGBToLinear\((v_col|col)\),/);
+      expect(lin, g.name).not.toMatch(/retailColorCeil\((v_col|col),/);
+      expect(linearizeProgram(g).vertex, g.name).toBe(g.vertex);
+    }
+    expect(() => linearizeProgram({ name: 'grass', vertex: '', fragment: GLSL_COLOR_PATH + 'void main() {}' })).toThrow(/no retailColorCeil/);
   });
   it('the raw-colour programs gain the decode: the sky gradient and both veils', () => {
     for (const n of ['skygrad', 'veil', 'veilstars']) {
@@ -254,6 +261,44 @@ describe('texture arrays: linear-light storage and mips', () => {
     arrays.flush();
     expect(formats()[formats().length - 1]).toBe(gl.RGBA8);
     expect(arrays.levelsOf('chk')!.at(-1)![0]).toBe(128);
+  });
+  it('a spread switch: the format flips at once, each chain is rebuilt by stepSpace within its budget (one layer at least), and only levels 1 and up are uploaded again', () => {
+    const { fake, arrays } = mk();
+    for (const id of ['a', 'b', 'c']) arrays.acquire(id, { width: 8, height: 8 }, checker);
+    arrays.flush();
+    arrays.setFilterSpace('linear', true);
+    expect(arrays.spacePending).toBe(3);
+    expect(arrays.levelsOf('a')!.at(-1)![0]).toBe(128); // still the gamma chain
+    arrays.flush();
+    expect(fake.textures.filter((t) => t.storage).at(-1)!.storage![2]).toBe(fake.gl.SRGB8_ALPHA8);
+    let t = 0;
+    arrays.stepSpace(3, () => (t += 5)); // every clock read costs 5 ms: the budget is gone after the first layer
+    expect(arrays.spacePending).toBe(2);
+    expect(arrays.levelsOf('a')!.at(-1)![0]).toBe(188);
+    expect(arrays.levelsOf('b')!.at(-1)![0]).toBe(128);
+    for (const x of fake.textures) x.uploads.length = 0;
+    arrays.stepSpace(Infinity);
+    expect(arrays.spacePending).toBe(0);
+    arrays.flush();
+    const ups = fake.textures.flatMap((x) => x.uploads.map((u) => u.level));
+    expect(ups.length).toBeGreaterThan(0);
+    expect(Math.min(...ups)).toBe(1); // level 0 is the same bytes: not sent again
+    expect(arrays.levelsOf('c')!.at(-1)![0]).toBe(188);
+  });
+  it('a spread switch survives a release while queued and a switch back before it drained (every chain ends in the right space)', () => {
+    const { arrays } = mk();
+    arrays.acquire('a', { width: 8, height: 8 }, checker);
+    arrays.acquire('b', { width: 8, height: 8 }, checker);
+    arrays.flush();
+    arrays.setFilterSpace('linear', true);
+    arrays.release('a');
+    arrays.setFilterSpace('gamma', true);
+    arrays.stepSpace(Infinity);
+    expect(arrays.spacePending).toBe(0);
+    expect(arrays.levelsOf('b')!.at(-1)![0]).toBe(128);
+    arrays.setFilterSpace('linear', true);
+    arrays.stepSpace(Infinity);
+    expect(arrays.levelsOf('b')!.at(-1)![0]).toBe(188);
   });
   it('the whole chain is uploaded again after a switch (every level of every live layer), and the old texture is deleted', () => {
     const { fake, arrays } = mk();
@@ -349,6 +394,30 @@ describe('the post chain and the grade stage', () => {
     expect(logs.filter((m) => m.includes('linear-light grade program failed')).length).toBe(1);
     expect(chain.info().stages).toEqual([GRADE_STAGE_ID]);
   });
+  it('a failed GAMMA link does not take a healthy linear frame down with it, and the stage is not drawn on a frame that falls back to gamma', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'uniform vec2 u_grade;' });
+    const logs: string[] = [];
+    const chain = new PostChain(fake.gl, { log: (m) => logs.push(m) });
+    const stage = createGradeStage(() => chain.grade, () => chain.linearLight);
+    chain.register(stage);
+    chain.linearLight = true; chain.grade = true;
+    expect(chain.active()).toBe(true);
+    chain.begin(64, 32, false);
+    expect(chain.linearActive()).toBe(true);
+    chain.end();
+    expect(logs.filter((m) => m.includes('colour grade program failed')).length).toBe(1);
+    expect(stage.gammaIdle?.()).toBe(true); // a gamma frame would have nothing to draw with
+  });
+  it('after a failed linear link the stage is inlineable again (the grade rides the programs); with the link healthy it is not', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'u_grade; // x = exposure, y = saturation, z = the grade is on' });
+    const chain = new PostChain(fake.gl, { log: () => {} });
+    const stage = createGradeStage(() => chain.grade, () => chain.linearLight);
+    chain.register(stage);
+    chain.linearLight = true; chain.grade = true;
+    expect(stage.inlineable).toBe(false);
+    chain.active(); chain.begin(64, 32, false); chain.end();
+    expect(stage.inlineable).toBe(true);
+  });
   it('a warm linear frame allocates nothing', () => {
     const { fake, chain } = make();
     chain.linearLight = true; chain.grade = true;
@@ -372,6 +441,30 @@ describe('the host: the switch rule and the real frame path', () => {
     h.frame(ctx(false, true, true)); expect([record.on, record.linear, record.hdrCeiling]).toEqual([false, true, 1]);
     h.frame(ctx(false, false, false)); expect([record.on, record.linear, record.hdrCeiling]).toEqual([false, false, 1]);
     h.frame(ctx(true, true, false)); h.endFrame(); expect([record.on, record.linear, record.hdrCeiling]).toEqual([false, false, 1]);
+  });
+
+  it('GradeHost: linear light follows the CHOSEN preset, so a frame-time shed from Ultra (the in-force effects lose it) keeps the programs and arrays as they are', () => {
+    const record = createGradeRecord();
+    const h = new GradeHost({ record });
+    h.frame(ctx(true, false, false), { grade: true, linearLight: true } as never);
+    expect([record.on, record.linear, record.hdrCeiling]).toEqual([true, true, GRADE_LINEAR_CEILING]);
+    h.frame(ctx(true, true, false), { grade: true, linearLight: false } as never); // an explicit switch off (a chosen change) still turns it off
+    expect([record.on, record.linear, record.hdrCeiling]).toEqual([true, false, GRADE_HDR_CEILING]);
+  });
+  it('the installed grade hook reads the controller\'s chosenEffects (the wiring, not just the class)', () => {
+    let hook: { before?: (c: never) => void; after?: () => void } | null = null;
+    let chosen = { grade: true, linearLight: true };
+    installGrade({ pipeline: { addFrameHook: (h: never) => { hook = h; } }, state: () => ({ chosenEffects: chosen }), debugInfo: () => () => {} } as never);
+    try {
+      hook!.before!(ctx(true, false, false)); // the in-force effects have shed linear light, the chosen ones keep it
+      expect(gradeRecord.linear).toBe(true);
+      expect(gradeRecord.hdrCeiling).toBe(GRADE_LINEAR_CEILING);
+      hook!.after!();
+      chosen = { grade: true, linearLight: false };
+      hook!.before!(ctx(true, true, false)); // the control: chosen says no, the in-force flag is not what decides
+      expect(gradeRecord.linear).toBe(false);
+    } finally { hook!.after!(); }
+    expect([gradeRecord.on, gradeRecord.linear, gradeRecord.hdrCeiling]).toEqual([false, false, 1]);
   });
 
   interface Seen { linear: Array<boolean | undefined>; srgb: Array<boolean | undefined>; ceilings: Array<number | undefined>; probeClear: Array<number[]> }
@@ -434,6 +527,28 @@ describe('the host: the switch rule and the real frame path', () => {
       expect(r.clears().at(-1)![0]).toBeCloseTo(0.6, 5);
     } finally { restore(); }
   });
+  it('a frame with no pixels (a 0x0 canvas) keeps the instance\'s linear answer instead of flipping it off and back; a real fallback does not', () => {
+    const restore = warned();
+    try {
+      const r = setup(['EXT_color_buffer_float']);
+      r.a.post.linearLight = true;
+      const sizes = [[64, 32], [0, 0], [64, 32]];
+      let i = 0;
+      const api = { linearLight: true, invalidateGlState: () => {}, beginFrame: (f: { linearLight?: boolean }) => { r.seen.linear.push(f.linearLight); }, drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {} };
+      const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = sizes[i][0]; v.y = sizes[i][1]; return v; }, getContext: () => r.fake.gl };
+      for (i = 0; i < 3; i++) drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: (srgb: boolean) => ({ frame: 1, outputSrgb: srgb, hdrCeiling: 8 }) as never, now: () => 0, fog: fogOn as never, post: r.a.post });
+      expect(r.seen.linear).toEqual([true, true, true]); // no flip on the empty frame
+      // control: the same empty frame on an instance that is NOT linear stays off, and a sized frame with no float target is a real fallback (false), never held
+      const off = { ...api, linearLight: false }; r.seen.linear.length = 0; i = 1;
+      drawAcgl2Frame({ world, background: null, acgl2: off, sky: true, input: (srgb: boolean) => ({ frame: 1, outputSrgb: srgb, hdrCeiling: 8 }) as never, now: () => 0, fog: fogOn as never, post: r.a.post });
+      expect(r.seen.linear).toEqual([false]);
+      const nf = setup([]); nf.a.post.linearLight = true;
+      const held = { ...api, linearLight: true, beginFrame: (f: { linearLight?: boolean }) => { nf.seen.linear.push(f.linearLight); } };
+      i = 0;
+      drawAcgl2Frame({ world: { ...world, getContext: () => nf.fake.gl }, background: null, acgl2: held, sky: true, input: (srgb: boolean) => ({ frame: 1, outputSrgb: srgb, hdrCeiling: 8 }) as never, now: () => 0, fog: fogOn as never, post: nf.a.post });
+      expect(nf.seen.linear).toEqual([false]);
+    } finally { restore(); }
+  });
   it('linear light off, the HDR grade on: the retail 1.3 ceiling is the most a gamma frame ever sees (a leaked 8 is clamped)', () => {
     const restore = warned();
     try {
@@ -469,6 +584,54 @@ describe('Acgl2.setLinearLight on the real instance', () => {
     expect(r.a.finishPrograms()).toBeNull();
     expect(srcCount()).toBeGreaterThan(n);
     void gl;
+  });
+  it('with multidraw on (WEBGL_multi_draw and the executor option) the switch builds, links and holds the gl_DrawID programs in linear form, once', () => {
+    const r = rig({ executor: { multidraw: true } }, { extensions: ['WEBGL_multi_draw'] });
+    const drawIdLinear = (): number => r.fake.shaderSources().filter((x) => x.includes('gl_DrawID') && x.includes('acLinearToSRGB( c ) : c')).length;
+    expect(drawIdLinear()).toBe(0);
+    expect(() => r.a.setLinearLight(true)).not.toThrow();
+    expect(r.a.finishPrograms()).toBeNull();
+    expect(drawIdLinear()).toBeGreaterThan(0);
+  });
+  it('a build that throws leaves the instance exactly as it was (nothing half switched), and a retry works', () => {
+    const r = rig();
+    const progs = r.a.programs;
+    const inst = r.a as unknown as { baseParams: object };
+    const good = inst.baseParams;
+    inst.baseParams = new Proxy({}, { ownKeys: () => { throw new Error('build boom'); } });
+    expect(() => r.a.setLinearLight(true)).toThrow(/build boom/);
+    expect(r.a.linearLight).toBe(false);
+    expect(r.a.textures!.filterSpace).toBe('gamma');
+    expect(r.a.programs).toBe(progs);
+    inst.baseParams = good;
+    r.a.setLinearLight(true);
+    expect(r.a.linearLight).toBe(true);
+    expect(r.a.textures!.filterSpace).toBe('linear');
+  });
+  it('the chain rebuild after the switch is spread over frames: the format flips at once, the layers\' chains follow, and the frame input drains it', () => {
+    const r = rig();
+    const tex = r.a.textures!;
+    const px = (n: number): Uint8Array => { const u = new Uint8Array(n * n * 4); for (let i = 0; i < n * n; i++) u.set((i + Math.floor(i / n)) % 2 === 0 ? [0, 0, 0, 255] : [255, 255, 255, 255], i * 4); return u; };
+    for (let k = 0; k < 6; k++) tex.acquire(`l${k}`, { width: 16, height: 16 }, px(16));
+    expect(tex.levelsOf('l0')!.at(-1)![0]).toBe(128);
+    r.a.setLinearLight(true);
+    expect(tex.filterSpace).toBe('linear');
+    expect(tex.spacePending).toBe(6);
+    expect(tex.levelsOf('l0')!.at(-1)![0]).toBe(128); // not yet: level 0 is right, the smaller levels are the old chain for a few frames
+    r.a.beginFrame({ ...frame([0, 0, 0]), linearLight: true });
+    expect(tex.spacePending).toBe(0); // six tiny layers fit one frame's budget
+    expect(tex.levelsOf('l0')!.at(-1)![0]).toBe(188);
+  });
+  it('starting in linear light (Acgl2Init.linearLight): linear programs and SRGB arrays from the first compile, no second build when the first frame asks for it', () => {
+    const r = rig({ linearLight: true });
+    expect(r.a.linearLight).toBe(true);
+    expect(r.a.textures!.filterSpace).toBe('linear');
+    expect(r.fake.shaderSources().filter((x) => x.includes('acLinearToSRGB( c ) : c')).length).toBeGreaterThan(0);
+    const n = r.fake.shaderSources().length;
+    r.a.beginFrame({ ...frame([0, 0, 0]), linearLight: true });
+    expect(r.fake.shaderSources().length).toBe(n);
+    r.a.beginFrame({ ...frame([0, 0, 0]), linearLight: false });
+    expect(r.a.textures!.filterSpace).toBe('gamma'); // and it leaves again like any other
   });
   it('a frame input with no linearLight leaves an instance that never asked untouched: no program or texture work at all', () => {
     const r = rig();

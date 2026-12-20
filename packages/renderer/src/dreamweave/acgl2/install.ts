@@ -527,6 +527,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: deps.statics === true,
         executor: acgl2ExecFromSearch(deps.search),
+        ...((deps.sources.grade ?? sharedGrade).linear ? { linearLight: true } : {}), // Ultra at install: start in linear light, so there is no chain rebuild or second compile at the first frame
       });
     } catch (err) {
       fail(`construction threw: ${err instanceof Error ? err.message : String(err)}`, err);

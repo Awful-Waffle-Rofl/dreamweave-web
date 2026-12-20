@@ -10,6 +10,8 @@ export interface Acgl2FrameApi {
   /** `deferMarkers` (F1): leave the world markers out; the frame draws them with `drawMarkers` after the post chain's composite. Absent or false: they draw at the end, as always. */
   drawAlpha(t: DrawTarget, deferMarkers?: boolean): void;
   invalidateGlState(): void;
+  /** U1: Ultra's linear light is in force on the instance (its last `setLinearLight`). Absent: false. A frame with no pixels carries this answer instead of asking for the opposite. */
+  readonly linearLight?: boolean;
   /** F1: the world markers, drawn on the default framebuffer after the post composite (every frame `drawAlpha` deferred them). Absent: the frame never defers them. */
   drawMarkers?(t: DrawTarget): void;
   /** F1: the marker pass has something to draw this frame, so the post composite keeps the scene depth for it. Absent: false. */
@@ -245,8 +247,11 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     // colour (outputSrgb false) and the light ceiling is the linear one. A frame the chain could not give that target (no EXT_color_buffer_float, a refused target, a failed link) keeps the gamma path and the
     // retail HDR ceiling: the chain logged why once.
     const linear = post !== null && post.linearActive?.() === true;
+    // A frame with no pixels (a hidden or not-yet-laid-out canvas) is invisible: it keeps whatever answer the instance holds, so a minimize and restore or the first layout does not flip the colour arrays
+    // and recompile every program twice for nothing. A permanent fallback (no float target, a refused one) is not this case: `post` is non-null there and the answer really is false.
+    const hold = !linear && !(width >= 1 && height >= 1) && acgl2?.linearLight === true;
     if (input) {
-      input.linearLight = linear;
+      input.linearLight = linear || hold;
       if (linear) input.outputSrgb = false;
       else if (input.hdrCeiling !== undefined && input.hdrCeiling > GRADE_HDR_CEILING) input.hdrCeiling = GRADE_HDR_CEILING;
     }

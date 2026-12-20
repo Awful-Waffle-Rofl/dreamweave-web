@@ -37,10 +37,10 @@ export function createGradeStage(enabled: () => boolean, linear: () => boolean =
     id: GRADE_STAGE_ID,
     order: GRADE_STAGE_ORDER,
     hdr: true,
-    get inlineable(): boolean { return !linear(); }, // the programs have grade twins (shaders/gradeInline.ts): alone, this stage is dropped for them, unless it is the linear encode
+    get inlineable(): boolean { return !linear() || linearFailure !== null; }, // the programs have grade twins (shaders/gradeInline.ts): alone, this stage is dropped for them, unless it is the linear encode
     get linearOutput(): boolean { return linear() && linearFailure === null; },
     direct: true, // the grade clamps its output to 0..1: it is the last stage and draws onto the canvas itself (PostStage.direct)
-    gammaIdle: () => !enabled(), // asked only on a frame that is not linear: with the `grade` effect off, the stage was there for linear light alone
+    gammaIdle: () => !enabled() || failure !== null, // asked only on a frame that is not linear: with the `grade` effect off the stage was there for linear light alone, and a gamma program that failed to link has nothing to draw
     enabled: () => enabled() || (linear() && linearFailure === null),
     /**
      * The program variant rule: the link happens here, before the world is drawn, and a failed link turns off the grade alone. The chain then leaves the stage out (`active()` counts it as
@@ -56,14 +56,15 @@ export function createGradeStage(enabled: () => boolean, linear: () => boolean =
           log(`[acgl2] the linear-light grade program failed to link; linear light is off (${linearFailure})`);
         }
       }
-      if (!enabled()) return linear() && linearFailure === null; // the linear encode alone: no gamma program is needed
-      if (failure !== null) return false;
+      const linearOk = linear() && linearFailure === null; // a healthy linear program keeps the stage alive whatever happens to the gamma one
+      if (!enabled()) return linearOk; // the linear encode alone: no gamma program is needed
+      if (failure !== null) return linearOk;
       if (program !== null) return true;
       try { link(gl); } catch (err) {
         failure = err instanceof Error ? err.message : String(err);
         program = null;
-        log(`[acgl2] the colour grade program failed to link; the grade and the HDR light ceiling are off (${failure})`);
-        return false;
+        log(`[acgl2] the colour grade program failed to link; the gamma grade and the HDR light ceiling are off (${failure})`);
+        return linearOk;
       }
       return true;
     },

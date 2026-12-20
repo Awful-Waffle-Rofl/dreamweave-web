@@ -130,6 +130,8 @@ interface LayerRec {
   covApplied: boolean;
   /** In the coverage queue (`coverageQueue`): its chain differs from what the effect wants. */
   covQueued: boolean;
+  /** Its mip chain is still the previous filter space's (a spread `setFilterSpace` has not reached it yet). */
+  spaceStale?: boolean;
   /** The first mip level the next upload of this layer writes (0 = the whole chain; a coverage flip changes levels 1 and up only). Reset to the level count after an upload. */
   dirtyFrom: number;
 }
@@ -265,20 +267,54 @@ export class TextureArrays {
    * Switch the space these textures are stored and filtered in (Ultra's linear light turns it on, leaving Ultra turns it off; see FilterSpace). Every bucket's GL texture is re-created in the other
    * format (SRGB8_ALPHA8 or RGBA8) and re-uploaded by the next `flush` (the old one is deleted there), and every live layer's mip chain is rebuilt from its level 0 in the new space (the
    * coverage chains of cut-out layers are dropped and re-queued if the effect is on: they were built from the old chain). A layer's handle does not change. The work is the whole chain set
-   * once (a table-driven box filter), on the frame that asks; a call with the space it already has does nothing.
+   * once (a table-driven box filter), on the frame that asks, or with `spread` queued for `stepSpace` (a few ms a frame); a call with the space it already has does nothing.
    */
-  setFilterSpace(space: FilterSpace): void {
+  setFilterSpace(space: FilterSpace, spread = false): void {
     if (space === this.space) return;
     this.space = space;
+    this.spaceQueue.length = 0; // a switch back before the last one finished: everything is rebuilt from level 0 again, so nothing of the old queue is owed
     for (const b of this.buckets) {
       for (const rec of b.live.values()) {
-        rec.levels = buildMipChain(rec.levels[0], b.width, b.height, space);
         rec.cov = null; rec.covTop = 0; rec.covApplied = false;
-        if (this.covOn && rec.cutoutRef > 0) this.queueCoverage(rec);
+        if (spread) { rec.spaceStale = true; this.spaceQueue.push(rec); } else { this.rebuildChain(b, rec, false); }
       }
       b.fullUpload = true; // the next flush makes the texture again in the new format and uploads every live layer
       b.pending.length = 0;
     }
+  }
+
+  /** Layers whose mip chain is still the old space's (see `setFilterSpace(space, true)`), oldest first. */
+  private readonly spaceQueue: LayerRec[] = [];
+  /** How many layers still hold the old space's chain. */
+  get spacePending(): number { return this.spaceQueue.length; }
+
+  private rebuildChain(b: Bucket, rec: LayerRec, upload: boolean): void {
+    rec.levels = buildMipChain(rec.levels[0], b.width, b.height, this.space);
+    rec.spaceStale = false;
+    rec.cov = null; rec.covTop = 0; rec.covApplied = false; // a coverage chain built from the old levels is not this layer's any more
+    if (this.covOn && rec.cutoutRef > 0) this.queueCoverage(rec);
+    if (!upload) return;
+    rec.dirtyFrom = Math.min(rec.dirtyFrom, 1); // level 0 is the same bytes: only levels 1 and up changed
+    if (!b.fullUpload && !b.pending.includes(rec.layer)) b.pending.push(rec.layer);
+  }
+
+  /**
+   * Rebuild the chains a spread `setFilterSpace` left, for about `budgetMs` of work (always at least one layer, so the queue drains). Level 0 is right from the switch (the format flips at
+   * once); only the smaller levels of a layer still waiting are the old space's, for the few frames the queue takes. Called once per frame; an empty queue costs a length check.
+   */
+  stepSpace(budgetMs: number, now: () => number = () => performance.now()): void {
+    const q = this.spaceQueue;
+    if (q.length === 0) return;
+    const t0 = now();
+    let taken = 0;
+    for (let i = 0; i < q.length; i++) {
+      const rec = q[i];
+      taken++;
+      const b = this.buckets[rec.bucket];
+      if (b && b.live.get(rec.layer) === rec && rec.spaceStale) this.rebuildChain(b, rec, true);
+      if (now() - t0 >= budgetMs) break;
+    }
+    q.splice(0, taken);
   }
 
   /**

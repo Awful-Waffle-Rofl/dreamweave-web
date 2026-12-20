@@ -22,7 +22,7 @@ import { GRADE_LINEAR_FRAGMENT } from '../../packages/acgl2/src/shaders/grade.js
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { compilePostProgram } from '../../packages/acgl2/src/post/shaders.js';
 import { fadeProgramSources, multiProgramSources, partsPerRow, programSources, surfacesPerRow, swayProgramSources, waterLevel2ProgramSources, waterProgramSources } from '../../packages/acgl2/src/index.js';
-import { srgbToLinear } from '../../packages/acgl2/src/shaders/linearLightMirror.js';
+import { linearLitColor, srgbToLinear } from '../../packages/acgl2/src/shaders/linearLightMirror.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
 import { gradientSphere } from '../../packages/world-geom/src/records/skyGradient.js';
@@ -245,11 +245,18 @@ function main(): unknown {
     const lit = { ambient: [0.5, 0.5, 0.5] };
     frame(lit); const highBuf = draw(rows3);
     results.push({ name: 'linear light: control - the High reference frame is not blank (every part reads above 20 in some channel, so the pixel comparisons below are not black against black)', samples: [], ok: [0, 1, 2].every((part) => { const [x, y] = centre(part); return px(highBuf, x, y).some((v) => v > 20); }), note: [0, 1, 2].map((part) => { const [x, y] = centre(part); return px(highBuf, x, y).join(','); }).join(' | ') });
+    // What the linear-light shader must read for part k: the mirror of the fragment (decode the texel, decode the display-domain light sum, multiply, encode). Dark channels differ from High by
+    // design (sRGB is not a power law: a 40 texel at light 0.5 is 14 here and 20 under High), so the expected value is the mirror's, and the bright channel is held within the driver tolerance.
+    const ultraWant = (part: number): number[] => {
+      const [r, g, b] = colours[part][1];
+      return linearLitColor([srgbToLinear(r / 255), srgbToLinear(g / 255), srgbToLinear(b / 255)], [0.5, 0.5, 0.5], 0, 0, [0, 0, 0], false, 1.3, true).map((v) => Math.round(v * 255));
+    };
     a.setLinearLight(true);
     const lin = a.finishPrograms();
     results.push({ name: 'linear light: the standard programs relink after the switch (state)', samples: [], ok: lin === null && a.linearLight, note: lin ?? '' });
     frame(lit); const ultraBuf = draw(rows3);
-    check('linear light: the display pixel of a lit part under linear light equals the High pixel (calibration: a straight swap of colour space)', ultraBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }));
+    check('linear light: the display pixel of a lit part under linear light equals the mirror of the fragment (bright channel within 1 of High, dark channel by design lower)', ultraBuf, [0, 1, 2].map((part) => ({ part, want: ultraWant(part) })));
+    results.push({ name: 'linear light: the bright channel of each part matches the High pixel (calibration: a straight swap of colour space, light 0.5 on a 200 texel)', samples: [], ok: [0, 1, 2].every((part) => { const [x, y] = centre(part); return Math.abs(Math.max(...px(ultraBuf, x, y)) - Math.max(...px(highBuf, x, y))) <= 2; }) });
     frame({ ...lit, outputSrgb: false }); const linBuf = draw(rows3);
     check('linear light: a linear target (outputSrgb false) holds the decoded colour', linBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y).map((v) => Math.round(srgbToLinear(v / 255) * 255)) }; }));
     results.push({ name: 'linear light: control - the linear target is darker than the display one (the check above can fail)', samples: [], ok: [0, 1, 2].some((part) => { const [x, y] = centre(part); return px(linBuf, x, y).some((v, i) => v + 20 < px(ultraBuf, x, y)[i]); }) });
@@ -265,7 +272,7 @@ function main(): unknown {
       a.setExecutorOptions({ coalesce: false, multidraw: true });
       const mdFail = a.finishPrograms();
       frame(lit); const mdBuf = draw(rows3);
-      check('linear light with multidraw on: the gl_DrawID programs link and draw the High pixel', mdBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(highBuf, x, y) }; }), mdFail ?? undefined);
+      check('linear light with multidraw on: the gl_DrawID programs link and draw the same pixel as without', mdBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(ultraBuf, x, y) }; }), mdFail ?? undefined);
       a.setLinearLight(false);
       a.setExecutorOptions({ coalesce: false, multidraw: false });
       a.finishPrograms();

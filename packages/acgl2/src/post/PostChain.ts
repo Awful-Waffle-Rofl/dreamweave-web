@@ -243,7 +243,7 @@ export class PostChain implements PostFrameApi {
     this.linearNow = this.linearWanted && g.format === 'rgba16f';
     if (this.linearWanted && !this.linearNow && !this.warnedLinear) {
       this.warnedLinear = true;
-      this.log('[acgl2] linearLight needs a float scene target (EXT_color_buffer_float) and this context has none: the frame uses the gamma path');
+      this.log('[acgl2] linearLight needs a float scene target (EXT_color_buffer_float) and this context has none, or refused the one it was given: the frame uses the gamma path');
     }
     return g.sceneFb;
   }
