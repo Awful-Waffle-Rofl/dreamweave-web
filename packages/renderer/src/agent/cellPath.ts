@@ -926,6 +926,12 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
 export const STOREY_LEG_MIN_RISE_M = 1.5;
 /** ... and its straight line is at least this far (m) off the floors under it somewhere: the agent's storey gap (AgentApi.FLOOR_APART_M). */
 export const STOREY_LEG_GAP_M = 2.5;
+/** The steepest rise over run a body walks: the slope of the least walkable normal (FLOOR_Z), tan(acos FLOOR_Z), about 1.13. */
+export const MAX_WALK_SLOPE = Math.sqrt(1 - FLOOR_Z * FLOOR_Z) / FLOOR_Z;
+/** A straight line from `a` to `b` that rises or drops more per metre along than a body can walk (a pure vertical counts). */
+export function steeperThanWalkable(a: Vec3, b: Vec3): boolean {
+  return Math.abs(b.z - a.z) > MAX_WALK_SLOPE * Math.hypot(b.x - a.x, b.y - a.y);
+}
 const surfaces = new WeakMap<CellGraph, Map<number, SurfaceGraph>>();
 /** The cell's walkable surfaces joined (surfaceGraph.ts), built once per graph and cell. */
 export function cellSurfaces(g: CellGraph, cell: number): SurfaceGraph | null {
@@ -951,8 +957,9 @@ export function surfaceLeg(g: CellGraph, cell: number, a: RoutePoint, b: RoutePo
   const sg = cellSurfaces(g, cell);
   if (!sg || lineOnSurfaces(sg.polys, pa, pb, WALK_STEP_UP_M)) return null;
   // Only a line through a stairwell is routed over the surfaces: one that stays within a storey of the floors under it (a ramp and its landing, cut
-  // across the bend) was walked straight before, and still is.
-  if (lineStoreyGap(sg.polys, pa, pb) < STOREY_LEG_GAP_M) return null;
+  // across the bend) was walked straight before, and still is. A line steeper than a body can walk (a hop between stacked loops, 6 m up over 2 m
+  // along) is no walk at any gap: the floors stacked under it keep the gap small, but the line is still a climb through the air.
+  if (lineStoreyGap(sg.polys, pa, pb) < STOREY_LEG_GAP_M && !steeperThanWalkable(pa, pb)) return null;
   const r = surfaceRoute(sg, pa, pb);
   return r && r.length > 1 ? r.slice(0, -1) : null;
 }
