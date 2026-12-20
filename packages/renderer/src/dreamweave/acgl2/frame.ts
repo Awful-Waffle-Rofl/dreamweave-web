@@ -1,7 +1,6 @@
 import type { DrawTarget, FrameInput, PostFrameApi } from '@ac/acgl2';
 import { GRADE_HDR_CEILING } from '@ac/world-geom/records/grade.js';
 import { skyFog as sharedFog, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
-import { pixelLightDrawn } from './pixelLightHost.js';
 import { gradeDrawn, gradeDrawnSeen, gradeFrames, type GradeFrameMode } from './gradeState.js';
 
 /** The acgl2 calls one frame makes (the `Acgl2` class satisfies this; tests pass a recording fake). */
@@ -28,8 +27,6 @@ export interface Acgl2FrameApi {
   gradeEpoch?: number;
   /** Cumulative counts of what `beginFrame` actually did: frames drawn graded (twins bound AND a picture size packed), twins bound with no size, and plain programs. Absent: no inline grade. */
   readonly gradeStats?: { readonly graded: number; readonly twinsNoSize: number; readonly plain: number };
-  /** F1a: the lighting programs in use are the per-pixel variants. Absent: never. */
-  readonly pixelLightActive?: boolean;
 }
 
 export type Acgl2Phase = 'clear' | 'beginFrame' | 'drawSky' | 'drawOpaque' | 'drawAlpha' | 'post' | 'drawMarkers';
@@ -273,7 +270,6 @@ export function drawAcgl2Frame(d: Acgl2FrameDeps): Acgl2FrameResult {
     let t = d.now();
     phase = 'beginFrame';
     acgl2.beginFrame(input);
-    pixelLightDrawn.active = acgl2.pixelLightActive === true;
     if (acgl2.gradeStats !== undefined) { const g = acgl2.gradeStats; gradeDrawn.graded = g.graded; gradeDrawn.twinsNoSize = g.twinsNoSize; gradeDrawn.plain = g.plain; gradeDrawnSeen.on = true; } // what beginFrame bound and packed, not what this file meant
     d.shadow?.();
     const probeOn = probeBegin(world, d.gpuProbe);

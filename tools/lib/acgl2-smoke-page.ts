@@ -21,11 +21,8 @@ import {
 import { GRADE_LINEAR_FRAGMENT } from '../../packages/acgl2/src/shaders/grade.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { compilePostProgram } from '../../packages/acgl2/src/post/shaders.js';
-import { fadeProgramSources, grassProgramSources, multiProgramSources, partsPerRow, programSources, surfacesPerRow, swayProgramSources, waterLevel2ProgramSources, waterProgramSources } from '../../packages/acgl2/src/index.js';
+import { fadeProgramSources, multiProgramSources, partsPerRow, programSources, surfacesPerRow, swayProgramSources, waterLevel2ProgramSources, waterProgramSources } from '../../packages/acgl2/src/index.js';
 import { linearLitColor, srgbToLinear } from '../../packages/acgl2/src/shaders/linearLightMirror.js';
-import { linearizeProgram } from '../../packages/acgl2/src/shaders/linearLight.js';
-import { perTermGrassProgram } from '../../packages/acgl2/src/shaders/pixelLight.js';
-import { cellLightLinearMirror, pixelLinearLitColor } from '../../packages/acgl2/src/shaders/pixelLightMirror.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '../../packages/world-geom/src/index.js';
 import { gradientSphere } from '../../packages/world-geom/src/records/skyGradient.js';
@@ -67,9 +64,6 @@ const tri = (z: number, uvScale = 1): { positions: Float32Array; normals: Float3
   positions: new Float32Array([-0.2, -0.2, z, 0.2, -0.2, z, 0, 0.2, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
   uvs: new Float32Array([0, 0, uvScale, 0, uvScale / 2, uvScale]), indices: new Uint16Array([0, 1, 2]), surfaceIndices: [1],
 });
-
-/** Set by tools/acgl2-gl-smoke.ts `--pixel-light`: the whole smoke runs on the per-pixel lighting programs (F1a). */
-const PIXEL_LIGHT = (globalThis as { ACGL2_SMOKE_PIXEL_LIGHT?: boolean }).ACGL2_SMOKE_PIXEL_LIGHT === true;
 
 const FRAME_DEFAULTS = { view: ident(), proj: ident(), sunDir: [0, 0, 1], sunColor: [0, 0, 0], ambient: [1, 1, 1], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0 };
 
@@ -131,14 +125,6 @@ function main(): unknown {
   const fail = a.finishPrograms();
   if (fail) { out.linkFailure = fail; return out; }
   e.err('finishPrograms');
-  // F1a: `--pixel-light` runs EVERY scenario below on the per-pixel lighting programs (every scene here has a constant normal per triangle, so the per-vertex light and the per-fragment light agree
-  // everywhere except where the light depends on the position: the cell's point lights, whose expectation is evaluated at the sample instead of interpolated from the vertices).
-  if (PIXEL_LIGHT) {
-    const pxFail = a.linkPixelLightNow(true);
-    if (pxFail) { out.linkFailure = `pixel-light variants: ${pxFail}`; return out; }
-    e.err('pixel-light variants');
-    results.push({ name: 'pixel light: the per-pixel land, mesh and cell programs link on this driver and are the ones in use', samples: [], ok: a.pixelLightActive });
-  }
   // V4: the four detail-fade variants of the mesh and cell programs (plain and gl_DrawID forms) compile and link on this driver; the frame path compiles them lazily, so nothing else here would.
   const fadeFail = a.linkFadeProgramsNow(a.caps.multiDraw != null);
   if (fadeFail) { out.linkFailure = `fade variants: ${fadeFail}`; return out; }
@@ -295,54 +281,6 @@ function main(): unknown {
     // Put the instance back as the scenarios below expect it: the late program sets were dropped with the switch, so link the fade and sway variants again (as at the top).
     const refade = a.linkFadeProgramsNow(a.caps.multiDraw != null), resway = a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
     results.push({ name: 'linear light: after the round trip the fade and sway variants link again', samples: [], ok: !refade && !resway, note: refade ?? resway ?? undefined });
-  }
-
-  // ---- F1a over U1: BOTH Ultra keys (pixelLight + linearLight) on this real driver. Every program of the combined family links (standard, multi, fade, sway, water, water level 2); the lit part's pixel under
-  // ambient alone equals the linear-light pixel (a single term decodes to what decoding the finished sum gives), and under ambient + sun it equals the mirror of the fragment that decodes each term and ADDS them,
-  // which is darker than decoding the display-domain sum (the control: the two expectations differ). The gl_DrawID programs of the combination draw the same pixel (WEBGL_multi_draw). Everything is put back after.
-  {
-    const P2 = { partsPerRow: partsPerRow(a.caps), surfacesPerRow: surfacesPerRow(a.caps), linearLight: true, pixelLight: true };
-    const families: Array<[string, ReturnType<typeof programSources>]> = [
-      ['standard', programSources(P2)], ['multi', multiProgramSources(P2)], ['fade', fadeProgramSources(P2, true, true)],
-      ['sway', swayProgramSources(P2, { single: true, multi: true, fadeSingle: true, fadeMulti: true })], ['water', waterProgramSources(P2)], ['water level 2', waterLevel2ProgramSources(P2)],
-      ['grass (all four styles, per-term vertex light)', grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']).map(perTermGrassProgram).map(linearizeProgram)],
-    ];
-    for (const [name, src] of families) {
-      const set = new ProgramSet(gl, a.caps, src);
-      const f = set.finish();
-      set.dispose();
-      results.push({ name: `pixel light + linear light: the ${name} programs link on this driver`, samples: [], ok: f === null, note: f ?? `${src.length} programs` });
-    }
-    e.err('pixel light + linear light: program families');
-    const texelLin = (part: number): number[] => colours[part][1].slice(0, 3).map((v) => srgbToLinear(v / 255));
-    const ambientOnly = { ambient: [0.5, 0.5, 0.5] };
-    const both = { ambient: [0.25, 0.25, 0.25], sunColor: [0.5, 0.5, 0.5], sunDir: [0, 0, 1] };
-    // U1's pixel for a display-domain light factor (the finished sum decoded once), and this PR's: the terms decoded one by one, then added (normal +Z, sun +Z, part diffuse 1, so the sun term is its colour).
-    const u1Want = (part: number, light: number): number[] => linearLitColor(texelLin(part) as unknown as V3, [light, light, light], 0, 0, [0, 0, 0], false, 1.3, true).map((v) => Math.round(v * 255));
-    const bothWant = (part: number): number[] => pixelLinearLitColor(texelLin(part), [srgbToLinear(0.25) + srgbToLinear(0.5), srgbToLinear(0.25) + srgbToLinear(0.5), srgbToLinear(0.25) + srgbToLinear(0.5)], 0, 0, [0, 0, 0], false, 1.3, true).map((v) => Math.round(v * 255));
-    results.push({ name: 'pixel light + linear light: control - adding the decoded terms is darker than decoding the display-domain sum (so the check below can tell them apart)', samples: [], ok: [0, 1, 2].every((part) => bothWant(part).some((v, i) => v + 20 < u1Want(part, 0.75)[i])), note: `part 0: ${bothWant(0)} vs ${u1Want(0, 0.75)}` });
-    a.setLinearLight(true);
-    const linFail = a.finishPrograms();
-    const bothFail = a.linkPixelLightNow(true);
-    results.push({ name: 'pixel light + linear light: the standard programs relink after the switches and both are in use (state)', samples: [], ok: linFail === null && bothFail === null && a.linearLight && a.pixelLightActive, note: linFail ?? bothFail ?? '' });
-    frame(ambientOnly); const ambBuf = draw(rows3);
-    check('pixel light + linear light: ambient alone gives the linear-light pixel (one term: decoding it equals decoding the sum)', ambBuf, [0, 1, 2].map((part) => ({ part, want: u1Want(part, 0.5) })));
-    frame(both); const bothBuf = draw(rows3);
-    check('pixel light + linear light: ambient + sun gives the mirror of the fragment (each term decoded, then added)', bothBuf, [0, 1, 2].map((part) => ({ part, want: bothWant(part) })));
-    if (a.caps.multiDraw != null) {
-      a.setExecutorOptions({ coalesce: false, multidraw: true });
-      const mdFail = a.finishPrograms();
-      const mdPx = a.linkPixelLightNow(true);
-      frame(both); const mdBuf = draw(rows3);
-      check('pixel light + linear light with multidraw on: the gl_DrawID programs link and draw the same pixel as without', mdBuf, [0, 1, 2].map((part) => { const [x, y] = centre(part); return { part, want: px(bothBuf, x, y) }; }), mdFail ?? mdPx ?? undefined);
-      a.setExecutorOptions({ coalesce: false, multidraw: false });
-    }
-    a.setLinearLight(false);
-    a.finishPrograms();
-    if (PIXEL_LIGHT) { const again = a.linkPixelLightNow(true); results.push({ name: 'pixel light: back on after the combined block (the scenarios below run per pixel)', samples: [], ok: again === null && a.pixelLightActive, note: again ?? '' }); }
-    const refade = a.linkFadeProgramsNow(a.caps.multiDraw != null), resway = a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
-    results.push({ name: 'pixel light + linear light: after the round trip the fade and sway variants link again', samples: [], ok: !refade && !resway, note: refade ?? resway ?? undefined });
-    e.err('pixel light + linear light: frames');
   }
 
   // 0. texture scroll (A4.8): a part whose scroll flag is set samples its surface at uv + velocity * Frame time. The ramp texture's red grows with u and its green with v (8 texels,
@@ -872,7 +810,7 @@ function main(): unknown {
   ];
   for (const c of cellParts) { a.parts!.set(c.part, translate(ORIGIN + partX[c.at], 0, 0), [ORIGIN, 0, 0], 0); a.parts!.setLighting(c.part, { lightSet: c.set, luminosity: c.lum }); }
   const R3 = colours[0][1].slice(0, 3);
-  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1, diffuse = 1, linear = false): number[] => {
+  const expectCell = (c: { at: number; set0?: number[]; lum: number }, lightsOn = true, bakedF: number[][] = bakedBytes.map((b) => b.slice(0, 3).map((v) => v / 255)), object?: { scale: number }, ambientScale = 1, diffuse = 1): number[] => {
     // per-vertex light with the vertex in CAMERA-RELATIVE space (x shifted by the part's position)
     const set = c.set0 && lightsOn ? c.set0 : null;
     const vl = [0, 1, 2].map((k) => cellVertexLight([sx[k] + partX[c.at], sy[k], 0.5], [0, 0, 1], bakedF[k], AMB, mirrorLights, set, object, ambientScale, diffuse));
@@ -883,18 +821,7 @@ function main(): unknown {
     const l0b = ((sy[1] - sy[2]) * (nx - px0[2]) + (px0[2] - px0[1]) * (ny - sy[2])) / d;
     const l1b = ((sy[2] - sy[0]) * (nx - px0[2]) + (px0[0] - px0[2]) * (ny - sy[2])) / d;
     const bc = [l0b, l1b, 1 - l0b - l1b];
-    let light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
-    const bakedAt = [0, 1, 2].map((ch) => bc[0] * bakedF[0][ch] + bc[1] * bakedF[1][ch] + bc[2] * bakedF[2][ch]);
-    if (linear) {
-      // F1a over U1 (both keys): the baked colour and the ambient term (no dynamic light here) are decoded one by one, added, and multiply the LINEAR texel; the result is encoded for the canvas
-      const ambTerm = cellVertexLight([nx, ny, 0.5], [0, 0, 1], [0, 0, 0], AMB, mirrorLights, null, object, ambientScale, diffuse);
-      const sum = cellLightLinearMirror([bakedAt, ambTerm]);
-      return pixelLinearLitColor(R3.map((v) => srgbToLinear(v / 255)), sum, c.lum >= 0 ? c.lum : 0, 0, [0, 0, 0], false, 1.0, true).map((v) => Math.round(v * 255));
-    }
-    if (PIXEL_LIGHT) {
-      // F1a: the baked colour is interpolated, everything else is evaluated at the fragment (the plane z = 0.5, the identity view and projection: NDC x, y are the camera-relative x, y)
-      light = cellVertexLight([nx, ny, 0.5], [0, 0, 1], bakedAt, AMB, mirrorLights, set, object, ambientScale, diffuse);
-    }
+    const light: Rgb = [0, 1, 2].map((ch) => bc[0] * vl[0][ch] + bc[1] * vl[1][ch] + bc[2] * vl[2][ch]) as Rgb;
     return cellShade(R3, light, c.lum >= 0 ? c.lum : 0).map((v) => Math.round(v));
   };
   const rowsFor = (cs: typeof cellParts): number[][] => cs.map((c) => [PIPE_CELL, bucket4, c.part, 0, cellMesh.firstIndex, cellMesh.count]);
@@ -908,21 +835,6 @@ function main(): unknown {
     const noLight0 = expectCell(cellParts[0], false);
     check('cell: baked colour + ambient + one dynamic light, Gouraud, times the texel (mirror of the retail hardware term)', buf, [{ part: 0, want: want0 }, { part: 1, want: want1 }, { part: 2, want: want2 }],
       `part0 ${want0} vs lit-less ${noLight0}`);
-    {
-      // F1a over U1: the cell under BOTH keys (part 1: no light set, so baked colour + ambient): each decoded, added, times the linear texel, encoded. Everything is put back after.
-      a.setLinearLight(true);
-      const linFail = a.finishPrograms();
-      const bothFail = a.linkPixelLightNow(true);
-      frame({ ambient: AMB });
-      a.lights!.update(a.lightTable);
-      const bothBuf = draw(rowsFor([cellParts[1]]), hostile);
-      check('pixel light + linear light: the cell program sums the decoded baked colour and ambient and draws the mirror pixel', bothBuf, [{ part: 1, want: expectCell(cellParts[1], true, undefined, undefined, 1, 1, true) }], linFail ?? bothFail ?? undefined);
-      a.setLinearLight(false);
-      a.finishPrograms();
-      if (PIXEL_LIGHT) a.linkPixelLightNow(true);
-      a.linkFadeProgramsNow(a.caps.multiDraw != null); a.linkSwayProgramsNow(a.caps.multiDraw != null, true);
-      e.err('pixel light + linear light: cell');
-    }
     {
       // A4.7: the part diffuse scales the point-light term only (the baked colour and the ambient stay), dq 166 = diffuse 1 - 166/255 (not an object part: it has baked colour)
       const dF = 1 - 166 / 255;

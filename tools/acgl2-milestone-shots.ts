@@ -170,12 +170,6 @@ async function main(): Promise<number> {
         res.notes.push(`effects ${JSON.stringify(fx)}: ${String(ok)}`);
         if (ok !== true) throw new Error('window.__ac.gfx.setEffects is missing (a debug build exposes the GfxController)');
         await page.waitForTimeout(args.effectsSettleMs);
-        if (on && args.effects.includes('pixelLight')) {
-          // F1a: the effect being on is not the per-pixel programs drawing (they swap in once linked): read the host's report and refuse a pair whose second arm is not per pixel.
-          const st = await page.evaluate(`(() => { const t = window.__ac && window.__ac.gfxDebug; const i = t && typeof t.info === 'function' ? t.info() : null; return i ? i.pixelLight : null; })()`) as { active?: boolean } | null;
-          res.notes.push(`pixelLight host report ${JSON.stringify(st)}`);
-          if (st?.active !== true) throw new Error(`pixelLight is on but the per-pixel programs are not the ones drawing (host report ${JSON.stringify(st)})`);
-        }
       };
       for (const arm of arms) {
         await setArm(arm.on);

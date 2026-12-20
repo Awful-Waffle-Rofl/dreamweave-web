@@ -5,8 +5,7 @@
  * encode, clip and alpha passes, land and punch, state three.js leaves behind, growth of the arena / texture array / data textures,
  * and that coalesce and multidraw leave the frame byte-identical.
  *
- * Usage: timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json] [--pixel-light]
- * `--pixel-light` runs every scenario on the F1a per-pixel lighting programs (the Ultra tier's `pixelLight`).
+ * Usage: timeout -k 30 300 npx tsx tools/acgl2-gl-smoke.ts [--browser auto|playwright|windows] [--timeout-ms 120000] [--json]
  * Exit 0 all checks passed; 1 a check failed or the core was unhealthy; 2 no browser or the run failed.
  */
 import { existsSync } from 'node:fs';
@@ -30,8 +29,7 @@ async function main(): Promise<number> {
     entryPoints: ['tools/lib/acgl2-smoke-page.ts'], bundle: true, format: 'iife', platform: 'browser', target: 'es2020', write: false, logLevel: 'error',
   });
   const js = bundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
-  const pixelLight = args.includes('--pixel-light'); // F1a: run every scenario on the per-pixel lighting programs
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>acgl2-smoke</title></head><body><pre id="glsl-check-result"></pre><script>window.ACGL2_SMOKE_PIXEL_LIGHT = ${pixelLight};</script><script>${js}</script></body></html>`;
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>acgl2-smoke</title></head><body><pre id="glsl-check-result"></pre><script>${js}</script></body></html>`;
   const choice = chooseBrowser({ prefer, playwrightExecutable: playwrightExecutable(), exists: existsSync, wsl: isWsl() });
   if (choice.kind === 'none') { console.error('acgl2-smoke: no browser available'); return 2; }
   let res: SmokeResult;

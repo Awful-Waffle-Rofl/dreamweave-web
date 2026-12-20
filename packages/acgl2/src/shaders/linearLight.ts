@@ -28,7 +28,6 @@
 import { GLSL_COLOR_PATH, GLSL_DETAIL_FRAGMENT } from './common.js';
 import type { ProgramSource } from './index.js';
 import type { ShaderParams } from './common.js';
-import { PX_LINEAR_MARK } from './pixelLight.js';
 
 /** The scene is cleared to, and lit surfaces are clamped to, no more than this display-domain light (Frame.look.y) under linear light: a guard against a runaway sum, far above any real one. */
 export const LINEAR_LIGHT_CEILING = 8;
@@ -85,7 +84,6 @@ export function isLinearLit(name: string): boolean { return LIT.has(name); }
 
 /** `fragment` with the colour-path chunks swapped for the linear ones. Throws when the program has no `GLSL_COLOR_PATH` (a program that cannot be rewritten must not ship half linear). */
 export function linearLitFragment(fragment: string): string {
-  if (fragment.startsWith('#version') && fragment.includes(PX_LINEAR_MARK)) return fragment; // F1a (shaders/pixelLightLinear.ts): the per-pixel family built its own linear colour path, its light sum is already linear
   if (!fragment.includes(GLSL_COLOR_PATH)) throw new Error('linearLitFragment: the fragment has no GLSL_COLOR_PATH');
   let out = fragment.split(GLSL_COLOR_PATH).join(GLSL_COLOR_PATH_LINEAR);
   if (out.includes(GLSL_DETAIL_FRAGMENT)) out = out.split(GLSL_DETAIL_FRAGMENT).join(GLSL_DETAIL_FRAGMENT_LINEAR);

@@ -6,7 +6,6 @@ import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
 import { gradeChosen } from './gradeState.js';
-import { pixelLightChosen } from './pixelLightHost.js';
 import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -532,7 +531,6 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         ...(deps.objects ? { dynamicParts: ACGL2_DYNAMIC_PARTS } : {}),
         animatedStatics: deps.statics === true,
         executor: acgl2ExecFromSearch(deps.search),
-        ...(pixelLightChosen.on ? { pixelLight: true } : {}), // F1a: Ultra chosen at install builds the per-pixel set directly, not per vertex first and per pixel after
         ...(gradeChosen.linear ? { linearLight: true } : {}), // Ultra chosen at install: start in linear light, so there is no chain rebuild or second compile at the first frame (the per-frame grade record is false here: nothing is drawing yet)
       });
     } catch (err) {

@@ -21,7 +21,6 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { createGlowRecord } from '@ac/world-geom/records/glow.js';
 import { gradeRecord } from '@ac/world-geom/records/grade.js';
 import { gradeChosen } from '../packages/renderer/src/dreamweave/acgl2/gradeState.ts';
-import { pixelLightChosen } from '../packages/renderer/src/dreamweave/acgl2/pixelLightHost.ts';
 import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
 import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
@@ -407,7 +406,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
   const a = opts.acgl2 ?? fakeAcgl2();
   const bag: Record<string, unknown> = {};
   const bagRef = { cur: bag };
-  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean; pixelLight?: boolean }> } = { n: 0, inits: [] };
+  const loads: { n: number; inits: Array<{ textures?: { filterSpace?: string }; executor?: { coalesce?: boolean; multidraw?: boolean }; linearLight?: boolean }> } = { n: 0, inits: [] };
   const logs: string[] = [];
   const hub = opts.hub ?? new Acgl2FeedHub();
   const state = { outdoors: opts.outdoors ?? true };
@@ -462,18 +461,6 @@ describe('acgl2 install / switch', () => {
       await ultra.settle();
       expect(ultra.loads.inits.map((i) => i.linearLight)).toEqual([true]);
     } finally { gradeChosen.linear = false; }
-  });
-
-  it('a player whose chosen preset has per-pixel lighting (Ultra) gets an instance built with it from the start (no per-vertex compile first); anyone else gets none of it', async () => {
-    const def = rig({ search: '?acgl2=1' });
-    await def.settle();
-    expect(def.loads.inits.map((i) => i.pixelLight)).toEqual([undefined]); // the key is absent, so the init is what it was before F1a
-    pixelLightChosen.on = true;
-    try {
-      const ultra = rig({ search: '?acgl2=1' });
-      await ultra.settle();
-      expect(ultra.loads.inits.map((i) => i.pixelLight)).toEqual([true]);
-    } finally { pixelLightChosen.on = false; }
   });
 
   it('?acgl2=1 turns it on once the module has loaded, and fills the handle from the frame', async () => {

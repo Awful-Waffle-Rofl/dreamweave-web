@@ -15,7 +15,6 @@ import { skyFragment, skyVertex } from './sky.js';
 import { skyGradientFragment, skyGradientVertex } from './skyGradient.js';
 import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVertex } from './skyVeil.js';
 import { linearizeProgram } from './linearLight.js';
-import { perTermVertexLight, pxLinear } from './pixelLight.js';
 
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
@@ -47,7 +46,7 @@ function plainProgramSources(p: ShaderParams): ProgramSource[] {
     { name: 'cell', vertex: cellVertex(base), fragment: cellFragment(base) },
     { name: 'particle', vertex: particleVertex(base), fragment: particleFragment(base) },
     { name: 'sky', vertex: skyVertex(gammaProgramParams(base)), fragment: skyFragment(gammaProgramParams(base)) },
-    { name: 'horizon', vertex: pxLinear(p) ? perTermVertexLight(horizonVertex(), '1.0', false, false) : horizonVertex(), fragment: horizonFragment() }, // both keys: the ring adds the same decoded terms as the ground under it (shaders/pixelLight.ts)
+    { name: 'horizon', vertex: horizonVertex(), fragment: horizonFragment() },
     { name: 'marker', vertex: markerVertex(), fragment: markerFragment() },
     { name: 'contact', vertex: contactVertex(), fragment: contactFragment() },
     { name: 'skygrad', vertex: skyGradientVertex(), fragment: skyGradientFragment() },
