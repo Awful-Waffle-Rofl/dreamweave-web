@@ -1523,11 +1523,16 @@ export function doorwayCrossed(plane: DoorPlane, from: { x: number; y: number },
   return Math.abs((px - plane.x) * -plane.ny + (py - plane.y) * plane.nx) <= plane.half + DOORWAY_PLANE_MARGIN_M;
 }
 
+/** How far past the next point's depth a body may stand and still be beyond a doorway by side (m). */
+export const DOORWAY_BEYOND_SLACK_M = 2;
+/** How deep past a doorway whose next point lies on its plane (a turn along the wall) a body may stand and still be beyond it (m). */
+export const DOORWAY_BEYOND_FALLBACK_M = 6;
+
 /**
  * Whether the body at `here` stands on the far side of the doorway's plane (the way the route goes on: `next`'s side, else away from the
  * side the route came from), inside the doorway's width plus DOORWAY_PLANE_MARGIN_M. No tick has to have seen it cross: a run whose tick
  * gap (a stall of 1.6 s at 12 m/s is 20 m) skipped the doorway is passed all the same. False when the way on is unknown (next on the plane
- * and no `from`).
+ * and no `from`), and not deeper than DOORWAY_BEYOND_SLACK_M past the next point's depth (DOORWAY_BEYOND_FALLBACK_M when it lies on the plane).
  */
 export function doorwayBeyond(plane: DoorPlane, here: { x: number; y: number }, next: { x: number; y: number } | null): boolean {
   const sn = next ? (next.x - plane.x) * plane.nx + (next.y - plane.y) * plane.ny : 0;
@@ -1538,13 +1543,32 @@ export function doorwayBeyond(plane: DoorPlane, here: { x: number; y: number }, 
   }
   if (way === 0) return false;
   const sh = (here.x - plane.x) * plane.nx + (here.y - plane.y) * plane.ny;
-  if (sh * way <= 0.05) return false;
+  // Not beyond for good: only as deep as the way on goes (the next point's depth) plus a little, else a small fixed depth when the next point lies on the plane.
+  // A return leg of a hairpin lies in the strip behind a later doorway, however far past it; a crossing the ticks saw (doorwayCrossed) needs no such bound.
+  const depth = Math.abs(sn) > 0.05 ? Math.abs(sn) + DOORWAY_BEYOND_SLACK_M : DOORWAY_BEYOND_FALLBACK_M;
+  if (sh * way <= 0.05 || sh * way > depth) return false;
   return Math.abs((here.x - plane.x) * -plane.ny + (here.y - plane.y) * plane.nx) <= plane.half + DOORWAY_PLANE_MARGIN_M;
 }
 
 /** The body's height `z` is on the doorway's storey: from its floor (a step down allowed) to its top less a body's height. No z on the point: any. */
 export function doorwayLevel(r: { z?: number; zTop?: number }, z: number): boolean {
   return r.z === undefined || (z >= r.z - AgentApi.DOOR_STOREY_M && z <= Math.max(r.z + AgentApi.DOOR_STOREY_M, (r.zTop ?? -Infinity) - AgentApi.DOORWAY_BODY_M));
+}
+
+/**
+ * Whether a doorway point with no plane (a leap, a floor hatch, a slanted split) was passed by the step `from` -> `me` on the body's storey:
+ * on it (0.3 m) or by its closest approach on the step, and for a run's step (DOORWAY_FAST_STEP_M or more, at most DOORWAY_STEP_MAX_M)
+ * within DOORWAY_FAST_RADIUS_M with the next point further along it. No walk-memo: the geometry of where the body has been.
+ */
+export function planelessPassed(r: { x: number; y: number; z?: number; zTop?: number }, from: { x: number; y: number }, me: { x: number; y: number }, z: number, next: { x: number; y: number } | null | undefined): boolean {
+  if (!doorwayLevel(r, z)) return false;
+  if (Math.hypot(r.x - me.x, r.y - me.y) < 0.3 || segmentDistance(r, from, me) < 0.3) return true;
+  const step = Math.hypot(me.x - from.x, me.y - from.y);
+  if (step < DOORWAY_FAST_STEP_M || step > DOORWAY_STEP_MAX_M) return false;
+  const dx = me.x - from.x, dy = me.y - from.y;
+  const along = ((r.x - from.x) * dx + (r.y - from.y) * dy) / (step * step);
+  if (along < 0 || along > 1 || Math.hypot(from.x + along * dx - r.x, from.y + along * dy - r.y) >= DOORWAY_FAST_RADIUS_M) return false;
+  return !next || (next.x - r.x) * dx + (next.y - r.y) * dy > 0;
 }
 
 /** How far ahead along the run a shut door is looked for: this long a run at the body's pace (s), never less than the minimum (m). */
@@ -11760,6 +11784,8 @@ export class AgentApi {
     let lookDoor = 0;
     // When a rejected doorway pass was last traced (one line per half second).
     let passTraceAt = -Infinity;
+    // Where the last walk tick started its step from (tickFrom): planLegs' guard judges a planeless point behind the body by that step.
+    let stepFrom: { x: number; y: number } | null = null;
     // The shut doors near the body, listed at most every DOOR_SCAN_REFRESH_MS; the doors the look-ahead found unreachable by a straight walk (guid -> when), left alone for a while.
     let doorScan: { at: number; doors: Array<{ o: AgentObject; x: number; y: number; z: number }> } | null = null;
     const lookRejected = new Map<number, number>();
@@ -12202,7 +12228,9 @@ export class AgentApi {
       tier = 0;
       const me = this.liveMe();
       // Never aim a leg at a doorway the body already stands past (its far side, inside its width, on its storey): it is passed.
-      if (me) while (route.length && route[0].plane && doorwayLevel(route[0], me.s.z) && doorwayBeyond(route[0].plane, me.g, route[1] ?? goal() ?? null)) route.shift();
+      // A point with no plane the last step went by counts the same way (the geometry only: no walk-memo).
+      if (me) while (route.length && (route[0].plane ? doorwayLevel(route[0], me.s.z) && doorwayBeyond(route[0].plane, me.g, route[1] ?? goal() ?? null)
+        : route[0].drop === undefined && route[0].leap === undefined && !route[0].across && planelessPassed(route[0], stepFrom ?? me.g, me.g, me.s.z, route[1] ?? goal()))) route.shift();
       const aim = legAim();
       if (!probe || !me || !aim) return;
       const from = { x: me.g.x, y: me.g.y, z: me.s.z };
@@ -12759,6 +12787,7 @@ export class AgentApi {
       // Where the body was at the last tick: at a slow frame rate a run covers metres between ticks, so "there" is
       // judged along the stretch run since (onTheWay), not at the point it landed on.
       const tickFrom = lastAt && moved <= PORTAL_JUMP_M ? lastAt : me.g;
+      stepFrom = tickFrom;
       const prevAt = lastAt;
       lastAt = me.g;
       // The body's pace (m/s) over the last tick: the door look-ahead reaches about a second of run ahead.
@@ -14183,10 +14212,10 @@ export class AgentApi {
       // next point arrives: running past a doorway point a metre off must not turn us back to it
       // (the back-and-forth Jake saw at the Holtburg blacksmith, 2026-10-09).
       const from = prev ?? { x: me.g.x, y: me.g.y };
-      const passed = (pt: { x: number; y: number }, next: { x: number; y: number; z?: number } | undefined, onIt: number, f: { x: number; y: number } = from): boolean => {
+      const passed = (pt: { x: number; y: number }, next: { x: number; y: number; z?: number } | undefined, onIt: number, f: { x: number; y: number } = from, straight = true): boolean => {
         const dd = Math.hypot(pt.x - me.g.x, pt.y - me.g.y);
         if (dd < onIt || segmentDistance(pt, f, me.g) < onIt) return true;
-        return dd < 2.5 && !!next && !!probe && walkMemo.walk(probe, here, next, walkWorld);
+        return straight && dd < 2.5 && !!next && !!probe && walkMemo.walk(probe, here, next, walkWorld);
       };
       // A jump's take-off is reached on it (0.5 m), never passed by a straight walk on: the landing is no walk.
       // A step round creatures is reached on it: the probe (which leaves them out) would call the goal straight on at once.
@@ -14267,18 +14296,13 @@ export class AgentApi {
       // a metre to the side of its point and the distance test never sees it), or, for a doorway with no plane, when the
       // step passed it within DOORWAY_FAST_RADIUS_M (run 8's hub walk, 2026-12-20: turned back up a ramp). Both on the doorway's storey.
       // The step is from tickFrom (the last tick's place; a jump of PORTAL_JUMP_M or more is no step), not `prev`, which a replan clears.
-      const passedDoorway = (r: RouteStep, next: { x: number; y: number; z?: number } | undefined): boolean => {
-        if (passed(r, next, 0.3, tickFrom)) return true;
+      // `straight` false (legs under way): not the walk-memo's "the next point is a straight walk from here", which would cut the legs' way round short.
+      const passedDoorway = (r: RouteStep, next: { x: number; y: number; z?: number } | undefined, straight = true): boolean => {
+        if (passed(r, next, 0.3, tickFrom, straight)) return true;
         const step = Math.hypot(me.g.x - tickFrom.x, me.g.y - tickFrom.y);
         const level = doorwayLevel(r, me.s.z);
         if (level && r.plane && (doorwayBeyond(r.plane, me.g, next ?? null) || (step > 0.3 && doorwayCrossed(r.plane, tickFrom, me.g, next ?? null)))) return true;
-        if (level && !r.plane && step >= DOORWAY_FAST_STEP_M && step <= DOORWAY_STEP_MAX_M) {
-          // No plane (a leap, a floor hatch, a slanted split): only a run's tick widens the 0.3 m, to DOORWAY_FAST_RADIUS_M,
-          // and only where the step itself passed the point (its closest approach lies on the step) with the next point further along it.
-          const dx = me.g.x - tickFrom.x, dy = me.g.y - tickFrom.y;
-          const along = ((r.x - tickFrom.x) * dx + (r.y - tickFrom.y) * dy) / (step * step);
-          if (along >= 0 && along <= 1 && Math.hypot(tickFrom.x + along * dx - r.x, tickFrom.y + along * dy - r.y) < DOORWAY_FAST_RADIUS_M && (!next || (next.x - r.x) * dx + (next.y - r.y) * dy > 0)) return true;
-        }
+        if (!r.plane && planelessPassed(r, tickFrom, me.g, me.s.z, next)) return true;
         // A rejected run's tick near the doorway says why (so the next miss is proven, not inferred): the tick gap, the step, the sides, the lateral offset, the storey.
         if (r.plane && step >= DOORWAY_FAST_STEP_M && Math.hypot(r.x - me.g.x, r.y - me.g.y) < 12 && now - passTraceAt >= 500) {
           passTraceAt = now;
@@ -14287,15 +14311,18 @@ export class AgentApi {
         }
         return false;
       };
-      // Passing only moves on: every doorway the body is already past goes, not only the first, with or without legs under way. With legs leading
-      // the aim only a plane (the geometry of where the body is) drops a doorway; the point tests stay for the legs' own end. A later doorway the
-      // body stands past with the body nearer to it than to any doorway before it takes those before it along (a run that skipped them whole).
-      while (route.length && (legs.length ? !!route[0].plane && doorwayLevel(route[0], me.s.z) && doorwayBeyond(route[0].plane, me.g, route[1] ?? gl ?? null) : route[0].drop !== undefined ? passedRoute(route[0], here) : passedDoorway(route[0], route[1] ?? gl))) { route.shift(); best = Infinity; advanced = true; }
+      // Passing only moves on: every doorway the body is already past goes, not only the first, with or without legs under way (with legs the
+      // walk-memo's straight-walk rule is left out, and a drop, leap or across step is left to the legs). A later doorway the body stands past with
+      // the body nearer to it than to any point before it, on its own floor, takes those before it along (a run that skipped them whole), unless
+      // one of them is a drop, leap or across step: those are walked, never skipped.
+      while (route.length && (route[0].drop !== undefined ? !legs.length && passedRoute(route[0], here) : legs.length ? route[0].leap === undefined && !route[0].across && passedDoorway(route[0], route[1] ?? gl, false) : passedDoorway(route[0], route[1] ?? gl))) { route.shift(); best = Infinity; advanced = true; }
       for (let k = Math.min(route.length, 4) - 1; k >= 1; k--) {
         const rk = route[k];
-        if (!rk.plane || !doorwayLevel(rk, me.s.z) || !doorwayBeyond(rk.plane, me.g, route[k + 1] ?? gl ?? null)) continue;
+        if (!rk.plane || (rk.z !== undefined && Math.abs(me.s.z - rk.z) > AgentApi.DOOR_STOREY_M) || !doorwayBeyond(rk.plane, me.g, route[k + 1] ?? gl ?? null)) continue;
+        const before = route.slice(0, k);
+        if (before.some((q) => q.drop !== undefined || q.leap !== undefined || q.across)) continue;
         const dk = Math.hypot(rk.x - me.g.x, rk.y - me.g.y);
-        if (route.slice(0, k).some((q) => Math.hypot(q.x - me.g.x, q.y - me.g.y) <= dk)) continue;
+        if (before.some((q) => Math.hypot(q.x - me.g.x, q.y - me.g.y) <= dk)) continue;
         route.splice(0, k + 1); best = Infinity; advanced = true;
         break;
       }

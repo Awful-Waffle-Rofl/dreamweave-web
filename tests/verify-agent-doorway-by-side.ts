@@ -12,7 +12,7 @@
  * Simulated clocks only. The real AgentApi on the fake host (tests/_harness/agentFake.ts) with a scripted body for the run.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, DOORWAY_STEP_MAX_M, doorwayBeyond, doorwayCrossed, doorwayLevel, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, DOORWAY_STEP_MAX_M, doorwayBeyond, doorwayCrossed, doorwayLevel, planelessPassed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 /** A doorway in the wall x = 0, 2 m wide, facing +x. */
@@ -20,10 +20,19 @@ const PLANE: DoorPlane = { x: 0, y: 0, nx: 1, ny: 0, half: 1 };
 
 describe('doorwayBeyond: the body on the far side, inside the width', () => {
   const next = { x: 10, y: 0 };
-  it('past the plane inside the width is beyond, however far past, however it got there', () => {
+  it('past the plane inside the width is beyond, however it got there', () => {
     expect(doorwayBeyond(PLANE, { x: 0.5, y: 0.2 }, next)).toBe(true);
     expect(doorwayBeyond(PLANE, { x: 9.7, y: -1 }, next)).toBe(true);
-    expect(doorwayBeyond(PLANE, { x: 25, y: 1.4 }, next)).toBe(true);
+    expect(doorwayBeyond(PLANE, { x: 11.9, y: 1.4 }, next)).toBe(true);
+  });
+
+  it('not past the depth of the way on plus 2 m: a hairpin\'s return leg in the strip behind the doorway is not "beyond"', () => {
+    expect(doorwayBeyond(PLANE, { x: 12.1, y: 0 }, next)).toBe(false);
+    expect(doorwayBeyond(PLANE, { x: 25, y: 1.4 }, next)).toBe(false);
+    // The next point on the plane: the fixed cap (6 m) from the side the route came from.
+    const along = { x: 0, y: 10 };
+    expect(doorwayBeyond({ ...PLANE, from: { x: -6, y: 0 } }, { x: 5.9, y: 0 }, along)).toBe(true);
+    expect(doorwayBeyond({ ...PLANE, from: { x: -6, y: 0 } }, { x: 6.1, y: 0 }, along)).toBe(false);
   });
 
   it('short of the plane, or on it, is not beyond', () => {
@@ -44,6 +53,22 @@ describe('doorwayBeyond: the body on the far side, inside the width', () => {
     expect(doorwayBeyond({ ...PLANE, from: { x: -6, y: 0 } }, { x: 3, y: 0 }, alongWall)).toBe(true);
     expect(doorwayBeyond({ ...PLANE, from: { x: -6, y: 0 } }, { x: -3, y: 0 }, alongWall)).toBe(false);
     expect(doorwayBeyond(PLANE, { x: 3, y: 0 }, alongWall)).toBe(false);
+  });
+});
+
+describe('planelessPassed: the geometry of the last step, no walk-memo', () => {
+  const P = { x: 10, y: 0, z: 0 };
+  it('on it (0.3 m) or a run\'s step whose closest approach lies on the step within 1 m with the next point further along', () => {
+    expect(planelessPassed(P, { x: 8, y: 0.2 }, { x: 10.1, y: 0.2 }, 0, { x: 20, y: 0 })).toBe(true);
+    expect(planelessPassed(P, { x: 2, y: 0.7 }, { x: 14, y: 0.7 }, 0, { x: 20, y: 0 })).toBe(true);
+    expect(planelessPassed(P, { x: 2, y: 1.2 }, { x: 14, y: 1.2 }, 0, { x: 20, y: 0 })).toBe(false);
+    expect(planelessPassed(P, { x: 2, y: 0.7 }, { x: 14, y: 0.7 }, 0, { x: 0, y: 0 })).toBe(false);
+    expect(planelessPassed(P, { x: 12, y: 0.7 }, { x: 16, y: 0.7 }, 0, { x: 20, y: 0 })).toBe(false);
+  });
+  it('a slow step (under 1 m) is not widened, a step over the teleport limit is no step, another storey is no pass', () => {
+    expect(planelessPassed(P, { x: 9.5, y: 0.7 }, { x: 10.2, y: 0.7 }, 0, { x: 20, y: 0 })).toBe(false);
+    expect(planelessPassed(P, { x: -40, y: 0.7 }, { x: 14, y: 0.7 }, 0, { x: 20, y: 0 })).toBe(false);
+    expect(planelessPassed(P, { x: 2, y: 0.7 }, { x: 14, y: 0.7 }, 6, { x: 20, y: 0 })).toBe(false);
   });
 });
 
@@ -199,6 +224,95 @@ describe('the walker passes a doorway by side after a long tick gap', () => {
     expect(doorways()).toBe(1);
     ticks(1);
     expect(doorways()).toBe(0);
+  });
+
+  it('a hairpin: the body stands in the strip behind the LAST doorway (the return leg), deeper than the way on goes: nothing is dropped', () => {
+    // Out east to the doorway at x 50, round, and back west through the doorway at x 30 (facing west) to the goal at x 25: the body starts at x 10,
+    // in the strip behind the return doorway, 20 m past its plane with the goal only 5 m past it.
+    host.objs.get(GOAL)!.x = 25; host.objs.get(GOAL)!.y = 41.5;
+    host.me.x = 10;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [
+      { x: 50, y: 40, z: 94, plane: { x: 50, y: 40, nx: 1, ny: 0, half: 1, from: { x: 10, y: 40 } } },
+      { x: 30, y: 41.5, z: 94, plane: { x: 30, y: 41.5, nx: -1, ny: 0, half: 1, from: { x: 50, y: 40 } } }, to]) as typeof host.route;
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(3);
+    expect(doorways(), lines.join('\n')).toBe(2);
+  });
+
+  it('the skip-ahead refuses to skip an `across` step (a drop or leap likewise) before the later doorway', () => {
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [
+      { x: 70, y: 47, z: 94, across: true },
+      { x: 80, y: 40, z: 94, plane: { ...plane(80), half: 8, from: { x: 70, y: 47 } } }, to]) as typeof host.route;
+    scripted([[60, 40], [62.4, 41], [72.4, 41], [84, 41]]);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(2);
+    expect(doorways(), lines.join('\n')).toBe(2);
+    ticks(2); // the body is now 4 m past the doorway at x 80; the across step before it is walked, never skipped
+    expect(doorways(), lines.join('\n')).toBe(2);
+  });
+
+  it('the skip-ahead refuses to skip an earlier doorway that is nearer the body than the later one', () => {
+    // A (plane, 5 m to the side of the run, narrow) is not passed; B (wide) is, and the body is nearer A than B.
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [
+      { x: 88, y: 46, z: 94, plane: { x: 88, y: 46, nx: 1, ny: 0, half: 1, from: { x: 60, y: 40 } } },
+      { x: 86, y: 40, z: 94, plane: { x: 86, y: 40, nx: 1, ny: 0, half: 6, from: { x: 88, y: 46 } } }, to]) as typeof host.route;
+    scripted([[60, 40], [62.4, 41], [72.4, 41], [90, 44]]);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(3);
+    expect(doorways()).toBe(2);
+    ticks(1);
+    expect(doorways(), lines.join('\n')).toBe(2);
+  });
+
+  it('the skip-ahead needs the later doorway on the body\'s own floor: a tall opening whose top reaches the floor above does not admit it', () => {
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [
+      { x: 88, y: 46, z: 94, plane: { x: 88, y: 46, nx: 1, ny: 0, half: 1, from: { x: 60, y: 40 } } },
+      { x: 86, y: 40, z: 94, feet: 94, top: 104, plane: { x: 86, y: 40, nx: 1, ny: 0, half: 6, from: { x: 88, y: 46 } } }, to]) as typeof host.route;
+    scripted([[60, 40], [62.4, 41], [72.4, 41], [90, 41]]);
+    const real = host.physics.bind(host);
+    host.physics = (dt: number) => { real(dt); host.me.z = 100; }; // the floor above: inside the tall opening's band, 6 m over its own floor
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(4);
+    expect(doorways(), lines.join('\n')).toBe(2);
+  });
+
+  it('with search legs under way, a planeless doorway the last step went by is dropped (not only a plane)', () => {
+    host.wall = (x, y) => x > 64 && x < 66 && y > 30 && y < 44;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 70, y: 40.7, z: 94 }, to]) as typeof host.route;
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(1);
+    expect(lines.some((l) => /walk search found/.test(l)), lines.join('\n')).toBe(true);
+    expect(doorways()).toBe(1);
+    host.me.x = 76; host.me.y = 40; // 16 m on, 0.7 m beside the point: not within 0.3 m of the step, within the run's 1 m, 6 m from it
+    ticks(1);
+    expect(doorways(), lines.join('\n')).toBe(0);
+  });
+
+  it('with search legs under way the walk-memo\'s "the next point is a straight walk from here" does not pass a planeless doorway 2 m off (it would cut the legs short)', () => {
+    host.wall = (x, y) => x > 64 && x < 66 && y > 30 && y < 44;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 90, y: 41.5, z: 94 }, to]) as typeof host.route;
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(1);
+    expect(lines.some((l) => /walk search found/.test(l)), lines.join('\n')).toBe(true);
+    expect(doorways()).toBe(1);
+    host.me.x = 88; host.me.y = 41.6; // 2 m from the point, not past it by the step's geometry; the way on from here is a straight walk
+    ticks(1);
+    expect(doorways(), lines.join('\n')).toBe(1);
+  });
+
+  it('a replan between two ticks (prev cleared) does not hide the step: a 33 m tick over a planeless doorway 0.7 m aside is passed', () => {
+    // An NPC steps onto the leg: the walk plans round it once (prev = null), then the next tick covers 33 m.
+    host.physics = () => undefined; // the body stands where the test puts it
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 90, y: 40.7, z: 94 }, to]) as typeof host.route;
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    ticks(1);
+    host.add({ guid: 0x80002203, name: 'Wandering Pathwarden', itemType: 0x10, objectDescFlags: 0, cell: ROOM, x: 66, y: 40 });
+    for (let i = 0; i < 40 && !lines.some((l) => /a body stands on the way/.test(l)); i++) ticks(1);
+    expect(lines.some((l) => /a body stands on the way/.test(l)), lines.join('\n')).toBe(true);
+    expect(doorways()).toBe(1);
+    host.me.x = 93; host.me.y = 40; // 33 m on from where the last tick saw it (under the teleport limit)
+    ticks(1);
+    expect(doorways(), lines.join('\n')).toBe(0);
   });
 
   it('the slow walk is unchanged: passed within the straight-walk reach of the doorway, not before', () => {
