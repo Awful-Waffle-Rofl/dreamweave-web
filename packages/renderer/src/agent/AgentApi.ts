@@ -11727,6 +11727,8 @@ export class AgentApi {
     let doorDetour: { guid: number; x: number; y: number; z?: number; wide: boolean; jumpsTried?: boolean; levelSearched?: boolean } | null = null;
     // The body's pace over the last tick and when it was measured (the door look-ahead's reach).
     let paceMps = 0, paceAt = -1;
+    // The door the look-ahead last made doorDetour (its detour is dropped once the body is past it).
+    let lookDoor = 0;
     // The shut doors near the body, listed at most every DOOR_SCAN_REFRESH_MS; the doors the look-ahead found unreachable by a straight walk (guid -> when), left alone for a while.
     let doorScan: { at: number; doors: Array<{ o: AgentObject; x: number; y: number; z: number }> } | null = null;
     const lookRejected = new Map<number, number>();
@@ -14165,6 +14167,9 @@ export class AgentApi {
         jumping = { spec: legs[0].jump, phase: 'settle', until: now + 400 };
         return null;
       }
+      // A look-ahead door the body has gone by (the way on lies away from it) is no detour: the walk does not turn back for it. (Its detour was set
+      // while legs were ignoring it, or the body ran past it between ticks.)
+      if (doorDetour && doorDetour.guid === lookDoor && AgentApi.doorBehind(me.g, route[0] ?? gl, doorDetour)) { doorDetour = null; lookDoor = 0; }
       // On the door's own storey: its spot reached over or under it (the floor above its vestibule) is not at the door.
       const detourLevel = (dd: { z?: number }): boolean => dd.z === undefined || Math.abs(me.s.z - dd.z) < AgentApi.DOOR_STOREY_M;
       if (doorDetour && !legs.length && onTheWay(doorDetour) < 2.5 && !detourLevel(doorDetour)) {
@@ -14249,10 +14254,12 @@ export class AgentApi {
       // A shut door on the run ahead (the leg now under way and the doorways within about a second of it), not only in the
       // doorway the aim is at: the body at 12 m/s was on a door 10 m past the aim before the aim got there (run 8, 2026-12-20).
       // The nearest is opened first; a door only a lever opens is left to planLegs' own path when its doorway is the aim.
-      if (!doorDetour && !search && probe && route.length && !legs.some((l) => l.jump) && route[0].drop === undefined) {
-        const hit = runDoorAhead({ x: me.g.x, y: me.g.y, z: me.s.z }, [...legs, ...route.slice(0, 8)], doorLookaheadReach(paceMps));
+      // Only with no legs: while legs lead the aim (legs[0] before doorDetour), a detour set now would be ignored and could point at a door already passed.
+      if (!doorDetour && !search && probe && route.length && !legs.length && route[0].drop === undefined) {
+        const hit = runDoorAhead({ x: me.g.x, y: me.g.y, z: me.s.z }, route.slice(0, 8), doorLookaheadReach(paceMps));
         if (hit) {
           doorDetour = { guid: hit.o.guid, x: hit.x, y: hit.y, z: hit.z, wide: false };
+          lookDoor = hit.o.guid;
           this.trace(`walk: a closed door lies on the run ahead; going to open ${hit.o.name} #${hit.o.guid.toString(16)} first (door at (${hit.x.toFixed(1)}, ${hit.y.toFixed(1)}), z ${hit.z.toFixed(1)}, ${doorLookaheadReach(paceMps).toFixed(1)} m of run looked ahead)`);
           best = Infinity; bestAt = now;
         }

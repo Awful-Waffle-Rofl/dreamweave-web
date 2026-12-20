@@ -12,7 +12,7 @@
  * Simulated clocks only. The real AgentApi on the fake host (tests/_harness/agentFake.ts) with a scripted body for the run.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, DOORWAY_PLANE_MARGIN_M, DOOR_LANE_M, DOOR_LOOKAHEAD_MAX_M, DOOR_REJECT_RETRY_MS, DOOR_SCAN_M, doorAlongRun, doorLookaheadReach, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, DOORWAY_PLANE_MARGIN_M, toGlobal, DOOR_LANE_M, DOOR_LOOKAHEAD_MAX_M, DOOR_REJECT_RETRY_MS, DOOR_SCAN_M, doorAlongRun, doorLookaheadReach, doorwayCrossed, type DoorPlane } from '../packages/renderer/src/agent/AgentApi.ts';
 import { findRoute, type CellDoor } from '../packages/renderer/src/agent/cellPath.ts';
 import { cellOf, smallGraph } from './_harness/plannerFakeGraph.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
@@ -374,6 +374,32 @@ describe('the door look-ahead\'s limits', () => {
     expect(DOOR_REJECT_RETRY_MS).toBeLessThanOrEqual(1000); // asked again within a run's few metres, not after the door is behind
   });
 
+  it('a look-ahead door the body runs past before its Use is dropped, never Used afterwards', () => {
+    host.wall = (_x, y) => y > 200;
+    host.objs.get(GOAL)!.x = 90;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 24, y: 40, z: 94 }, { x: 80, y: 40, z: 94 }, to]) as typeof host.route;
+    door(DOOR, 60, 40);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 150 && !looked().length; k++) run(api, host, 100);
+    expect(looked(), lines.join('\n')).toHaveLength(1);
+    expect(uses(DOOR)).toBe(0);
+    host.me.x = 64; // run on 4 m past the door in one tick (a slow frame)
+    for (let k = 0; k < 40; k++) run(api, host, 100);
+    expect(uses(DOOR), lines.join('\n')).toBe(0);
+  });
+
+  it('with legs leading the aim (a way round a wall), a door on the straight line is not made a detour', () => {
+    host.wall = (x, y) => x > 50 && x < 52 && y > 30 && y < 44;
+    host.objs.get(GOAL)!.x = 74;
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) => [{ x: 70, y: 40, z: 94 }, to]) as typeof host.route;
+    door(DOOR, 24, 40.5);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
+    for (let k = 0; k < 120; k++) run(api, host, 100);
+    expect(lines.some((l) => /walk search found/.test(l)), lines.join('\n')).toBe(true); // legs were planned round the wall
+    expect(looked(), lines.join('\n')).toEqual([]);
+    expect(uses(DOOR)).toBe(0);
+  });
+
   it('the shut doors are listed about twice a second, not every tick', () => {
     host.wall = (_x, y) => y > 200;
     for (let k = 0; k < 30; k++) host.add({ guid: 0x7000 + k, name: 'Barrel', cell: ROOM, x: 30 + k, y: 60 });
@@ -383,5 +409,27 @@ describe('the door look-ahead\'s limits', () => {
     const scans = nearby.mock.calls.filter((c) => c[0] === DOOR_SCAN_M).length;
     expect(scans).toBeGreaterThanOrEqual(1);
     expect(scans).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('planRoute stamps where each plane\'s route comes from', () => {
+  it('plane.from is the point before the doorway (the walk\'s start for the first), in global metres', () => {
+    vi.useFakeTimers();
+    try {
+      const host = new FakeHost();
+      const api = new AgentApi(host);
+      host.me.cell = ROOM; host.me.x = 70; host.me.y = 40;
+      const goal = host.add({ guid: GOAL, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 95, y: 40 });
+      const pl = (x: number): { x: number; y: number; nx: number; ny: number; half: number } => ({ x, y: 40, nx: 1, ny: 0, half: 1 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) =>
+        [{ x: 80, y: 40, z: 94, plane: pl(80) }, { x: 88, y: 40, z: 94, plane: pl(88) }, to]) as typeof host.route;
+      const steps = (api as unknown as { planRoute(gl: { x: number; y: number }, o: unknown): Array<{ x: number; plane?: { x: number; from?: { x: number; y: number } } }> })
+        .planRoute(toGlobal(GOAL_ROOM, 95, 40), goal);
+      expect(steps).toHaveLength(2);
+      const start = toGlobal(ROOM, 70, 40), first = toGlobal(ROOM, 80, 40);
+      expect(steps[0].plane!.from).toEqual(start);
+      expect(steps[1].plane!.from).toEqual(first);
+      expect(steps[1].plane!.x).toBe(toGlobal(ROOM, 88, 40).x);
+    } finally { vi.useRealTimers(); }
   });
 });
