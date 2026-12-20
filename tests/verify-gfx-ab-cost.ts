@@ -511,7 +511,6 @@ describe('gfx-ab cost mode: arguments', () => {
   it('refuses a key that is not an effect, classic as the switching preset, too few reps, and a control outside the run', () => {
     expect(() => parseCostArgs(['--effects', 'lights,nope'])).toThrow(/unknown effect key 'nope'/);
     expect(() => parseCostArgs(['--preset', 'classic'])).toThrow(/classic switches every effect off/);
-    expect(parseCostArgs(['--preset', 'ultra', '--over-preset', '--effects', 'bump']).preset).toBe('ultra'); // F1b: one Ultra key on top of the rest of Ultra
     expect(() => parseCostArgs(['--reps', '3'])).toThrow(/>= 6/);
     expect(() => parseCostArgs(['--effects', 'lights', '--expect-diff', 'shadows@eastham-square'])).toThrow(/not in --effects/);
     expect(() => parseCostArgs(['--scenes', 'dungeon-1', '--expect-diff', 'lights@eastham-square'])).toThrow(/not in --scenes/);

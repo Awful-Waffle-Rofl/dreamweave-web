@@ -213,11 +213,6 @@ export interface ShaderParams {
   fade?: boolean;
   /** F1a (the Ultra `pixelLight` effect, shaders/pixelLight.ts): the `land`, `mesh` and `cell` programs light per fragment. Absent or false: today's program text, byte for byte. The host turns it on by `FrameInput.pixelLight`; `Acgl2` rebuilds its programs when it changes. */
   pixelLight?: boolean;
-  /**
-   * F1b (the Ultra `bump` effect, shaders/bump.ts): bump from albedo and specular on the per-pixel `land`, `mesh` and `cell` programs. The number is the strength multiplier (1 = default relief, 0 = specular only). It only counts with
-   * `pixelLight`; absent: today's program text, byte for byte. Never on the water land programs. The host turns it on by `FrameInput.bump`; `Acgl2` rebuilds its programs when it changes.
-   */
-  bump?: number;
 }
 
 /** Sub-draws one multi-draw run may hold (size of u_multiPart). */
