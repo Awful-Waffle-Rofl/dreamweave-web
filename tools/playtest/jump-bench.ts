@@ -131,10 +131,10 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env,
       const rows = [...earlier.filter((r) => !result.rows.some((n) => n.key === r.key)), ...result.rows];
       const report = renderReport(rows, {
         label: args.label, startedAt, pad: `${cfg.pad.label} (landblock ${cfg.pad.landblock}, local ${cfg.pad.x}, ${cfg.pad.y})`, headingDeg: cfg.pad.headingDeg, character: session.character || args.character,
-        tol: cfg.tolerances, aborted: result.aborted, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, restoreError: result.restoreError, owedDelta: result.owedDelta, preset: args.preset,
+        tol: cfg.tolerances, aborted: result.aborted, skillBefore: result.skillBefore, skillBonus: result.bonus, skillRestoredTo: result.skillRestoredTo, restoreError: result.restoreError, owedDelta: result.owedDelta, preset: args.preset,
       });
       writeFileSync(join(runDir, 'report.md'), report);
-      writeFileSync(join(runDir, 'run.json'), JSON.stringify({ startedAt, args: { ...args, character: undefined }, matrix: spec, aborted: result.aborted, start: result.start, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, owedDelta: result.owedDelta, restoreError: result.restoreError, rows: rows.length }, null, 1));
+      writeFileSync(join(runDir, 'run.json'), JSON.stringify({ startedAt, args: { ...args, character: undefined }, matrix: spec, aborted: result.aborted, start: result.start, skillBefore: result.skillBefore, skillBonus: result.bonus, skillRestoredTo: result.skillRestoredTo, owedDelta: result.owedDelta, restoreError: result.restoreError, rows: rows.length }, null, 1));
       console.log(`[jump-bench] rows ${join(runDir, 'rows.jsonl')}\n[jump-bench] report ${join(runDir, 'report.md')}`);
       const judged = rows.filter((r) => r.status === 'pass' || r.status === 'fail').length;
       if (result.aborted) { console.error(`[jump-bench] ended early: ${result.aborted}`); return 1; }

@@ -53,7 +53,7 @@ export function makePageHost(page: EvalPage, cfg: BenchConfig, clock: HostClock)
 
     async body(): Promise<BenchBody | null> {
       const v = await page.evaluate(`(() => { const a = window.__acAgent, d = window.acDebug; const w = a.where(); if (!w) return null; const c = d && d.collisionState ? d.collisionState() : null; const s = a.self();
-        return { x: w.x, y: w.y, z: w.z, headingDeg: w.heading, cell: w.cell >>> 0, onGround: !c || (c.onGround !== false && c.loginComplete !== false), dead: !!(s && s.dead) }; })()`);
+        return { x: w.x, y: w.y, z: w.z, headingDeg: w.heading, cell: w.cell >>> 0, onGround: !c || (c.onGround !== false && c.loginComplete !== false), dead: !!(s && s.dead), animAirborne: !!(c && c.animAirborne) }; })()`);
       return v as BenchBody | null;
     },
 

@@ -76,6 +76,8 @@ export interface JumpControllerState {
   body: JumpPoint | null;
   launch?: JumpLaunchInfo | null;
   touchdown?: JumpTouchdownInfo | null;
+  /** Why the last charge ended and when (CharacterAnimController.lastChargeEnd): a cancel's name, or `released`. Read to say why `charging` dropped. */
+  chargeEnd?: { why: string; atMs: number } | null;
 }
 
 /** What the drive needs of its host. */
@@ -126,7 +128,7 @@ export interface JumpRecord {
   startedAt: number;
   /** Charges begun (a non-standing one is cancelled and made again). */
   attempts: number;
-  retries: Array<{ at: number; why: string }>;
+  retries: Array<{ at: number; why: string; detail?: string }>;
   /** When Space went down / up and the direction keys went down, ms on the frame clock. */
   spaceDownAt: number | null;
   keysDownAt: number | null;
@@ -301,11 +303,11 @@ export class JumpDrive {
     this.sample = { t: now, p: body };
   }
 
-  private retry(now: number, why: JumpOutcome): void {
+  private retry(now: number, why: JumpOutcome, detail?: string): void {
     this.io.cancelCharge();
     this.setKey('Space', false);
     this.letGoOfKeys();
-    this.record.retries.push({ at: now, why });
+    this.record.retries.push(detail === undefined ? { at: now, why } : { at: now, why, detail });
     if (this.record.attempts >= (this.o.maxAttempts ?? 3)) { this.fail(now, why); return; }
     this.phase = 'clear';
     this.clearAt = now;
@@ -411,7 +413,22 @@ export class JumpDrive {
 
   private charge(now: number, s: JumpControllerState): void {
     const r = this.record;
-    if (!s.charging) { this.fail(now, 'charge-lost'); return; }
+    if (!s.charging) {
+      const end = s.chargeEnd ? `${s.chargeEnd.why} at ${Math.round(s.chargeEnd.atMs)} ms (frame ${Math.round(now)} ms)` : 'no reason recorded by the controller';
+      // The controller ended the charge on its own and the jump went (the key was seen up, so it released at the power it had): the launch is the record, not a loss.
+      if (s.airborne || (s.launch && s.launch.seq > this.baseLaunchSeq)) {
+        r.spaceUpAt = now;
+        r.powerAtRelease = s.launch?.power ?? s.power;
+        r.posAtRelease = s.body;
+        r.retries.push({ at: now, why: 'released-early', detail: end });
+        this.releasedAt = now;
+        this.phase = 'released';
+        return;
+      }
+      // The charge was dropped (a cancel, a server takeover, a refused jump): say why and try again, like no-charge.
+      this.retry(now, 'charge-lost', end);
+      return;
+    }
     // The first frame whose power-bar level has reached the target: the release the controller will see this frame.
     if (s.power + 1e-9 < this.o.power) return;
     this.setKey('Space', false);
@@ -471,7 +488,7 @@ export function jumpLine(r: JumpRecord): string {
   const used = r.powerUsed;
   const over = used === null ? '' : ` (${used - r.target >= 0 ? '+' : ''}${(used - r.target).toFixed(3)})`;
   const actual = [
-    `${r.attempts} charge${r.attempts === 1 ? '' : 's'}${r.retries.length ? ` (retried: ${r.retries.map((x) => x.why).join(', ')})` : ''}, ${r.standingAtPress === null ? 'no charge seen' : r.standingAtPress ? 'standing' : 'NOT standing'}`,
+    `${r.attempts} charge${r.attempts === 1 ? '' : 's'}${r.retries.length ? ` (retried: ${r.retries.map((x) => (x.detail ? `${x.why} [${x.detail}]` : x.why)).join(', ')})` : ''}, ${r.standingAtPress === null ? 'no charge seen' : r.standingAtPress ? 'standing' : 'NOT standing'}`,
     `Space down +0 ms, direction keys +${rel(r.keysDownAt)} ms, Space up +${rel(r.spaceUpAt)} ms, press frame +${rel(r.pressFrameAt)} ms, release frame +${rel(r.releaseFrameAt)} ms (worst frame ${Math.round(r.maxFrameMs)} ms)`,
     `power at release ${r.powerAtRelease === null ? '?' : r.powerAtRelease.toFixed(3)}, used ${used === null ? '?' : used.toFixed(3)} vs target ${r.target.toFixed(3)}${over}`,
     `press ${pt(r.posAtPress)} release ${pt(r.posAtRelease)}`,

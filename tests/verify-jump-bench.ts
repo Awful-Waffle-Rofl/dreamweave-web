@@ -205,6 +205,22 @@ describe('the verdict', () => {
     expect(j.powerErr).toBeCloseTo(0.08, 9);
     expect(j.reasons.join(' ')).toMatch(/0\.680 against 0\.600/);
   });
+  it('a release only a little late (inside the power tolerance) that accounts for the whole miss is timing, with both errors shown', () => {
+    // The watched round: 0.3186 released against 0.30 asked (+0.019, under the 0.02 tolerance): peak +0.38 m, upward launch speed right at the power used.
+    const j = judgeJump(recordFor(RUN_F, 0.3, { powerUsed: 0.3186, skill: 15230 }), ask(RUN_F, 0.3));
+    expect(j.status).toBe('fail'); expect(j.terms).toEqual([TERM.timing]);
+    expect(Math.abs(j.powerErr!)).toBeLessThan(DEFAULT_TOLERANCES.powerTol);
+    expect(j.peakErrM!).toBeGreaterThan(DEFAULT_TOLERANCES.peakM);
+    expect(Math.abs(j.peakErrUsedM!)).toBeLessThan(1e-6); expect(j.touchErrUsedM!).toBeLessThan(1e-6); // the formulas hold at the power used
+    expect(j.reasons[0]).toMatch(/power released 0\.319 against 0\.300 asked.*at the power used the peak is [+-]0\.00 m and the touchdown 0\.00 m off the plan, at the power asked \+/);
+  });
+  it('a wrong launch height at the power actually used is still the height formula, whatever the release did', () => {
+    // A release inside the power tolerance does not excuse a peak that is wrong at the power actually used.
+    const rec = recordFor(RUN_F, 0.6, { powerUsed: 0.61, localOff: { z: 0.5 }, peakOff: 0.4 });
+    const j = judgeJump(rec, ask(RUN_F, 0.6));
+    expect(j.terms).toContain(TERM.height); expect(j.terms).not.toContain(TERM.timing);
+    expect(Math.abs(j.peakErrUsedM!)).toBeGreaterThan(DEFAULT_TOLERANCES.peakM);
+  });
   it('points a wrong launch velocity at the speed term', () => {
     const rec = recordFor(RUN_F, 0.6, { localOff: { y: -1.2 } });
     // The body flew that slower launch, so the touchdown falls short by the speed error times the flight time.
@@ -250,6 +266,8 @@ interface World {
   airborneForever: boolean;
   hangJump: boolean;
   hangAbort: boolean;
+  /** The animation still plays the fall once the body is down (a stuck pose). */
+  animStuck: boolean;
   aborts: number;
   /** The restore's `@modifyskill` is accepted and ignored from the moment this is set. */
   dieOnJump: boolean;
@@ -260,6 +278,8 @@ interface World {
   stats: PlanStats;
   /** Enchantment on top of the base Jump skill: `skill` is the current (buffed) value, the base is `skill - buff`. */
   buff: number;
+  /** The lowest the base can go: the server clamps the skill's InitLevel at 0, so a character cannot be taken below what is not InitLevel. */
+  minBase: number;
   /** A teleport that does nothing: the body stays where it was, in its own cell. */
   noopTeleport: boolean;
   hangBody: boolean;
@@ -276,7 +296,7 @@ const PAD_CELL = 0xf3da0025;
 function makeWorld(over: Partial<World> = {}): World {
   return {
     skill: 100, commands: [], body: { x: 5, y: 5, z: 0, headingDeg: 12, onGround: true, dead: false, cell: 0x12340001 }, start: { x: ORIGIN.x, y: ORIGIN.y },
-    badAfter: Infinity, airborneForever: false, hangJump: false, hangAbort: false, aborts: 0, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, buff: 0, noopTeleport: false, hangBody: false, hangSkillRead: false, failSkillRead: false, ignoreModify: false, headingOffset: 0, ...over,
+    badAfter: Infinity, airborneForever: false, hangJump: false, hangAbort: false, animStuck: false, aborts: 0, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, buff: 0, minBase: 0, noopTeleport: false, hangBody: false, hangSkillRead: false, failSkillRead: false, ignoreModify: false, headingOffset: 0, ...over,
   };
 }
 
@@ -288,7 +308,7 @@ function makeHost(w: World, clock: SimClock, pad = { headingDeg: 0 }, rec?: (mod
       if (w.failSkillRead) throw new Error('the page is gone');
       return { base: w.skill - w.buff, current: w.skill };
     },
-    modifySkill: async (d) => { w.modifyCalls.push(d); if (!w.ignoreModify) w.skill += d; },
+    modifySkill: async (d) => { w.modifyCalls.push(d); if (!w.ignoreModify) w.skill += Math.max(d, w.minBase - (w.skill - w.buff)); },
     restore: async () => { w.restores++; },
     teleportToPad: async () => {
       w.commands.push('teleport');
@@ -298,7 +318,7 @@ function makeHost(w: World, clock: SimClock, pad = { headingDeg: 0 }, rec?: (mod
     },
     face: async (deg) => { w.body = { ...w.body, headingDeg: deg + w.headingOffset }; },
     abortJump: async () => { w.aborts++; if (w.hangAbort) return new Promise<void>(() => undefined); },
-    body: async () => (w.hangBody ? new Promise<never>(() => undefined) : { ...w.body, onGround: w.airborneForever ? false : w.body.onGround }),
+    body: async () => (w.hangBody ? new Promise<never>(() => undefined) : { ...w.body, onGround: w.airborneForever ? false : w.body.onGround, animAirborne: w.animStuck }),
     jump: async (mode, power) => {
       w.jumpCalls.push({ mode: modeKey(mode), power });
       if (w.refuseJump) throw new Error('this client has no jump controller to read');
@@ -424,29 +444,91 @@ describe('runBench', () => {
     expect(res2.rows[0]!.status).toBe('error'); expect(res2.rows[0]!.reasons[0]).toMatch(/read Jump 0, the cell asked for 150/);
   });
 
-  it('refuses to start with the Jump skill buffed, and changes nothing', async () => {
-    const clock = new SimClock(); const w = makeWorld({ skill: 350, buff: 50 });
-    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
-    expect(res.rows).toHaveLength(0); expect(res.aborted).toMatch(/buffed \(base 300, current 350\)/);
-    expect(w.modifyCalls).toEqual([]); expect(w.jumpCalls).toHaveLength(0);
+  it('runs on a character with a standing bonus: targets the CURRENT skill, sets the base to target minus the bonus, restores the original base', async () => {
+    // A level-999 test character: base 15225, +5 from gear. Deltas are large and negative; nothing clamps at these sizes.
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] } })));
+    expect(res.aborted).toBeNull(); expect(res.rows.map((r) => r.status)).toEqual(['pass', 'pass']);
+    expect(res.rows[0]!.skillRead).toBe(150); // the launch read the cell's skill, not 150 + the bonus
+    expect(res.bonus).toBe(5); expect(res.skillBefore).toBe(15225);
+    expect(w.modifyCalls).toEqual([-15080, 15080]); // down to base 145 (current 150), and the restore back
+    expect(w.skill - w.buff).toBe(15225); expect(res.skillRestoredTo).toBe(15225); expect(res.owedDelta).toBe(0);
   });
 
-  it('restores the BASE when a buff comes and goes mid-run, and sets the skill again at every row', async () => {
-    const clock = new SimClock(); const w = makeWorld();
-    let n = 0;
+  it('stops when the bonus changes mid-run, says what is owed, and still restores the ORIGINAL base', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5 });
     const owed: Array<[number, string]> = [];
     const res = await clock.run(runBench(makeHost(w, clock), opts({
-      matrix: { skills: [150], modes: ['up'], powers: [0.2, 0.4, 0.6, 0.8] },
-      onOwed: (d, why) => owed.push([d, why]),
-      // An enchantment lands after row 1, ends after row 2, and is on again when the run ends.
-      onRow: () => { n++; if (n === 1) { w.buff = 50; w.skill += 50; } if (n === 2) { w.skill -= 50; w.buff = 0; } if (n === 4) { w.buff = 50; w.skill += 50; } },
+      matrix: { skills: [150], modes: ['up'], powers: [0.2, 0.4, 0.6] }, onOwed: (d, why) => owed.push([d, why]),
+      onRow: (r) => { if (r.key === '150|up|0.20') { w.buff = 9; w.skill += 4; } }, // an enchantment lands after row 1
     })));
-    expect(res.rows.map((r) => r.status)).toEqual(['pass', 'pass', 'pass', 'pass']);
-    // 100 -> 150 for row 1; the buff made row 2 read 200 and the base was lowered to 100 (current 150); the buff ending made row 3 read 100 and the base was raised again.
-    expect(w.modifyCalls).toEqual([50, -50, 50, -50]); // the last one is the restore
-    // At the end the buff is on: the base (not the 200 the character reads) goes back to 100.
-    expect(w.skill - w.buff).toBe(100); expect(res.skillRestoredTo).toBe(100); expect(res.owedDelta).toBe(0);
+    expect(res.rows).toHaveLength(1);
+    expect(res.aborted).toMatch(/bonus changed mid-run \(was 5, now 9/);
+    expect(res.aborted).toMatch(/owes @modifyskill Jump 15080/);
+    expect(w.jumpCalls).toHaveLength(1);
+    // The restore: base 145 -> the ORIGINAL 15225 (not the 15234 the character reads with the new bonus).
+    expect(w.skill - w.buff).toBe(15225); expect(res.skillRestoredTo).toBe(15225); expect(res.owedDelta).toBe(0);
     expect(owed[owed.length - 1]).toEqual([0, 'restored and verified']);
+  });
+
+  it('also stops when a bonus moves between a @modifyskill and its read-back', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5 });
+    const host = makeHost(w, clock); const send = host.modifySkill.bind(host);
+    host.modifySkill = async (d) => { await send(d); if (d < 0) { w.buff = 7; w.skill += 2; } };
+    const res = await clock.run(runBench(host, opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
+    expect(res.rows).toHaveLength(0); expect(res.aborted).toMatch(/bonus changed mid-run \(was 5, now 7/);
+    expect(w.skill - w.buff).toBe(15225); expect(res.skillRestoredTo).toBe(15225);
+  });
+
+  it('keeps the owed amount true when the server clamps the skill (InitLevel cannot go below 0), and does not ask again for an unreachable level', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5, minBase: 15000 });
+    const owed: Array<[number, string]> = [];
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] }, onOwed: (d, why) => owed.push([d, why]) })));
+    expect(res.rows.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+    expect(res.rows[0]!.reasons[0]).toMatch(/moved the Jump skill by -225 of the -15080 asked.*Jump 150 is out of reach/);
+    expect(w.modifyCalls).toEqual([-15080, 225]); // the second row did not send another; the 225 is the restore
+    expect(owed.some(([d, why]) => d === 225 && /base reads 15000/.test(why))).toBe(true); // what is owed follows the base READ, not the 15080 sent
+    expect(res.skillRestoredTo).toBe(15225); expect(res.owedDelta).toBe(0);
+  });
+
+  it('skips (not errors) the skill levels below the reachable floor, asks the server once, and does not abort the run', async () => {
+    // Base 15225 (+5), InitLevel only 5000 of it: the lowest the character can be set to is 10230. Skills 50..600 are below it; 15000 is reachable.
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5, minBase: 10225 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [50, 150, 300, 15000], modes: ['up'], powers: [0.3] } })));
+    expect(res.aborted).toBeNull();
+    expect(res.rows.map((r) => r.status)).toEqual(['skipped', 'skipped', 'skipped', 'pass']);
+    expect(res.rows[0]!.reasons[0]).toMatch(/clamps InitLevel.*Jump 50 is out of reach.*lowest this character can be set to is 10230/);
+    expect(res.rows[1]!.reasons[0]).toMatch(/below the lowest this character can be set to \(10230\)/);
+    expect(res.rows[2]!.reasons[0]).toMatch(/lower-level character reaches it/);
+    // One discovery (down to the floor), one move up to 15000, one restore: not a send per skipped level.
+    expect(w.modifyCalls).toEqual([-15180, 4770, 230]); // down to the floor, up to 15000, the restore
+    expect(res.skillRestoredTo).toBe(15225); expect(res.owedDelta).toBe(0);
+  });
+
+  it('skips a level below the standing bonus without sending anything', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 15230, buff: 5 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [3], modes: ['up'], powers: [0.3] } })));
+    expect(res.rows[0]!.status).toBe('skipped'); expect(res.rows[0]!.reasons[0]).toMatch(/needs a base of -2: the standing bonus is 5/);
+    expect(w.modifyCalls).toEqual([]);
+  });
+
+  it('flags a row whose animation is still in the air at rest as anim-stuck, never fails it, and the report counts them', async () => {
+    const clock = new SimClock(); const w = makeWorld({ animStuck: true });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3, 0.6] } })));
+    expect(res.rows.map((r) => r.status)).toEqual(['pass', 'pass']);
+    expect(res.rows.map((r) => r.flags)).toEqual([['anim-stuck'], ['anim-stuck']]);
+    const md = renderReport(res.rows, { label: 'x', startedAt: 't', pad: 'p', headingDeg: 0, character: 'T', preset: 'quick' });
+    expect(md).toMatch(/animation stuck in the air at rest.*: 2 \(150\|F-run\|0\.30, 150\|F-run\|0\.60\)/);
+    const w2 = makeWorld(); const r2 = await clock.run(runBench(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] } })));
+    expect(r2.rows[0]!.flags).toEqual([]);
+    expect(renderReport(r2.rows, { label: 'x', startedAt: 't', pad: 'p', headingDeg: 0, character: 'T', preset: 'quick' })).toMatch(/at rest.*: 0\./);
+  });
+
+  it('puts the base back after a bonus that exists at the start AND a mid-run bonus change, even when the restore read is the first to see it', async () => {
+    // A bonus-free character is the old case: the bonus is 0 and nothing differs.
+    const clock = new SimClock(); const w = makeWorld();
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.2, 0.4] } })));
+    expect(res.bonus).toBe(0); expect(res.rows.map((r) => r.status)).toEqual(['pass', 'pass']); expect(w.modifyCalls).toEqual([50, -50]);
   });
 
   it('puts the skill back on every way out: a hung page call, a failed read, a thrown run', async () => {
@@ -521,7 +603,7 @@ describe('runBench', () => {
 function row(over: Partial<BenchRow>): BenchRow {
   return {
     key: 'k', skill: 150, skillRead: 150, mode: 'F-run', power: 0.5, status: 'pass', reasons: [], terms: [], standing: true, touchErrM: 0.1, touchDz: 0, peakM: 2, plannedPeakM: 2,
-    peakErrM: 0.05, powerUsed: 0.5, speedMps: 8, slideM: 3, headingDeg: 0, at: 0, record: null, ...over,
+    peakErrM: 0.05, powerUsed: 0.5, touchErrUsedM: 0.1, peakErrUsedM: 0.05, speedMps: 8, slideM: 3, flags: [], headingDeg: 0, at: 0, record: null, ...over,
   };
 }
 
@@ -544,7 +626,8 @@ describe('the report', () => {
     expect(f.slide.mean).toBeCloseTo(4, 9);
   });
   it('renders the table, the slide table, the failures by term and the errors', () => {
-    const md = renderReport(rows, { label: 'quick', startedAt: '2026-12-20T00:00:00Z', pad: 'pad X', headingDeg: 0, character: 'Tester', skillBefore: 100, skillRestoredTo: 100, preset: 'quick' });
+    const md = renderReport(rows, { label: 'quick', startedAt: '2026-12-20T00:00:00Z', pad: 'pad X', headingDeg: 0, character: 'Tester', skillBefore: 100, skillRestoredTo: 100, skillBonus: 5, preset: 'quick' });
+    expect(md).toMatch(/Standing Jump bonus.*\+5.*minus 5/);
     expect(md).toMatch(/^# Jump bench: quick/);
     expect(md).toMatch(/\| 150 \| F-run \| 3 \| 2 \| 67% \| 0\.40 \| 0\.90 \| 0\.20 \| 0\.40 \| 4\.00 \| 1 \| 1 \|/);
     expect(md).toMatch(/## Slide to rest \(measured, not graded\)/);

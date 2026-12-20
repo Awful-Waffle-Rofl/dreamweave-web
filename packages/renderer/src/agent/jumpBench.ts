@@ -173,6 +173,9 @@ export interface Judgement {
   plannedPeakM: number | null;
   peakErrM: number | null;
   powerUsed: number | null;
+  /** The touchdown and peak errors against the plan made at the power actually USED (the formulas judged on their own, apart from the release timing). */
+  touchErrUsedM: number | null;
+  peakErrUsedM: number | null;
   powerErr: number | null;
   speedMps: number | null;
   speedErrMps: number | null;
@@ -185,7 +188,7 @@ export interface Judgement {
 const horiz = (a: JumpPoint, b: JumpPoint): number => Math.hypot(a.x - b.x, a.y - b.y);
 
 const EMPTY: Judgement = Object.freeze({
-  status: 'error', reasons: [], terms: [], standing: null, touchErrM: null, touchDz: null, peakM: null, plannedPeakM: null, peakErrM: null, powerUsed: null,
+  status: 'error', reasons: [], terms: [], standing: null, touchErrM: null, touchDz: null, peakM: null, plannedPeakM: null, peakErrM: null, powerUsed: null, touchErrUsedM: null, peakErrUsedM: null,
   powerErr: null, speedMps: null, speedErrMps: null, upErrMps: null, slideM: null, plan: null,
 });
 
@@ -209,7 +212,10 @@ export function judgeJump(rec: JumpRecord, ask: { mode: JumpMode; power: number;
     return j;
   }
   const td = rec.touchdown?.at ?? null;
-  if (!l || !origin) { j.reasons.push(`no launch record (outcome ${rec.outcome ?? 'running'})`); return j; }
+  if (!l || !origin) {
+    const why = rec.retries.length ? `; ${rec.attempts} charge(s), retried: ${rec.retries.map((x) => `${x.why}${x.detail ? ` (${x.detail})` : ''}`).join(', ')}` : '';
+    j.reasons.push(`no launch record (outcome ${rec.outcome ?? 'running'}${why})`); return j;
+  }
   if (!td) { j.reasons.push(`no touchdown seen (outcome ${rec.outcome ?? 'running'})`); return j; }
   if (rec.peakZ === null) { j.reasons.push('no peak height in the record (the drive saw no frame in the air)'); return j; }
   if (l.jumpSkill === undefined || l.burden === undefined || l.runRate === undefined) { j.reasons.push('the launch record lacks the skill, burden or run rate the plan needs'); return j; }
@@ -227,6 +233,11 @@ export function judgeJump(rec: JumpRecord, ask: { mode: JumpMode; power: number;
   j.speedErrMps = Math.hypot(l.local.x - plan.local.side, l.local.y - plan.local.forward);
   const usedUp = launchUp({ ...stats, chargeSeconds: 1 }, j.powerUsed ?? ask.power);
   j.upErrMps = l.local.z - usedUp;
+  // The same flight planned at the power actually released: what the formulas say about THIS jump. A late release moves the touchdown and the peak by
+  // exactly what the power moved them, and that is the release timing, not the height or speed formula.
+  const planUsed = j.powerUsed === null ? plan : planFlight(ask.mode, j.powerUsed, stats, origin, ask.headingDeg);
+  j.touchErrUsedM = horiz(td, planUsed.touch);
+  j.peakErrUsedM = j.peakM - planUsed.peakM;
 
   const touchOk = j.touchErrM <= tol.touchdownM;
   const peakOk = Math.abs(j.peakErrM) <= tol.peakM;
@@ -237,17 +248,21 @@ export function judgeJump(rec: JumpRecord, ask: { mode: JumpMode; power: number;
     j.terms.push(TERM.keyOrder);
     j.reasons.push(standing === null ? 'no charge was seen' : 'the charge was not standing');
   }
-  if (j.powerErr !== null && Math.abs(j.powerErr) > tol.powerTol) {
+  const usedOk = j.touchErrUsedM <= tol.touchdownM && Math.abs(j.peakErrUsedM) <= tol.peakM;
+  // The release timing: the power left the asked one by more than the tolerance, or by any amount that by itself accounts for the miss (the jump is
+  // right at the power it really had, and wrong at the one asked for).
+  const timing = j.powerErr !== null && (Math.abs(j.powerErr) > tol.powerTol || (j.powerErr !== 0 && usedOk && (!touchOk || !peakOk)));
+  if (timing) {
     j.terms.push(TERM.timing);
-    j.reasons.push(`power released ${j.powerUsed!.toFixed(3)} against ${ask.power.toFixed(3)} asked (${j.powerErr >= 0 ? '+' : ''}${j.powerErr.toFixed(3)})`);
+    j.reasons.push(`power released ${j.powerUsed!.toFixed(3)} against ${ask.power.toFixed(3)} asked (${j.powerErr! >= 0 ? '+' : ''}${j.powerErr!.toFixed(3)}); at the power used the peak is ${j.peakErrUsedM >= 0 ? '+' : ''}${j.peakErrUsedM.toFixed(2)} m and the touchdown ${j.touchErrUsedM.toFixed(2)} m off the plan, at the power asked ${j.peakErrM >= 0 ? "+" : ""}${j.peakErrM.toFixed(2)} m and ${j.touchErrM.toFixed(2)} m`);
   }
   if (j.speedErrMps > tol.speedTolMps) {
     j.terms.push(TERM.speed);
     j.reasons.push(`launch speed ${j.speedMps.toFixed(2)} m/s against ${plan.speedMps.toFixed(2)} m/s from the formula (velocity off by ${j.speedErrMps.toFixed(2)} m/s)`);
   }
-  if (Math.abs(j.upErrMps) > tol.upTolMps || (!peakOk && !j.terms.includes(TERM.timing))) {
+  if (Math.abs(j.upErrMps) > tol.upTolMps || Math.abs(j.peakErrUsedM) > tol.peakM) {
     j.terms.push(TERM.height);
-    j.reasons.push(`peak ${j.peakM.toFixed(2)} m against ${plan.peakM.toFixed(2)} m planned (${j.peakErrM >= 0 ? '+' : ''}${j.peakErrM.toFixed(2)}); upward launch speed off the formula by ${j.upErrMps.toFixed(2)} m/s`);
+    j.reasons.push(`peak ${j.peakM.toFixed(2)} m against ${planUsed.peakM.toFixed(2)} m planned at the power used (${j.peakErrUsedM >= 0 ? '+' : ''}${j.peakErrUsedM.toFixed(2)}); upward launch speed off the formula by ${j.upErrMps.toFixed(2)} m/s`);
   }
   if (j.terms.length === 0 || (!touchOk && j.terms.every((t) => t === TERM.keyOrder))) {
     j.terms.push(TERM.flight);
@@ -278,8 +293,13 @@ export interface BenchRow {
   plannedPeakM: number | null;
   peakErrM: number | null;
   powerUsed: number | null;
+  /** The errors against the plan at the power used (apart from the release timing). */
+  touchErrUsedM: number | null;
+  peakErrUsedM: number | null;
   speedMps: number | null;
   slideM: number | null;
+  /** Observations that do not change the verdict: `anim-stuck` (the animation still in the air at rest). */
+  flags: string[];
   /** The compass heading the body was measured facing at the release: the plan flew along it (not the nominal pad heading). */
   headingDeg: number | null;
   /** The bench clock when the row ended, ms. */
@@ -292,7 +312,7 @@ function rowOf(cell: MatrixCell, skillRead: number | null, at: number, status: R
   return {
     key: cell.key, skill: cell.skill, skillRead, mode: cell.modeKey, power: cell.power, status, reasons, terms: j?.terms ?? [], standing: j?.standing ?? null,
     touchErrM: j?.touchErrM ?? null, touchDz: j?.touchDz ?? null, peakM: j?.peakM ?? null, plannedPeakM: j?.plannedPeakM ?? null, peakErrM: j?.peakErrM ?? null,
-    powerUsed: j?.powerUsed ?? null, speedMps: j?.speedMps ?? null, slideM: j?.slideM ?? null, headingDeg, at, record,
+    powerUsed: j?.powerUsed ?? null, touchErrUsedM: j?.touchErrUsedM ?? null, peakErrUsedM: j?.peakErrUsedM ?? null, speedMps: j?.speedMps ?? null, slideM: j?.slideM ?? null, flags: [], headingDeg, at, record,
   };
 }
 
@@ -308,6 +328,8 @@ export interface BenchBody {
   dead: boolean;
   /** The cell the body is in (`where().cell`). */
   cell: number;
+  /** The character animation still plays the fall (`acDebug.collisionState().animAirborne`) while the body is on the ground: a stuck pose. */
+  animAirborne?: boolean;
 }
 
 export interface SkillRead { base: number; current: number }
@@ -407,6 +429,8 @@ export interface BenchResult {
   /** The BASE Jump skill before the bench (what `@modifyskill` changes), and what it was put back to (null: not read, or already right). */
   skillBefore: number | null;
   skillRestoredTo: number | null;
+  /** The standing bonus on the Jump skill at the start: `current - base` (gear, augmentations). It must stay the same all run; the launch reads base + bonus. */
+  bonus: number | null;
   /** What the character still owes after the run: `@modifyskill Jump <owedDelta>` puts it right. 0 = restored and verified by a read-back. */
   owedDelta: number;
   /** Why the restore is not verified (a null read, a read-back that did not match, a timeout); null when it is. */
@@ -438,7 +462,7 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   const maxErrors = o.maxConsecutiveErrors ?? 6;
   const cells = matrixCells(o.matrix);
   const rows: BenchRow[] = [];
-  const result: BenchResult = { rows, aborted: null, skillBefore: null, skillRestoredTo: null, owedDelta: 0, restoreError: null, start: null };
+  const result: BenchResult = { rows, aborted: null, skillBefore: null, skillRestoredTo: null, bonus: null, owedDelta: 0, restoreError: null, start: null };
   let start: JumpPoint | null = null;
   let stats: PlanStats | null = null;
   let consecutiveErrors = 0;
@@ -504,27 +528,51 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     return { ok: false, why: `could not get back on the pad: ${why}` };
   };
 
+  /** Skill levels the server cannot reach (InitLevel clamps at 0 and 65535), with why: asked once, not once per row. */
+  /** The reachable current Jump levels: a clamped `@modifyskill` shows where the floor (InitLevel 0) or the ceiling (65535) is. */
+  const reach: { min: number | null; max: number | null } = { min: null, max: null };
+  /** What the character owes follows the base as READ, not the deltas sent: the server clamps InitLevel, so a delta may move the base by less. */
+  const syncNet = (r: SkillRead): void => {
+    if (result.skillBefore === null) return;
+    const n = r.base - result.skillBefore;
+    if (n !== net) { net = n; owe(`the base reads ${r.base}`); }
+  };
+
   /**
-   * Put the Jump skill at `level` (current, as the launch reads it), every row: a buff that ends mid-run moves the current value and is
-   * set right again here. The read-back is the truth; a `@modifyskill` that changed nothing is fatal (a wrong target or a refusal: asking again would
-   * only change the wrong creature twice).
+   * Put the CURRENT Jump skill (base + the standing bonus, what the launch reads) at `level`, every row. The bonus (gear, augmentations) is read at
+   * the start and must not change: `@modifyskill` moves the base, so the base is set to `level - bonus`, and a bonus that moved means the launch no
+   * longer reads what the cell asked for, so the run stops (the restore still targets the original base). The read-back is the truth; a
+   * `@modifyskill` that changed nothing is fatal (a wrong target or a refusal: asking again would only change the wrong creature twice).
    */
-  const ensureSkill = async (level: number): Promise<{ read: number | null; error: string | null; fatal?: string }> => {
+  const ensureSkill = async (level: number): Promise<{ read: number | null; error: string | null; fatal?: string; skip?: string }> => {
     const r = await readSkill();
     if (r === null) return { read: null, error: 'the Jump skill cannot be read' };
-    if (result.skillBefore === null) {
-      result.skillBefore = r.base;
-      if (r.current !== r.base) return { read: r.current, error: null, fatal: `the Jump skill is buffed (base ${r.base}, current ${r.current}): take the enchantment off, or the restore cannot tell the buff from the base` };
-    }
+    if (result.skillBefore === null) { result.skillBefore = r.base; result.bonus = r.current - r.base; }
+    const bonus = result.bonus!;
+    syncNet(r);
+    const changed = (x: SkillRead): string => 'the Jump bonus changed mid-run (was ' + bonus + ', now ' + (x.current - x.base) + ': base ' + x.base + ', current ' + x.current + '); stopping before the launch reads a skill the cell did not ask for. The character owes @modifyskill Jump ' + (net === 0 ? 0 : -net) + ' (the restore below targets the original base ' + result.skillBefore + ')';
+    if (r.current - r.base !== bonus) return { read: r.current, error: null, fatal: changed(r) };
+    if (level - bonus < 1) return { read: r.current, skip: `Jump ${level} needs a base of ${level - bonus}: the standing bonus is ${bonus}`, error: null };
+    if (reach.min !== null && level < reach.min) return { read: r.current, skip: `Jump ${level} is below the lowest this character can be set to (${reach.min}): @modifyskill only moves InitLevel, which stops at 0; the rest of the skill comes from attributes and gear. A lower-level character reaches it`, error: null };
+    if (reach.max !== null && level > reach.max) return { read: r.current, skip: `Jump ${level} is above the highest this character can be set to (${reach.max}): @modifyskill stops InitLevel at 65535`, error: null };
     if (r.current === level) return { read: r.current, error: null };
     let prev = r;
     for (let attempt = 1; attempt <= 2; attempt++) {
-      await modify(level - prev.current);
+      const asked = level - prev.current;
+      await modify(asked);
       await host.sleep(tm.skillSettleMs);
       const next = await readSkill();
       if (next === null) return { read: null, error: 'the Jump skill cannot be read back after @modifyskill' };
-      if (next.base === prev.base) return { read: next.current, error: null, fatal: `@modifyskill Jump ${level - prev.current} changed nothing (the base stays ${next.base}): the command was refused or acted on another creature` };
+      syncNet(next);
+      if (next.current - next.base !== bonus) return { read: next.current, error: null, fatal: changed(next) };
+      if (next.base === prev.base) return { read: next.current, error: null, fatal: `@modifyskill Jump ${asked} changed nothing (the base stays ${next.base}): the command was refused or acted on another creature` };
       if (next.current === level) return { read: next.current, error: null };
+      const moved = next.current - prev.current;
+      if (Math.sign(moved) === Math.sign(asked) && Math.abs(moved) < Math.abs(asked)) {
+        // The server clamped InitLevel (0..65535): this current value is the end of the reachable range in that direction, and every level past it is skipped without being asked.
+        if (asked < 0) reach.min = next.current; else reach.max = next.current;
+        return { read: next.current, error: null, skip: `the server moved the Jump skill by ${moved} of the ${asked} asked (@modifyskill clamps InitLevel to 0..65535), so Jump ${level} is out of reach: the ${asked < 0 ? 'lowest' : 'highest'} this character can be set to is ${next.current}` };
+      }
       prev = next;
     }
     return { read: prev.current, error: `the Jump skill reads ${prev.current} after @modifyskill, not ${level}` };
@@ -543,6 +591,7 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     }
     const sk = await ensureSkill(cell.skill);
     if (sk.fatal) { result.aborted = sk.fatal; return false; }
+    if (sk.skip) { push(rowOf(cell, sk.read, at(), 'skipped', [sk.skip], null, null), index, cell); return true; }
     if (sk.error) { push(rowOf(cell, sk.read, at(), 'error', [sk.error], null, null), index, cell); return true; }
     if (refill === 'skill' && lastSkill !== cell.skill) await call('the restore of vitals', () => host.restore());
     lastSkill = cell.skill;
@@ -584,7 +633,13 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
       status = 'error';
       reasons = [`the launch read Jump ${rec.launch.jumpSkill}, the cell asked for ${cell.skill}`, ...reasons];
     }
-    push(rowOf(cell, sk.read, at(), status, reasons, j, rec, heading), index, cell);
+    const row = rowOf(cell, sk.read, at(), status, reasons, j, rec, heading);
+    // At rest the character's animation must be back on the ground: a body on the ground whose animation still plays the fall is a stuck pose. Flagged, never failed.
+    try {
+      const rest = await call('the body read at rest', () => host.body());
+      if (rest && rest.onGround && rest.animAirborne === true) row.flags.push('anim-stuck');
+    } catch { /* the flag is an observation; a failed read adds none */ }
+    push(row, index, cell);
     if (tm.pauseMs > 0) await host.sleep(tm.pauseMs);
     return true;
   };

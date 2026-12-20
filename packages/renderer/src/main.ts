@@ -7763,7 +7763,7 @@ async function main() {
     stopPlayerMoveTo('input');
     animController?.stopCompletely(cameraController);
   };
-  cameraController.onFinishJump = () => animController?.cancelJumpCharge();
+  cameraController.onFinishJump = () => animController?.cancelJumpCharge('lose-control-to-server');
   cameraController.playerIsDead = () => animController?.dead ?? false;
   cameraController.onStopMovingSubstate = () => animController?.setHeldSubstate(MotionCommand.Ready);
   // GAP.world-drag-drop — sr_Drag: a left press on a movable object lets the
@@ -15938,7 +15938,7 @@ async function main() {
       inReadyPosition: () => combatController.mode === CombatMode.Melee
         || (combatController.mode === CombatMode.Missile && (animController?.interpretedForwardCommand(cameraController) ?? MotionCommand.Ready) === MotionCommand.Ready),
       forwardHeldByServer: () => combatController.mode === CombatMode.Missile && !!animController?.forwardHeldByServer(cameraController),
-      finishJump: () => animController?.cancelJumpCharge(),
+      finishJump: () => animController?.cancelJumpCharge('attack-request'),
       combatMode: () => combatController.mode === CombatMode.Melee ? 'melee' : combatController.mode === CombatMode.Missile ? 'missile' : null,
       currentStyle: () => (getDualWieldItem() ? DUAL_WIELD_COMBAT_STYLE : 0),
       sliderPower: () => gameUI.getCombatPowerLevel(),
@@ -19937,8 +19937,9 @@ async function main() {
           body: agentBodyPoint(currentFeetY()),
           launch: jumpLaunchRecord,
           touchdown: jumpTouchdownRecord,
+          chargeEnd: animController?.lastChargeEnd ?? null,
         }),
-        cancelJumpCharge: () => animController?.cancelJumpCharge(),
+        cancelJumpCharge: () => animController?.cancelJumpCharge('agent'),
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
         fallServer: () => (getString16Wire() === 'ace' ? 'ace' : 'gdle'),
@@ -21801,7 +21802,7 @@ async function main() {
           && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
         escapeAction({
           jumpCharging: () => animController?.jumpCharging ?? false,
-          cancelJumpCharge: () => animController?.cancelJumpCharge(),
+          cancelJumpCharge: () => animController?.cancelJumpCharge('escape'),
           hasUiFocus: () => focusedUi,
           relinquishUiFocus: () => active?.blur(),
           isStandingStill: () => animController ? animController.isStandingStill(cameraController) : !cameraController.isMoving,
