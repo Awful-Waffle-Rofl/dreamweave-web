@@ -729,6 +729,14 @@ export interface WalkOptions {
    */
   elevated?: boolean;
   /**
+   * A map-coordinate walk whose caller already knows the goal's room: the cell and the exact point in global metres (a nav step's own cell and place).
+   * The goal is then that cell and point, not what coordsCell re-derives from the 2D text, which looks only in the body's own landblock and so finds
+   * no room for a goal in the next one (no doorway route, a walk into the wall: Castle step, 2026-12-20). Taken only for a room of a building on the
+   * landscape (an interior cell, neither the body's nor the goal's a dungeon): a dungeon's coordinates are its own frame, and a landscape goal has no
+   * room to name, so those keep coordsCell. `z` is the goal's own height.
+   */
+  knownGoal?: { cell: number; x: number; y: number; z: number };
+  /**
    * Answer as soon as a monster starts coming at you (its server MoveTo / TurnTo aimed at you, or closing on you:
    * {@link AgentApi.comingAt}) instead of walking on until it hits: its name, level, distance and how. One already
    * coming at you when the walk began doesn't stop it (you walked knowing). ac_walk_to and ac_follow: on unless
@@ -11051,15 +11059,26 @@ export class AgentApi {
       // you are in: a walk into the point's landblock finds the building it is in on arrival.
       let at: ReturnType<AgentApi['coordsCell']> = null;
       let atLb = -1;
+      // The caller's own cell and point (WalkOptions.knownGoal): used as given, whichever landblock the body is in.
+      const known = opts.knownGoal;
+      let fromKnown = false;
       const where = (): { cell: number; x: number; y: number; z: number } | null => {
         const s = (this.liveMe()?.s ?? null);
         const lb = s?.cell ? (s.cell & 0xffff0000) >>> 0 : 0;
+        fromKnown = false;
+        if (known && s?.cell && (known.cell & 0xffff) >= 0x100 && !this.inDungeon(s.cell) && !this.inDungeon(known.cell)) {
+          const o = toGlobal(known.cell, 0, 0);
+          at = { cell: known.cell, x: known.x - o.x, y: known.y - o.y, z: known.z };
+          atLb = -1;
+          fromKnown = true;
+          return at;
+        }
         if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z, opts.elevated === true); }
         return typeof at === 'object' ? at : null;
       };
       coordsAt = () => { where(); return at; };
       goalLocal = () => { const r = where(); return r ? { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell: r.cell, x: r.x, y: r.y, z: r.z } : null; };
-      goal = () => { const r = where(); return r ? { ...coords, z: r.z } : coords; };
+      goal = () => { const r = where(); return r ? { ...(fromKnown && known ? { x: known.x, y: known.y } : coords), z: r.z } : coords; };
       label = `walking to ${target}`;
     } else if (opts.lastSeenAt) {
       // A fellow out of your sight: the spot the client last placed them (they may have moved on since).

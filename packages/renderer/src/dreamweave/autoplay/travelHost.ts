@@ -165,8 +165,11 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return /\btimed out\b/i.test(r.message) ? 'timeout' : 'stuck';
   };
 
-  /** A walk by map coordinates, to the step's place. */
-  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated = false): Promise<WalkAnswer> {
+  /**
+   * A walk by map coordinates, to the step's place. `cell` is the step's own cell (0 or absent: unknown): with it the walk is handed the cell and the exact
+   * point as its goal (WalkOptions.knownGoal), so a room in the next landblock is not lost to map text that walkTo can place only in the body's own.
+   */
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated = false, cell = 0): Promise<WalkAnswer> {
     // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
     // answers "off the map", so say so here instead of making two doomed attempts.
     if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
@@ -230,7 +233,8 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return api.walkTo(mapCoordsText(point), {
       within,
       timeoutMs,
-      ...(indoor || elevated ? { z: point.z } : {}),
+      ...(indoor || elevated || (cell & 0xffff) >= 0x100 ? { z: point.z } : {}),
+      ...(cell ? { knownGoal: { cell, x: point.x, y: point.y, z: point.z } } : {}),
       ...(elevated && !indoor ? { elevated: true } : {}),
       giveUp: () => (ctl.alive() ? noProgress() : 'the route moved on'),
       progress,
@@ -244,11 +248,11 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
    * forced move) ended is `teleported`: the body is somewhere else now and the place it was walking to is behind it, so the caller does not go
    * on to use anything there (it was not a stuck walk, and a use of the portal it just went through finds nothing).
    */
-  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl): Promise<(HostResult & { teleported?: true; viaPortalSpace?: boolean }) | null> {
+  async function approach(point: GlobalPoint, indoor: boolean, distanceM: number | null, ctl: ActionControl, cell = 0): Promise<(HostResult & { teleported?: true; viaPortalSpace?: boolean }) | null> {
     // "Already there" is a 3D test: a portal 19 m off in x/y and 36 m above is on another storey, not within use range (BelligTowerBase, 2026-12-20).
     const m = me();
     if (m && Math.hypot(m.x - point.x, m.y - point.y, m.z - point.z) <= NEAR_USE_M) return null;
-    const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl);
+    const r = await walkRequest(point, APPROACH_WITHIN_M, indoor, distanceM, ctl, false, cell);
     // viaPortalSpace false: the body was seen to jump with no portal space (a hop with no loading screen), so no arrival line will ever come.
     if (r.ok && r.teleported) return { result: 'ok', message: r.message.split('\n')[0] ?? '', teleported: true, viaPortalSpace: r.viaPortalSpace !== false };
     if (r.ok) return null;
@@ -370,7 +374,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
         continue;
       }
       if (!ctl.alive()) break;
-      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl);
+      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, false, a.cell ?? 0);
       if (r.ok) return { result: 'ok', message: `${r.message.split('\n')[0] ?? ''} (through ${p.name})` };
       if (r.attacked || r.aggro || /\btimed out\b/i.test(r.message)) return { result: classifyWalk(r), message: `${r.message.split('\n')[0] ?? ''} (after portal ${p.name})` };
       last = r.message.split('\n')[0] ?? '';
@@ -406,7 +410,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (!macroOwnsFight) api.stopAttacking();
       if (!done) break;
       if (api.eventsSince(mark).some((e) => e.type === 'death')) break;
-      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated);
+      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated, a.cell ?? 0);
     }
     return r;
   }
@@ -425,7 +429,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     groundZ: (x, y) => api.groundZAt?.(x, y) ?? null,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
-      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated);
+      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated, a.cell ?? 0);
       if (!r.ok && r.hemmedBy?.length && !r.attacked && !r.aggro) r = await walkThroughHemmers(a, ctl, r);
       if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);
@@ -436,7 +440,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
 
     async usePortal(a: PortalAction, ctl: ActionControl): Promise<HostResult> {
       const mark0 = api.currentSeq();
-      const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      const got = await approach(a.point, a.indoor, a.distanceM, ctl, a.cell ?? 0);
       // A forced move (the portal itself, a recall, a teleport) during the walk up to the portal is the step done, not stuck: the portal was taken
       // (strict playtest 2026-12-17 16:20:44: the approach walk went into the Central Courtyard portal, the host then used a portal that was no
       // longer there and the step answered "stuck"). The trip is waited out; the server judges where the body stands.
@@ -455,7 +459,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
 
     async talk(a: TalkAction, ctl: ActionControl): Promise<HostResult> {
       const mark0 = api.currentSeq();
-      const got = await approach(a.point, a.indoor, a.distanceM, ctl);
+      const got = await approach(a.point, a.indoor, a.distanceM, ctl, a.cell ?? 0);
       if (got?.teleported) {
         if (got.viaPortalSpace) await waitArrival(ctl, mark0);
         return { result: 'ok', message: `${got.message} (a forced move ended the walk to ${a.name}; the route reads where you stand now)` };

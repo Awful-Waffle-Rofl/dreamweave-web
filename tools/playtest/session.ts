@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { pointTarget, type LeverPoint } from './lever-doors.ts';
+import { globalOf, pointTarget, type LeverPoint } from './lever-doors.ts';
 import { callerFor, isStillInProgress, parseTravelText, TOOL_BY_NAME, TOOL_CALLER } from '../ac-agent/tools.ts';
 import { waitSettled } from './spawn-walk.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
@@ -139,7 +139,7 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
       const client = new AgentClient(d);
-      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, ...(opts?.avoidMonsters === false ? { avoidMonsters: false } : {}) }], 320_000);
+      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, ...(opts?.avoidMonsters === false ? { avoidMonsters: false } : {}) }], 320_000);
       // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
       if (isStillInProgress(r)) {
         await client.call('stopMoving').catch(() => undefined);

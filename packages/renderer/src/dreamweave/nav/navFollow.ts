@@ -138,10 +138,13 @@ export type FollowWaitWhy =
   | 'confirm-jump';
 
 export type FollowAction =
-  /** `elevated`: the step's height is well off the ground under it, so the walk carries `point.z` (as an indoor walk does) and arrival is judged in 3D. */
-  | { kind: 'walk'; step: number; label: string; point: GlobalPoint; within: number; indoor: boolean; elevated?: boolean; distanceM: number | null }
-  | { kind: 'usePortal'; step: number; label: string; name: string; point: GlobalPoint; indoor: boolean; to: Landing; locked: boolean; distanceM: number | null }
-  | { kind: 'talk'; step: number; label: string; name: string; point: GlobalPoint; indoor: boolean; to: Landing; distanceM: number | null }
+  /**
+   * `elevated`: the step's height is well off the ground under it, so the walk carries `point.z` (as an indoor walk does) and arrival is judged in 3D.
+   * `cell`: the step's own cell id (0 or absent: unknown), the room `point` is in; the host walks to that cell and point instead of re-deriving the room from map text.
+   */
+  | { kind: 'walk'; step: number; label: string; point: GlobalPoint; cell?: number; within: number; indoor: boolean; elevated?: boolean; distanceM: number | null }
+  | { kind: 'usePortal'; step: number; label: string; name: string; point: GlobalPoint; cell?: number; indoor: boolean; to: Landing; locked: boolean; distanceM: number | null }
+  | { kind: 'talk'; step: number; label: string; name: string; point: GlobalPoint; cell?: number; indoor: boolean; to: Landing; distanceM: number | null }
   /** `command` ("/dn") is typed; `spell` ("Lifestone Recall") is cast. Exactly one is set. */
   | { kind: 'recall'; step: number; label: string; command: string | null; spell: string | null; to: Landing }
   | { kind: 'useGem'; step: number; label: string; item: string; to: Landing }
@@ -323,11 +326,11 @@ function actionFor(what: FollowActionKind, index: number, step: NavStep, me: Fol
   const to: Landing = { cell: step.toCell, x: step.toX, y: step.toY, z: step.toZ };
   switch (what) {
     case 'walk':
-      return { kind: 'walk', step: index, label, point, within: WALK_WITHIN_M, indoor: indoorStep(step), elevated: !indoorStep(step) && stepElevated(step, groundAt), distanceM };
+      return { kind: 'walk', step: index, label, point, cell: step.cell, within: WALK_WITHIN_M, indoor: indoorStep(step), elevated: !indoorStep(step) && stepElevated(step, groundAt), distanceM };
     case 'usePortal':
-      return { kind: 'usePortal', step: index, label, name: portalName(label), point, indoor: indoorStep(step), to, locked: (step.flags & NavStepFlag.Locked) !== 0, distanceM };
+      return { kind: 'usePortal', step: index, label, name: portalName(label), point, cell: step.cell, indoor: indoorStep(step), to, locked: (step.flags & NavStepFlag.Locked) !== 0, distanceM };
     case 'talk':
-      return { kind: 'talk', step: index, label, name: talkName(label), point, indoor: indoorStep(step), to, distanceM };
+      return { kind: 'talk', step: index, label, name: talkName(label), point, cell: step.cell, indoor: indoorStep(step), to, distanceM };
     case 'recall': {
       const r = parseRecall(label);
       if (!r) return failed('unknown-step', index, `step ${index + 1}: "${label}" is not a recall this client can read`);
