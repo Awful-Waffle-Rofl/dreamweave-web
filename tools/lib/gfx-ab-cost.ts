@@ -50,8 +50,6 @@ export interface CostOptions {
   settleMs: number;
   /** The preset in force while the keys are switched (its own effect vector is overridden by the key under test, so only a non-classic one matters). */
   preset: GfxPreset;
-  /** `--over-preset`: both arms start from the preset's own effect vector (off arm = the preset as shipped, on arm = the preset plus the key) instead of every effect off. */
-  overPreset: boolean;
   /** Per-channel delta a pixel must exceed to count in the pixel check. */
   pixelThreshold: number;
   /** A column reads as a difference only when its paired mean moves by at least this many ms (and its 95% interval excludes 0). */
@@ -81,8 +79,7 @@ Options:
   --chunk <n>               measured frames per chunk (default 100)
   --warm <n>                unmeasured frames before each chunk (default 30)
   --settle-ms <n>           wait after each switch (default 400)
-  --preset <p>              preset in force while switching (low|medium|high|ultra, default high); the key under test is the only effect on in the on arm
-  --over-preset             both arms start from the preset's own effects: off = the preset as shipped, on = the preset plus the key (the shipped-versus-candidate cost of one key)
+  --preset <p>              preset in force while switching (low|medium|high, default high); the key under test is the only effect on in the on arm
   --pixel-threshold <n>     per-channel delta (of 255) a pixel must exceed in the on/off pixel check (default 4)
   --tolerance-ms <x>        the bar, ms (default 0.1): a column reads as a difference only if its 95% paired interval excludes 0 and |mean| >= x; a result whose cpu or total
                             interval does not fit inside the bar (|mean| + 95% half width > x, cpu or total) reads INCONCLUSIVE (a change that size is not ruled out), never "no difference"
@@ -119,7 +116,7 @@ export function parseExpectations(list: string, reads: 'diff' | 'none'): Expecta
 
 export function parseCostArgs(argv: readonly string[], nowIso: string = new Date().toISOString()): CostOptions {
   const o: CostOptions = {
-    keys: ['lights', 'shadows'], scenes: [...STANDARD_SCENES], reps: DEFAULT_REPS, chunk: 100, warm: 30, settleMs: 400, preset: 'high', overPreset: false, pixelThreshold: 4, toleranceMs: 0.1, liveTime: false, viewport: null, gpuPasses: false,
+    keys: ['lights', 'shadows'], scenes: [...STANDARD_SCENES], reps: DEFAULT_REPS, chunk: 100, warm: 30, settleMs: 400, preset: 'high', pixelThreshold: 4, toleranceMs: 0.1, liveTime: false, viewport: null, gpuPasses: false,
     budgetMin: 50, label: `gfx-ab-cost-${nowIso.replace(/[:.]/g, '-')}`, runsDir: 'runs-acgl2', expectations: [], help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -146,7 +143,6 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
         o.preset = p;
         break;
       }
-      case '--over-preset': o.overPreset = true; break;
       case '--pixel-threshold': o.pixelThreshold = numOpt(a, val(), 0); break;
       case '--tolerance-ms': o.toleranceMs = numOpt(a, val(), 0); break;
       case '--time': {
@@ -180,11 +176,10 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
 
 /**
  * The effect vector of one arm: every effect OFF except `key`, which is `on`. A full vector on purpose: an override cannot be cleared one key at a
- * time, and a leftover override of an earlier key would leak into this arm. `base` (default: every effect off) is the vector the arms share: with `--over-preset` it is the preset's own effects,
- * so the off arm is the preset as shipped and the on arm is the preset plus the key.
+ * time, and a leftover override of an earlier key would leak into this arm.
  */
-export function armEffects(key: keyof GfxEffects, on: boolean, base: GfxEffects = NO_EFFECTS): GfxEffects {
-  return { ...base, [key]: on };
+export function armEffects(key: keyof GfxEffects, on: boolean): GfxEffects {
+  return { ...NO_EFFECTS, [key]: on };
 }
 
 /** The page expression that puts the preset in force with its overrides cleared (once per scene), so a later key switch starts from a known state. */
@@ -200,10 +195,10 @@ export const preparePresetJs = (preset: GfxPreset): string => `(() => {
  * The page expression for one switch: the full vector of `armEffects`, then read back what is IN FORCE (`gfx.get().effects`), never what was asked. A frame-time
  * shed or a classic preset would zero the effects, and a chunk timed then would measure the wrong arm: the answer is checked by `checkSwitch`.
  */
-export const switchEffectJs = (key: keyof GfxEffects, on: boolean, base: GfxEffects = NO_EFFECTS): string => `(() => {
+export const switchEffectJs = (key: keyof GfxEffects, on: boolean): string => `(() => {
   const g = window.__ac && window.__ac.gfx;
   if (!g) return { ok: false, why: 'window.__ac.gfx is missing' };
-  g.setEffects(${JSON.stringify(armEffects(key, on, base))}, { persist: false });
+  g.setEffects(${JSON.stringify(armEffects(key, on))}, { persist: false });
   const s = g.get();
   return { ok: true, active: s.active, effects: s.effects };
 })()`;
@@ -294,11 +289,11 @@ export async function waitGradeInline(page: BuildPage, maxMs = 30000, pollMs = 2
 }
 
 /** Throws unless the page answered with exactly the arm's vector in force and a non-classic preset active. */
-export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean, base: GfxEffects = NO_EFFECTS): void {
+export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean): void {
   const a = answer as { ok?: boolean; why?: string; active?: string; effects?: Record<string, boolean> } | null;
   if (!a || a.ok !== true) throw new Error(`effect switch ${key}=${on}: ${a?.why ?? 'no answer'}`);
   if (a.active === 'classic') throw new Error(`effect switch ${key}=${on}: the active preset is classic, which forces every effect off (a shed or a preset change took it down)`);
-  const want = armEffects(key, on, base);
+  const want = armEffects(key, on);
   for (const k of EFFECT_KEYS) {
     if (!!a.effects?.[k] !== want[k]) throw new Error(`effect switch ${key}=${on}: effect ${k} is ${String(a.effects?.[k])} in force, wanted ${want[k]}`);
   }
@@ -560,7 +555,7 @@ export async function waitFxSettled(page: BuildPage, now: () => number = Date.no
 export interface CostRun { results: CostResult[]; stopped: string | null }
 
 /** What runKeyCost needs from the options, besides the page: the run shape, the judging tolerance, the time mode and the page's measured refresh period. */
-export type KeyCostOptions = Pick<CostOptions, 'reps' | 'chunk' | 'warm' | 'settleMs' | 'pixelThreshold' | 'toleranceMs'> & { gpuPasses?: boolean } & { liveTime?: boolean; refreshMs?: number | null; /** The effect vector both arms share (`--over-preset`: the preset's own effects); absent = every effect off but the key. */ base?: GfxEffects };
+export type KeyCostOptions = Pick<CostOptions, 'reps' | 'chunk' | 'warm' | 'settleMs' | 'pixelThreshold' | 'toleranceMs'> & { gpuPasses?: boolean } & { liveTime?: boolean; refreshMs?: number | null };
 
 /** The vectors of the one-task capture: off, on, then four more off (five off frames: ten pairs behind the per-scene noise floor). */
 export const CAPTURE_PLAN: readonly boolean[] = [false, true, false, false, false, false];
@@ -570,9 +565,9 @@ export const CAPTURE_PLAN: readonly boolean[] = [false, true, false, false, fals
  * vector is switched synchronously between grabs, so the frames differ by the vector alone (plus what the pins do not reach). The effects the page reports IN FORCE for each frame are checked
  * against the vector asked for, before AND after its warm frames; a mismatch (a shed, a preset change) throws.
  */
-export async function captureSequence(page: BuildPage, key: keyof GfxEffects, warm: number, base: GfxEffects = NO_EFFECTS): Promise<{ offs: Frame[]; on: Frame }> {
+export async function captureSequence(page: BuildPage, key: keyof GfxEffects, warm: number): Promise<{ offs: Frame[]; on: Frame }> {
   if (page.front) await page.front();
-  const vecs = CAPTURE_PLAN.map((on) => armEffects(key, on, base));
+  const vecs = CAPTURE_PLAN.map((on) => armEffects(key, on));
   const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, warm, 1, { liveTime: false, capture: true, captureSeq: vecs as unknown as Array<Record<string, boolean>> })) as { ok: boolean; why?: string; seq?: Array<{ w: number; h: number; b64: string; effects: Record<string, boolean>; effectsAfter: Record<string, boolean> }> };
   if (!r || !r.ok || !r.seq || r.seq.length !== vecs.length) throw new Error(`${key}: the capture task failed: ${r?.why ?? 'no frames came back'}`);
   r.seq.forEach((f, i) => {
@@ -617,7 +612,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   const isGrade = key === 'grade';
   let waitedMs: number | null = null;
   const sw = async (on: boolean): Promise<void> => {
-    checkSwitch(await page.evaluate(switchEffectJs(key, on, o.base)), key, on, o.base);
+    checkSwitch(await page.evaluate(switchEffectJs(key, on)), key, on);
     await page.waitForTimeout(o.settleMs);
     // The grade draws inside the scene programs once their twins have linked; a chunk timed before that would measure an ungraded frame. Wait for inline frames before any timed chunk.
     if (isGrade && on) { const w = await waitGradeInline(page); if (w !== null) waitedMs = (waitedMs ?? 0) + w; }
@@ -641,7 +636,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
         if (fd.drawnGraded !== undefined) { sum.drawnGraded = (sum.drawnGraded ?? 0) + fd.drawnGraded; sum.drawnTwinsNoSize = (sum.drawnTwinsNoSize ?? 0) + (fd.drawnTwinsNoSize ?? 0); sum.drawnPlain = (sum.drawnPlain ?? 0) + (fd.drawnPlain ?? 0); }
         sum.chunks++; gradeSeen = true;
       }
-      try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON, o.base); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
+      try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
       if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: fd, ...(m.gpu ? { gpu: m.gpu } : {}) }); // rep 0 is the warm rep: not recorded
     }
     if (rep > 0 && rep % 6 === 0) log(`[gfx-ab] ${scene} ${key}: rep ${rep}/${o.reps}`);
@@ -658,7 +653,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
       await sw(false);
       const before = await page.evaluate(SNAP_JS) as Snap;
       const g0 = isGrade ? await readGradeFrames(page) : null;
-      const { offs, on } = await captureSequence(page, key, o.warm, o.base);
+      const { offs, on } = await captureSequence(page, key, o.warm);
       const g1 = isGrade ? await readGradeFrames(page) : null;
       const after = await page.evaluate(SNAP_JS) as Snap;
       pixels = pixelCheck(offs, on, o.pixelThreshold);
