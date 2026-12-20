@@ -28,6 +28,8 @@ export const TIER_ROWS: Readonly<Record<GfxPreset, Readonly<Record<TierRowKey, n
   low: { landscapeTextureDetail: 2, environmentTextureDetail: 1, textureFiltering: 1, landscapeDrawDistance: 8, buildingDetailTextures: true, landscapeDetailTextures: false, adaptiveDegrade: true, adaptiveDegradeBias: 0, degradeDistance: 50, farTerrainDetail: 0 },
   medium: { landscapeTextureDetail: 1, environmentTextureDetail: 1, textureFiltering: 3, landscapeDrawDistance: 11, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 0.5, degradeDistance: 75, farTerrainDetail: 1 },
   high: { landscapeTextureDetail: 0, environmentTextureDetail: 0, textureFiltering: 3, landscapeDrawDistance: 15, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 1, degradeDistance: 100, farTerrainDetail: 2 },
+  // Ultra copies High's retail-style row: its extra look comes from the Ultra-only effect keys, not from these rows.
+  ultra: { landscapeTextureDetail: 0, environmentTextureDetail: 0, textureFiltering: 3, landscapeDrawDistance: 15, buildingDetailTextures: true, landscapeDetailTextures: true, adaptiveDegrade: true, adaptiveDegradeBias: 1, degradeDistance: 100, farTerrainDetail: 2 },
 };
 
 /** The tier's values for the rows the player can currently see. */

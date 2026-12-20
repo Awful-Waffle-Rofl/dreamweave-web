@@ -23,9 +23,12 @@ const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage'
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror'];
 
+// Ultra = every High effect plus the three Ultra-only keys. No other preset has them; they only turn on behaviour gated on them (U1, F1a, F1b).
+const ULTRA: Array<keyof GfxEffects> = [...HIGH, 'linearLight', 'pixelLight', 'bump'];
+
 /** The effects a preset turns on before any override. */
 export function presetEffects(p: GfxPreset): Readonly<GfxEffects> {
-  const on = p === 'low' ? LOW : p === 'medium' ? MEDIUM : p === 'high' ? HIGH : [];
+  const on = p === 'low' ? LOW : p === 'medium' ? MEDIUM : p === 'high' ? HIGH : p === 'ultra' ? ULTRA : [];
   const e: GfxEffects = { ...NO_EFFECTS };
   for (const k of on) e[k] = true;
   return Object.freeze(e);

@@ -18,7 +18,7 @@ import type { GfxPreset } from '../gfx/contract.js';
 export type GrassKnob = boolean | number | null;
 
 /** The presets grass may draw in. */
-export function grassPresetEligible(active: GfxPreset): boolean { return active === 'medium' || active === 'high'; }
+export function grassPresetEligible(active: GfxPreset): boolean { return active === 'medium' || active === 'high' || active === 'ultra'; }
 
 export interface GrassHostOptions {
   /** The record the hook writes and `input` reads (tests inject their own). Default: the shared one. */
