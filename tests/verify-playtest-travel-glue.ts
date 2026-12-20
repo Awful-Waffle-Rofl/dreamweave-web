@@ -44,6 +44,7 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
   const stops: number[] = [];
   const logs: string[] = [];
   const walks: string[] = [];
+  const points: Array<{ x: number; y: number; z: number }> = [];
   const remaining: number[] = [];
   const tags: string[] = [];
   const feed: AgentTravelNav['feed'] = {
@@ -57,6 +58,7 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
     position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 0, realm: null }),
     walk: (a, ctl) => {
       walks.push(`walk@${a.step}`);
+      points.push(a.point);
       remaining.push(ctl.remainingMs?.() ?? Number.NaN);
       if (o.walk === 'hang') return new Promise<HostResult>((res) => { const t = setInterval(() => { if (!ctl.alive()) { clearInterval(t); res({ result: 'refused', message: 'stopped' }); } }, 50); });
       return Promise.resolve(o.walk ?? { result: 'ok', message: 'arrived' });
@@ -73,7 +75,7 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
     api: (o.self ? { self: o.self } : {}) as unknown as AgentApi, nav: () => current, ...(o.trace ? { trace: (ev: TravelTraceEvent) => { traced.push(ev); } } : {}), now: () => Date.now(), after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
     log: (t) => logs.push(t), makeHost: (_api, hooks) => { o.hooks?.(hooks); return host; }, publishRunning: (r) => { running = r; publishTripRunning(r); }, // main.ts passes agentTripState's publishRunning here
   });
-  return { running: () => running(), store, feed, tags, traced, starts, stops, logs, walks, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
+  return { running: () => running(), store, feed, tags, traced, starts, stops, logs, walks, points, remaining, travel, setNav: (n: AgentTravelNav | null) => { current = n; } };
 }
 
 describe('the agent TEST surface travel(indicator, opts)', () => {
@@ -115,6 +117,24 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(plain.walks).toEqual(['walk@0']);
     await vi.advanceTimersByTimeAsync(6000);
     expect(await q).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+
+  it('opts.goal reaches the controller: the route\'s last walk goes to the goal, not the server\'s step; junk goals are dropped (the server\'s step)', async () => {
+    const goal = { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 };
+    const withGoal = pageRig({ walk: 'hang' });
+    void withGoal.travel(0, { goal });
+    await vi.advanceTimersByTimeAsync(0);
+    withGoal.store.apply(msg('pending', 0));
+    withGoal.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(withGoal.points).toEqual([stepPoint({ ...WALK, ...goal })]);
+    const plain = pageRig({ walk: 'hang' });
+    void plain.travel(0, { goal: { cell: 0, x: Number.NaN, y: 0, z: 0 } });
+    await vi.advanceTimersByTimeAsync(0);
+    plain.store.apply(msg('pending', 0));
+    plain.store.apply(msg('snapshot', 0, [WALK], 0));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(plain.points).toEqual([stepPoint(WALK)]);
   });
 
   it('publishes the controller running state: false idle, true while a trip walks, false once it ends', async () => {
@@ -531,6 +551,26 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0x01e2]));
     expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2] }], 150_000]);
+  });
+
+  it('goal ("0xCELL,x,y,z") becomes the page\'s goal; a malformed one is an error and no call; absent, the call is the old shape', async () => {
+    const tool = TOOL_BY_NAME.get('ac_travel')!;
+    calls.length = 0;
+    await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, goal: '0xDF610120, 33.9, 60.2, 18' }));
+    expect(calls).toEqual([['travel', [0, { timeoutMs: 90_000, goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 } }], 120_000]]);
+    calls.length = 0;
+    for (const bad of ['abc', '0xDF610120,1,2', '0xDF610120,1,2,x', '12345,1,2,3', '0x0,1,2,3', '0xDF610120,1,2,3,4']) {
+      const r = await TOOL_CALLER.run(caller, () => tool.run({ timeout_s: 90, goal: bad }));
+      expect(r.isError, bad).toBe(true);
+      expect(r.text, bad).toContain('is not "0xCELL,x,y,z"');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('the port: travel(timeoutMs, arriveIn, goal) carries the goal to the page', async () => {
+    const port = makeAgentPort('p');
+    await TOOL_CALLER.run(caller, () => port.travel(120_000, [0xdf61], { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 }));
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0xdf61], goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 } }], 150_000]);
   });
 
   it('clamps timeout_s to MAX_TRAVEL_S (the ceiling); the reply says it was cut', async () => {
