@@ -143,6 +143,11 @@ export interface JumpRecord {
   posAtRelease: JumpPoint | null;
   launch: JumpLaunchInfo | null;
   touchdown: { t: number; at: JumpPoint | null; impactVz: number | null } | null;
+  /**
+   * The highest z the body reached between the release and the touchdown (feet, agent metres), read from the frames the drive saw:
+   * a frame lands between two samples, so a slow frame rate reads the true peak low by up to g * dt^2 / 8 (0.3 mm at 60 fps, 7.7 cm at 4 fps). Null until a frame was seen in the air.
+   */
+  peakZ: number | null;
   /** Where the body came to rest after the coast, and when. */
   rest: JumpPoint | null;
   restAt: number | null;
@@ -237,7 +242,7 @@ export class JumpDrive {
       seq, mode: o.mode, target: o.power, planned: o.planned ?? null, startedAt: 0, attempts: 0, retries: [],
       spaceDownAt: null, keysDownAt: null, spaceUpAt: null, pressFrameAt: null, releaseFrameAt: null, standingAtPress: null,
       powerAtRelease: null, powerUsed: null, posAtPress: null, posAtRelease: null, launch: null, touchdown: null,
-      rest: null, restAt: null, touchError: null, slideM: null, verdict: null, outcome: null, maxFrameMs: 0,
+      peakZ: null, rest: null, restAt: null, touchError: null, slideM: null, verdict: null, outcome: null, maxFrameMs: 0,
     };
   }
 
@@ -314,6 +319,8 @@ export class JumpDrive {
     if (this.lastFrame !== null) r.maxFrameMs = Math.max(r.maxFrameMs, now - this.lastFrame);
     this.lastFrame = now;
     this.track(now, s.body);
+    // The peak: the frames between the release and the touchdown (the launch frame itself counts, it is the first one up).
+    if (s.body && (this.phase === 'released' || this.phase === 'air') && (r.peakZ === null || s.body.z > r.peakZ)) r.peakZ = s.body.z;
     const prev = this.prevBody;
     this.prevBody = s.body;
     if (prev && s.body && Math.hypot(s.body.x - prev.x, s.body.y - prev.y) > TELEPORT_M) {
