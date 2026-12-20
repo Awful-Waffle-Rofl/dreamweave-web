@@ -12,7 +12,7 @@ import { fill, teleportCommand, type BenchConfig } from './jump-bench-lib.ts';
 
 export interface EvalPage { evaluate(expression: string): Promise<unknown> }
 
-export interface HostClock { now(): number; sleep(ms: number): Promise<void> }
+export interface HostClock { now(): number; sleep(ms: number): Promise<void>; after(ms: number, fn: () => void): () => void }
 
 const js = (v: unknown): string => JSON.stringify(v);
 
@@ -24,15 +24,17 @@ export function makePageHost(page: EvalPage, cfg: BenchConfig, clock: HostClock)
   return {
     now: () => clock.now(),
     sleep: (ms) => clock.sleep(ms),
+    after: (ms, fn) => clock.after(ms, fn),
 
     async jumpSkill() {
-      const v = await page.evaluate(`(() => { const a = window.__acAgent; if (!a || typeof a.skills !== 'function') return null; const k = a.skills().find((s) => s.name === 'Jump'); return k ? k.buffed : null; })()`);
-      return typeof v === 'number' ? v : null;
+      const v = await page.evaluate(`(() => { const a = window.__acAgent; if (!a || typeof a.skills !== 'function') return null; const k = a.skills().find((s) => s.name === 'Jump'); return k ? { base: k.base, current: k.buffed } : null; })()`) as { base?: unknown; current?: unknown } | null;
+      return v && typeof v.base === 'number' && typeof v.current === 'number' ? { base: v.base, current: v.current } : null;
     },
 
     async modifySkill(delta) {
-      // The server's command acts on the creature last appraised: appraise yourself first, and wait for the answer.
-      const ok = await page.evaluate(`(async () => { const a = window.__acAgent; const me = a.self(); if (!me) return 'not in the world'; const r = await a.appraise(me.guid, { quiet: true }); return r && r.ok === false ? String(r.message) : 'ok'; })()`);
+      // The server's command acts on the creature last appraised: appraise yourself first. The page clears its cached appraisal of the guid when it sends
+      // the request (main.ts host.appraise: examined.delete) and answers only when the server's NEW reply is in, so ok is a reply that came after this request.
+      const ok = await page.evaluate(`(async () => { const a = window.__acAgent; const me = a.self(); if (!me) return 'not in the world'; const r = await a.appraise(me.guid, { quiet: true }); return r && r.ok === true && r.message ? 'ok' : String(r && r.message || 'no reply'); })()`);
       if (ok !== 'ok') throw new Error(`could not appraise the character before @modifyskill: ${String(ok)}`);
       await send(fill(cfg.commands.modifySkill, { delta }));
     },
@@ -51,7 +53,7 @@ export function makePageHost(page: EvalPage, cfg: BenchConfig, clock: HostClock)
 
     async body(): Promise<BenchBody | null> {
       const v = await page.evaluate(`(() => { const a = window.__acAgent, d = window.acDebug; const w = a.where(); if (!w) return null; const c = d && d.collisionState ? d.collisionState() : null; const s = a.self();
-        return { x: w.x, y: w.y, z: w.z, headingDeg: w.heading, onGround: !c || (c.onGround !== false && c.loginComplete !== false), dead: !!(s && s.dead) }; })()`);
+        return { x: w.x, y: w.y, z: w.z, headingDeg: w.heading, cell: w.cell >>> 0, onGround: !c || (c.onGround !== false && c.loginComplete !== false), dead: !!(s && s.dead) }; })()`);
       return v as BenchBody | null;
     },
 

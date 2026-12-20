@@ -4,6 +4,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { launchUp } from '../../packages/renderer/src/agent/jumpCalc.ts';
+import { runBench, type BenchHost, type BenchOptions, type BenchPad, type BenchResult } from '../../packages/renderer/src/agent/jumpBench.ts';
 import { ALL_MODE_KEYS, DEFAULT_TIMING, DEFAULT_TOLERANCES, POWERS_FULL, QUICK, SKILLS_FULL, matrixCells, modeFromKey, type BenchRow, type BenchTiming, type BenchTolerances, type MatrixSpec } from '../../packages/renderer/src/agent/jumpBench.ts';
 
 export class UsageError extends Error {}
@@ -210,4 +211,76 @@ export function simSubmitLine(o: { worktree: string; budgetMin: number; label: s
     'sim submit --class batch --no-page', `--budget ${o.budgetMin}m`, '--machine main', `--source worktree:${o.worktree}`, '--repo dreamweave-web', `--label ${o.label}`,
     '--pull verification/jump-bench', '--', 'npx tsx tools/playtest/jump-bench.ts', ...o.toolArgs,
   ].join(' ');
+}
+
+/** How far the feet z of the first settle may be from the config's `pad.z`, m (the terrain under a 0.1 m drop, with slack for a slope the dat does not show). */
+export const PAD_Z_TOL_M = 1.5;
+
+/** The pad the loop is held to, from the config: the heading, the room, and the cell and height the first settle must find. */
+export function padOf(cfg: BenchConfig): BenchPad {
+  return {
+    headingDeg: cfg.pad.headingDeg, halfExtentM: cfg.pad.halfExtentM, ceilingM: cfg.pad.ceilingM,
+    expect: { cell: outdoorCell(cfg.pad.landblock, cfg.pad.x, cfg.pad.y), z: cfg.pad.z, zTolM: PAD_Z_TOL_M },
+  };
+}
+
+export interface OwedIO {
+  /** Write owed.json (synchronously: a signal handler uses this). */
+  writeFile(json: string): void;
+  /** One console line (synchronously). */
+  log(line: string): void;
+  now(): string;
+}
+
+/**
+ * The Jump skill the character still owes, kept where a killed run can still find it: owed.json is rewritten on every change, the line is printed
+ * at once, again at the end whatever way the run ended, and again from a SIGINT / SIGTERM handler (which only writes and prints, never awaits the page).
+ */
+export class OwedLedger {
+  delta = 0;
+  note = 'no skill change made yet';
+  /** Set when the restore could not be verified (so `delta` 0 may mean "unknown"). */
+  unverified: string | null = null;
+  constructor(private readonly io: OwedIO) {}
+
+  update(delta: number, why: string): void {
+    this.delta = delta;
+    this.note = why;
+    if (delta === 0) this.unverified = null;
+    this.io.writeFile(JSON.stringify({ owedDelta: delta, unverified: this.unverified, why, at: this.io.now(), apply: delta === 0 ? null : `@modifyskill Jump ${delta}` }));
+    if (delta !== 0) this.io.log(this.line());
+  }
+
+  line(prefix = ''): string {
+    const how = this.delta !== 0 ? `apply \`@modifyskill Jump ${this.delta}\` as the character` : 'the amount is unknown: read the base Jump skill and compare it with the one in run.json / the first @modifyskill line';
+    return `[jump-bench] SKILL RESTORE OWED${prefix}: ${how} (${this.note})${this.unverified ? `; restore not verified: ${this.unverified}` : ''}`;
+  }
+
+  /** Whether something is owed or unknown. */
+  get owing(): boolean { return this.delta !== 0 || this.unverified !== null; }
+
+  /** The end of the run, however it ended: print the debt if there is one. */
+  finish(restoreError: string | null): void {
+    if (restoreError) this.unverified = restoreError;
+    this.io.writeFile(JSON.stringify({ owedDelta: this.delta, unverified: this.unverified, why: this.note, at: this.io.now(), apply: this.delta === 0 ? null : `@modifyskill Jump ${this.delta}` }));
+    if (this.owing) this.io.log(this.line());
+  }
+
+  /** SIGINT / SIGTERM: print the debt NOW (the page may be gone), whatever it is. */
+  onSignal(sig: string): void {
+    this.io.log(this.owing ? this.line(` (${sig})`) : `[jump-bench] ${sig}: no skill debt recorded (${this.note})`);
+  }
+}
+
+/** `runBench` with the debt reported on every way out: a normal end, a throw (a dead page, a failed row write). */
+export async function runBenchGuarded(host: BenchHost, o: BenchOptions, ledger: OwedLedger): Promise<BenchResult> {
+  const opts: BenchOptions = { ...o, onOwed: (d, why) => { ledger.update(d, why); o.onOwed?.(d, why); } };
+  try {
+    const r = await runBench(host, opts);
+    ledger.finish(r.restoreError);
+    return r;
+  } catch (e) {
+    ledger.finish(`the run threw: ${(e as Error)?.message ?? String(e)}`);
+    throw e;
+  }
 }

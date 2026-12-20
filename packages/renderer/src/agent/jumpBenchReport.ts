@@ -19,6 +19,9 @@ export interface ReportMeta {
   aborted?: string | null;
   skillBefore?: number | null;
   skillRestoredTo?: number | null;
+  /** The restore could not be verified: why (the character owes `owedDelta` of Jump skill). */
+  restoreError?: string | null;
+  owedDelta?: number;
   /** Set when the matrix was cut down (a quick round). */
   preset?: string | null;
 }
@@ -83,9 +86,12 @@ export function renderReport(rows: readonly BenchRow[], meta: ReportMeta): strin
   L.push(`- Started ${meta.startedAt}${meta.character ? `, character ${meta.character}` : ''}${meta.preset ? `, preset ${meta.preset}` : ''}.`);
   L.push(`- Pad ${meta.pad}, facing ${meta.headingDeg} degrees. Every jump starts from the same spot and heading.`);
   L.push(`- A jump passes when the FIRST ground contact is within ${tol.touchdownM} m horizontally of the planned touchdown, the peak is within ${tol.peakM} m of the planned peak, and the charge was standing. The slide to rest is measured, never graded.`);
+  L.push('- Sampling bias, NOT yet measured (the first watched round should read it per mode): the plan lands on the analytic 2 up / g and the client records the touchdown on a rendered frame, so a contact reads late by up to speed x dt (about 0.2 m at 12 m/s and 60 fps, 0.4 m at 30 fps); the peak is the highest frame sample, low by up to g dt^2 / 8, and the integrator may add up to v dt / 2 (about 0.13 m at 15 m/s). Each is a large part of the tolerance, so read a systematic offset in the error columns as this bias before reading it as a formula error.');
+  L.push('- The plan flies along the heading the body was measured facing at the release (each row records it), not the nominal pad heading.');
   L.push(`- Rows: ${rows.length} (${count('pass')} pass, ${count('fail')} fail, ${count('error')} error, ${count('skipped')} skipped). Pass rate of judged jumps: ${pct(count('pass'), judged.length)}.`);
   if (meta.skillBefore !== undefined && meta.skillBefore !== null) {
-    L.push(`- The Jump skill was ${meta.skillBefore} before the run; ${meta.skillRestoredTo === null || meta.skillRestoredTo === undefined ? 'it did not need restoring, or the restore did not run (check the character)' : `it was put back to ${meta.skillRestoredTo}`}.`);
+    if (meta.restoreError) L.push(`- **SKILL RESTORE OWED.** The BASE Jump skill was ${meta.skillBefore} before the run and the restore is not verified: ${meta.restoreError}. Apply \`@modifyskill Jump ${meta.owedDelta ?? '?'}\` as the character, then read the base back.`);
+    else L.push(`- The BASE Jump skill was ${meta.skillBefore} before the run; ${meta.skillRestoredTo === null || meta.skillRestoredTo === undefined ? 'it was already right at the end' : `it was put back to ${meta.skillRestoredTo} and verified by a read-back`}.`);
   }
   if (meta.aborted) L.push(`- **The run ended early: ${meta.aborted}.** Resume it with --resume <this directory>.`);
   L.push('');

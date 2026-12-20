@@ -9,7 +9,7 @@
  * owner gives a go-ahead for each live run and a live run goes to `--machine main` with the owner watching. A direct run is refused by the guard hook.
  *
  * What it changes on the character: the Jump skill (`@modifyskill` saves it), put back at the end; health and stamina (`@heal`, `@setvital`); its position.
- * A run that is killed before the end leaves the skill changed: the line `SKILL RESTORE OWED` says by how much.
+ * A run that is killed before the end leaves the skill changed: owed.json (rewritten after every @modifyskill) and the line `SKILL RESTORE OWED` (printed at once, at the end however it ended, and by the SIGINT / SIGTERM handlers) say by how much.
  *
  * Exit: 0 the matrix ran to the end (failed jumps are data, not a failed run) | 1 it ended early (died, errors in a row, a signal) | 2 usage or setup |
  *       3 not the agent TEST build | 4 nothing was judged | 10 live preflight skip.
@@ -18,16 +18,20 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join, resolve } from 'node:path';
 import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
-import { runBench, matrixCells, type BenchProgress, type BenchRow } from '../../packages/renderer/src/agent/jumpBench.ts';
+import { matrixCells, type BenchProgress, type BenchRow } from '../../packages/renderer/src/agent/jumpBench.ts';
 import { renderReport } from '../../packages/renderer/src/agent/jumpBenchReport.ts';
 import { EXIT, utcStamp } from './runner-core.ts';
 import { playtestUrlParams, openPlaytestSession } from './session.ts';
 import { makePageHost, type EvalPage } from './jump-bench-host.ts';
 import {
-  USAGE, UsageError, doneKeys, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
+  OwedLedger, USAGE, UsageError, doneKeys, padOf, runBenchGuarded, estimateMatrixMinutes, loadConfig, matrixFor, parseArgs, parseRows, simSubmitLine, teleportCommand, type Args, type BenchConfig,
 } from './jump-bench-lib.ts';
 
-const realClock = { now: (): number => Date.now(), sleep: (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)) };
+const realClock = {
+  now: (): number => Date.now(),
+  sleep: (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms)),
+  after: (ms: number, fn: () => void): (() => void) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+};
 
 /** The tool's own flags as they would be typed again (for the printed sim lines). */
 function toolArgs(a: Args, extra: string[]): string[] {
@@ -83,6 +87,11 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
   const done = doneKeys(earlier);
   if (earlier.length) console.log(`[jump-bench] resuming ${runDir}: ${earlier.length} rows, ${done.size} kept, ${earlier.length - done.size} error rows run again`);
   const startedAt = new Date().toISOString();
+  // The Jump skill debt: owed.json is rewritten on every change and the line is printed at once, at the end however the run ends, and by the signal handlers below.
+  const ledger = new OwedLedger({
+    writeFile: (json) => { try { writeFileSync(join(runDir, 'owed.json'), json); } catch { /* the console line below still carries it */ } },
+    log: (l) => console.error(l), now: () => new Date().toISOString(),
+  });
 
   const body = async (): Promise<number> => {
     const opened = await openPlaytestSession({
@@ -91,15 +100,22 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
     });
     if (!opened.ok) return opened.exit;
     const session = opened.session;
+    // A kill (the sim budget, Ctrl-C) leaves the skill changed: say how much, synchronously, before anything that could hang.
+    const onSignal = (sig: NodeJS.Signals): void => {
+      ledger.onSignal(sig);
+      const hard = setTimeout(() => process.exit(130), 10_000); hard.unref();
+      void session.close().catch(() => undefined).finally(() => process.exit(130));
+    };
+    const onInt = (): void => onSignal('SIGINT');
+    const onTerm = (): void => onSignal('SIGTERM');
+    process.once('SIGINT', onInt);
+    process.once('SIGTERM', onTerm);
     try {
       const page = session.page as unknown as EvalPage & { evaluate(expression: string): Promise<unknown> };
       const ident = await session.readIdentity();
       if (!ident.apiExposed) { console.error('[jump-bench] the page has no agent API: this is not the agent TEST build'); return EXIT.WRONG_BUILD; }
 
-      let net = 0;
       const host = makePageHost(page, cfg, realClock);
-      const base = host.modifySkill.bind(host);
-      host.modifySkill = async (delta: number): Promise<void> => { await base(delta); net += delta; console.log(`[jump-bench] @modifyskill Jump ${delta} (net ${net})`); };
 
       const total = matrixCells(spec).length;
       const progress = (p: BenchProgress): void => {
@@ -107,25 +123,26 @@ export async function main(argv: string[], env: NodeJS.ProcessEnv = process.env)
         console.log(`[jump-bench] ${line}`);
         if (args.watch) void page.evaluate(`document.title = ${JSON.stringify(line)}`).catch(() => undefined);
       };
-      const result = await runBench(host, {
-        matrix: spec, pad: { headingDeg: cfg.pad.headingDeg, halfExtentM: cfg.pad.halfExtentM, ceilingM: cfg.pad.ceilingM }, tol: cfg.tolerances,
+      const result = await runBenchGuarded(host, {
+        matrix: spec, pad: padOf(cfg), tol: cfg.tolerances,
         timing: { ...cfg.timing, ...(args.pauseMs !== null ? { pauseMs: args.pauseMs } : {}) }, done, refill: args.refill,
         onRow: (r) => appendFileSync(rowsPath, `${JSON.stringify(r)}\n`), onProgress: progress,
-      });
-      if (net !== 0) console.error(`[jump-bench] SKILL RESTORE OWED: the Jump skill is ${-net} away from where it was (apply \`@modifyskill Jump ${-net}\` as the character)`);
+      }, ledger);
 
       const rows = [...earlier.filter((r) => !result.rows.some((n) => n.key === r.key)), ...result.rows];
       const report = renderReport(rows, {
         label: args.label, startedAt, pad: `${cfg.pad.label} (landblock ${cfg.pad.landblock}, local ${cfg.pad.x}, ${cfg.pad.y})`, headingDeg: cfg.pad.headingDeg, character: session.character || args.character,
-        tol: cfg.tolerances, aborted: result.aborted, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, preset: args.preset,
+        tol: cfg.tolerances, aborted: result.aborted, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, restoreError: result.restoreError, owedDelta: result.owedDelta, preset: args.preset,
       });
       writeFileSync(join(runDir, 'report.md'), report);
-      writeFileSync(join(runDir, 'run.json'), JSON.stringify({ startedAt, args: { ...args, character: undefined }, matrix: spec, aborted: result.aborted, start: result.start, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, netSkillDelta: net, rows: rows.length }, null, 1));
+      writeFileSync(join(runDir, 'run.json'), JSON.stringify({ startedAt, args: { ...args, character: undefined }, matrix: spec, aborted: result.aborted, start: result.start, skillBefore: result.skillBefore, skillRestoredTo: result.skillRestoredTo, owedDelta: result.owedDelta, restoreError: result.restoreError, rows: rows.length }, null, 1));
       console.log(`[jump-bench] rows ${join(runDir, 'rows.jsonl')}\n[jump-bench] report ${join(runDir, 'report.md')}`);
       const judged = rows.filter((r) => r.status === 'pass' || r.status === 'fail').length;
       if (result.aborted) { console.error(`[jump-bench] ended early: ${result.aborted}`); return 1; }
       return judged === 0 ? EXIT.NOTHING_VERIFIED : 0;
     } finally {
+      process.off('SIGINT', onInt);
+      process.off('SIGTERM', onTerm);
       await session.close();
     }
   };

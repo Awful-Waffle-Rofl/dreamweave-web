@@ -280,17 +280,19 @@ export interface BenchRow {
   powerUsed: number | null;
   speedMps: number | null;
   slideM: number | null;
+  /** The compass heading the body was measured facing at the release: the plan flew along it (not the nominal pad heading). */
+  headingDeg: number | null;
   /** The bench clock when the row ended, ms. */
   at: number;
   /** The drive's record, when there was one. */
   record: JumpRecord | null;
 }
 
-function rowOf(cell: MatrixCell, skillRead: number | null, at: number, status: RowStatus, reasons: string[], j: Judgement | null, record: JumpRecord | null): BenchRow {
+function rowOf(cell: MatrixCell, skillRead: number | null, at: number, status: RowStatus, reasons: string[], j: Judgement | null, record: JumpRecord | null, headingDeg: number | null = null): BenchRow {
   return {
     key: cell.key, skill: cell.skill, skillRead, mode: cell.modeKey, power: cell.power, status, reasons, terms: j?.terms ?? [], standing: j?.standing ?? null,
     touchErrM: j?.touchErrM ?? null, touchDz: j?.touchDz ?? null, peakM: j?.peakM ?? null, plannedPeakM: j?.plannedPeakM ?? null, peakErrM: j?.peakErrM ?? null,
-    powerUsed: j?.powerUsed ?? null, speedMps: j?.speedMps ?? null, slideM: j?.slideM ?? null, at, record,
+    powerUsed: j?.powerUsed ?? null, speedMps: j?.speedMps ?? null, slideM: j?.slideM ?? null, headingDeg, at, record,
   };
 }
 
@@ -304,14 +306,20 @@ export interface BenchBody {
   headingDeg: number;
   onGround: boolean;
   dead: boolean;
+  /** The cell the body is in (`where().cell`). */
+  cell: number;
 }
+
+export interface SkillRead { base: number; current: number }
 
 /** What the loop needs of the world; the live tool implements it over the page, a test over a fake. */
 export interface BenchHost {
   now(): number;
   sleep(ms: number): Promise<void>;
-  /** The Jump skill now (the buffed / current value the launch reads), or null when it cannot be read. */
-  jumpSkill(): Promise<number | null>;
+  /** The Jump skill now: `current` (buffed, what the launch reads) and `base` (what `@modifyskill` changes), or null when it cannot be read. */
+  jumpSkill(): Promise<SkillRead | null>;
+  /** Run `fn` after `ms` of the injected clock; the returned function cancels it (so no timer outlives the call it guarded). */
+  after(ms: number, fn: () => void): () => void;
   /** Appraise yourself, then `@modifyskill Jump <delta>` (the server's command acts on the LAST APPRAISED creature). */
   modifySkill(delta: number): Promise<void>;
   /** `@heal` and a full stamina. */
@@ -333,6 +341,8 @@ export interface BenchPad {
   halfExtentM: number;
   /** The lowest ceiling over the pad, m above the floor; null = open sky. */
   ceilingM: number | null;
+  /** Where the first settle must find the body (the pad's cell and feet height): a `@teleloc` that did not land aborts the run instead of making wherever the body stands the pad. */
+  expect?: { cell: number; z: number; zTolM: number };
 }
 
 export interface BenchTiming {
@@ -355,11 +365,13 @@ export interface BenchTiming {
   pauseMs: number;
   /** After the Jump skill is set, before it is read back, ms. */
   skillSettleMs: number;
+  /** Any one page call (a body read, a command, the skill read, the abort) may take this long, ms: a wedged page ends the row, never the run. */
+  callTimeoutMs: number;
 }
 
 export const DEFAULT_TIMING: BenchTiming = Object.freeze({
   pollMs: 100, teleportWaitMs: 1500, settleTimeoutMs: 12_000, settleSpeedMps: 0.1, settleHoldMs: 400, startTolM: 0.5, headingTolDeg: 1.5, teleportAttempts: 2,
-  jumpTimeoutMs: 30_000, pauseMs: 0, skillSettleMs: 600,
+  jumpTimeoutMs: 30_000, pauseMs: 0, skillSettleMs: 600, callTimeoutMs: 15_000,
 });
 
 export interface BenchOptions {
@@ -375,6 +387,8 @@ export interface BenchOptions {
   maxConsecutiveErrors?: number;
   /** Each row as it ends (the tool appends it to rows.jsonl). */
   onRow?: (row: BenchRow) => void;
+  /** The Jump skill's debt: called with the delta the character still needs (`@modifyskill Jump <delta>`) after every change and at the end (0 = restored). */
+  onOwed?: (delta: number, why: string) => void;
   onProgress?: (p: BenchProgress) => void;
 }
 
@@ -390,25 +404,30 @@ export interface BenchResult {
   rows: BenchRow[];
   /** Why the run ended early, or null when the matrix was finished. */
   aborted: string | null;
-  /** The Jump skill before the bench, and what it was put back to (null: not read, or not changed). */
+  /** The BASE Jump skill before the bench (what `@modifyskill` changes), and what it was put back to (null: not read, or already right). */
   skillBefore: number | null;
   skillRestoredTo: number | null;
+  /** What the character still owes after the run: `@modifyskill Jump <owedDelta>` puts it right. 0 = restored and verified by a read-back. */
+  owedDelta: number;
+  /** Why the restore is not verified (a null read, a read-back that did not match, a timeout); null when it is. */
+  restoreError: string | null;
   /** The pad's start as the first settle found it (agent global metres). */
   start: JumpPoint | null;
 }
 
-/** A promise raced against a sleep on the injected clock: a hung call ends the row, not the run. */
-async function withTimeout<T>(p: Promise<T>, ms: number, sleep: (ms: number) => Promise<void>): Promise<{ ok: true; value: T } | { ok: false; timedOut: true } | { ok: false; error: string }> {
-  let timer: Promise<'timeout'> | null = sleep(ms).then(() => 'timeout' as const);
-  try {
-    const r = await Promise.race([p.then((value) => ({ value })), timer]);
-    if (r === 'timeout') return { ok: false, timedOut: true };
-    return { ok: true, value: r.value };
-  } catch (e) {
-    return { ok: false, error: (e as Error)?.message ?? String(e) };
-  } finally {
-    timer = null;
-  }
+
+type Timed<T> = { ok: true; value: T } | { ok: false; timedOut: true } | { ok: false; error: string };
+
+/** `fn` raced against a timer on the injected clock. The timer is cancelled when `fn` settles first, so none outlives its call. */
+export function withTimeout<T>(fn: () => Promise<T>, ms: number, after: BenchHost['after']): Promise<Timed<T>> {
+  return new Promise<Timed<T>>((resolve) => {
+    let done = false;
+    const cancel = after(ms, () => { if (!done) { done = true; resolve({ ok: false, timedOut: true }); } });
+    Promise.resolve().then(fn).then(
+      (value) => { if (!done) { done = true; cancel(); resolve({ ok: true, value }); } },
+      (e: unknown) => { if (!done) { done = true; cancel(); resolve({ ok: false, error: (e as Error)?.message ?? String(e) }); } },
+    );
+  });
 }
 
 export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchResult> {
@@ -419,11 +438,28 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   const maxErrors = o.maxConsecutiveErrors ?? 6;
   const cells = matrixCells(o.matrix);
   const rows: BenchRow[] = [];
-  const result: BenchResult = { rows, aborted: null, skillBefore: null, skillRestoredTo: null, start: null };
+  const result: BenchResult = { rows, aborted: null, skillBefore: null, skillRestoredTo: null, owedDelta: 0, restoreError: null, start: null };
   let start: JumpPoint | null = null;
   let stats: PlanStats | null = null;
   let consecutiveErrors = 0;
-  let skillBlock: { skill: number; read: number | null; error: string | null } | null = null;
+  let padChecked = false;
+  let lastSkill: number | null = null;
+  /** The sum of the `@modifyskill` deltas that went through: the debt when no read can be trusted. */
+  let net = 0;
+
+  /** Every page call is bounded: a wedged page ends the row (or the final restore), never the run. */
+  const call = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+    const r = await withTimeout(fn, tm.callTimeoutMs, (ms, f) => host.after(ms, f));
+    if (r.ok) return r.value;
+    throw new Error('timedOut' in r ? `${label} did not answer within ${tm.callTimeoutMs} ms` : `${label} failed: ${r.error}`);
+  };
+  const owe = (why: string): void => { const d = net === 0 ? 0 : -net; result.owedDelta = d; o.onOwed?.(d, why); };
+  const modify = async (delta: number): Promise<void> => {
+    await call('@modifyskill', () => host.modifySkill(delta));
+    net += delta;
+    owe(`after @modifyskill Jump ${delta}`);
+  };
+  const readSkill = (): Promise<SkillRead | null> => call('the Jump skill read', () => host.jumpSkill());
 
   const push = (row: BenchRow, index: number, cell: MatrixCell): void => {
     rows.push(row);
@@ -436,14 +472,15 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
   const settleOnPad = async (): Promise<{ ok: true; body: BenchBody } | { ok: false; why: string; dead?: boolean }> => {
     let why = 'the body never settled';
     for (let attempt = 1; attempt <= tm.teleportAttempts; attempt++) {
-      await host.teleportToPad();
+      await call('the teleport', () => host.teleportToPad());
       await host.sleep(tm.teleportWaitMs);
-      await host.face(o.pad.headingDeg);
+      await call('facing the heading', () => host.face(o.pad.headingDeg));
       const t0 = host.now();
       let still: { since: number; at: BenchBody } | null = null;
       let last: BenchBody | null = null;
       while (host.now() - t0 <= tm.settleTimeoutMs) {
-        const b = await host.body();
+        let b: BenchBody | null = null;
+        try { b = await call('the body read', () => host.body()); } catch { b = null; }
         if (b?.dead) return { ok: false, why: 'the character died', dead: true };
         if (b) {
           last = b;
@@ -467,18 +504,89 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
     return { ok: false, why: `could not get back on the pad: ${why}` };
   };
 
-  /** Put the Jump skill at `level`; the read-back is the truth. */
-  const setSkill = async (level: number): Promise<{ read: number | null; error: string | null }> => {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const cur = await host.jumpSkill();
-      if (cur === null) return { read: null, error: 'the Jump skill cannot be read' };
-      if (result.skillBefore === null) result.skillBefore = cur;
-      if (cur === level) return { read: cur, error: null };
-      await host.modifySkill(level - cur);
-      await host.sleep(tm.skillSettleMs);
+  /**
+   * Put the Jump skill at `level` (current, as the launch reads it), every row: a buff that ends mid-run moves the current value and is
+   * set right again here. The read-back is the truth; a `@modifyskill` that changed nothing is fatal (a wrong target or a refusal: asking again would
+   * only change the wrong creature twice).
+   */
+  const ensureSkill = async (level: number): Promise<{ read: number | null; error: string | null; fatal?: string }> => {
+    const r = await readSkill();
+    if (r === null) return { read: null, error: 'the Jump skill cannot be read' };
+    if (result.skillBefore === null) {
+      result.skillBefore = r.base;
+      if (r.current !== r.base) return { read: r.current, error: null, fatal: `the Jump skill is buffed (base ${r.base}, current ${r.current}): take the enchantment off, or the restore cannot tell the buff from the base` };
     }
-    const read = await host.jumpSkill();
-    return read === level ? { read, error: null } : { read, error: `the Jump skill reads ${read} after @modifyskill, not ${level}` };
+    if (r.current === level) return { read: r.current, error: null };
+    let prev = r;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await modify(level - prev.current);
+      await host.sleep(tm.skillSettleMs);
+      const next = await readSkill();
+      if (next === null) return { read: null, error: 'the Jump skill cannot be read back after @modifyskill' };
+      if (next.base === prev.base) return { read: next.current, error: null, fatal: `@modifyskill Jump ${level - prev.current} changed nothing (the base stays ${next.base}): the command was refused or acted on another creature` };
+      if (next.current === level) return { read: next.current, error: null };
+      prev = next;
+    }
+    return { read: prev.current, error: `the Jump skill reads ${prev.current} after @modifyskill, not ${level}` };
+  };
+
+  /** One row. Returns false when the whole run must stop. */
+  const runRow = async (cell: MatrixCell, index: number): Promise<boolean> => {
+    const at = (): number => host.now();
+    // Level ground only: a flight that would leave the pad or touch the ceiling is not run (the stats come from the last launch).
+    if (stats) {
+      const plan = planFlight(cell.mode, cell.power, { ...stats, jumpSkill: cell.skill }, { x: 0, y: 0, z: 0 }, o.pad.headingDeg);
+      const reach = Math.hypot(plan.touch.x, plan.touch.y) + plan.coastM;
+      const headroom = plan.peakM + BODY_HEIGHT_M;
+      if (reach > o.pad.halfExtentM) { push(rowOf(cell, null, at(), 'skipped', [`the flight and the slide reach ${reach.toFixed(1)} m, the pad has ${o.pad.halfExtentM} m`], null, null), index, cell); return true; }
+      if (o.pad.ceilingM !== null && headroom > o.pad.ceilingM) { push(rowOf(cell, null, at(), 'skipped', [`the peak plus the body is ${headroom.toFixed(1)} m, the pad has ${o.pad.ceilingM} m of headroom`], null, null), index, cell); return true; }
+    }
+    const sk = await ensureSkill(cell.skill);
+    if (sk.fatal) { result.aborted = sk.fatal; return false; }
+    if (sk.error) { push(rowOf(cell, sk.read, at(), 'error', [sk.error], null, null), index, cell); return true; }
+    if (refill === 'skill' && lastSkill !== cell.skill) await call('the restore of vitals', () => host.restore());
+    lastSkill = cell.skill;
+
+    o.onProgress?.({ index, total: cells.length, cell, phase: 'running' });
+    if (refill === 'jump') await call('the restore of vitals', () => host.restore());
+    const placed = await settleOnPad();
+    if (!placed.ok) {
+      push(rowOf(cell, sk.read, at(), 'error', [placed.why], null, null), index, cell);
+      if (placed.dead) { result.aborted = 'the character died'; return false; }
+      return true;
+    }
+    // The first settle fixes the pad's start: if a failed `@teleloc` left the body somewhere else, the whole matrix would run THERE.
+    if (!padChecked && o.pad.expect) {
+      const e = o.pad.expect;
+      if (placed.body.cell !== e.cell || Math.abs(placed.body.z - e.z) > e.zTolM) {
+        result.aborted = `the body is in cell 0x${(placed.body.cell >>> 0).toString(16)} at z ${placed.body.z.toFixed(2)}, not the pad's cell 0x${(e.cell >>> 0).toString(16)} at z ${e.z} (+-${e.zTolM}): the teleport did not land`;
+        return false;
+      }
+    }
+    padChecked = true;
+    const heading = placed.body.headingDeg;
+    const ran = await withTimeout(() => host.jump(cell.mode, cell.power), tm.jumpTimeoutMs, (ms, f) => host.after(ms, f));
+    if (!ran.ok) {
+      if ('timedOut' in ran) { try { await call('the jump abort', async () => { await host.abortJump?.(); }); } catch { /* the row is already an error */ } }
+      push(rowOf(cell, sk.read, at(), 'error', ['timedOut' in ran ? `the jump did not finish within ${tm.jumpTimeoutMs} ms` : `the jump was refused: ${ran.error}`], null, null, heading), index, cell);
+      return true;
+    }
+    const rec = ran.value;
+    if (rec.launch && rec.launch.jumpSkill !== undefined && rec.launch.burden !== undefined && rec.launch.runRate !== undefined) {
+      stats = { jumpSkill: rec.launch.jumpSkill, burden: rec.launch.burden, runRate: rec.launch.runRate };
+    }
+    // The plan flies along the heading the body was MEASURED facing: the settle accepts a degree or so, and a degree is 0.2 m per 12 m of flight.
+    const j = judgeJump(rec, { mode: cell.mode, power: cell.power, headingDeg: heading }, tol);
+    // The skill the launch read must be the skill the cell asked for (stamina out reads as 0: a refill that failed).
+    let reasons = j.reasons;
+    let status: RowStatus = j.status;
+    if (rec.launch?.jumpSkill !== undefined && rec.launch.jumpSkill !== cell.skill) {
+      status = 'error';
+      reasons = [`the launch read Jump ${rec.launch.jumpSkill}, the cell asked for ${cell.skill}`, ...reasons];
+    }
+    push(rowOf(cell, sk.read, at(), status, reasons, j, rec, heading), index, cell);
+    if (tm.pauseMs > 0) await host.sleep(tm.pauseMs);
+    return true;
   };
 
   let index = 0;
@@ -487,60 +595,36 @@ export async function runBench(host: BenchHost, o: BenchOptions): Promise<BenchR
       index++;
       if (done.has(cell.key)) continue;
       if (consecutiveErrors >= maxErrors) { result.aborted = `${consecutiveErrors} rows in a row ended in an error`; break; }
-
-      if (skillBlock === null || skillBlock.skill !== cell.skill) {
-        const s = await setSkill(cell.skill);
-        skillBlock = { skill: cell.skill, read: s.read, error: s.error };
-        if (refill === 'skill') await host.restore();
+      let go = true;
+      try { go = await runRow(cell, index); } catch (e) {
+        push(rowOf(cell, null, host.now(), 'error', [(e as Error)?.message ?? String(e)], null, null), index, cell);
       }
-      const at = (): number => host.now();
-      if (skillBlock.error) { push(rowOf(cell, skillBlock.read, at(), 'error', [skillBlock.error], null, null), index, cell); continue; }
-
-      // Level ground only: a flight that would leave the pad or touch the ceiling is not run (the stats come from the last launch).
-      if (stats) {
-        const plan = planFlight(cell.mode, cell.power, { ...stats, jumpSkill: cell.skill }, { x: 0, y: 0, z: 0 }, o.pad.headingDeg);
-        const reach = Math.hypot(plan.touch.x, plan.touch.y) + plan.coastM;
-        const headroom = plan.peakM + BODY_HEIGHT_M;
-        if (reach > o.pad.halfExtentM) { push(rowOf(cell, skillBlock.read, at(), 'skipped', [`the flight and the slide reach ${reach.toFixed(1)} m, the pad has ${o.pad.halfExtentM} m`], null, null), index, cell); continue; }
-        if (o.pad.ceilingM !== null && headroom > o.pad.ceilingM) { push(rowOf(cell, skillBlock.read, at(), 'skipped', [`the peak plus the body is ${headroom.toFixed(1)} m, the pad has ${o.pad.ceilingM} m of headroom`], null, null), index, cell); continue; }
-      }
-
-      o.onProgress?.({ index, total: cells.length, cell, phase: 'running' });
-      if (refill === 'jump') await host.restore();
-      const placed = await settleOnPad();
-      if (!placed.ok) {
-        push(rowOf(cell, skillBlock.read, at(), 'error', [placed.why], null, null), index, cell);
-        if (placed.dead) { result.aborted = 'the character died'; break; }
-        continue;
-      }
-      const ran = await withTimeout(host.jump(cell.mode, cell.power), tm.jumpTimeoutMs, (ms) => host.sleep(ms));
-      if (!ran.ok) {
-        if ('timedOut' in ran) { try { await host.abortJump?.(); } catch { /* the row is already an error */ } }
-        push(rowOf(cell, skillBlock.read, at(), 'error', ['timedOut' in ran ? `the jump did not finish within ${tm.jumpTimeoutMs} ms` : `the jump was refused: ${ran.error}`], null, null), index, cell);
-        continue;
-      }
-      const rec = ran.value;
-      if (rec.launch && rec.launch.jumpSkill !== undefined && rec.launch.burden !== undefined && rec.launch.runRate !== undefined) {
-        stats = { jumpSkill: rec.launch.jumpSkill, burden: rec.launch.burden, runRate: rec.launch.runRate };
-      }
-      const j = judgeJump(rec, { mode: cell.mode, power: cell.power, headingDeg: o.pad.headingDeg }, tol);
-      // The skill the launch read must be the skill the cell asked for (stamina out reads as 0: a refill that failed).
-      let reasons = j.reasons;
-      let status: RowStatus = j.status;
-      if (rec.launch?.jumpSkill !== undefined && rec.launch.jumpSkill !== cell.skill) {
-        status = 'error';
-        reasons = [`the launch read Jump ${rec.launch.jumpSkill}, the cell asked for ${cell.skill}`, ...reasons];
-      }
-      push(rowOf(cell, skillBlock.read, at(), status, reasons, j, rec), index, cell);
-      if (tm.pauseMs > 0) await host.sleep(tm.pauseMs);
+      if (!go) break;
     }
   } finally {
-    // The skill was changed on the character for good (@modifyskill saves it): put it back whatever happened.
+    // The skill was changed on the character for good (@modifyskill saves it): put the BASE back whatever happened (a buff on top is not ours to
+    // restore), and verify it by reading it back. Nothing here may throw: the debt is reported instead.
     if (result.skillBefore !== null) {
       try {
-        const cur = await host.jumpSkill();
-        if (cur !== null && cur !== result.skillBefore) { await host.modifySkill(result.skillBefore - cur); result.skillRestoredTo = result.skillBefore; }
-      } catch { /* reported by skillRestoredTo staying null */ }
+        const r = await readSkill();
+        if (r === null) throw new Error('the Jump skill cannot be read, so the restore cannot be verified');
+        if (r.base !== result.skillBefore) {
+          await modify(result.skillBefore - r.base);
+          await host.sleep(tm.skillSettleMs);
+          const back = await readSkill();
+          if (back === null) throw new Error('the Jump skill cannot be read back after the restore');
+          if (back.base !== result.skillBefore) {
+            net = back.base - result.skillBefore; // what the character really owes, not what was sent
+            throw new Error(`the base reads ${back.base} after the restore, not ${result.skillBefore}`);
+          }
+          result.skillRestoredTo = result.skillBefore;
+        }
+        net = 0;
+        owe('restored and verified');
+      } catch (e) {
+        result.restoreError = (e as Error)?.message ?? String(e);
+        owe(`restore failed: ${result.restoreError}`);
+      }
     }
   }
   return result;

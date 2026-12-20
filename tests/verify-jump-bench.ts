@@ -22,7 +22,7 @@ import {
 } from '../packages/renderer/src/agent/jumpBench.js';
 import { renderReport, summarize } from '../packages/renderer/src/agent/jumpBenchReport.js';
 import {
-  doneKeys, estimateMatrixMinutes, fill, matrixFor, outdoorCell, parseArgs, parseConfig, parseRows, simSubmitLine, teleportCommand, UsageError,
+  OwedLedger, doneKeys, estimateMatrixMinutes, fill, matrixFor, outdoorCell, padOf, parseArgs, parseConfig, parseRows, runBenchGuarded, simSubmitLine, teleportCommand, UsageError,
 } from '../tools/playtest/jump-bench-lib.js';
 import { makePageHost } from '../tools/playtest/jump-bench-host.js';
 
@@ -34,6 +34,13 @@ class SimClock {
   private timers: Array<{ at: number; fn: () => void }> = [];
   now = (): number => this.t;
   sleep = (ms: number): Promise<void> => new Promise<void>((r) => { this.timers.push({ at: this.t + ms, fn: r }); });
+  /** A cancellable timer: the bench's own timeouts use it, and a test reads `pending` to see that none outlives its call. */
+  after = (ms: number, fn: () => void): (() => void) => {
+    const x = { at: this.t + ms, fn };
+    this.timers.push(x);
+    return () => { this.timers = this.timers.filter((y) => y !== x); };
+  };
+  get pending(): number { return this.timers.length; }
   async run<T>(p: Promise<T>): Promise<T> {
     let settled = false; let val: T | undefined; let err: unknown; let failed = false;
     p.then((v) => { settled = true; val = v; }, (e) => { settled = true; failed = true; err = e; });
@@ -239,40 +246,62 @@ interface World {
   /** The body in the air from this many body reads on (never settles). */
   airborneForever: boolean;
   hangJump: boolean;
+  hangAbort: boolean;
+  aborts: number;
+  /** The restore's `@modifyskill` is accepted and ignored from the moment this is set. */
   dieOnJump: boolean;
   refuseJump: boolean;
   jumpCalls: Array<{ mode: string; power: number }>;
   modifyCalls: number[];
   restores: number;
   stats: PlanStats;
+  /** Enchantment on top of the base Jump skill: `skill` is the current (buffed) value, the base is `skill - buff`. */
+  buff: number;
+  /** A teleport that does nothing: the body stays where it was, in its own cell. */
+  noopTeleport: boolean;
+  hangBody: boolean;
+  hangSkillRead: boolean;
+  failSkillRead: boolean;
+  /** The `@modifyskill` that is accepted but changes nothing (the wrong target). */
+  ignoreModify: boolean;
+  /** The client reports this many degrees more than it was told to face. */
+  headingOffset: number;
 }
+
+const PAD_CELL = 0xf3da0025;
 
 function makeWorld(over: Partial<World> = {}): World {
   return {
-    skill: 100, commands: [], body: { x: 5, y: 5, z: 0, headingDeg: 12, onGround: true, dead: false }, start: { x: ORIGIN.x, y: ORIGIN.y },
-    badAfter: Infinity, airborneForever: false, hangJump: false, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, ...over,
+    skill: 100, commands: [], body: { x: 5, y: 5, z: 0, headingDeg: 12, onGround: true, dead: false, cell: 0x12340001 }, start: { x: ORIGIN.x, y: ORIGIN.y },
+    badAfter: Infinity, airborneForever: false, hangJump: false, hangAbort: false, aborts: 0, dieOnJump: false, refuseJump: false, jumpCalls: [], modifyCalls: [], restores: 0, stats: { ...STATS }, buff: 0, noopTeleport: false, hangBody: false, hangSkillRead: false, failSkillRead: false, ignoreModify: false, headingOffset: 0, ...over,
   };
 }
 
 function makeHost(w: World, clock: SimClock, pad = { headingDeg: 0 }, rec?: (mode: JumpMode, power: number, w: World) => JumpRecord): BenchHost {
   return {
-    now: clock.now, sleep: clock.sleep,
-    jumpSkill: async () => w.skill,
-    modifySkill: async (d) => { w.modifyCalls.push(d); w.skill += d; },
+    now: clock.now, sleep: clock.sleep, after: clock.after,
+    jumpSkill: async () => {
+      if (w.hangSkillRead) return new Promise<never>(() => undefined);
+      if (w.failSkillRead) throw new Error('the page is gone');
+      return { base: w.skill - w.buff, current: w.skill };
+    },
+    modifySkill: async (d) => { w.modifyCalls.push(d); if (!w.ignoreModify) w.skill += d; },
     restore: async () => { w.restores++; },
     teleportToPad: async () => {
       w.commands.push('teleport');
       const bad = w.commands.filter((c) => c === 'teleport').length > w.badAfter;
-      w.body = { ...w.body, x: w.start.x + (bad ? 40 : 0), y: w.start.y, z: ORIGIN.z, headingDeg: 77 };
+      if (w.noopTeleport) return;
+      w.body = { ...w.body, x: w.start.x + (bad ? 40 : 0), y: w.start.y, z: ORIGIN.z, headingDeg: 77, cell: PAD_CELL };
     },
-    face: async (deg) => { w.body = { ...w.body, headingDeg: deg }; },
-    body: async () => ({ ...w.body, onGround: w.airborneForever ? false : w.body.onGround }),
+    face: async (deg) => { w.body = { ...w.body, headingDeg: deg + w.headingOffset }; },
+    abortJump: async () => { w.aborts++; if (w.hangAbort) return new Promise<void>(() => undefined); },
+    body: async () => (w.hangBody ? new Promise<never>(() => undefined) : { ...w.body, onGround: w.airborneForever ? false : w.body.onGround }),
     jump: async (mode, power) => {
       w.jumpCalls.push({ mode: modeKey(mode), power });
       if (w.refuseJump) throw new Error('this client has no jump controller to read');
       if (w.hangJump) return new Promise<JumpRecord>(() => undefined);
       if (w.dieOnJump) w.body = { ...w.body, dead: true };
-      return rec ? rec(mode, power, w) : recordFor(mode, power, { skill: w.skill, stats: w.stats, heading: pad.headingDeg });
+      return rec ? rec(mode, power, w) : recordFor(mode, power, { skill: w.skill, stats: w.stats, heading: w.body.headingDeg });
     },
   };
 }
@@ -292,6 +321,9 @@ describe('runBench', () => {
     // 100 -> 50 -> 150, then back to 100.
     expect(w.modifyCalls).toEqual([-50, 100, -50]);
     expect(res.skillBefore).toBe(100); expect(res.skillRestoredTo).toBe(100); expect(w.skill).toBe(100);
+    expect(res.owedDelta).toBe(0); expect(res.restoreError).toBeNull();
+    // Every timeout the loop armed was cancelled when its call came back: none is left to move the clock.
+    expect(clock.pending).toBe(0);
     expect(w.restores).toBe(8);
     expect(res.start).not.toBeNull();
     // Every jump started from the same spot and heading: each was preceded by a teleport.
@@ -352,6 +384,13 @@ describe('runBench', () => {
     const clock = new SimClock(); const w = makeWorld({ hangJump: true });
     const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] }, timing: { jumpTimeoutMs: 5000 } })));
     expect(res.rows[0]!.status).toBe('error'); expect(res.rows[0]!.reasons[0]).toMatch(/did not finish within 5000 ms/);
+    expect(w.skill).toBe(100); expect(res.skillRestoredTo).toBe(100); expect(res.owedDelta).toBe(0);
+    expect(w.aborts).toBe(1);
+    // An abort that itself hangs is bounded too: the row still ends, the run goes on and the skill is restored.
+    const w3 = makeWorld({ hangJump: true, hangAbort: true });
+    const r3 = await clock.run(runBench(makeHost(w3, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3, 0.6] }, timing: { jumpTimeoutMs: 5000, callTimeoutMs: 2000 } })));
+    expect(r3.rows.map((r) => r.status)).toEqual(['error', 'error']); expect(w3.aborts).toBe(2);
+    expect(w3.skill).toBe(100); expect(r3.skillRestoredTo).toBe(100);
     const w2 = makeWorld({ refuseJump: true });
     const r2 = await clock.run(runBench(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.3] } })));
     expect(r2.rows[0]!.status).toBe('error'); expect(r2.rows[0]!.reasons[0]).toMatch(/no jump controller/);
@@ -361,24 +400,106 @@ describe('runBench', () => {
     const clock = new SimClock(); const w = makeWorld({ refuseJump: true });
     const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.1, 0.2, 0.3, 0.4, 0.5] }, maxConsecutiveErrors: 3 })));
     expect(res.rows).toHaveLength(3); expect(res.aborted).toMatch(/3 rows in a row/);
+    expect(w.skill).toBe(100); expect(res.skillRestoredTo).toBe(100);
     const w2 = makeWorld({ dieOnJump: true });
     const r2 = await clock.run(runBench(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['F-run'], powers: [0.1, 0.2, 0.3] } })));
     expect(r2.aborted).toBe('the character died');
     expect(r2.rows.filter((r) => r.status === 'error')).toHaveLength(1);
     expect(w2.jumpCalls).toHaveLength(1);
+    expect(w2.skill).toBe(100); expect(r2.skillRestoredTo).toBe(100); expect(r2.owedDelta).toBe(0);
   });
 
-  it('marks the rows of a skill it could not set as errors, and reads the launch skill against the cell', async () => {
-    const clock = new SimClock(); const w = makeWorld();
-    const host = makeHost(w, clock);
-    host.modifySkill = async (d) => { w.modifyCalls.push(d); /* the server ignored it */ };
-    const res = await clock.run(runBench(host, opts({ matrix: { skills: [300], modes: ['up'], powers: [0.3, 0.6] } })));
-    expect(res.rows.map((r) => r.status)).toEqual(['error', 'error']);
-    expect(res.rows[0]!.reasons[0]).toMatch(/reads 100 after @modifyskill, not 300/);
+  it('stops at once when @modifyskill changes nothing (a wrong target must not be hit twice), and reads the launch skill against the cell', async () => {
+    const clock = new SimClock(); const w = makeWorld({ ignoreModify: true });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [300], modes: ['up'], powers: [0.3, 0.6] } })));
+    expect(res.rows).toHaveLength(0);
+    expect(res.aborted).toMatch(/changed nothing/);
+    expect(w.modifyCalls).toEqual([200]); // asked once, not again
     // A launch that read another skill than the cell asked for (stamina out reads as 0) is an error row, not a pass.
     const w2 = makeWorld({ skill: 150 });
     const res2 = await clock.run(runBench(makeHost(w2, clock, { headingDeg: 0 }, (m, p, ww) => recordFor(m, p, { skill: 0, stats: ww.stats })), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
     expect(res2.rows[0]!.status).toBe('error'); expect(res2.rows[0]!.reasons[0]).toMatch(/read Jump 0, the cell asked for 150/);
+  });
+
+  it('refuses to start with the Jump skill buffed, and changes nothing', async () => {
+    const clock = new SimClock(); const w = makeWorld({ skill: 350, buff: 50 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
+    expect(res.rows).toHaveLength(0); expect(res.aborted).toMatch(/buffed \(base 300, current 350\)/);
+    expect(w.modifyCalls).toEqual([]); expect(w.jumpCalls).toHaveLength(0);
+  });
+
+  it('restores the BASE when a buff comes and goes mid-run, and sets the skill again at every row', async () => {
+    const clock = new SimClock(); const w = makeWorld();
+    let n = 0;
+    const owed: Array<[number, string]> = [];
+    const res = await clock.run(runBench(makeHost(w, clock), opts({
+      matrix: { skills: [150], modes: ['up'], powers: [0.2, 0.4, 0.6, 0.8] },
+      onOwed: (d, why) => owed.push([d, why]),
+      // An enchantment lands after row 1, ends after row 2, and is on again when the run ends.
+      onRow: () => { n++; if (n === 1) { w.buff = 50; w.skill += 50; } if (n === 2) { w.skill -= 50; w.buff = 0; } if (n === 4) { w.buff = 50; w.skill += 50; } },
+    })));
+    expect(res.rows.map((r) => r.status)).toEqual(['pass', 'pass', 'pass', 'pass']);
+    // 100 -> 150 for row 1; the buff made row 2 read 200 and the base was lowered to 100 (current 150); the buff ending made row 3 read 100 and the base was raised again.
+    expect(w.modifyCalls).toEqual([50, -50, 50, -50]); // the last one is the restore
+    // At the end the buff is on: the base (not the 200 the character reads) goes back to 100.
+    expect(w.skill - w.buff).toBe(100); expect(res.skillRestoredTo).toBe(100); expect(res.owedDelta).toBe(0);
+    expect(owed[owed.length - 1]).toEqual([0, 'restored and verified']);
+  });
+
+  it('puts the skill back on every way out: a hung page call, a failed read, a thrown run', async () => {
+    // The final restore itself is bounded: a skill read that never answers ends the restore, and the debt is reported, not lost.
+    const clock = new SimClock(); const w = makeWorld();
+    const res = await clock.run(runBench(makeHost(w, clock), opts({
+      matrix: { skills: [150], modes: ['up'], powers: [0.3] }, timing: { callTimeoutMs: 2000 }, onRow: () => { w.hangSkillRead = true; },
+    })));
+    expect(res.restoreError).toMatch(/did not answer within 2000 ms/);
+    expect(res.owedDelta).toBe(-50); expect(w.skill).toBe(150); expect(res.skillRestoredTo).toBeNull();
+    expect(clock.pending).toBe(0);
+    // A restore the character ignores is caught by the read-back: the base still reads 150, the debt is the difference.
+    const w4 = makeWorld();
+    const r4 = await clock.run(runBench(makeHost(w4, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onRow: () => { w4.ignoreModify = true; } })));
+    expect(r4.restoreError).toMatch(/the base reads 150 after the restore, not 100/);
+    expect(r4.skillRestoredTo).toBeNull(); expect(r4.owedDelta).toBe(-50);
+    // A read that fails (the page crashed) is the same.
+    const w2 = makeWorld();
+    const r2 = await clock.run(runBench(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onRow: () => { w2.failSkillRead = true; } })));
+    expect(r2.restoreError).toMatch(/the page is gone/); expect(r2.owedDelta).toBe(-50);
+    // A run that THROWS (here: the row writer) still restores in the loop's finally.
+    const w3 = makeWorld();
+    await expect(clock.run(runBench(makeHost(w3, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] }, onRow: () => { throw new Error('disk full'); } })))).rejects.toThrow(/disk full/);
+    expect(w3.skill).toBe(100);
+  });
+
+  it('ends a row when a body read hangs, and a wedged page cannot hang the run', async () => {
+    const clock = new SimClock(); const w = makeWorld({ hangBody: true });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, timing: { callTimeoutMs: 1000, settleTimeoutMs: 3000 } })));
+    expect(res.rows[0]!.status).toBe('error'); expect(res.rows[0]!.reasons[0]).toMatch(/could not get back on the pad.*no body reading/);
+    expect(w.skill).toBe(100);
+  });
+
+  it('aborts when the first settle is not on the pad (a teleport that did nothing), before any jump', async () => {
+    const clock = new SimClock(); const w = makeWorld({ noopTeleport: true });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({
+      pad: { ...PAD, expect: { cell: PAD_CELL, z: ORIGIN.z, zTolM: 1 } }, matrix: { skills: [150], modes: ['F-run'], powers: [0.3] }, timing: { settleTimeoutMs: 1500 },
+    })));
+    // The body never left cell 0x12340001 at z 0 (and `start` is only fixed by a settle): the very first settle is checked.
+    expect(res.rows.filter((r) => r.status === 'error' || r.status === 'pass')).toHaveLength(0);
+    expect(res.aborted).toMatch(/the teleport did not land/);
+    expect(res.aborted).toMatch(/0x12340001/);
+    expect(w.jumpCalls).toHaveLength(0);
+    expect(w.skill).toBe(100); // the skill the abort found it at was set before the check; it is restored
+    // A teleport that lands passes the check.
+    const w2 = makeWorld();
+    const ok = await clock.run(runBench(makeHost(w2, clock), opts({ pad: { ...PAD, expect: { cell: PAD_CELL, z: ORIGIN.z, zTolM: 1 } }, matrix: { skills: [150], modes: ['up'], powers: [0.3] } })));
+    expect(ok.aborted).toBeNull(); expect(ok.rows[0]!.status).toBe('pass');
+  });
+
+  it('plans from the heading the body was MEASURED facing, not the nominal pad heading', async () => {
+    const clock = new SimClock(); const w = makeWorld({ headingOffset: 1.4 });
+    const res = await clock.run(runBench(makeHost(w, clock), opts({ matrix: { skills: [600], modes: ['F-run'], powers: [1.0] } })));
+    expect(res.rows[0]!.headingDeg).toBeCloseTo(1.4, 9);
+    // 1.4 degrees over about 19 m of flight is 0.46 m: planned along heading 0 this jump would fail the 0.3 m rule.
+    expect(res.rows[0]!.status).toBe('pass');
   });
 
   it('pauses between jumps for a watched round and reports progress for each row', async () => {
@@ -397,7 +518,7 @@ describe('runBench', () => {
 function row(over: Partial<BenchRow>): BenchRow {
   return {
     key: 'k', skill: 150, skillRead: 150, mode: 'F-run', power: 0.5, status: 'pass', reasons: [], terms: [], standing: true, touchErrM: 0.1, touchDz: 0, peakM: 2, plannedPeakM: 2,
-    peakErrM: 0.05, powerUsed: 0.5, speedMps: 8, slideM: 3, at: 0, record: null, ...over,
+    peakErrM: 0.05, powerUsed: 0.5, speedMps: 8, slideM: 3, headingDeg: 0, at: 0, record: null, ...over,
   };
 }
 
@@ -497,6 +618,59 @@ describe('the tool library', () => {
   });
 });
 
+describe('the owed amount', () => {
+  function ledgerIO(): { io: ConstructorParameters<typeof OwedLedger>[0]; lines: string[]; files: string[] } {
+    const lines: string[] = []; const files: string[] = [];
+    return { lines, files, io: { writeFile: (j) => files.push(j), log: (l) => lines.push(l), now: () => 't' } };
+  }
+  it('is written to owed.json after every @modifyskill and printed at once', async () => {
+    const clock = new SimClock(); const w = makeWorld({ failSkillRead: false });
+    const { io, lines, files } = ledgerIO();
+    const ledger = new OwedLedger(io);
+    // The page dies after the first row: the restore cannot run, and the debt stays on the ledger.
+    let filesAtFirstRow = -1;
+    await clock.run(runBenchGuarded(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3, 0.6] }, onRow: () => { if (filesAtFirstRow < 0) filesAtFirstRow = files.length; w.failSkillRead = true; } }), ledger));
+    // The file was already written when the first row ended: a kill after any @modifyskill finds it.
+    expect(filesAtFirstRow).toBeGreaterThanOrEqual(1);
+    expect(JSON.parse(files[0]!)).toMatchObject({ owedDelta: -50, apply: '@modifyskill Jump -50' });
+    expect(lines[0]).toMatch(/SKILL RESTORE OWED: apply `@modifyskill Jump -50`/);
+    expect(lines[lines.length - 1]).toMatch(/SKILL RESTORE OWED.*restore not verified: the Jump skill read failed: the page is gone/);
+  });
+  it('prints on a run that THROWS, and says nothing when the skill was restored and verified', async () => {
+    const clock = new SimClock(); const w = makeWorld();
+    const { io, lines, files } = ledgerIO();
+    const ledger = new OwedLedger(io);
+    w.failSkillRead = false;
+    await expect(clock.run(runBenchGuarded(makeHost(w, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] }, onRow: () => { w.failSkillRead = true; throw new Error('disk full'); } }), ledger))).rejects.toThrow(/disk full/);
+    expect(lines.some((l) => /SKILL RESTORE OWED/.test(l))).toBe(true);
+    expect(ledger.owing).toBe(true);
+    // A clean run: restored, 0 owed, no OWED line at the end (the one printed after the change is not repeated as a debt).
+    const w2 = makeWorld(); const l2 = ledgerIO(); const ledger2 = new OwedLedger(l2.io);
+    await clock.run(runBenchGuarded(makeHost(w2, clock), opts({ matrix: { skills: [150], modes: ['up'], powers: [0.3] } }), ledger2));
+    expect(ledger2.owing).toBe(false); expect(ledger2.delta).toBe(0);
+    expect(JSON.parse(l2.files[l2.files.length - 1]!)).toMatchObject({ owedDelta: 0, apply: null });
+    expect(l2.lines[l2.lines.length - 1]).toMatch(/SKILL RESTORE OWED/); // the line printed while it was owed; nothing is printed at the end
+    expect(l2.lines).toHaveLength(1);
+  });
+  it('is printed by the signal handler, synchronously, from what the ledger already knows', () => {
+    const { io, lines } = ledgerIO();
+    const ledger = new OwedLedger(io);
+    ledger.onSignal('SIGTERM');
+    expect(lines.pop()).toMatch(/SIGTERM: no skill debt recorded/);
+    ledger.update(-300, 'after @modifyskill Jump -300');
+    lines.length = 0;
+    ledger.onSignal('SIGTERM');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/SKILL RESTORE OWED \(SIGTERM\): apply `@modifyskill Jump -300`/);
+  });
+  it('holds the pad to the config cell and height', () => {
+    const cfg = parseConfig(readFileSync(join(__dirname, '..', 'tools', 'playtest', 'jump-bench.config.json'), 'utf8'));
+    const pad = padOf(cfg);
+    expect(pad.expect).toEqual({ cell: 0xf3da0025, z: 0.1, zTolM: 1.5 });
+    expect(pad.headingDeg).toBe(0);
+  });
+});
+
 describe('the page host', () => {
   function fakePage(answers: Record<string, unknown> = {}): { page: { evaluate(e: string): Promise<unknown> }; sent: string[]; log: string[] } {
     const sent: string[] = []; const log: string[] = [];
@@ -533,9 +707,9 @@ describe('the page host', () => {
     expect(f.sent).toEqual(['@teleloc 0xF3DA0025 [96.00 96.00 0.10] 1 0 0 0', '@heal', '@setvital stamina 340']);
   });
   it('reads the Jump skill, the body and a jump record, and says why a jump gave none', async () => {
-    const f = fakePage({ 'a.skills()': 187, 'a.where()': { x: 1, y: 2, z: 3, headingDeg: 0, onGround: true, dead: false }, 'jumpDriven': { ok: true, record: { seq: 1 } } });
+    const f = fakePage({ 'a.skills()': { base: 150, current: 187 }, 'a.where()': { x: 1, y: 2, z: 3, headingDeg: 0, onGround: true, dead: false, cell: 1 }, 'jumpDriven': { ok: true, record: { seq: 1 } } });
     const h = makePageHost(f.page, cfg, clock);
-    expect(await h.jumpSkill()).toBe(187);
+    expect(await h.jumpSkill()).toEqual({ base: 150, current: 187 });
     expect((await h.body())!.x).toBe(1);
     expect(await h.jump(modeFromKey('BL-walk')!, 0.4)).toEqual({ seq: 1 });
     const expr = f.log.find((l) => l.includes('jumpDriven'))!;
