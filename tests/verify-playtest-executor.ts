@@ -370,6 +370,27 @@ describe('classification', () => {
       expect(r.agent.calls).toEqual([]);
     });
 
+    it('an ERR reply is classed by its reason: a guide-data reason is guide-data, any other is runner (and ERR is final: no polling for the window)', async () => {
+      for (const [reason, cls] of [['noweenie', 'guide-data'], ['badindex', 'guide-data'], ['nospace', 'runner'], [null, 'runner']] as const) {
+        const r = rig();
+        r.w.override = (l) => (l.startsWith('assert item') ? res('assert', 'ERR', reason) : undefined);
+        const rec = await guideOf(r, withAssert());
+        expect(rec, `reason ${String(reason)}`).toMatchObject({ result: 'fail', classification: cls, failure: { step: 's0' } });
+        expect(rec.failure?.reason).not.toContain('it did not arrive');
+        expect(r.w.sent.filter((l) => l === 'assert item 802 >=1').length).toBe(1);
+      }
+    });
+
+    it('a PEND that lasts the whole window is env (the quest rows are still loading), not guide-data, and names the PEND', async () => {
+      const r = rig();
+      r.w.override = (l) => (l.startsWith('assert item') ? res('assert', 'PEND') : undefined);
+      const rec = await guideOf(r, withAssert());
+      expect(rec).toMatchObject({ result: 'fail', classification: 'env', failure: { step: 's0' } });
+      expect(rec.failure?.reason).toContain('PEND');
+      expect(rec.failure?.reason).not.toContain('it did not arrive');
+      expect(r.w.sent.filter((l) => l === 'assert item 802 >=1').length).toBeGreaterThan(3);
+    });
+
     it('control: a plain shard verb that is not an assert item keeps the old single call', async () => {
       const r = rig();
       await guideOf(r, planOf([stepOf('s0', [shard('track G'), use(1, 'A')])]));

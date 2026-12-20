@@ -96,7 +96,7 @@ export interface WeenieInfo {
 
 /**
  * One way to obtain an item (schema 2). Known kinds: create{source,destination}, placed{landblock}, generated{source}, treasure{source,profile},
- * give{source}, recipe{recipe}; any other kind is passed through as {kind, detail}. Only `kind` is validated.
+ * give{source, for?} (`for`: the item whose hand-in to `source` earns this one; absent when no hand-in is known to), recipe{recipe}; any other kind is passed through as {kind, detail}. Only `kind` is validated.
  */
 export interface ItemSource {
   kind: string;
