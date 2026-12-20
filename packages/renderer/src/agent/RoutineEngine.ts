@@ -443,6 +443,11 @@ export class RoutineEngine {
    */
   targetWhy: ((guid: number) => string | null) | null = null;
   /**
+   * DreamWeave fork (auto-play): the engage rule ALONE (line of fire, reach, pets; not the quest-target rule), as the same predicate the run's targetFilter holds: why this monster
+   * would not be engaged now, or null when it would. The strict playtest asks it (AgentApi.engageVerdicts) which creatures Auto Fight will fight at all. Owner-set like targetFilter.
+   */
+  engageWhy: ((o: { guid: number; dist: number; bearing: number }) => string | null) | null = null;
+  /**
    * DreamWeave fork (auto-play): the Monster Range (AttackDistance) of the weapon in use NOW, in metres, read at each
    * macro step: a bow's, a wand's spell's or melee's, tracking a weapon swap and a launcher appraised after the run began.
    * The profile's AttackDistance is only where it starts. Owner-set like targetFilter; not reset by start().

@@ -1435,7 +1435,7 @@ class Attempt implements AttemptApi {
     const readObjects = async (): Promise<NonNullable<Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>>> | null> => {
       const list = this.ports.agent.objectsNear;
       if (list === undefined) return null;
-      try { return (await list.call(this.ports.agent)) ?? null; } catch (e) {
+      try { return (await list.call(this.ports.agent, { engage: true })) ?? null; } catch (e) {
         if (e instanceof AbortBatch || e instanceof GuideFailure) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
@@ -1482,14 +1482,17 @@ class Attempt implements AttemptApi {
     };
     const timeCapped = (): boolean => clearedMs + (clearing !== null ? this.now() - clearingSince : 0) >= FIGHT_BLOCKERS_TOTAL_MS;
     const capReached = (): boolean => begun >= FIGHT_BLOCKERS_MAX || timeCapped();
-    const nextBlocker = async (): Promise<Blocker | null> => {
-      if (capReached()) return null;
-      const objs = await readObjects();
-      return objs === null ? null : pickBlockers(objs, { wcid: creatureWcid, name: creature }, skipped)[0] ?? null;
-    };
-    // The blocker being fought is over (dead, gone, or given up): the next one is aimed at, or the target again.
-    const nextOrBack = async (why: string): Promise<void> => {
-      const next = await nextBlocker();
+    type Seen = NonNullable<Awaited<ReturnType<NonNullable<AgentPort['objectsNear']>>>>;
+    const pickFrom = (objs: Seen | null): Blocker | null => (capReached() || objs === null ? null : pickBlockers(objs, { wcid: creatureWcid, name: creature }, skipped)[0] ?? null);
+    const nextBlocker = async (): Promise<Blocker | null> => (capReached() ? null : pickFrom(await readObjects()));
+    /** The nearest live creature of the quest target in `objs`, with the page's verdict on whether Auto Fight would engage it. */
+    const targetIn = (objs: Seen): Seen[number] | undefined => objs.filter((o) => o.dying !== true && o.kind !== 'corpse' && (o.wcid !== undefined ? o.wcid === creatureWcid : sameName(o.name, creature))).sort((x, y) => x.dist - y.dist)[0];
+    // The blocker being fought is over (dead, gone, dropped, or given up): the target again, or the next blocker. After a death or a disappearance the target is looked at FIRST: Auto Fight can
+    // engage it now, so it is aimed at at once and no further blocker is picked here; if something still holds the body off it, the held test (FIGHT_HELD_MS) finds that out and clearing starts again.
+    const nextOrBack = async (why: string, objs: Seen | null, targetFirst: boolean): Promise<void> => {
+      const seen = objs ?? await readObjects();
+      if (targetFirst && seen !== null && targetIn(seen)?.engages === true) { await endClearing(`${why}; Auto Fight can engage ${creature} now`); return; }
+      const next = pickFrom(seen);
       if (next === null) { await endClearing(why); return; }
       this.log(`step ${label}: ${why}`);
       this.note(rec, why);
@@ -1504,14 +1507,20 @@ class Attempt implements AttemptApi {
         if (cur === undefined || cur.dying === true) {
           // Dead (its Dead motion) or gone from view: the page reads deaths every 500 ms, so wait before the aim moves, or the death is read after it and counts for the target.
           await this.sleep(FIGHT_BLOCKER_SETTLE_MS);
-          await nextOrBack(`blocker ${c.blocker.name} ${cur === undefined ? 'gone' : 'dead'}`);
+          await nextOrBack(`blocker ${c.blocker.name} ${cur === undefined ? 'gone' : 'dead'}`, await readObjects(), true);
+          return;
+        }
+        if (cur.engages === false) {
+          // Auto Fight's own engage rule refuses it now (its "not engaging ... no line of fire" line): aimed at, it would only sit out its clock.
+          skipped.add(c.blocker.guid);
+          await nextOrBack(`dropped blocker ${c.blocker.name}: Auto Fight will not engage it (${cur.notEngaging ?? 'refused by its engage rule'})`, objs, false);
           return;
         }
         c.clock.reading(now, cur.dist, sc.targetName !== null && sameName(sc.targetName, c.blocker.name), sc.targetHealth);
       }
       if (c.clock.idleMs(now) >= FIGHT_BLOCKER_STUCK_MS) {
         skipped.add(c.blocker.guid);
-        await nextOrBack(`gave up on blocker ${c.blocker.name}: no blow, no change to its health and no nearer to it for ${Math.round(FIGHT_BLOCKER_STUCK_MS / 1000)} s`);
+        await nextOrBack(`gave up on blocker ${c.blocker.name}: no blow, no change to its health and no nearer to it for ${Math.round(FIGHT_BLOCKER_STUCK_MS / 1000)} s`, null, false);
       } else if (timeCapped()) {
         skipped.add(c.blocker.guid);
         await endClearing(`blocker cap reached (${begun} blocker(s), ${Math.round((clearedMs + (now - clearingSince)) / 1000)} s)`);
