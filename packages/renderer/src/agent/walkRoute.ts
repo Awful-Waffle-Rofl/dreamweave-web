@@ -56,7 +56,7 @@ export const WALK_ROUTE_MAX_DOORWAYS = 16;
 /** A walk stretch to a take-off shorter than this is not drawn (the body is on it). */
 const MIN_WALK_M = 0.3;
 const MIN_LIFT_M = 0.3, MAX_LIFT_M = 6;
-/** The unsearched stretch beyond the legs is carried only this far (metres of line), and a goal that moved less than this is the same goal. */
+/** The unsearched stretch beyond the legs is carried only this far (metres of line, counted from its first point: the body's own distance to it is not known here), and a goal that moved less than this is the same goal. */
 export const WALK_ROUTE_MAX_AHEAD_M = 120;
 const GOAL_SAME_M = 0.5;
 

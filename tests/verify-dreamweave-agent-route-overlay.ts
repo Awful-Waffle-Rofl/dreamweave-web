@@ -174,7 +174,8 @@ describe('WalkRouteTracker (what the walker plans, as data)', () => {
     // The line is clipped where it hits the cap, and the cut is named so the overlay can end it with a marker.
     expect(s.aheadEnd).not.toBeNull();
     expect(s.aheadEnd!.x).toBeCloseTo(0);
-    expect(s.aheadEnd!.y).toBeCloseTo(WALK_ROUTE_MAX_AHEAD_M, 3);
+    // The cap counts line from the first point on (the body's own distance to it is not the tracker's to know): doorway at y 100, then 100 m to y 200, then 20 m of the next stretch.
+    expect(s.aheadEnd!.y).toBeCloseTo(200 + (WALK_ROUTE_MAX_AHEAD_M - 100), 3);
     expect(s.segments.at(-1)!.b).toEqual(s.aheadEnd);
   });
 
@@ -378,7 +379,7 @@ describe('AgentRouteOverlay (what is drawn)', () => {
     const { o } = laid(t);
     expect(o.countOf(RouteMark.AheadEnd)).toBe(1);
     let at = -1; for (let i = 0; i < o.count; i++) if (o.kindAt(i) === RouteMark.AheadEnd) at = i;
-    expect(o.placeAt(at).z).toBeCloseTo(WALK_ROUTE_MAX_AHEAD_M, 3);
+    expect(o.placeAt(at).z).toBeCloseTo(220, 3); // as the tracker clips it: the first point's line, then the cap
     expect(ROUTE_COLORS[RouteMark.AheadEnd]).toEqual(ROUTE_COLORS[RouteMark.Ahead]);
   });
 
