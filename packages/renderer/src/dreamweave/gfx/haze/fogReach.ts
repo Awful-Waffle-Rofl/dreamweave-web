@@ -7,6 +7,12 @@
 /** Per-tier fog end target, metres, for the reference retail fog end HAZE_REFERENCE_FAR_M (scaled by scaledTarget). */
 export const HAZE_FOG_TARGET_M: Readonly<Record<'low' | 'medium' | 'high', number>> = { low: 3000, medium: 4500, high: 6000 };
 
+/** The HAZE_FOG_TARGET_M row a preset uses: Ultra shares High's distances; Classic has none. */
+export function hazeTierOf(preset: string): 'low' | 'medium' | 'high' | null {
+  const p = preset === 'ultra' ? 'high' : preset;
+  return p === 'low' || p === 'medium' || p === 'high' ? p : null;
+}
+
 /**
  * The retail fog end the tier targets are written for: the Sunny day value, 2400 m. Targets scale with the retail fog end
  * (owner ruling, 2026-12-02), so a short retail fog stays proportionally short: at night (retail 400 m) the targets are

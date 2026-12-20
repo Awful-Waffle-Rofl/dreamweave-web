@@ -46,7 +46,7 @@ describe('GrassHost gate', () => {
   });
   it('Medium and High with the effect off and no knob: null', () => {
     const h = new GrassHost({ record: createGrassRecord() });
-    for (const p of ['medium', 'high'] as const) { frameOf(h, p, false); expect(h.input(null, 1)).toBeNull(); }
+    for (const p of ['medium', 'high', 'ultra'] as const) { frameOf(h, p, false); expect(h.input(null, 1)).toBeNull(); }
   });
   it('Medium and High: on with the effect on, or the knob on', () => {
     const h = new GrassHost({ record: createGrassRecord() });
@@ -77,7 +77,7 @@ describe('GrassHost gate', () => {
     expect(h.input(true, 1)).toBeNull();
   });
   it('the effect is in no preset', () => {
-    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).grass).toBe(false);
+    for (const p of ['classic', 'low', 'medium', 'high', 'ultra'] as const) expect(presetEffects(p).grass).toBe(false);
   });
 });
 

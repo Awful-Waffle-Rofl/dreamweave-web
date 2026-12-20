@@ -116,7 +116,7 @@ export interface FrameFacts {
   texDelta: number;
   /** TeleportAnimState value, or -1. */
   portalState: number;
-  /** GfxPreset index (0 classic .. 3 high) of the ACTIVE preset, or -1 (no gfx). */
+  /** GfxPreset index (0 classic .. 4 ultra) of the ACTIVE preset, or -1 (no gfx). */
   gfxActive: number;
   /** What this frame's own watcher work cost, microseconds (set after the fact with setCost). */
   costUs: number;
@@ -131,7 +131,7 @@ export function newFrameFacts(): FrameFacts {
   return { t: 0, drew: false, skip: SKIP.none, flags: 0, calls: 0, triangles: 0, canvasW: 0, canvasH: 0, dpr: 1, texDelta: 0, portalState: -1, gfxActive: -1, costUs: 0, drChanges: 0, drDistance: 0, pixelRatioCalls: 0 };
 }
 
-export const GFX_PRESET_NAMES: readonly string[] = ['classic', 'low', 'medium', 'high'];
+export const GFX_PRESET_NAMES: readonly string[] = ['classic', 'low', 'medium', 'high', 'ultra'];
 
 /** One frame as plain data (incident snapshots and exports; never built per frame). */
 export interface FrameRow {

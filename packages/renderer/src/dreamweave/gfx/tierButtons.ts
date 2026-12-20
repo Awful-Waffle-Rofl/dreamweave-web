@@ -15,7 +15,7 @@ import { createGfxSwitchScheduler, type GfxSwitchScheduler } from './gfxSwitchIn
 import { deriveTier, tierRowValues, type TierRowKey } from './qualityTiers.js';
 
 export const GFX_PRESET_LABELS: Readonly<Record<GfxPreset, string>> = {
-  classic: 'Classic', low: 'Low', medium: 'Medium', high: 'High',
+  classic: 'Classic', low: 'Low', medium: 'Medium', high: 'High', ultra: 'Ultra',
 };
 
 export const GFX_CUSTOM_LABEL = 'Custom';
