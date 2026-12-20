@@ -14,7 +14,7 @@ import {
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
-import { objectsOf } from '../tools/playtest/session.ts';
+import { objectsOf, withEngage } from '../tools/playtest/session.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 
@@ -69,6 +69,10 @@ interface Mob {
   diedAt?: number;
   /** The quest item drops from its corpse. */
   drops?: boolean;
+  /** Auto Fight's engage rule, by the clock: null engages it, a string is why not ("no line of fire ..."). Default: engages. */
+  engagesAt?: (now: number) => string | null;
+  /** Overrides whether it holds the body off the boss (default: in front of it and within a body's reach of the line). */
+  inWay?: boolean;
 }
 
 const DYING_MS = 2000;
@@ -93,17 +97,20 @@ class Hall {
   private lastCall = 0;
   constructor(private readonly w: World, readonly mobs: Mob[]) {}
 
+  /** The page answers the engage rule for creatures (false: an older page, or no run going). */
+  verdicts = true;
   private alive = (m: Mob): boolean => m.diedAt === undefined;
+  private why = (m: Mob): string | null => (m.engagesAt ? m.engagesAt(this.w.now) : null);
   private matches = (m: Mob): boolean => this.aim !== undefined && (m.wcid === this.aim || m.name.toLowerCase() === String(this.aim).toLowerCase());
   private boss = (): Mob => this.mobs.find((m) => m.wcid === BOSS)!;
   /** What Auto Fight would hit now, or null when it cannot reach or has nothing. */
   private selected(): Mob | null {
     if (!this.running) return null;
-    const aimed = this.mobs.filter((m) => this.alive(m) && m.clearable && this.matches(m)).sort((a, b) => a.dist - b.dist);
+    const aimed = this.mobs.filter((m) => this.alive(m) && m.clearable && this.why(m) === null && this.matches(m)).sort((a, b) => a.dist - b.dist);
     return aimed[0] ?? null;
   }
   /** A live creature of the hall that holds the body off the boss: in front of it and within a body's reach of the line (as the real world would hold a body). */
-  private inTheWay = (m: Mob): boolean => m.clearable && m.wcid !== BOSS && m.dist < this.boss().dist && Math.abs(Math.sin((m.bearing * Math.PI) / 180)) * m.dist <= 3;
+  private inTheWay = (m: Mob): boolean => m.inWay ?? (m.clearable && m.wcid !== BOSS && m.dist < this.boss().dist && Math.abs(Math.sin((m.bearing * Math.PI) / 180)) * m.dist <= 3);
   private victim(): Mob | null {
     const s = this.selected();
     if (s === null) return null;
@@ -161,12 +168,13 @@ class Hall {
       corpses: this.mobs.filter((m) => m.diedAt !== undefined && m.diedAt + DYING_MS <= now).map((m) => ({ guid: m.guid, name: corpseName(m.name) })),
     };
   };
-  objectsNear = async (): Promise<NearObject[]> => {
+  objectsNear = async (opts?: { engage?: boolean }): Promise<NearObject[]> => {
     this.advance(this.w.now);
     const now = this.w.now;
     return this.mobs.filter((m) => m.diedAt === undefined || m.diedAt + DYING_MS > now).sort((a, b) => a.dist - b.dist).map((m) => ({
       guid: m.guid, name: m.name, kind: m.kind, wcid: m.wcid, dist: m.dist, bearing: m.bearing, dz: 0,
       ...(m.diedAt !== undefined ? { dying: true } : {}), ...(m.clearable && m.diedAt === undefined ? { clearable: true } : {}),
+      ...(opts?.engage && this.verdicts && m.clearable && m.diedAt === undefined ? (this.why(m) === null ? { engages: true } : { engages: false, notEngaging: this.why(m)! }) : {}),
     }));
   };
 }
@@ -310,6 +318,69 @@ describe('a fight held off its target by creatures in the way', () => {
   });
 });
 
+const NO_LOF = 'no line of fire (blocked 1 m along it by a wall)';
+
+describe('only what Auto Fight can engage is a blocker (live run 8, Castle: 62 s lost on two creatures it would not fight)', () => {
+  /** Two engageable minions holding the body, and two more nearby that the routine would log "not engaging ... no line of fire" for and that hold nothing. */
+  const castle = (): Mob[] => [boss(), guard(0), guard(1), guard(5, { dist: 3, bearing: 20, engagesAt: () => NO_LOF, inWay: false }), guard(6, { dist: 3.2, bearing: 340, engagesAt: () => NO_LOF, inWay: false })];
+
+  it('after the second kill the aim goes back to the baron within seconds and the two unengageable creatures are never aimed at', async () => {
+    const { hall, ports, w } = rig(castle());
+    const aimedAt: Array<{ wcid: unknown; at: number }> = [];
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => { if (o.attack) aimedAt.push({ wcid: o.questTarget?.[0], at: w.now }); return base(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(aims(hall)).toEqual([BOSS, 7100, 7101, BOSS]);
+    expect(diedOrder(hall)).toEqual([7100, 7101, BOSS]);
+    const second = hall.mobs.find((m) => m.wcid === 7101)!.diedAt!;
+    const back = aimedAt.filter((a) => a.wcid === BOSS && a.at >= second)[0]!.at;
+    expect(back - second).toBeLessThan(5000); // main: 2 x 30 s on the two it would not fight, then back
+  });
+
+  it('a page that gives no engage verdict (an older build) keeps the old behaviour: the next blocker straight after the first', async () => {
+    const { hall, ports } = rig([boss(), guard(0), guard(1)]);
+    hall.verdicts = false;
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(aims(hall).slice(0, 4)).toEqual([BOSS, 7100, 7101, BOSS]);
+  });
+
+  it('a blocker the routine stops engaging after it was aimed at is dropped at once, not after its 30 s clock; a refusal that passes does not shut it out: it is picked again and killed', async () => {
+    let aimedAt = -1;
+    // Refused from 2 s to 6 s after the first aim (the edge of its reach), engageable before and after.
+    const flaky = guard(0, { engagesAt: (now) => (aimedAt >= 0 && now >= aimedAt + 2000 && now < aimedAt + 6000 ? NO_LOF : null) });
+    const { hall, ports, logs, w } = rig([boss(), flaky]);
+    let droppedBack = -1;
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => {
+      if (o.questTarget?.[0] === 7100 && aimedAt < 0) aimedAt = w.now;
+      if (o.questTarget?.[0] === BOSS && aimedAt >= 0 && droppedBack < 0) droppedBack = w.now;
+      return base(o);
+    };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec.result, JSON.stringify(rec.failure)).toBe('pass');
+    expect(logs.some((l) => /dropped blocker Hall Attendant: Auto Fight will not engage it \(no line of fire \(blocked 1 m along it by a wall\)\)/.test(l))).toBe(true);
+    expect(logs.some((l) => /gave up on blocker/.test(l))).toBe(false);
+    expect(aims(hall).slice(0, 5)).toEqual([BOSS, 7100, BOSS, 7100, BOSS]);
+    expect(clearingLogs(logs)).toHaveLength(2);
+    expect(droppedBack - aimedAt).toBeLessThan(5000);
+    expect(FIGHT_BLOCKER_STUCK_MS).toBeGreaterThan(5000);
+    expect(diedOrder(hall)).toEqual([7100, BOSS]);
+  });
+
+  it('a blocker that stays refused is dropped once and not picked again: the step ends fight-stuck as before', async () => {
+    let aimedAt = -1;
+    const refused = guard(0, { engagesAt: (now) => (aimedAt >= 0 && now >= aimedAt + 2000 ? NO_LOF : null) });
+    const { hall, ports, w } = rig([boss(), refused]);
+    const base = hall.autoplay;
+    hall.autoplay = async (o) => { if (o.questTarget?.[0] === 7100 && aimedAt < 0) aimedAt = w.now; return base(o); };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(aims(hall)).toEqual([BOSS, 7100, BOSS]);
+  });
+});
+
 describe('clearing, bounded by its own clocks', () => {
   it('F1: a blocker taking blows is not given up: 50 s to kill, no health reading, a rising blow count, and the blocker dies instead of being skipped', async () => {
     const { hall, ports, logs } = rig([boss(), guard(0, { killMs: 50_000 })]);
@@ -377,6 +448,9 @@ describe('pickBlockers', () => {
     expect(pick([boss0, obj({ guid: 3, dist: 14, bearing: 0 })])).toEqual([]);
     expect(pick([boss0, obj({ guid: 4, dist: 8, bearing: 20 }), obj({ guid: 5, dist: 7, bearing: 5 })])).toEqual([5, 4]);
   });
+  it('a creature Auto Fight\'s own engage rule refuses is left out, one it engages or could not judge is kept', () => {
+    expect(pick([boss0, obj({ guid: 2, engages: false, notEngaging: NO_LOF }), obj({ guid: 3, engages: true }), obj({ guid: 4 })])).toEqual([3, 4].sort((a, b) => a - b));
+  });
   it('F4: a creature on the line beyond the engage reach is not picked (Auto Fight would be refused it); at the reach it is', () => {
     expect(FIGHT_BLOCKER_REACH_M).toBe(8);
     expect(pick([boss0, obj({ guid: 2, dist: FIGHT_BLOCKER_REACH_M + 1, bearing: 0 })])).toEqual([]);
@@ -435,6 +509,13 @@ describe('the blocker bookkeeping', () => {
 });
 
 describe('what the page tells the executor', () => {
+  it('withEngage: a null verdict engages, a string refuses with its reason, a missing entry or a non-record answer is unknown', () => {
+    const objs = [{ guid: 1 }, { guid: 2 }, { guid: 3 }];
+    expect(withEngage(objs, { '1': null, '2': NO_LOF })).toEqual([{ guid: 1, engages: true }, { guid: 2, engages: false, notEngaging: NO_LOF }, { guid: 3 }]);
+    expect(withEngage(objs, null)).toEqual(objs);
+    expect(withEngage(objs, [1, 2])).toEqual(objs);
+  });
+
   it('objectsOf carries the bearing and the clearable verdict, and leaves them off when the page gave none', () => {
     const got = objectsOf({ nearby: [{ guid: 1, name: 'A', kind: 'monster', dist: 3, bearing: 45, clearable: true }, { guid: 2, name: 'B', kind: 'npc', dist: 4 }] });
     expect(got).toEqual([{ guid: 1, name: 'A', kind: 'monster', dist: 3, bearing: 45, clearable: true }, { guid: 2, name: 'B', kind: 'npc', dist: 4 }]);

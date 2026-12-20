@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay/engage.ts';
 import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
@@ -193,6 +194,32 @@ describe('the quest-target rule and the page autoplay, on the real engine', () =
       expect(probe(WASP)).toBe(false);
       c.stop('player');
       expect(c.hasQuestTarget).toBe(false);
+    });
+
+    // The strict fight asks the page which creatures Auto Fight's own engage rule would fight (tools/playtest/executor.ts runFight), before aiming it at one.
+    it('engageVerdicts: the engage rule alone, by guid: null engages, else the routine\'s own reason; not in view says so; nothing while no run is going', async () => {
+      monster(GOLEM, 5);
+      monster(WASP, 6);
+      const c = controller();
+      expect(api.engageVerdicts([GOLEM])).toBeNull();
+      // A read method: answered while the player has control, as the other reads are.
+      expect(READ_METHODS.has('engageVerdicts')).toBe(true);
+      await c.setRun(true, false, (g) => g === GOLEM);
+      lof.set(WASP, { dist: 4, blockedAt: 1 });
+      const GONE = 0x80009999;
+      const v = api.engageVerdicts([GOLEM, WASP, GONE])!;
+      expect(v[String(GOLEM)]).toBeNull();
+      expect(v[String(WASP)]).toMatch(/^no line of fire \(blocked 1 m along it\)/);
+      expect(v[String(GONE)]).toBe('not in view');
+      // The very reason the routine logs ("not engaging ...: <why>") for it.
+      expect(api.routine.targetWhy!(WASP)).toBe(v[String(WASP)]);
+      // The quest-target rule is no part of it: the wasp is not the quest target, and with an open line it engages.
+      lof.delete(WASP);
+      await step(400);
+      expect(api.engageVerdicts([WASP])![String(WASP)]).toBeNull();
+      expect(probe(WASP)).toBe(false);
+      c.stop('player');
+      expect(api.engageVerdicts([GOLEM])).toBeNull();
     });
 
     // The strict fight re-aims a held run at the creatures holding it off its target by calling the page's autoplay again with another questTarget (tools/playtest/executor.ts runFight).

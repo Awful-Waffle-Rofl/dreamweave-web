@@ -236,7 +236,12 @@ export class KillTally {
 // ------------------------------------------------------------------------------------------------------------------------------------ blockers
 
 /** One object of the page's nearby list, as the blocker pick reads it (AgentPort.objectsNear). */
-export interface NearObject { guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean }
+export interface NearObject {
+  guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean;
+  /** Auto Fight's own engage rule (the page's verdict): true it would engage this creature now, false it would not (`notEngaging` says why); absent: the page could not say. */
+  engages?: boolean;
+  notEngaging?: string;
+}
 
 /** A creature in the way of the fight: what Auto Fight is aimed at (`aim`: its wcid, else its name) and what the trace says. */
 export interface Blocker { guid: number; name: string; wcid?: number; dist: number; aim: string | number }
@@ -256,6 +261,7 @@ const framePoint = (o: { dist: number; bearing?: number }): { x: number; y: numb
  * The creatures in the way of a fight, nearest the body first: what the page calls clearable (a live creature that is no player, pet or vendor and is attackable itself),
  * awake or not, that is not of the fought creature's kind (`wcid` or `name`) and not in `skip`, on the body's floor, and either within FIGHT_BLOCKER_BODY_M of the body or within
  * FIGHT_BLOCKER_LINE_M of the straight line from the body to the nearest live creature of the target. With no target in view or no bearings only the body's reach counts.
+ * One the page's engage rule refuses (`engages` false) is left out; one it could not judge is kept.
  */
 export function pickBlockers(objects: readonly NearObject[], target: { wcid: number; name: string }, skip: ReadonlySet<number>): Blocker[] {
   // The target's own kind is never a blocker, by class id or by name: a namesake's corpse is indistinguishable from the target's (`Corpse of <name>`), so it stays what it was before blockers, a kill.
@@ -266,6 +272,8 @@ export function pickBlockers(objects: readonly NearObject[], target: { wcid: num
   const out: Blocker[] = [];
   for (const o of objects) {
     if (o.clearable !== true || o.dying === true || isTarget(o) || skip.has(o.guid)) continue;
+    // A creature Auto Fight's own engage rule refuses (no line of fire, past its reach) is never fought whatever it is aimed at, so aiming at it only waits out its clock.
+    if (o.engages === false) continue;
     if (Math.abs(o.dz ?? 0) > FIGHT_BLOCKER_DZ_M) continue;
     const p = framePoint(o);
     const near = o.dist <= FIGHT_BLOCKER_BODY_M;

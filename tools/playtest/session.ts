@@ -179,9 +179,16 @@ export function makeAgentPort(profile: string): AgentPort {
       return (o.nearby ?? []).filter((x) => x.kind === 'monster' || x.kind === 'npc').map((x) => ({ name: x.name, kind: x.kind, ...(x.dying === true ? { dying: true } : {}) }));
     },
     // The tool table's own caller (the hosted connector's relay when one is set, else the daemon), as containersNear: no daemon is undefined, so the trace says so.
-    objectsNear: async () => {
+    objectsNear: async (opts) => {
       if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return undefined;
-      return objectsOf(await callerFor(profile).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+      const caller = callerFor(profile);
+      const objs = objectsOf(await caller.call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS }]));
+      const ids = objs.filter((o) => o.clearable === true).map((o) => o.guid);
+      if (!opts?.engage || ids.length === 0) return objs;
+      // Auto Fight's own engage rule, asked of the page for the creatures that could be in the way: a page without the call (an older build) or with no run going says nothing.
+      let verdicts: unknown = null;
+      try { verdicts = await caller.call<unknown>('engageVerdicts', [ids]); } catch { verdicts = null; }
+      return withEngage(objs, verdicts);
     },
     routeLengths: async (points) => {
       const d = findDaemon(profile);
@@ -263,6 +270,20 @@ export function objectsOf(o: ObservationSlice | null | undefined): Array<{ guid:
     ...(typeof x.wcid === 'number' && x.wcid > 0 ? { wcid: x.wcid } : {}), ...(typeof x.bearing === 'number' && Number.isFinite(x.bearing) ? { bearing: x.bearing } : {}),
     ...(typeof x.dz === 'number' && Number.isFinite(x.dz) ? { dz: x.dz } : {}), ...(x.dying === true ? { dying: true } : {}), ...(x.clearable === true ? { clearable: true } : {}),
   }));
+}
+
+/**
+ * `objects` with the page's engage verdicts (`engageVerdicts`: guid to null when Auto Fight's engage rule would engage it, else the reason): `engages` and, when refused,
+ * `notEngaging`. An object the answer has no entry for, and every object when the answer is not a record, stays without a verdict (unknown, not refused).
+ */
+export function withEngage<T extends { guid: number }>(objects: readonly T[], verdicts: unknown): Array<T & { engages?: boolean; notEngaging?: string }> {
+  const rec = verdicts !== null && typeof verdicts === 'object' && !Array.isArray(verdicts) ? (verdicts as Record<string, unknown>) : null;
+  return objects.map((o) => {
+    const v = rec === null ? undefined : rec[String(o.guid >>> 0)];
+    if (v === null) return { ...o, engages: true };
+    if (typeof v === 'string') return { ...o, engages: false, notEngaging: v };
+    return { ...o };
+  });
 }
 
 /** The `container` objects of an observe answer (chests; a corpse is its own kind), in the page's order (nearest first). */

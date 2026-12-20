@@ -15072,6 +15072,23 @@ export class AgentApi {
   }
 
   /**
+   * Whether Auto Fight's own engage rule (line of fire, weapon reach, pets: the rule behind its "not engaging ... no line of fire" line) would engage each creature now, by guid:
+   * null for one it would, else the reason it would not ("not in view" for a guid the client does not show). Null as a whole when no Auto Fight run is going (no rule is installed to
+   * ask). The quest-target rule is not part of it. The strict playtest asks which creatures in the way of a fight Auto Fight can fight at all (tools/playtest/executor.ts runFight).
+   */
+  engageVerdicts(guids: ReadonlyArray<number>): Record<string, string | null> | null {
+    const why = this.routine.engageWhy;
+    if (!why) return null;
+    const near = new Map(this.nearby(80).map((o) => [o.guid >>> 0, o] as const));
+    const out: Record<string, string | null> = {};
+    for (const g of guids) {
+      const o = near.get(g >>> 0);
+      out[String(g >>> 0)] = o ? why({ guid: o.guid, dist: o.dist, bearing: o.bearing }) : 'not in view';
+    }
+    return out;
+  }
+
+  /**
    * The walking length in metres from where you stand to each landblock-local point (`cell`, `x`, `y`, `z`), along the doorway route walk_to plans (host.route, with
    * the fall and leap limits of this body). Null for a point in another landblock, with no doorway
    * route on a part-loaded graph, with both ends on the landscape (a straight walk) or on a host with no cell graph. ROUTE_UNREACHABLE (-1): both ends are rooms of one landblock, the graph is whole and no route this body can take joins them (none at all, or one that needs a drop or leap its health or kit cannot make). The playtest executor ranks baked spawns by it (tools/playtest/spawn-walk.ts).
@@ -17800,6 +17817,7 @@ export class AgentApi {
       // Diagnostics: where the movement probe says your body ends walking from you toward a global point.
       probe: (to: { x: number; y: number }) => { const me = this.me(); return me && this.host.navProbe ? this.host.navProbe({ x: me.g.x, y: me.g.y, z: me.s.z }, to) : null; },
       routeLengths: (points: Array<{ cell: number; x: number; y: number; z: number }>) => this.routeLengths(points),
+      engageVerdicts: (guids: number[]) => this.engageVerdicts(guids),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),

@@ -465,12 +465,14 @@ export class AutoPlayController {
     const filter = (o: { guid: number; dist: number }): boolean => engage(o) && (this.questMatch === null || this.questMatch(o.guid));
     routine.targetFilter = filter;
     routine.targetWhy = (g) => engage.why?.(g) ?? (this.questMatch !== null && !this.questMatch(g) ? 'not the quest target' : null);
+    routine.engageWhy = (o) => (engage(o) ? null : engage.why?.(o.guid) ?? 'not a target');
     routine.monsterRange = withRange ? () => this.deps.engageRangeM() : null;
   }
 
   private clearTargeting(routine: RoutineEngine): void {
     routine.targetFilter = null;
     routine.targetWhy = null;
+    routine.engageWhy = null;
     routine.monsterRange = null;
   }
 

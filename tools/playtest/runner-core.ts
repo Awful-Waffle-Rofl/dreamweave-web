@@ -68,9 +68,9 @@ export interface AgentPort {
   /**
    * The objects the page sees around the body now, nearest first, with the guid and (when the client knows it) the weenie class id: how an agent action aims at ONE object of a
    * plan's wcid when several visible objects share its name (a name resolves to the nearest). `dist` is the horizontal distance from the body in metres and `dz` the height
-   * difference; `bearing` is the compass bearing from the body in degrees (0 north, 90 east) and `clearable` is the page's own verdict that a fight may kill it to clear its way (AgentApi.clearableMonster). Resolves to undefined when there is no agent daemon to ask. Optional: absent, the action resolves by name, as before.
+   * difference; `bearing` is the compass bearing from the body in degrees (0 north, 90 east) and `clearable` is the page's own verdict that a fight may kill it to clear its way (AgentApi.clearableMonster). With `opts.engage`, each `clearable` object also carries the verdict of Auto Fight's own engage rule (the page's `engageVerdicts`): `engages` true or false, and `notEngaging` the page's reason when false ("no line of fire (blocked 1 m along it by a wall)", "out of range ..."); both absent when the page cannot say (no run going, an older page). Resolves to undefined when there is no agent daemon to ask. Optional: absent, the action resolves by name, as before.
    */
-  objectsNear?(): Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean }> | undefined>;
+  objectsNear?(opts?: { engage?: boolean }): Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean; engages?: boolean; notEngaging?: string }> | undefined>;
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;
