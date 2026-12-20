@@ -56,8 +56,9 @@ describe('doorwayCrossed: a step crossing the doorway\'s plane inside its width'
     expect(doorwayCrossed(PLANE, { x: -1, y: edge + 0.05 }, { x: 1, y: edge + 0.05 }, { x: 10, y: 0 })).toBe(false);
   });
 
-  it('a step longer than a run can be (a teleport, a stall\'s catch-up) is no pass', () => {
-    expect(doorwayCrossed(PLANE, { x: -6, y: 0 }, { x: 6, y: 0 }, { x: 10, y: 0 })).toBe(false);
+  it('a step longer than the teleport limit (a portal, a recall) is no pass; one a long tick gap makes (12 m) still is', () => {
+    expect(doorwayCrossed(PLANE, { x: -30, y: 0 }, { x: 30, y: 0 }, { x: 40, y: 0 })).toBe(false);
+    expect(doorwayCrossed(PLANE, { x: -6, y: 0 }, { x: 6, y: 0 }, { x: 10, y: 0 })).toBe(true);
   });
 
   it('works for a plane facing any way (a doorway in a wall running along x)', () => {
