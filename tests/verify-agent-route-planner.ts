@@ -354,6 +354,18 @@ describe('a refused walk refuses every walk into that node (decision 1)', () => 
     expect(planner.searches).toBe(2);
     expect(memory.keys()).toEqual(['into:M']);
   });
+  it('the goal is exempt: a refused walk into the goal closes only that edge, and the other approach is still planned', () => {
+    const toGoal = graph(
+      { S: [0, 0], A: [6, 3], B: [6, -3], G: [12, 0] },
+      [['S', walk('A', 2)], ['A', walk('G', 2)], ['S', walk('B', 3)], ['B', walk('G', 3)]],
+    );
+    const memory = new AttemptMemory();
+    const p = okPlan(solve(toGoal, { memory, verify: (e) => ({ ok: !(e.from === 'A' && e.to === 'G') }) }));
+    expect(p.legs.map((l) => `${l.from.y}>${l.to.y}`)).toEqual(['0>-3', '-3>0']); // went by B
+    expect(memory.keys()).toEqual(['walk:A>G']);
+    expect(memory.has('into:G')).toBe(false);
+  });
+
   it('a hop into the same node is its own edge: refusing the walk leaves it', () => {
     const withHop = graph(
       { S: [0, 0], M: [8, 0], G: [16, 0] },

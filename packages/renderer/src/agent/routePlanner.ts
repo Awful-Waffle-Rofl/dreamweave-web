@@ -113,7 +113,7 @@ export function edgeKey(kind: EdgeKind, from: string, c: Pick<EdgeCandidate, 'to
   return `${kind}:${grid(t.x)},${grid(t.y)}:${sector8(l.x - t.x, l.y - t.y)}>${grid(l.x)},${grid(l.y)}:${Math.floor(l.z / 2)}:${c.jump?.mode ?? kind}`;
 }
 
-/** The memory key of "no walk into this node": a refused walk refuses every approach to its destination, for the attempt. */
+/** The memory key of "no walk into this node": a refused walk refuses every approach to its destination (the goal excepted), for the attempt. */
 export const intoKey = (node: string): string => `into:${node}`;
 
 export interface PlannerLimits { maxNodes: number; maxReruns: number; maxVerifierCalls: number; wallMs: number; verifyAheadM: number }
@@ -304,7 +304,8 @@ export class RoutePlanner {
     const e = this.path[this.vIdx];
     this.verifierCalls++;
     const v: EdgeVerdict = this.o.verify ? this.o.verify(e) : { ok: true };
-    if (!v.ok) { this.memory.refuse(e.kind === 'walk' ? intoKey(e.to) : e.key); this.rerun(); return; }
+    // A refused walk closes every approach to its destination, except the goal: one blocked way to the target says nothing of the others.
+    if (!v.ok) { this.memory.refuse(e.kind === 'walk' && e.to !== this.graph.goal ? intoKey(e.to) : e.key); this.rerun(); return; }
     const base = e.costS - (e.missRisk ?? 0) * MISS_COST_S;
     const missRisk = v.pHit !== undefined ? Math.min(1, Math.max(0, 1 - v.pHit)) : e.missRisk;
     // No edge is cheaper than its distance at top speed, whatever the verifier says: the search's heuristic needs that.
