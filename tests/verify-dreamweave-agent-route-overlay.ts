@@ -618,14 +618,14 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
   it('draws an unverified leg as ahead (the dim line) and a verified one as not', () => {
     const { t, token } = started();
     t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 0, 5], true), leg('walk', [10, 0, 5], [20, 0, 5], false)]));
-    expect(t.snapshot().segments.map((x) => x.ahead)).toEqual([false, true]);
+    expect(t.snapshot().segments.map((x) => x.ahead)).toEqual([false, false, true]); // body marker, then one per leg
   });
 
   it('draws from doneIdx on, leaving the passed legs out', () => {
     const { t, token } = started();
     const legs = [leg('walk', [0, 0, 5], [10, 0, 5]), leg('walk', [10, 0, 5], [20, 0, 5]), leg('walk', [20, 0, 5], [30, 0, 5])];
     t.observePlan(token, plan(legs, 1, 0));
-    expect(t.snapshot().segments).toHaveLength(3);
+    expect(t.snapshot().segments).toHaveLength(4);
     t.observePlan(token, plan(legs, 1, 2));
     const s = t.snapshot();
     expect(s.segments).toHaveLength(2);
@@ -656,8 +656,8 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
     const b = t.snapshot();
     expect(b).not.toBe(a);
     expect(b.epoch).toBeGreaterThan(a.epoch);
-    expect(b.segments).toHaveLength(1);
-    expect(b.segments[0].b).toEqual(P(0, 30));
+    expect(b.segments).toHaveLength(2);
+    expect(b.segments[1].b).toEqual(P(0, 30));
   });
 
   it('is ignored when off or for a stale token, and observe takes over from a plan', () => {
@@ -669,7 +669,7 @@ describe('WalkRouteTracker.observePlan (the planner feed)', () => {
     t.observePlan(token + 99, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
     expect(t.snapshot().segments).toHaveLength(0);
     t.observePlan(token, plan([leg('walk', [0, 0, 5], [10, 0, 5])]));
-    expect(t.snapshot().segments).toHaveLength(1);
+    expect(t.snapshot().segments).toHaveLength(2);
     t.observe(token, [walkLeg(3, 0), walkLeg(3, 9)], [], null);
     expect(t.snapshot().segments.map((x) => x.b.y)).toEqual([0, 9]);
     t.end(token);
