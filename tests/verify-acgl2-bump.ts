@@ -18,7 +18,8 @@ import {
   blinn, coTangent, fadeDist, fadeLod, luma, norm3, normalFromScreenGradient, normalFromUvGradient, normalVariance, pixelArea, shininess, smoothness, specularOfLight, specularStrength, tilt, type V3,
 } from '../packages/acgl2/src/shaders/bumpMirror.js';
 import { GLSL_PX_SURFACE_LIGHT, GLSL_PX_SURFACE_LIGHT_LINEAR } from '../packages/acgl2/src/shaders/pixelLight.js';
-import { fadeProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
+import { fadeProgramSources, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ProgramSource, type ShaderParams } from '../packages/acgl2/src/shaders/index.js';
+import { linearizeProgram } from '../packages/acgl2/src/shaders/linearLight.js';
 import { createBumpRecord, bumpRecord } from '../packages/world-geom/src/records/bump.js';
 import { GFX_DEBUG_TOOLS, GFX_FEATURES, installEnhancedGraphics, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
@@ -47,6 +48,7 @@ function programHashes(tags: ReadonlyArray<readonly [string, Partial<ShaderParam
     add(tag, swayProgramSources(p, { single: true, multi: true, fadeSingle: true, fadeMulti: true }));
     add(tag, waterProgramSources(p));
     add(tag, waterLevel2ProgramSources(p));
+    if (!tag.startsWith('pixelLight')) { const grass = grassProgramSources(['grass', 'grassBlade', 'grassCard', 'grassShell']); add(tag, tag === 'linearLight' ? grass.map(linearizeProgram) : grass); } // F3: the grass programs take no ShaderParams (the golden of the earlier families carries them)
   }
   return out;
 }
@@ -255,7 +257,7 @@ describe('the bump programs', () => {
     for (const p of [{ partsPerRow: 256, surfacesPerRow: 512 } as ShaderParams, { ...P_PX, bump: undefined }, { ...P_BOTH, bump: undefined }, P_PX, P_BOTH]) for (const list of lists(p)) for (const src of list) {
       if (!/^mesh/.test(src.name) || src.name.startsWith('meshSh')) continue;
       seen++;
-      expect(src.fragment.split('bool additive').length - 1, src.name).toBe(1);
+      expect(src.fragment.split('bool additive =').length - 1, src.name).toBe(1);
     }
     expect(seen).toBeGreaterThan(20);
   });
