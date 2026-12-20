@@ -186,13 +186,49 @@ describe('persistence', () => {
     expect(c.get().effects.bloom).toBe(true);
   });
   it.each([
-    ['not json', '{nope'], ['null', 'null'], ['array', '[]'], ['unknown preset', '{"chosen":"ultra","overrides":{}}'],
+    ['not json', '{nope'], ['null', 'null'], ['array', '[]'], ['unknown preset', '{"chosen":"extreme","overrides":{}}'],
     ['numeric preset', '{"chosen":2}'], ['bad overrides', '{"chosen":"high","overrides":[]}'],
     ['unknown effect', '{"chosen":"high","overrides":{"fog":true}}'], ['non-boolean effect', '{"chosen":"high","overrides":{"ao":1}}'],
   ])('falls back to classic on garbage: %s', (_n, raw) => {
     const s = new MemStorage();
     s.m.set(GFX_STORAGE_KEY, raw);
     expect(createGfxSettings({ storage: s, url: GFX_URL }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
+  });
+  describe('a blob saved while the Ultra preset existed (withdrawn)', () => {
+    const load = (raw: string): { c: ReturnType<typeof createGfxSettings>; s: MemStorage } => {
+      const s = new MemStorage();
+      s.m.set(GFX_STORAGE_KEY, raw);
+      return { c: createGfxSettings({ storage: s, url: GFX_URL }), s };
+    };
+    it('chosen ultra loads as High, with High\'s effects, and a read does not rewrite the blob', () => {
+      const raw = '{"chosen":"ultra","overrides":{}}';
+      const { c, s } = load(raw);
+      expect(c.get()).toEqual({ chosen: 'high', active: 'high', effects: presetEffects('high'), chosenEffects: presetEffects('high') });
+      expect(s.getItem(GFX_STORAGE_KEY)).toBe(raw);
+      expect(s.writes).toBe(0);
+    });
+    it('keeps the other overrides and drops overrides of the three retired keys', () => {
+      const { c } = load('{"chosen":"ultra","overrides":{"ao":false,"linearLight":true,"pixelLight":false,"bump":true,"grass":true}}');
+      expect(c.get().chosen).toBe('high');
+      expect(c.get().effects).toEqual({ ...presetEffects('high'), ao: false, grass: true });
+      expect(Object.keys(c.get().effects)).toEqual(Object.keys(NO_EFFECTS));
+    });
+    it('a retired key stored under another preset is dropped the same way; a non-boolean value of one is still garbage', () => {
+      expect(load('{"chosen":"medium","overrides":{"bump":true}}').c.get()).toMatchObject({ chosen: 'medium', effects: presetEffects('medium') });
+      expect(load('{"chosen":"ultra","overrides":{"bump":1}}').c.get().chosen).toBe('classic');
+    });
+    it('the next write stores High and no retired key', () => {
+      const { c, s } = load('{"chosen":"ultra","overrides":{"linearLight":true,"ao":false}}');
+      c.setEffects({ bloom: false });
+      expect(stored(s)).toEqual({ chosen: 'high', overrides: { ao: false, bloom: false } });
+    });
+    it('a software renderer still pins it to classic, and the neighbours of the retired names stay unknown', () => {
+      const s = new MemStorage();
+      s.m.set(GFX_STORAGE_KEY, '{"chosen":"ultra","overrides":{}}');
+      expect(createGfxSettings({ storage: s, isSoftware: () => true }).get().chosen).toBe('classic');
+      expect(load('{"chosen":"ultra2","overrides":{}}').c.get().chosen).toBe('classic');
+      expect(load('{"chosen":"toString","overrides":{}}').c.get().chosen).toBe('classic');
+    });
   });
   it('works with storage that throws on read and write, and with none', () => {
     for (const storage of [new ThrowingStorage(), null]) {

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { GPU_DRAIN_JS } from '../tools/lib/acgl2-ab-lib.ts';
 import { measureChunk, type BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import { bufferProblem, BufferSizeError, checkOf, formatGpuScene, GPU_VIEWPORT, GpuUsageError, parseGpuArgs, parseViewport, summarize, variantsOf, type GpuChunk, type GpuSceneResult } from '../tools/lib/gfx-ab-gpu.ts';
-import { costExitCode, gpuOfRecords, gpuText, parseCostArgs, runCostScenes, type CostRun, type CostRecord, type CostResult } from '../tools/lib/gfx-ab-cost.ts';
+import { CostUsageError, costExitCode, gpuOfRecords, gpuText, parseCostArgs, runCostScenes, type CostRun, type CostRecord, type CostResult } from '../tools/lib/gfx-ab-cost.ts';
 import { chunkMean, flatCheck, measuredRecords, observedStepMs, orderPasses, paired, passTable, seriesStat, tCritical975, type GpuRec } from '../tools/lib/gpu-pass-lib.ts';
 import { ALL_PRESETS, variantSpec } from '../tools/lib/gfx-ab-lib.ts';
 import { gpuLine, gpuPassLine } from '../tools/perf-ablate.ts';
@@ -92,9 +92,9 @@ describe('gfx-ab gpu mode: arguments and the drawing buffer', () => {
     expect(o.label).toBe('gfx-ab-gpu-2026-12-19T10-00-00-000Z');
   });
 
-  it('parses --viewport, --preset ultra, --check and the counts; refuses bad values with a usage error', () => {
-    const o = parseGpuArgs(['--viewport', '1280x720', '--preset', 'ultra', '--check', '--reps', '10', '--time', 'live', '--scenes', 'a,b']);
-    expect(o).toMatchObject({ viewport: { width: 1280, height: 720 }, preset: 'ultra', check: true, reps: 10, liveTime: true, scenes: ['a', 'b'] });
+  it('parses --viewport, --preset medium, --check and the counts; refuses bad values with a usage error', () => {
+    const o = parseGpuArgs(['--viewport', '1280x720', '--preset', 'medium', '--check', '--reps', '10', '--time', 'live', '--scenes', 'a,b']);
+    expect(o).toMatchObject({ viewport: { width: 1280, height: 720 }, preset: 'medium', check: true, reps: 10, liveTime: true, scenes: ['a', 'b'] });
     for (const bad of [['--viewport', '1920'], ['--viewport', '1920x'], ['--preset', 'classic'], ['--reps', '3'], ['--time', 'x'], ['--label', 'a b'], ['--nope']]) expect(() => parseGpuArgs(bad)).toThrow(GpuUsageError);
     expect(parseViewport('1920x1080')).toEqual({ width: 1920, height: 1080 });
   });
@@ -113,11 +113,13 @@ describe('gfx-ab gpu mode: arguments and the drawing buffer', () => {
     expect(variantsOf(true).map((v) => `${v.id}:${v.effects}:${v.timer}`)).toEqual(['preset/passes:preset:passes', 'none/passes:none:passes', 'preset/passes-b:preset:passes', 'preset/frame:preset:frame']);
   });
 
-  it('ultra is a preset the gfx-ab tools know now (the Ultra A/Bs of the later items)', () => {
-    expect(ALL_PRESETS).toContain('ultra');
-    expect(variantSpec('ultra').preset).toBe('ultra');
-    expect(() => variantSpec('extreme')).toThrow();
-    expect(parseCostArgs(['--preset', 'ultra']).preset).toBe('ultra');
+  it('the gfx-ab tools know exactly the four shipped presets: the withdrawn Ultra preset is an unknown capture and an unknown --preset', () => {
+    expect([...ALL_PRESETS]).toEqual(['classic', 'low', 'medium', 'high']);
+    expect(variantSpec('high').preset).toBe('high');
+    expect(() => variantSpec('ultra')).toThrow();
+    expect(() => parseCostArgs(['--preset', 'ultra'])).toThrow(CostUsageError);
+    expect(() => parseGpuArgs(['--preset', 'ultra'])).toThrow(GpuUsageError);
+    expect(parseCostArgs(['--preset', 'medium']).preset).toBe('medium');
   });
 });
 

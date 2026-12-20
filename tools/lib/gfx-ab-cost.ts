@@ -139,7 +139,7 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
       case '--settle-ms': o.settleMs = numOpt(a, val(), 0, true); break;
       case '--preset': {
         const p = val();
-        if (p !== 'low' && p !== 'medium' && p !== 'high' && p !== 'ultra') throw new CostUsageError(`--preset is low, medium, high or ultra (classic switches every effect off, so no key could be measured), got '${p}'`);
+        if (p !== 'low' && p !== 'medium' && p !== 'high') throw new CostUsageError(`--preset is low, medium or high (classic switches every effect off, so no key could be measured), got '${p}'`);
         o.preset = p;
         break;
       }

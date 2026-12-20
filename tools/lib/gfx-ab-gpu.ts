@@ -39,7 +39,7 @@ export const GPU_USAGE = `gfx-ab gpu mode (--mode gpu): per-pass GPU time of the
 Usage: bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --mode gpu [options]     (a sim job: sim submit --class exclusive --machine alt|midrange1 --scene 0:0x<landblock> --no-page --mem 5 ...)
 Options:
   --scenes <a,b,...>   perf-lab scenarios (default ${STANDARD_SCENES.join(',')})
-  --preset <p>         the preset measured (low|medium|high|ultra, default high); its overrides are cleared, so its own effect vector is in force
+  --preset <p>         the preset measured (low|medium|high, default high); its overrides are cleared, so its own effect vector is in force
   --reps <n>           chunks per arm (default ${DEFAULT_GPU_REPS}; at least 6); one more warm rep runs first and is thrown away
   --chunk <n> --warm <n> --settle-ms <n>   frames per chunk (100), unmeasured frames before it (30), wait after a switch (400)
   --time <frozen|live>   as cost mode (default frozen)
@@ -67,7 +67,7 @@ export function parseGpuArgs(argv: readonly string[], nowIso: string = new Date(
     switch (a) {
       case '-h': case '--help': o.help = true; break;
       case '--scenes': { const l = val().split(',').map((s) => s.trim()).filter(Boolean); if (!l.length) throw new GpuUsageError('--scenes needs at least one name'); o.scenes = l; break; }
-      case '--preset': { const p = val(); if (p !== 'low' && p !== 'medium' && p !== 'high' && p !== 'ultra') throw new GpuUsageError(`--preset is low, medium, high or ultra, got '${p}'`); o.preset = p; break; }
+      case '--preset': { const p = val(); if (p !== 'low' && p !== 'medium' && p !== 'high') throw new GpuUsageError(`--preset is low, medium or high, got '${p}'`); o.preset = p; break; }
       case '--reps': o.reps = num(6); break;
       case '--chunk': o.chunk = num(10); break;
       case '--warm': o.warm = num(0); break;
