@@ -37,6 +37,8 @@ describe('session walkToPoint', () => {
     expect(opts).not.toHaveProperty('stopOnAggro');
     expect(opts).toMatchObject({ within: 3, timeoutMs: 60_000 });
     expect(typeof opts.z).toBe('number');
+    // The point's own cell and exact global place travel with the map text, so the page does not re-derive the room from the text.
+    expect(opts.knownGoal).toEqual({ cell: POINT.cell, x: ((POINT.cell >>> 24) & 0xff) * 192 + POINT.x, y: ((POINT.cell >>> 16) & 0xff) * 192 + POINT.y, z: POINT.z });
     calls.length = 0;
     await port.walkToPoint!(POINT, 3, 60_000);
     expect(calls.find((c) => c.method === 'walkTo')!.args[1]).not.toHaveProperty('avoidMonsters');
