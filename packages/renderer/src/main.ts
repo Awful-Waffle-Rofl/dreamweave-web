@@ -22303,6 +22303,7 @@ async function main() {
         const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : null;
         c.inDungeon = inDungeon;
         c.lbX = inDungeon ? ((dungeonLandblockId >>> 24) & 0xff) * 192 : 0; c.lbY = inDungeon ? ((dungeonLandblockId >>> 16) & 0xff) * 192 : 0;
+        c.lbId = inDungeon ? (dungeonLandblockId & 0xffff0000) >>> 0 : 0;
         c.offX = off ? off.localX : 0; c.offY = off ? off.localY : 0;
         c.feetY = playerFeetY; c.viewX = playerWorldX; c.viewY = playerFeetY; c.viewZ = playerWorldZ;
         agentRoute.update(snap, c);

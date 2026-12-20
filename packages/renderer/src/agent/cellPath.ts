@@ -49,6 +49,8 @@ export interface Vec3 { x: number; y: number; z: number }
  * an air cell, or a storey with a hole of its own) it is farther down than `below` (cellPath shaftLanding).
  */
 /**
+ * `half`: a wall doorway's half width along its plane (the polygon's reach either side of `at`, metres); absent on a horizontal portal
+ * and where the plane has no horizontal direction. With `normal` and `at` it is the doorway's plane as a route point carries it (RoutePoint.plane).
  * `extent`: a horizontal portal's footprint seen from above (its polygon's bounds); the stair a body climbs through it is the
  * lower cell's floor under that footprint (stairTop).
  * `slanted`: a steep split between two cells of one room rather than a hole in a floor or ceiling: a portal leaning past
@@ -60,7 +62,7 @@ export interface Vec3 { x: number; y: number; z: number }
  * a point no body stands on ("no way into the doorway at (424.0, 30655.0) (something stands in it)") before a wide
  * search walked straight through (both stream players, ten times in an hour, 2026-10-19 13:46–14:47Z).
  */
-export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; extent?: { minX: number; maxX: number; minY: number; maxY: number }; landing?: number | null; landingCell?: number; grounded?: boolean }
+export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; extent?: { minX: number; maxX: number; minY: number; maxY: number }; half?: number; landing?: number | null; landingCell?: number; grounded?: boolean }
 
 /** PhysicsGlobals.FloorZ: the least normal.z a walkable polygon has (ACE ObjectInfo.GetWalkableZ). */
 const FLOOR_Z = 0.66417414618662751;
@@ -296,8 +298,12 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       const b = p.otherCellId === 0xFFFF ? 0xFFFF : (lb | p.otherCellId) >>> 0;
       const zs = pts.map((q) => q.z);
       const xs = pts.map((q) => q.x), ys = pts.map((q) => q.y);
+      // A wall doorway's reach along its plane: how far its polygon's corners lie from the centroid along the horizontal tangent.
+      const hn = Math.hypot(normal.x, normal.y);
+      const half = hn >= 0.5 && Math.abs(normal.z) <= 0.7 ? Math.max(...pts.map((q) => Math.abs((q.x - at.x) * (-normal.y / hn) + (q.y - at.y) * (normal.x / hn)))) : undefined;
       list.push({ a: id, b, at, normal, height: Math.max(...zs) - Math.min(...zs), bottom: Math.min(...zs),
-        ...(Math.abs(normal.z) > 0.7 ? { extent: { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) } } : {}) });
+        ...(Math.abs(normal.z) > 0.7 ? { extent: { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) } } : {}),
+        ...(half !== undefined ? { half } : {}) });
     }
     doors.set(id, list);
   }
@@ -568,8 +574,22 @@ export type RoutePoint = Vec3 & { floor?: boolean; feet?: number; drop?: number;
    * Reached by a running jump across a floorless cell (RouteOptions.jumpAcross): the gap's width, metres. The doorway
    * at the near lip is left out of the route: the walk's jump search finds the edge and the leap (navPlanner).
    */
-  leap?: number };
-const withFeet = (d: CellDoor, p: Vec3): RoutePoint => (d.bottom === undefined ? p : { ...p, feet: d.bottom, ...(d.height !== undefined && d.height > 0 ? { top: d.bottom + d.height } : {}) });
+  leap?: number;
+  /**
+   * A wall doorway's plane (landblock-local): its centre, the unit horizontal normal and the half width along it. The walker counts the
+   * doorway passed when a tick's step crosses this plane inside its extent (AgentApi doorwayCrossed): a run of 2 m a tick passes a
+   * doorway 1 m to the side of its point and a distance test never sees it. Only on the doorway's own point (not a doorstep, a leap's
+   * landing or a slanted split's foot), whose centre is `plane`'s.
+   */
+  plane?: { x: number; y: number; nx: number; ny: number; half: number } };
+const withFeet = (d: CellDoor, p: Vec3): RoutePoint => {
+  const plane = p === d.at && d.half !== undefined && !d.slanted && Math.abs(d.normal.z) <= 0.7 ? planeOf(d) : undefined;
+  return d.bottom === undefined && !plane ? p : { ...p, ...(d.bottom === undefined ? {} : { feet: d.bottom, ...(d.height !== undefined && d.height > 0 ? { top: d.bottom + d.height } : {}) }), ...(plane ? { plane } : {}) };
+};
+function planeOf(d: CellDoor): { x: number; y: number; nx: number; ny: number; half: number } {
+  const h = Math.hypot(d.normal.x, d.normal.y) || 1;
+  return { x: d.at.x, y: d.at.y, nx: d.normal.x / h, ny: d.normal.y / h, half: d.half! };
+}
 
 /** Two points within 1 cm: the same doorway (each side's copy of a door shares its centroid). */
 export const samePoint = (p: Vec3, q: Vec3): boolean => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) < 0.01;

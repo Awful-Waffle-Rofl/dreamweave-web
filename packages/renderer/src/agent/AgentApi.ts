@@ -549,7 +549,7 @@ export interface AgentHost {
    * outside doorway), ending at `to`; null when there is no route
    * (cellPath.ts findRouteViaOutside over the cell DAT's EnvCell portals).
    */
-  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
+  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number; plane?: { x: number; y: number; nx: number; ny: number; half: number } }> | null;
   /**
    * Whether the landblock of `cell` has its whole cell graph (every EnvCell loaded): then a `route` of null means no walk joins the two rooms, and on a part-loaded graph it
    * means nothing. Unset: the host can't say, so routeLengths reports no verdict (null) for a null route.
@@ -1477,7 +1477,80 @@ type RouteStep = { x: number; y: number; z?: number; drop?: number; landing?: nu
   /** A wall doorway's opening top (navPlanner NavGoal.zTop): the leg toward it is reached anywhere up the opening. */
   zTop?: number;
   /** Reached by a running jump across a floorless cell this wide (m): the leg's search may jump (cellPath leap). */
-  leap?: number };
+  leap?: number;
+  /** A wall doorway's plane in global metres (cellPath RoutePoint.plane): the doorway is passed when a tick's step crosses it (doorwayCrossed). */
+  plane?: DoorPlane };
+
+/** A wall doorway's plane: its centre, the unit horizontal normal and the half width along it (global metres). */
+export type DoorPlane = { x: number; y: number; nx: number; ny: number; half: number };
+
+/** Slack either side of a doorway's polygon when a step is judged to cross its plane (m): about a body's radius. */
+export const DOORWAY_PLANE_MARGIN_M = 0.5;
+/** No tick's step is trusted for more than this (m) as a doorway pass: a teleport or a long stall's catch-up is not a run through. */
+export const DOORWAY_STEP_MAX_M = 4;
+
+/**
+ * Whether the step from `from` to `to` (one tick's move) crosses the doorway plane, in the direction of `next` (the point the
+ * route goes to after the doorway; null: either way), inside the doorway's width plus DOORWAY_PLANE_MARGIN_M. A run at 2.4 m a tick
+ * passes a doorway 1 m to the side of its point without ever coming within the point's 0.3 m (run 8's hub walk, 2026-12-20): the
+ * plane, not the point, is what a body passes.
+ */
+export function doorwayCrossed(plane: DoorPlane, from: { x: number; y: number }, to: { x: number; y: number }, next: { x: number; y: number } | null): boolean {
+  if (Math.hypot(to.x - from.x, to.y - from.y) > DOORWAY_STEP_MAX_M) return false;
+  const s0 = (from.x - plane.x) * plane.nx + (from.y - plane.y) * plane.ny;
+  const s1 = (to.x - plane.x) * plane.nx + (to.y - plane.y) * plane.ny;
+  const sn = next ? (next.x - plane.x) * plane.nx + (next.y - plane.y) * plane.ny : 0;
+  const way = Math.abs(sn) > 0.05 ? Math.sign(sn) : 0;
+  // The step must start on the near side (or on the plane) and end on the far side; `way` 0 (the next point on the plane): either way.
+  const crosses = way === 0 ? (s0 < 0 && s1 >= 0) || (s0 > 0 && s1 <= 0) : s0 * way < 0 && s1 * way >= 0;
+  if (!crosses) return false;
+  const t = s0 / (s0 - s1);
+  const px = from.x + t * (to.x - from.x), py = from.y + t * (to.y - from.y);
+  return Math.abs((px - plane.x) * -plane.ny + (py - plane.y) * plane.nx) <= plane.half + DOORWAY_PLANE_MARGIN_M;
+}
+
+/** How far ahead along the run a shut door is looked for: this long a run at the body's pace (s), never less than the minimum (m). */
+export const DOOR_LOOKAHEAD_S = 1;
+export const DOOR_LOOKAHEAD_MIN_M = 3;
+/** A shut door this near the line of the run (m) is on it: a doorway is 1.5-2 m wide. */
+export const DOOR_LANE_M = 1.5;
+
+/**
+ * The nearest of `doors` along the run `start` -> `path[0]` -> `path[1]` ... within `reachM` of it (path length), and within
+ * DOOR_LANE_M of its line; undefined when none. `levelOk(door, z)` says whether the door is on the storey the run is on there (z
+ * interpolated along the run). A door behind the start (against the way on) is not on the run. The walk looks this far ahead each
+ * tick, so a shut door in a doorway two doorways on is opened before the body runs into it, not once the aim has got up to it.
+ */
+export function doorAlongRun<T extends { x: number; y: number; z?: number }>(
+  start: { x: number; y: number; z: number }, path: ReadonlyArray<{ x: number; y: number; z?: number }>, doors: ReadonlyArray<T>, reachM: number,
+  levelOk: (door: T, z: number) => boolean,
+): T | undefined {
+  let best: T | undefined;
+  let bestAlong = Infinity;
+  let a = start, cum = 0;
+  for (const b of path) {
+    if (cum >= reachM) break;
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+    if (len < 1e-6) { a = { x: b.x, y: b.y, z: b.z ?? a.z }; continue; }
+    const take = Math.min(len, reachM - cum);
+    for (const d of doors) {
+      const s = ((d.x - a.x) * dx + (d.y - a.y) * dy) / len; // metres along this stretch
+      if (s < -AgentApi.DOOR_BEHIND_M || s > take + DOOR_LANE_M) continue;
+      const c = Math.max(0, Math.min(take, s));
+      const off = Math.hypot(d.x - (a.x + (dx / len) * c), d.y - (a.y + (dy / len) * c));
+      if (off >= DOOR_LANE_M) continue;
+      const z = a.z + ((b.z ?? a.z) - a.z) * (c / len);
+      if (!levelOk(d, z) || cum + c >= bestAlong) continue;
+      best = d; bestAlong = cum + c;
+    }
+    cum += len;
+    a = { x: b.x, y: b.y, z: b.z ?? a.z };
+  }
+  return best;
+}
+
+/** The landblock id (0xXXYY0000) each planned doorway route was made in (planRoute), for the route overlay: a dungeon's local coordinates lie outside 0..192 m. */
+const routeFrames = new WeakMap<ReadonlyArray<unknown>, number>();
 
 /** Down through a floor opening: on the floor under it (its landing), within 3 m of it. Any other doorway: never by this test. */
 function passedRoute(r: RouteStep, here: { x: number; y: number; z: number }): boolean {
@@ -11627,6 +11700,8 @@ export class AgentApi {
     // `z`: the door's sill (its storey). A 2D search for a door's spot can end on the floor over it (the Archmage
     // Cindrue building, 0xA9B4: the upper room 0x011B covers the east vestibule), and a Use from there never arrives.
     let doorDetour: { guid: number; x: number; y: number; z?: number; wide: boolean; jumpsTried?: boolean; levelSearched?: boolean } | null = null;
+    // The body's pace over the last tick and when it was measured (the door look-ahead's reach).
+    let paceMps = 0, paceAt = -1;
     // The last resort ran: a wide search for the goal itself, the doorway route dropped.
     let directWide = false;
     // A long way round a doorway no search got into, kept while a wide search for the goal runs first (REROUTE_LONG_*).
@@ -12605,6 +12680,9 @@ export class AgentApi {
       const tickFrom = lastAt && moved <= PORTAL_JUMP_M ? lastAt : me.g;
       const prevAt = lastAt;
       lastAt = me.g;
+      // The body's pace (m/s) over the last tick: the door look-ahead reaches about a second of run ahead.
+      if (prevAt && inWorld && moved <= PORTAL_JUMP_M && paceAt >= 0 && now > paceAt) paceMps = moved / ((now - paceAt) / 1000);
+      paceAt = now;
       /** How near the stretch run since the last tick came to `p` (horizontal metres). */
       const onTheWay = (p: { x: number; y: number }): number => Math.min(Math.hypot(p.x - me.g.x, p.y - me.g.y), segmentDistance(p, tickFrom, me.g));
       if (rolling && moved > 0.05 && moved <= PORTAL_JUMP_M) {
@@ -14099,9 +14177,37 @@ export class AgentApi {
       // A doorway is passed on it (0.3 m) or once the probe says the next point is a straight walk. Within
       // 0.8 m of it, but off its axis, the jamb still stands between (a 0.96 m body in a 1.5–1.9 m door).
       // A floor opening the route drops through is passed once we're down on its landing.
-      while (!legs.length && route.length && (route[0].drop !== undefined ? passedRoute(route[0], here) : passed(route[0], route[1] ?? gl, 0.3))) { route.shift(); best = Infinity; advanced = true; }
+      // Or when the step since the last tick crossed its plane inside its width (a run of 2.4 m a tick goes by a doorway
+      // a metre to the side of its point and the distance test never sees it), or, for a doorway with no plane, when the
+      // segment of that step came within the step's own length of it (run 8's hub walk, 2026-12-20: turned back up a ramp).
+      const passedDoorway = (r: RouteStep, next: { x: number; y: number; z?: number } | undefined): boolean => {
+        if (passed(r, next, 0.3)) return true;
+        const step = Math.hypot(me.g.x - from.x, me.g.y - from.y);
+        if (!(step > 0.3) || step > DOORWAY_STEP_MAX_M) return false;
+        if (!r.plane) return segmentDistance(r, from, me.g) < step;
+        const level = r.z === undefined || (me.s.z >= r.z - AgentApi.DOOR_STOREY_M && me.s.z <= Math.max(r.z + AgentApi.DOOR_STOREY_M, (r.zTop ?? -Infinity) - AgentApi.DOORWAY_BODY_M));
+        return level && doorwayCrossed(r.plane, from, me.g, next ?? null);
+      };
+      while (!legs.length && route.length && (route[0].drop !== undefined ? passedRoute(route[0], here) : passedDoorway(route[0], route[1] ?? gl))) { route.shift(); best = Infinity; advanced = true; }
       while (!legs.length && !route.length && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? gl, AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; }
       if (advanced) { planLegs(); if (search) return null; }
+      // A shut door on the run ahead (the leg now under way and the doorways within about a second of it), not only in the
+      // doorway the aim is at: the body at 12 m/s was on a door 10 m past the aim before the aim got there (run 8, 2026-12-20).
+      // The nearest is opened first; a door only a lever opens is left to planLegs' own path when its doorway is the aim.
+      if (!doorDetour && !search && probe && route.length && !legs.some((l) => l.jump) && route[0].drop === undefined) {
+        const reach = Math.max(DOOR_LOOKAHEAD_MIN_M, paceMps * DOOR_LOOKAHEAD_S);
+        const cands = this.nearby(Math.ceil(reach) + 4, undefined, undefined, undefined, true)
+          .filter((o) => o.kind === 'door' && !o.open && !o.notByHand && (!doorsTried.has(o.guid) || canReopen(o.guid)))
+          .map((o) => ({ o, ...doorPos(o) }));
+        const hit = cands.length ? doorAlongRun({ x: me.g.x, y: me.g.y, z: me.s.z }, [...legs, ...route], cands, reach, (dd, z) => onStorey(dd.o, z)) : undefined;
+        if (hit) {
+          doorDetour = { guid: hit.o.guid, x: hit.x, y: hit.y, z: hit.z, wide: false };
+          this.trace(`walk: a closed door lies on the run ahead; going to open ${hit.o.name} #${hit.o.guid.toString(16)} first (door at (${hit.x.toFixed(1)}, ${hit.y.toFixed(1)}), z ${hit.z.toFixed(1)}, ${reach.toFixed(1)} m of run looked ahead)`);
+          best = Infinity; bestAt = now;
+          const at = { x: me.g.x, y: me.g.y, z: me.s.z };
+          if (!straightWalk(probe, at, doorDetour)) { startDoorSearch(at, doorDetour, { margin: 12, maxNodes: 4000 }); return null; }
+        }
+      }
       const takeoff = legs[0]?.jump ? legs[0].jump.from : null;
       const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
       const da = Math.hypot(aim.x - me.g.x, aim.y - me.g.y);
@@ -14375,7 +14481,7 @@ export class AgentApi {
       // The elevated tag is put on the answer where the walk makes it, not by a wrapper promise: an extra promise hop moves every walk's answer a microtask later.
       const r0 = walkMemo.step(() => walkStep(now));
       const r = r0 && !r0.ok ? this.tagElevatedGoal(r0 as WalkResult, target, opts) : r0;
-      if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal));
+      if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal, routeFrames.get(route) ?? ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
@@ -14535,6 +14641,8 @@ export class AgentApi {
    * storey is ~3 m (the Holtburg scriveners' balcony door #7a9b3006 at z 119 over the ground floor's doorways at 116).
    */
   static readonly DOOR_STOREY_M = 1.5;
+  /** A body's height (m): the top of a doorway's opening is no place for its feet (doorway pass level test). */
+  static readonly DOORWAY_BODY_M = 1.8;
   /** How near (2D, m) a door's origin you stand when ACE's Use reaches it: its UseRadius 2 (weenie 412) plus the body's 0.48. */
   static readonly DOOR_USE_REACH_M = 2.5;
   /** The cap (ms) on the wait after a door Use: it ends sooner, the moment the door reads open (Ethereal). */
@@ -15062,13 +15170,17 @@ export class AgentApi {
       ? { fromCell, toCell, maxDrop, from, to, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) } : null;
     // A doorway is reached at its floor (feet height), not at its centroid halfway up the opening.
     // The last point is the goal itself, unless the goal is across a counter: then it is where to stand (cellPath.counterSpot).
-    return pts ? (pts[pts.length - 1]?.across ? pts : pts.slice(0, -1)).map((p) => ({
+    const steps: RouteStep[] = pts ? (pts[pts.length - 1]?.across ? pts : pts.slice(0, -1)).map((p) => ({
       ...toGlobal(fromCell, p.x, p.y), z: p.feet ?? p.z,
       ...(p.feet !== undefined && p.top !== undefined ? { zTop: p.top } : {}),
       ...(p.drop !== undefined && p.landing !== undefined ? { drop: p.drop, landing: p.landing } : {}),
       ...(p.across ? { across: true } : {}),
       ...(p.leap !== undefined ? { leap: p.leap } : {}),
+      // A plane only on a plain doorway: a leap's point is moved past the lip and a floor opening has no wall plane.
+      ...(p.plane && p.leap === undefined && p.drop === undefined && !p.across ? { plane: { ...toGlobal(fromCell, p.plane.x, p.plane.y), nx: p.plane.nx, ny: p.plane.ny, half: p.plane.half } } : {}),
     })) : [];
+    routeFrames.set(steps, lb);
+    return steps;
   }
 
   /**

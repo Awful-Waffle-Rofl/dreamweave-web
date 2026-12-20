@@ -274,6 +274,20 @@ describe('AgentApi.walkTo feeds the tracker (the consumer, not just the record)'
     expect(api.walkRoute.snapshot().segments).toHaveLength(0);
   });
 
+  it('the snapshot carries the landblock the walk planned its doorway route in (the overlay\'s frame)', async () => {
+    const DUNGEON = 0x8a020100;
+    host.me.cell = DUNGEON + 0x12; host.me.x = 10; host.me.y = -60;
+    host.add({ guid: 0x800000b1, name: 'Jonathan', itemType: 0x10, cell: DUNGEON + 0x8d, x: 30, y: -60 });
+    host.routeTo = [{ x: 10, y: -50, z: 94 }, { x: 30, y: -50, z: 94 }];
+    api.walkRoute.setEnabled(true);
+    const p = api.walkTo('Jonathan', { within: 1 });
+    run(api, host, 300);
+    expect(api.walkRoute.snapshot().doorways.length).toBeGreaterThan(0);
+    expect(api.walkRoute.snapshot().frame).toBe(0x8a020000);
+    run(api, host, 20_000);
+    await p;
+  });
+
   it('exposes the switch on the page surface (the console toggle)', () => {
     const w = (api.surface() as { walkRoute: { enabled(): boolean; setEnabled(on: boolean): boolean; snapshot(): WalkRouteSnapshot } }).walkRoute;
     expect(w.enabled()).toBe(false);
@@ -438,6 +452,56 @@ describe('AgentRouteOverlay (what is drawn)', () => {
     // Outdoors the same route is drawn in global axes, all of it (no landblock to be inside of).
     o.update(t.snapshot(), outdoors());
     expect(o.countOf(RouteMark.Portal)).toBe(1);
+  });
+
+  describe('a dungeon route planned in the viewer\'s own landblock is drawn even where its local coordinates leave 0..192 m', () => {
+    // Landblock 0x8A02 reaches local y -74: global y = 2 * 192 - 74, below the landblock's own 384 origin. Any generic dungeon lb does the same.
+    const lbX = 0x8a * 192, lbY = 0x02 * 192, lbId = 0x8a020000;
+    const route = [{ x: lbX + 60, y: lbY - 74, z: 0 }, { x: lbX + 60, y: lbY - 64, z: 0 }, { x: lbX + 40, y: lbY - 50, z: 0 }];
+    const ctxOf = (id: number | undefined): RouteViewCtx => outdoors({ inDungeon: true, lbX, lbY, offX: 0, offY: 0, viewX: 60, viewY: 0, viewZ: -74, ...(id !== undefined ? { lbId: id } : {}), groundY: () => 0 });
+    const walkOf = (frame?: number): WalkRouteTracker => {
+      const { t, token } = started();
+      t.observe(token, [], route, { x: lbX + 40, y: lbY - 50, z: 0 }, false, frame);
+      return t;
+    };
+
+    it('the snapshot carries the frame the walker planned in', () => {
+      expect(walkOf(lbId).snapshot().frame).toBe(lbId);
+      expect(walkOf().snapshot().frame).toBeUndefined();
+    });
+
+    it('negative local y, same landblock: the doorways and the walk are drawn, at their local places', () => {
+      const { o } = laid(walkOf(lbId), ctxOf(lbId));
+      expect(o.countOf(RouteMark.Doorway)).toBe(3);
+      expect(o.countOf(RouteMark.Walk) + o.countOf(RouteMark.Ahead)).toBeGreaterThan(0);
+      const door = (() => { for (let i = 0; i < o.count; i++) if (o.kindAt(i) === RouteMark.Doorway) return o.placeAt(i); throw new Error('no doorway'); })();
+      expect(door.x).toBeCloseTo(60);
+      expect(door.z).toBeCloseTo(-74);
+    });
+
+    it('a route planned in another landblock is still left out, and so is one with no frame', () => {
+      expect(laid(walkOf(0x8b020000), ctxOf(lbId)).o.count).toBe(0);
+      expect(laid(walkOf(), ctxOf(lbId)).o.count).toBe(0);
+      // The viewer's frame unknown (no lbId): the old test stands.
+      expect(laid(walkOf(lbId), ctxOf(undefined)).o.count).toBe(0);
+    });
+
+    it('a castle-style route inside 0..192 m is drawn as before, framed or not', () => {
+      const cx = 0xdf * 192, cy = 0x61 * 192;
+      const pts = [{ x: cx + 20, y: cy + 5, z: 18 }, { x: cx + 21, y: cy + 24, z: 18 }, { x: cx + 10, y: cy + 36, z: 18 }];
+      const ctx = outdoors({ inDungeon: true, lbX: cx, lbY: cy, offX: 0, offY: 0, viewX: 20, viewY: 18, viewZ: 4, lbId: 0xdf610000, groundY: () => 18 });
+      for (const frame of [undefined, 0xdf610000]) {
+        const { t, token } = started();
+        t.observe(token, [], pts, { x: cx + 10, y: cy + 36, z: 18 }, false, frame);
+        const { o } = laid(t, ctx);
+        expect(o.countOf(RouteMark.Doorway)).toBe(3);
+      }
+    });
+
+    it('outdoors the frame changes nothing: a framed route is drawn in global axes, whole', () => {
+      const { o } = laid(walkOf(lbId), outdoors({ viewX: 60, viewY: 0, viewZ: -74 }));
+      expect(o.countOf(RouteMark.Doorway)).toBe(3);
+    });
   });
 
   it('a point with no known height takes the ground\'s (and the viewer\'s feet when the ground is unknown)', () => {
