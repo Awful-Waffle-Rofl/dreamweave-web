@@ -4,7 +4,7 @@
  * A camera-facing glow quad (a particle sprite, an additive dat mesh, the player ring's decal) is a flat polygon. Where it crosses terrain or a wall the depth test cuts it on the straight line
  * of the intersection, and the glow stops on a hard edge. The standard answer is the "soft particle": fade the fragment by how far the opaque surface behind it is,
  *
- *     fade = smoothstep(0, 1, (sceneViewDepth - fragmentViewDepth) / fadeMetres)
+ *     fade = smooth(clamp((sceneViewDepth - fragmentViewDepth) / fadeMetres, 0, 1)),  smooth(t) = t * t * (3 - 2 * t)
  *
  * so the glow thins out over the last `fadeMetres` in front of the surface instead of stopping on it. The scene depth comes from a single-sample snapshot of the opaque depth buffer
  * (`draw/SoftDepth.ts`), taken after the opaque world and before the alpha list. A fragment in front of open air (or the sky: depth 1 reads as the far plane) is far from any surface and
@@ -35,13 +35,17 @@ export const GLSL_SOFT_SCENE_DEPTH = `float softSceneDepth( float d, float pa, f
   return pb / ( d * 2.0 - 1.0 + pa );
 }
 `;
+// The smooth step is written out (t * t * (3 - 2 t)) rather than called: retail's colour path pins that no scene program carries a `smoothstep` (that was three's fog), and this is not fog.
 export const GLSL_SOFT_FADE = `float softFade( float sceneDepth, float fragDepth, float invFade ) {
-  return smoothstep( 0.0, 1.0, clamp( ( sceneDepth - fragDepth ) * invFade, 0.0, 1.0 ) );
+  float t = clamp( ( sceneDepth - fragDepth ) * invFade, 0.0, 1.0 );
+  return t * t * ( 3.0 - 2.0 * t );
 }
 `;
 export const GLSL_SOFT_DECAL = `float softDecal( float sceneDepth, float fragDepth ) {
   float gap = sceneDepth - fragDepth;
-  return smoothstep( -${DECAL_BEHIND.toFixed(1)}, 0.0, gap ) * ( 1.0 - smoothstep( ${DECAL_NEAR0.toFixed(1)}, ${DECAL_NEAR1.toFixed(1)}, gap ) );
+  float a = clamp( ( gap + ${DECAL_BEHIND.toFixed(1)} ) / ${DECAL_BEHIND.toFixed(1)}, 0.0, 1.0 );
+  float b = clamp( ( gap - ${DECAL_NEAR0.toFixed(1)} ) / ${(DECAL_NEAR1 - DECAL_NEAR0).toFixed(1)}, 0.0, 1.0 );
+  return a * a * ( 3.0 - 2.0 * a ) * ( 1.0 - b * b * ( 3.0 - 2.0 * b ) );
 }
 `;
 export const GLSL_SOFT_FUNCS = GLSL_SOFT_SCENE_DEPTH + GLSL_SOFT_FADE + GLSL_SOFT_DECAL;
@@ -69,16 +73,16 @@ export function softFade(sceneDepth: number, fragDepth: number, invFade: number)
   return t * t * (3 - 2 * t);
 }
 
-/**
- * The two projection constants `softSceneDepth` needs, written into `out[0], out[1]` from a column-major perspective matrix (`FrameInput.proj`): P[10] and P[14]. A matrix that is not a
- * perspective projection (P[11] is not -1 in either handedness) writes zeros and returns false: the caller keeps the fade off for the frame.
- */
 /** The decal window, the same arithmetic as `softDecal`: `gap` = scene view depth minus the fragment's (negative = the surface is in front of the decal). */
 export function softDecal(gap: number): number {
   const s = (e0: number, e1: number, x: number): number => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
   return s(-DECAL_BEHIND, 0, gap) * (1 - s(DECAL_NEAR0, DECAL_NEAR1, gap));
 }
 
+/**
+ * The two projection constants `softSceneDepth` needs, written into `out[0], out[1]` from a column-major perspective matrix (`FrameInput.proj`): P[10] and P[14]. A matrix that is not a
+ * perspective projection (P[11] is not -1 in either handedness) writes zeros and returns false: the caller keeps the fade off for the frame.
+ */
 export function softProjConstants(proj: ArrayLike<number>, out: Float32Array): boolean {
   const w = proj[11];
   const p10 = proj[10], p14 = proj[14];

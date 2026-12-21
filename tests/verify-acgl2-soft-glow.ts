@@ -92,7 +92,7 @@ describe('the scene depth recovered from the stored value through the real proje
     for (const d of [0.6, 1, 3, 10, 50, 300, 1500]) {
       const s = stored(d, 0.5, 2000);
       const back = sceneDepthGlsl(s, pc[0], pc[1]) as number;
-      expect(Math.abs(back - d) / d, `d=${d}`).toBeLessThan(2e-5);
+      expect(Math.abs(back - d) / d, `d=${d}`).toBeLessThan(2e-5 + d * 1e-7); // the projection constants are float32: the error grows with the distance
       expect(Math.abs(softSceneDepth(s, pc[0], pc[1]) - back)).toBeLessThan(1e-9);
     }
     expect(softSceneDepth(1, pc[0], pc[1])).toBeCloseTo(2000, 2);
@@ -127,11 +127,17 @@ describe('which pipelines fade', () => {
 });
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
+/** A rig whose GL reports no error: the fake's getError is a no-op returning undefined, which is not NO_ERROR (a number), so the first-blit check would read it as a refusal. */
+function okRig(): ReturnType<typeof rig> {
+  const r = rig();
+  (r.fake.gl as unknown as { getError: () => number }).getError = () => r.fake.gl.NO_ERROR;
+  return r;
+}
 const BLIT_DEPTH = 0x100;
 
 /** A rig with one ground decal marker item queued (a flat triangle, additive), the marker pass active. */
 function decalFrame(extra: Record<string, unknown>, opts: { soft?: number; r?: ReturnType<typeof rig> } = {}) {
-  const r = opts.r ?? rig();
+  const r = opts.r ?? okRig();
   const m = r.a.markers!;
   m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
   r.a.beginFrame({ ...frame([0, 0, 0]), ...extra });
@@ -185,7 +191,7 @@ describe('the frame path on the fake GL', () => {
     }
   });
   it('a frame that asks but has nothing that can fade (no alpha entries, no particles, no soft marker) takes no blit', () => {
-    const r = rig();
+    const r = okRig();
     r.a.beginFrame({ ...frame([0, 0, 0]), softGlow: SOFT_FADE_M });
     const from = r.fake.log.length;
     r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
@@ -194,7 +200,7 @@ describe('the frame path on the fake GL', () => {
     expect(blits(decalFrame({ softGlow: SOFT_FADE_M }, { soft: 0 }).calls)).toHaveLength(0);
   });
   it('after the pass the next program bind is written the OFF vector (z = 0): a program bound outside the span never fades', () => {
-    const r = rig();
+    const r = okRig();
     const on = decalFrame({ softGlow: SOFT_FADE_M }, { r });
     expect(softP(on.calls).some((v) => v[2] > 0)).toBe(true);
     const off = decalFrame({}, { r });
@@ -215,7 +221,7 @@ describe('the frame path on the fake GL', () => {
     expect(blits(again.calls)).toHaveLength(0);
   });
   it('a frame with no perspective projection takes no snapshot', () => {
-    const r = rig();
+    const r = okRig();
     const f = frame([0, 0, 0]);
     f.proj = new Float32Array(16);
     const m = r.a.markers!;
@@ -227,7 +233,7 @@ describe('the frame path on the fake GL', () => {
     expect(blits(r.fake.since(from))).toHaveLength(0);
   });
   it('the deferred markers (the post chain case) snapshot the canvas depth themselves, once, for the soft items only', () => {
-    const r = rig();
+    const r = okRig();
     const m = r.a.markers!;
     m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
     r.a.beginFrame({ ...frame([0, 0, 0]), softGlow: SOFT_FADE_M });

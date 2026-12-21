@@ -21,6 +21,10 @@ export interface LinkedProgram {
   uPass: WebGLUniformLocation | null;
   /** `u_softMode` (soft glow edges, shaders/softDepth.ts): the per-pipeline fade mode of the mesh, cell and particle programs; null on a program without the fade. Optional so a hand-made program record needs none. */
   uSoft?: WebGLUniformLocation | null;
+  /** `u_softP` (the frame's fade vector, draw/SoftDepth.ts armProgram), looked up once at link time so the per-frame arm never calls getUniformLocation; null on a program without the fade. */
+  uSoftP?: WebGLUniformLocation | null;
+  /** The SoftDepth state epoch this program was last armed in (written by SoftDepth.armProgram). */
+  softEpoch?: number;
 }
 
 /** The programs by name. While `useTwins` is on `get` hands out a program's grade twin when it has a linked one (the call sites are unchanged: they read `programs.get(name)`). */
@@ -277,6 +281,8 @@ export class ProgramSet {
         uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
         uPass: gl.getUniformLocation(h, 'u_pass'),
         uSoft: gl.getUniformLocation(h, 'u_softMode'),
+        uSoftP: gl.getUniformLocation(h, 'u_softP'),
+        softEpoch: -1,
       });
     }
     for (const p of list) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }

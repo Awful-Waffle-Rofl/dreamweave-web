@@ -27,6 +27,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | God rays (NEW, not a port; see section 15) | `godRays` | no | no | yes | 15 |
 | Sun glare (NEW Enhanced effect, not a retail or pre-acgl2 feature; see its note after the table) | `sunGlare` | no | no | yes | - |
 | Player ring and light pool (NEW, W3, see the section after V3) | `playerRing` | no | no | yes | W3 |
+| Soft glow edges (NEW, glows fade where they meet terrain and walls; see the acgl2 README) | `softGlow` | no | yes | yes | - |
 | Vivid colour grade (NEW, Pyreal-inspired, see section 3a) | `vividGrade` | no | no | yes | 3a |
 
 Sun glare (`sunGlare`, High only, W2): not a dropped feature but a new effect, listed here so the key table is complete. `dreamweave/acgl2/sunGlareHost.ts` writes ONE marker item per frame: a camera-facing additive sprite with a procedural radial glare texture (generated in code), at far-plane depth along the sun DISC direction (`skyDiscDirection`, not the lights record's `sunDir`), sized from an angular diameter, so the depth test clips it behind trees, walls and hills. Strength follows sun elevation (0 at the horizon), the tint follows the frame `sunColor` (gamma, converted to linear), and it writes nothing with the key off, with the disc hidden, in a sealed interior or the indoor view. Markers draw after the post chain, so it is not graded. Cost: see the PR.

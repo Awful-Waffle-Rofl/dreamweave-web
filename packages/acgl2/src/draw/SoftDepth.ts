@@ -23,14 +23,11 @@ import type { LinkedProgram } from '../gl/ProgramSet.js';
 import { SOFT_DEPTH_UNIT } from '../gl/Units.js';
 import { softProjConstants } from '../shaders/softDepth.js';
 
-interface Locs { p: WebGLUniformLocation | null; epoch: number }
-
 export class SoftDepth {
   private tex: WebGLTexture | null = null;
   private fb: WebGLFramebuffer | null = null;
   private w = 0;
   private h = 0;
-  private readonly locs = new WeakMap<WebGLProgram, Locs>();
   /** The vector `armProgram` writes while a snapshot is live: projection constants, 1 / fade metres. */
   private readonly on = new Float32Array(4);
   private readonly off = new Float32Array(4);
@@ -89,14 +86,10 @@ export class SoftDepth {
    * Called with every program the executor binds (the program is current): write the frame's vector to a program that has `u_softP`. A program already written in this state costs one lookup.
    */
   armProgram(p: LinkedProgram): void {
-    let l = this.locs.get(p.handle);
-    if (l === undefined) {
-      l = { p: this.gl.getUniformLocation(p.handle, 'u_softP'), epoch: -1 };
-      this.locs.set(p.handle, l);
-    }
-    if (l.p === null || l.epoch === this.epoch) return;
-    l.epoch = this.epoch;
-    this.gl.uniform4fv(l.p, this.live ? this.on : this.off);
+    const loc = p.uSoftP;
+    if (!loc || p.softEpoch === this.epoch) return;
+    p.softEpoch = this.epoch;
+    this.gl.uniform4fv(loc, this.live ? this.on : this.off);
     this.cache.note();
   }
 

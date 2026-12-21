@@ -11,6 +11,7 @@ import { frame, rig } from './_harness/acgl2WorldRig.ts';
 describe('the soft glow frame allocates nothing per frame once the snapshot exists', () => {
   it('drawAlpha with a live snapshot and a decal marker adds under the probe ceiling over the same frame with the effect off, with a positive control', () => {
     const r = rig();
+    (r.fake.gl as unknown as { getError: () => number }).getError = () => r.fake.gl.NO_ERROR; // the fake's getError returns undefined, which the first-blit check would read as a refusal
     const m = r.a.markers!;
     m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
     const target = { framebuffer: null, width: 640, height: 480 };

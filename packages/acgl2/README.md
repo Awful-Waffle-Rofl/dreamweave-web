@@ -494,6 +494,15 @@ is the real-GL smoke (every kind drawn and repeatable against a cleared frame, a
 
 The High effect `sunGlare` (W2) is one more writer of the same record: `dreamweave/acgl2/sunGlareHost.ts` adds a single sprite item (additive, `far` set, a procedural glare texture) along the sun disc each frame. `far` puts it at far-plane depth, so every scene surface clips it by the depth test and the sky, which writes no depth, shows it.
 
+### Soft glow edges (`softGlow`)
+
+A camera-facing glow is a flat polygon, so where it crosses terrain or a wall the depth test cuts it on a hard straight line. With `FrameInput.softGlow` (the fade distance in metres, 0 = off) `Acgl2` copies the opaque depth once (`draw/SoftDepth.ts`: `blitFramebuffer` DEPTH_BUFFER_BIT, NEAREST, into a DEPTH24_STENCIL8 texture on the sky-noise unit, which no glow program shares) just before the alpha list, and again before the deferred markers, and only when the frame holds something that can fade. The glow's fragment shader (`shaders/softDepth.ts`, `softGlow(vec4)` at the end of the mesh, cell, particle and marker programs) reads the scene's view depth back from the stored depth (`P14 / (2 d - 1 + P10)`, constants from `FrameInput.proj`) and fades by `smoothstep(0, 1, (scene - frag) / fade)`.
+
+- Per pipeline `ExecPipeline.soft`: 1 fades the output alpha (SRC_ALPHA blends), 2 fades the colour (ONE / ONE), 3 is the ground decal. Dat surfaces fade only when additive (`ALPHA_ADD`, `ADD_ONE`, and the cell twins); particles fade on the SRC_ALPHA and ONE / ONE blends when the table is depth-tested (sky layers never); `INVALPHA` and plain alpha (glass, water) keep their edge.
+- Mode 3 (marker items, `MarkerItem.soft`): a decal that lies ON the ground cannot fade by distance to the surface (the gap is its lift, about 4 cm), so the pass turns the depth test off and the shader keeps the decal where the scene is within a window around it (`smoothstep(-0.5, 0, gap) * (1 - smoothstep(0.5, 1.2, gap))`): terrain that pokes through a fitted plane thins the decal out instead of cutting it, and a wall or a character 0.5 m or more in front hides it. If the snapshot is refused or off the item draws depth-tested as before.
+- A refused blit (a GL error on the first one) latches the effect off for the context (`softGlowStats.failures`). The programs read the live vector (`u_softP`, written from `Executor.programHook`) and the off vector (z = 0) whenever no snapshot is live, so a program bound outside the span never fades.
+- Known limits: the MSAA depth resolve takes one sample per pixel, so a silhouette pixel can read the far side (a one-pixel fringe that does not fade); an indoor frame's landscape alpha draws before the depth clear and is not faded.
+
 ### Scene viewports: a free camera and the viewport's own markers (C11)
 
 A `Viewport` can draw something that is not a creature: `viewport.setLookAt(eye, target, fovDeg, near, far)` replaces the AC creature camera with a free look-at camera in the RENDERER frame (`setCamera` takes the creature camera back), and
