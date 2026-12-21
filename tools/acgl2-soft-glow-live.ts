@@ -11,7 +11,7 @@
  *   ring-road     the player ring on the Holtburg road (High, `playerRing` on): a ground decal;
  *   portal-town   a swirling portal (wcid 14564) in the Holtburg square: an additive dat surface;
  *   torch-night   the square at night, torches and braziers: fire and ember particles crossing the ground.
- * Per case and per grade state (grade on, grade off) it takes a full-frame PNG OFF, ON, OFF2, a side-by-side crop of OFF and ON around the pixels that changed (<case>-<grade>-pair.png, 2x),
+ * Per case and per grade state (grade on, grade off) it takes a full-frame PNG OFF, ON, OFF2, a side-by-side crop OFF | ON | OFF2 around the densest cluster of STABLE differences (pixels where ON differs from both OFF shots and the two OFF shots agree, so animation is not counted; <case>-<grade>-crop-off-on-off2.png, 2x),
  * and records `acgl2.softGlowStats` (snapshots taken, refused) and the share of pixels that differ ON vs OFF and, as the noise control, OFF vs OFF2. Never reads or logs `location.search`.
  *
  * Exit 0 every shot taken, 3 the page did not load / no acgl2 contract / a teleport did not arrive, 2 usage. A case whose ON shot is identical to OFF is REPORTED (`differs: false`), not failed:
@@ -28,7 +28,7 @@ import { differingShare, r2, waitForQuietFx } from './lib/foliage-live-lib.ts';
 
 export interface GlowCase { name: string; scene: string; wcids: number[]; settleMs: number }
 export const CASES: readonly GlowCase[] = [
-  { name: 'shard-grass', scene: 'grass-holtburg-field', wcids: [9225], settleMs: 4000 },
+  { name: 'shard-grass', scene: 'grass-holtburg-field', wcids: [9225, 10803], settleMs: 4000 },
   { name: 'ring-road', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500 },
   { name: 'portal-town', scene: 'eastham-square', wcids: [14564], settleMs: 4000 },
   { name: 'torch-night', scene: 'eastham-square-night', wcids: [], settleMs: 2500 },
@@ -37,33 +37,42 @@ export const CASES: readonly GlowCase[] = [
 const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade} }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, playerRing: !!e.playerRing }; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.softGlowStats ? JSON.parse(JSON.stringify(g.softGlowStats)) : null; })()`;
 
-/** The bounding box of the pixels that differ between two same-size PNGs by more than `tol` in any channel, or null when none do. */
-export function diffBox(a: PNG, b: PNG, tol = 8): { x0: number; y0: number; x1: number; y1: number; count: number } | null {
-  if (a.width !== b.width || a.height !== b.height) return null;
-  let x0 = a.width, y0 = a.height, x1 = -1, y1 = -1, count = 0;
-  for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
-    const i = (y * a.width + x) * 4;
-    if (Math.abs(a.data[i]! - b.data[i]!) > tol || Math.abs(a.data[i + 1]! - b.data[i + 1]!) > tol || Math.abs(a.data[i + 2]! - b.data[i + 2]!) > tol) {
-      count++;
-      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-    }
+const chan = (p: PNG, q: PNG, i: number): number => Math.max(Math.abs(p.data[i]! - q.data[i]!), Math.abs(p.data[i + 1]! - q.data[i + 1]!), Math.abs(p.data[i + 2]! - q.data[i + 2]!));
+
+/**
+ * The STABLE difference between the ON shot and the two OFF shots: pixels where ON differs from both OFF and OFF2 by more than `tol` while OFF and OFF2 agree (within `noise`), so animation (grass, water,
+ * particles) is not counted. Returns the count and the top-left of the densest `w` x `h` window of them (found on a 20 px grid), or null when there are none.
+ */
+export function stableDiff(off: PNG, on: PNG, off2: PNG, w = 280, h = 200, tol = 20, noise = 8): { count: number; x: number; y: number } | null {
+  if (off.width !== on.width || off.height !== on.height || off2.width !== on.width || off2.height !== on.height) return null;
+  const cell = 20, gx = Math.ceil(on.width / cell), gy = Math.ceil(on.height / cell), grid = new Int32Array(gx * gy);
+  let count = 0;
+  for (let y = 0; y < on.height; y++) for (let x = 0; x < on.width; x++) {
+    const i = (y * on.width + x) * 4;
+    if (chan(off, on, i) > tol && chan(off2, on, i) > tol && chan(off, off2, i) <= noise) { count++; grid[((y / cell) | 0) * gx + ((x / cell) | 0)]!++; }
   }
-  return count === 0 ? null : { x0, y0, x1, y1, count };
+  if (count === 0) return null;
+  const cw = Math.max(1, Math.floor(w / cell)), ch = Math.max(1, Math.floor(h / cell));
+  let best = -1, bx = 0, by = 0;
+  for (let j = 0; j + ch <= gy; j++) for (let i = 0; i + cw <= gx; i++) {
+    let sum = 0;
+    for (let a = 0; a < ch; a++) for (let b = 0; b < cw; b++) sum += grid[(j + a) * gx + i + b]!;
+    if (sum > best) { best = sum; bx = i * cell; by = j * cell; }
+  }
+  return { count, x: bx, y: by };
 }
 
-/** A side-by-side crop (left `a`, right `b`) of the `w` x `h` window centred on the box, each scaled up `k` times by nearest neighbour, with a 4 px gap. */
-export function pairCrop(a: PNG, b: PNG, box: { x0: number; y0: number; x1: number; y1: number }, w = 280, h = 200, k = 2): PNG {
-  const cx = Math.round((box.x0 + box.x1) / 2), cy = Math.round((box.y0 + box.y1) / 2);
-  const sx = Math.max(0, Math.min(a.width - w, cx - (w >> 1))), sy = Math.max(0, Math.min(a.height - h, cy - (h >> 1)));
-  const out = new PNG({ width: w * k * 2 + 4, height: h * k });
+/** The `w` x `h` window at (x, y) of OFF, ON and OFF2 side by side, each scaled up `k` times by nearest neighbour, 4 px gaps. */
+export function tripleCrop(off: PNG, on: PNG, off2: PNG, x: number, y: number, w = 280, h = 200, k = 2): PNG {
+  const out = new PNG({ width: (w * k + 4) * 3 - 4, height: h * k });
   out.data.fill(255);
-  const put = (src: PNG, ox: number): void => {
-    for (let y = 0; y < h * k; y++) for (let x = 0; x < w * k; x++) {
-      const si = ((sy + (y / k | 0)) * src.width + (sx + (x / k | 0))) * 4, di = (y * out.width + ox + x) * 4;
+  [off, on, off2].forEach((src, n) => {
+    const ox = n * (w * k + 4);
+    for (let yy = 0; yy < h * k; yy++) for (let xx = 0; xx < w * k; xx++) {
+      const si = ((y + ((yy / k) | 0)) * src.width + (x + ((xx / k) | 0))) * 4, di = (yy * out.width + ox + xx) * 4;
       out.data[di] = src.data[si]!; out.data[di + 1] = src.data[si + 1]!; out.data[di + 2] = src.data[si + 2]!; out.data[di + 3] = 255;
     }
-  };
-  put(a, 0); put(b, w * k + 4);
+  });
   return out;
 }
 
@@ -116,8 +125,8 @@ async function main(argv: string[]): Promise<number> {
           png[arm] = PNG.sync.read(readFileSync(file));
         }
         const share = differingShare(png.off!, png.on!, 8), control = differingShare(png.off!, png.off2!, 8);
-        const box = diffBox(png.off!, png.on!);
-        if (box) writeFileSync(join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-pair.png`), PNG.sync.write(pairCrop(png.off!, png.on!, box)));
+        const box = stableDiff(png.off!, png.on!, png.off2!);
+        if (box) writeFileSync(join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y)));
         shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, softGlowStats: stats });
         log(`[softglow] ${c.name} grade=${grade}: ${(share * 100).toFixed(3)}% differ ON vs OFF (control ${(control * 100).toFixed(3)}%), stats on=${JSON.stringify(stats.on)}`);
       }

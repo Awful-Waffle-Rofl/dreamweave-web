@@ -23,7 +23,7 @@
  * Ground decal window, over `gap` = the surface's view depth minus the decal fragment's (view metres): none while the surface is DECAL_BEHIND or more in front of the decal, rising to full at 0 (the decal on the surface)
  * and staying full while the decal is up to DECAL_NEAR0 above the surface; then falling to none at DECAL_NEAR1 (a decal floating over a drop).
  */
-export const DECAL_BEHIND = 0.5;
+export const DECAL_BEHIND = 0.2;
 export const DECAL_NEAR0 = 0.5;
 export const DECAL_NEAR1 = 1.2;
 

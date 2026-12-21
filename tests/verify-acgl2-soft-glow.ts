@@ -61,13 +61,13 @@ describe('the decal window on known gaps', () => {
     expect(decalGlsl(10.4, 10)).toBe(1); // 0.4 m above the surface along the view
     expect(decalGlsl(10.5, 10)).toBe(1);
     expect(decalGlsl(11.2, 10)).toBe(0); // floating 1.2 m over a drop
-    expect(decalGlsl(9.5, 10)).toBe(0); // the surface 0.5 m in front of the decal (a wall, the character)
+    expect(decalGlsl(9.8, 10)).toBe(0); // the surface 0.2 m in front of the decal (a wall, the character's boots)
     expect(decalGlsl(8, 10)).toBe(0);
   });
-  it('a decal a little UNDER the terrain thins out instead of being cut: monotone from 0 at -0.5 m to 1 at 0, half at -0.25 m', () => {
-    expect(decalGlsl(9.75, 10)).toBeCloseTo(0.5, 12);
+  it('a decal a little UNDER the terrain thins out instead of being cut: monotone from 0 at -0.2 m to 1 at 0, half at -0.1 m', () => {
+    expect(decalGlsl(9.9, 10)).toBeCloseTo(0.5, 12);
     let last = -1;
-    for (let g = -0.6; g <= 0.01; g += 0.01) {
+    for (let g = -0.3; g <= 0.01; g += 0.005) {
       const v = decalGlsl(10 + g, 10) as number;
       expect(v).toBeGreaterThanOrEqual(last - 1e-12);
       expect(Math.abs(v - softDecal(g))).toBeLessThan(1e-12);
