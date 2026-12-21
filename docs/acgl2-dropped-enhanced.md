@@ -24,6 +24,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Water: sky reflection, ripples, glints, foam, depth tint (REINSTATED, see section 12) | `waterdetail` | no | yes | yes | 12 |
 | Water: planar mirror (High) | `watermirror` | no | no | yes | 13 |
 | Haze colour tint and sky probe (REINSTATED, see section 14) | `haze` (colour half) | yes | yes | yes | 14 |
+| Player ring and light pool (NEW, W3, see the section after V3) | `playerRing` | no | no | yes | W3 |
 
 Cost: no per-effect GPU or CPU number is recorded in this repo. "Per-effect frame cost on acgl2" in `docs/performance-budgets.md` documents the tool that measures them (`tools/gfx-ab.ts`, on versus off per effect key, CPU and sync proxy) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
 
@@ -182,6 +183,15 @@ There is no old code for this, so nothing was dropped: a soft dark ellipse under
 - Ground: terrain height outdoors (two 0.5 m slope samples tilt the quad), the dungeon collision floor indoors. A landscape-block interior has no floor query, so it falls back to the object's feet.
 - Fade: opacity 0.42, times a height fade (full to 0.35 m, gone at 2.5 m) and the object's own translucency, then a distance smoothstep from 0.7 to 1.0 of the degrade distance (default 60 m). The nearest 64 creatures are drawn.
 - Deviation: the `contact` program is linked at boot with the rest of the family (one tiny extra link), never bound when off.
+
+## W3: player ring (a new look, not a dropped effect)
+
+A thin white ring (0.9 m) and a soft warm additive light pool (1.6 m) on the ground round the local player, High only (`playerRing`), drawn by the marker pass from `acgl2/playerRingHost.ts` (the geometry is `PinBeamOverlay`'s ring and pool). Shown at all times when on, not only in combat.
+
+- Hidden in first person (the camera within 1.5 m of the player's head), with no local player, and with the key off (no item, no mesh).
+- Ground: terrain outdoors with a 0.5 m slope sample (the meshes are tilted into the hill by rewriting their vertex heights), the dungeon floor indoors; a lookup is reused while the player moves less than 0.15 m. Fade with height above the ground, as the contact shadow does (gone at 2.5 m).
+- The pool is drawn ground light: the retail viewer light is indoors-only and never reaches the landscape, and it does not light the character.
+- Cost: not measured here; see the gfx-ab run in the PR.
 
 ## Visual extras (not ports)
 

@@ -62,11 +62,13 @@ export interface GfxEffects {
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
   horizon: boolean;
+  /** Player ring (High): a thin white ring and a soft warm light pool on the ground round the local player (acgl2/playerRingHost.ts). */
+  playerRing: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, playerRing: false,
 });
 
 export interface GfxState {
