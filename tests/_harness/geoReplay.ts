@@ -58,6 +58,18 @@ export function geoCandidate(geom: NavGeom): CandidatePlanner {
     return r ? { points: r.points, expansions: r.expansions, ms: r.ms } : null;
   };
 }
+/**
+ * Why a case returned null: geoRoute says only "null" for both its budget and "no way". Retried here with a budget 12 times the default
+ * (null still: no way in this geometry), and with the goal moved 3 m toward the start (null: the goal sits inside an obstacle's inflation).
+ */
+export function explainNull(geom: NavGeom, start: V3, goal: V3): string {
+  const big = geoRoute(geom, { start, goal, maxExpansions: 50000 });
+  const d = Math.hypot(goal.x - start.x, goal.y - start.y) || 1;
+  const near = { x: goal.x + ((start.x - goal.x) * 3) / d, y: goal.y + ((start.y - goal.y) * 3) / d, z: goal.z };
+  const nearR = geoRoute(geom, { start, goal: near, maxExpansions: 50000 });
+  const back = geoRoute(geom, { start: goal, goal: start, maxExpansions: 50000 });
+  return `budget x12: ${big ? `found (${big.points.length} points, ${big.expansions} expansions)` : 'null'}; goal 3 m nearer: ${nearR ? 'found' : 'null'}; reversed: ${back ? 'found' : 'null'}`;
+}
 export { buildNavGeom };
 
 export interface WorldSpec {

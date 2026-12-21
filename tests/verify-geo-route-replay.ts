@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { DAT_PATHS } from './_harness/dat.js';
 import {
-  buildNavGeom, geoCandidate, loadGraphsAround, buildReplayWorld, isFlood, reportTable, runCase, straightLineCandidate,
+  buildNavGeom, explainNull, geoCandidate, loadGraphsAround, buildReplayWorld, isFlood, reportTable, runCase, straightLineCandidate,
   type CandidatePlanner, type CaseDef, type CaseReport, type ReplayWorld, type V3,
 } from './_harness/geoReplay.js';
 
@@ -90,6 +90,7 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
       const resolved: CaseDef = { ...c, start: withZ(c.start), goal: withZ(c.goal) };
       const geom = buildNavGeom(loadGraphsAround([c.geomBlock]));
       reports.set(c.id, runCase(resolved, rw, geoCandidate(geom), CANDIDATE_IS_STUB));
+      if (!reports.get(c.id)!.candidate!.found) console.log(`[geo-replay] ${c.id}: geoRoute null -> ${explainNull(geom, resolved.start, resolved.goal)}`);
     }
     // One console table per case.
     for (const r of reports.values()) {
