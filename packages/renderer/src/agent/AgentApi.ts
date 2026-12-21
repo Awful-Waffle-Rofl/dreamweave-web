@@ -4742,6 +4742,34 @@ export class AgentApi {
     }
     return out;
   }
+  /** The guids of the shut doors that won't open by hand which the last planRoute found the only way through (no route round them), else null. */
+  private lastLeverOnly: number[] | null = null;
+  /**
+   * The doors a route is planned round without a Use ever having been tried on them: shut (not ethereal: doorOpenNow) and
+   * not openable by hand (notByHand: ItemUseable No, or refused by hand this session), global, in landblock `lb`. A sibling
+   * of lockedClosed, not an entry in lockedDoors: a door found locked is MEMORY (an answer from the server, forgotten when seen
+   * open); this is read off the live object each plan, so a door opened by its lever is passable the moment it stands open
+   * and nothing has to forget it. Without it the walk's cell route took a dead-end door (ItemUseable No, no lever or plate
+   * linked to it) in a strict playtest and stalled there twice, though cell routes that pass it exist.
+   */
+  private leverShut(lb: number): Array<{ guid: number; x: number; y: number; z: number }> {
+    const out: Array<{ guid: number; x: number; y: number; z: number }> = [];
+    for (const o of this.host.objects()) {
+      if (!o.cell || ((o.cell & 0xffff0000) >>> 0) !== lb || o.wielderId || o.containerId) continue;
+      if (classify(o, false) !== 'door' || this.doorOpenNow(o.guid) || !this.notByHand(o)) continue;
+      out.push({ guid: o.guid >>> 0, ...toGlobal(o.cell, o.x, o.y), z: o.z });
+    }
+    return out;
+  }
+  /** The doors that won't open by hand which planRoute routed round since the last walk began (the walk's answer names them: "went round ..."). */
+  private leverWentRound = new Set<number>();
+  private lastLeverTrace = '';
+  /** A [walk] line about a door that won't open by hand, once per change: planRoute runs many times a walk and the answer rarely changes. */
+  private leverTrace(msg: string): void {
+    if (msg === this.lastLeverTrace) return;
+    this.lastLeverTrace = msg;
+    this.trace(`walk route: ${msg}`);
+  }
   /** How often (ms) the tick looks for a door found locked that stands open now. */
   static readonly LOCKED_DOOR_WATCH_MS = 1000;
   private lockedWatchAt = -Infinity;
@@ -11039,12 +11067,12 @@ export class AgentApi {
     const straight = Math.hypot(at.x - me.x, at.y - me.y);
     // Out of this landblock's rooms, or the same room: the straight way is all the route can say.
     if (h.cell === s.cell || (h.cell & 0xffff) < 0x100 || ((h.cell ^ s.cell) & 0xffff0000) !== 0) return straight;
-    const saved = this.lastNoRoute, savedLocked = this.lastLockedOnly;
+    const saved = this.lastNoRoute, savedLocked = this.lastLockedOnly, savedLever = this.lastLeverOnly;
     const obj = { guid: 0, name: '', itemType: 0, objectDescFlags: 0, ...h } as AgentHostObject;
     const r = this.planRoute(at, obj, [], [], true);
     const none = this.lastNoRoute !== null;
     this.lastNoRoute = saved;
-    this.lastLockedOnly = savedLocked;
+    this.lastLockedOnly = savedLocked; this.lastLeverOnly = savedLever;
     if (none) return Infinity;
     let len = 0, p0 = me;
     for (const q of r) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
@@ -11699,6 +11727,7 @@ export class AgentApi {
     const doorsShut: Array<{ x: number; y: number; z: number; guid?: number }> = [];
     // Doors on the way that won't open by hand (a lever or switch opens them), for the walk's answer.
     const leverDoorsMet = new Set<number>();
+    this.leverWentRound.clear();
     // The lever-only doors the walk found no other doorway route round (the way to the goal ended at them): what a stuck end reports as `reason`.
     const leverBlocking = new Set<number>();
     let gaveUp = false;
@@ -12240,9 +12269,9 @@ export class AgentApi {
     // later: the route shifts as doorways are passed). The lastLockedOnly the walk reads is left as it was.
     const noteLeverBlock = (g: number, at?: { x: number; y: number; z: number }): void => {
       const g2 = goal();
-      const saved = this.lastLockedOnly;
+      const saved = this.lastLockedOnly, savedLever = this.lastLeverOnly;
       const rr = g2 ? this.planRoute(g2, goalLocal(), at ? [...shutNow(), at] : shutNow(), dropsFailed, true, noDropFirst) : [];
-      this.lastLockedOnly = saved;
+      this.lastLockedOnly = saved; this.lastLeverOnly = savedLever;
       if (!rr.length) leverBlocking.add(g);
     };
     // The closed door in (or by) the doorway `aim`, or at the body: the one to open first, as a player does. Released doors count
@@ -12749,7 +12778,8 @@ export class AgentApi {
         if (note) notes.push(note);
       }
       // Doors on the way only a lever or switch opens: which, and what may open them (the walk never uses one by hand).
-      for (const g of leverDoorsMet) {
+      // (And, when it got there, the ones planRoute went round before the walk ever met them: leverWentRound.)
+      for (const g of new Set([...leverDoorsMet, ...(r.ok ? this.leverWentRound : [])])) {
         if (r.ok && isOpenNow(g)) continue;
         notes.push(r.ok ? `went round ${this.nameOf(g)} #${g.toString(16)}: it is shut and won't open by hand (a lever, switch or pressure plate linked to it opens it)` : this.notByHandNote(g));
       }
@@ -14054,9 +14084,9 @@ export class AgentApi {
           const leap0 = route[0];
           // Asked once per leap leg (the regrid ladder's later nones are the same answer).
           if (leapNone !== leap0) {
-            const savedNoRoute = this.lastNoRoute, savedLocked = this.lastLockedOnly;
+            const savedNoRoute = this.lastNoRoute, savedLocked = this.lastLockedOnly, savedLever = this.lastLeverOnly;
             const round = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, true, noDropFirst, [leap0]);
-            this.lastNoRoute = savedNoRoute; this.lastLockedOnly = savedLocked;
+            this.lastNoRoute = savedNoRoute; this.lastLockedOnly = savedLocked; this.lastLeverOnly = savedLever;
             const along = (pts: ReadonlyArray<{ x: number; y: number }>): number => {
               let len = 0, p0: { x: number; y: number } = here;
               for (const q of pts) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
@@ -15547,7 +15577,14 @@ export class AgentApi {
     const locked = this.lockedClosed(toGlobal(s.cell, s.x, s.y)).filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
     const isLocked = (c: { x: number; y: number; z: number }): boolean => locked.some((l) => Math.hypot(l.x - c.x, l.y - c.y) < 1 && Math.abs(l.z - c.z) < 1.5);
     const base = closed.filter((c) => !isLocked(c));
-    const shut = [...base, ...locked].map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
+    // Doors shut that won't open by hand (leverShut): left out of the route like a door found locked, while any other way exists.
+    // (One already in `closed` or `locked` is the same doorway: not listed twice.)
+    this.lastLeverOnly = null;
+    const same = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): boolean => Math.hypot(a.x - b.x, a.y - b.y) < 1 && Math.abs(a.z - b.z) < 1.5;
+    const lever = this.leverShut(lb).filter((l) => !base.some((c) => same(c, l)) && !locked.some((c) => same(c, l)));
+    const local = (c: { x: number; y: number; z: number }) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z });
+    const shutNoLever = [...base, ...locked].map(local);
+    const shut = [...base, ...locked, ...lever].map(local);
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     // `alsoNoLeap` (global metres): leaps left out of this one route without being remembered (walkTo asking whether a way round a leap exists).
@@ -15555,11 +15592,27 @@ export class AgentApi {
     const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
-    const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;
-    const pts = dropless ?? routeWith(shut);
+    const planWith = (cl: Array<{ x: number; y: number; z: number }>) => (noDropFirst && maxDrop > 0 ? routeWith(cl, 0) : null) ?? routeWith(cl);
+    let pts = planWith(shut);
+    // No way round the doors that won't open by hand: they are the only way, so plan through them as before (the walk's lever-door handling takes it from there).
+    if (!pts && lever.length) {
+      pts = planWith(shutNoLever);
+      if (pts) {
+        const through = pts;
+        const on = lever.filter((l) => through.some((p) => Math.hypot(p.x + origin.x - l.x, p.y + origin.y - l.y) < 3 && Math.abs(p.z - l.z) < 3));
+        this.lastLeverOnly = (on.length ? on : lever).map((l) => l.guid);
+        if (!quiet) this.leverTrace(`only way through: ${this.lastLeverOnly.map((g) => `${this.nameOf(g)} #${g.toString(16)}`).join(', ')} shut and won't open by hand (a lever, switch or pressure plate opens it); no other doorway route, planning through it`);
+      }
+    } else if (pts && lever.length && !quiet) {
+      // Say when the exclusion mattered: a route through one of them exists (planned with them open to it) and this one goes round.
+      const via = planWith(shutNoLever);
+      const on = via ? lever.filter((l) => via.some((p) => Math.hypot(p.x + origin.x - l.x, p.y + origin.y - l.y) < 3 && Math.abs(p.z - l.z) < 3)) : [];
+      for (const l of on) this.leverWentRound.add(l.guid);
+      if (on.length) this.leverTrace(`routing round ${on.map((l) => `${this.nameOf(l.guid)} #${l.guid.toString(16)}`).join(', ')}: shut and won't open by hand (a lever, switch or pressure plate opens it); another doorway route exists`);
+    }
     // No way round a door found locked: is the locked door the only way? Then the walk says so rather than search.
     if (!pts && locked.length) {
-      const through = routeWith(base.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z })));
+      const through = routeWith(base.map(local));
       if (through) {
         const on = locked.filter((l) => through.some((p) => Math.hypot(p.x + origin.x - l.x, p.y + origin.y - l.y) < 3 && Math.abs(p.z - l.z) < 3));
         this.lastLockedOnly = (on.length ? on : locked).map((l) => l.guid);

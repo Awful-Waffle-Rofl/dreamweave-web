@@ -74,7 +74,8 @@ describe('doors a lever opens', () => {
     expect(r.ok).toBe(true);
     expect(host.sent).not.toContain(`use ${lever.guid.toString(16)}`);
     expect(host.sent).toContain(`use ${eastDoor.guid.toString(16)}`);
-    expect(lines.some((l) => /Door #70145013 shut, and it won't open by hand \(a lever or switch opens it\); routing round it/.test(l))).toBe(true);
+    // The plan leaves the shut lever door out of the route from the start (planRoute leverShut), so the walk never meets it: the route's own line says so.
+    expect(lines.some((l) => /walk route: routing round Door #70145013: shut and won't open by hand .* another doorway route exists/.test(l))).toBe(true);
     expect(r.message).toMatch(/went round Door #70145013: it is shut and won't open by hand/);
   });
 
