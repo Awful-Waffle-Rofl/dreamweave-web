@@ -27,13 +27,14 @@ describe('the multi-pass alpha frame allocates nothing per frame once its pipeli
       const stepOn = (): void => { r.a.beginFrame(fOn); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       const stepOff = (): void => { r.a.beginFrame(fOff); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       for (let i = 0; i < 5; i++) stepOn(); // builds the blended table
-      const lists = r.a.multiPassAlphaStats.lists;
+      const lists = r.a.multiPassAlphaStats.lists, depths = r.a.multiPassAlphaStats.depthPasses;
       expect(lists).toBeGreaterThan(0);
       r.fake.setQuiet(true);
       for (let i = 0; i < 8; i++) { stepOn(); stepOff(); }
       const off = allocPerFrame(stepOff, { frames: 1500, warmup: 15000 });
       const on = allocPerFrame(stepOn, { frames: 1500, warmup: 15000 });
       console.log(`multi-pass alpha on: ${describeAlloc(on)}; off: ${describeAlloc(off)}`);
+      expect(r.a.multiPassAlphaStats.depthPasses).toBeGreaterThan(depths); // the depth-only redraw ran inside the measured frames too
       expect(r.a.multiPassAlphaStats.lists).toBeGreaterThan(lists); // the probe ran the effect's draw, not a table it never used
       expect(on.bytesPerFrame - off.bytesPerFrame, `on ${describeAlloc(on)} vs off ${describeAlloc(off)}`).toBeLessThan(8);
       const ctl = positiveControl();

@@ -104,6 +104,11 @@ export interface ExecContext {
   pipelines: readonly ExecPipeline[];
   /** The bucket's current GL texture (read at bind time: it changes when a bucket grows). */
   bucketTexture: (bucket: number) => WebGLTexture | null;
+  /**
+   * When set, a per-pipeline-index flag array: a record whose pipeline index has no flag (0) is skipped, not drawn. Only the Multiple Pass Alpha depth pass sets it (it redraws just the clip
+   * rows of a list that also holds the opaque and alpha rows); null or absent: every record draws.
+   */
+  only?: Uint8Array | null;
 }
 
 export interface ExecOptions {
@@ -240,12 +245,14 @@ export class Executor {
     let curProg: LinkedProgram | null = null;
     let curBucket = -2;
     const clip = this.partClip;
+    const only = ctx.only ?? null;
     let curGroup = -2; // -2: the scissor state is not known yet (the first record sets it); -1 off; >= 0 a clip group
     let i = first;
     try {
     while (i < recordCount) {
       const o = i * REC_INTS;
       const plIndex = list[o + REC_PIPELINE];
+      if (only !== null && only[plIndex] === 0) { i++; continue; }
       const pl = ctx.pipelines[plIndex];
       const slot = list[o + REC_SURFACE];
       // A record with a fade code (V4, bits 24 and up of the slot) takes the pipeline's fade program; every other record runs the plain program, so a frame with no fade is today's draw exactly.

@@ -13,7 +13,7 @@
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
-import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines, makeMultiPassAlphaPipelines, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
+import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines, makeMultiPassAlphaDepthPipelines, makeMultiPassAlphaPipelines, makeStandardPipelines, multiPassAlphaDepthMask } from '../packages/acgl2/src/draw/Pipelines.js';
 import { createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { MultiPassAlphaHost, installMultiPassAlpha } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
@@ -27,10 +27,10 @@ import { addChain, addMesh, blockId, frame, matrix, rig as worldRig } from './_h
 const prog = (_gl: WebGL2RenderingContext, name: string) => ({ name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation, uMultiPart: { n: `${name}.m` } as unknown as WebGLUniformLocation, uPass: { n: `${name}.u_pass`, name: 'u_pass' } as unknown as WebGLUniformLocation });
 
 /** One drawElements of a recorded GL log with the pass, blend and depth mask in force at that call. */
-interface DrawState { pass: number | null; blend: boolean | null; blendFn: number[] | null; depthMask: boolean | null; depthFunc: number | null; alphaToCoverage: boolean }
+interface DrawState { pass: number | null; blend: boolean | null; blendFn: number[] | null; depthMask: boolean | null; depthFunc: number | null; alphaToCoverage: boolean; colorWrite: boolean }
 function drawStates(log: readonly FakeCall[], gl: WebGL2RenderingContext): DrawState[] {
   const A2C = 0x809e;
-  let pass: number | null = null, blend: boolean | null = null, blendFn: number[] | null = null, depthMask: boolean | null = null, depthFunc: number | null = null, a2c = false;
+  let pass: number | null = null, blend: boolean | null = null, blendFn: number[] | null = null, depthMask: boolean | null = null, depthFunc: number | null = null, a2c = false, colorWrite = true;
   const out: DrawState[] = [];
   for (const c of log) {
     if (c.name === 'uniform1i' && (c.args[0] as { name?: string })?.name === 'u_pass') pass = c.args[1] as number;
@@ -39,7 +39,8 @@ function drawStates(log: readonly FakeCall[], gl: WebGL2RenderingContext): DrawS
     else if (c.name === 'blendFunc') blendFn = [c.args[0] as number, c.args[1] as number, c.args[0] as number, c.args[1] as number];
     else if (c.name === 'depthMask') depthMask = c.args[0] as boolean;
     else if (c.name === 'depthFunc') depthFunc = c.args[0] as number;
-    else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced') out.push({ pass, blend, blendFn: blendFn ? [...blendFn] : null, depthMask, depthFunc, alphaToCoverage: a2c });
+    else if (c.name === 'colorMask') colorWrite = c.args[0] === true || c.args[1] === true || c.args[2] === true || c.args[3] === true;
+    else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced') out.push({ pass, blend, blendFn: blendFn ? [...blendFn] : null, depthMask, depthFunc, alphaToCoverage: a2c, colorWrite });
   }
   return out;
 }
@@ -113,6 +114,33 @@ describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s de
 // ------------------------------------------------------------------------------------------------------------------------------------------------
 // 2. the executor
 
+describe('makeMultiPassAlphaDepthPipelines: the clip rows\' depth-only twin', () => {
+  const gl = createFakeGl().gl;
+  const std = makeStandardPipelines(gl, { get: (n: string) => prog(gl, n), programs: new Map() } as never);
+  const depth = makeMultiPassAlphaDepthPipelines(gl, std);
+
+  it('exactly the mesh and cell clip pipelines change, to the alpha test (u_pass 1, same programs), colour off, depth write on, LEQUAL, no blend', () => {
+    for (let i = 0; i < PIPELINE_COUNT; i++) {
+      if (i !== PIPE_MESH_CLIP && i !== PIPE_CELL_CLIP) { expect(depth[i]).toBe(std[i]); continue; }
+      expect(depth[i].program).toBe(std[i].program);
+      expect(depth[i].programMulti).toBe(std[i].programMulti);
+      expect(depth[i].pass).toBe(1);
+      expect(depth[i].colorWrite).toBe(false);
+      expect(depth[i].depthWrite).toBe(true);
+      expect(depth[i].depthTest).toBe(true);
+      expect(depth[i].depthFunc).toBe(gl.LEQUAL);
+      expect(depth[i].blend).toBeNull();
+      expect(depth[i].alphaToCoverage === true).toBe(false);
+    }
+    expect(std[PIPE_MESH_CLIP].colorWrite).toBe(true); // the source table is untouched
+  });
+
+  it('the mask selects the two clip pipelines and nothing else', () => {
+    const m = multiPassAlphaDepthMask(PIPELINE_COUNT);
+    for (let i = 0; i < PIPELINE_COUNT; i++) expect(m[i]).toBe(i === PIPE_MESH_CLIP || i === PIPE_CELL_CLIP ? 1 : 0);
+  });
+});
+
 describe('the executor: what a clip record puts on the GL', () => {
   const list = (rows: number[][]): Int32Array => { const o = new Int32Array(rows.length * REC_INTS); rows.forEach((r, i) => o.set(r, i * REC_INTS)); return o; };
   function run(useMpa: boolean) {
@@ -154,6 +182,28 @@ describe('the executor: what a clip record puts on the GL', () => {
     expect(states[1].depthMask).toBe(false);
     expect(states[1].depthFunc).toBe(gl.LESS);
   });
+
+  it('with `ctx.only` the executor draws just the flagged pipelines: the depth table over the three records is ONE draw, the clip one, colour off, depth on, LEQUAL, pass 1', () => {
+    const f = createFakeGl();
+    const gl = f.gl;
+    const std = makeStandardPipelines(gl, { get: (n: string) => prog(gl, n), programs: new Map() } as never);
+    const exec = new Executor(new GlStateCache(gl), null, {});
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 1 << 16, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    const ctx: ExecContext = { vao, pipelines: makeMultiPassAlphaDepthPipelines(gl, std), only: multiPassAlphaDepthMask(PIPELINE_COUNT), bucketTexture: () => ({}) as WebGLTexture };
+    f.log.length = 0;
+    exec.execute(list([[PIPE_MESH_OPAQUE, 0, 0, 0, 0, 3], [PIPE_MESH_CLIP, 0, 1, 1, 0, 3], [PIPE_MESH_ALPHA, 0, 2, 2, 0, 3]]), 3, ctx);
+    const states = drawStates(f.log, gl);
+    expect(states.length).toBe(1);
+    expect(states[0]).toMatchObject({ pass: 1, blend: false, depthMask: true, depthFunc: gl.LEQUAL, colorWrite: false });
+    f.log.length = 0;
+    ctx.only = null; // control: with no mask the same table draws all three records
+    exec.execute(list([[PIPE_MESH_OPAQUE, 0, 0, 0, 0, 3], [PIPE_MESH_CLIP, 0, 1, 1, 0, 3], [PIPE_MESH_ALPHA, 0, 2, 2, 0, 3]]), 3, ctx);
+    expect(drawStates(f.log, gl).length).toBe(3);
+  });
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -173,10 +223,12 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     r.a.beginFrame({ ...frame([96, 30, -250]), ...input });
     const from = r.fake.log.length;
     r.a.drawOpaque(target);
+    const mid = r.fake.log.length;
     r.a.drawAlpha(target);
     const log = r.fake.since(from);
     const ctx = (r.a as unknown as { execCtx: ExecContext }).execCtx;
-    return { r, log, ctx, states: drawStates(log, r.fake.gl), samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length };
+    const opaqueStates = drawStates(r.fake.log.slice(from, mid), r.fake.gl), alphaStates = drawStates(r.fake.log.slice(mid), r.fake.gl);
+    return { r, log, ctx, opaqueStates, alphaStates, states: drawStates(log, r.fake.gl), samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length };
   }
   const clipRecords = (r: ReturnType<typeof worldRig>): number => { let n = 0; for (let k = 0; k < r.w.opaqueCount; k++) if (r.w.opaqueList[k * REC_INTS] === PIPE_MESH_CLIP) n++; return n; };
 
@@ -200,7 +252,7 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     const o = drawFrame({ multiPassAlpha: true });
     const gl = o.r.fake.gl;
     expect(o.ctx.pipelines).not.toBe(o.r.a.standardPipelines());
-    expect(o.states.map((s) => s.pass)).not.toContain(1);
+    expect(o.states.filter((s) => s.colorWrite).map((s) => s.pass)).not.toContain(1); // no COLOUR draw is the alpha-tested pass; the depth-only redraw below is
     const opaque = o.states.findIndex((s) => s.pass === 0), clip = o.states.findIndex((s) => s.pass === 2 && s.depthMask === false && s.blendFn !== null && s.blendFn[0] === gl.SRC_ALPHA);
     expect(opaque).toBeGreaterThanOrEqual(0);
     expect(clip).toBeGreaterThan(opaque);
@@ -209,6 +261,39 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(o.states[clip].depthFunc).toBe(gl.LESS);
     expect(o.r.a.multiPassAlphaStats.lists).toBeGreaterThan(0);
     expect(o.r.a.options.multiPassAlpha).toBe(true);
+  });
+
+  it('on: after the blended clip draw the clip record is drawn AGAIN depth only (alpha-tested pass 1, colour mask off, depth mask on, LEQUAL), inside drawOpaque, so the world depth buffer keeps the canopy before the alpha list', () => {
+    const o = drawFrame({ multiPassAlpha: true });
+    const gl = o.r.fake.gl;
+    const clips = clipRecords(o.r);
+    const st = o.opaqueStates;
+    const blended = st.map((s, i) => (s.pass === 2 && s.colorWrite && s.depthMask === false ? i : -1)).filter((i) => i >= 0);
+    const depthOnly = st.map((s, i) => (!s.colorWrite ? i : -1)).filter((i) => i >= 0);
+    expect(blended.length).toBe(clips); // control: one blended draw per clip record, so the count below means one redraw per record
+    expect(depthOnly.length).toBe(clips);
+    for (const i of depthOnly) {
+      const d = st[i];
+      expect(d.pass).toBe(1);
+      expect(d.depthMask).toBe(true);
+      expect(d.depthFunc).toBe(gl.LEQUAL);
+      expect(d.blend).toBe(false);
+      expect(d.alphaToCoverage).toBe(false);
+    }
+    expect(Math.min(...depthOnly)).toBeGreaterThan(Math.max(...blended)); // after the colour draw it repeats
+    expect(st.length).toBe(1 + clips + clips); // the opaque record once, each clip record twice: nothing but the clip rows is in the redraw
+    expect(o.alphaStates.every((s) => s.colorWrite)).toBe(true); // the alpha list draws after, in colour
+    expect(o.r.a.multiPassAlphaStats.depthPasses).toBeGreaterThan(0);
+    expect(o.ctx.only ?? null).toBeNull(); // the mask is put back after the span
+    expect(o.ctx.pipelines).toBe((o.r.a as unknown as { mpaTable: { table: readonly ExecPipeline[] } }).mpaTable.table); // and so is the blended table
+    const masks = o.log.filter((c) => c.name === 'colorMask');
+    expect(masks[masks.length - 1].args).toEqual([true, true, true, true]); // the colour mask is not left off for what draws next
+  });
+
+  it('off: no draw of the frame is colour-masked (control: the depth redraw above exists only with the effect on)', () => {
+    const o = drawFrame({});
+    expect(o.states.every((s) => s.colorWrite)).toBe(true);
+    expect(o.r.a.multiPassAlphaStats.depthPasses).toBe(0);
   });
 
   it('on with the foliage effect on, into a multisampled target: the blend wins (no alpha-to-coverage enable, no SAMPLES query, no pass 3) and the coverage alpha mips are off', () => {
@@ -239,7 +324,7 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     r.a.drawOpaque(TARGET);
     const st = drawStates(r.fake.since(from), r.fake.gl);
     expect(st.some((s) => s.pass === 2 && s.depthMask === false)).toBe(true);
-    expect(st.map((s) => s.pass)).not.toContain(1);
+    expect(st.filter((s) => s.colorWrite).map((s) => s.pass)).not.toContain(1);
   });
 
   it('switching the effect off again goes back to today\'s frame, and the blended table is reused frame to frame and rebuilt with the standard table', () => {
