@@ -638,7 +638,7 @@ describe('HUD readouts drawn with renderToCanvas', () => {
       storage: memoryStorage(), loadGeometry: () => ({ x: 10, y: 10, w: 180 }), saveGeometry: () => {},
       isLocked: () => false, toggleLock: () => {}, onSelect: () => {}, onHover: () => {},
       screen: () => ({ w: 1280, h: 800 }),
-      renderCoords: (_c, text) => { painted.push(text); },
+      renderCoords: (_c: HTMLCanvasElement, text: string) => { painted.push(text); },
     } as never);
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -803,11 +803,38 @@ describe('GameUI wiring', () => {
     setEdition({ edition: 'webac', features: { automation: true } });
     const f = fakeEnv({ dpr: 2 });
     const { r, store } = make(f, 'sharp');
+    const saved = ui['fontRenderer'];
+    ui['fontRenderer'] = r;
     ui['lastCoordText'] = 'kept';
+    try {
+      ui['adoptUiFontRenderer'](null, r);
+      r.renderTextToCanvas('AB');
+      store.set('classic');                        // heals r, which is the UI font
+      expect(ui['lastCoordText']).toBe('kept');
+    } finally {
+      ui['fontRenderer'] = saved;
+    }
+  });
+
+  it('a heal of the UI font makes the next HUD update paint the coordinate canvas again, text unchanged', () => {
+    const f = fakeEnv({ dpr: 2 });
+    const { r, store } = make(f, 'sharp');
+    const saved = { fr: ui['fontRenderer'], cc: ui['coordCanvas'], sr: ui['squareRadar'] };
+    ui['fontRenderer'] = r;
     ui['adoptUiFontRenderer'](null, r);
-    r.renderTextToCanvas('AB');
-    store.set('classic');
-    expect(ui['lastCoordText']).toBe('kept');
+    ui['squareRadar'] = null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 120; canvas.height = 18;
+    Object.assign(canvas.style, { width: '120px', height: '18px' });
+    ui['coordCanvas'] = canvas;
+    ui['renderACTextToCanvas'](canvas, '12.3N, 45.6E', '#fff', 'center');   // drawn sharp once
+    ui['lastCoordText'] = '12.3N, 45.6E';
+    try {
+      store.set('classic');
+      expect(ui['lastCoordText']).toBe('');         // forgotten: the next update compares against nothing
+    } finally {
+      ui['fontRenderer'] = saved.fr; ui['coordCanvas'] = saved.cc; ui['squareRadar'] = saved.sr;
+    }
   });
 
   it('a chat run drawn with a vector renderer carries its family on the selection spans', () => {
