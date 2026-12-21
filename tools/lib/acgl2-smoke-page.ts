@@ -25,6 +25,7 @@ import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/det
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
+import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
@@ -725,6 +726,133 @@ function main(): unknown {
       results.push({ name: `grass placement ${tag}: the same cell drawn as grass (opacity 0) grows blades, at least a third of the plain cells' density per pixel width`, samples: [], ok: drawnGrass.blend > (drawnGrass.west * 32) / 16 / 3, note });
       results.push({ name: `grass placement ${tag}: a half-covered blend cell is thinned: between none and the drawn-as-grass count`, samples: [], ok: half.blend < drawnGrass.blend * 0.5 && half.blend >= 0, note });
       results.push({ name: `grass placement ${tag}: positive control - the old placement (no slot) grows blades over the cell the land draws as rock`, samples: [], ok: old.blend > 20 && old.blend > drawnRock.blend, note });
+      set.dispose();
+    }
+  }
+
+  // 8b4. Grass placement against the land's OWN cell decode, a non-constant alpha map and every rotation (shaders/land.ts GLSL_LAND_LAYER_DECODE is shared by the land fragment and the grass).
+  //      One flat block of rock (plain cells: base type 14, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
+  //      blades over the whole cell), so only the words and the alpha map decide where blades grow: a rock base with a grass overlay in slot 0, 1 or 2 laid by a horizontal RAMP alpha map at rotations 0..3
+  //      (opacity 1 - u: grass on the side the rotation maps to low u), and a grass base with a road layer (slot 0) whose ramp leaves grass on the far side. The grass side is predicted on the CPU from the
+  //      same tables (landOverlayUvJs: LAND_UV / SW_C / SE_C / NW_C) and the ramp; the blades must be on that half and few on the opposite one. Control: the same cell with its rotation field changed by two
+  //      puts the blades on the OTHER half, so a wrong rotation, slot or table entry cannot pass.
+  {
+    const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
+    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(14 << 2);
+    const cells = [
+      { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0 },
+      { name: 'overlay slot 1 rot 1', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1 },
+      { name: 'overlay slot 2 rot 2', cx: 1, cy: 4, kind: 'overlay', slot: 2, rot: 2 },
+      { name: 'overlay slot 0 rot 3', cx: 4, cy: 4, kind: 'overlay', slot: 0, rot: 3 },
+      { name: 'road layer slot 0 rot 0', cx: 6, cy: 6, kind: 'road', slot: 0, rot: 0 },
+    ] as const;
+    for (const c of cells) { // three grass corners and one more (rock, or a second grass type for the road cell): not plain, and the old placement sees mostly grass
+      terrain[c.cx * 9 + c.cy] = 1 << 2; terrain[(c.cx + 1) * 9 + c.cy] = 1 << 2; terrain[c.cx * 9 + c.cy + 1] = 1 << 2;
+      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 14) << 2;
+    }
+    const blockT: GrassBlockTerrain = { heights, terrain };
+    const wordsFor = (flip: number): Uint32Array => {
+      const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4);
+      for (let i = 0; i < 64; i++) row[i * 8] = 14; // every cell: base type 14, nothing else
+      for (const c of cells) {
+        const o = (c.cx * 8 + c.cy) * 8;
+        const rot = (c.rot + flip) & 3;
+        if (c.kind === 'overlay') {
+          row[o] = 14 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
+          row[o + 1 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 2 << 16 : 2;   // overlay texture layer 2 (slot 0: t0.y low, 1: t0.y high, 2: t0.z low)
+          row[o + 3] = 1 | ((c.slot === 0 ? 1 : c.slot === 1 ? 1 << 5 : 1 << 10) << 16); // base layer 1; overlay terrain type 1 (grass) in the slot's 5 bits
+          row[o + 4 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 1 << 16 : 1;     // alpha-map layer + 1 = 1 (the ramp): slot 0: t1.x low, 1: t1.x high, 2: t1.y low
+        } else {
+          row[o] = 1 | (1 << 9) | (rot << 18);       // grass base, road slot 0 used, its rotation
+          row[o + 2] = 3 << 16;                       // road texture layer 3 (t0.z high half)
+          row[o + 3] = 1;                             // base layer 1
+          row[o + 5] = 1 << 16;                       // road alpha-map layer + 1 = 1 (t1.y high half): the ramp
+        }
+      }
+      return row;
+    };
+    const alphaTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTextureArray(4, alphaTex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 16, 16, 2);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const ramp = (u: number): number => Math.round(255 * u);          // the alpha channel the land reads as 1 - opacity: alpha = u, so opacity = 1 - u
+    {
+      const img = new Uint8Array(16 * 16 * 2 * 4).fill(255);
+      for (let l = 0; l < 2; l++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) img[((l * 16 + y) * 16 + x) * 4 + 3] = ramp((x + 0.5) / 16);
+      a.cache.unpackDefaults(); a.cache.bindTextureArray(4, alphaTex); gl.activeTexture(gl.TEXTURE0 + 4);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 16, 16, 2, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    }
+    const cellsTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTexture2D(5, cellsTex); gl.activeTexture(gl.TEXTURE0 + 5);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    const upload = (flip: number): void => { a.cache.unpackDefaults(); a.cache.bindTexture2D(5, cellsTex); gl.activeTexture(gl.TEXTURE0 + 5); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, wordsFor(flip)); };
+    e.err('grass placement ramp: textures');
+    const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1, grassBlockSlot: (bx, by) => (bx === BX && by === BY ? 0 : -1) };
+    const oldWay: GrassTerrainSource = { grassTerrain: src.grassTerrain, grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const C45 = Math.SQRT1_2, K = 1 / 40;
+    const VIEW = [SCALE, 0, 0, 0, 0, SCALE * C45, -K * C45, 0, 0, SCALE * C45, K * C45, 0, 0, 0, 0, 1];
+    const scene = { view: VIEW, proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    // The CPU opacity of the layer at a cell-fraction probe: the ramp's alpha at the rotated map coordinate (alpha = u), opacity = 1 - u; the grass COVER is the overlay's opacity (rock base, grass overlay)
+    // or one minus the road's opacity (grass base).
+    const coverAt = (kind: string, rot: number, abx: number, aby: number): number => { const op = 1 - landOverlayUvJs(rot, abx, aby)[0]; return kind === 'road' ? 1 - op : op; };
+    const probes = { west: [0.25, 0.5], east: [0.75, 0.5], south: [0.5, 0.25], north: [0.5, 0.75] } as const;
+    type Half = keyof typeof probes;
+    const halfOf = (b: Uint8Array): Record<Half, number> => { // blade pixels per half of the centre cell (x 16..48, y about H / 2 +- 11), a 2 pixel band about each midline left out
+      const out: Record<Half, number> = { west: 0, east: 0, south: 0, north: 0 };
+      const cy = H / 2, hh = 11;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        if (b[i] + b[i + 1] + b[i + 2] === 0 || x < 16 || x >= 48 || y < cy - hh || y >= cy + hh) continue;
+        if (x < 30) out.west++; else if (x >= 34) out.east++;
+        if (y < cy - 2) out.south++; else if (y >= cy + 2) out.north++;
+      }
+      return out;
+    };
+    for (const style of [0, 5]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
+      const progs = grassProgramsNeeded(input);
+      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
+      const fail = set.finish();
+      const tag = `style ${style} (${progs.join('+')})`;
+      if (fail !== null) { results.push({ name: `grass placement ramp ${tag}: programs link`, samples: [], ok: false, note: fail }); set.dispose(); continue; }
+      const drawCell = (c: { cx: number; cy: number }, terr: GrassTerrainSource, flip: number): Record<Half, number> => {
+        upload(flip);
+        const cam = [BX * 192 + (c.cx + 0.5) * 24, CAMY, BY * 192 + (c.cy + 0.5) * 24];
+        const field = new GrassField();
+        const pass = new GrassPass({
+          gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
+          bindFrame: () => { a.ubos!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
+        });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState(); a.cache.resetFrame();
+        a.ubos!.update({ ...FRAME_DEFAULTS, ...scene } as never, [BX * 192, 0, BY * 192], 1, cam, [8]);
+        pass.stage(input, cam, terr);
+        pass.draw(0);
+        e.err(`grass placement ramp ${tag}: draw`);
+        const b = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        pass.dispose();
+        return halfOf(b);
+      };
+      for (const c of cells) {
+        const cover = (Object.keys(probes) as Half[]).map((h) => [h, coverAt(c.kind, c.rot, probes[h][0], probes[h][1])] as const);
+        const want = cover.reduce((p, q) => (q[1] > p[1] ? q : p))[0], far = cover.reduce((p, q) => (q[1] < p[1] ? q : p))[0];
+        const got = drawCell(c, src, 0);
+        const flipped = drawCell(c, src, 2); // the rotation field changed by two: the opposite half
+        const old = drawCell(c, oldWay, 0);
+        const note = `want ${want} (far ${far}) got ${JSON.stringify(got)} flipped ${JSON.stringify(flipped)} old ${JSON.stringify(old)}`;
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: blades on the half the CPU opacity says (${want}), few on the opposite (${far})`, samples: [], ok: got[want] > 40 && got[want] > 2 * got[far], note });
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: control - rotation field + 2 moves the blades to the ${far} half`, samples: [], ok: flipped[far] > 40 && flipped[far] > 2 * flipped[want], note });
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: positive control - the old placement grows blades on both halves`, samples: [], ok: old[want] > 40 && old[far] > 40, note });
+      }
       set.dispose();
     }
   }

@@ -130,7 +130,6 @@ ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x
 ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
   if (period > 0.0) patchW = smoothstep(${gs(GRASS_S.patchLow)}, ${gs(GRASS_S.patchHigh)}, patchField(wpos, period));` : ''}
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  // Gates, cheapest first (the same as the grass program): the road weight, the best corner density, then the ground the land shader draws at this point (shaders/grassGround.ts).
   if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin * patchW || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin * patchW) { emitNothing(); return; }
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};

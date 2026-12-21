@@ -18,13 +18,27 @@
  * unit is added: the grass draws after the world, while those three are still bound, and GrassPass rebinds them through the state cache before its draw (`GrassDeps.bindFrame`). The block is named by the
  * slot packed in g_cell.z (contract.ts), so a block that streams in, drops or changes level of detail is followed with no repack: the side is read from the block-offset texture each time.
  *
+ * Shared source, one deviation. The cell-layer decode, the alpha-map frame (`landOverlayFrame`) and the corner tables are the land fragment's own GLSL (land.ts GLSL_LAND_LAYER_DECODE,
+ * GLSL_LAND_ALPHA_CORNERS), included in both programs. The one place the grass reads differently is the alpha-map tap: the land fragment uses `textureGrad` with the screen derivatives of the cell
+ * fraction (and the sampler LOD bias, `u_sunColor.w`), which a vertex shader cannot form (no derivatives), so the grass takes `textureLod(.., GRASS_ALPHA_LOD)`, a FIXED level 1. A blade is a point
+ * sample, and level 1 is the map averaged over 2 x 2 texels, a texel of a fraction of a metre across a 24 m cell, finer than a blade's own spacing, so the
+ * opacity the grass reads is the opacity the land draws to within a texel of the blend's edge (the GL smoke compares it with a CPU opacity from the same tables, tools/lib/acgl2-smoke-page.ts "8b3"). A map
+ * with fewer levels clamps to its last level (a defined result), never an error.
+ *
+ * Level of detail of the block. The cell layers of a block exist at the block's drawn level of detail (`side` cells per side: 8, 4, 2 or 1; the side is read from the block-offset texture and the
+ * composite uses it, so a coarser block is read at its own cell size). The `plain` skip below is the one shortcut that assumes side 8: the vertex window (g_vtx) is the full-resolution 9 x 9 grid, so a
+ * cell of four equal corner types and no road is "plain" at side 8, while a coarser block would be drawn from larger cells. That never applies within the grass radius: the retail scheme
+ * (world-geom LandblockMesh.ts `retailBlockLod`, LScape::get_block_orient) draws every block within one block of the viewer's block at side 8, a coarser block starts at least 192 m from the viewer,
+ * and the grass radius is at most 50 m (GRASS_STYLES). A block that is not yet at side 8 under the window (still streaming in) has no slot (-1: bilinear fallback) or reads its own coarser cells; both
+ * are transient and bounded to the first frames of a block.
+ *
  * Cost: a cell whose four corners share one terrain type and carry no road bit is `plain` (the land composes nothing there): its density is the vertex density, no texture read. Only a blend cell or a road
  * cell pays the three taps of `u_cells` / `u_blocks` and up to five alpha-map taps, once per vertex of a blade that survived every cheaper gate.
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
 import { GRASS_COVER_HI, GRASS_COVER_LO, GRASS_DENSITY_BY_TYPE } from '../grass/contract.js';
 import { GLSL_BLOCK_OFFSETS } from './common.js';
-import { GLSL_LAND_ALPHA_CORNERS } from './land.js';
+import { GLSL_LAND_ALPHA_CORNERS, GLSL_LAND_LAYER_DECODE } from './land.js';
 
 /** The alpha-map sample's mip level (the alpha maps are smooth blobs: a coarse level costs less and reads the same shape). Level 0 when the array has no mips. */
 export const GRASS_ALPHA_LOD = 1;
@@ -78,8 +92,9 @@ export const GLSL_GRASS_COVER_GATE = `float grassCoverGate(float cover) {
 
 /** The land's overlay opacity at the cell fraction `ab` (east, north) for an alpha-map layer + 1 and rotation, sampled at one fixed level (the vertex stage has no screen gradients). */
 const OVERLAY = `float grassOverlayOpacity(uint layerPlus1, int rot, vec2 ab) {
-  vec2 psw = LAND_UV[SW_C[rot]], pse = LAND_UV[SE_C[rot]], pnw = LAND_UV[NW_C[rot]];
-  vec2 uv = psw + (pse - psw) * ab.x + (pnw - psw) * ab.y;
+  vec2 psw, e, n;
+  landOverlayFrame(rot, psw, e, n);
+  vec2 uv = psw + e * ab.x + n * ab.y;
   return 1.0 - textureLod(u_alpha, vec3(uv, float(layerPlus1) - 1.0), ${num(GRASS_ALPHA_LOD)}).a;
 }
 `;
@@ -101,21 +116,25 @@ const GROUND = `vec2 grassGround(float slot1, float cellXY, vec2 fr) {
   uvec4 t0 = texelFetch(u_cells, tp, 0);
   uvec4 t1 = texelFetch(u_cells, tp + ivec2(1, 0), 0);
   uint h = t0.x;
-  uint bt = t0.w >> 16;
   vec3 bOp = vec3(0.0);
-  if (((h >> 6u) & 1u) == 1u && (t0.y & 0xffffu) != 0u && (t1.x & 0xffffu) != 0u) bOp.x = grassOverlayOpacity(t1.x & 0xffffu, int((h >> 12u) & 3u), ab);
-  if (((h >> 7u) & 1u) == 1u && (t0.y >> 16) != 0u && (t1.x >> 16) != 0u) bOp.y = grassOverlayOpacity(t1.x >> 16, int((h >> 14u) & 3u), ab);
-  if (((h >> 8u) & 1u) == 1u && (t0.z & 0xffffu) != 0u && (t1.y & 0xffffu) != 0u) bOp.z = grassOverlayOpacity(t1.y & 0xffffu, int((h >> 16u) & 3u), ab);
+  for (int i = 0; i < 3; i++) {
+    uint tex = landBlendTex(t0, i), alp = landBlendAlpha(t1, i);
+    if (!landBlendUsed(h, i) || tex == 0u || alp == 0u) continue;
+    bOp[i] = grassOverlayOpacity(alp, landBlendRot(h, i), ab);
+  }
   float roadFull = 0.0;
   vec2 rOp = vec2(0.0);
   if ((t0.z >> 16) != 0u) {
-    if (((h >> 5u) & 1u) == 1u) roadFull = 1.0;
+    if (landRoadFull(h)) roadFull = 1.0;
     else {
-      if (((h >> 9u) & 1u) == 1u && (t1.y >> 16) != 0u) rOp.x = grassOverlayOpacity(t1.y >> 16, int((h >> 18u) & 3u), ab);
-      if (((h >> 10u) & 1u) == 1u && (t1.z & 0xffffu) != 0u) rOp.y = grassOverlayOpacity(t1.z & 0xffffu, int((h >> 20u) & 3u), ab);
+      for (int i = 0; i < 2; i++) {
+        uint alp = landRoadAlpha(t1, i);
+        if (!landRoadUsed(h, i) || alp == 0u) continue;
+        rOp[i] = grassOverlayOpacity(alp, landRoadRot(h, i), ab);
+      }
     }
   }
-  return grassGroundBlend(float(h & 31u), vec3(float(bt & 31u), float((bt >> 5u) & 31u), float((bt >> 10u) & 31u)), bOp, roadFull, rOp);
+  return grassGroundBlend(float(h & 31u), vec3(float(landBlendType(t0, 0)), float(landBlendType(t0, 1)), float(landBlendType(t0, 2))), bOp, roadFull, rOp);
 }
 `;
 
@@ -139,7 +158,7 @@ const KEEP = `float grassGroundKeep(vec4 vSW, vec4 vSE, vec4 vNW, vec4 vNE, vec4
 export const GLSL_GRASS_GROUND = `precision highp usampler2D;
 uniform sampler2DArray u_alpha;
 uniform usampler2D u_cells;
-${GLSL_BLOCK_OFFSETS}${GLSL_LAND_ALPHA_CORNERS}${typeTables()}${GLSL_GRASS_BLEND}${GLSL_GRASS_COVER_GATE}${OVERLAY}${GROUND}${KEEP}`;
+${GLSL_BLOCK_OFFSETS}${GLSL_LAND_ALPHA_CORNERS}${GLSL_LAND_LAYER_DECODE}${typeTables()}${GLSL_GRASS_BLEND}${GLSL_GRASS_COVER_GATE}${OVERLAY}${GROUND}${KEEP}`;
 
 // ---- JS twins (tests, tools) ------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -165,3 +184,16 @@ export function grassCoverGateJs(cover: number): number {
 }
 /** The keep scale of a blade over ground of (density, cover): what `grassGroundKeep` returns for a blend cell. */
 export function grassKeepJs(density: number, cover: number): number { return density * grassCoverGateJs(cover); }
+
+// ---- JS twin of the land's alpha-map frame (tests, the GL smoke) -----------------------------------------------------------------------------------------------------------
+
+/** land.ts GLSL_LAND_ALPHA_CORNERS as numbers: tests/verify-acgl2-grass-placement.ts parses the GLSL text and checks these equal it, so the twin cannot drift. */
+export const LAND_UV_JS: readonly (readonly [number, number])[] = [[0, 1], [1, 1], [1, 0], [0, 0]];
+export const SW_C_JS: readonly number[] = [0, 3, 2, 1];
+export const SE_C_JS: readonly number[] = [1, 0, 3, 2];
+export const NW_C_JS: readonly number[] = [3, 2, 1, 0];
+/** The alpha-map coordinate of cell fraction (abx, aby) under rotation `rot`: GLSL `landOverlayFrame` + `psw + e * ab.x + n * ab.y`. */
+export function landOverlayUvJs(rot: number, abx: number, aby: number): [number, number] {
+  const sw = LAND_UV_JS[SW_C_JS[rot]!]!, se = LAND_UV_JS[SE_C_JS[rot]!]!, nw = LAND_UV_JS[NW_C_JS[rot]!]!;
+  return [sw[0] + (se[0] - sw[0]) * abx + (nw[0] - sw[0]) * aby, sw[1] + (se[1] - sw[1]) * abx + (nw[1] - sw[1]) * aby];
+}

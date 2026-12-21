@@ -15,18 +15,16 @@ import { GLSL_SHADOW_RECEIVE_GRASS } from '../packages/acgl2/src/shaders/shadow.
 import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { createGrassRecord } from '../packages/world-geom/src/records/grass.js';
 import { glslFunction } from './_harness/glslEval.ts';
+import { preGroundGrass } from './_harness/preGroundGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-/**
- * `<name> <vertex hash> <fragment hash>` of every receiver-less grass program, from `grassProgramSources(GRASS_ALL_PROGRAMS)`. The shell program and every fragment stage are still the text of origin/acgl2 c421728b2 (before
- * the receiver existed); the three blade-family vertex stages were re-pinned 2026-12-21 when they began reading the drawn ground (shaders/grassGround.ts), the only change to their text.
- */
+/** `<name> <vertex hash> <fragment hash> <vertex length>` of every grass program of origin/acgl2 c421728b2 (before the receiver existed), from `grassProgramSources(GRASS_ALL_PROGRAMS)`. */
 const GOLDEN_BEFORE: Readonly<Record<string, readonly [string, string]>> = {
-  grass: ['7b4605c7dd350e58', '29bcd48893e14ec6'],
-  grassBlade: ['547cbd35c4eb37e8', 'c231285b7d2d0006'],
-  grassCard: ['e5c16166953512ee', 'f511c4f05c2afa5a'],
+  grass: ['47d5b75836e0afb6', '29bcd48893e14ec6'],
+  grassBlade: ['0d6dc5f21541e0bc', 'c231285b7d2d0006'],
+  grassCard: ['68f9f18c3565c506', 'f511c4f05c2afa5a'],
   grassShell: ['17e84e3dc7b88f73', '519b9ba339ecaa8d'],
 };
 
@@ -34,7 +32,20 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
   it('every program, built without the receiver (the default), has the exact vertex and fragment text of origin/acgl2 before this change', () => {
     const got = grassProgramSources(GRASS_ALL_PROGRAMS);
     expect(got.map((p) => p.name)).toEqual([...GRASS_ALL_PROGRAMS]);
-    for (const p of got) expect([sha(p.vertex), sha(p.fragment)], p.name).toEqual(GOLDEN_BEFORE[p.name]);
+    // The three blade-family vertex stages read the drawn ground since the grass placement PR (shaders/grassGround.ts); the pin compares them with exactly those edits undone (tests/_harness/preGroundGrass.ts),
+    // so any OTHER change to their text still fails. The shell program never got the ground read: raw pin.
+    for (const p of got) expect([sha(p.name === 'grassShell' ? p.vertex : preGroundGrass(p.vertex)), sha(p.fragment)], p.name).toEqual(GOLDEN_BEFORE[p.name]);
+  });
+
+  it('control: preGroundGrass is exact - one other edit to a blade-family vertex stage fails the pin, and the shell is not accepted by it', () => {
+    const got = grassProgramSources(GRASS_ALL_PROGRAMS);
+    for (const p of got.filter((x) => x.name !== 'grassShell')) {
+      const edited = p.vertex.replace('emitNothing();', 'emitNothing(); ');
+      expect(edited, p.name).not.toBe(p.vertex);
+      expect(() => sha(preGroundGrass(edited)), p.name).not.toThrow();
+      expect(sha(preGroundGrass(edited)), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
+    }
+    expect(() => preGroundGrass(got.find((x) => x.name === 'grassShell')!.vertex)).toThrow();
   });
 
   it('with the receiver only the vertex stage changes (the fragment text is byte-identical), in all four programs, and the receiver is in the vertex text of each', () => {

@@ -20,7 +20,7 @@
  *
  * ---- What a point does -----------------------------------------------------------------------------------------------------------------------------
  * jitter inside its tile; reject when outside the radius circle or the 8 x 8 cell window; reject on a building landcell (g_cell.y) or a high road weight (bilinear g_vtx.z); keep with probability
- * `ground keep (shaders/grassGround.ts: the density of the ground the land shader draws at this point, gated by its grass share) * linear thinning from 1 at the camera to farDensity at the radius`. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
+ * `ground keep (shaders/grassGround.ts: the density of the ground the land shader draws at this point, gated by its grass share) * linear thinning from 1 at the camera to farDensity at the radius`. The gates run cheapest first: the road weight, then the best corner density (the drawn ground never has more: its types are the corners' types), then the ground read. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
  * Ground height is the exact terrain triangle (`grassTerrainHeight`: the four corner heights and the split bit, LandblockMesh.buildGeometry's two triangles), so a blade stands on the drawn surface.
  *
  * Wind: V5's `swayCore` with a per-blade hash phase and the frame clock, times GRASS_SWAY_SCALE and the `wind` gain (swayCore's tip travel is 4.5 percent of the height, which is a few
@@ -176,7 +176,6 @@ void main() {
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  // Gates, cheapest first: the road weight; the best corner density (the drawn ground never has more: its types are the corners' types); then the ground the land shader draws at this point (grassGroundKeep).
   if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);

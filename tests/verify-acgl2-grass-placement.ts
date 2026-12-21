@@ -12,8 +12,11 @@ import {
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { grassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
+import { GLSL_LAND_ALPHA_CORNERS, GLSL_LAND_LAYER_DECODE } from '../packages/acgl2/src/shaders/land.js';
+import { LAND_UV_JS, NW_C_JS, SE_C_JS, SW_C_JS, landOverlayUvJs } from '../packages/acgl2/src/shaders/grassGround.js';
+import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
 import { GLSL_GRASS_BLEND, GLSL_GRASS_COVER_GATE, GLSL_GRASS_GROUND, grassCoverGateJs, grassGroundBlendJs, grassKeepJs, grassTypeCoverJs, grassTypeDensityJs } from '../packages/acgl2/src/shaders/grassGround.js';
-import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { idOf } from '../packages/acgl2/src/water/WaterField.js';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -265,5 +268,39 @@ describe('the programs that read the ground', () => {
     expect(by('grassShell')).not.toContain('u_alpha');
     // the fragment stages are untouched by the ground read: none of them names its samplers
     for (const p of srcs) expect(p.fragment, p.name).not.toContain('u_alpha');
+  });
+});
+
+describe('one GLSL source for the land composite: the grass and the land read a cell the same way', () => {
+  const nums = (text: string): number[] => (text.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+  const table = (name: string): number[] => nums(new RegExp(`${name}\\[4\\] = (?:vec2|int)\\[4\\]\\((.*)\\);`).exec(GLSL_LAND_ALPHA_CORNERS)![1]!);
+  it('the JS twin of the alpha-map corner tables equals the GLSL text the land fragment and the grass both include', () => {
+    expect(table('LAND_UV')).toEqual(LAND_UV_JS.flat());
+    expect(table('SW_C')).toEqual([...SW_C_JS]);
+    expect(table('SE_C')).toEqual([...SE_C_JS]);
+    expect(table('NW_C')).toEqual([...NW_C_JS]);
+  });
+  it('the overlay frame per rotation: rotation 0 grows u east, 1 north, 2 west, 3 south (the map coordinate of the cell fractions)', () => {
+    const u = (rot: number, x: number, y: number): number => landOverlayUvJs(rot, x, y)[0];
+    expect([u(0, 0, 0), u(0, 1, 0), u(0, 0, 1)]).toEqual([0, 1, 0]);
+    expect([u(1, 0, 0), u(1, 1, 0), u(1, 0, 1)]).toEqual([0, 0, 1]);
+    expect([u(2, 0, 0), u(2, 1, 0), u(2, 0, 1)]).toEqual([1, 0, 1]);
+    expect([u(3, 0, 0), u(3, 1, 0), u(3, 0, 1)]).toEqual([1, 1, 0]);
+  });
+  it('the land fragment and every blade-family grass vertex stage carry the shared decode (exactly once each)', () => {
+    const count = (src: string): number => src.split(GLSL_LAND_LAYER_DECODE).length - 1;
+    const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
+    expect(count(land.fragment)).toBe(1);
+    for (const p of grassProgramSources(GRASS_ALL_PROGRAMS).filter((x) => x.name !== 'grassShell')) expect(count(p.vertex), p.name).toBe(1);
+  });
+  it('preSharedLandFragment gives the earlier fragment back, refuses a fragment that is not the shared-decode text, and cannot hide another edit', () => {
+    const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
+    const pre = preSharedLandFragment(land.fragment);
+    expect(pre).not.toContain('landOverlayFrame');
+    expect(pre).toContain('vec2 e = pse - psw, n = pnw - psw;');
+    expect(() => preSharedLandFragment(pre)).toThrow();
+    const edited = land.fragment.replace('c = mix(c, ', 'c = mix(c + 0.0, ');
+    expect(edited).not.toBe(land.fragment);
+    expect(preSharedLandFragment(edited)).not.toBe(pre);
   });
 });
