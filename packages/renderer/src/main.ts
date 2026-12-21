@@ -19802,6 +19802,19 @@ async function main() {
           return true;
         },
         cellGraphComplete: (cell) => graphIsWhole(agentCellGraph(cell)),
+        // The whole graphs the walker already holds among the 3x3 landblocks around a cell (the geometry route planner's shadow trace). Cache-only:
+        // it never builds a graph or asks for cells; a landblock not held is absent and the geometry treats it as open terrain.
+        navGraphs: (cell) => {
+          const out: CellGraph[] = [];
+          const bx = (cell >>> 24) & 0xff, by = (cell >>> 16) & 0xff;
+          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            const x = bx + dx, y = by + dy;
+            if (x < 0 || x > 0xff || y < 0 || y > 0xff) continue;
+            const g = agentCellGraphs.get(((x << 24) | (y << 16)) >>> 0);
+            if (g && graphIsWhole(g)) out.push(g);
+          }
+          return out;
+        },
         route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
