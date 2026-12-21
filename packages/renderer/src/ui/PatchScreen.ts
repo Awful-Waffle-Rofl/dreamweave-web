@@ -45,6 +45,7 @@ import { ACFont } from '@ac/dat-parser/file-types/ACFont.js';
 import { SoundTable } from '@ac/dat-parser/file-types/SoundTable.js';
 import type { DatFileSubset, RangeFetcher } from '@ac/dat-parser';
 import type { ACFontRenderer } from './ACFontRenderer.js';
+import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { OUTLINE_NEIGHBOUR_OFFSETS } from './ACFontRenderer.js';
 import { attachPreworldScale, PREWORLD_WIDTH, PREWORLD_HEIGHT } from './PreworldScale.js';
 import { descRef } from './DatTextStyle.js';
@@ -420,7 +421,10 @@ export class StreamedPatchFeed {
 }
 
 /** The part of ACFontRenderer the splash draws with (a fake stands in under test). */
-export type PatchFont = Pick<ACFontRenderer, 'isReady' | 'renderTextToCanvas' | 'outlinePadding'>;
+export type PatchFont = Pick<ACFontRenderer, 'isReady' | 'renderTextToCanvas' | 'outlinePadding'> & {
+  /** Present on a VectorFontRenderer (true while it draws with real fonts); a plain ACFontRenderer has none. */
+  readonly vectorActive?: boolean;
+};
 
 const cssOf = (argb: number): string => '#' + ((argb >>> 0) & 0xffffff).toString(16).padStart(6, '0');
 
@@ -437,10 +441,15 @@ export function renderPatchText(
   const outline = outlineArgb !== undefined ? cssOf(outlineArgb) : undefined;
   let el: HTMLElement;
   if (font?.isReady) {
-    const canvas = font.renderTextToCanvas(text, color, dpr, outline);
+    // A vector renderer (one that has `vectorActive`, whether or not its faces are ready yet) sizes its own backing store
+    // to devicePixelRatio, and redraws the canvas in place when its faces load, so it is asked for scale 1 (a dpr scale
+    // would count the ratio twice, in the redraw) and read through its CSS size; a bitmap renderer is scaled and shown at logical size.
+    const vector = 'vectorActive' in font;
+    const canvas = font.renderTextToCanvas(text, color, vector ? 1 : dpr, outline);
+    const css = vector ? textCanvasCssSize(canvas) : { width: canvas.width / dpr, height: canvas.height / dpr };
     Object.assign(canvas.style, {
       display: 'block',
-      width: `${canvas.width / dpr}px`, height: `${canvas.height / dpr}px`,
+      width: `${css.width}px`, height: `${css.height}px`,
     });
     if (outline) {
       const pad = font.outlinePadding;

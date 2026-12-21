@@ -289,7 +289,7 @@ describe('VectorFontRenderer canvases', () => {
 });
 
 describe('VectorFontRenderer redraw', () => {
-  it('a dpr change redraws a connected canvas in place and drops a detached one, then fires onHeal', () => {
+  it('a dpr change redraws a connected canvas and a detached one in place (both still remembered), then fires onHeal', () => {
     const f = fakeEnv({ dpr: 1 });
     const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
     const attached = r.renderTextToCanvas('AAA', '#ff0000');
@@ -322,19 +322,25 @@ describe('VectorFontRenderer redraw', () => {
       ['A', 0, 1, '#ff0000'], ['A', 9, 1, '#ff0000'], ['A', 18, 1, '#ff0000'],      // first draw, dpr 1
       ['A', 0, 2, '#ff0000'], ['A', 9, 2, '#ff0000'], ['A', 18, 2, '#ff0000'],      // redraw, dpr 2
     ]);
-    // detached and removed canvases are left alone and forgotten
-    expect(detached.width).toBe(27);
-    expect(removed.width).toBe(27);
-    expect(ctxOf(detached).of('fillText')).toHaveLength(3);
-    expect(r.trackedCanvasCount).toBe(1);
+    // detached and removed canvases are drawn too (a hidden panel shows the right look when it comes back) and stay remembered
+    expect([detached.width, detached.height]).toEqual([54, 32]);
+    expect([removed.width, removed.height]).toEqual([54, 32]);
+    expect(detached.dataset.dwVtext).toBe('1');
+    expect(ctxOf(detached).of('fillText')).toHaveLength(6);
+    expect(ctxOf(removed).of('fillText').slice(-3).map((o) => [o.args[0], o.matrix.a, o.fillStyle])).toEqual([
+      ['A', 2, '#0000ff'], ['A', 2, '#0000ff'], ['A', 2, '#0000ff'],
+    ]);
+    expect(r.trackedCanvasCount).toBe(3);
     expect(heals).toBe(1);
 
-    // a canvas that leaves the page is dropped by the next change
+    // a canvas that leaves the page keeps being redrawn: it is already at the new ratio when it is put back
     attached.remove();
     f.setDpr(3);
-    expect(attached.width).toBe(54);
-    expect(r.trackedCanvasCount).toBe(0);
+    expect(attached.width).toBe(81);
+    expect(r.trackedCanvasCount).toBe(3);
     expect(heals).toBe(2);
+    document.body.append(removed);                         // a cached panel put back on the page
+    expect([removed.width, removed.height]).toEqual([81, 48]);
   });
 
   it('redraws a wrapped, multi-run canvas in place with the layout it was first made from', () => {
@@ -472,9 +478,9 @@ describe('VectorFontRenderer keeps the retail layout (it overrides rasterisation
   it('overrides none of the layout or metric methods', () => {
     const own = Object.getOwnPropertyNames(VectorFontRenderer.prototype).sort();
     expect(own).toEqual([
-      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'isReady', 'needsRebuild', 'plan', 'prewarmTint', 'redrawAll',
-      'renderTextToCanvas', 'renderToCanvas', 'renderWrappedRunsToCanvasWithLayout', 'track', 'trackedCanvasCount',
-      'vectorActive', 'vectorFamily',
+      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'initSpritesheet', 'isReady', 'needsRebuild', 'plan', 'prepareCanvas',
+      'prewarmTint', 'redrawAll', 'renderTextToCanvas', 'renderToCanvas', 'renderWrappedRunsToCanvasWithLayout', 'retryBitmapRedraw',
+      'sizeForVector', 'track', 'trackedCanvasCount', 'vectorActive', 'vectorFamily',
     ]);
     for (const layoutMethod of ['layoutText', 'measureText', 'wrapText', 'wrapLines', 'layoutWrappedRuns', 'measureWrappedText', 'getChar',
       'lineHeight', 'outlinePadding', 'outlineGlyphRects', 'renderWrappedTextToCanvas', 'renderWrappedRunsToCanvas']) {
@@ -856,7 +862,8 @@ describe('VectorFontRenderer: redraw bookkeeping', () => {
     const attached = held.filter((c) => c.isConnected);
     expect(attached).toHaveLength(67);
     expect(attached.every((c) => c.width === 32)).toBe(true);
-    expect(r.trackedCanvasCount).toBe(67);   // the detached ones are dropped by the redraw, not by the sweep
+    expect(r.trackedCanvasCount).toBe(200);  // the detached ones are drawn and kept too
+    expect(held.every((c) => c.width === 32)).toBe(true);
   });
 
   it('a wrapped canvas at a caller scale other than 1 replays with the same layout and a transform that composes', () => {

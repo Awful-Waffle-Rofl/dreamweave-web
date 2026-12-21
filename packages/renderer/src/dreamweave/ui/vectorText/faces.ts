@@ -4,7 +4,7 @@
  * In-game text is drawn from 0x40 Font objects in client_portal.dat (ACFont). Those are bitmaps and blur under
  * zoom. A later change draws the same text with browser fonts; this file is only the data that change needs:
  * the dat font -> family table, the CSS stack per family, and the loader for the bundled fallback faces.
- * Nothing calls it yet.
+ * VectorFontRenderer (via makeFontRenderer) is its caller.
  *
  * Owner decision (2026-12-20): system fonts first, bundled open-licence fallback. The bitmaps were made from
  * Windows faces (Palatino Linotype, Tahoma, Courier New, Arial, Times New Roman, Gulim), so each stack names

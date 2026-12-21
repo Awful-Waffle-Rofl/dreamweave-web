@@ -253,14 +253,14 @@ export function installChatCopyHandler(doc: Document): void {
 const nativeCtx = new WeakMap<Document, CanvasRenderingContext2D | null>();
 
 /** Width of `text` in the layer's native font at `fontPx`; a per-char estimate when no 2D context exists. */
-function nativeWidth(doc: Document, text: string, fontPx: number): number {
+export function nativeWidth(doc: Document, text: string, fontPx: number, family: string = FONT_FAMILY): number {
   let ctx = nativeCtx.get(doc);
   if (ctx === undefined) {
     try { ctx = doc.createElement('canvas').getContext('2d'); } catch { ctx = null; }
     nativeCtx.set(doc, ctx ?? null);
   }
   if (ctx && typeof ctx.measureText === 'function') {
-    ctx.font = `${fontPx}px ${FONT_FAMILY}`;
+    ctx.font = `${fontPx}px ${family}`;
     const w = ctx.measureText(text).width;
     if (w > 0) return w;
   }
@@ -276,6 +276,12 @@ export interface WrapChatRunOptions {
   name?: NameRange | null;
   /** A plain click on the name (no text selected); `from` is the clicked span, to find the log it sits in. */
   onName?: (name: string, from: HTMLElement) => void;
+  /**
+   * The CSS font-family stack of the face the run was drawn with (the vector renderer's; vectorText/makeFontRenderer.ts
+   * `selectionFontFamily`), so each span is measured and laid out in that face and its `scaleX` stays near 1.
+   * Absent for bitmap text: the stylesheet's default family.
+   */
+  fontFamily?: string;
   /** Test seam: native text width (default: a shared 2D context). */
   measureNative?: (text: string, fontPx: number) => number;
 }
@@ -311,7 +317,7 @@ export function wrapChatRun(canvas: HTMLElement, o: WrapChatRunOptions): HTMLEle
   layer.style.height = layerCss.height;
   const lineH = o.metrics.lineHeight * o.scale;
   const fontPx = Math.max(6, Math.round(lineH * 0.8));
-  const measure = o.measureNative ?? ((t: string, px: number) => nativeWidth(doc, t, px));
+  const measure = o.measureNative ?? ((t: string, px: number) => nativeWidth(doc, t, px, o.fontFamily));
   for (const line of layoutChatRun(o.text, o.metrics, o.scale, o.wrapWidth, nameRange)) {
     for (const p of line.pieces) {
       const span = doc.createElement('span');
@@ -327,6 +333,7 @@ export function wrapChatRun(canvas: HTMLElement, o: WrapChatRunOptions): HTMLEle
         fontSize: `${fontPx}px`,
         transform: `scaleX(${k})`,
       });
+      if (o.fontFamily) span.style.fontFamily = o.fontFamily;
       if (p.name && o.onName) {
         const name = o.text.slice(nameRange!.start, nameRange!.end); // the whole name, even when it wrapped across lines
         span.addEventListener('click', (e: Event) => {

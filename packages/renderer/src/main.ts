@@ -417,7 +417,8 @@ import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { reportInventorySaveFailed, noteWeenieErrorForQuickMove } from './dreamweave/input/quickMoveHooks.js';
-import { ACFontRenderer } from './ui/ACFontRenderer.js';
+import type { ACFontRenderer } from './ui/ACFontRenderer.js';
+import { makeFontRenderer } from './dreamweave/ui/vectorText/makeFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
 import { RadarDotFeed, RadarVisibility, selectBlipColor, RADAR_RGBA_DEFAULT, radarIsIndoors, radarRangeFor, radarHeadingRadians, type RadarFeedContext } from './ui/RadarBlips.js';
@@ -941,7 +942,9 @@ function initDatSplash(texMgr: TextureManager, portalDb?: DatFileSource) {
         const fontData = portalDb.getFileData(did);
         if (fontData) {
           const font = ACFont.read(new DatReader(fontData));
-          const renderer = new ACFontRenderer(font);
+          // Sharp text from the first screen: bitmap until the faces settle, then redrawn in place (the setting applies).
+          // renderPatchText asks a vector font for scale 1 and sizes it by its CSS size.
+          const renderer = makeFontRenderer(font);
           if (font.foregroundSurfaceDataId) {
             const rgba = texMgr.getIconRGBA(font.foregroundSurfaceDataId);
             if (rgba) renderer.initSpritesheet(rgba.width, rgba.height, rgba.data);

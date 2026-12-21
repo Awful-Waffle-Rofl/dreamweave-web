@@ -13,18 +13,20 @@
  *  - A canvas this renderer produced is remembered (weakly) with a replay of the call that made it. When the
  *    device pixel ratio changes, or the bundled faces finish loading, every still-attached canvas is drawn again
  *    IN PLACE (same element), and the onHeal listeners fire so label and chat paths repaint.
- *  - Until the faces have loaded, or for a font with no known family, text takes the bitmap path unchanged.
+ *  - Until the faces have loaded, for a font with no known family, or when the player's text setting asks for the
+ *    bitmap (Classic, or Auto at ratio 1: textMode.ts), text takes the bitmap path unchanged. A change of that
+ *    setting redraws the remembered canvases in place, either way, and fires onHeal.
  *
- * Nothing constructs this yet: makeFontRenderer.ts is the factory a later change calls.
+ * makeFontRenderer.ts is the factory the game builds its font renderers through.
  */
 import type { ACFont } from '@ac/dat-parser/file-types/ACFont.js';
 import { ACFontRenderer, type TextLayout, type WrappedRun, type WrappedRunsLayout } from '../../../ui/ACFontRenderer.js';
-import { DW_CSS_H, DW_CSS_W } from './canvasCss.js';
+import { DW_CSS_H, DW_CSS_W, DW_PIX, DW_VTEXT } from './canvasCss.js';
 import { browserVectorTextEnv, type VectorTextEnv } from './env.js';
 import { FAMILY_CSS_STACK, familyForFont, type VectorFamily } from './faces.js';
+import { textModeStore, type TextModeSource } from './textMode.js';
 
-/** Marks a canvas this renderer sized to devicePixelRatio (`data-dw-vtext`). */
-export const DW_VTEXT = 'dwVtext';
+export { DW_VTEXT };
 
 /**
  * The text the font size is calibrated on: every letter of both cases and the digits, once each, no spaces
@@ -90,6 +92,23 @@ export function backingSize(cssW: number, cssH: number, dpr: number): { width: n
 
 type Replay = (canvas: HTMLCanvasElement) => void;
 
+/** Run every unsubscribe in `offs` once and empty it (the cleanup for a renderer that was dropped without dispose()). */
+export function releaseWatchers(offs: Array<() => void>): void {
+  for (const off of offs.splice(0)) {
+    try { off(); } catch { /* an unsubscribe must not stop the others */ }
+  }
+}
+
+/**
+ * A renderer nobody disposes (the streaming-miss path hands one out for a single use) is collected some time after
+ * it is dropped; this unhooks its dpr, face and setting listeners then, instead of at the next event that finds its weak
+ * reference empty. The held value is the unsubscribe list, which never refers back to the renderer.
+ */
+export const watcherRegistry: { register(target: object, held: Array<() => void>): void } | null =
+  typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry<Array<() => void>>(releaseWatchers)
+    : null;
+
 export class VectorFontRenderer extends ACFontRenderer {
   private readonly dat: ACFont;
   private readonly env: VectorTextEnv;
@@ -105,26 +124,61 @@ export class VectorFontRenderer extends ACFontRenderer {
   private readonly replays = new WeakMap<HTMLCanvasElement, Replay>();
   private sweepAt = 64;
   private readonly unwatch: Array<() => void> = [];
+  private readonly mode: TextModeSource;
+  /** The canvases last drawn were vector ones: a change that ends the plan still has them to redraw as bitmap. */
+  private vectorDrawn = false;
 
-  constructor(font: ACFont, env: VectorTextEnv = browserVectorTextEnv()) {
+  constructor(font: ACFont, env: VectorTextEnv = browserVectorTextEnv(), mode: TextModeSource = textModeStore()) {
     super(font);
     this.dat = font;
     this.env = env;
+    this.mode = mode;
     this.family = familyForFont(font.id, font);
     if (this.family) {
       // Weak, so a renderer nobody holds can go; the env (one per page) outlives every renderer.
       const self = new WeakRef(this);
-      const offs: Array<() => void> = [];
+      const offs = this.unwatch;
       const guard = (run: (r: VectorFontRenderer) => void) => (): void => {
         const r = self.deref();
         if (r) run(r); else for (const off of offs) off();
       };
       // With no plan (faces not settled, or a calibration that failed) every canvas is a bitmap one: nothing to redraw.
-      const redrawIfVector = (r: VectorFontRenderer): void => { if (r.plan()) r.redrawAll(); };
-      offs.push(env.watchDpr(guard(redrawIfVector)));
-      offs.push(env.watchFaces(guard(redrawIfVector)));
-      this.unwatch.push(...offs);
+      // The one exception is the setting taking vector text away (Classic, or Auto back at ratio 1): the vector canvases
+      // it leaves behind are drawn again from the bitmap.
+      const redrawIfChanged = (r: VectorFontRenderer): void => {
+        if (r.plan() || (r.vectorDrawn && !mode.vectorWanted(env.dpr()))) r.redrawAll();
+      };
+      // The bundled faces are fetched only once the setting wants vector text (Classic never downloads them).
+      let facesWatched = false;
+      const watchFacesIfWanted = (): void => {
+        if (facesWatched || !mode.vectorWanted(env.dpr())) return;
+        facesWatched = true;
+        offs.push(env.watchFaces(guard(redrawIfChanged)));
+      };
+      offs.push(env.watchDpr(guard((r) => { watchFacesIfWanted(); redrawIfChanged(r); })));
+      offs.push(mode.watch(guard((r) => { watchFacesIfWanted(); redrawIfChanged(r); })));
+      watchFacesIfWanted();
+      watcherRegistry?.register(this, offs);
+      // A heal of the glyph sheet (or a sheet loading at last) lets a Classic redraw that had to wait go ahead. The
+      // block keeps `this` out of this constructor's closure context: the guard closures above share that context and
+      // the env holds them, so an arrow that captured `this` here would keep every renderer alive for good. `self` is
+      // the weak reference made above (the listener list is the renderer's own, so it dies with it).
+      this.onHeal(() => self.deref()?.retryBitmapRedraw());
     }
+  }
+
+  /** A redraw to bitmap text was held back because the glyph sheet was not usable yet (see redrawAll). */
+  private bitmapRedrawWaiting = false;
+
+  private retryBitmapRedraw(): void {
+    if (!this.bitmapRedrawWaiting || this.plan()) return;
+    this.redrawAll();
+  }
+
+  /** The glyph sheet arriving can end a held-back redraw to bitmap. */
+  override initSpritesheet(width: number, height: number, rgbaData: Uint8Array): void {
+    super.initSpritesheet(width, height, rgbaData);
+    this.retryBitmapRedraw();
   }
 
   /** Stop listening for dpr and face changes (a renderer that is dropped does this on its own when collected). */
@@ -145,6 +199,7 @@ export class VectorFontRenderer extends ACFontRenderer {
    * face that lands after the wait gave up on it (a new epoch) makes the old measure stale, so it is made again.
    */
   private plan(): Plan | null {
+    if (!this.family || !this.mode.vectorWanted(this.env.dpr())) return null;
     const epoch = this.env.facesEpoch();
     if (epoch !== this.planEpoch) {
       this.planEpoch = epoch;
@@ -152,7 +207,7 @@ export class VectorFontRenderer extends ACFontRenderer {
       this.planTried = false;
     }
     if (this.plan_) return this.plan_;
-    if (!this.family || this.planTried || !this.env.facesReady()) return null;
+    if (this.planTried || !this.env.facesReady()) return null;
     this.planTried = true;
     const stack = FAMILY_CSS_STACK[this.family];
     let dat = 0;
@@ -204,19 +259,60 @@ export class VectorFontRenderer extends ACFontRenderer {
       delete reuse.dataset[DW_CSS_W];
       delete reuse.dataset[DW_CSS_H];
       delete reuse.dataset[DW_VTEXT];
+      if (reuse.dataset[DW_PIX] === '1') reuse.style.imageRendering = 'pixelated';
       return reuse;
     }
-    const canvas = reuse ?? this.env.createCanvas();
+    return this.sizeForVector(reuse ?? this.env.createCanvas(), cw, ch);
+  }
+
+  /** Give `canvas` a ceil(css * dpr) backing store, its CSS-size stamps and a transform that maps CSS px onto it. */
+  private sizeForVector(canvas: HTMLCanvasElement, cw: number, ch: number): HTMLCanvasElement {
     const { width: bw, height: bh } = backingSize(cw, ch, this.env.dpr());
     canvas.width = bw;   // also clears the bitmap and resets the context's transform
     canvas.height = bh;
     canvas.dataset[DW_CSS_W] = String(cw);
     canvas.dataset[DW_CSS_H] = String(ch);
     canvas.dataset[DW_VTEXT] = '1';
+    this.vectorDrawn = true;
+    // A consumer that set `pixelated` on it wants it back whenever the canvas holds bitmap text again.
+    if (canvas.style.imageRendering === 'pixelated') canvas.dataset[DW_PIX] = '1';
+    if (canvas.dataset[DW_PIX] === '1') canvas.style.imageRendering = 'auto';
     canvas.style.width = `${cw}px`;
     canvas.style.height = `${ch}px`;
     canvas.getContext('2d')?.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
     return canvas;
+  }
+
+  /**
+   * Make a canvas the caller owns (a HUD readout drawn with renderToCanvas, which no createTextCanvas made) ready for
+   * `cssW` x `cssH` CSS px of text: on the vector path its backing store is ceil(css * dpr) with the CSS-px transform
+   * set, and `renderToCanvas` then draws sharp; on the bitmap path it is css px, as such a canvas always was. The
+   * canvas is cleared, except that a bitmap canvas already this size is left for its owner to clear. Not remembered for an in-place redraw: its owner draws it again on a heal.
+   */
+  prepareCanvas(canvas: HTMLCanvasElement, cssW: number, cssH: number): void {
+    const cw = Math.max(1, Math.ceil(cssW));
+    const ch = Math.max(1, Math.ceil(cssH));
+    if (this.plan()) {
+      // Drawn again every update (an FPS line): when it already has this size, clear it instead of resetting the backing store.
+      const { width: bw, height: bh } = backingSize(cw, ch, this.env.dpr());
+      const ctx = canvas.getContext('2d');
+      if (ctx && canvas.dataset[DW_VTEXT] === '1' && canvas.width === bw && canvas.height === bh
+        && canvas.dataset[DW_CSS_W] === String(cw) && canvas.dataset[DW_CSS_H] === String(ch)) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, bw, bh);
+        ctx.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
+        return;
+      }
+      this.sizeForVector(canvas, cw, ch);
+      return;
+    }
+    if (canvas.dataset[DW_VTEXT] !== '1' && canvas.width === cw && canvas.height === ch) return;   // a bitmap canvas of this size: the owner clears it
+    canvas.width = cw;
+    canvas.height = ch;
+    delete canvas.dataset[DW_CSS_W];
+    delete canvas.dataset[DW_CSS_H];
+    delete canvas.dataset[DW_VTEXT];
+    if (canvas.dataset[DW_PIX] === '1') canvas.style.imageRendering = 'pixelated';
   }
 
   /**
@@ -325,15 +421,26 @@ export class VectorFontRenderer extends ACFontRenderer {
   get trackedCanvasCount(): number { return this.tracked.filter((r) => r.deref() !== undefined).length; }
 
   /**
-   * Draw every remembered canvas that is still attached again, in place; forget the collected and the detached;
-   * then tell the onHeal listeners so label and chat paths that built their own pictures repaint.
+   * Draw every remembered canvas again, in place, attached or not; then tell the onHeal listeners so label and chat
+   * paths that built their own pictures repaint. A detached canvas that is still alive (a hidden or cached panel's) is
+   * drawn too, so it shows the right look when it is put back; these events are rare. Only a collected canvas is
+   * forgotten.
+   *
+   * When the setting has taken vector text away but the bitmap glyph sheet is not usable yet (blank or still loading),
+   * nothing is redrawn and nothing is cleared: the vector pixels stay on screen until the sheet heals or arrives,
+   * which runs this again.
    */
   redrawAll(): void {
+    if (!this.plan() && !super.isReady) {
+      this.bitmapRedrawWaiting = true;
+      return;
+    }
+    this.bitmapRedrawWaiting = false;
     const before = this.tracked;
     this.tracked = [];
     for (const ref of before) {
       const canvas = ref.deref();
-      if (!canvas || !canvas.isConnected) continue;
+      if (!canvas) continue;
       const replay = this.replays.get(canvas);
       if (!replay) continue;
       this.tracked.push(ref);
@@ -345,6 +452,7 @@ export class VectorFontRenderer extends ACFontRenderer {
         this.reuse = null;
       }
     }
+    this.vectorDrawn = this.plan() !== null;
     this.fireHeal();
   }
 }

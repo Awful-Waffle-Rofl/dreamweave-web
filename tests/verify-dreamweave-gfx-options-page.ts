@@ -7,6 +7,7 @@ import { mountGameUI, stubLayoutRender, type GameUIFixture } from './_harness/ga
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { configString } from '../packages/renderer/src/ui/OptionsStrings.js';
+import { TEXT_MODE_HINT, TEXT_MODE_STORAGE_KEY, textModeStore } from '../packages/renderer/src/dreamweave/ui/vectorText/textMode.js';
 
 const gate = vi.hoisted(() => ({ open: true }));
 vi.mock('../packages/renderer/src/dreamweave/gfx/GfxSettings.js', async (importOriginal) => {
@@ -54,8 +55,32 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     H.ui.showOptionsConfigPage(false);
     expect(H.ui.optionsPanelPage).toBe('config');
     expect(hasTiers()).toBe(false);
+    expect(H.ui.optionsPanel?.querySelector('[data-dw-text-modes]')).toBeNull();   // the Text row belongs to the DreamWeave layout
     H.ui.toggleOptionsPanel();
     expect(H.ui.optionsPanelPage).toBeNull();
+  });
+  it('gate open: one Text: Sharp / Classic / Auto row sits after the tier rows, lit on Sharp, and a click stores the choice', () => {
+    gate.open = true;
+    H.ui.showOptionsConfigPage(false);
+    const panel = H.ui.optionsPanel!;
+    const groups = panel.querySelectorAll('[data-dw-text-modes]');
+    expect(groups).toHaveLength(1);
+    const group = groups[0] as HTMLElement;
+    const before = (a: Node, b: Node): boolean => !!(a.compareDocumentPosition(b) & 4);
+    expect(before(panel.querySelector('[data-dw-gfx-tiers]')!, group)).toBe(true);
+    expect(before(panel.querySelector('[data-option-key="landscapeTextureDetail"]')!, group)).toBe(true);
+    expect(group.closest('.dw-text-mode-wrap')?.textContent).toContain(TEXT_MODE_HINT);
+    const btn = (m: string) => group.querySelector(`button[data-text-mode="${m}"]`) as HTMLButtonElement;
+    expect(btn('sharp').getAttribute('aria-pressed')).toBe('true');
+    try {
+      btn('classic').click();
+      expect(textModeStore().get()).toBe('classic');
+      expect(H.win.localStorage.getItem(TEXT_MODE_STORAGE_KEY)).toBe('classic');
+      expect(btn('classic').getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      textModeStore().set('sharp');
+    }
+    H.ui.toggleOptionsPanel();
   });
   it('gate open: the tier buttons show', () => {
     gate.open = true;

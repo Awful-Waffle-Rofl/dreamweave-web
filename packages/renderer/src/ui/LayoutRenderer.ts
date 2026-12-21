@@ -25,7 +25,8 @@ import { calcJustification } from './UIElementTextLayout.js';
 import { ZLayer, zLayer } from './ZIndexRegistry.js';
 import { applyRetailPaintOrder, applyOwnedObjectLayers } from './LayoutPaintOrder.js';
 import { cursorCSS, setElementCursor } from './GlobalCursor.js';
-import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { applyTextImageRendering, textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { vectorUiTextAvailable } from '../dreamweave/edition.js';
 export { retailPaintOrder, applyRetailPaintOrder } from './LayoutPaintOrder.js';
 
 /**
@@ -479,11 +480,30 @@ export class LayoutRenderer {
   /** The UI font renderer labels draw with (null before GameUI hands it over). */
   get uiFontRenderer(): ACFontRenderer | null { return this.fontRenderer; }
 
-  /** Repaint every label when `renderer` heals (a blank or lost glyph sheet rebuilt). Once per renderer. */
+  /** Repaint every label when `renderer` heals (a blank or lost glyph sheet rebuilt, a ratio or text setting change). Once per renderer. */
   private watchHeal(renderer: ACFontRenderer | null): void {
     if (!renderer || this.healWatched.has(renderer) || typeof renderer.onHeal !== 'function') return;
     this.healWatched.add(renderer);
-    renderer.onHeal(() => this.repaintAllLabels());
+    renderer.onHeal(() => this.queueHealRepaint());
+  }
+
+  /** A heal repaint is waiting for the end of the current task (see queueHealRepaint). */
+  private healRepaintQueued = false;
+
+  /**
+   * One repaint per event, however many renderers heal in it: a change of devicePixelRatio or of the text setting
+   * heals every font renderer the page has, one after the other in the same task, and a repaint each would redraw
+   * every label that many times. The first heal queues one repaint for the end of the task; the rest find it queued.
+   * (A label repaint draws with each renderer as it is now, so one repaint after the last heal covers all of them.)
+   */
+  private queueHealRepaint(): void {
+    // Upstream keeps the synchronous repaint it always had: only the DreamWeave edition, where one ratio or setting
+    // event heals every renderer at once, defers.
+    if (!vectorUiTextAvailable()) { this.repaintAllLabels(); return; }
+    if (this.healRepaintQueued) return;
+    this.healRepaintQueued = true;
+    const run = (): void => { this.healRepaintQueued = false; this.repaintAllLabels(); };
+    if (typeof queueMicrotask === 'function') queueMicrotask(run); else void Promise.resolve().then(run);
   }
 
   /**
@@ -1931,7 +1951,7 @@ export class LayoutRenderer {
         : fontRenderer.renderTextToCanvas(text, color, 1, outlineColor);
       if (text !== fullText) canvas.dataset.acFullText = fullText;
       canvas.dataset.acFont = drawnFont.toString(16);
-      canvas.style.imageRendering = 'pixelated';
+      applyTextImageRendering(canvas);
       const cssSize = textCanvasCssSize(canvas);
       canvas.style.width = `${cssSize.width}px`;
       canvas.style.height = `${cssSize.height}px`;
