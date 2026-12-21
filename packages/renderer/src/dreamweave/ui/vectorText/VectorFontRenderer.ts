@@ -63,24 +63,29 @@ interface Drawn { ch: string; pen: number }
 export const MAX_BACKING_SIDE = 16384;
 
 /**
- * The most backing pixels one text canvas may hold: a quarter of the 16384 x 16384 the biggest browsers allow, 67 M
- * pixels (256 MB of RGBA). No text label comes near it; it stops a huge wrapped text at a high ratio from asking for
- * a canvas the browser would drop. (Safari on a phone allows far less, about 16.7 M, and is not guarded here.)
+ * The most backing pixels one text canvas may hold: 4096 x 4096 = 16.7 M, the limit of iOS Safari, which silently
+ * draws nothing on a canvas over it (desktop browsers allow far more, so this is the binding one). No text label
+ * comes near it; it stops a huge wrapped text at a high ratio from asking for a canvas that would come out blank.
  */
-export const MAX_BACKING_AREA = (MAX_BACKING_SIDE * MAX_BACKING_SIDE) / 4;
+export const MAX_BACKING_AREA = 4096 * 4096;
 
 /**
  * The backing store for a `cssW` x `cssH` canvas at `dpr`: ceil(css * dpr) per axis, unless that passes
  * MAX_BACKING_SIDE or MAX_BACKING_AREA, in which case the ratio itself is lowered (the same on both axes, so text is
- * not squashed) until it fits. The canvas is still shown at its CSS size, just less sharp.
+ * not squashed) until it fits. Where the area is what limits it, each side is floored instead of ceiled so that
+ * width * height <= MAX_BACKING_AREA exactly; the caller's backing/css transform absorbs the difference. The canvas
+ * is still shown at its CSS size, just less sharp.
  */
 export function backingSize(cssW: number, cssH: number, dpr: number): { width: number; height: number } {
   let k = dpr;
   k = Math.min(k, MAX_BACKING_SIDE / cssW, MAX_BACKING_SIDE / cssH, Math.sqrt(MAX_BACKING_AREA / (cssW * cssH)));
-  return {
-    width: Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssW * k))),
-    height: Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssH * k))),
-  };
+  let width = Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssW * k)));
+  let height = Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssH * k)));
+  if (width * height > MAX_BACKING_AREA) {
+    width = Math.max(1, Math.floor(cssW * k));
+    height = Math.max(1, Math.floor(cssH * k));
+  }
+  return { width, height };
 }
 
 type Replay = (canvas: HTMLCanvasElement) => void;

@@ -382,8 +382,10 @@ describe('VectorFontRenderer redraw', () => {
     const f = fakeEnv();
     const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
     expect(f.dprWatchers()).toBe(1);
+    expect(f.faceWatchers()).toBe(1);
     r.dispose();
     expect(f.dprWatchers()).toBe(0);
+    expect(f.faceWatchers()).toBe(0);
   });
 });
 
@@ -784,9 +786,14 @@ describe('backingSize', () => {
   it('lowers the ratio past the area limit', () => {
     const { width, height } = backingSize(8000, 8000, 5);   // 40000 x 40000 asked
     expect(width).toBeLessThanOrEqual(MAX_BACKING_SIDE);
-    expect(width * height).toBeLessThanOrEqual(MAX_BACKING_AREA * 1.001);
+    expect(width * height).toBeLessThanOrEqual(MAX_BACKING_AREA);   // exactly: floored where the area limits it
     expect(width * height).toBeGreaterThan(MAX_BACKING_AREA * 0.99);
     expect(width).toBe(height);
+    // odd sizes, where a ceil on each side would pass the cap
+    for (const [w, h, d] of [[7999, 8001, 5], [6000, 11111, 3], [5000, 5000, 2], [4097, 4095, 1.5]]) {
+      const b = backingSize(w, h, d);
+      expect(b.width * b.height, `${w}x${h}@${d}`).toBeLessThanOrEqual(MAX_BACKING_AREA);
+    }
   });
 
   it('never goes below one pixel', () => {
@@ -802,7 +809,7 @@ describe('VectorFontRenderer: a huge canvas at a high ratio', () => {
     const css = textCanvasCssSize(canvas);
     expect(css.height).toBeGreaterThan(60000);
     expect(canvas.height).toBeLessThanOrEqual(MAX_BACKING_SIDE);
-    expect(canvas.width * canvas.height).toBeLessThanOrEqual(MAX_BACKING_AREA * 1.001);
+    expect(canvas.width * canvas.height).toBeLessThanOrEqual(MAX_BACKING_AREA);
     expect(canvas.style.height).toBe(`${css.height}px`);
     const m = ctxOf(canvas).setTransformCalls[0];
     expect(m.a).toBeCloseTo(canvas.width / css.width, 12);
