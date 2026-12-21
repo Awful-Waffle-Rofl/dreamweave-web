@@ -159,17 +159,26 @@ describe('a guide that names no source leaves the choice to the playbook history
 
 describe('a step pinned on a container that holds the item takes from it', () => {
   // LordMhoire `key`: the key has many corpse-drop rows and is generated INSIDE the chest (where 8); the guide pins the chest.
+  const CHEST_KEY = 43033;
+  const GEN = 43040;
   const keyItems = (): Record<string, ItemSource[]> => ({ [String(KEY)]: [create(BOSS, 9), create(OTHER, 9), { kind: 'generated', source: CHEST, where: 8 }] });
   const takes = (s: PlannedStep): Array<{ container: number; item: number }> => s.actions.flatMap((a) => (a.kind === 'takeFrom' ? [{ container: a.container.wcid, item: a.item.wcid }] : []));
-  const withChest = (g: Guide[], items = keyItems()): Playbook => ({ ...pbOf(g, items), containers: { [String(CHEST)]: { locked: true, resistLockpick: 9999, keys: [43033] } } });
+  /** The chest is locked with `CHEST_KEY`; by default the key is a drop of DEAD_DROPPER (a route), `keySources` replaces its rows. */
+  const withChest = (g: Guide[], items = keyItems(), keySources: ItemSource[] | null = [create(DEAD_DROPPER, 9)]): Playbook => {
+    const pb = pbOf(g, items);
+    if (keySources !== null) pb.items![String(CHEST_KEY)] = keySources;
+    pb.weenies![String(GEN)] = { type: 1, name: 'Ground generator' };
+    return { ...pb, containers: { [String(CHEST)]: { locked: true, resistLockpick: 9999, keys: [CHEST_KEY] } } };
+  };
+  const gapOf = (s: PlannedStep): string => s.note ?? '';
 
-  it('a container pin plus corpse-drop history: take from the container, no kill', () => {
+  it('a container pin plus corpse-drop history: take from the container, no kill of the item', () => {
     const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: CHEST } })]);
     const s = planStep(withChest([g]), 'item');
     expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
-    expect(kills(s)).toEqual([]);
+    expect(kills(s).filter((k) => k.item === KEY)).toEqual([]);
     const a = s.actions.find((x) => x.kind === 'takeFrom');
-    expect(a !== undefined && a.kind === 'takeFrom' ? a.lock?.keys : null).toEqual([43033]);
+    expect(a !== undefined && a.kind === 'takeFrom' ? a.lock?.keys : null).toEqual([CHEST_KEY]);
   });
 
   it('the container pin sits on a wrapped through-step: still a take', () => {
@@ -177,10 +186,16 @@ describe('a step pinned on a container that holds the item takes from it', () =>
     const outer = guideOf('G', [step('item', { hasItem: KEY }, { guide: { id: 'Key', through: 'key' } })]);
     const s = planStep(withChest([outer, inner]), 'item');
     expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
-    expect(kills(s)).toEqual([]);
   });
 
-  it('a pinned wcid that is not a holder of the item does not take: the history stays', () => {
+  it('a pinned wcid that is in the item sources but is not a container holder (a ground generator) does not take', () => {
+    const items = { [String(KEY)]: [...keyItems()[String(KEY)], { kind: 'generated', source: GEN, where: 4 } as ItemSource] };
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: GEN } })]);
+    const s = planStep(withChest([g], items), 'item');
+    expect(takes(s)).toEqual([]);
+  });
+
+  it('a pinned wcid that is not in the item sources at all does not take: the history stays', () => {
     const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: OTHER_CHEST } })]);
     const s = planStep(withChest([g]), 'item');
     expect(takes(s)).toEqual([]);
@@ -198,5 +213,75 @@ describe('a step pinned on a container that holds the item takes from it', () =>
     const g = guideOf('G', [step('item', { hasItem: AXE }, { pin: { wcid: CHEST } })]);
     const s = planStep(withChest([g], { ...keyItems(), ...suntikItems() }), 'item');
     expect(takes(s)).toEqual([]);
+  });
+
+  it('the container pin beats a ground pickup of the same item (documented order: creature, container, ground)', () => {
+    const items = { [String(KEY)]: [...keyItems()[String(KEY)], placed('0x8493')] };
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: CHEST } })]);
+    const s = planStep(withChest([g], items), 'item');
+    expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+    expect(pickups(s).filter((w) => w === KEY)).toEqual([]);
+  });
+
+  it('the item pin on the ground still wins over a container that is NOT pinned (the container only counts when the step pins it)', () => {
+    const items = { [String(KEY)]: [{ kind: 'generated', source: CHEST, where: 8 } as ItemSource, placed('0x8493')] };
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: PIN })]);
+    const s = planStep(withChest([g], items), 'item');
+    expect(pickups(s)).toEqual([KEY]);
+    expect(takes(s)).toEqual([]);
+  });
+
+  describe('a locked container needs its key first', () => {
+    const g = (): Guide => guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: CHEST } })]);
+
+    it('the key is a corpse drop: the plan kills for the key, THEN takes', () => {
+      const s = planStep(withChest([g()]), 'item');
+      const kinds = s.actions.map((a) => (a.kind === 'fightLoot' ? `kill:${a.item}` : a.kind === 'takeFrom' ? `take:${a.item.wcid}` : null)).filter((x) => x !== null);
+      expect(kinds).toEqual([`kill:${CHEST_KEY}`, `take:${KEY}`]);
+      expect(s.mode).toBe('real');
+    });
+
+    it('the key is already held (an earlier step wants it): no key acquire, just the take', () => {
+      const early = step('k', { hasItem: CHEST_KEY });
+      const gd = guideOf('G', [early, step('item', { hasItem: KEY }, { pin: { wcid: CHEST } })]);
+      const p = planGuide(withChest([gd]), 'G', { strict: true });
+      const s = stepOf(p, 'item');
+      expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+      expect(kills(s)).toEqual([]);
+    });
+
+    it('the key has no source in the playbook: a gap that names the key and the container, no take planned', () => {
+      const s = planStep(withChest([g()], keyItems(), null), 'item');
+      expect(s.mode).toBe('gap');
+      expect(takes(s)).toEqual([]);
+      expect(gapOf(s)).toContain(`takeFrom ${CHEST}`);
+      expect(gapOf(s)).toContain(`key ${CHEST_KEY}`);
+    });
+
+    it('the key has only an unwalkable source (a recipe): a gap that names the key', () => {
+      const s = planStep(withChest([g()], keyItems(), [{ kind: 'recipe' } as ItemSource]), 'item');
+      expect(s.mode).toBe('gap');
+      expect(takes(s)).toEqual([]);
+      expect(gapOf(s)).toContain(`key ${CHEST_KEY}`);
+    });
+
+    it('a key that lies inside the same chest is a gap, not a loop', () => {
+      const s = planStep(withChest([g()], keyItems(), [{ kind: 'generated', source: CHEST, where: 8 }]), 'item');
+      expect(s.mode).toBe('gap');
+      expect(takes(s)).toEqual([]);
+    });
+
+    it('the unpinned generator-chest path keeps a key with no source as a setup give (plans that worked there do not change)', () => {
+      const gd = guideOf('G', [step('item', { hasItem: KEY })]);
+      const s = planStep(withChest([gd], { [String(KEY)]: [{ kind: 'generated', source: CHEST, where: 8 }] }, null), 'item');
+      expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+      expect(s.mode).toBe('real');
+    });
+
+    it('an unlocked container needs no key', () => {
+      const pb = withChest([g()], keyItems(), null);
+      pb.containers = { [String(CHEST)]: { locked: false } };
+      expect(takes(planStep(pb, 'item'))).toEqual([{ container: CHEST, item: KEY }]);
+    });
   });
 });
