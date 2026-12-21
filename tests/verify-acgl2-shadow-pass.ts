@@ -284,8 +284,9 @@ describe('acgl2 owns the near cascade map', () => {
   });
 
   it('F5: a 4096 framebuffer the driver calls incomplete falls back to 2048 once and latches it', () => {
-    let calls = 0;
-    const r = shadowRig({ framebufferStatus: () => (++calls === 1 ? 0 : 0x8cd5) });
+    let armed = false, calls = 0; // the rig's own set-up checks framebuffers too: only the map's allocations count
+    const r = shadowRig({ framebufferStatus: () => (armed && ++calls === 1 ? 0 : 0x8cd5) });
+    armed = true;
     r.a.beginFrame(frame([50, 50, -30]));
     const from = r.fake.log.length;
     expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
