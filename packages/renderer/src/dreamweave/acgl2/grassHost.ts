@@ -2,7 +2,7 @@
  * The host half of acgl2's passive grass (packages/acgl2/src/grass/): WHEN it is on and with which tunables. acgl2 owns the how (the field, the pass, the program). NOT retail.
  *
  * Each frame grass is ON iff the ACTIVE preset (a frame-time shed counts) is Medium or High AND (the `?acgl2grass` knob ?? the `grass` effect). Classic and Low get none, even with the knob forced on.
- * The `grass` effect is in no preset yet (an override, default off, until the owner approves the look). The gfx frame hook writes the grass record
+ * The `grass` effect is on in the High preset only (owner ruling 2026-12-21); Medium, Low and Classic have it off unless an override or the `?acgl2grass=1` dev knob asks. The gfx frame hook writes the grass record
  * (packages/world-geom/src/records/grass.ts); `GrassHost.input` combines it with the knob and hands the frame input the one reused `GrassInput`, or null.
  *
  * The clock is the frame input's `timeSec` (the wrapped clock the foliage sway reads, install.ts): the builder stamps it, so the input's `timeSec` is written by `input(timeSec)`.
