@@ -3,7 +3,7 @@ import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, Post
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
-import { godRaysRecord as sharedGodRays } from '@ac/world-geom/records/godRays.js';
+import { godRaysRecord as sharedGodRays, type GodRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -38,7 +38,7 @@ export const SHADOW_IDLE_FRAMES = 300;
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
-  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** W4: the god rays record (where the sun is on the screen, the strength): the host hands the chain the record every frame, before `active()`. */ godRays?: GodRaysRecord; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
