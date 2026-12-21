@@ -7,6 +7,8 @@
  *   2. the halo experiment (the evidence for the moon box, PR #849): for a moon whose sky object has an edge-faded halo batch, the frame with the halo batch hidden is subtracted from the frame with it,
  *      with the vivid grade on and off, x10 amplified (`halo-vividOn-diff10x.png`, `halo-vividOff-diff10x.png`). A square in the "on" difference and none in the "off" one is the vivid-grade box.
  *      `<shot>-halo.json` holds the luminance of that difference along eight rays and the grade-mode frame counters (`gradeFrames`: the inline path must be the one in use).
+ *   --sun looks at the sun disc instead (clock 0.78 is a low evening sun; `--times 0.78`): the experiment then hides the whole sun object, so the difference is the sun quad's own draw (the pale
+ *   rectangle seen around the sun with vividGrade on, `halo-vividOn-diff10x.png`).
  *   Also per shot: the sky pass's own state for the moon (`sky.objs`: edge-fade rows, scale, disc batch) and the luminance along eight rays of the baseline frame.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-moon-box-view.ts --halo-only --times 0.04,0.09,0.2 --scenarios eastham-square-night --label moon-box --runs-dir runs-acgl2
@@ -116,7 +118,8 @@ export async function main(argv: string[]): Promise<number> {
   const names = flag('scenarios', 'eastham-square-night').split(',').filter(Boolean);
   const label = flag('label', 'acgl2-moon-box-view'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
   const times = flag('times', '0.04,0.09,0.15,0.2').split(',').map(Number);
-  const hfov = Number(flag('hfov', '40'));
+  const sunMode = argv.includes('--sun'); // the sun disc instead of the moons (the sun's whole object is the halo experiment's "hidden" part)
+  const hfov = Number(flag('hfov', sunMode ? '70' : '40'));
   const settleMs = Number(flag('settle-ms', '8000'));
   const deps = defaultDeps(log, { argv });
   const root = join(resolve(runsDir), label);
@@ -152,7 +155,7 @@ export async function main(argv: string[]): Promise<number> {
           await page.waitForTimeout(2500);
           const discs = (await page.evaluate(DISCS_JS(t))) as DiscJson[];
           for (const d of discs) {
-            if (d.kind !== 'moon' || !d.shown) continue;
+            if (d.kind !== (sunMode ? 'sun' : 'moon') || !d.shown) continue;
             const v = [0, 0, 0] as number[];
             if (!skyDiscDirection(d as unknown as SkyDisc, v)) continue;
             const az = deg(Math.atan2(v[0]!, v[2]!)), alt = deg(Math.asin(v[1]!));
@@ -168,8 +171,8 @@ export async function main(argv: string[]): Promise<number> {
             log(`[moon-box] ${name} ${shot}: az ${az.toFixed(1)} alt ${alt.toFixed(1)}; state ${JSON.stringify(state)}; differing px per variant ${Object.entries(summary).map(([k, s]) => `${k}=${s.differing}/${s.max}`).join(' ')} (noise floor ${r.floor})`);
             // the halo experiment, for a moon whose sky object has a faded (halo) batch
             const st = state as { objs?: Array<{ fade: number[] | null }> } | null;
-            const haloIdx = st?.objs?.[0]?.fade ? st.objs[0].fade.indexOf(1) : -1;
-            if (haloIdx > 0) {
+            const haloIdx = sunMode ? 0 : st?.objs?.[0]?.fade ? st.objs[0].fade.indexOf(1) : -1;
+            if (haloIdx >= 0) {
               const hr = (await page.evaluate(HALO_JS(d.gfxId, haloIdx, { az, alt, hfov }))) as { err?: string; gradeFrames?: unknown; out?: Record<string, { prof: unknown; diffPng: string; withPng: string; withoutPng: string }> };
               if (hr.err) log(`[moon-box] ${name} ${shot} halo: ${hr.err}`);
               else {
