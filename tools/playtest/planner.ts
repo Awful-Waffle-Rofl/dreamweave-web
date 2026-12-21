@@ -870,7 +870,7 @@ const takesInProgress = new Set<string>();
  * listed key has a route the take is a GAP that names the container and every key with its reason: a take that cannot open is never planned. A lockpick is not
  * planned instead: the planner does not know the character's Lockpick skill, so the key is preferred, and a container with no listed keys keeps the lock as a hint only.
  * A key the playbook has NO source for is a setup give (see `acquire` rule 5). The guide-pinned take (`stepSource` `take`, `setupKey` false) treats that as no route, so the
- * gap names the key; the generator-chest path keeps it as a setup give, so plans that already worked there do not change.
+ * gap names the key; the generator-chest path plans the old take with no setup give for the key.
  */
 function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?: string, setupKey = true): Acquired {
   const lock = ctx.pb.containers?.[String(container)];
@@ -887,7 +887,9 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
     let got: Acquired;
     try { got = acquire(ctx, k); } finally { takesInProgress.delete(guard); }
     // A key the playbook knows no source for would be a setup give (the shard standing in for the route): no route for a lock, so a gap.
-    if (got.gap === null && (setupKey || got.setup === undefined)) return { ...got, actions: [...got.actions, ...walk], held: false };
+    // The generator-chest path (`setupKey`): a key with no source stays what it was before keys were planned, a hint on the lock, with no setup give added.
+    if (got.gap === null && got.setup !== undefined && setupKey) return { actions: walk, held: false, gap: null };
+    if (got.gap === null && got.setup === undefined) return { ...got, actions: [...got.actions, ...walk], held: false };
     why.push(`key ${k}${target(ctx.pb, k).name ? ` "${target(ctx.pb, k).name}"` : ''}: ${got.gap ?? 'the playbook lists no source for it'}`);
   }
   return { actions: [], held: false, gap: `takeFrom ${container}${target(ctx.pb, container).name ? ` "${target(ctx.pb, container).name}"` : ''} for item ${wcid}: locked and no listed key has a route (${why.join('; ')})` };

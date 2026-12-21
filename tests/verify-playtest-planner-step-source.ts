@@ -271,10 +271,13 @@ describe('a step pinned on a container that holds the item takes from it', () =>
       expect(takes(s)).toEqual([]);
     });
 
-    it('the unpinned generator-chest path keeps a key with no source as a setup give (plans that worked there do not change)', () => {
+    it('the unpinned generator-chest path is unchanged for a key with no source: the old take, and no setup give of the key', () => {
       const gd = guideOf('G', [step('item', { hasItem: KEY })]);
-      const s = planStep(withChest([gd], { [String(KEY)]: [{ kind: 'generated', source: CHEST, where: 8 }] }, null), 'item');
+      const p = planGuide(withChest([gd], { [String(KEY)]: [{ kind: 'generated', source: CHEST, where: 8 }] }, null), 'G', { strict: true });
+      const s = stepOf(p, 'item');
       expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+      expect(JSON.stringify(p).includes(`give ${CHEST_KEY}`)).toBe(false);
+      expect(JSON.stringify(p.setupItems ?? []).includes(String(CHEST_KEY))).toBe(false);
       expect(s.mode).toBe('real');
     });
 
