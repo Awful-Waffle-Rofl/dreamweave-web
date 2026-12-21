@@ -101,9 +101,13 @@ function walkablePolys(cell: EnvCell, struct: CellStruct): FloorPoly[] {
  * geometry: the Holtburg archmage's tower climbs to its upper floor on Setup 0x020001B4 (2026-10-10).
  * `ok` is false when a file wasn't readable yet (a streamed set's miss).
  */
-function staticFloors(portalDat: DatDatabase, id: number, at: Frame, walls?: WallSeg[]): { polys: FloorPoly[]; ok: boolean } {
+function staticFloors(portalDat: DatDatabase, id: number, at: Frame, walls?: WallSeg[], sink?: StaticObstacles): { polys: FloorPoly[]; ok: boolean } {
   const polys: FloorPoly[] = [];
   let ok = true;
+  // The sink (navGeom): the object's steep physics polygons when it has a physics BSP, else its cylinders, else its spheres, as the collision world
+  // registers one (ObjectCollision: hasPhysicsBSP first, then cylSpheres, then spheres).
+  const sinkWalls: WallSeg[] = [];
+  let anyBsp = false;
   const addGfx = (gid: number, part: Frame | null): void => {
     const data = portalDat.getFileData(gid);
     if (!data) { ok = false; return; }
@@ -111,13 +115,14 @@ function staticFloors(portalDat: DatDatabase, id: number, at: Frame, walls?: Wal
     try { gfx = new GfxObj(new DatReader(data)); } catch { return; }
     const verts = gfx.vertexArray?.vertices;
     if (!verts) return;
+    if (gfx.physicsBSP) anyBsp = true;
     for (const poly of gfx.physicsPolygons.values()) {
       if (poly.vertexIndices.length < 3) continue;
       const pts = poly.vertexIndices.map((vi) => { const o = verts.get(vi)!.origin; return frameToParent(at, part ? frameToParent(part, o) : o); });
       const n = newell(pts);
       if (n.z < FLOOR_Z) {
-        const w = walls ? wallSeg(pts, n) : null;
-        if (w) walls!.push(w);
+        const w = walls || sink ? wallSeg(pts, n) : null;
+        if (w) { walls?.push(w); sink && sinkWalls.push(w); }
         continue;
       }
       polys.push({ pts, n, d: n.x * pts[0].x + n.y * pts[0].y + n.z * pts[0].z });
@@ -132,7 +137,14 @@ function staticFloors(portalDat: DatDatabase, id: number, at: Frame, walls?: Wal
     try { setup = new SetupModel(new DatReader(data)); } catch { return { polys, ok }; }
     const placement = placementFrameOf(setup);
     setup.parts.forEach((gid, i) => addGfx(gid, placement?.frames[i] ?? null));
+    if (sink) {
+      if (anyBsp) sink.walls.push(...sinkWalls);
+      else if (setup.cylSpheres.length) for (const c of setup.cylSpheres) { const o = frameToParent(at, c.origin); sink.circles.push({ x: o.x, y: o.y, r: c.radius, zMin: o.z, zMax: o.z + c.height }); }
+      else for (const c of setup.spheres) { const o = frameToParent(at, c.origin); sink.circles.push({ x: o.x, y: o.y, r: c.radius, zMin: o.z - c.radius, zMax: o.z + c.radius }); }
+    }
+    return { polys, ok };
   }
+  if (sink && anyBsp) sink.walls.push(...sinkWalls);
   return { polys, ok };
 }
 
@@ -209,6 +221,15 @@ export function wallSeg(pts: Vec3[], n: Vec3): WallSeg | null {
   return { x0: cx + tx * lo, y0: cy + ty * lo, x1: cx + tx * hi, y1: cy + ty * hi, zMin: Math.min(...zs), zMax: Math.max(...zs) };
 }
 
+/** A static's cylinder or sphere seen from above (landblock frame): a post, a well, a lamp. `zMin`..`zMax` is its height span. */
+export interface StaticCircle { x: number; y: number; r: number; zMin: number; zMax: number }
+/**
+ * The obstacles a landblock's statics add to its walls, for navGeom (the planner reads CellGraph.walls as it did; these are extra):
+ * `walls` the steep physics polygons of statics with a physics BSP (cell statics and the landblock's own), `circles` the cylinders and spheres
+ * of those without one, and `drops` the raised floor edges that fall more than a step to the terrain (floorDropEdges). Plain data.
+ */
+export interface StaticObstacles { walls: WallSeg[]; circles: StaticCircle[]; drops: WallSeg[]; /** The terrain of a landblock whose CellGraph.terrain is unset (no LandblockInfo). */ terrain?: { heights: number[]; bx: number; by: number } }
+
 export interface CellGraph {
   landblock: number;
   /**
@@ -235,6 +256,8 @@ export interface CellGraph {
   exitContacts?: Map<CellDoor, Vec3[]>;
   /** The landblock's terrain heights (9 x 9, TerrainCollision.sampleHeight's input) when the region's height table was given: the walls' height band is measured from the ground. Plain data, so the graph survives a structured clone. */
   terrain?: { heights: number[]; bx: number; by: number };
+  /** Obstacles of the landblock's statics that `walls` does not hold (navGeom). Absent on a hand-built graph. */
+  statics?: StaticObstacles;
   /** Cell id → its walkable polygons (its own and its statics'), landblock frame: which cell a point stands in (floorsAt). */
   floors?: Map<number, FloorPoly[]>;
   /**
@@ -277,6 +300,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
   const centers = new Map<number, Vec3>();
   const floors = new Map<number, FloorPoly[]>();
   const walls: WallSeg[] = [];
+  const statics: StaticObstacles = { walls: [], circles: [], drops: [] };
   let complete = true;
   // The landblock's LandblockInfo says how many EnvCells it has (NumCells, numbered from 0x0100; any past them are
   // orphans). Without it, read on until the first gap. A streamed store answers a cell still in flight with null:
@@ -300,7 +324,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
     if (struct) {
       const fl = walkablePolys(cell, struct);
       for (const st of cell.staticObjects) {
-        const r = staticFloors(portalDat, st.id, st.frame);
+        const r = staticFloors(portalDat, st.id, st.frame, undefined, statics);
         fl.push(...r.polys);
         if (!r.ok) complete = false;
       }
@@ -389,12 +413,23 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       for (const e of doors.get(d.b) ?? []) if (e.b === c && samePoint(e.at, d.at)) e.climb = true;
     }
   }
-  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, walls, complete };
+  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, walls, statics, complete };
   if (info && opts.landHeightTable) {
     const r = groundExits(graph, cellDat, portalDat, info, opts.landHeightTable);
     if (!r) graph.complete = false;
+  } else if (opts.landHeightTable) {
+    // A landblock with no LandblockInfo (open country) still has terrain: navGeom reads its steep ground and the band's ground. Kept out of CellGraph.terrain, which the existing planner reads as it was.
+    const heights = landHeights(cellDat, graph.landblock, opts.landHeightTable);
+    if (heights) statics.terrain = { heights, bx: (graph.landblock >>> 24) & 0xFF, by: (graph.landblock >>> 16) & 0xFF };
   }
   return graph;
+}
+
+/** The landblock's 9 x 9 terrain heights (TerrainCollision.sampleHeight's input), or null when its file is not readable. */
+function landHeights(cellDat: DatDatabase, landblock: number, table: ArrayLike<number>): number[] | null {
+  const lbData = cellDat.getFileData((landblock | 0xFFFF) >>> 0);
+  if (!lbData) return null;
+  try { return CellLandblock.read(new DatReader(lbData)).heights.map((h) => table[h]); } catch { return null; }
 }
 
 /**
@@ -500,7 +535,8 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
   let ok = true;
   g.walls ??= [];
   for (const b of info.buildings) { const r = staticFloors(portalDat, b.modelId, b.frame, g.walls); polys.push(...r.polys); ok &&= r.ok; }
-  for (const o of info.objects) { const r = staticFloors(portalDat, o.id, o.frame); polys.push(...r.polys); ok &&= r.ok; }
+  for (const o of info.objects) { const r = staticFloors(portalDat, o.id, o.frame, undefined, g.statics ??= { walls: [], circles: [], drops: [] }); polys.push(...r.polys); ok &&= r.ok; }
+  (g.statics ??= { walls: [], circles: [], drops: [] }).drops.push(...floorDropEdges(polys, ground, step));
   const exitFloors = new Map<CellDoor, FloorPoly[]>();
   const exitContacts = new Map<CellDoor, Vec3[]>();
   for (const list of g.doors.values()) for (const d of list) {
@@ -515,6 +551,48 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
   g.exitFloors = exitFloors;
   g.exitContacts = exitContacts;
   return ok;
+}
+
+/** How far past a floor's edge the drop check looks for a surface a body steps onto (m). */
+const DROP_LOOK_M = 0.4;
+
+/**
+ * The raised edges of walkable surfaces `polys` (a porch, a terrace, a ramp's flank): an edge whose floor stands more than `step` over the terrain
+ * (`ground`) at both ends and over the terrain just past it, with no other surface within a step of it there (so a stair's riser, a ramp's foot
+ * and the seam between two floor polygons are no drop). The footprint is a WallSeg from the terrain under it up to the edge: a body on the ground
+ * is stopped by a foundation, a body on the floor by the drop (the height band, bandRef, reads the body's feet over the terrain).
+ */
+export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number) => number, step: number): WallSeg[] {
+  const out: WallSeg[] = [];
+  // The surfaces on a WALL_BUCKET_M grid by their boxes: the look past an edge asks only the ones near it.
+  const grid = new Map<number, FloorPoly[]>();
+  for (const f of polys) {
+    const xs = f.pts.map((q) => q.x), ys = f.pts.map((q) => q.y);
+    const x1 = Math.floor(Math.max(...xs) / WALL_BUCKET_M), y1 = Math.floor(Math.max(...ys) / WALL_BUCKET_M);
+    for (let bx = Math.floor(Math.min(...xs) / WALL_BUCKET_M); bx <= x1; bx++) for (let by = Math.floor(Math.min(...ys) / WALL_BUCKET_M); by <= y1; by++) {
+      const k = bucketKey(bx, by);
+      const list = grid.get(k);
+      if (list) list.push(f); else grid.set(k, [f]);
+    }
+  }
+  for (const f of polys) {
+    const k = f.pts.length;
+    for (let i = 0; i < k; i++) {
+      const p = f.pts[i], q = f.pts[(i + 1) % k];
+      const len = Math.hypot(q.x - p.x, q.y - p.y);
+      if (len < 0.05) continue;
+      if (p.z - ground(p.x, p.y) <= step || q.z - ground(q.x, q.y) <= step) continue;
+      // The side away from the floor's own outline.
+      const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
+      const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2, mz = (p.z + q.z) / 2;
+      const side = insideXY(f.pts, mx + nx * 0.05, my + ny * 0.05) ? -1 : 1;
+      const sx = mx + side * nx * DROP_LOOK_M, sy = my + side * ny * DROP_LOOK_M;
+      if (mz - ground(sx, sy) <= step) continue;
+      if (grid.get(bucketKey(Math.floor(sx / WALL_BUCKET_M), Math.floor(sy / WALL_BUCKET_M)))?.some((o) => o !== f && insideXY(o.pts, sx, sy) && Math.abs(zOn(o, sx, sy) - mz) <= step)) continue;
+      out.push({ x0: p.x, y0: p.y, x1: q.x, y1: q.y, zMin: Math.min(ground(p.x, p.y), ground(q.x, q.y)) - 1, zMax: Math.max(p.z, q.z) });
+    }
+  }
+  return out;
 }
 
 /**
@@ -695,7 +773,7 @@ function throughPassage(g: CellGraph, d: CellDoor, o: CellDoor): boolean {
 export interface WalkMeter { left: number; over: boolean; /** The kept answers this meter has been charged for already (a question asked twice in one planning call is paid once). */ paid?: Map<CellDoor, Set<string>> }
 export const newWalkMeter = (): WalkMeter => ({ left: VIA_WALK_BUDGET, over: false });
 
-const WALL_BUCKET_M = 8;
+export const WALL_BUCKET_M = 8;
 const wallBuckets = new WeakMap<WallSeg[], Map<number, WallSeg[]>>();
 const bucketKey = (bx: number, by: number): number => (bx + 4096) * 8192 + (by + 4096);
 
@@ -718,7 +796,7 @@ function wallIndex(walls: WallSeg[]): Map<number, WallSeg[]> {
 }
 
 /** Calls `visit` on the walls whose buckets the box touches (a wall may come more than once); stops, and says so, when it returns true. */
-function anyWallIn(walls: WallSeg[], minX: number, minY: number, maxX: number, maxY: number, visit: (w: WallSeg) => boolean): boolean {
+export function anyWallIn(walls: WallSeg[], minX: number, minY: number, maxX: number, maxY: number, visit: (w: WallSeg) => boolean): boolean {
   const idx = wallIndex(walls);
   const x1 = Math.floor(maxX / WALL_BUCKET_M), y1 = Math.floor(maxY / WALL_BUCKET_M);
   for (let bx = Math.floor(minX / WALL_BUCKET_M); bx <= x1; bx++) for (let by = Math.floor(minY / WALL_BUCKET_M); by <= y1; by++) {
@@ -735,10 +813,16 @@ function anyWallIn(walls: WallSeg[], minX: number, minY: number, maxX: number, m
  */
 function bandRef(g: CellGraph, a: Vec3, b: Vec3): (x: number, y: number) => number {
   const t = g.terrain;
-  if (!t) { const z = Math.min(a.z, b.z); return () => z; }
-  const ground = (x: number, y: number): number => TerrainCollision.sampleHeight(t.heights, x, y, t.bx, t.by);
-  // An end off the landblock (a drop in the next block over) would sample the edge's height, not its own: its offset is not read.
-  const inBlock = (p: Vec3): boolean => p.x >= 0 && p.x <= 192 && p.y >= 0 && p.y <= 192;
+  return bandRefFrom(t ? (x, y) => TerrainCollision.sampleHeight(t.heights, x, y, t.bx, t.by) : null, (p) => p.x >= 0 && p.x <= 192 && p.y >= 0 && p.y <= 192, a, b);
+}
+
+/**
+ * bandRef's rule for any ground: `ground` the terrain height at a point (null: none known, the lower end's own height), `inBlock` whether a point
+ * is on the terrain that `ground` knows (an end off it would sample the edge's height, not its own: its offset is not read). navGeom reads it over
+ * a 3 x 3 union of landblocks.
+ */
+export function bandRefFrom(ground: ((x: number, y: number) => number) | null, inBlock: (p: Vec3) => boolean, a: Vec3, b: Vec3): (x: number, y: number) => number {
+  if (!ground) { const z = Math.min(a.z, b.z); return () => z; }
   // An end off the block counts as standing on the ground (offset 0): dropping it from the minimum would let a raised doorstep at the other end lift the band over every ground wall.
   const offs = [a, b].filter(inBlock).map((p) => p.z - ground(p.x, p.y));
   const off = offs.length < 2 ? Math.min(0, ...offs) : Math.min(...offs);
@@ -746,7 +830,7 @@ function bandRef(g: CellGraph, a: Vec3, b: Vec3): (x: number, y: number) => numb
 }
 
 /** Whether a wall's height span reaches into the body's span at that reference height. */
-const inBand = (w: WallSeg, ref: number): boolean => w.zMax > ref + WALL_BAND_LO_M && w.zMin < ref + WALL_BAND_HI_M;
+export const inBand = (w: WallSeg, ref: number): boolean => w.zMax > ref + WALL_BAND_LO_M && w.zMin < ref + WALL_BAND_HI_M;
 
 /**
  * Whether the segment (x0,y0)-(x1,y1), a body's step, crosses a wall whose span reaches into the body's span there. `tMax` ends the part of the
