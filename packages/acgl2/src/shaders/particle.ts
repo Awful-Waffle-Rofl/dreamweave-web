@@ -13,7 +13,6 @@
  * Lighting is the object kind of `mesh`: sun + ambient * the object ambient scale per vertex, the surface luminosity added per fragment. An env cell's
  * light set (retail lights a particle in a cell with the cell's pool) is not fed yet: README "Particles" lists it.
  */
-import { GLSL_SOFT } from './softDepth.js';
 import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_PLAIN, GLSL_PRECISION, GLSL_VERSION, GLSL_VERTEX_FOG, encodeFunc, reencode, surfaceFetch, vertexLight, type ShaderParams } from './common.js';
 
 export function particleVertex(p: ShaderParams): string {
@@ -55,7 +54,7 @@ void main() {
 
 export function particleFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
-${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SOFT}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
@@ -73,7 +72,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_PLAIN}${GLSL_COLOR_PATH}void
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * v_alpha;
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  o_color = softGlow(vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha));
+  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha);
 }
 `;
 }

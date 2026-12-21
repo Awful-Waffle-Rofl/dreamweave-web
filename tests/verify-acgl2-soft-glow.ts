@@ -9,7 +9,7 @@
  * The pixels are the live gallery's job (tools/acgl2-soft-glow-live.ts).
  */
 import { describe, expect, it } from 'vitest';
-import { GLSL_SOFT_DECAL, GLSL_SOFT_FADE, GLSL_SOFT_SCENE_DEPTH, SOFT_FADE_M, softDecal, softFade, softProjConstants, softSceneDepth } from '../packages/acgl2/src/shaders/softDepth.ts';
+import { GLSL_SOFT_CROSSING, GLSL_SOFT_DECAL, GLSL_SOFT_FADE, GLSL_SOFT_SCENE_DEPTH, SOFT_BASES, SOFT_FADE_M, softCrossing, softDecal, softFade, softFragment, softProgramSources, softProjConstants, softSceneDepth } from '../packages/acgl2/src/shaders/softDepth.ts';
 import { SOFT_ALPHA, SOFT_COLOUR, SOFT_DECAL, particleSoftMode, PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPE_CELL_ALPHA_ADD, PIPE_CELL_ADD_ONE, PIPE_CELL_ALPHA } from '../packages/acgl2/src/draw/Pipelines.ts';
 import { MARKER_BLEND_ADDITIVE, MARKER_QUAD, MARKER_SHADE_COLOR } from '../packages/acgl2/src/world/Markers.ts';
 import { SoftGlowHost, SOFT_GLOW_FADE_M } from '../packages/renderer/src/dreamweave/acgl2/softGlowHost.ts';
@@ -17,12 +17,15 @@ import { createSoftGlowRecord } from '../packages/world-geom/src/records/softGlo
 import { SOFT_DECAL as REC_SOFT_DECAL } from '../packages/world-geom/src/records/markers.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
+import { programSources, multiProgramSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const sceneDepthGlsl = glslFunction(GLSL_SOFT_SCENE_DEPTH);
 const fadeGlsl = glslFunction(GLSL_SOFT_FADE);
 const decalGlsl = glslFunction(GLSL_SOFT_DECAL);
+const crossingGlsl = glslFunction(GLSL_SOFT_CROSSING);
 
 /** The stored depth (0..1) a perspective (near, far) writes for a point `d` metres along the view axis. */
 const stored = (d: number, n: number, f: number): number => ((f + n) / (f - n) - (2 * f * n) / ((f - n) * d)) / 2 + 0.5;
@@ -81,6 +84,53 @@ describe('the decal window on known gaps', () => {
   });
 });
 
+describe('the coplanar exemption (a glow that lies ON a surface is not erased)', () => {
+  it('a gap that is constant over the screen (parallel surfaces) is 0, one that changes at the size of a pixel step is 1, the middle is half', () => {
+    const ppa = 0.001, z = 10; // a pixel is 0.01 m across at 10 m
+    expect(crossingGlsl(0, z, ppa)).toBe(0); // the glow lies on the ground: no fade
+    expect(crossingGlsl(0.0015, z, ppa)).toBe(0); // 0.15 of a pixel step per pixel: still coplanar (noise of a lifted decal)
+    expect(crossingGlsl(0.01, z, ppa)).toBe(1); // a billboard crossing the ground at 45 degrees changes its gap by one step per pixel
+    expect(crossingGlsl(0.00275, z, ppa) as number).toBeCloseTo(0.5, 12);
+    for (const g of [0, 0.001, 0.002, 0.004, 0.02]) expect(Math.abs((crossingGlsl(g, z, ppa) as number) - softCrossing(g, z, ppa))).toBeLessThan(1e-12);
+  });
+  it('the fade a crossing glow takes is whole, a coplanar glow keeps its brightness whatever the gap: mix(1, fade, crossing)', () => {
+    const fade = softFade(10.02, 10, 1 / 0.6); // a glow 2 cm in front of the surface: the plain fade nearly erases it
+    expect(fade).toBeLessThan(0.01);
+    expect(1 + (fade - 1) * softCrossing(0, 10, 0.001)).toBe(1);
+    expect(1 + (fade - 1) * softCrossing(0.01, 10, 0.001)).toBeCloseTo(fade, 12);
+  });
+});
+
+describe('the soft variants are sources of their own; the base programs carry nothing of the effect', () => {
+  const P = { partsPerRow: 64, surfacesPerRow: 64 };
+  const all = [...programSources({ ...P, multiDraw: true }), ...swayProgramSources(P, { single: true, multi: true, fadeSingle: false, fadeMulti: false })];
+  it('no base program (single, gl_DrawID, sway) mentions the depth snapshot, the mode or softGlow', () => {
+    for (const s of all) expect(s.vertex + s.fragment, s.name).not.toMatch(/u_softDepth|u_softP|u_softMode|softGlow|acSoftBase/);
+  });
+  it('a soft variant exists for exactly the programs in SOFT_BASES, its vertex shader is the base one, its fragment ends in a main that calls the base main and then softGlow', () => {
+    const soft = softProgramSources(all);
+    expect(soft.map((x) => x.name).sort()).toEqual(SOFT_BASES.map((n) => `${n}Soft`).sort());
+    for (const v of soft) {
+      const base = all.find((b) => `${b.name}Soft` === v.name)!;
+      expect(v.vertex).toBe(base.vertex);
+      expect(v.fragment, v.name).toContain('u_softDepth');
+      expect(v.fragment, v.name).toMatch(/void main\(\)\s*\{\s*acSoftBase\(\);\s*o_color = softGlow\( o_color \);\s*\}/);
+      expect(v.fragment.split('void main()').length - 1, v.name).toBe(1);
+    }
+  });
+  it('a soft variant still has a grade twin (the fade first, then the grade), and the twin generator accepts every one', () => {
+    for (const v of softProgramSources(all)) {
+      if (v.name === 'markerSoft') continue; // markers draw after the post chain and are not graded
+      expect(hasGradeTwin(v.name), v.name).toBe(true);
+      expect(() => gradeTwinFragment(v.fragment), v.name).not.toThrow();
+    }
+    expect(() => softFragment('void main() {}\nvoid main() {}')).toThrow();
+  });
+  it('multiProgramSources is untouched by the effect (the gl_DrawID forms are base text too)', () => {
+    for (const s of multiProgramSources(P)) expect(s.fragment, s.name).not.toContain('softGlow');
+  });
+});
+
 describe('the scene depth recovered from the stored value through the real projection', () => {
   const f = frame([0, 0, 0]);
   const pc = new Float32Array(2);
@@ -115,18 +165,42 @@ describe('which pipelines fade', () => {
     expect(particleSoftMode(PIPE_MESH_ADD_ONE)).toBe(SOFT_COLOUR);
     for (const p of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) expect(particleSoftMode(p), `pipeline ${p}`).toBe(0);
   });
-  it('a dat surface fades only when it is ADDITIVE (alpha for SRC_ALPHA / ONE, colour for ONE / ONE), in the mesh and the cell table alike: glass and water keep their edges', () => {
-    const r = rig();
+  it('a dat surface fades only when it is ADDITIVE and the soft variants are bound (alpha for SRC_ALPHA / ONE, colour for ONE / ONE), in the mesh and the cell table alike: glass and water keep their edges', () => {
+    const r = okRig();
+    const before = r.a.standardPipelines()!;
+    for (const p of [PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_CELL_ALPHA_ADD, PIPE_CELL_ADD_ONE]) { expect(before[p].soft ?? 0, `before ${p}`).toBe(0); expect(before[p].program.name).not.toMatch(/Soft$/); }
+    prime(r);
     const t = r.a.standardPipelines()!;
     expect(t[PIPE_MESH_ALPHA_ADD].soft).toBe(SOFT_ALPHA);
     expect(t[PIPE_MESH_ADD_ONE].soft).toBe(SOFT_COLOUR);
     expect(t[PIPE_CELL_ALPHA_ADD].soft).toBe(SOFT_ALPHA);
     expect(t[PIPE_CELL_ADD_ONE].soft).toBe(SOFT_COLOUR);
-    for (const p of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_CELL_ALPHA, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) expect(t[p].soft ?? 0, `pipeline ${p}`).toBe(0);
+    expect(t[PIPE_MESH_ALPHA_ADD].program.name).toBe('meshSoft');
+    expect(t[PIPE_CELL_ADD_ONE].program.name).toBe('cellSoft');
+    for (const p of [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_CELL_ALPHA, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) { expect(t[p].soft ?? 0, `pipeline ${p}`).toBe(0); expect(t[p].program.name, `pipeline ${p}`).not.toMatch(/Soft$/); }
+    // the effect goes off: the plain programs are back
+    r.a.beginFrame(frame([0, 0, 0]));
+    const off = r.a.standardPipelines()!;
+    for (const p of [PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_CELL_ALPHA_ADD, PIPE_CELL_ADD_ONE]) { expect(off[p].soft ?? 0, `off ${p}`).toBe(0); expect(off[p].program.name).not.toMatch(/Soft$/); }
+  });
+  it('with the effect never on, no soft source is ever compiled; the first frame that asks compiles them, and every compiled source carries the effect', () => {
+    const r = okRig();
+    const sources = (): string[] => r.fake.log.filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
+    for (let i = 0; i < 3; i++) r.a.beginFrame(frame([0, 0, 0]));
+    expect(sources().filter((x) => x.includes('softGlow'))).toEqual([]);
+    const n = sources().length;
+    prime(r);
+    const added = sources().slice(n);
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.every((x) => x.includes('softGlow'))).toBe(true);
   });
 });
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
+/** Frames that ask for the effect until the soft variants have compiled and linked (the first compiles, a later one binds; the fake GL links at once). */
+function prime(r: ReturnType<typeof rig>): void {
+  for (let i = 0; i < 4; i++) r.a.beginFrame({ ...frame([0, 0, 0]), softGlow: SOFT_FADE_M });
+}
 /** A rig whose GL reports no error: the fake's getError is a no-op returning undefined, which is not NO_ERROR (a number), so the first-blit check would read it as a refusal. */
 function okRig(): ReturnType<typeof rig> {
   const r = rig();
@@ -140,6 +214,7 @@ function decalFrame(extra: Record<string, unknown>, opts: { soft?: number; r?: R
   const r = opts.r ?? okRig();
   const m = r.a.markers!;
   m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
+  if (typeof extra.softGlow === 'number' && extra.softGlow > 0) prime(r);
   r.a.beginFrame({ ...frame([0, 0, 0]), ...extra });
   m.begin();
   Object.assign(m.next(), { mesh: 1, blend: MARKER_BLEND_ADDITIVE, shade: MARKER_SHADE_COLOR, soft: opts.soft ?? SOFT_DECAL });
@@ -236,6 +311,7 @@ describe('the frame path on the fake GL', () => {
     const r = okRig();
     const m = r.a.markers!;
     m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
+    prime(r);
     r.a.beginFrame({ ...frame([0, 0, 0]), softGlow: SOFT_FADE_M });
     m.begin(); Object.assign(m.next(), { mesh: 1, blend: MARKER_BLEND_ADDITIVE, soft: SOFT_DECAL }); m.active = true;
     r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET, true);
@@ -243,6 +319,33 @@ describe('the frame path on the fake GL', () => {
     r.a.drawMarkers(TARGET);
     expect(blits(r.fake.since(from))).toHaveLength(1);
     expect(r.a.softGlowStats.captures).toBe(1);
+  });
+  it('the draw framebuffer is the TARGET again after the snapshot: every marker and alpha draw goes to the target, never into the snapshot framebuffer (feedback loop), in the alpha pass and in the deferred-marker pass', () => {
+    const r = okRig();
+    const gl = r.fake.gl as unknown as Record<string, (...a: unknown[]) => unknown>;
+    const target = { framebuffer: r.fake.gl.createFramebuffer(), width: 640, height: 480 };
+    const DRAW = r.fake.gl.DRAW_FRAMEBUFFER, FB = r.fake.gl.FRAMEBUFFER;
+    let cur: unknown = null;
+    const draws: unknown[] = [];
+    const bind = gl.bindFramebuffer, drawEl = gl.drawElements;
+    gl.bindFramebuffer = (t: unknown, fb: unknown) => { if (t === DRAW || t === FB) cur = fb; return bind.call(gl, t, fb); };
+    gl.drawElements = (...a: unknown[]) => { draws.push(cur); return drawEl.apply(gl, a); };
+    const m = r.a.markers!;
+    m.defineMesh(1, [0, 0, 5, 1, 0, 5, 0, 0, 6], [0, 1, 2]);
+    prime(r);
+    for (const deferred of [false, true]) {
+      draws.length = 0;
+      r.a.beginFrame({ ...frame([0, 0, 0]), softGlow: SOFT_FADE_M });
+      m.begin(); Object.assign(m.next(), { mesh: 1, blend: MARKER_BLEND_ADDITIVE, soft: SOFT_DECAL }); m.active = true;
+      cur = target.framebuffer; // the world draws into the target
+      r.a.drawOpaque(target);
+      cur = target.framebuffer;
+      r.a.drawAlpha(target, deferred);
+      if (deferred) { cur = target.framebuffer; r.a.drawMarkers(target); }
+      expect(draws.length, `draws (deferred ${deferred})`).toBeGreaterThan(0);
+      expect(draws.every((d) => d === target.framebuffer), `every draw goes to the target (deferred ${deferred})`).toBe(true);
+    }
+    expect(r.a.softGlowStats.captures).toBeGreaterThan(1);
   });
 });
 

@@ -83,6 +83,8 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
 export interface PipelineOptions {
   /** V4: the detail-fade variants (`meshFade`, `meshMultiFade`, `cellFade`, `cellMultiFade`): the Executor binds them for records with a fade code. */
   fadePrograms?: ProgramSet | null;
+  /** The soft glow variants (shaders/softDepth.ts, Acgl2.softProgramsReady): present only while the effect is on and they have linked. The additive pipelines draw with them; every other pipeline keeps its program. */
+  softPrograms?: ProgramSet | null;
   /**
    * V5: the foliage-sway variants (`meshSway`, `meshMultiSway`, `shadowSway`, and `meshFadeSway` / `meshMultiFadeSway` once linked) stand in for `mesh`, `meshMulti`, `shadow` and the fade
    * pair. Passed only while the host's `foliage` switch is on and the set is linked, so with it off the table is today's, program for program. A fade variant the set lacks (the fade+sway
@@ -92,7 +94,7 @@ export interface PipelineOptions {
 }
 
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
-  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null;
+  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null, softSet = opts.softPrograms ?? null;
   const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
   const meshMulti = sway?.programs.get('meshMultiSway') ?? programs.programs.get('meshMulti');
   const punch = programs.get('punch');
@@ -122,12 +124,19 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
   const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
   // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
-  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, soft: SOFT_ALPHA };
-  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, soft: SOFT_COLOUR };
+  // The soft variants replace `program` and `programMulti` (the fade variants stay: a record with a fade code is drawn by them, far from the camera). A pipeline whose variant is missing keeps the plain program and mode 0.
+  const softMesh = softSet?.programs.get(sway ? 'meshSwaySoft' : 'meshSoft'), softMeshMulti = softSet?.programs.get(sway ? 'meshMultiSwaySoft' : 'meshMultiSoft');
+  const softOf = (mode: number): Partial<ExecPipeline> => (softMesh ? { program: softMesh, programMulti: softMeshMulti ?? meshMulti, soft: mode } : {});
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, ...softOf(SOFT_ALPHA) };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, ...softOf(SOFT_COLOUR) };
   out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
   out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
-  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti, programFade: cellFade, programMultiFade: cellMultiFade });
+  const softCell = softSet?.programs.get('cellSoft'), softCellMulti = softSet?.programs.get('cellMultiSoft');
+  const cellOf = (meshPipe: number): ExecPipeline => {
+    const soft = out[meshPipe].soft;
+    return { ...out[meshPipe], program: soft && softCell ? softCell : cell, programMulti: soft && softCell ? softCellMulti ?? cellMulti : cellMulti, programFade: cellFade, programMultiFade: cellMultiFade, ...(soft && !softCell ? { soft: 0 } : {}) };
+  };
   for (const mp of [PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) out[CELL_PIPELINE_OF[mp]] = cellOf(mp);
   return out;
 }

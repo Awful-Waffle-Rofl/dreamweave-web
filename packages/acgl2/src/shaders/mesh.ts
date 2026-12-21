@@ -14,7 +14,6 @@
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
-import { GLSL_SOFT } from './softDepth.js';
 import {
   GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
@@ -57,7 +56,7 @@ ${p.sway ? '  rel += partSway(); // V5: foliage wind sway (the sway variant only
 
 export function meshFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
-${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}${GLSL_SOFT}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
@@ -86,7 +85,7 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, u_look.y);
   else rgb = retailColorCeil(texel.rgb, lit, emissive, v_fog, additive, u_look.y);
-  o_color = softGlow(vec4(rgb, alpha)); // soft glow edges: identity unless this draw's pipeline asked for the depth fade (shaders/softDepth.ts)
+  o_color = vec4(rgb, alpha);
 }
 `;
 }

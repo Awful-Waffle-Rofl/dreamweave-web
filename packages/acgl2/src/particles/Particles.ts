@@ -41,7 +41,7 @@ import type { MeshArena } from '../gl/MeshArena.js';
 import type { TextureArrays } from '../gl/TextureArrays.js';
 import type { PartMatrices, SurfaceRecords } from '../gl/DataTextures.js';
 import type { FrameUbos } from '../gl/Ubo.js';
-import type { ProgramSet } from '../gl/ProgramSet.js';
+import type { LinkedProgram, ProgramSet } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
 import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT, particleSoftMode } from '../draw/Pipelines.js';
@@ -105,6 +105,8 @@ export interface ParticleHost {
   readonly lib: ModelLib | null;
   readonly world: World | null;
   standardPipelines(): readonly ExecPipeline[] | null;
+  /** The soft glow variant of the particle program while the effect is bound (soft glow edges, shaders/softDepth.ts); null or absent otherwise. */
+  softParticle?(): LinkedProgram | null;
   /**
    * The particle layer of the second viewport that holds the dynamic-object handle `parent`, or null when it is a world object (A4.8b). `Particles.start`
    * hands a viewport object's emitter to that layer: the world's `partWorldInto` never poses a viewport row, and the layer is laid out and drawn by the
@@ -303,6 +305,8 @@ export class Particles {
   private uploaded = false;
   private pipes: ExecPipeline[] | null = null;
   private pipesSrc: readonly ExecPipeline[] | null = null;
+  /** The soft particle program the cached pipelines were built with (null = the plain one). */
+  private pipesSoft: LinkedProgram | null = null;
   /** `u_partFog.x`: 0 the world's fog (the world layer), 1 a sky layer with fog off, 2 a sky layer under the Environs override (`Acgl2.beginFrame` sets it from `FrameInput.sky`). */
   partFogMode = 0;
   private fogLoc: WebGLUniformLocation | null = null;
@@ -1005,13 +1009,14 @@ export class Particles {
   /** The particle program's pipelines: the standard mesh pipelines with the `particle` program (same blend and depth state, same `pass`). */
   private pipelines(): readonly ExecPipeline[] | null {
     const std = this.host.standardPipelines();
-    const prog = this.host.programs?.programs.get('particle');
+    const soft = this.host.softParticle?.() ?? null;
+    const prog = soft ?? this.host.programs?.programs.get('particle');
     if (!std || !prog) return null;
-    if (this.pipes && this.pipesSrc === std) return this.pipes;
+    if (this.pipes && this.pipesSrc === std && this.pipesSoft === soft) return this.pipes;
     const out: ExecPipeline[] = [];
     // `soft`: a sprite fades where it sinks into the opaque world (shaders/softDepth.ts), on a DEPTH-TESTED table only: the sky layers' table has depth off and reads no scene depth.
-    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined, programFade: undefined, programMultiFade: undefined, soft: std[i].depthTest ? particleSoftMode(i) : 0 };
-    this.pipes = out; this.pipesSrc = std;
+    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined, programFade: undefined, programMultiFade: undefined, soft: soft !== null && std[i].depthTest ? particleSoftMode(i) : 0 };
+    this.pipes = out; this.pipesSrc = std; this.pipesSoft = soft;
     return out;
   }
 

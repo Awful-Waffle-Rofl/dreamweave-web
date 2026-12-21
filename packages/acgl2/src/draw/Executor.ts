@@ -204,13 +204,10 @@ export class Executor {
     c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);
     if (pl.polygonOffset) c.setPolygonOffset(true, pl.polygonOffset.factor, pl.polygonOffset.units);
     else c.setPolygonOffset(false);
-    if (prog.uPass) {
+    if (prog.uPass || prog.uSoft) {
       const l = this.lastOf(prog);
-      if (l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
-    }
-    if (prog.uSoft) {
-      const l = this.lastOf(prog), s = pl.soft ?? 0;
-      if (l.soft !== s) { c.uniform1i(prog.uSoft, s); l.soft = s; }
+      if (prog.uPass && l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
+      if (prog.uSoft) { const s = pl.soft ?? 0; if (l.soft !== s) { c.uniform1i(prog.uSoft, s); l.soft = s; } }
     }
   }
 

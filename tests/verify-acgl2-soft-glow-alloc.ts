@@ -26,8 +26,8 @@ describe('the soft glow frame allocates nothing per frame once the snapshot exis
       const fOn = { ...f, softGlow: 0.6 };
       const stepOn = (): void => { r.a.beginFrame(fOn); queue(); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       const stepOff = (): void => { r.a.beginFrame(fOff); queue(); r.a.drawOpaque(target); r.a.drawAlpha(target); };
-      stepOn(); // allocates the snapshot texture
-      expect(r.a.softGlowStats.captures).toBe(1);
+      for (let i = 0; i < 5; i++) stepOn(); // compiles and binds the soft variants, then allocates the snapshot texture
+      expect(r.a.softGlowStats.captures).toBeGreaterThan(0);
       r.fake.setQuiet(true);
       for (let i = 0; i < 8; i++) { stepOn(); stepOff(); }
       const off = allocPerFrame(stepOff, { frames: 1500, warmup: 15000 });

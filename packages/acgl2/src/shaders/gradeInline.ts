@@ -15,7 +15,9 @@ import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIV
 const GRADED = new Set<string>([
   'land', 'mesh', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil',
   'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshMultiFade', 'cellMultiFade',
-  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway', 'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell',
+  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway',
+  'meshSoft', 'meshMultiSoft', 'meshSwaySoft', 'meshMultiSwaySoft', 'cellSoft', 'cellMultiSoft', 'particleSoft', // the soft glow variants (shaders/softDepth.ts): fade first, then the grade
+  'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell',
 ]);
 
 /** Is `name` a program that has a grade twin. */

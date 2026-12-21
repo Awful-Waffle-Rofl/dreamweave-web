@@ -37,6 +37,8 @@ export class SoftDepth {
   /** The blit was refused once (a GL error): the effect stays off until the context is restored. */
   private failed = false;
   private checked = false;
+  /** The source framebuffer the last verified blit read from (the chain's scene target and the canvas are different formats of source: each gets its first blit checked). */
+  private checkedSrc: WebGLFramebuffer | null = null;
   /** Books: snapshots taken, snapshots that failed, and the target size of the last one. */
   /** The fade distance this frame asks for, metres (0 = off): set by `Acgl2.beginFrame`, read by `capture` (a typed-array cell, not an argument or a double field: a double passed to a call that is not inlined is boxed on every call, and a double field's representation depends on what every caller has stored in it). */
   readonly fade = new Float64Array(1);
@@ -46,6 +48,8 @@ export class SoftDepth {
 
   /** A snapshot is live now (between a successful `capture` and `end`). */
   get isLive(): boolean { return this.live; }
+  /** The snapshot texture and framebuffer exist. */
+  get hasObjects(): boolean { return this.tex !== null; }
   /** The blit was refused and the effect is off for this context. */
   get isFailed(): boolean { return this.failed; }
 
@@ -58,23 +62,35 @@ export class SoftDepth {
     const fadeM = this.fade[0];
     if (this.failed || !(fadeM > 0) || !(width >= 1 && height >= 1)) return false;
     if (!softProjConstants(proj, this.proj)) return false;
+    const cache = this.cache;
+    // Everything below binds the SNAPSHOT framebuffer as the draw target; whichever way it leaves, the draw framebuffer goes back to `src`, the target the world is drawing into (the marker pass and the
+    // alpha list draw next, and a draw into the snapshot framebuffer would sample its own attachment).
+    const ok = this.copyDepth(src, width, height);
+    cache.bindDrawFramebuffer(src);
+    if (!ok) return false;
+    cache.bindTexture2D(SOFT_DEPTH_UNIT, this.tex);
+    this.on[0] = this.proj[0]; this.on[1] = this.proj[1]; this.on[2] = 1 / fadeM; this.on[3] = 2 / (Math.abs(proj[5]) * height); // a pixel's size in radians (the coplanar test's unit)
+    this.live = true;
+    this.epoch++;
+    this.stats.captures++;
+    return true;
+  }
+
+  /** The blit itself (leaves the snapshot framebuffer as the draw target). A new snapshot texture, or a different source framebuffer, gets its first blit's GL error read: a failure latches the effect off. */
+  private copyDepth(src: WebGLFramebuffer | null, width: number, height: number): boolean {
     const gl = this.gl, cache = this.cache;
     if (!this.ensure(width, height)) return false;
-    if (!this.checked) gl.getError(); // drain whatever an earlier pass left, so the first blit's verdict is its own
+    const verify = !this.checked || this.checkedSrc !== src;
+    if (verify) gl.getError(); // drain whatever an earlier pass left, so this blit's verdict is its own
     cache.bindDrawFramebuffer(this.fb);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src);
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     cache.note(5);
-    if (!this.checked) {
-      this.checked = true;
+    if (verify) {
+      this.checked = true; this.checkedSrc = src;
       if (gl.getError() !== gl.NO_ERROR) { this.failed = true; this.stats.failures++; this.freeObjects(); return false; }
     }
-    cache.bindTexture2D(SOFT_DEPTH_UNIT, this.tex);
-    this.on[0] = this.proj[0]; this.on[1] = this.proj[1]; this.on[2] = 1 / fadeM; this.on[3] = 0;
-    this.live = true;
-    this.epoch++;
-    this.stats.captures++;
     return true;
   }
 
@@ -100,6 +116,7 @@ export class SoftDepth {
   private ensure(width: number, height: number): boolean {
     if (this.tex !== null && this.fb !== null && this.w === width && this.h === height) return true;
     this.freeObjects();
+    this.checked = false; // a new texture: its first blit is verified again
     const gl = this.gl;
     const t = gl.createTexture(), fb = gl.createFramebuffer();
     if (!t || !fb) { if (t) gl.deleteTexture(t); if (fb) gl.deleteFramebuffer(fb); return false; }

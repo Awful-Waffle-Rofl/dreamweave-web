@@ -14,6 +14,14 @@
  * projection's two constants (`softProjConstants`, from `FrameInput.proj`): with stored depth d in [0, 1], z_ndc = 2 d - 1 and z_ndc = -P10 + P14 / viewDepth, so
  * viewDepth = P14 / (2 d - 1 + P10). The fragment's own view depth is 1 / gl_FragCoord.w (w_clip is the view depth for a perspective projection).
  *
+ * VARIANTS, NOT BASE TEXT: the base programs (mesh, cell, particle, marker, and their gl_DrawID / sway forms) carry none of this. `softProgramSources` derives a `...Soft` twin of each from the base source
+ * (`softFragment`: the base `main` renamed, a new `main` appended that calls it and then `softGlow`), compiled into a ProgramSet of its own only while the `softGlow` effect is on (Acgl2.softProgramsReady,
+ * the V4 fade / V5 sway pattern). With the effect off every program is the text it was before the effect existed, so Classic pays nothing.
+ *
+ * COPLANAR EXEMPTION: a glow that LIES on a surface (a ground glow, a rune circle, a lifestone pool, a wall light card) has a gap of about zero everywhere and the plain fade would erase it. What tells it
+ * from a billboard that CROSSES a surface is the gradient of the gap: parallel surfaces have the same depth gradient, so the gap is constant over the screen (gradient about 0); a crossing surface's gap
+ * changes. `softCrossing` turns the gap's screen gradient (view metres per pixel, in units of the pixel's size at that distance) into 0 (coplanar: no fade) .. 1 (crossing: the full fade).
+ *
  * Three modes, picked per PIPELINE (`ExecPipeline.soft`, a uniform the executor sets): 0 off; 1 fade the output ALPHA (SRC_ALPHA blends); 2 fade the output COLOUR (the ONE / ONE additive
  * blend, which ignores alpha). Whole-frame state rides one vec4 (`u_softP`), written by `SoftDepth.armProgram` only while a snapshot is live: x, y = the projection constants,
  * z = 1 / fadeMetres (0 = off), w unused.
@@ -48,9 +56,17 @@ export const GLSL_SOFT_DECAL = `float softDecal( float sceneDepth, float fragDep
   return a * a * ( 3.0 - 2.0 * a ) * ( 1.0 - b * b * ( 3.0 - 2.0 * b ) );
 }
 `;
-export const GLSL_SOFT_FUNCS = GLSL_SOFT_SCENE_DEPTH + GLSL_SOFT_FADE + GLSL_SOFT_DECAL;
+/** 0 where the gap is constant over the screen (the glow lies on the surface), 1 where it changes (the glow crosses it): `gapGrad` = length of the screen gradient of (scene - fragment) view depth, in metres per pixel; `pixelAngle` = the size of a pixel in radians. */
+export const CROSS_LO = 0.15;
+export const CROSS_HI = 0.4;
+export const GLSL_SOFT_CROSSING = `float softCrossing( float gapGrad, float fragDepth, float pixelAngle ) {
+  float dd = gapGrad / max( fragDepth * pixelAngle, 0.000001 );
+  return clamp( ( dd - ${CROSS_LO.toFixed(2)} ) / ${(CROSS_HI - CROSS_LO).toFixed(2)}, 0.0, 1.0 );
+}
+`;
+export const GLSL_SOFT_FUNCS = GLSL_SOFT_SCENE_DEPTH + GLSL_SOFT_FADE + GLSL_SOFT_DECAL + GLSL_SOFT_CROSSING;
 
-/** The fragment-stage piece: the snapshot sampler, the per-pipeline mode, the per-frame vector, and the one call a scene program makes on its final colour. */
+/** The fragment-stage piece of a soft variant: the snapshot sampler, the per-pipeline mode, the per-frame vector (x, y = projection constants, z = 1 / fade metres, w = a pixel's size in radians), and `softGlow`. */
 export const GLSL_SOFT = `${GLSL_SOFT_FUNCS}uniform sampler2D u_softDepth;
 uniform vec4 u_softP;
 uniform int u_softMode;
@@ -59,13 +75,42 @@ vec4 softGlow( vec4 c ) {
   float scene = softSceneDepth( texelFetch( u_softDepth, ivec2( gl_FragCoord.xy ), 0 ).r, u_softP.x, u_softP.y );
   float frag = 1.0 / gl_FragCoord.w;
   if ( u_softMode == 3 ) return vec4( c.rgb, c.a * softDecal( scene, frag ) );
-  float f = softFade( scene, frag, u_softP.z );
+  float gap = scene - frag;
+  float crossing = softCrossing( length( vec2( dFdx( gap ), dFdy( gap ) ) ), frag, u_softP.w );
+  float f = mix( 1.0, softFade( scene, frag, u_softP.z ), crossing );
   return u_softMode == 1 ? vec4( c.rgb, c.a * f ) : vec4( c.rgb * f, c.a );
 }
 `;
 
+/** The programs that get a soft variant, by base name (the variant is `${name}Soft`). */
+export const SOFT_BASES: readonly string[] = ['mesh', 'meshMulti', 'meshSway', 'meshMultiSway', 'cell', 'cellMulti', 'particle', 'marker'];
+
+/** The soft variant's fragment: `fragment` with its `main` renamed and a `main` appended that calls it and then `softGlow` on the colour it wrote. Throws when the source has no single `void main()`. */
+export function softFragment(fragment: string): string {
+  const at = fragment.indexOf('void main()');
+  if (at < 0 || fragment.indexOf('void main()', at + 1) >= 0) throw new Error('softFragment: the fragment has no single void main()');
+  return `${fragment.slice(0, at)}void acSoftBase()${fragment.slice(at + 'void main()'.length)}${GLSL_SOFT}void main() {
+  acSoftBase();
+  o_color = softGlow( o_color );
+}
+`;
+}
+
+/** The soft twins of the sources whose names are in SOFT_BASES (other sources are skipped); the vertex shader is the base's, unchanged. */
+export function softProgramSources<T extends { name: string; vertex: string; fragment: string }>(sources: readonly T[]): Array<{ name: string; vertex: string; fragment: string }> {
+  const out: Array<{ name: string; vertex: string; fragment: string }> = [];
+  for (const s of sources) if (SOFT_BASES.includes(s.name)) out.push({ name: `${s.name}Soft`, vertex: s.vertex, fragment: softFragment(s.fragment) });
+  return out;
+}
+
 /** Stored depth (0..1) to view depth, the same arithmetic as `softSceneDepth`. */
 export function softSceneDepth(d: number, pa: number, pb: number): number { return pb / (d * 2 - 1 + pa); }
+
+/** The coplanar exemption, the same arithmetic as `softCrossing`. */
+export function softCrossing(gapGrad: number, fragDepth: number, pixelAngle: number): number {
+  const dd = gapGrad / Math.max(fragDepth * pixelAngle, 0.000001);
+  return Math.min(1, Math.max(0, (dd - CROSS_LO) / (CROSS_HI - CROSS_LO)));
+}
 
 /** The fade of a fragment `fragDepth` (view metres) in front of a scene surface at `sceneDepth`, the same arithmetic as `softFade`. */
 export function softFade(sceneDepth: number, fragDepth: number, invFade: number): number {

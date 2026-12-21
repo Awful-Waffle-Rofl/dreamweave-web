@@ -30,7 +30,6 @@ import {
   GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
-import { GLSL_SOFT } from './softDepth.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
 
 /**
@@ -115,7 +114,7 @@ void main() {
 
 export function cellFragment(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp sampler2DArray;
-${GLSL_BLOCKS}${surfaceFetch(p)}${GLSL_SOFT}uniform sampler2DArray u_tex;
+${GLSL_BLOCKS}${surfaceFetch(p)}uniform sampler2DArray u_tex;
 uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
@@ -141,7 +140,7 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   vec3 rgb;
   if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
   else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
-  o_color = softGlow(vec4(rgb, alpha));
+  o_color = vec4(rgb, alpha);
 }
 `;
 }
