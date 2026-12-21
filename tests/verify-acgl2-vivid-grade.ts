@@ -452,6 +452,53 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
       const f = t.frame();
       expect([f.state, f.bound]).toEqual(['ready', t.priv.programs.programs.vividTwins.get('mesh')!.handle]);
     });
+    /** Per-program control of the parallel-compile flag: while `held.on`, every program built from vivid-twin text reports its link still running, the plain ones finish. */
+    const holdVivid = (fake: ReturnType<typeof createFakeGl>): { on: boolean } => {
+      const held = { on: false };
+      const gl = fake.gl as unknown as Record<string, (...a: unknown[]) => unknown>;
+      const vividShader = new Set<unknown>(); const vividProgram = new Set<unknown>();
+      const shaderSource = gl.shaderSource, attachShader = gl.attachShader, getProgramParameter = gl.getProgramParameter;
+      gl.shaderSource = (sh, src) => { if (String(src).includes('acGradeVivid')) vividShader.add(sh); return shaderSource.call(fake.gl, sh, src); };
+      gl.attachShader = (pr, sh) => { if (vividShader.has(sh)) vividProgram.add(pr); return attachShader.call(fake.gl, pr, sh); };
+      gl.getProgramParameter = (pr, pname) => (held.on && vividProgram.has(pr) && pname === 0x91B1 ? false : getProgramParameter.call(fake.gl, pr, pname));
+      return held;
+    };
+    it('restoreContext clears a stale vividActive: a set made while the main set\'s vivid links are pending is not held back for them, and nothing binds vivid until every set has linked', () => {
+      const t = live();
+      const held = holdVivid(t.r.fake);
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) t.frame();
+      expect(t.priv.programs.programs.useVivid).toBe(true); // vividActive is set going into the restore
+      held.on = true;
+      t.r.a.restoreContext(); t.r.a.finishPrograms();
+      for (let i = 0; i < 3; i++) { const f = t.frame(); expect([f.state, t.priv.programs.programs.useVivid]).toEqual(['ready', false]); }
+      let guard = 0;
+      while (!t.priv.swayProgramsReady(false) && guard++ < 6) t.frame(); // a stale vividActive would wait here for the vivid links that are held
+      expect(t.priv.swayProgramsReady(false)).toBe(true);
+      const sway = t.priv.swaySet!;
+      expect([sway.programs.useVivid, t.priv.programs.programs.useVivid]).toEqual([false, false]);
+      expect(sway.programs.get('meshSway')!.handle).toBe(sway.programs.twins.get('meshSway')!.handle);
+      held.on = false;
+      for (let i = 0; i < 3; i++) t.frame();
+      expect([sway.programs.useVivid, t.priv.programs.programs.useVivid]).toEqual([true, true]);
+    });
+    it('switching multidraw on while the vivid grade is bound unbinds it at once (the plain twin grades), and binds it again when the new programs have linked theirs', () => {
+      const t = live({ extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile', 'WEBGL_multi_draw'] });
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) t.frame();
+      const m = t.priv.programs.programs;
+      expect(m.useVivid).toBe(true);
+      expect(m.get('mesh')!.handle).toBe(m.vividTwins.get('mesh')!.handle);
+      t.r.a.setExecutorOptions({ multidraw: true });
+      expect(t.priv.programs.programs.useVivid).toBe(false);
+      expect(m.get('mesh')!.handle).toBe(m.twins.get('mesh')!.handle);
+      t.r.a.finishPrograms();
+      let f = t.frame();
+      for (let i = 0; i < 3; i++) f = t.frame();
+      expect(f.state).toBe('ready');
+      expect(m.useVivid).toBe(true);
+      expect(m.get('mesh')!.handle).toBe(m.vividTwins.get('mesh')!.handle);
+    });
     it('a vivid failure latched before restoreContext is cleared by it: the vivid twins are tried again on the new context', () => {
       const warn = console.warn; const warns: string[] = []; console.warn = (m: unknown) => { warns.push(String(m)); };
       try {
