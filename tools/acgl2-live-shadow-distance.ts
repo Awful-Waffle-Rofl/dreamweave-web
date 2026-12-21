@@ -141,9 +141,10 @@ export async function main(argv: string[]): Promise<number> {
           }
           return out;
         });
-        const row = { n: n - 1, building: { d: +t.d.toFixed(1), az: +t.az.toFixed(1), rad: +t.rad.toFixed(1) }, look, darkerUnderShipped: darker, controlPx: ctl, projections };
+        const wholeShipped = shadowWholeInMap(r.shipped.sh.map, t.o[0]!, t.o[1]!, t.o[2]!, t.orad > 0 ? t.orad : t.rad);
+        const row = { n: n - 1, building: { d: +t.d.toFixed(1), az: +t.az.toFixed(1), rad: +t.rad.toFixed(1), objRad: +t.orad.toFixed(1) }, wholeInShippedMap: wholeShipped, shippedStats: r.shipped.st, look, darkerUnderShipped: darker, controlPx: ctl, projections };
         rows.push(row);
-        log(`[shadow-distance] #${n - 1} building d ${t.d.toFixed(1)} m rad ${t.rad.toFixed(1)}: pixels darker under the shipped fit ${darker} (same-arm control ${ctl}); ${JSON.stringify(projections.map((p) => ({ arm: p.arm, reachM: p.reachM, mapSize: p.mapSize, tip: p.tip, building: p.building })))}`);
+        log(`[shadow-distance] #${n - 1} building d ${t.d.toFixed(1)} m rad ${t.rad.toFixed(1)}: pixels darker under the shipped fit ${darker}, whole in the shipped map ${wholeShipped} (same-arm control ${ctl}); ${JSON.stringify(projections.map((p) => ({ arm: p.arm, reachM: p.reachM, mapSize: p.mapSize, tip: p.tip, building: p.building })))}`);
       }
       // The range edge: yawing the camera moves the map (its centre is ahead of the view axis), so one building crosses the inclusion edge. Sweep the aim across +-70 degrees, find where the building's
       // whole-object test flips, and shoot the last aim where it is whole and the first where it is not (shipped fit), plus the legacy fit at the second (the partial shadow the rule removes).
