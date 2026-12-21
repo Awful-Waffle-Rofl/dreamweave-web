@@ -102,7 +102,7 @@ export class PlayerRingHost {
     const fade = h > CONTACT_FADE_HEIGHT_FULL ? contactHeightFade(h) : 1;
     if (!(fade > 0)) return;
     this.define(rec);
-    this.tilt(rec, g.gx, g.gz);
+    this.tilt(rec, g);
     const y = groundNow + GROUND_LIFT;
     const pool = rec.next();
     pool.mesh = this.poolId; pool.x = px; pool.y = y; pool.z = pz;
@@ -143,7 +143,9 @@ export class PlayerRingHost {
   }
 
   /** Lay both meshes in the plane y = gx * x + gz * z (unit coordinates; the item's uniform scale makes it the metre slope). */
-  private tilt(rec: MarkerRecord, gx: number, gz: number): void {
+  // Takes the ground entry, not its two gradients: a double passed to a method that is not inlined is boxed (a 16 B heap number per call), which showed as 16 B/frame on a slope under CI's V8.
+  private tilt(rec: MarkerRecord, g: Ground): void {
+    const gx = g.gx, gz = g.gz;
     if (Math.abs(gx - this.laid[0]) < SLOPE_EPS && Math.abs(gz - this.laid[1]) < SLOPE_EPS) return;
     this.laid[0] = gx; this.laid[1] = gz;
     const rp = this.ringPos, rb = this.ringBase.positions, pp = this.poolPos, pb = this.poolBase.positions;

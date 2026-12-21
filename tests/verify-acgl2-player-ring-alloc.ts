@@ -18,10 +18,10 @@ describe('the player ring allocates nothing per frame', () => {
     const subject = { record: self, setupId: 7 };
     // Plain state in typed arrays (a captured `let` double would allocate on every store, and the test must measure the host).
     const st = new Float64Array(3); // x, gradient, toggle
-    st[1] = 0.3;
+    st[1] = 0.3; // a slope on purpose: the steady frame must not box the gradients (CI's V8 read 16 B/frame when they were passed to the tilt as arguments)
     const env: PlayerRingEnv = {
       markerRecord: () => rec, selfShadowSubject: () => subject, cameraRecord: () => cam,
-      groundHeight: (x) => 5 + st[1] * x, // P
+      groundHeight: (x) => 5 + st[1] * x,
     };
     const host = new PlayerRingHost();
     const step = (): void => { rec.begin(); host.write(true, env); };
