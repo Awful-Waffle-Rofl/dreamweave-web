@@ -154,6 +154,7 @@ function fakePage(f: Fake) {
   let n = 0;
   return {
     async evaluate(js: string): Promise<unknown> {
+      if (js.includes('effects.grade')) return true;
       if (js.includes('delete window.__chainQueries')) { n++; return { ok: true, gpu: f.disjointEvery && n % f.disjointEvery === 0 ? null : [1, 1, 1], disjoint: false, landed: true }; }
       const depth = js.includes('kn.post = "depth"');
       const inline = depth ? f.inlineForDepth === true : true;
@@ -195,6 +196,13 @@ describe('runChainTax arm proof', () => {
     const base = { info: { active: true, format: 'rgba16f' as const, stages: ['grade'], depthTexture: true, samples: 4, width: 4, height: 2, lastPasses: 2, frames: 105 }, gradeInline: false, knob: 'depth', framesBefore: 100 };
     expect(armConfigProblem('depth', base, true, 5)).toBeNull();
     expect(armConfigProblem('depth', base, true, 6)).toMatch(/drew 5 frames/);
-    expect(armConfigProblem('depth', { ...base, info: { ...base.info, lastPasses: 1 } }, true, 5)).toMatch(/passes/);
+    // a grade-only chain in a scene with no markers: the direct grade is the one pass, the composite is skipped
+    expect(armConfigProblem('depth', { ...base, info: { ...base.info, lastPasses: 1 } }, true, 5)).toBeNull();
+    // two stages must run at least two passes
+    expect(armConfigProblem('identity', { ...base, knob: 'identity', info: { ...base.info, stages: ['grade', 'identity'], lastPasses: 1 } }, true, 5)).toMatch(/at least 2/);
+    expect(armConfigProblem('identity', { ...base, knob: 'identity', info: { ...base.info, stages: ['grade', 'identity'], lastPasses: 2 } }, true, 5)).toBeNull();
+    // no grade stage in the preset: an arm that is not required to carry it
+    expect(armConfigProblem('depth', { ...base, info: { ...base.info, stages: [] } }, false, 5)).toBeNull();
+    expect(armConfigProblem('depth', { ...base, info: { ...base.info, stages: [] } }, true, 5)).toMatch(/grade stage/);
   });
 });

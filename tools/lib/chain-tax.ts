@@ -9,6 +9,8 @@
  *   target    chain on, no extra stage: offscreen RGBA16F target + resolve + separate grade pass + composite, no depth texture
  *   depth     `target` plus the resolved scene depth texture: the configuration a god-rays stage (needsDepth) pays before its own passes (arm B)
  *   identity  `target` plus one more fullscreen copy (the built-in identity stage)
+ * The composite copy runs only when the last stage is not `direct` or a marker keeps the scene depth: the grade IS direct, so in a scene with no active markers the grade writes the canvas itself and the composite is skipped (one pass, not two). The tax measured here
+ * therefore includes the composite only in scenes with markers; the arm proof's pass floor is one per stage.
  * The depth texture is sticky once made (PostChain.begin), so `target` and `identity` chunks that follow a `depth` chunk still carry it: only `none` and `depth` are clean arms, and the report counts the chunks that held one.
  *
  * Paired like tools/gfx-ab.ts cost mode: the arms alternate chunk by chunk in a balanced (Williams) order inside one job; each chunk is the game loop's own frame back to back in one synchronous
@@ -55,11 +57,13 @@ export function armConfigProblem(arm: ChainArm, p: PostReading | null, gradeOn =
   if (arm === 'identity' && !i.stages.includes('identity')) return 'arm identity: the identity stage did not run';
   if (arm === 'depth' && !i.depthTexture) return 'arm depth: no resolved depth texture';
   if (frames !== undefined) {
-    // The chain must have drawn every warm and measured frame of the chunk, through at least the stage and the composite: a knob that did not take, or a chain that fell back, shows here.
+    // The chain must have drawn every warm and measured frame of the chunk: a knob that did not take, or a chain that fell back, shows here. The pass count is stages + the composite, EXCEPT that the composite is skipped when the last stage
+    // is `direct` (the grade is) and no marker keeps the scene depth, so a grade-only chain in a scene with no active markers runs ONE pass. The floor is therefore one pass per stage.
     if (typeof p.framesBefore !== 'number') return `arm ${arm}: the page did not report the chain's frame count before the chunk`;
     const advanced = i.frames - p.framesBefore;
     if (advanced < frames) return `arm ${arm}: the chain drew ${advanced} frames of the chunk's ${frames}`;
-    if (i.lastPasses < 2) return `arm ${arm}: the last chain frame ran ${i.lastPasses} fullscreen passes, expected at least 2 (stage + composite)`;
+    const floor = Math.max(1, i.stages.length);
+    if (i.lastPasses < floor) return `arm ${arm}: the last chain frame ran ${i.lastPasses} fullscreen passes, expected at least ${floor} (one per stage; the composite is skipped after a direct last stage with no marker depth)`;
   }
   return null;
 }
@@ -109,7 +113,7 @@ export function deltaCol(records: readonly ChainRecord[], arm: ChainArm, base: C
   return { reps: d.length, mean: mean(d), sd, half: tCritical975(d.length - 1) * sd / Math.sqrt(d.length) };
 }
 
-export interface ChainOptions { arms: ChainArm[]; reps: number; chunk: number; warm: number; liveTime: boolean }
+export interface ChainOptions { arms: ChainArm[]; reps: number; chunk: number; warm: number; liveTime: boolean; /** Whether the grade effect is on in the run's preset; read from the page (`gfx.get().effects.grade`) when absent. */ gradeOn?: boolean }
 export interface ChainSceneResult { scene: string; viewport: { w: number; h: number } | null; options: ChainOptions; records: ChainRecord[]; configs: Record<string, PostReading | null>; stopped: string | null }
 
 /**
@@ -119,6 +123,7 @@ export async function runChainTax(page: BuildPage, scene: string, o: ChainOption
   const records: ChainRecord[] = [];
   const configs: Record<string, PostReading | null> = {};
   let stopped: string | null = null;
+  const gradeOn = o.gradeOn ?? (await page.evaluate('!!(window.__ac && window.__ac.gfx && window.__ac.gfx.get().effects.grade)')) === true;
   for (let rep = 0; rep <= o.reps && !stopped; rep++) {
     for (const arm of armOrder(rep, o.arms) as ChainArm[]) {
       if (now() >= deadline) { stopped = `wall-clock budget spent at ${scene} rep ${rep} ${arm}`; break; }
@@ -130,7 +135,7 @@ export async function runChainTax(page: BuildPage, scene: string, o: ChainOption
       if (!g.ok) throw new Error(`${scene} ${arm}: ${g.why ?? 'no GPU timer read'}`);
       if (g.gpu && g.gpu.length !== o.chunk) throw new Error(`${scene} ${arm}: ${g.gpu.length} GPU timings, expected ${o.chunk}`);
       r.gpu = g.gpu;
-      const bad = armConfigProblem(arm, r.post ?? null, true, o.warm + o.chunk);
+      const bad = armConfigProblem(arm, r.post ?? null, gradeOn, o.warm + o.chunk);
       if (bad) throw new Error(`${scene} rep ${rep} ${arm}: ${bad}`);
       configs[arm] = r.post ?? null;
       if (rep > 0) records.push({ rep, arm, cpu: r.cpu, total: r.total, gpu: r.gpu ?? null, depthTex: !!(r.post && r.post.info.depthTexture) });
@@ -165,7 +170,7 @@ export function formatChainScene(r: ChainSceneResult): string {
     const g = deltaCol(r.records, arm, base, 'gpu', pr), sy = deltaCol(r.records, arm, base, 'sync', pr);
     if (g && sy) lines.push(`  agreement ${arm}-${base}: GPU timer delta ${f2(g.mean)} ms vs (total - cpu) delta ${f2(sy.mean)} ms, gap ${f2(g.mean - sy.mean)} ms`);
   }
-  const cfg = Object.entries(r.configs).map(([a, p]) => `${a}: ${p ? `${p.info.format ?? 'off'} stages[${p.info.stages.join(',')}] depthTex ${p.info.depthTexture} samples ${p.info.samples ?? '-'} ${p.info.width}x${p.info.height} gradeInline ${p.gradeInline}` : 'none'}`);
+  const cfg = Object.entries(r.configs).map(([a, p]) => `${a}: ${p ? `${p.info.format ?? 'off'} stages[${p.info.stages.join(',')}] depthTex ${p.info.depthTexture} lastPasses ${p.info.lastPasses} samples ${p.info.samples ?? '-'} ${p.info.width}x${p.info.height} gradeInline ${p.gradeInline}` : 'none'}`);
   const dt = r.options.arms.map((a) => { const rs = r.records.filter((x) => x.arm === a); return `${a} ${rs.filter((x) => x.depthTex).length}/${rs.length}`; });
   lines.push(`  chunks holding a depth texture (sticky after a depth chunk): ${dt.join(', ')}`);
   lines.push(`  configs proven per chunk: ${cfg.join(' | ')}`);
