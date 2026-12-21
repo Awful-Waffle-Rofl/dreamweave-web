@@ -552,7 +552,7 @@ function main(): unknown {
     const cam = [BX * 192 + 96, CAMY, BY * 192 + 96];
     const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) }; // raw 10 * 2 m = 20 m, terrain type 1 (Grassland), no road bits
     const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
-    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; enterWorld(): void; leave(): void; beginFrame(): void } }).shadowPass;
+    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; enterWorld(): void; leave(): void; beginFrame(): void; setReceiver(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null, cam: ArrayLike<number>): void } }).shadowPass;
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     const build = (receive: boolean, progs: GrassStyleProgram[]): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, receive));
@@ -579,7 +579,7 @@ function main(): unknown {
       a.invalidateGlState(); a.cache.resetFrame();
       e.frame({ ...scene, view: input.style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam); // the camera POSITION is the real one: the receiver adds it back to camera-relative positions (ShadowPass.setReceiver)
       shp.beginFrame();
-      (a as unknown as { setShadowReceiver(r: unknown): void }).setShadowReceiver(receiver ? { map, sun: [0.3, 0.9, 0.3], strength: 1, offset: 0, bias: 0.002 } : null);
+      shp.setReceiver(receiver ? { map, sun: [0.3, 0.9, 0.3], strength: 1, offset: 0, bias: 0.002 } : null, cam); // the pass's own entry: the core's setShadowReceiver reads the camera of a beginFrame this smoke never runs
       p.pass.stage(input, cam, src);
       const spans = isRecv;
       if (spans) shp.enterWorld();
