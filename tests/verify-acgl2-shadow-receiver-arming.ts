@@ -107,18 +107,18 @@ describe('the receiver is armed by what a program has, for any program bound thr
   }
   const slotWith = (r: Rig, program: ExecPipeline['program']): ExecPipeline => ({ ...r.a.standardPipelines()![PIPE_MESH_OPAQUE], program });
 
-  /** `drawOpaque`, binding `p` through a pipeline slot once the world draw has entered (the executor binds a record's program in the middle of the pass, between `enter` and `leave`). Answers the log index to read from. */
-  function bindDuringPass(r: Rig, p: ExecPipeline['program']): number {
-    const from = r.fake.log.length;
+  /** `drawOpaque`, binding `p` through a pipeline slot once the world draw has entered (the executor binds a record's program in the middle of the pass, between `enter` and `leave`). Answers the log slice [from, to) around that one bind. */
+  function bindDuringPass(r: Rig, p: ExecPipeline['program']): { from: number; to: number } {
+    const at = { from: 0, to: 0 };
     const exec = r.a.executor.execute.bind(r.a.executor);
     let bound = false;
     r.a.executor.execute = ((...args: unknown[]) => {
-      if (!bound) { bound = true; r.a.executor.applyPipeline(slotWith(r, p)); }
+      if (!bound) { bound = true; at.from = r.fake.log.length; r.a.executor.applyPipeline(slotWith(r, p)); at.to = r.fake.log.length; }
       return (exec as (...a: unknown[]) => unknown)(...args);
     }) as typeof r.a.executor.execute;
     try { r.a.drawOpaque(TARGET); } finally { r.a.executor.execute = exec as typeof r.a.executor.execute; }
     expect(bound).toBe(true);
-    return from;
+    return at;
   }
   const onFrame = (r: Rig): void => { r.a.beginFrame(frame([50, 50, -30])); r.a.setShadowReceiver(RECEIVER); };
   /** The pass's mutable state, reached the way the facade reaches it: `invalidate()` has no public trigger of its own besides the table rebuilds. */
@@ -128,36 +128,46 @@ describe('the receiver is armed by what a program has, for any program bound thr
     const r = rig();
     const p = makeProgram(r, true);
     onFrame(r);
-    const from = bindDuringPass(r, p);
+    const { from } = bindDuringPass(r, p);
     const w = shAWrites(r, p.handle, from);
     expect(w.length).toBe(1);
     expect(w[0][0]).toBe(1);
     expect(w[0][1]).toBeCloseTo(0.7, 5);
   });
 
-  it('it is armed once per epoch: bound again in the same pass it costs no write, and after the receiver changes it is written again', () => {
+  it('it is armed once per state: bound again in the same or the next same-mode pass it costs no write, and after the receiver goes away it is written again', () => {
     const r = rig();
     const p = makeProgram(r, true);
     onFrame(r);
-    bindDuringPass(r, p);
-    // Same pass, same epoch: bind twice inside one drawOpaque.
+    bindDuringPass(r, p); // ON
+    // The next pass of the same mode (no beginFrame between): enter() returns early, the program already holds ON, so two binds cost nothing.
     const from = r.fake.log.length;
     const exec = r.a.executor.execute.bind(r.a.executor);
     r.a.executor.execute = ((...args: unknown[]) => { r.a.executor.applyPipeline(slotWith(r, p)); r.a.executor.applyPipeline(slotWith(r, p)); return (exec as (...a: unknown[]) => unknown)(...args); }) as typeof r.a.executor.execute;
     try { r.a.drawOpaque(TARGET); } finally { r.a.executor.execute = exec as typeof r.a.executor.execute; }
-    // leave() bumped the epoch after the first pass, so this pass's first bind writes once and the second costs nothing.
-    expect(shAWrites(r, p.handle, from).length).toBe(1);
+    expect(shAWrites(r, p.handle, from)).toEqual([]);
     r.a.beginFrame(frame([50, 50, -30])); // no receiver this frame
-    const from2 = bindDuringPass(r, p);
+    const { from: from2 } = bindDuringPass(r, p);
     expect(shAWrites(r, p.handle, from2).pop()![0]).toBe(0);
+  });
+
+  it('a program armed OFF outside a pass is armed ON again by the next same-mode pass, with no beginFrame between (enter() returns early and bumps nothing)', () => {
+    const r = rig();
+    const p = makeProgram(r, true);
+    onFrame(r);
+    r.a.drawOpaque(TARGET); // ON pass, left: the mode stays ON
+    r.a.executor.applyPipeline(slotWith(r, p)); // outside the pass: armed OFF
+    const { from } = bindDuringPass(r, p); // the same mode again
+    expect(shAWrites(r, p.handle, from).pop()![0]).toBe(1);
   });
 
   it('a program with no u_shA is left alone', () => {
     const r = rig();
     const p = makeProgram(r, false);
     onFrame(r);
-    const from = bindDuringPass(r, p);
-    expect(r.fake.since(from).filter((c) => (c.name === 'uniform4fv' || c.name === 'uniformMatrix4fv' || c.name === 'uniform3fv') && (c.args[0] as Loc | null)?.name?.startsWith('u_sh') && (c.args[0] as Loc).program === p.handle)).toEqual([]);
+    const { from, to } = bindDuringPass(r, p);
+    expect(to).toBeGreaterThan(from); // the control: the bind itself did reach GL (useProgram), so an empty uniform list is not an empty slice
+    expect(r.fake.since(from).slice(0, to - from).filter((c) => c.name.startsWith('uniform'))).toEqual([]);
   });
 
   it('after leave() an unarmed program is armed OFF: the sampler is unbound, so ON would sample a map that is gone', () => {
@@ -176,7 +186,7 @@ describe('the receiver is armed by what a program has, for any program bound thr
     const r = rig();
     const p = makeProgram(r, true);
     onFrame(r);
-    const inPass = bindDuringPass(r, p);
+    const inPass = bindDuringPass(r, p).from;
     expect(shAWrites(r, p.handle, inPass).pop()![0]).toBe(1); // ON inside the pass
     const from = r.fake.log.length;
     r.a.executor.applyPipeline(slotWith(r, p)); // the pass has left
@@ -195,7 +205,7 @@ describe('the receiver is armed by what a program has, for any program bound thr
     expect(off.length).toBe(1);
     expect(off[0][0]).toBe(0);
     onFrame(r);
-    const from2 = bindDuringPass(r, p);
+    const { from: from2 } = bindDuringPass(r, p);
     expect(shAWrites(r, p.handle, from2).pop()![0]).toBe(1);
   });
 
