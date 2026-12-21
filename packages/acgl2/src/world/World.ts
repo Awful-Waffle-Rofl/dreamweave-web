@@ -224,6 +224,11 @@ export class World implements GrassTerrainSource {
   /** Set by the host of the lights (`Acgl2`): picks a light set per object part in the drawn cells. Null = every object of a cell takes its cell's set. */
   objectLights: ObjectLightPicker | null = null;
   ox!: Float64Array; oy!: Float64Array; oz!: Float64Array;
+  /**
+   * Per part row: the radius (m) of the sphere about the OBJECT origin (`ox`, `oy`, `oz`) that holds every part of the object the row belongs to; the same value on every row of one object, so the sun shadow can
+   * decide a whole object at once (draw/ShadowCoverage.ts). 0 = unknown (a bare `addPart`): the part's own sphere stands in for the object.
+   */
+  objRad!: Float32Array;
   rad!: Float32Array; invScale!: Float32Array;
   chainOf!: Int32Array; blockOf!: Int32Array; stamp!: Int32Array; nextInBlock!: Int32Array; punchOf!: Int32Array;
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
@@ -611,7 +616,7 @@ export class World implements GrassTerrainSource {
     this.sx = f64(this.sx); this.sy = f64(this.sy); this.sz = f64(this.sz);
     this.lcx = f64(this.lcx); this.lcy = f64(this.lcy); this.lcz = f64(this.lcz); this.lrad = f64(this.lrad);
     this.ox = f64(this.ox); this.oy = f64(this.oy); this.oz = f64(this.oz);
-    this.rad = f32(this.rad); this.invScale = f32(this.invScale);
+    this.rad = f32(this.rad); this.objRad = f32(this.objRad); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
     this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
     this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags); this.doorExempt = u8(this.doorExempt);
@@ -761,7 +766,7 @@ export class World implements GrassTerrainSource {
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
-    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
+    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
     if (this.partGate.size > 0) this.partGate.delete(i);
     if (this.partSpheres.size > 0) this.partSpheres.delete(i);
@@ -794,14 +799,21 @@ export class World implements GrassTerrainSource {
     // everything else are never swayed). The sway program variant moves it only while the switch is on.
     const sway = (flags & PART_SCENERY) !== 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
     const swayHeight = sway ? this.objectHeight(rec, entry) : 0;
+    let rows = this.addedRows;
+    if (rows.length < rec.parts.length) rows = this.addedRows = new Int32Array(rec.parts.length * 2);
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
-      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
+      if (i >= 0) { rows[n] = i; n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
+    // The object's own sphere about its origin: every part's sphere is inside it, and every row of the object carries the same value (draw/ShadowCoverage.ts decides the whole object by it).
+    let r = 0;
+    for (let k = 0; k < n; k++) { const i = rows[k]; r = Math.max(r, Math.hypot(this.cx[i] - entry[12], this.cy[i] - entry[13], this.cz[i] - entry[14]) + this.rad[i]); }
+    for (let k = 0; k < n; k++) this.objRad[rows[k]] = r;
     return n;
   }
+  private addedRows = new Int32Array(64);
   /**
    * The height of object `rec` placed at `entry` above its base (the entry's origin), in metres along the world up axis: the highest corner of any part's local bounding box through the part's world
    * matrix. A part with no box (a test store) is judged by its bounding sphere. At least 0.0625 m (the sway record's smallest height).

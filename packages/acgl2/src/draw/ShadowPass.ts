@@ -17,6 +17,7 @@ import { Frustum } from '../world/Frustum.js';
 import { CASCADE_NEAR, SURF_CLIP, SURF_NO_CAST } from '../world/PartCaster.js';
 import type { World } from '../world/World.js';
 import { REC_INTS } from './Executor.js';
+import { shadowWholeInMap } from './ShadowCoverage.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
 
 export interface ShadowReceiverInput {
@@ -32,7 +33,8 @@ export interface ShadowReceiverInput {
   bias: number;
 }
 
-export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number }
+/** `excluded`: caster parts left out because their OBJECT's shadow does not fit the map whole (whole-object mode); `inBox` counts the ones drawn. */
+export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number; excluded: number }
 
 /**
  * The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). `landWater` and `landWater2` are `land` with the Enhanced water
@@ -48,7 +50,7 @@ interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocatio
 export class ShadowPass {
   list = new Int32Array(REC_INTS * 2048);
   count = 0;
-  readonly stats: ShadowStats = { casters: 0, inBox: 0, records: 0, clipRecords: 0, recordsGrown: 0 };
+  readonly stats: ShadowStats = { casters: 0, inBox: 0, records: 0, clipRecords: 0, recordsGrown: 0, excluded: 0 };
   private readonly frustum = new Frustum();
   private readonly lightVP = new Float64Array(16);
   private readonly rel = new Float32Array(16);
@@ -258,12 +260,12 @@ export class ShadowPass {
   leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.live = false; this.cache.note(1); } // `live` is part of what armProgram compares, so a program armed ON in the pass is written OFF at its next bind outside it
 
   /**
-   * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. Records go into
+   * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. `whole` (the host's record turns it on; default off): a caster is drawn only when its whole OBJECT's shadow fits the map (draw/ShadowCoverage.ts), so no object casts a part; false is the old per-part box test. Records go into
    * `list` / `count`; `u_lightVP` is set on the shadow program. Returns the record count.
    */
-  build(w: World, map: ArrayLike<number>, cam: ArrayLike<number>): number {
+  build(w: World, map: ArrayLike<number>, cam: ArrayLike<number>, whole = false): number {
     const st = this.stats;
-    st.casters = 0; st.inBox = 0; st.clipRecords = 0;
+    st.casters = 0; st.inBox = 0; st.clipRecords = 0; st.excluded = 0;
     // clip = 2 * map.xyz - 1 (the map matrix is the ortho projection with the 0.5 bias folded in, w stays 1).
     const v = this.lightVP;
     for (let c = 0; c < 4; c++) {
@@ -282,7 +284,12 @@ export class ShadowPass {
       cur.begin(CASCADE_NEAR);
       for (let i = cur.next(); i >= 0; i = cur.next()) {
         if (pass === 0) st.casters++;
-        if (!fr.sphereVisible(w.cx[i], w.cy[i], w.cz[i], w.rad[i])) continue;
+        if (whole) {
+          // All or nothing per OBJECT: every part of an object carries the object's own sphere (`objRad`), so they all get one answer; a part with none (a bare addPart) stands for itself.
+          const orad = w.objRad[i];
+          const inside = orad > 0 ? shadowWholeInMap(map, w.ox[i], w.oy[i], w.oz[i], orad) : shadowWholeInMap(map, w.cx[i], w.cy[i], w.cz[i], w.rad[i]);
+          if (!inside) { if (pass === 0) st.excluded++; continue; }
+        } else if (!fr.sphereVisible(w.cx[i], w.cy[i], w.cz[i], w.rad[i])) continue;
         const ch = chains[w.chainOf[i]];
         const mi = ch.levelMesh.length > 0 && ch.levelMesh[0] >= 0 ? ch.levelMesh[0] : ch.boundsMesh;
         const m = mi >= 0 ? meshes[mi] : undefined;

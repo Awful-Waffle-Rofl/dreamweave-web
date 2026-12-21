@@ -51,7 +51,7 @@
 import { acFrameMatrixInto, mul4Into } from '@ac/world-geom';
 import { diffuseOfQ, diffuseQOf, type PartMatrices } from '../gl/DataTextures.js';
 import type { ObjectRec } from './ModelLib.js';
-import { mul4 } from './Math4.js';
+import { colLen, mul4 } from './Math4.js';
 import { PART_FADED, PART_UNDRAWN, clampUnit, fadeBitsOf } from './PartFade.js';
 import { PART_NO_DEGRADE } from './PartFlags.js';
 import type { World } from './World.js';
@@ -320,6 +320,12 @@ export class DynamicParts {
     const x = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
     const h = this.objGen[x] * this.cap + x;
     const w = this.w;
+    // The sphere about the object's origin that holds every part in any pose (the Setup's rest placement plus a metre of slack for the animation): what the sun shadow decides the whole creature by.
+    let objR = 1;
+    for (let k = 0; k < n; k++) {
+      const p = rec.parts[k], L = p.local, mesh = w.store.meshes[w.store.chains[p.chain].boundsMesh];
+      objR = Math.max(objR, Math.hypot(L[12], L[13], L[14]) + 1 + (mesh ? mesh.radius * Math.max(colLen(L, 0), colLen(L, 1), colLen(L, 2)) : 0));
+    }
     this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null; this.objChar[x] = 0;
     for (let k = 0; k < n; k++) {
       const i = first + k, p = rec.parts[k];
@@ -330,7 +336,7 @@ export class DynamicParts {
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
-      w.rad[i] = 0; w.invScale[i] = 1;
+      w.rad[i] = 0; w.invScale[i] = 1; w.objRad[i] = objR;
       if (this.frad !== null) this.frad[i] = -1;
       w.liveParts++;
       w.store.retainObject?.(rec);

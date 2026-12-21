@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  NearCascadeFit, SH_CASTER_HEIGHT_M, SH_DEFAULT_FIT, SH_EDGE_FADE_START, SH_LEGACY_FIT, SH_NEAR_MAP_SIZE, SH_PULLBACK_M, SH_PULLBACK_MAX_M, SH_REACH_M, shadowEdgeFade, shadowPullback,
+  NearCascadeFit, SH_CASTER_HEIGHT_M, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_NEAR_MAP_SIZE, SH_PULLBACK_M, SH_PULLBACK_MAX_M, SH_REACH_M, shadowPullback,
 } from '@ac/world-geom/shadowFit.js';
 import { allocPerFrame, describeAlloc } from './_harness/allocProbe.ts';
 
@@ -44,14 +44,12 @@ function inMap(fit: NearCascadeFit, p: ArrayLike<number>): { u: number; v: numbe
 }
 
 const covered = (c: { u: number; v: number; w: number }, margin = 0): boolean => c.u >= margin && c.u <= 1 - margin && c.v >= margin && c.v <= 1 - margin && c.w >= 0 && c.w <= 1;
-/** Covered AND clear of the edge fade: the shadow there has its full strength. */
-const fullStrength = (c: { u: number; v: number; w: number }): boolean => covered(c) && shadowEdgeFade(c.u, c.v) === 1;
 
 const LENS = { fov: 60, aspect: 16 / 9, near: 0.1, far: 4000 };
 const SUNS: number[][] = [[0.5, 0.55, 0.3], [-0.6, 0.35, 0.5], [0.2, 0.9, -0.1], [0.8, 0.25, -0.5]];
 
 describe('shadow distance: the map holds the whole frustum slice out to the reach', () => {
-  it('the four far corners and the four edge midpoints of the slice, at every yaw and sun, are inside the map and clear of the edge fade', () => {
+  it('the four far corners and the four edge midpoints of the slice, at every yaw and sun, are inside the map and ', () => {
     for (const sun of SUNS) {
       for (let k = 0; k < 8; k++) {
         const pose: Pose = { ...LENS, pos: [43210.5 + k * 3.3, 28 + k, 9876.75 - k * 1.7], yaw: k * 0.8, pitch: -0.15 - k * 0.02 };
@@ -61,7 +59,7 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
         const th = Math.tan((LENS.fov * Math.PI) / 360), tw = th * LENS.aspect, d = SH_REACH_M;
         for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1], [0, 1], [0, -1], [1, 0], [-1, 0], [0, 0]]) {
           const c = inMap(fit, worldOf(view, sx * tw * d, sy * th * d, d));
-          expect(fullStrength(c), `sun ${sun} yaw ${pose.yaw} corner ${sx},${sy}: u ${c.u.toFixed(3)} v ${c.v.toFixed(3)} w ${c.w.toFixed(3)}`).toBe(true);
+          expect(covered(c), `sun ${sun} yaw ${pose.yaw} corner ${sx},${sy}: u ${c.u.toFixed(3)} v ${c.v.toFixed(3)} w ${c.w.toFixed(3)}`).toBe(true);
         }
       }
     }
@@ -76,7 +74,7 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
     for (const [x, depth] of [[20, 40], [-20, 40], [15, 30], [-15, 30], [0, 38]]) {
       const house = worldOf(view, x, -2, depth);
       expect(covered(inMap(legacy, house)), `legacy covers (${x}, ${depth})`).toBe(false);
-      expect(fullStrength(inMap(shipped, house)), `shipped covers (${x}, ${depth})`).toBe(true);
+      expect(covered(inMap(shipped, house)), `shipped covers (${x}, ${depth})`).toBe(true);
     }
   });
 
@@ -87,8 +85,7 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
     expect(shipped.size).toBe(SH_NEAR_MAP_SIZE);
     expect(shipped.texel).toBeLessThan(0.05); // under 5 cm per texel
     expect(legacy.texel).toBeLessThan(shipped.texel);
-    expect(shipped.texel).toBeCloseTo((2 * shipped.half) / shipped.size, 12);
-    expect(shipped.half).toBeCloseTo(shipped.radius / SH_EDGE_FADE_START, 9);
+    expect(shipped.texel).toBeCloseTo((2 * shipped.radius) / shipped.size, 12);
   });
 
   it('the reach is clamped by the lens: a far plane inside the reach shrinks the slice, and the map still holds it', () => {
@@ -97,7 +94,7 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
     const fit = new NearCascadeFit();
     fit.fit(view, proj, pose.pos, SUNS[0]);
     const th = Math.tan((LENS.fov * Math.PI) / 360), tw = th * LENS.aspect;
-    expect(fullStrength(inMap(fit, worldOf(view, tw * 30, th * 30, 30)))).toBe(true);
+    expect(covered(inMap(fit, worldOf(view, tw * 30, th * 30, 30)))).toBe(true);
     expect(fit.centerDepth).toBeLessThanOrEqual(30 + 1e-9);
   });
 
@@ -138,25 +135,6 @@ describe('shadow distance: casters toward the sun still reach the map', () => {
   it('shadowPullback: the floor by day, the shadow length at a low sun, the cap, and the legacy fixed value', () => {
     expect(shadowPullback(0.9, SH_CASTER_HEIGHT_M)).toBe(SH_PULLBACK_M);
     expect(shadowPullback(0.2, SH_CASTER_HEIGHT_M)).toBe(SH_PULLBACK_M); // 40 / 0.2 = 200 > 150 ... but see below
-  });
-});
-
-describe('shadow distance: the soft edge', () => {
-  it('shadowEdgeFade on known inputs: full inside the start, half at the midpoint of the ramp, nothing at the edge and past it, the same on every side', () => {
-    expect(shadowEdgeFade(0.5, 0.5)).toBe(1);
-    const half = (e: number): number => 0.5 + e / 2; // the map coordinate whose normalized distance from the middle is e
-    expect(shadowEdgeFade(half(SH_EDGE_FADE_START), 0.5)).toBe(1);
-    expect(shadowEdgeFade(half(1), 0.5)).toBe(0);
-    expect(shadowEdgeFade(half(0.5 * (SH_EDGE_FADE_START + 1)), 0.5)).toBeCloseTo(0.5, 12);
-    expect(shadowEdgeFade(0.5, half(0.5 * (SH_EDGE_FADE_START + 1)))).toBeCloseTo(0.5, 12);
-    expect(shadowEdgeFade(1 - half(0.95), 0.5)).toBeCloseTo(shadowEdgeFade(half(0.95), 0.5), 12);
-    expect(shadowEdgeFade(1.3, 0.5)).toBe(0);
-    expect(shadowEdgeFade(0.5, -0.2)).toBe(0);
-    // The larger of the two axes decides: a corner is no better than its worse axis.
-    expect(shadowEdgeFade(half(0.9), half(0.95))).toBe(shadowEdgeFade(0.5, half(0.95)));
-    // Monotone down the ramp: no step anywhere.
-    let last = 1;
-    for (let e = SH_EDGE_FADE_START; e <= 1; e += 0.005) { const f = shadowEdgeFade(half(e), 0.5); expect(f).toBeLessThanOrEqual(last + 1e-12); last = f; }
   });
 });
 

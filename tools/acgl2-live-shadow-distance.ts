@@ -21,6 +21,7 @@ import { gotoFailureText } from './lib/perf-scenario.ts';
 import { pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { AIM_CAMERA_JS } from './lib/gfx-ab-lib.ts';
+import { shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.ts';
 
 /** The big casters of the acgl2 world around the camera, nearest first: part row, horizontal distance, azimuth (AC frame, 0 = north, 90 = east), bounding radius, centre height above the camera and world centre. */
 export const CASTERS_JS = `(() => {
@@ -31,7 +32,7 @@ export const CASTERS_JS = `(() => {
     if (!(w.rad[r] >= 3)) continue;
     const dx = w.cx[r] - cam[0], dz = w.cz[r] - cam[2], d = Math.hypot(dx, dz);
     if (d > 100) continue;
-    out.push({ row: r, d, az: Math.atan2(dx, dz) * 180 / Math.PI, rad: w.rad[r], dy: w.cy[r] - cam[1], c: [w.cx[r], w.cy[r], w.cz[r]] });
+    out.push({ row: r, d, az: Math.atan2(dx, dz) * 180 / Math.PI, rad: w.rad[r], dy: w.cy[r] - cam[1], c: [w.cx[r], w.cy[r], w.cz[r]], o: [w.ox[r], w.oy[r], w.oz[r]], orad: w.objRad[r] });
   }
   out.sort((a, b) => a.d - b.d);
   return { cam: [cam[0], cam[1], cam[2]], total: out.length, casters: out.slice(0, 60) };
@@ -54,6 +55,21 @@ export const ARMS_JS = (look: { az: number; alt: number; hfov: number }): string
   finally { unaim(); g.set('shadowLegacyFit', false); }
 })()`;
 
+/** Page task: ONE render under the shipped fit (or the legacy one) aimed at `look`: the fit report and acgl2's shadow stats, plus the PNG when `image`. */
+export const ONE_JS = (look: { az: number; alt: number; hfov: number }, legacy: boolean, image: boolean): string => `(() => {
+  ${AIM_CAMERA_JS}
+  const ac = window.__ac, sm = ac.sceneManager, gl = sm.renderer.getContext(), g = ac.gfxDebug;
+  const unaim = aimCamera(${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
+  try {
+    g.set('shadowLegacyFit', ${legacy});
+    sm.render(); sm.render();
+    const url = ${image} ? sm.renderer.domElement.toDataURL('image/png') : null;
+    const sh = JSON.parse(JSON.stringify(g.info().shadows));
+    let st = null; try { const i = ac.acgl2.debugInstance(); st = i.shadowStats ? JSON.parse(JSON.stringify(i.shadowStats)) : null; } catch (e) { st = { error: String(e) }; }
+    return { url, sh, st };
+  } finally { unaim(); g.set('shadowLegacyFit', false); }
+})()`;
+
 const decode = (url: string): Buffer => Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
 
 /** u, v, depth of world point `p` through a column-major world -> [0,1]^3 matrix. */
@@ -63,7 +79,7 @@ export function throughMap(m: readonly number[], p: readonly number[]): { u: num
 const inside = (c: { u: number; v: number; w: number }): boolean => c.u >= 0 && c.u <= 1 && c.v >= 0 && c.v <= 1 && c.w >= 0 && c.w <= 1;
 
 interface ArmShot { url: string; sh: Record<string, unknown> & { map: number[]; center: number[]; reachM: number; mapSize: number; half: number; radius: number; texel: number; pullback: number }; st: unknown }
-interface Caster { row: number; d: number; az: number; rad: number; dy: number; c: number[] }
+interface Caster { row: number; d: number; az: number; rad: number; dy: number; c: number[]; o: number[]; orad: number }
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
@@ -129,7 +145,33 @@ export async function main(argv: string[]): Promise<number> {
         rows.push(row);
         log(`[shadow-distance] #${n - 1} building d ${t.d.toFixed(1)} m rad ${t.rad.toFixed(1)}: pixels darker under the shipped fit ${darker} (same-arm control ${ctl}); ${JSON.stringify(projections.map((p) => ({ arm: p.arm, reachM: p.reachM, mapSize: p.mapSize, tip: p.tip, building: p.building })))}`);
       }
-      writeFileSync(join(dir, `shadow-distance-${scenarioName}.json`), JSON.stringify({ scenario: scenarioName, tod, camera: found.cam, bigCasters: found.casters, rows }, null, 1) + '\n');
+      // The range edge: yawing the camera moves the map (its centre is ahead of the view axis), so one building crosses the inclusion edge. Sweep the aim across +-70 degrees, find where the building's
+      // whole-object test flips, and shoot the last aim where it is whole and the first where it is not (shipped fit), plus the legacy fit at the second (the partial shadow the rule removes).
+      const straddle: unknown[] = [];
+      const edgeT = targets[0];
+      if (edgeT) {
+        let prev: { off: number; whole: boolean } | null = null, flip: { a: number; b: number } | null = null;
+        const trace: Array<{ off: number; whole: boolean; excluded: unknown }> = [];
+        for (let off = -70; off <= 70 && !flip; off += 2) {
+          const r1 = await page.evaluate(ONE_JS({ az: edgeT.az + off, alt: pitch, hfov }, false, false)) as { sh: ArmShot['sh']; st: { excluded?: number } };
+          const whole = shadowWholeInMap(r1.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad);
+          trace.push({ off, whole, excluded: r1.st?.excluded });
+          if (prev !== null && prev.whole !== whole) flip = { a: prev.off, b: off };
+          prev = { off, whole };
+        }
+        log(`[shadow-distance] straddle sweep for building d ${edgeT.d.toFixed(1)} rad ${edgeT.rad.toFixed(1)} objRad ${edgeT.orad.toFixed(1)}: ${flip ? `whole flips between aim offsets ${flip.a} and ${flip.b}` : 'no flip in +-70 degrees'}`);
+        if (flip) {
+          const shots: Array<[string, number, boolean]> = [['whole-shipped', flip.a, false], ['edge-shipped', flip.b, false], ['edge-legacy', flip.b, true]];
+          for (const [name, off, legacy] of shots) {
+            const r2 = await page.evaluate(ONE_JS({ az: edgeT.az + off, alt: pitch, hfov }, legacy, true)) as { url: string; sh: ArmShot['sh']; st: unknown };
+            writeFileSync(join(dir, `${scenarioName}-straddle-${name}.png`), decode(r2.url));
+            const whole = shadowWholeInMap(r2.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad);
+            straddle.push({ name, aimOffset: off, legacy, wholeInMap: whole, stats: r2.st, reachM: r2.sh.reachM, mapSize: r2.sh.mapSize });
+          }
+        }
+        straddle.push({ trace });
+      }
+      writeFileSync(join(dir, `shadow-distance-${scenarioName}.json`), JSON.stringify({ scenario: scenarioName, tod, camera: found.cam, bigCasters: found.casters, rows, straddle }, null, 1) + '\n');
       console.log(`SHADOW_DISTANCE scenario=${scenarioName} targets=${targets.length} dir=${dir}`);
       return 0;
     } finally {

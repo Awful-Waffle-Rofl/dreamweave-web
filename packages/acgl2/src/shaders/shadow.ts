@@ -12,7 +12,6 @@
  * byte-identical). The shadow scales only the SUN share of the per-vertex light (`v_sunShare`, the vertex light's own sun term), `max(light - share * (1 - f), 0)`:
  * where the vertex light had clamped at 1 the subtraction darkens a little more than the exact `clamp(ambient + share * f)` would.
  */
-import { SH_EDGE_FADE_START } from '@ac/world-geom';
 import {
   GLSL_BLOCKS, GLSL_PRECISION, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, surfaceFetch, type ShaderParams,
 } from './common.js';
@@ -71,14 +70,12 @@ uniform vec4 u_shA;
 uniform sampler2DShadow u_shMap;
 in vec3 v_sh;
 in vec3 v_sunShare;
-// The strength eases to 0 over the outer part of the map (world-geom shadowFit.ts shadowEdgeFade, the same constant): the end of the map is a fade, never a cut.
-float shadowEdgeFade(vec2 uv) { vec2 d = abs(uv - 0.5) * 2.0; return 1.0 - smoothstep(${SH_EDGE_FADE_START.toFixed(4)}, 1.0, max(d.x, d.y)); }
 vec3 shadedLight(vec3 light) {
   if (u_shA.x < 0.5) return light;
   vec3 c = v_sh;
   c.z -= u_shA.w;
   if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return light;
-  float f = mix(1.0, texture(u_shMap, c), u_shA.y * shadowEdgeFade(c.xy));
+  float f = mix(1.0, texture(u_shMap, c), u_shA.y);
   return max(light - v_sunShare * (1.0 - f), vec3(0.0));
 }
 `;

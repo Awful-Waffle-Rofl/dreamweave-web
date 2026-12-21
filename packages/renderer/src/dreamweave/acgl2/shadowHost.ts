@@ -88,7 +88,7 @@ export class ShadowHost implements SunAimSource {
   /** The `sunAim` debug switch: false keeps retail's direction for the cascade, the strength and the world draw. */
   aimEnabled = true;
   /** Replace the fit's map side, reach and pullback (the debug A/B; the next frame fits with them). */
-  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.halfScale = o.halfScale; }
+  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; }
   /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
   indoorSkipDebug: boolean | null = null;
   /** Frames the indoor skip turned an otherwise live gate off. */
@@ -196,7 +196,7 @@ export class ShadowHost implements SunAimSource {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.size, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.half, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.size, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
   }
 }
 
