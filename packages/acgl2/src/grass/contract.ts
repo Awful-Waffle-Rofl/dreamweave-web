@@ -267,6 +267,8 @@ export interface GrassFieldApi {
   /** World vertex coordinates of the window's south-west vertex (integers: world x = originVx * 24 m, world z = originVz * 24 m). */
   readonly originVx: number;
   readonly originVz: number;
+  /** Window cells packed with a block slot in the last repack (GrassStats.groundCells). */
+  readonly groundCells?: number;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
   /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
@@ -287,4 +289,9 @@ export interface GrassStats {
   edge: 'none' | 'a2c' | 'dither';
   /** Window rebuilds since creation (the camera's cell changed, or a block in the window attached or dropped). */
   rebuilds: number;
+  /**
+   * Window cells (of 64) that carry the land's block slot, i.e. take the ground read (shaders/grassGround.ts) in the last window pack. 0 with the ground knob off, or when the blocks in the window have no terrain
+   * slot yet: the placement is then the vertex densities alone (the old look). Read it in the console: `acDebug.acgl2Info().grass.groundCells`.
+   */
+  groundCells: number;
 }

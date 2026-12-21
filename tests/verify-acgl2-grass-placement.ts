@@ -149,6 +149,27 @@ describe('the field hands the program the land\'s slot and cell index', () => {
   const BX = 5, BY = 5;
   const camAt = (v: number): number => (BX * 8 + v) * 24;
 
+  it('groundCells counts the window cells that took a slot: 64 for a loaded block with a slot, 0 with no slot, with the ground switch off, or from a source without the method (the console check of the ground read)', () => {
+    const src = new SlotSrc();
+    src.put(BX, BY, block(() => 0, () => GRASSLAND << 2));
+    src.slots.set(BX << 8 | BY, 3);
+    const f = new GrassField();
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect(f.groundCells).toBe(64);
+    f.setGround(false);
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect(f.groundCells).toBe(0);
+    f.setGround(true);
+    src.slots.clear(); src.gen++;
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect(f.groundCells).toBe(0);
+    const bare = new FakeSrc();
+    bare.put(BX, BY, block(() => 0, () => GRASSLAND << 2));
+    const g = new GrassField();
+    g.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), bare);
+    expect(g.groundCells).toBe(0);
+  });
+
   it('g_cell.z is slot + 1 and g_cell.w is cellX + 8 * cellY for every cell of a loaded block; 0 for a block the source has no slot for or that is not loaded', () => {
     const src = new SlotSrc();
     src.put(BX, BY, block(() => 0, () => GRASSLAND << 2));

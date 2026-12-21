@@ -19,6 +19,8 @@ export class GrassField implements GrassFieldApi {
   originVx = 0;
   originVz = 0;
   rebuilds = 0;
+  /** Window cells packed with the land's block slot in the last repack. */
+  groundCells = 0;
   private cx = NaN;
   private cz = NaN;
   private gen = NaN;
@@ -44,6 +46,7 @@ export class GrassField implements GrassFieldApi {
     for (let r = 0; r < GRASS_WIN_VERTS; r++) {
       for (let c = 0; c < GRASS_WIN_VERTS; c++) this.packVertex(src, ox + c, oz + r, (c + r * GRASS_WIN_VERTS) * 4);
     }
+    this.groundCells = 0;
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) this.packCell(src, ox + c, oz + r, GRASS_CELL_OFFSET + (c + r * GRASS_WIN_CELLS) * 4);
     }
@@ -94,6 +97,7 @@ export class GrassField implements GrassFieldApi {
     // The land's slot for this block (+ 1; 0 = none) and the cell's index in it: the grass program reads the land's own cell layers by them (shaders/grassGround.ts).
     const slot = loaded && this.packedGround && src.grassBlockSlot ? src.grassBlockSlot(bx, bz) : -1;
     d[o + 2] = slot >= 0 ? slot + 1 : 0;
+    if (slot >= 0) this.groundCells++;
     d[o + 3] = slot >= 0 ? cellX + cellY * BV : 0;
   }
 }
