@@ -37,7 +37,7 @@ export const HOST_READ_ONLY: ReadonlySet<string> = new Set([
   'floorsAt', 'cellPoint', 'cellRange', 'bodyPosition', 'bodyHeights', 'cameraBoom',
   'skill', 'skillList', 'activeSpells', 'vitae', 'cooldownRemaining', 'freePackSlots', 'burdenPercent', 'busy', 'dialogs', 'openContainer',
   'appraisalData', 'appraisal', 'inventoryPending', 'packs', 'itemSlots', 'spellComponents', 'spellTableData', 'charInt',
-  'fellowship', 'fellowshipInfo', 'fellows', 'fellowshipXp', 'allegiance', 'route', 'routeBarrier', 'routeCutOff',
+  'fellowship', 'fellowshipInfo', 'fellows', 'fellowshipXp', 'allegiance', 'route', 'navGraphs', 'routeBarrier', 'routeCutOff',
   'key', 'setYaw', 'steerYaw', 'stopMovingAction', 'stopMovingNeeded', 'attackPending', 'attacking', 'attackHeight', 'attackPower', 'keyBindings',
   'magicNeedsCaster', 'combatModeRefusal', 'runIsDefault', 'skillSpellLine', 'playerOption', 'agentAttached',
   'backgroundAppraisalAllowed',
