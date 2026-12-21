@@ -203,8 +203,6 @@ export interface Acgl2Knobs {
    * tools (`__ac.acgl2.knobs.grassGround`; the cost A/B's old arm); absent or anything else is the shipped placement. Read every frame. Only matters while grass is on.
    */
   grassGround?: boolean | null;
-  /** `false` leaves out the covered mask (no grass under a static object's flat surface; acgl2 grass/contract.ts `GrassInput.cover`): a runtime knob for the before / after shot, `__ac.acgl2.knobs.grassCover`. Read every frame. */
-  grassCover?: boolean | null;
 }
 
 /**

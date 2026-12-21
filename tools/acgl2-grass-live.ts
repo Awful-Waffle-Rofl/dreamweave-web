@@ -21,7 +21,7 @@
  * rasteriser, whatever else the sim runs. Each ON shot waits until the books report the style drawing (the styled programs compile on first use) and records the soft-edge resolve it got
  * (`a2c` when the frame target is multisampled, else `dither`) and the target's sample count.
  * `--placement`: the before/after of the grass placement (shaders/grassGround.ts): arms off, old (`knobs.grassGround = false` and `knobs.grass = 2.2`: the bilinear corner-density placement at the old density), new (the shipped
- * placement at density 1.1), prev (the terrain and drawn-ground placement without the covered mask: `knobs.grassCover = false`), new and off2; writes <scene>-<time>-<off|old|prev|new|off2>.png. `--times` takes noon, dusk and night (Clear, 0.97).
+ * placement at density 1.1) and off2; writes <scene>-<time>-<off|old|new|off2>.png. `--times` takes noon, dusk and night (Clear, 0.97).
  * `--receiver`: the before/after of the grass sun-shadow receiver (GrassInput.receiveShadow): arms off, on (grass on, `knobs.grassShadow` false: compiled WITHOUT the receiver), after (grass on, the knob true: WITH it) and off2,
  * shadows on in every arm (the scenario's High preset); the log line gives the share of pixels that differ between `on` and `after`.
  * Writes <out>/<scene>-<time>-<off|on|off2>.png (with --styles: off, s<n>, off2) and <out>/grass-live.json. Exit: 0 every shot taken, 3 the page did not load, the teleport did not arrive or there is no acgl2 / gfx contract, 2 usage.
@@ -57,7 +57,7 @@ export function parseKnob(q: string): boolean | number {
 }
 /** The runtime form of `?acgl2grassshadow` (null: follow the `shadows` effect): acgl2's host reads `knobs.grassShadow` every frame. */
 /** The runtime form of the placement look: `old` = the placement before it followed the drawn ground at the lattice density 2.2 the shipped look had (`knobs.grassGround = false`, `knobs.grass = 2.2`); else the shipped state. */
-const PLACE_JS = (old: boolean, noCover = false): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassGround = ${old ? 'false' : 'null'}; a.knobs.grass = ${old ? '2.2' : 'null'}; a.knobs.grassCover = ${noCover ? 'false' : 'null'}; return [a.knobs.grassGround, a.knobs.grass, a.knobs.grassCover]; })()`;
+const PLACE_JS = (old: boolean): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassGround = ${old ? 'false' : 'null'}; a.knobs.grass = ${old ? '2.2' : 'null'}; return [a.knobs.grassGround, a.knobs.grass]; })()`;
 const RECV_JS = (v: boolean | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassShadow = ${JSON.stringify(v)}; return a.knobs.grassShadow; })()`;
 /** The runtime form of `?acgl2grassstyle=N` (null clears it): acgl2 reads `knobs.grassStyle` every frame. */
 const STYLE_JS = (v: number | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassStyle = ${JSON.stringify(v)}; return a.knobs.grassStyle; })()`;
@@ -203,8 +203,8 @@ async function main(argv: string[]): Promise<number> {
         const png: Record<string, PNG> = {};
         const books: Record<string, unknown> = {};
         const taken: Record<string, { attempts: number; flagged: boolean; unknown: boolean }> = {};
-        const arms: Array<{ id: string; on: boolean; style: number | null; recv?: boolean | null; old?: boolean; noCover?: boolean }> = placeMode
-          ? [{ id: 'off', on: false, style: null }, { id: 'old', on: true, style: null, old: true }, { id: 'prev', on: true, style: null, old: false, noCover: true }, { id: 'new', on: true, style: null, old: false }, { id: 'off2', on: false, style: null }]
+        const arms: Array<{ id: string; on: boolean; style: number | null; recv?: boolean | null; old?: boolean }> = placeMode
+          ? [{ id: 'off', on: false, style: null }, { id: 'old', on: true, style: null, old: true }, { id: 'new', on: true, style: null, old: false }, { id: 'off2', on: false, style: null }]
           : recvMode
           ? [{ id: 'off', on: false, style: null, recv: null }, { id: 'on', on: true, style: null, recv: false }, { id: 'after', on: true, style: null, recv: true }, { id: 'off2', on: false, style: null, recv: null }]
           : styles === null
@@ -218,7 +218,7 @@ async function main(argv: string[]): Promise<number> {
             const effect = await page.evaluate(SET_JS(arm.on)) as boolean;
             await page.evaluate(STYLE_JS(arm.style));
             if (recvMode) await page.evaluate(RECV_JS(arm.recv ?? null));
-            if (placeMode) await page.evaluate(PLACE_JS(arm.old === true, arm.noCover === true));
+            if (placeMode) await page.evaluate(PLACE_JS(arm.old === true));
             if (knob !== null) await page.evaluate(KNOB_JS(arm.on ? knob : null)); // the ON arm only; OFF and OFF2 run with no knob
             await page.waitForTimeout(6000); // the field builds over frames after the switch: give a grass-heavy view time to fill
             if (arm.style !== null) { // the styled programs compile on first use: wait (up to 60 s) for the books to say this style is drawing
@@ -242,7 +242,7 @@ async function main(argv: string[]): Promise<number> {
           png[side] = PNG.sync.read(readFileSync(file));
         }
         await page.evaluate(STYLE_JS(null));
-        const onIds = placeMode ? ['old', 'prev', 'new'] : recvMode ? ['on', 'after'] : styles === null ? ['on'] : styles.map((n) => `s${n}`);
+        const onIds = placeMode ? ['old', 'new'] : recvMode ? ['on', 'after'] : styles === null ? ['on'] : styles.map((n) => `s${n}`);
         if (recvMode) log(`[grass] ${b.name} ${t}: after (receiver) vs on (no receiver) ${(differingShare(png.on!, png.after!, 8) * 100).toFixed(3)}% of pixels differ`);
         const control = differingShare(png.off!, png.off2!);
         for (const id of onIds) {

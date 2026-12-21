@@ -406,7 +406,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null, handle.knobs.grassCover ?? null), ...deps.sources, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null), ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;

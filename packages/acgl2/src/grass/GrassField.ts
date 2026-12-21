@@ -7,7 +7,7 @@
  */
 import { computeCellSplitDir } from '@ac/shared';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_CELL_OFFSET, GRASS_COVER_OFFSET, GRASS_COVER_SIDE, GRASS_COVER_VEC4, GRASS_WIN_BACK, GRASS_WIN_CELLS, GRASS_WIN_VERTS, grassDensityOfType,
+  GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_CELL_OFFSET, GRASS_WIN_BACK, GRASS_WIN_CELLS, GRASS_WIN_VERTS, grassDensityOfType,
   type GrassFieldApi, type GrassTerrainSource,
 } from './contract.js';
 
@@ -16,8 +16,6 @@ const VERTS = BV + 1; // vertices per block side
 
 export class GrassField implements GrassFieldApi {
   readonly data = new Float32Array(GRASS_BLOCK_FLOATS);
-  /** The covered-mask words of `data` (g_cov): the same bytes seen as uints. */
-  private readonly cov = new Uint32Array(this.data.buffer, GRASS_COVER_OFFSET * 4, GRASS_COVER_VEC4 * 4);
   originVx = 0;
   originVz = 0;
   rebuilds = 0;
@@ -27,14 +25,9 @@ export class GrassField implements GrassFieldApi {
   private lastSrc: GrassTerrainSource | null = null;
   private ground = true;
   private packedGround = true;
-  private cover = true;
-  private packedCover = true;
 
   /** Whether the window carries the land's block slots (the ground read); a change repacks at the next update. */
   setGround(on: boolean): void { this.ground = on; }
-
-  /** Whether the window carries the covered masks (a static object's flat surface grows no grass); a change repacks at the next update. */
-  setCover(on: boolean): void { this.cover = on; }
 
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
     return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
@@ -43,9 +36,8 @@ export class GrassField implements GrassFieldApi {
   /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
   updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
-    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround && this.cover === this.packedCover) return false;
+    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround) return false;
     this.packedGround = this.ground;
-    this.packedCover = this.cover;
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;
     const ox = cx - GRASS_WIN_BACK, oz = cz - GRASS_WIN_BACK;
     this.originVx = ox; this.originVz = oz;
@@ -55,30 +47,8 @@ export class GrassField implements GrassFieldApi {
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) this.packCell(src, ox + c, oz + r, GRASS_CELL_OFFSET + (c + r * GRASS_WIN_CELLS) * 4);
     }
-    this.packCover(src, ox, oz);
     this.rebuilds++;
     return true;
-  }
-
-  /** Copy the blocks' covered masks (texels of GRASS_COVER_M metres) into the window's bit field; a window cell is 24 / GRASS_COVER_M texels on a side. */
-  private packCover(src: GrassTerrainSource, ox: number, oz: number): void {
-    const cov = this.cov;
-    cov.fill(0);
-    if (!this.packedGround || !this.packedCover || src.grassCoverMask === undefined) return; // ground off = the placement as it was: no covered mask either
-    const T = GRASS_CELL_M / 1; // texels per cell side (GRASS_COVER_M is 1)
-    for (let r = 0; r < GRASS_WIN_CELLS; r++) {
-      for (let c = 0; c < GRASS_WIN_CELLS; c++) {
-        const wx = ox + c, wz = oz + r, bx = Math.floor(wx / BV), bz = Math.floor(wz / BV);
-        if (bx < 0 || bx > 255 || bz < 0 || bz > 255) continue;
-        const mask = src.grassCoverMask(bx, bz);
-        if (mask === null) continue;
-        const cellX = wx - bx * BV, cellY = wz - bz * BV;
-        for (let ty = 0; ty < T; ty++) {
-          const from = (cellY * T + ty) * (BV * T) + cellX * T, to = (r * T + ty) * GRASS_COVER_SIDE + c * T;
-          for (let tx = 0; tx < T; tx++) if (mask[from + tx] !== 0) { const i = to + tx; cov[i >> 5] |= 1 << (i & 31); }
-        }
-      }
-    }
   }
 
   /** Read world vertex (vx, vz) from the block that owns it, or (on a shared edge) the neighbour that is loaded. An unloaded vertex is flat, bare, no road. */

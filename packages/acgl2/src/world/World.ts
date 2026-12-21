@@ -52,7 +52,7 @@ const FAR_SHADING_KEY = 0x40000000;
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
-import { GRASS_COVER_ABOVE_M, GRASS_COVER_BELOW_M, GRASS_COVER_EDGE_M, GRASS_COVER_FLAT, GRASS_COVER_SIDE, type GrassBlockTerrain, type GrassTerrainSource } from '../grass/contract.js';
+import type { GrassBlockTerrain, GrassTerrainSource } from '../grass/contract.js';
 import { BackdropClip } from './BackdropClip.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
@@ -69,7 +69,7 @@ const OBJECT_HEIGHT_PAD = 128;
 /** What the world needs from a model library (ModelLib, or a hand-built one in tests). */
 export interface ModelStore {
   readonly batches: BatchTable;
-  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'> & Partial<Pick<MeshEntry, 'lx' | 'ly' | 'lz' | 'lradius' | 'bx0' | 'by0' | 'bz0' | 'bx1' | 'by1' | 'bz1' | 'geom'>>>;
+  readonly meshes: ReadonlyArray<Pick<MeshEntry, 'batchStart' | 'batchEnd' | 'ordered' | 'cx' | 'cy' | 'cz' | 'radius' | 'triangles'> & Partial<Pick<MeshEntry, 'lx' | 'ly' | 'lz' | 'lradius' | 'bx0' | 'by0' | 'bz0' | 'bx1' | 'by1' | 'bz1'>>>;
   readonly chains: ReadonlyArray<ChainRec>;
   /** Context restore: re-add every mesh to the fresh arena and rewrite the batch rows' ranges in place. */
   rebuildArena?(arena: MeshArena): void;
@@ -212,16 +212,6 @@ export class World implements GrassTerrainSource {
   /** Passive grass (grass/): per slot, the 64 landcells (index cellX * 8 + cellY) that hold a building, and a counter bumped when terrain attaches or drops or those cells are set. */
   private readonly grassBuildingCells = new Uint8Array(MAX_BLOCKS * 64);
   private grassGen = 1;
-  /**
-   * Passive grass covered mask (grass/contract.ts GRASS_COVER_*): per slot, the world-space triangles (9 floats each) of the flat surfaces its static objects lay near the ground, appended by `addObject`, and
-   * the rasterized mask (one byte per metre, GRASS_COVER_SIDE squared) rebuilt lazily from them against the block's terrain when the grass asks. A block's own objects only: a surface that overhangs into the next block
-   * is covered on the owning side.
-   */
-  private readonly coverTris: Array<number[] | null> = new Array(MAX_BLOCKS).fill(null);
-  private readonly coverMask: Array<Uint8Array | null> = new Array(MAX_BLOCKS).fill(null);
-  private readonly coverDirty = new Uint8Array(MAX_BLOCKS);
-  /** A mesh's flat triangles in its own space (9 floats each), or null when it has none; keyed by the mesh's geometry object, so a recycled mesh slot never reads a stale list. */
-  private readonly flatOfGeom = new WeakMap<object, Float32Array | null>();
   private readonly terrain: Array<BlockTerrain | null> = new Array(MAX_BLOCKS).fill(null);
   private readonly blockPartHead = new Int32Array(MAX_BLOCKS).fill(-1);
 
@@ -538,96 +528,6 @@ export class World implements GrassTerrainSource {
     return slot >= 0 && this.grassBuildingCells[slot * 64 + cellX * 8 + cellY] !== 0;
   }
 
-  /**
-   * The block's covered mask (GRASS_COVER_SIDE squared bytes, index row * side + column, 1 = a static object's flat surface lies on the ground there), or null when the block has none or has no terrain yet.
-   * Rebuilt in place from the block's recorded flat triangles when they or the terrain changed.
-   */
-  grassCoverMask(bx: number, by: number): Uint8Array | null {
-    if (bx < 0 || bx > 255 || by < 0 || by > 255) return null;
-    const slot = this.slotByKey[bx << 8 | by];
-    if (slot < 0) return null;
-    const tris = this.coverTris[slot];
-    if (tris === null || tris.length === 0) return null;
-    const terr = this.terrain[slot];
-    if (!terr) return null;
-    let mask = this.coverMask[slot];
-    if (mask === null) { mask = new Uint8Array(GRASS_COVER_SIDE * GRASS_COVER_SIDE); this.coverMask[slot] = mask; this.coverDirty[slot] = 1; }
-    if (this.coverDirty[slot] !== 0) { this.coverDirty[slot] = 0; this.rasterizeCover(slot, bx * BLOCK_SIZE, by * BLOCK_SIZE, terr.src, tris, mask); }
-    return mask;
-  }
-
-  /** The terrain height at block-local (x, z) metres: the 9 x 9 grid's bilinear (a cell's two triangles differ from it by well under the near-ground tolerance). */
-  private static groundOf(src: BlockSource, x: number, z: number): number {
-    const fx = Math.min(7.999, Math.max(0, x / 24)), fz = Math.min(7.999, Math.max(0, z / 24));
-    const c = Math.floor(fx), r = Math.floor(fz), ax = fx - c, az = fz - r;
-    const h = src.heights, t = src.landHeightTable;
-    const at = (col: number, row: number): number => (t ? t[h[col * 9 + row]] : h[col * 9 + row] * 2);
-    return (at(c, r) * (1 - ax) + at(c + 1, r) * ax) * (1 - az) + (at(c, r + 1) * (1 - ax) + at(c + 1, r + 1) * ax) * az;
-  }
-
-  private rasterizeCover(slot: number, ox: number, oz: number, src: BlockSource, tris: number[], mask: Uint8Array): void {
-    mask.fill(0);
-    const side = GRASS_COVER_SIDE, tol = GRASS_COVER_EDGE_M;
-    for (let k = 0; k + 8 < tris.length; k += 9) {
-      const ax = tris[k] - ox, ay = tris[k + 1], az = tris[k + 2] - oz, bx = tris[k + 3] - ox, by = tris[k + 4], bz = tris[k + 5] - oz, cx = tris[k + 6] - ox, cy = tris[k + 7], cz = tris[k + 8] - oz;
-      const gx = (ax + bx + cx) / 3, gz = (az + bz + cz) / 3;
-      if (gx < 0 || gx >= BLOCK_SIZE || gz < 0 || gz >= BLOCK_SIZE) continue; // owned by the block its centroid lies in
-      const dz = (ay + by + cy) / 3 - World.groundOf(src, gx, gz);
-      if (dz < GRASS_COVER_BELOW_M || dz > GRASS_COVER_ABOVE_M) continue;
-      const area2 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
-      if (Math.abs(area2) < 1e-9) continue;
-      const sg = area2 > 0 ? 1 : -1;
-      // Edge functions (signed distance to each edge line, inside positive): the texel centre counts when it is within `tol` of the inside of every edge.
-      const e0 = Math.hypot(bx - ax, bz - az), e1 = Math.hypot(cx - bx, cz - bz), e2 = Math.hypot(ax - cx, az - cz);
-      const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx) - tol)), x1 = Math.min(side - 1, Math.floor(Math.max(ax, bx, cx) + tol));
-      const z0 = Math.max(0, Math.floor(Math.min(az, bz, cz) - tol)), z1 = Math.min(side - 1, Math.floor(Math.max(az, bz, cz) + tol));
-      for (let tz = z0; tz <= z1; tz++) {
-        const pz = tz + 0.5;
-        for (let tx = x0; tx <= x1; tx++) {
-          const px = tx + 0.5;
-          const d0 = sg * ((bx - ax) * (pz - az) - (bz - az) * (px - ax)) / e0;
-          const d1 = sg * ((cx - bx) * (pz - bz) - (cz - bz) * (px - bx)) / e1;
-          const d2 = sg * ((ax - cx) * (pz - cz) - (az - cz) * (px - cx)) / e2;
-          if (d0 >= -tol && d1 >= -tol && d2 >= -tol) mask[tz * side + tx] = 1;
-        }
-      }
-    }
-  }
-
-  /** The mesh's flat triangles (|normal.y| > GRASS_COVER_FLAT) in its own space, memoized per geometry. */
-  private flatTrianglesOf(geom: { positions: ArrayLike<number>; indices: ArrayLike<number> }): Float32Array | null {
-    if (this.flatOfGeom.has(geom)) return this.flatOfGeom.get(geom)!;
-    const p = geom.positions, ix = geom.indices, out: number[] = [];
-    for (let t = 0; t + 2 < ix.length; t += 3) {
-      const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
-      const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2], vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, len = Math.hypot(nx, ny, nz);
-      if (len < 1e-9 || Math.abs(ny) / len < GRASS_COVER_FLAT) continue;
-      out.push(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2]);
-    }
-    const r = out.length === 0 ? null : Float32Array.from(out);
-    this.flatOfGeom.set(geom, r);
-    return r;
-  }
-
-  /** Record, for the grass's covered mask, the flat triangles of one placed part (`m`: part to world) when the part keeps the world up axis; a tilted part covers nothing. */
-  private recordFlat(slot: number, chain: number, m: Float64Array): void {
-    const mesh = this.store.meshes[this.store.chains[chain]?.boundsMesh];
-    const geom = mesh?.geom;
-    if (!geom) return;
-    if (Math.abs(m[5]) < GRASS_COVER_FLAT * colLen(m, 1)) return;
-    const flat = this.flatTrianglesOf(geom);
-    if (flat === null) return;
-    let list = this.coverTris[slot];
-    if (list === null) { list = []; this.coverTris[slot] = list; }
-    for (let i = 0; i + 2 < flat.length; i += 3) {
-      const x = flat[i], y = flat[i + 1], z = flat[i + 2];
-      list.push(m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]);
-    }
-    this.coverDirty[slot] = 1;
-    this.grassGen++;
-  }
-
   /** The block's slot in the world's block tables (what the `land` program reads its cell layers and block origin by), or -1 when the block has none or has no terrain yet (shaders/grassGround.ts). */
   grassBlockSlot(bx: number, by: number): number {
     if (bx < 0 || bx > 255 || by < 0 || by > 255) return -1;
@@ -649,7 +549,6 @@ export class World implements GrassTerrainSource {
   setBlockTerrain(slot: number, src: BlockSource): void {
     this.dropTerrain(slot);
     this.grassGen++;
-    this.coverDirty[slot] = 1;
     this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
     this.waterFeed?.addBlock(src.landblockId, src.terrain);
     this.blockHasTerrain[slot] = 1;
@@ -905,7 +804,6 @@ export class World implements GrassTerrainSource {
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
-      if (i >= 0 && (flags & (PART_SCENERY | PART_CELL | PART_CELL_MESH)) === 0) this.recordFlat(slot, p.chain, m);
       if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
@@ -945,7 +843,6 @@ export class World implements GrassTerrainSource {
 
   /** Free every part of a block (the terrain stays). */
   clearObjects(slot: number): void {
-    if (this.coverTris[slot] !== null) { this.coverTris[slot] = null; this.coverMask[slot] = null; this.coverDirty[slot] = 0; this.grassGen++; }
     let i = this.blockPartHead[slot];
     if (i < 0) return;
     while (i >= 0) {

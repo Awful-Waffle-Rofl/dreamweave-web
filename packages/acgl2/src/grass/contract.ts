@@ -43,24 +43,9 @@ export { UBO_BINDING_GRASS } from '../gl/Units.js';
  */
 export const GRASS_VTX_VEC4 = GRASS_WIN_VERTS * GRASS_WIN_VERTS;
 export const GRASS_CELL_VEC4 = GRASS_WIN_CELLS * GRASS_WIN_CELLS;
+export const GRASS_BLOCK_FLOATS = (GRASS_VTX_VEC4 + GRASS_CELL_VEC4) * 4;
 /** Offset (floats) of g_cell[0] in the block. */
 export const GRASS_CELL_OFFSET = GRASS_VTX_VEC4 * 4;
-/**
- * The covered mask: one bit per GRASS_COVER_M metres square of the window (192 x 192 texels, row = south to north, bit i = row * 192 + column, 32 bits to a uint, four uints to a uvec4 of `g_cov`).
- * A set bit is ground a static object's flat surface covers (paving, a plaza, a platform): the grass rejects a point there (shaders/grassGround.ts `grassCovered`). Written by GrassField from
- * `GrassTerrainSource.grassCoverMask`, once per repack; no per-frame work.
- */
-export const GRASS_COVER_M = 1;
-export const GRASS_COVER_SIDE = (GRASS_WIN_CELLS * GRASS_CELL_M) / GRASS_COVER_M;
-/** A triangle counts as flat ground cover when |normal.y| exceeds this, its centroid lies within [BELOW, ABOVE] metres of the terrain, and a texel centre within EDGE metres of its inside is covered. */
-export const GRASS_COVER_FLAT = 0.9;
-export const GRASS_COVER_BELOW_M = -0.25;
-export const GRASS_COVER_ABOVE_M = 0.6;
-export const GRASS_COVER_EDGE_M = 0.3;
-export const GRASS_COVER_VEC4 = (GRASS_COVER_SIDE * GRASS_COVER_SIDE) / 128;
-/** Offset (floats) of g_cov[0] in the block. */
-export const GRASS_COVER_OFFSET = (GRASS_VTX_VEC4 + GRASS_CELL_VEC4) * 4;
-export const GRASS_BLOCK_FLOATS = GRASS_COVER_OFFSET + GRASS_COVER_VEC4 * 4;
 
 /** Index of window vertex (col, row) in g_vtx, and of window cell (col, row) in g_cell. */
 export function grassVtxIndex(col: number, row: number): number { return col + row * GRASS_WIN_VERTS; }
@@ -116,14 +101,9 @@ export interface GrassInput {
   receiveShadow?: boolean | undefined;
   /**
    * Place blades by the ground the land shader draws (shaders/grassGround.ts). Absent or true: on (the shipped placement). False: the placement as it was before it existed, the bilinear mix of the four corner
-   * densities of the cell (the field packs no block slot and no covered mask, so the program takes its fallback), for the paired cost A/B and a before/after shot (`__ac.acgl2.knobs.grassGround = false`).
+   * densities of the cell (the field packs no block slot, so the program takes its fallback), for the paired cost A/B and a before/after shot (`__ac.acgl2.knobs.grassGround = false`).
    */
   ground?: boolean | undefined;
-  /**
-   * Keep blades off ground a static object's flat surface covers (the covered mask, GRASS_COVER_*). Absent or true: on (shipped). False: the placement by terrain and drawn ground only, for the before / after shot
-   * of the covering rule (`__ac.acgl2.knobs.grassCover = false`).
-   */
-  cover?: boolean | undefined;
 }
 
 /** Blades per square metre at full density of today's blade look (style 0) and the PoC defaults. Halved from 6 on the owner's word that the grass was twice too thick (2026-12-21). */
@@ -278,11 +258,6 @@ export interface GrassTerrainSource {
    * slot 0 (unknown) and the grass falls back to the vertex densities alone.
    */
   grassBlockSlot?(bx: number, by: number): number;
-  /**
-   * The block's covered mask (GRASS_COVER_SIDE x GRASS_COVER_SIDE bytes, index row * side + column, column east, row north, 1 = covered by a static object's flat near-ground surface), or null when
-   * the block has none. Optional: a source without it covers nothing. Allocation-free after the first build (the World rebuilds a block's mask in place when its objects or terrain change).
-   */
-  grassCoverMask?(bx: number, by: number): Uint8Array | null;
 }
 
 /** GrassField's surface (grass/GrassField.ts), which GrassPass and Acgl2 use. */
@@ -294,8 +269,6 @@ export interface GrassFieldApi {
   readonly originVz: number;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
-  /** Pack the covered masks into the window (true, the default) or leave them clear; a change repacks at the next `update`. Optional like `setGround`. */
-  setCover?(on: boolean): void;
   /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
   /** `update` for the camera's cell (`floor(camX / GRASS_CELL_M)`, `floor(camZ / GRASS_CELL_M)`): whole numbers, so calling it every frame boxes nothing. */

@@ -28,7 +28,7 @@ import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
-import { GRASS_COVER_SIDE, GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
+import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 import { buildTerrainGeometry, remapLayers } from '../../packages/acgl2/src/world/Terrain.js';
 import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
@@ -726,57 +726,6 @@ function main(): unknown {
       results.push({ name: `grass placement ${tag}: the same cell drawn as grass (opacity 0) grows blades, at least a third of the plain cells' density per pixel width`, samples: [], ok: drawnGrass.blend > (drawnGrass.west * 32) / 16 / 3, note });
       results.push({ name: `grass placement ${tag}: a half-covered blend cell is thinned: between none and the drawn-as-grass count`, samples: [], ok: half.blend < drawnGrass.blend * 0.5 && half.blend >= 0, note });
       results.push({ name: `grass placement ${tag}: positive control - the old placement (no slot) grows blades over the cell the land draws as rock`, samples: [], ok: old.blend > 20 && old.blend > drawnRock.blend, note });
-      set.dispose();
-    }
-  }
-
-  // 8b5. Grass under a static object's flat surface (the covered mask, shaders/grassGround.ts `grassCovered`): one block of plain grassland, seen as in 8b3, whose source hands the field a covered mask of the
-  //      block-local metres 72..96 east-west (all the way north-south: a 24 m wide strip of paving). Blades must grow on both sides and none inside the strip; the same source without the mask (the control)
-  //      grows blades in the strip, so the strip is empty because of the mask and not because of the scene. A mask with its rows and columns swapped is a strip north-south instead, which the side checks catch.
-  {
-    const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
-    const cam = [BX * 192 + 84, CAMY, BY * 192 + 96];
-    const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) };
-    const mask = new Uint8Array(GRASS_COVER_SIDE * GRASS_COVER_SIDE);
-    for (let r = 0; r < GRASS_COVER_SIDE; r++) for (let c = 72; c < 96; c++) mask[r * GRASS_COVER_SIDE + c] = 1;
-    const base: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
-    const covered: GrassTerrainSource = { ...base, grassCoverMask: (bx, by) => (bx === BX && by === BY ? mask : null) };
-    const C45 = Math.SQRT1_2, K = 1 / 40;
-    const VIEW = [SCALE, 0, 0, 0, 0, SCALE * C45, -K * C45, 0, 0, SCALE * C45, K * C45, 0, 0, 0, 0, 1];
-    const scene = { view: VIEW, proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
-    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
-    for (const style of [0, 5]) {
-      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
-      if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
-      const progs = grassProgramsNeeded(input);
-      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
-      const fail = set.finish();
-      const tag = `style ${style} (${progs.join('+')})`;
-      results.push({ name: `grass cover ${tag}: the grass programs that read the covered mask link on this driver`, samples: [], ok: fail === null, note: fail ?? 'ok' });
-      if (fail !== null) { set.dispose(); continue; }
-      const draw = (src: GrassTerrainSource): { west: number; strip: number; east: number } => {
-        const field = new GrassField();
-        const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); } });
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-        a.invalidateGlState(); a.cache.resetFrame();
-        a.ubos!.update({ ...FRAME_DEFAULTS, ...scene } as never, [BX * 192, 0, BY * 192], 1, cam, [8]);
-        pass.stage(input, cam, src);
-        pass.draw(0);
-        e.err(`grass cover ${tag}: draw`);
-        const b = new Uint8Array(W * H * 4);
-        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
-        pass.dispose();
-        const out = { west: 0, strip: 0, east: 0 };
-        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) { if (x < 14) out.west++; else if (x >= 18 && x < 46) out.strip++; else if (x >= 50) out.east++; } }
-        return out;
-      };
-      const withMask = draw(covered), without = draw(base);
-      const note = `with mask ${JSON.stringify(withMask)} without ${JSON.stringify(without)}`;
-      results.push({ name: `grass cover ${tag}: control - without a mask blades grow in the strip, the west and the east`, samples: [], ok: without.strip > 40 && without.west > 40 && without.east > 40, note });
-      results.push({ name: `grass cover ${tag}: no blade grows over the covered strip`, samples: [], ok: withMask.strip === 0, note });
-      results.push({ name: `grass cover ${tag}: blades still grow on both sides of the strip (the mask removes only what it covers)`, samples: [], ok: withMask.west > 40 && withMask.east > 40, note });
       set.dispose();
     }
   }
