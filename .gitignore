@@ -62,5 +62,8 @@ prof-*.json
 ab-parent.tgz
 ab-parent.sha
 
+# tools/text-zoom-shots.ts runs (PNGs, contact sheets, manifest)
+verification/text-zoom/
+
 # tests/verify-geo-route-replay.ts output (latest.json)
 verification/geo-replay/
