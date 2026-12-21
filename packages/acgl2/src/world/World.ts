@@ -540,6 +540,13 @@ export class World implements GrassTerrainSource {
     return slot >= 0 && this.grassBuildingCells[slot * 64 + cellX * 8 + cellY] !== 0;
   }
 
+  /** The block's slot in the world's block tables (what the `land` program reads its cell layers and block origin by), or -1 when the block has none or has no terrain yet (shaders/grassGround.ts). */
+  grassBlockSlot(bx: number, by: number): number {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return -1;
+    const slot = this.slotByKey[bx << 8 | by];
+    return slot >= 0 && this.terrain[slot] ? slot : -1;
+  }
+
   grassGeneration(): number { return this.grassGen; }
 
   /** Record which landcells of a block hold a building (`buildingCellMask`: index cellX * 8 + cellY); replaces the previous set. Called by WorldLoader. */

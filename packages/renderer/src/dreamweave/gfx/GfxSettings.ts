@@ -26,10 +26,10 @@ const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 const RETIRED_PRESETS: Readonly<Record<string, GfxPreset>> = { ultra: 'high' };
 const RETIRED_EFFECT_KEYS: readonly string[] = ['linearLight', 'pixelLight', 'bump'];
 
-// `grass` is in none of these lists: it stays off until the owner approves the look. Approval adds it to MEDIUM (High inherits it), and verify-dreamweave-gfx-settings.ts then pins it.
+// `grass` is in HIGH only (owner ruling 2026-12-21: on by default at High, not Medium, Low or Classic); `?acgl2grass=1` stays as the dev knob. verify-dreamweave-gfx-settings.ts pins it.
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon', 'softGlow'];
-const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare', 'godRays', 'vividGrade'];
+const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare', 'godRays', 'vividGrade', 'grass'];
 
 /** The effects a preset turns on before any override. */
 export function presetEffects(p: GfxPreset): Readonly<GfxEffects> {

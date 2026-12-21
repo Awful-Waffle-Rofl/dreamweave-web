@@ -28,6 +28,8 @@ export const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  */
 export interface PseudoKey { effects: (on: boolean) => Partial<GfxEffects>; hook: (on: boolean) => string; recv: (on: boolean) => boolean | null }
 const KNOB_JS = (v: boolean | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) throw new Error('no acgl2 knobs'); a.knobs.grassShadow = ${JSON.stringify(v)}; })()`;
+/** The old placement's arm: the lattice density the owner called twice too thick (2.2, the shipped look's old value) and the bilinear placement; null / null is the shipped state (density 1.1, the drawn-ground placement). */
+const PLACEMENT_JS = (old: boolean): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) throw new Error('no acgl2 knobs'); a.knobs.grassGround = ${old ? 'false' : 'null'}; a.knobs.grass = ${old ? '2.2' : 'null'}; })()`;
 /**
  * Cost arms that are not one effect on versus off: a code path inside an effect, flipped at runtime by a page hook (`--effects grassShadowRecv`). Each names the effect vector in force in a given arm
  * (`effects`) and the page expression run after the vector is set (`hook`), so the two arms differ by that hook alone (or, for `grassUnderShadow`, by the one effect). They carry no pixel check
@@ -36,6 +38,8 @@ const KNOB_JS = (v: boolean | null): string => `(() => { const a = window.__ac &
  *                           pins it by hash), on = compiled with it and sampling the map. The cost of the receiver where it is used.
  *   grassShadowRecvNoShadow grass on, sun shadows OFF in both arms; off = compiled without the receiver, on = compiled with it and forced on (`?acgl2grassshadow=1`): u_shA.x = 0, the uniform branch is
  *                           taken. The cost of carrying the receiver when no shadow is cast (a High frame indoors or with the shadow pass idle).
+ *   grassPlacement          High, grass and sun shadows on in BOTH arms; off = the placement before it followed the drawn ground (the bilinear corner densities, `knobs.grassGround = false`) at the old lattice density 2.2
+ *                           (`knobs.grass = 2.2`), on = the shipped placement at density 1.1: the cost of the change, old against new in one page.
  *   grassUnderShadow        sun shadows on in both arms; grass off versus grass on WITH the receiver (the host's own rule): the whole of grass's cost on High.
  * Every arm that has grass is held to the compiled receiver flag it asks for (`acgl2Info().grass.recv`, `PseudoKey.recv`): the run waits for it after each switch (the old programs keep drawing while a replacement
  * links, so drawing alone proves nothing) and reads it again after every timed chunk, and the result carries the flag each arm showed.
@@ -43,6 +47,7 @@ const KNOB_JS = (v: boolean | null): string => `(() => { const a = window.__ac &
 export const PSEUDO_KEYS = {
   grassShadowRecv: { effects: () => ({ grass: true, shadows: true }), hook: (on: boolean) => KNOB_JS(on), recv: (on: boolean) => on },
   grassShadowRecvNoShadow: { effects: () => ({ grass: true }), hook: (on: boolean) => KNOB_JS(on), recv: (on: boolean) => on },
+  grassPlacement: { effects: () => ({ grass: true, shadows: true }), hook: (on: boolean) => PLACEMENT_JS(!on), recv: () => true },
   grassUnderShadow: { effects: (on: boolean) => ({ grass: on, shadows: true }), hook: () => KNOB_JS(null), recv: (on: boolean) => (on ? true : null) },
 } as const satisfies Record<string, PseudoKey>;
 export type PseudoName = keyof typeof PSEUDO_KEYS;
