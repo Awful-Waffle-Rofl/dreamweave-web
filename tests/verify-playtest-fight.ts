@@ -9,7 +9,7 @@ import {
   corpseName, decideKit, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
-import { ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
+import { SenderUnavailable, ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 import { sceneOf } from '../tools/playtest/session.ts';
 
 const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
@@ -1121,6 +1121,59 @@ describe('a kill target dead at its spawn: the landblock is reloaded before any 
     const rec = await runPlan(planOf([shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }, fight(2)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
     expect(w.reloads).toEqual([]);
     expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('a guide of realm 1 never reloads (the verb reloads the base world only)', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...spawnsOf(row('0x01E20010', 1, 30)), guideRealm: () => 1 });
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).not.toMatch(/reload/);
+    const b = rig();
+    b.agent.targetFrom = null;
+    (b.agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    b.agent.near = () => [];
+    await runPlan(planOf([fightLoot(3)]), b.ports, { ...spawnsOf(row('0x01E20010', 1, 30)), guideRealm: () => 0 });
+    expect(b.w.reloads).toEqual(['lb 01E2']); // control: the same run in realm 0 reloads
+  });
+
+  it('guard A alone: a kill of this step whose corpse is already looted (empty) still blocks the reload', async () => {
+    const { w, agent, ports } = rig();
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.kills = [{ at: 4000, guid: 0x80041 }]; // no drop: looted empty, so no unlooted corpse is left
+    const sceneOf1 = agent.scene;
+    agent.scene = async () => { const sc = await sceneOf1(); return sc === null ? null : { ...sc, targetName: w.now < 5000 ? GOLEM_NAME : null }; };
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(agent.loots.map((l) => l.container)).toEqual([0x80041]);
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('guard B alone: fight then fightLoot, the fight\'s corpse is unlooted and out of sight, the loot step has made 0 kills: no reload', async () => {
+    const { w, agent, ports } = rig();
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.kills = [{ at: 4000, guid: 0x80051 }];
+    const sceneOf1 = agent.scene;
+    // The corpse leaves the scene after the fight step (so the loot step never loots it) and the creature is gone from the second step on.
+    agent.scene = async () => { const sc = await sceneOf1(); return sc === null ? null : { ...sc, corpses: w.now >= 14_000 ? [] : sc.corpses, targetName: w.now < 5000 ? GOLEM_NAME : null }; };
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fight(1), { kind: 'wait', ms: 10_000 }, fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(agent.loots).toEqual([]);
+    expect(w.reloads).toEqual([]);
+    expect(rec.steps[0].actions.join('\n')).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('an AbortBatch that is not "lost the server" (here: the sender went away) still propagates out of the reload', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const call = w.call;
+    w.call = async (verb, args = []) => { if (verb === 'reload') throw new SenderUnavailable('no chat sender'); return call(verb, args); };
+    await expect(runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)))).rejects.toThrow(/cannot send \/test lines: no chat sender/);
   });
 
   it('`--no-reload-lb` (respawnReload: false) turns this reload off as well: the respawn wait applies', async () => {
