@@ -54,6 +54,8 @@ export const SH_FULL_INTENSITY = 0.75;
 export const SH_NORMAL_OFFSET_TEXELS = 1.5;
 /** The receiver's constant depth bias (m along the sun direction). */
 export const SH_DEPTH_BIAS_M = 0.03;
+/** The texel (m) `SH_DEPTH_BIAS_M` was tuned for: the legacy fit's 2 * 21 m / 2048. A fit with a larger texel scales the bias by texel / this. */
+export const SH_BIAS_REF_TEXEL_M = 0.0205;
 
 /** A frustum slice's bounding sphere: its centre lies on the view axis `centerDepth` ahead of the camera. */
 export interface SliceSphere { centerDepth: number; radius: number }
@@ -112,11 +114,13 @@ export interface CascadeFitOptions {
   casterHeightM: number;
   /** Whole-object shadows (acgl2 `draw/ShadowCoverage.ts`): a caster is drawn only when its whole object's shadow fits the map. False is the legacy per-part box test (a shadow can end at the map's edge). */
   wholeObjects: boolean;
+  /** Scale the depth bias with the texel (`SH_DEPTH_BIAS_M` is for a `SH_BIAS_REF_TEXEL_M` texel): a coarser texel needs a larger bias or the sloped ground shows acne. False keeps the legacy constant bias. */
+  texelBias: boolean;
 }
 /** The fit before the shadow-distance change: an 18 m slice in a 2048 map, a fixed 150 m pullback. The live A/B's old arm and what the goldens were computed from. */
-export const SH_LEGACY_FIT: Readonly<CascadeFitOptions> = { size: 2048, reachM: SH_NEAR_SPLIT_M, casterHeightM: 0, wholeObjects: false };
+export const SH_LEGACY_FIT: Readonly<CascadeFitOptions> = { size: 2048, reachM: SH_NEAR_SPLIT_M, casterHeightM: 0, wholeObjects: false, texelBias: false };
 /** The shipped fit. */
-export const SH_DEFAULT_FIT: Readonly<CascadeFitOptions> = { size: SH_NEAR_MAP_SIZE, reachM: SH_REACH_M, casterHeightM: SH_CASTER_HEIGHT_M, wholeObjects: true };
+export const SH_DEFAULT_FIT: Readonly<CascadeFitOptions> = { size: SH_NEAR_MAP_SIZE, reachM: SH_REACH_M, casterHeightM: SH_CASTER_HEIGHT_M, wholeObjects: true, texelBias: true };
 
 /**
  * The shadow strength: SH_STRENGTH, faded in with the sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below SH_STRENGTH_FLOOR
@@ -183,6 +187,10 @@ export class NearCascadeFit {
   casterHeightM: number;
   /** Whether the pass draws only casters whose whole object's shadow fits the map (`CascadeFitOptions.wholeObjects`). */
   wholeObjects: boolean;
+  /** Whether the depth bias follows the texel (`CascadeFitOptions.texelBias`). */
+  texelBias: boolean;
+  /** The largest map side the GPU could give (acgl2 reports it when it fell back from `size`): 0 = no limit. The fit then works at `min(size, sizeCap)`, texel snap and bias included. */
+  sizeCap = 0;
   /** The slice sphere's view depth. */
   centerDepth = 0;
   /** World -> [0,1]^3 (column-major). */
@@ -191,12 +199,14 @@ export class NearCascadeFit {
   private readonly sphere: SliceSphere = { centerDepth: 0, radius: 0 };
   private readonly fwd = new Float64Array(3);
 
-  /** The map's side in texels; the texel snap follows it. */
+  /** The map's side in texels (the wanted one); the texel snap follows `mapSide`. */
   size: number;
+  /** The side the map is really fitted for: `size`, or `sizeCap` when the GPU could not give `size`. */
+  get mapSide(): number { return this.sizeCap > 0 && this.sizeCap < this.size ? this.sizeCap : this.size; }
 
   constructor(opts: Partial<CascadeFitOptions> = {}) {
     const o = { ...SH_DEFAULT_FIT, ...opts };
-    this.size = o.size; this.reachM = o.reachM; this.casterHeightM = o.casterHeightM; this.wholeObjects = o.wholeObjects;
+    this.size = o.size; this.reachM = o.reachM; this.casterHeightM = o.casterHeightM; this.wholeObjects = o.wholeObjects; this.texelBias = o.texelBias;
     this.basis();
   }
 
@@ -239,7 +249,7 @@ export class NearCascadeFit {
     const cx = pos[0] + f[0] * sp.centerDepth, cy = pos[1] + f[1] * sp.centerDepth, cz = pos[2] + f[2] * sp.centerDepth;
     const r = this.r, u = this.u, z = this.z;
     const half = sp.radius;
-    const texel = (2 * half) / this.size;
+    const texel = (2 * half) / this.mapSide;
     const x = Math.round((cx * r[0] + cy * r[1] + cz * r[2]) / texel) * texel;
     const y = Math.round((cx * u[0] + cy * u[1] + cz * u[2]) / texel) * texel;
     const zz = cx * z[0] + cy * z[1] + cz * z[2];
@@ -249,7 +259,10 @@ export class NearCascadeFit {
     this.pullback = pull;
     const back = half + pull;
     e[0] = c[0] + z[0] * back; e[1] = c[1] + z[1] * back; e[2] = c[2] + z[2] * back;
-    this.radius = sp.radius; this.texel = texel; this.depthRange = 2 * half + pull;
+    // Depth range: the eye sits `half + pull` sunward of the centre, so `half + pull` metres reach the centre; the same again past it would put a tall caster's long low-sun shadow (`height / sunY`) beyond w = 1 on the far side
+    // (a building facing a low sun lost its whole shadow and popped with the yaw, review of #864). `tail` is that second stretch: the pullback again (grown fits only; the legacy range is 2 * half + 150 as before).
+    const tail = this.casterHeightM > 0 ? pull : 0;
+    this.radius = sp.radius; this.texel = texel; this.depthRange = 2 * half + pull + tail;
     // map = bias * ortho(-R, R, R, -R, 0, depthRange) * lookAt(eye -> center, up u): u' = 0.5 + (r.(p - eye)) / 2R, v' likewise with u, w' = -(z.(p - eye)) / depthRange.
     const m = this.map, k = 1 / (2 * half), kd = 1 / this.depthRange;
     const re = r[0] * e[0] + r[1] * e[1] + r[2] * e[2], ue = u[0] * e[0] + u[1] * e[1] + u[2] * e[2], ze = z[0] * e[0] + z[1] * e[1] + z[2] * e[2];
@@ -272,7 +285,7 @@ export class NearCascadeFit {
   publishMap(rec: ShadowRecord, strength: number): void {
     rec.map.set(this.map);
     rec.sx = this.sunQ[0]; rec.sy = this.sunQ[1]; rec.sz = this.sunQ[2];
-    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = SH_DEPTH_BIAS_M / this.depthRange; rec.size = this.size; rec.wholeObjects = this.wholeObjects;
+    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = (this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects;
     rec.valid = true;
   }
 }

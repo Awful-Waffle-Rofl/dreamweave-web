@@ -7,10 +7,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  NearCascadeFit, SH_CASTER_HEIGHT_M, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_NEAR_MAP_SIZE, SH_PULLBACK_M, SH_PULLBACK_MAX_M, SH_REACH_M, shadowPullback,
+  NearCascadeFit, SH_BIAS_REF_TEXEL_M, SH_CASTER_HEIGHT_M, SH_DEFAULT_FIT, SH_DEPTH_BIAS_M, SH_LEGACY_FIT, SH_NEAR_MAP_SIZE, SH_PULLBACK_M, SH_PULLBACK_MAX_M, SH_REACH_M, shadowPullback,
 } from '@ac/world-geom/shadowFit.js';
 import { allocPerFrame, describeAlloc } from './_harness/allocProbe.ts';
-import { shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
+import { SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn, shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
+import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
 
 interface Pose { fov: number; aspect: number; near: number; far: number; pos: number[]; yaw: number; pitch: number }
 
@@ -144,7 +145,7 @@ describe('shadow distance: pullback and allocation', () => {
     expect(shadowPullback(0.05, 0)).toBe(SH_PULLBACK_M);
   });
 
-  it('the new per-frame pieces allocate nothing: shadowPullback and the whole-object test (0 bytes a frame)', () => {
+  it('the new per-frame pieces allocate nothing: shadowPullback and the whole-object test on arrays (0 bytes a frame; the pass loop itself is pinned in verify-acgl2-shadow-whole-objects.ts)', () => {
     const fit = new NearCascadeFit();
     const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.7, pitch: -0.2 });
     fit.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.8, 0.2]);
@@ -154,12 +155,15 @@ describe('shadow distance: pullback and allocation', () => {
     pull();
     const a = allocPerFrame(pull, {});
     expect(Math.abs(a.bytesPerFrame), describeAlloc(a)).toBeLessThan(1);
-    const whole = (): void => { if (shadowWholeInMap(fit.map, fit.center[0] + (i++ % 50), fit.center[1], fit.center[2], 8)) sink[1]++; };
+    const N = 64, X = new Float64Array(N), Y = new Float64Array(N), Z = new Float64Array(N), R = new Float32Array(N).fill(8), H = new Float32Array(N).fill(6);
+    for (let k = 0; k < N; k++) { X[k] = fit.center[0] + (k - 32); Y[k] = fit.center[1]; Z[k] = fit.center[2]; }
+    const terms = new Float64Array(SHADOW_COVER_TERMS);
+    const whole = (): void => { shadowCoverPrepare(fit.map, terms); for (let k = 0; k < N; k++) if (shadowWholeIn(terms, X, Y, Z, R, H, k)) sink[1]++; };
     whole();
     const b = allocPerFrame(whole, {});
-    // 48 B is three boxed doubles, one per position argument: measured, and equal to 3 x 16 B (hypothesis, not isolated: V8 boxes a fresh double passed to a function it does not inline). The body itself holds no allocation: Math.hypot (256 B before) is gone.
-    expect(Math.abs(b.bytesPerFrame), describeAlloc(b)).toBeLessThanOrEqual(48);
+    expect(Math.abs(b.bytesPerFrame), describeAlloc(b)).toBeLessThan(1);
     expect(sink[1]).toBeGreaterThan(0);
+    expect(shadowWholeInMap(fit.map, fit.center[0], fit.center[1], fit.center[2], 8, 6)).toBe(true); // the loose-number form answers as the array form does
   });
 
   it('the fit allocates no more than before the change (the legacy fit is the baseline: readProjLens boxes 16 bytes a call on a finite far plane, measured on node 22, in the code this branch started from)', () => {
@@ -169,5 +173,72 @@ describe('shadow distance: pullback and allocation', () => {
     const bytes = (fit: NearCascadeFit): number => { const step = (): void => { fit.fit(view, proj, pose.pos, sun); }; step(); return allocPerFrame(step, {}).bytesPerFrame; };
     const legacy = bytes(new NearCascadeFit(SH_LEGACY_FIT)), shipped = bytes(new NearCascadeFit());
     expect(shipped).toBeLessThanOrEqual(legacy + 1);
+  });
+});
+
+describe('F1: a building facing the sun keeps its whole shadow (the depth range reaches past the centre by the pullback again)', () => {
+  /** A camera at ground + 1.8 m looking along `yaw`; a 10 m building 10 m ahead (sphere radius 8 about its base), a sun at `el` degrees whose azimuth is `az` degrees from the view's. */
+  function wholeAhead(el: number, az: number, yaw: number, height = 10, ahead = 10): boolean {
+    const pos = [43210.5, 28, 9876.75];
+    const { view, proj } = matrices({ ...LENS, pos, yaw, pitch: 0 });
+    const f = [-view[2], -view[6], -view[10]];
+    const fl = Math.hypot(f[0], f[2]);
+    const fx = f[0] / fl, fz = f[2] / fl;
+    const a = (az * Math.PI) / 180, e = (el * Math.PI) / 180;
+    const sun = [Math.cos(e) * (fx * Math.cos(a) - fz * Math.sin(a)), Math.sin(e), Math.cos(e) * (fx * Math.sin(a) + fz * Math.cos(a))];
+    const fit = new NearCascadeFit();
+    expect(fit.fit(view, proj, pos, sun)).toBe(true);
+    return shadowWholeInMap(fit.map, pos[0] + fx * ahead, pos[1] - 1.8, pos[2] + fz * ahead, height * 0.8, height);
+  }
+
+  it('a 10 m building 10 m ahead is whole at 15, 30 and 45 degrees of sun, with the sun in front of and behind the view, at several yaws', () => {
+    for (const el of [15, 30, 45]) for (const az of [0, 180]) for (const yaw of [0, 0.7, 1.9, 3.1, 4.4]) expect(wholeAhead(el, az, yaw), `sun ${el} deg, azimuth ${az}, yaw ${yaw}`).toBe(true);
+  });
+
+  it('the depth range is the pullback past the centre as well as before it (2 * half + pullback + tail), the legacy range is unchanged', () => {
+    const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.4, pitch: -0.1 });
+    for (const sun of [[0.9, 0.26, 0.3], [0.3, 0.8, 0.2]]) {
+      const grown = new NearCascadeFit(), legacy = new NearCascadeFit(SH_LEGACY_FIT);
+      grown.fit(view, proj, [43210.5, 28, 9876.75], sun); legacy.fit(view, proj, [43210.5, 28, 9876.75], sun);
+      expect(grown.depthRange).toBeCloseTo(2 * grown.radius + 2 * grown.pullback, 6);
+      expect(legacy.depthRange).toBeCloseTo(2 * legacy.radius + SH_PULLBACK_M, 6);
+    }
+  });
+});
+
+describe('F4: the depth bias follows the texel', () => {
+  it('the default fit publishes SH_DEPTH_BIAS_M scaled by texel / the reference texel over the depth range; the legacy fit keeps the constant', () => {
+    const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.4, pitch: -0.1 });
+    const grown = new NearCascadeFit(), legacy = new NearCascadeFit(SH_LEGACY_FIT);
+    const a = new ShadowRecord(), b = new ShadowRecord();
+    grown.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.4, 0.2]); grown.publishMap(a, 1);
+    legacy.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.4, 0.2]); legacy.publishMap(b, 1);
+    expect(a.bias).toBeCloseTo((SH_DEPTH_BIAS_M * (grown.texel / SH_BIAS_REF_TEXEL_M)) / grown.depthRange, 12);
+    expect(b.bias).toBeCloseTo(SH_DEPTH_BIAS_M / legacy.depthRange, 12);
+    expect(a.bias * grown.depthRange).toBeGreaterThan(SH_DEPTH_BIAS_M); // in metres the grown fit's bias is larger than the legacy one's: its texel is coarser than the reference
+  });
+
+  it('wide fields of view grow the texel (the slice sphere widens with the lens): the bias grows with it, never staying at the narrow-lens value', () => {
+    const texelBias = (fov: number): number => {
+      const { view, proj } = matrices({ ...LENS, fov, pos: [43210.5, 28, 9876.75], yaw: 0, pitch: 0 });
+      const f = new NearCascadeFit(), r = new ShadowRecord();
+      f.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.6, 0.2]); f.publishMap(r, 1);
+      return r.bias * f.depthRange;
+    };
+    expect(texelBias(100)).toBeGreaterThan(texelBias(40));
+  });
+});
+
+describe('F5: the fit follows a smaller map', () => {
+  it('with sizeCap the texel, snap and published size use the cap, and without it the wanted size', () => {
+    const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.4, pitch: -0.1 });
+    const f = new NearCascadeFit();
+    f.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.6, 0.2]);
+    const full = f.texel;
+    f.sizeCap = 2048;
+    f.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.6, 0.2]);
+    const r = new ShadowRecord(); f.publishMap(r, 1);
+    expect(f.texel).toBeCloseTo(full * (SH_NEAR_MAP_SIZE / 2048), 9);
+    expect(r.size).toBe(2048);
   });
 });

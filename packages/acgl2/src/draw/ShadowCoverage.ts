@@ -3,7 +3,7 @@
  * the radius that holds every one of its parts, `World.objRad`), so every part of one object gets the same answer: the object is drawn into the map in full, or not at all. There is no receiver-side fade
  * and no hard cut through a shadow: the map's edge only ever meets ground no included caster shadows.
  *
- * The test is on the map matrix alone (world -> [0,1]^3, the fit's `map`; everything below is read off it, nothing allocates): the object's shadow volume is the capsule from the object sphere, swept along the
+ * The test is on the map matrix alone (world -> [0,1]^3, the fit's `map`; everything below is read off it, nothing allocates). The map's terms are worked out ONCE per build into a `Float64Array` (`shadowCoverPrepare`); the per-part test (`shadowWholeIn`) takes the world's arrays and a row index, never a boxed number: a double argument to a function V8 does not inline is a heap number per call (measured: 5 doubles, about 80 B a call, per caster part, twice a frame): the object's shadow volume is the capsule from the object sphere, swept along the
  * light away from the sun far enough to reach the ground from the object's top (`(H + SHADOW_COVER_SLACK_M) / sunY` metres, H the object's height above its origin, which is its base, plus slack for
  * the slope of the ground it falls on). The object is whole in the map when that capsule lies inside the map's lateral extent less `SHADOW_COVER_MARGIN` (the receiver's PCF tap and normal offset reach a texel
  * or two past a shadow's edge) and inside its depth range. A low sun makes the capsule long, so at a low sun the largest buildings drop out whole rather than casting a clipped shadow.
@@ -16,23 +16,55 @@ export const SHADOW_COVER_SLACK_M = 2;
 /** The lowest sun height (y of the unit direction) the reach is worked out with: below it the reach is capped (the strength has faded out there anyway). */
 export const SHADOW_COVER_MIN_SUN_Y = 0.05;
 
-/**
- * Whether the shadow volume of the object lies wholly inside the map `m` (world -> [0,1]^3, column-major). The object is the sphere (`ox`, `oy`, `oz`, `radius`) about its origin; `height` is how high its top stands above
- * the origin (default: the radius), which sets how far along the light its shadow reaches.
- */
-export function shadowWholeInMap(m: ArrayLike<number>, ox: number, oy: number, oz: number, radius: number, height: number = radius): boolean {
+/** Length of the prepared-terms array `shadowCoverPrepare` fills. */
+export const SHADOW_COVER_TERMS = 20;
+// Layout of the prepared terms: the map's rows u, v, w (4 each, the matrix's row r is m[r], m[4 + r], m[8 + r], m[12 + r]), the two axis scales, the light's step per metre in map space, and 1 / sun height.
+const U0 = 0, V0 = 4, W0 = 8, KU = 12, KW = 13, DU = 14, DV = 15, DW = 16, INV_SUN = 17, OK = 18;
+
+/** Fill `c` (`SHADOW_COVER_TERMS` long) with the terms `shadowWholeIn` needs from the map `m` (world -> [0,1]^3, column-major). Allocates nothing. */
+export function shadowCoverPrepare(m: ArrayLike<number>, c: Float64Array): void {
+  for (let r = 0; r < 3; r++) { c[U0 + r] = m[r * 4]; c[V0 + r] = m[1 + r * 4]; c[W0 + r] = m[2 + r * 4]; }
+  c[U0 + 3] = m[12]; c[V0 + 3] = m[13]; c[W0 + 3] = m[14];
   const ku = Math.sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]), kw = Math.sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
-  if (!(ku > 0) || !(kw > 0)) return false;
+  c[KU] = ku; c[KW] = kw;
+  if (!(ku > 0) || !(kw > 0)) { c[OK] = 0; return; }
   const sx = -m[2] / kw, sy = -m[6] / kw, sz = -m[10] / kw; // unit direction toward the sun
-  const len = (height + SHADOW_COVER_SLACK_M) / Math.max(sy, SHADOW_COVER_MIN_SUN_Y);
+  c[DU] = -(m[0] * sx + m[4] * sy + m[8] * sz); c[DV] = -(m[1] * sx + m[5] * sy + m[9] * sz); c[DW] = -(m[2] * sx + m[6] * sy + m[10] * sz); // the map-space step of one metre along the light, away from the sun
+  c[INV_SUN] = 1 / Math.max(sy, SHADOW_COVER_MIN_SUN_Y);
+  c[OK] = 1;
+}
+
+/**
+ * Whether the shadow volume of row `i` lies wholly inside the prepared map `c`. The object is the sphere about (`X[i]`, `Y[i]`, `Z[i]`) of radius `R[i]`; `H[i]` is how high its top stands above that origin (0 or less: the radius),
+ * which sets how far along the light its shadow reaches. Allocates nothing: every argument is an array, an object or a small integer.
+ */
+export function shadowWholeIn(c: Float64Array, X: ArrayLike<number>, Y: ArrayLike<number>, Z: ArrayLike<number>, R: ArrayLike<number>, H: ArrayLike<number>, i: number): boolean {
+  if (c[OK] === 0) return false;
+  const radius = R[i], h = H[i] > 0 ? H[i] : radius;
+  const ox = X[i], oy = Y[i], oz = Z[i];
+  const ku = c[KU], kw = c[KW];
+  const len = (h + SHADOW_COVER_SLACK_M) * c[INV_SUN];
   const ru = radius * ku, rw = radius * kw, lo = SHADOW_COVER_MARGIN, hi = 1 - SHADOW_COVER_MARGIN;
   // The two ends of the capsule's axis: the sphere's centre and the same point carried `len` along the light, away from the sun.
-  const u0 = m[0] * ox + m[4] * oy + m[8] * oz + m[12], v0 = m[1] * ox + m[5] * oy + m[9] * oz + m[13], w0 = m[2] * ox + m[6] * oy + m[10] * oz + m[14];
-  const du = -(m[0] * sx + m[4] * sy + m[8] * sz) * len, dv = -(m[1] * sx + m[5] * sy + m[9] * sz) * len, dw = -(m[2] * sx + m[6] * sy + m[10] * sz) * len;
-  const u1 = u0 + du, v1 = v0 + dv, w1 = w0 + dw;
+  const u0 = c[U0] * ox + c[U0 + 1] * oy + c[U0 + 2] * oz + c[U0 + 3], v0 = c[V0] * ox + c[V0 + 1] * oy + c[V0 + 2] * oz + c[V0 + 3], w0 = c[W0] * ox + c[W0 + 1] * oy + c[W0 + 2] * oz + c[W0 + 3];
+  const u1 = u0 + c[DU] * len, v1 = v0 + c[DV] * len, w1 = w0 + c[DW] * len;
   if (u0 - ru < lo || u0 + ru > hi || u1 - ru < lo || u1 + ru > hi) return false;
   if (v0 - ru < lo || v0 + ru > hi || v1 - ru < lo || v1 + ru > hi) return false;
   // Depth: w grows away from the sun. The sphere's sunward side bounds the capsule's start; its end is where the shadow meets the ground, so the slack stands in for that last stretch (the end sphere's far half is
   // underground and holds nothing: counting it excluded a 19 m house 35 m away whose shadow sat well inside the map, measured live 2026-12-21).
   return Math.min(w0, w1) - rw >= 0 && Math.max(w0, w1) + SHADOW_COVER_SLACK_M * kw <= 1;
+}
+
+const SCRATCH_TERMS = new Float64Array(SHADOW_COVER_TERMS);
+const SCRATCH_ROW = [new Float64Array(1), new Float64Array(1), new Float64Array(1), new Float64Array(1), new Float64Array(1)];
+
+/**
+ * One object, loose numbers (tests and tools; the pass itself uses `shadowCoverPrepare` once and `shadowWholeIn` per row): whether the sphere (`ox`, `oy`, `oz`, `radius`, its top `height` above the origin; default the radius)
+ * has its whole shadow volume inside the map `m`. Not for a per-part loop: its numeric arguments are boxed.
+ */
+export function shadowWholeInMap(m: ArrayLike<number>, ox: number, oy: number, oz: number, radius: number, height: number = radius): boolean {
+  shadowCoverPrepare(m, SCRATCH_TERMS);
+  const r = SCRATCH_ROW;
+  r[0][0] = ox; r[1][0] = oy; r[2][0] = oz; r[3][0] = radius; r[4][0] = height;
+  return shadowWholeIn(SCRATCH_TERMS, r[0], r[1], r[2], r[3], r[4], 0);
 }

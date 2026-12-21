@@ -320,11 +320,11 @@ export class DynamicParts {
     const x = this.objFree.length > 0 ? this.objFree.pop()! : this.objTop++;
     const h = this.objGen[x] * this.cap + x;
     const w = this.w;
-    // The sphere about the object's origin that holds every part in any pose (the Setup's rest placement plus a metre of slack for the animation): what the sun shadow decides the whole creature by.
-    let objR = 1;
+    // The sphere about the object's origin that holds every part in any pose (the Setup's rest placement plus two metres of slack: one for the animation, one for a held item reaching past the hand, which is decided with its holder (`setObjectShadowAnchor`)): what the sun shadow decides the whole creature by.
+    let objR = 2;
     for (let k = 0; k < n; k++) {
       const p = rec.parts[k], L = p.local, mesh = w.store.meshes[w.store.chains[p.chain].boundsMesh];
-      objR = Math.max(objR, Math.hypot(L[12], L[13], L[14]) + 1 + (mesh ? mesh.radius * Math.max(colLen(L, 0), colLen(L, 1), colLen(L, 2)) : 0));
+      objR = Math.max(objR, Math.sqrt(L[12] * L[12] + L[13] * L[13] + L[14] * L[14]) + 2 + (mesh ? mesh.radius * Math.max(colLen(L, 0), colLen(L, 1), colLen(L, 2)) : 0));
     }
     this.objFirst[x] = first; this.objCount[x] = n; this.objLive[x] = 1; this.objRec[x] = rec; this.objRemap[x] = null; this.objChar[x] = 0;
     for (let k = 0; k < n; k++) {
@@ -336,7 +336,7 @@ export class DynamicParts {
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
-      w.rad[i] = 0; w.invScale[i] = 1; w.objRad[i] = objR; w.objH[i] = objR;
+      w.rad[i] = 0; w.invScale[i] = 1; w.objRad[i] = objR; w.objH[i] = objR; w.objRow[i] = i;
       if (this.frad !== null) this.frad[i] = -1;
       w.liveParts++;
       w.store.retainObject?.(rec);
@@ -710,6 +710,20 @@ export class DynamicParts {
     if (x < 0) return false;
     const first = this.objFirst[x], n = this.objCount[x], cf = this.w.casterFlags;
     for (let k = 0; k < n; k++) cf[first + k] = 0;
+    return true;
+  }
+
+  /**
+   * Decide object `h`'s shadow WITH `holderH` (a held item with its holder): from now on the item's rows take the holder's first row for the sun shadow's origin, radius and height, so the creature and the weapon in
+   * its hand are in the map whole or both out of it. `holderH` -1 gives the item its own decision back. False for a dead handle. Allocates nothing.
+   */
+  setObjectShadowAnchor(h: number, holderH: number): boolean {
+    const x = this.slotOfHandle(h);
+    if (x < 0) return false;
+    const hx = holderH >= 0 ? this.slotOfHandle(holderH) : -1;
+    if (holderH >= 0 && hx < 0) return false;
+    const first = this.objFirst[x], n = this.objCount[x], w = this.w, to = hx >= 0 ? this.objFirst[hx] : -1;
+    for (let k = 0; k < n; k++) w.objRow[first + k] = to >= 0 ? to : first + k;
     return true;
   }
 

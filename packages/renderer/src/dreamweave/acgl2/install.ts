@@ -136,6 +136,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   drawShadowCasters?(size: number, map: ArrayLike<number>, whole?: boolean): number;
   /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
   releaseShadowMap?(): void;
+  readonly shadowMapCap?: number;
   setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
@@ -602,7 +603,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       return;
     }
     shIdle = 0;
-    if (a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    const drew = a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects);
+    rec.sizeCap = a.shadowMapCap ?? 0; // a fallback side (GPU limit / framebuffer): the host fits for it from the next frame
+    if (drew < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);

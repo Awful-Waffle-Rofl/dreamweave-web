@@ -88,7 +88,7 @@ export class ShadowHost implements SunAimSource {
   /** The `sunAim` debug switch: false keeps retail's direction for the cascade, the strength and the world draw. */
   aimEnabled = true;
   /** Replace the fit's map side, reach and pullback (the debug A/B; the next frame fits with them). */
-  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; }
+  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; }
   /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
   indoorSkipDebug: boolean | null = null;
   /** Frames the indoor skip turned an otherwise live gate off. */
@@ -177,6 +177,7 @@ export class ShadowHost implements SunAimSource {
     if (cam === null) return;
     const cc = cam.cellCamera;
     this.sunArr[0] = this.sunRaw.x; this.sunArr[1] = this.sunRaw.y; this.sunArr[2] = this.sunRaw.z;
+    this.fit.sizeCap = rec.sizeCap; // acgl2 fell back from the wanted side (a GPU limit, a failed framebuffer): fit for the side it really has
     if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
@@ -196,7 +197,7 @@ export class ShadowHost implements SunAimSource {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.size, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
   }
 }
 

@@ -231,6 +231,11 @@ export class World implements GrassTerrainSource {
   objRad!: Float32Array;
   /** Per part row: the height (m) of the highest point of the object above its origin (the same on every row of one object); 0 = unknown, and the object's radius stands in. How far its shadow reaches along the light. */
   objH!: Float32Array;
+  /**
+   * Per part row: the row whose `ox`/`oy`/`oz`, `objRad` and `objH` decide this row's shadow (its own row unless it is a held item's, which takes its holder's first row: a creature and the weapon in its hand are
+   * decided together, so the map's edge never keeps one and drops the other). Set by `DynamicParts.setObjectShadowAnchor`; every other row is its own.
+   */
+  objRow!: Int32Array;
   rad!: Float32Array; invScale!: Float32Array;
   chainOf!: Int32Array; blockOf!: Int32Array; stamp!: Int32Array; nextInBlock!: Int32Array; punchOf!: Int32Array;
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
@@ -609,6 +614,12 @@ export class World implements GrassTerrainSource {
   terrainLodKey(slot: number): number { return this.terrain[slot]?.curKey ?? -1; }
 
   // ===================================================================================================== part storage
+  /** `objRow` at `cap` rows: the old ones kept, the new ones their own row. */
+  private growObjRow(cap: number): void {
+    const n = new Int32Array(cap), old = this.objRow;
+    for (let i = 0; i < cap; i++) n[i] = old && i < old.length ? old[i] : i;
+    this.objRow = n;
+  }
   private growParts(cap: number): void {
     const f64 = (a: Float64Array | undefined): Float64Array => { const n = new Float64Array(cap); if (a) n.set(a); return n; };
     const f32 = (a: Float32Array | undefined): Float32Array => { const n = new Float32Array(cap); if (a) n.set(a); return n; };
@@ -620,7 +631,7 @@ export class World implements GrassTerrainSource {
     this.ox = f64(this.ox); this.oy = f64(this.oy); this.oz = f64(this.oz);
     this.rad = f32(this.rad); this.objRad = f32(this.objRad); this.objH = f32(this.objH); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
-    this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
+    this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf); this.growObjRow(cap);
     this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags); this.doorExempt = u8(this.doorExempt);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
@@ -768,7 +779,7 @@ export class World implements GrassTerrainSource {
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
-    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0;
+    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0; this.objRow[i] = i;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
     if (this.partGate.size > 0) this.partGate.delete(i);
     if (this.partSpheres.size > 0) this.partSpheres.delete(i);
@@ -811,7 +822,7 @@ export class World implements GrassTerrainSource {
     this.curRec = null;
     // The object's own sphere about its origin: every part's sphere is inside it, and every row of the object carries the same value (draw/ShadowCoverage.ts decides the whole object by it).
     let r = 0;
-    for (let k = 0; k < n; k++) { const i = rows[k]; r = Math.max(r, Math.hypot(this.cx[i] - entry[12], this.cy[i] - entry[13], this.cz[i] - entry[14]) + this.rad[i]); }
+    for (let k = 0; k < n; k++) { const i = rows[k]; { const dx = this.cx[i] - entry[12], dy = this.cy[i] - entry[13], dz = this.cz[i] - entry[14]; r = Math.max(r, Math.sqrt(dx * dx + dy * dy + dz * dz) + this.rad[i]); } }
     const h = n > 0 ? this.objectHeight(rec, entry) : 0;
     for (let k = 0; k < n; k++) { this.objRad[rows[k]] = r; this.objH[rows[k]] = h; }
     return n;

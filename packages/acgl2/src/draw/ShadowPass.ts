@@ -17,7 +17,7 @@ import { Frustum } from '../world/Frustum.js';
 import { CASCADE_NEAR, SURF_CLIP, SURF_NO_CAST } from '../world/PartCaster.js';
 import type { World } from '../world/World.js';
 import { REC_INTS } from './Executor.js';
-import { shadowWholeInMap } from './ShadowCoverage.js';
+import { SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
 
 export interface ShadowReceiverInput {
@@ -42,6 +42,9 @@ export interface ShadowStats { casters: number; inBox: number; records: number; 
  */
 const RECEIVER_PROGRAMS: readonly string[] = ['land', 'landWater', 'landWater2', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway']; // the variants of `mesh` receive too: a fading or swaying part keeps its shadow (`cellFade` has no shadow include)
 
+/** The side the map falls back to when the wanted one cannot be had. */
+export const SHADOW_FALLBACK_SIDE = 2048;
+
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /** A program's receiver uniform locations (null where it has none), and the epoch and on/off state its receiver was last written with. */
@@ -54,6 +57,8 @@ export class ShadowPass {
   private readonly frustum = new Frustum();
   private readonly lightVP = new Float64Array(16);
   private readonly rel = new Float32Array(16);
+  /** The map's whole-object terms (`shadowCoverPrepare`), filled once per `build`. */
+  private readonly cover = new Float64Array(SHADOW_COVER_TERMS);
   private readonly recvMat = new Float32Array(16);
   private readonly recvA = new Float32Array(4);
   private readonly recvSun = new Float32Array(3);
@@ -65,6 +70,9 @@ export class ShadowPass {
   private mapSide = 0;
   /** The GPU's largest texture side (read at the first `ensureMap`; 0 before it). */
   private maxSide = 0;
+  /** The side the map was capped to after a limit or a failed framebuffer (0 = no cap), and whether even that failed (no map is tried again). */
+  private cap = 0;
+  private dead = false;
   /** Per program: the receiver uniform locations, and the epoch (-1: never) and the on/off state its receiver was last written with. Keyed weakly, so a deleted program's record goes with it. */
   private locs = new WeakMap<WebGLProgram, ProgramLocs>();
   private lightLoc: WebGLUniformLocation | null = null;
@@ -111,16 +119,32 @@ export class ShadowPass {
   get mapTexture(): WebGLTexture | null { return this.mapTex; }
 
   /**
-   * Make sure the map exists at `size` x `size` (allocate it, or reallocate on a size change). False when the size is unusable or the framebuffer is not complete (the map is then
-   * freed: the host draws no shadow). Leaves the new framebuffer as the cache's draw framebuffer.
+   * Make sure the map exists, at `size` x `size` or, when this GPU cannot give that, at the fallback side (`SHADOW_FALLBACK_SIDE`, or the largest it can). Two limits are latched, so a failing size is never retried:
+   * a side above MAX_TEXTURE_SIZE, and a framebuffer that is not complete at a side (the cap drops to the fallback side for good, and `sizeCap` tells the host so its fit follows). False only when even the fallback
+   * cannot be had (then `dead` is latched too: no GL call is made again until the pass is rebuilt). Leaves the new framebuffer as the cache's draw framebuffer.
    */
   ensureMap(size: number): boolean {
-    if (!(size >= 1) || !Number.isFinite(size)) return false;
-    const side = Math.floor(size);
+    if (!(size >= 1) || !Number.isFinite(size) || this.dead) return false;
     if (this.maxSide === 0) this.maxSide = (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number) | 0;
-    if (side > this.maxSide) return false; // a map this size cannot exist on this GPU: no shadow this frame (the host's size knob is the one to lower)
+    let side = Math.floor(size);
+    if (this.cap > 0 && side > this.cap) side = this.cap;
+    if (side > this.maxSide) { this.cap = Math.min(SHADOW_FALLBACK_SIDE, this.maxSide); side = this.cap; }
+    if (side < 1) { this.dead = true; return false; }
     if (this.mapTex !== null && this.mapFb !== null && this.mapSide === side) return true;
     this.freeMap();
+    if (this.allocMap(side)) return true;
+    if (side > SHADOW_FALLBACK_SIDE) { // the framebuffer is not complete at this side: latch the fallback and try it once
+      this.cap = SHADOW_FALLBACK_SIDE;
+      if (this.allocMap(this.cap)) return true;
+    }
+    this.dead = true; // not even the fallback: no shadow, and no GL call every frame to find out again
+    return false;
+  }
+
+  /** The side the pass fell back to (0 = it never had to): the host's fit follows it (`ShadowRecord.sizeCap`). */
+  get sizeCap(): number { return this.cap; }
+
+  private allocMap(side: number): boolean {
     const gl = this.gl;
     const t = gl.createTexture(), fb = gl.createFramebuffer();
     if (!t || !fb) { if (t) gl.deleteTexture(t); if (fb) gl.deleteFramebuffer(fb); return false; }
@@ -279,16 +303,17 @@ export class ShadowPass {
     const store = w.store, batches = store.batches, chains = store.chains, meshes = store.meshes, caster = store.batchCaster;
     this.count = 0;
     if (!caster) { st.records = 0; return 0; }
-    const cur = w.casters, fr = this.frustum;
+    const cur = w.casters, fr = this.frustum, cover = this.cover;
+    if (whole) shadowCoverPrepare(map, cover);
     for (let pass = 0; pass < 2; pass++) {
       cur.begin(CASCADE_NEAR);
       for (let i = cur.next(); i >= 0; i = cur.next()) {
         if (pass === 0) st.casters++;
         if (whole) {
-          // All or nothing per OBJECT: every part of an object carries the object's own sphere (`objRad`), so they all get one answer; a part with none (a bare addPart) stands for itself.
-          const orad = w.objRad[i];
-          const oh = w.objH[i];
-          const inside = orad > 0 ? shadowWholeInMap(map, w.ox[i], w.oy[i], w.oz[i], orad, oh > 0 ? oh : orad) : shadowWholeInMap(map, w.cx[i], w.cy[i], w.cz[i], w.rad[i]);
+          // All or nothing per OBJECT: every part of an object carries the object's own sphere (`objRad`), read at the object's decision row (`objRow`: its own, or the holder's for a held item, so a creature and
+          // its weapon stand or fall together); a part with none (a bare addPart) stands for itself.
+          const g = w.objRow[i];
+          const inside = w.objRad[g] > 0 ? shadowWholeIn(cover, w.ox, w.oy, w.oz, w.objRad, w.objH, g) : shadowWholeIn(cover, w.cx, w.cy, w.cz, w.rad, w.rad, i);
           if (!inside) { if (pass === 0) st.excluded++; continue; }
         } else if (!fr.sphereVisible(w.cx[i], w.cy[i], w.cz[i], w.rad[i])) continue;
         const ch = chains[w.chainOf[i]];

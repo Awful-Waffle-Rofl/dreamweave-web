@@ -35,6 +35,8 @@ export class ShadowRecord {
   strength = 0; offset = 0; bias = 0; size = 0;
   /** Whole-object shadows: acgl2 draws a caster only when its whole object's shadow fits the map (false: the old per-part box test). */
   wholeObjects = true;
+  /** The largest map side acgl2 could allocate (it fell back from `size`), 0 = none: the host's fit reads it and re-fits at that side. */
+  sizeCap = 0;
 
   /** The near volume of the last fit; `volumeValid` is false until the first one and never goes false again. */
   volumeValid = false;
@@ -50,7 +52,7 @@ export class ShadowRecord {
   reset(): void {
     this.valid = false; this.map.fill(0);
     this.sx = 0; this.sy = 1; this.sz = 0;
-    this.strength = 0; this.offset = 0; this.bias = 0; this.size = 0; this.wholeObjects = true;
+    this.strength = 0; this.offset = 0; this.bias = 0; this.size = 0; this.wholeObjects = true; this.sizeCap = 0;
     this.volumeValid = false;
     this.cx = 0; this.cy = 0; this.cz = 0; this.radius = 0; this.centerDepth = 0; this.pullback = 0; this.texel = 0;
     this.drawn = false;

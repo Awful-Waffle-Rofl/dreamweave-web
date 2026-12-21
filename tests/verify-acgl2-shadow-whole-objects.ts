@@ -8,6 +8,8 @@ import { describe, expect, it } from 'vitest';
 import { PIPE_MESH_OPAQUE, SURF_OPAQUE, partCasterBits } from '../packages/acgl2/src/index.js';
 import { shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
 import { NearCascadeFit } from '@ac/world-geom/shadowFit.js';
+import { allocPerFrame, describeAlloc, positiveControl, CONTROL_MIN_BYTES_PER_FRAME } from './_harness/allocProbe.ts';
+import type { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig } from './_harness/acgl2WorldRig.ts';
 
 /** A real fit for a camera at the origin looking down -z (the frame the rig's casters sit in), a 30 degree-ish sun. */
@@ -63,6 +65,15 @@ describe('shadowWholeInMap: known inputs', () => {
     expect(shadowWholeInMap(new Float64Array(16), 0, 0, 0, 1)).toBe(false);
   });
 });
+
+function buildRig() {
+  const r = rig();
+  const st = r.w.store as { casterBits?: (c: number, ch: boolean) => number; batchCaster?: (row: number) => number };
+  st.casterBits = (chain, character) => { const m = r.meshes[r.chains[chain].levelMesh[0]]; return partCasterBits(m.batchEnd - m.batchStart, () => SURF_OPAQUE, m.radius, character); };
+  st.batchCaster = () => SURF_OPAQUE;
+  const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_OPAQUE], { radius: 2 })]);
+  return { r, chain };
+}
 
 describe('the caster pass: a straddling object casts all of itself or none', () => {
   const PARTS = 3, BATCHES = 2;
@@ -138,5 +149,70 @@ describe('shadowWholeInMap: the depth end is the ground, not the end sphere', ()
     const fit = fitFor(SUN);
     expect(onCentreLine(fit, 15, 3)).toBe(true);
     expect(onCentreLine(fit, 15, 1)).toBe(false);
+  });
+});
+
+describe('F2: the caster pass allocates nothing per frame in whole-object mode', () => {
+  it('ShadowPass.build(whole) over a few hundred one-part objects, some in the map and some past its edge, reads 0 bytes a frame (the loose-number form boxed about 80 B a call)', () => {
+    const { r, chain } = buildRig();
+    const fit = fitFor(SUN);
+    const c = fit.center, ax = fit.r, up = fit.u;
+    const N = 320;
+    const slot = r.w.addBlock(blockId(0, 0));
+    for (let k = 0; k < N; k++) {
+      const a = ((k % 20) - 9.5) / 9.5, b = (Math.floor(k / 20) - 7.5) / 7.5; // -1..1 across the map, so the outer ring is past the edge
+      const t = a * fit.radius * 1.25, v = b * fit.radius * 1.25;
+      r.w.addObject(slot, makeRec(2000 + k, [chain]), matrix(c[0] + ax[0] * t + up[0] * v, c[1] + ax[1] * t + up[1] * v, c[2] + ax[2] * t + up[2] * v));
+    }
+    const sp = (r.a as unknown as { shadowPass: ShadowPass }).shadowPass;
+    const cam = [0, 0, 0];
+    sp.build(r.w, fit.map, cam, true);
+    const st = { ...sp.stats };
+    expect(st.casters).toBe(N);
+    expect(st.excluded, 'some objects must be left out, or the exclusion branch is not exercised').toBeGreaterThan(0);
+    expect(st.inBox, 'and some drawn').toBeGreaterThan(100);
+    const step = (): void => { sp.build(r.w, fit.map, cam, true); };
+    const res = allocPerFrame(step, { frames: 500 });
+    const ctl = positiveControl({ frames: 500 });
+    expect(ctl.bytesPerFrame, 'the probe must see a real allocation').toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    expect(Math.abs(res.bytesPerFrame), describeAlloc(res)).toBeLessThan(1);
+    // The per-frame caster-part counts the PR reports.
+    expect({ casterParts: st.casters, drawnParts: st.inBox, leftOutParts: st.excluded }).toEqual({ casterParts: N, drawnParts: st.inBox, leftOutParts: N - st.inBox });
+  });
+});
+
+describe('F6: a held item is decided with its holder', () => {
+  /** The caster pass for a holder (3 parts, 6 m apart) and a one-part item 3 m past its origin, walked across the map edge; the item's decision row is the holder's when `anchored`. */
+  function walkHeld(anchored: boolean): number[] {
+    const fit = fitFor(SUN);
+    const { r, chain } = buildRig();
+    const counts: number[] = [];
+    const f = frame([0, 0, 0]);
+    const holder = makeRec(950, [chain, chain, chain], { offsets: [[0, 0, 0], [6, 0, 0], [0, 0, 6]] });
+    const item = makeRec(951, [chain]);
+    const c = fit.center, ax = fit.r;
+    const rowsOf = (id: number): number[] => { const o: number[] = []; for (let i = 0; i < r.w.alive.length; i++) if (r.w.alive[i] && r.w.objOf[i] === id) o.push(i); return o; };
+    for (let t = fit.radius - 12; t <= fit.radius + 4; t += 0.05) {
+      const slot = r.w.addBlock(blockId(0, 0));
+      r.w.addObject(slot, holder, matrix(c[0] + ax[0] * t, c[1] + ax[1] * t, c[2] + ax[2] * t));
+      r.w.addObject(slot, item, matrix(c[0] + ax[0] * (t - 3), c[1] + ax[1] * (t - 3), c[2] + ax[2] * (t - 3))); // a held item sits inboard of its holder here: its own sphere fits where the holder's does not
+      if (anchored) { const hr = Math.min(...rowsOf(950)); for (const i of rowsOf(951)) r.w.objRow[i] = hr; }
+      r.a.beginFrame(f);
+      r.a.drawShadowCasters(fit.size, fit.map, true);
+      counts.push(r.a.shadowStats!.records);
+      r.w.removeBlock(blockId(0, 0));
+    }
+    return counts;
+  }
+
+  it('anchored to its holder, the item draws exactly when the holder does: every step is 0 or all 8 records', () => {
+    const counts = walkHeld(true);
+    expect(counts[0]).toBe(8);
+    expect(counts[counts.length - 1]).toBe(0);
+    for (const n of counts) expect([0, 8], `a step drew ${n} of 8 records`).toContain(n);
+  });
+
+  it('control: the same item with its own decision survives past the holder, so the pair is split (the failure the anchor prevents)', () => {
+    expect(walkHeld(false).some((n) => n > 0 && n < 8)).toBe(true);
   });
 });
