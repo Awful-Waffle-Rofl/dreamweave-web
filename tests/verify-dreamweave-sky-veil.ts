@@ -6,6 +6,9 @@ import { TestCamera, TestGeometry, TestNode } from './_harness/testNode.js';
 import { effectGaps } from '../tools/lib/draw-census-lib.js';
 import { describe, expect, it } from 'vitest';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
+import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
+import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTools, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -170,7 +173,12 @@ describe('Veil: constants and wiring', () => {
   });
 
   it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-4)).toBe(installSky);
+    // Position by identity, not by a distance from the end: a feature appended after the haze must not move this pin.
+    const at = (f: unknown): number => GFX_FEATURES.indexOf(f as never);
+    expect(at(installSky)).toBeGreaterThanOrEqual(0);
+    expect(at(installClearNights)).toBe(at(installSky) + 1); // clear nights directly after the sky
+    expect(at(installHorizon)).toBeGreaterThan(at(installClearNights));
+    expect(at(installHaze)).toBeGreaterThan(at(installHorizon));
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);

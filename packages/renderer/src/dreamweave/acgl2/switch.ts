@@ -148,9 +148,9 @@ export interface Acgl2Knobs {
   gpuProbe: 'none' | 'discard' | 'scissor';
   /**
    * The post chain's diagnostics switch (F1): `target` draws the world through the chain's offscreen target with no stage (the resolve and the composite alone), `identity` adds the built-in identity stage
-   * (one more fullscreen copy). A measurement and test arm, never a look; the effects switch the chain on through their own stages. Read every frame.
+   * (one more fullscreen copy), `depth` is `target` that also resolves the scene depth. A measurement and test arm, never a look; the effects switch the chain on through their own stages. Read every frame.
    */
-  post: 'none' | 'target' | 'identity';
+  post: 'none' | 'target' | 'identity' | 'depth';
   /**
    * The lightweight sun shadow (M6): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one hardware-PCF tap. On a frame where
    * it runs, the host fits the near cascade itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`) forces it on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off,

@@ -576,8 +576,8 @@ describe('GodRaysStage: nothing is looked up or allocated per frame', () => {
 });
 
 describe('the cost scene and the live tool (what the live run is judged by)', () => {
-  it('eastham-square-sun loads (the loader checks the quaternion faces the heading), stands where eastham-square stands, and pins a sun that is up', () => {
-    const s = loadScenario('eastham-square-sun');
+  it('eastham-square-godrays loads (the loader checks the quaternion faces the heading), stands where eastham-square stands, and pins a sun that is up', () => {
+    const s = loadScenario('eastham-square-godrays');
     const base = loadScenario('eastham-square');
     expect(s.heading).toBe(270);
     expect(s.pins.dayGroup).toBe('Clear');

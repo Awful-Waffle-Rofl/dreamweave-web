@@ -22,6 +22,7 @@ import { installShadows, installSunAim } from '../acgl2/shadowHost.js';
 import { installGlow } from '../acgl2/glowHost.js';
 import { installDetailFade } from '../acgl2/detailFadeHost.js';
 import { installContactShadows } from '../acgl2/contactShadowHost.js';
+import { installPlayerRing } from '../acgl2/playerRingHost.js';
 import { installMipChain } from '../acgl2/mipChainHost.js';
 import { installWater } from '../acgl2/waterHost.js';
 import { installFarShading } from '../acgl2/farShadingHost.js';
@@ -30,6 +31,7 @@ import { installFoliage } from '../acgl2/foliageHost.js';
 import { installHazeColour } from '../acgl2/hazeColourHost.js';
 import { installGrade } from '../acgl2/gradeHost.js';
 import { installGodRays } from '../acgl2/godRaysHost.js';
+import { installSunGlare } from '../acgl2/sunGlareHost.js';
 import { installSky } from './sky/index.js';
 import { installClearNights } from './sky/clearNights.js';
 import { installClouds } from './clouds/index.js';
@@ -94,7 +96,7 @@ export interface GfxDebugTools {
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installGrade, installGodRays, installWater, installMipChain, installContactShadows, installDetailFade, installFoliage, installHazeColour, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installGrade, installGodRays, installWater, installMipChain, installContactShadows, installDetailFade, installFoliage, installHazeColour, installSunGlare, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installPlayerRing];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
