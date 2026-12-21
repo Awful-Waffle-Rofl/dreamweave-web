@@ -32,7 +32,9 @@ import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
-import type { RouteCutOff, RouteGap } from './cellPath.js';
+import type { CellGraph, RouteCutOff, RouteGap } from './cellPath.js';
+import { GeoShadow, type GridChoice } from './geoShadow.js';
+import { buildNavGeom, geoRoute } from './navGeom.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
 import { USEABLE_NO, isUseable, isUseableTargeted } from '../input/UseObject.js';
@@ -555,6 +557,11 @@ export interface AgentHost {
    * means nothing. Unset: the host can't say, so routeLengths reports no verdict (null) for a null route.
    */
   cellGraphComplete?(cell: number): boolean;
+  /**
+   * The whole cell graphs of the 3x3 landblocks around `cell`'s (only the whole graphs the host already holds: it never builds one or asks for cells), for the
+   * geometry route planner's shadow trace (geoShadow.ts). Unset: no shadow.
+   */
+  navGraphs?(cell: number): CellGraph[];
   /**
    * When no doorway route joins two interior cells of one landblock: the floorless cells (a rift, a shaft) between the
    * part you can walk and the goal, each with the width across it at your height and the fall into it
@@ -10106,6 +10113,9 @@ export class AgentApi {
    * take minutes a few ms a frame: Arcanist stood 4 minutes outside the Holtburg archmage's house, 2026-10-10.
    */
   static readonly SEARCH_WALL_MS = 30_000;
+  /** GeoPlan M1: every outdoor walk plan also computes the geometry route and traces it (geoShadow.ts); nothing it finds reaches the walker. */
+  static GEO_SHADOW = true;
+  private geoShadowOf: GeoShadow | null = null;
   /**
    * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round
    * start and goal. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has its gates 80 m west and
@@ -12233,7 +12243,31 @@ export class AgentApi {
       if (stop && Math.hypot(stop.x - hit.x, stop.y - hit.y) > DOOR_LOOKAHEAD_STOP_M) { lookRejected.set(hit.o.guid, t); return undefined; }
       return hit;
     };
-    const planLegs = (): void => {
+    // GeoPlan M1 shadow: the geometry route beside each outdoor plan, traced and never read back (geoShadow.ts).
+    const shadowWalk = AgentApi.GEO_SHADOW && this.host.navGraphs
+      ? (this.geoShadowOf ??= new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute })).walk()
+      : null;
+    let shadowOk = false;
+    // The goal the walker last resolved itself (plan, each tick): the shadow reads this and never calls goal() again.
+    let shadowGoal: { x: number; y: number; z?: number } | null = null;
+    const gridChoice = (): GridChoice => {
+      const doors = route.length ? `, ${route.length} doorway(s) ahead` : '';
+      const state = legs.length ? `legs ${legs.length} pts` : stretch ? 'stretch' : search || farSearch ? 'searching' : farRoute.length ? `far route ${farRoute.length} pts` : noWay ? 'none' : 'direct';
+      return { text: state + doors, firstDoor: route.length ? { x: route[0].x, y: route[0].y } : null };
+    };
+    // Never re-resolves the goal (goal()/goalLocal() write walker state): the one the walker last resolved (shadowGoal) is used. Doors are not passed:
+    // the walk's door objects carry no doorway ids, so every door is open in the shadow.
+    const shadowPlan = (): void => {
+      if (!shadowWalk) return;
+      try {
+        const me = this.liveMe(), gl = shadowGoal;
+        if (!me || !gl || (me.s.cell & 0xffff) >= 0x100) return;
+        if (Math.hypot(gl.x - me.g.x, gl.y - me.g.y) <= within) return;
+        shadowWalk.plan(me.s.cell, { x: me.g.x, y: me.g.y, z: me.s.z }, { x: gl.x, y: gl.y, z: gl.z ?? me.s.z }, gridChoice);
+      } catch { shadowWalk.disable(); }
+    };
+    const planLegs = (): void => { planLegsInner(); shadowPlan(); };
+    const planLegsInner = (): void => {
       refreshTargetReach();
       legs = [];
       search = null;
@@ -12394,6 +12428,7 @@ export class AgentApi {
     const me0z = this.liveMe()?.s.z ?? null;
     const plan = (): void => {
       const gl = goal();
+      shadowGoal = gl;
       route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
       if (tracks) {
         const lo = goalLocal();
@@ -12755,6 +12790,7 @@ export class AgentApi {
       }
       const gl = goal();
       tickGoal = gl;
+      shadowGoal = gl;
       if (!me || !gl) {
         release();
         // A fellow out of the client's world on the way (a dungeon keeps only the rooms in sight of yours): on to where
@@ -14644,11 +14680,12 @@ export class AgentApi {
       // The elevated tag is put on the answer where the walk makes it, not by a wrapper promise: an extra promise hop moves every walk's answer a microtask later.
       const r0 = walkMemo.step(() => walkStep(now));
       const r = r0 && !r0.ok ? this.tagElevatedGoal(r0 as WalkResult, target, opts) : r0;
+      if (r) shadowOk = r.ok;
       if (this.walkRoute.enabled) mirror('observe', () => this.walkRoute.observe(routeToken, legs, route, tickGoal, !!opts.enterPortal, routeFrames.get(route) ?? ((this.liveMe()?.s.cell ?? 0) & 0xffff0000) >>> 0));
       idleCheck(now, r);
       return r && !r.lostFellow && !r.rejoinFellow ? { ...after(r), afterApplied: true } : r;
     // (Also run when the walk finishes: a walk that ends leaves no steer target behind; a rolling arrival's next leg renews it at once.)
-    }, () => { this.walkRoute.end(routeToken); if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {
+    }, () => { this.walkRoute.end(routeToken); shadowWalk?.finish(shadowOk, route); if (!this.rollHold) { release(); this.host.steerYaw?.(null); } }, {
       kind: 'walk', ...(opts.quietDone ? { quiet: true } : {}),
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.

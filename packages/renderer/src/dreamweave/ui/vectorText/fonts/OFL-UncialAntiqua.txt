@@ -1,5 +1,5 @@
 Copyright (c) 2011 by Brian J. Bonislawsky DBA Astigmatic (AOETI)
-with Reserved Font Names "Uncial Antiqua"
+(astigma@astigmatic.com), with Reserved Font Names "Uncial Antiqua"   privacy-scan: allow astigma@astigmatic.com
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
