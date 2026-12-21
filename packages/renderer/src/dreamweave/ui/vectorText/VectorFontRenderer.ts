@@ -418,10 +418,10 @@ export class VectorFontRenderer extends ACFontRenderer {
   get trackedCanvasCount(): number { return this.tracked.filter((r) => r.deref() !== undefined).length; }
 
   /**
-   * Draw every remembered canvas that is attached again, in place; then tell the onHeal listeners so label and chat
-   * paths that built their own pictures repaint. A canvas that is detached right now is not drawn (nothing shows it) but
-   * stays remembered while it is alive, and is drawn at the first later event that finds it attached; only a collected
-   * canvas is forgotten.
+   * Draw every remembered canvas again, in place, attached or not; then tell the onHeal listeners so label and chat
+   * paths that built their own pictures repaint. A detached canvas that is still alive (a hidden or cached panel's) is
+   * drawn too, so it shows the right look when it is put back; these events are rare. Only a collected canvas is
+   * forgotten.
    *
    * When the setting has taken vector text away but the bitmap glyph sheet is not usable yet (blank or still loading),
    * nothing is redrawn and nothing is cleared: the vector pixels stay on screen until the sheet heals or arrives,
@@ -441,7 +441,6 @@ export class VectorFontRenderer extends ACFontRenderer {
       const replay = this.replays.get(canvas);
       if (!replay) continue;
       this.tracked.push(ref);
-      if (!canvas.isConnected) continue;
       try {
         replay(canvas);
       } catch (e) {

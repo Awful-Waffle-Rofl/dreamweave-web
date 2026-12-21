@@ -514,18 +514,20 @@ describe('the chat selection layer takes the vector family', () => {
 });
 
 describe('detached canvases, collected renderers and a Classic switch with no usable sheet', () => {
-  it('a canvas detached at the event keeps its place and is drawn at the first event after it is back', () => {
+  it('a canvas detached at the event is drawn too and kept, so it is right when it is put back', () => {
     const f = fakeEnv({ dpr: 1 });
-    const { r } = make(f, 'sharp');
+    const { r, store } = make(f, 'sharp');
     const c = r.renderTextToCanvas('AB', '#fff');
-    expect(r.trackedCanvasCount).toBe(1);               // never attached
+    expect(r.trackedCanvasCount).toBe(1);               // never attached (a hidden panel's)
     f.setDpr(2);
-    expect(c.width).toBe(16);                           // not drawn: nothing shows it
-    expect(r.trackedCanvasCount).toBe(1);               // but not forgotten
-    document.body.append(c);
-    f.setDpr(3);
-    expect(c.width).toBe(48);
+    expect(c.width).toBe(32);
     expect(fillTexts(c)).toBe(4);
+    expect(r.trackedCanvasCount).toBe(1);
+    store.set('classic');                               // a setting change reaches it as well
+    expect(c.dataset.dwVtext).toBeUndefined();
+    expect(c.width).toBe(16);
+    document.body.append(c);                            // put back: already the Classic picture
+    expect(drawImages(c)).toBeGreaterThan(0);
   });
 
   it('a renderer that is collected without dispose() unhooks its listeners: the registry holds the unsubscribe list', () => {
