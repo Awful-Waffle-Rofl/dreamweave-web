@@ -9,6 +9,9 @@
  *      `<shot>-halo.json` holds the luminance of that difference along eight rays and the grade-mode frame counters (`gradeFrames`: the inline path must be the one in use).
  *   --sun looks at the sun disc instead (clock 0.78 is a low evening sun; `--times 0.78`): the experiment then hides the whole sun object, so the difference is the sun quad's own draw (the pale
  *   rectangle seen around the sun with vividGrade on, `halo-vividOn-diff10x.png`).
+ *   --alpha replaces both with the canvas look (the world canvas is premultiplied-alpha, and the old PNGs forced alpha to 255): per moon and per preset variant (High, High vividGrade off,
+ *   High vividGrade+grade off, Medium, Low, Classic) the drawing buffer with and without the moon object (alpha and colour change boxes, `<shot>-<variant>-rgb-with/without.png`,
+ *   `-alpha-*.png`) and real page screenshots with, without and with it again (`-page-*.png`, the composited picture, with the noise control).
  *   Also per shot: the sky pass's own state for the moon (`sky.objs`: edge-fade rows, scale, disc batch) and the luminance along eight rays of the baseline frame.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-moon-box-view.ts --halo-only --times 0.04,0.09,0.2 --scenarios eastham-square-night --label moon-box --runs-dir runs-acgl2

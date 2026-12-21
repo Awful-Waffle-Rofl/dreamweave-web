@@ -39,6 +39,30 @@ const CLOUD_SCATTER_GAIN = SKY_CLOUD_SCATTER_GAIN, CLOUD_SCATTER_POWER = SKY_CLO
 const f = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
 /**
+ * The texel value (largest channel, display code 0..1) at and above which an ADDITIVE surface's texel counts as fully covering (see GLSL_SKY_OUT_ALPHA); below it the coverage ramps to 0 at black.
+ * 2 of 255: the faint tail of a glow keeps its colour, a black texel covers nothing.
+ */
+export const SKY_ADD_COVER_FULL = 2 / 255;
+
+/**
+ * The alpha a sky fragment leaves the blend with. The sky blends every arc object SRC_ALPHA, ONE (and an alpha layer SRC_ALPHA, ONE_MINUS_SRC_ALPHA), so this alpha is how much of the fragment
+ * reaches the target, colour and alpha channel both:
+ *   - the base sky is opaque (1);
+ *   - a surface whose texture carries coverage (a clip map, an alpha texture: Moon A, Moon B's disc) gives its texel's alpha, so a corner texel of alpha 0 adds nothing at all, whatever colour
+ *     the fragment stage computed for it (a grade lift, a precision residue);
+ *   - an ADDITIVE surface's texture is colour only (the decoded alpha is 255 everywhere: Moon B's halo, the sun quad, both black at the corners), so its coverage is derived from that colour
+ *     the same way: a black texel covers nothing, and the ramp reaches full coverage at SKY_ADD_COVER_FULL. Without it every corner fragment of such a quad reaches the target with alpha 1,
+ *     and anything the fragment stage adds to black there shows as the quad's square (the moon box; PR #849 removed one such addition, the vivid lift, on the drivers it measured).
+ * `additive` = the surface's additive bit (1 or 0), `opacity` = u_skyParams.z, `base` = u_skyBase. Run as shipped by tests/verify-acgl2-sky-add-coverage.ts.
+ */
+export const GLSL_SKY_OUT_ALPHA = `float skyOutAlpha( vec4 texel, float additive, float opacity, float base ) {
+  if ( base > 0.5 ) return 1.0;
+  float cover = additive > 0.5 ? clamp( max( texel.r, max( texel.g, texel.b ) ) * ${f(1 / SKY_ADD_COVER_FULL)}, 0.0, 1.0 ) : 1.0;
+  return texel.a * cover * opacity;
+}
+`;
+
+/**
  * The cubic B-spline sampler of the cloud detail: four bilinear taps (the GPU-Gems-2 trick), a line-for-line copy of the host's former `bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', true)` (the cloud and sky detail patches that carried it were deleted in C4-cl and C4-sd)
  * with the layer of the array texture in place of the map, the layer's own size (`textureSize`) in place of `dwCloudTexel`, and the mip bias `u_sunColor.w` in place of `acMipBias`.
  * Explicit gradients from the original uv keep the tap offsets out of the mip choice; the bias scales them by 2^bias.
@@ -131,7 +155,7 @@ in vec3 v_light;
 in vec2 v_fog;
 flat in int v_slot;
 out vec4 o_color;
-${GLSL_COLOR_FUNCS}${encodeFunc(p)}${skyBicubicGlsl()}void main() {
+${GLSL_COLOR_FUNCS}${encodeFunc(p)}${skyBicubicGlsl()}${GLSL_SKY_OUT_ALPHA}void main() {
   ivec2 st = surfaceTexel(v_slot);
   vec4 s0 = texelFetch(u_surfaces, st, 0);
   vec4 s1 = texelFetch(u_surfaces, st + ivec2(1, 0), 0);
@@ -166,7 +190,7 @@ ${reencode(p, 'texel')}  float emissive = u_skyParams.x >= 0.0 ? u_skyParams.x :
   if (!additive) c = mix(c, u_fogColor.rgb, v_fog.x / v_fog.y);
   vec3 outc = u_fogParams.z > 0.5 ? c : acSRGBToLinear(c);
   if (u_skyDome > 0.5 && u_skyBase > 0.5) outc = skyDither(outc); // three's output dither (material.dithering), on the value the target stores
-  o_color = vec4(outc, u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);
+  o_color = vec4(outc, skyOutAlpha(texel, additive ? 1.0 : 0.0, u_skyParams.z, u_skyBase));
 }
 `;
 }
