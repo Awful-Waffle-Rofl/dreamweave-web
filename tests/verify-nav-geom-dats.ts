@@ -23,8 +23,8 @@ const TARGETS = [
 ];
 
 /**
- * The most milliseconds one build may take (the default clearance's nodes; best of five runs, so JIT warm-up is not counted): about twice the measured worst
- * (Arwic, 24.8 ms alone and in its 3 x 3, on the dev machine), never more. The 3 x 3 build is held to the same bound: nine landblocks in the time of one.
+ * The most milliseconds one build may take (the default clearance's nodes; best of five runs, so JIT warm-up is not counted): under twice the measured worst on
+ * the sim machine (Arwic: 24.9 ms alone, 29.5 ms in its 3 x 3, midrange1, 2026-12-21; first runs 25.6 and 32.1). The 3 x 3 build is held to the same bound: nine landblocks in the time of one.
  */
 const BUILD_MS_PER_LANDBLOCK_MAX = 50;
 
