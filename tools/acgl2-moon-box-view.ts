@@ -20,6 +20,7 @@ import { CAPTURE_CONSOLE_JS } from './lib/acgl2-live-read.ts';
 import { skyDiscDirection, type SkyDisc } from '../packages/world-geom/src/records/skyDisc.ts';
 
 const KEYS = ['vividGrade', 'grade', 'sunGlare', 'godRays', 'skydetail', 'sky', 'clouds', 'hemi', 'haze'] as const;
+const KEYS_RUN: string[] = process.argv.includes('--halo-only') ? [] : [...KEYS];
 const SAVE = new Set(['allOff', 'vividGrade', 'grade', 'skydetail']);
 
 /** Page task: set the clock and High, settle, answer the shown discs (the fields skyDiscDirection reads). */
@@ -61,11 +62,46 @@ const SHOT_JS = (look: { az: number; alt: number; hfov: number }): string => `((
       gfx.setPreset('high', { persist: false }); };
     const frame2 = (() => { settle(); return grab(); })(); let floor = 0;
     for (let i = 0; i < base.length; i += 4) { if (Math.max(Math.abs(frame2[i] - base[i]), Math.abs(frame2[i + 1] - base[i + 1]), Math.abs(frame2[i + 2] - base[i + 2])) > 2) floor++; }
-    for (const k of ${JSON.stringify([...KEYS])}) run(k, () => gfx.setEffects({ [k]: false }, { persist: false }));
-    run('allOff', () => gfx.setPreset('classic', { persist: false }));
+    for (const k of ${JSON.stringify(KEYS_RUN)}) run(k, () => gfx.setEffects({ [k]: false }, { persist: false }));
+    if (${JSON.stringify(KEYS_RUN.length > 0)}) run('allOff', () => gfx.setPreset('classic', { persist: false }));
     return { w, h, floor, baseRays, variants, base: png(base) };
   } catch (e) { return { err: String(e && e.message || e) }; }
   finally { unaim(); gfx.setPreset('high', { persist: false }); }
+})()`;
+
+
+/** Page task: the halo's own contribution. The sky object's batches from `haloIdx` on (the halo batch) are hidden for one frame (batchEnd cut), and the frame with them minus the frame without is the halo's draw. Run with the vivid grade on and off. */
+const HALO_JS = (gfx: number, haloIdx: number, look: { az: number; alt: number; hfov: number }): string => `(() => {
+  ${AIM_CAMERA_JS}
+  const ac = window.__ac, sm = ac.sceneManager, gfx = ac.gfx, gl = sm.renderer.getContext();
+  const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  const grab = () => { const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
+  const png = (px) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); const img = x.createImageData(w, h);
+    for (let y = 0; y < h; y++) img.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255; x.putImageData(img, 0, 0); return c.toDataURL('image/png'); };
+  const settle = () => { sm.render(); sm.render(); };
+  const inst = ac.acgl2.debugInstance(); const o = inst.sky.objs.find((x) => x.gfx === ${gfx});
+  if (!o) return { err: 'no sky object for gfx ${gfx}' };
+  const end0 = o.batchEnd;
+  const unaim = aimCamera(${JSON.stringify(look)}, w, h, sm);
+  try {
+    const out = {};
+    for (const vivid of [true, false]) {
+      gfx.setPreset('high', { persist: false }); gfx.setEffects({ vividGrade: vivid }, { persist: false }); settle();
+      const A = grab(); settle(); const A2 = grab();
+      o.batchEnd = o.batchStart + ${haloIdx}; settle(); const B = grab(); o.batchEnd = end0; settle();
+      const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 2;
+      const chan = (px, x, y) => { x = Math.round(x); y = Math.round(y); const k = (y * w + x) * 4; return [px[k], px[k + 1], px[k + 2]]; };
+      // per diagonal and per axis ray: the halo's draw (with minus without) and the noise (two frames with it), mean of the 3 channels, every 8 px
+      const prof = {};
+      for (let a = 0; a < 8; a++) { const th = a * Math.PI / 4, d = [], nz = []; for (let r = 0; r <= R; r += 8) { const x = cx + Math.cos(th) * r, y = cy - Math.sin(th) * r;
+        const p = chan(A, x, y), q = chan(B, x, y), n2 = chan(A2, x, y); d.push(Math.round(((p[0] - q[0]) + (p[1] - q[1]) + (p[2] - q[2])) / 3 * 10) / 10); nz.push(Math.round(((p[0] - n2[0]) + (p[1] - n2[1]) + (p[2] - n2[2])) / 3 * 10) / 10); } prof[a * 45] = { halo: d, noise: nz }; }
+      const dpx = new Uint8Array(w * h * 4); for (let i = 0; i < A.length; i += 4) { for (let c = 0; c < 3; c++) dpx[i + c] = Math.max(0, Math.min(255, (A[i + c] - B[i + c]) * 10 + 0)); dpx[i + 3] = 255; }
+      out[vivid ? 'vividOn' : 'vividOff'] = { prof, diffPng: png(dpx), withPng: png(A), withoutPng: png(B) };
+    }
+    return { w, h, gradeFrames: window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info().gradeFrames : null, out };
+  } catch (e) { o.batchEnd = end0; return { err: String(e && e.message || e) }; }
+  finally { o.batchEnd = end0; unaim(); gfx.setPreset('high', { persist: false }); }
 })()`;
 
 const deg = (r: number): number => r * 180 / Math.PI;
@@ -127,6 +163,18 @@ export async function main(argv: string[]): Promise<number> {
             for (const [k, vv] of Object.entries(r.variants ?? {})) { save(k, vv.png); summary[k] = { differing: vv.differing, max: vv.max, rays: vv.rays }; }
             out.push({ shot, time: t, gfxId: d.gfxId, az, alt, hfov, state, noiseFloorPx: r.floor, baseRays: r.baseRays, variants: summary });
             log(`[moon-box] ${name} ${shot}: az ${az.toFixed(1)} alt ${alt.toFixed(1)}; state ${JSON.stringify(state)}; differing px per variant ${Object.entries(summary).map(([k, s]) => `${k}=${s.differing}/${s.max}`).join(' ')} (noise floor ${r.floor})`);
+            // the halo experiment, for a moon whose sky object has a faded (halo) batch
+            const st = state as { objs?: Array<{ fade: number[] | null }> } | null;
+            const haloIdx = st?.objs?.[0]?.fade ? st.objs[0].fade.indexOf(1) : -1;
+            if (haloIdx > 0) {
+              const hr = (await page.evaluate(HALO_JS(d.gfxId, haloIdx, { az, alt, hfov }))) as { err?: string; gradeFrames?: unknown; out?: Record<string, { prof: unknown; diffPng: string; withPng: string; withoutPng: string }> };
+              if (hr.err) log(`[moon-box] ${name} ${shot} halo: ${hr.err}`);
+              else {
+                for (const [k, v] of Object.entries(hr.out ?? {})) { save(`halo-${k}-diff10x`, v.diffPng); save(`halo-${k}-with`, v.withPng); save(`halo-${k}-without`, v.withoutPng); }
+                writeFileSync(join(dir, `${shot}-halo.json`), JSON.stringify({ gradeFrames: hr.gradeFrames, prof: Object.fromEntries(Object.entries(hr.out ?? {}).map(([k, v]) => [k, v.prof])) }));
+                log(`[moon-box] ${name} ${shot} halo: gradeFrames ${JSON.stringify(hr.gradeFrames)}`);
+              }
+            }
             shots++;
           }
         }
