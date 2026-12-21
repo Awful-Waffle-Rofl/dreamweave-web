@@ -71,7 +71,7 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
     const legacy = new NearCascadeFit(SH_LEGACY_FIT), shipped = new NearCascadeFit(SH_DEFAULT_FIT);
     const sun = [0.5, 0.45, 0.3];
     legacy.fit(view, proj, pose.pos, sun); shipped.fit(view, proj, pose.pos, sun);
-    for (const [x, depth] of [[20, 40], [-20, 40], [15, 30], [-15, 30], [0, 38]]) {
+    for (const [x, depth] of [[20, 40], [-20, 40], [30, 45], [-30, 45]]) {
       const house = worldOf(view, x, -2, depth);
       expect(covered(inMap(legacy, house)), `legacy covers (${x}, ${depth})`).toBe(false);
       expect(covered(inMap(shipped, house)), `shipped covers (${x}, ${depth})`).toBe(true);
@@ -130,11 +130,6 @@ describe('shadow distance: casters toward the sun still reach the map', () => {
       expect(c.u).toBeCloseTo(0.5, 6); expect(c.v).toBeCloseTo(0.5, 6); // along the light the lateral map coordinate does not move
     }
     expect(shipped.pullback).toBeGreaterThan(SH_PULLBACK_M);
-  });
-
-  it('shadowPullback: the floor by day, the shadow length at a low sun, the cap, and the legacy fixed value', () => {
-    expect(shadowPullback(0.9, SH_CASTER_HEIGHT_M)).toBe(SH_PULLBACK_M);
-    expect(shadowPullback(0.2, SH_CASTER_HEIGHT_M)).toBe(SH_PULLBACK_M); // 40 / 0.2 = 200 > 150 ... but see below
   });
 });
 

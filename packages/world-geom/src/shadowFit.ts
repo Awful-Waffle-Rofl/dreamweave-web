@@ -187,7 +187,8 @@ export class NearCascadeFit {
   centerDepth = 0;
   /** World -> [0,1]^3 (column-major). */
   readonly map = new Float64Array(16);
-  private readonly lens: ProjLens = { k2: 0, near: 0, far: 0 };
+  // Non-integer starting values on purpose: with 0 here readProjLens allocated 16 bytes a call (measured on node 22; the likely cause is a field that starts as a small integer boxing a heap number each store of a fraction, not confirmed).
+  private readonly lens: ProjLens = { k2: 0.5, near: 0.5, far: 0.5 };
   private readonly sphere: SliceSphere = { centerDepth: 0, radius: 0 };
   private readonly fwd = new Float64Array(3);
 
