@@ -12892,6 +12892,7 @@ async function main() {
         // relogin.
         if (data.key === PropertyInt.ContainersCapacity) {
           playerState.containersCapacity = val;
+          inventoryDirty = true;
         }
         if (data.key === PropertyInt.ItemsCapacity) {
           playerState.itemsCapacity = val;

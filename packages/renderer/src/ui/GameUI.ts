@@ -2378,7 +2378,7 @@ export class GameUI {
   private paperdollBlink: { mask: number; flipCount: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   /** The decoded PaperDollHitTest click map (CreateClickMap); null = unavailable. */
   private paperdollHitMap: HitTestImage | null | undefined;
-  private selectedPackSlot = 0; // 0 = main pack, 1-7 = side packs
+  private selectedPackSlot = 0; // 0 = main pack, 1..N = side packs
   // CORE.1 — retail titles the inventory panel with the character's name
   // (gmInventoryUI::RecvNotice_PlayerDescReceived) and shows the player
   // object's own icon in the main-pack slot (ItemList_AddItem(player_id) →
@@ -18647,7 +18647,7 @@ export class GameUI {
     // CORE.1 — rebuilt to the retail backpack strip, layout 0x21000022
     // (gmBackpackUI): "Burden" label (0,7) + % text (0,18) + vertical
     // burden meter (44,8) 11x58, the main-pack slot (6,32) 36x36, and the
-    // 7-slot side-pack column (6,73) 36x252. Each pack slot uses UIItem
+    // side-pack column (6,73) 36x252 (1..N slots, N = ContainersCapacity, default 7). Each pack slot uses UIItem
     // template 0x1000033f: a 36x36 cell with the open-pack arrow
     // (0x06005d9c) as backdrop when that pack is open in the grid, and the
     // pack's icon in a 32x32 inset at (2,2) (empty tile 0x06000f6e when no
@@ -18729,13 +18729,13 @@ export class GameUI {
       // CORE.17.p — pack-column scrollbar, el 0x100001cb at (41,73) 16x252.
       // The DAT derives it from the scrollbar widget 0x10000367@0x2100003e
       // (the gold-chain / blue-thumb bar the character and chat panels
-      // already bind), with only p131 (0x83 -> SetSmoothMovement) overridden
-      // - so p121 hideDisabled keeps the base default TRUE and the whole
+      // already bind), with only p131 (0x83 → SetSmoothMovement) overridden
+      // — so p121 hideDisabled keeps the base default TRUE and the whole
       // column hides while the list fits (UIElement_Scrollbar::UpdateLayout
       // @ 004710d0). Seven slots (252 px) fit the frame at the default size, so
       // no bar shows; from eight slots the list overflows and the bar scrolls
       // it, as retail's list (0x100001ca, capacity = _containersCapacity) does.
-      // CORE.5.c - the frame is B1-edged (layout 0x21000022) and stretches with
+      // CORE.5.c — the frame is B1-edged (layout 0x21000022) and stretches with
       // the strip. The previous 37px template 0x100002dc (red-gem diamond
       // thumb) was the wrong widget family.
       const packListFrame = document.createElement('div');
@@ -19733,7 +19733,7 @@ export class GameUI {
     return true;
   }
 
-  /** GAP.world-drag-drop — the pack the inventory shows (0 = main pack, 1-7 = side packs): CPlayerSystem::mOpenContainerID for PlaceInBackpack. */
+  /** GAP.world-drag-drop — the pack the inventory shows (0 = main pack, 1..N = side packs, N = ContainersCapacity): CPlayerSystem::mOpenContainerID for PlaceInBackpack. */
   getSelectedPackSlot(): number {
     return this.selectedPackSlot;
   }
