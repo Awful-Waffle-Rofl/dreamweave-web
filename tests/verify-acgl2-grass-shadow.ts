@@ -7,7 +7,7 @@
  * context by tools/acgl2-gl-smoke.ts (scenario "grass shadow").
  */
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { TEX_UNIT_SHADOW } from '../packages/acgl2/src/index.js';
 import { GRASS_DEFAULTS, GRASS_STYLES, grassInputForStyle, type GrassInput } from '../packages/acgl2/src/grass/contract.js';
 import { GRASS_ALL_PROGRAMS, grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
@@ -266,6 +266,127 @@ describe('what the renderer hands the GL', () => {
         expect(w[w.length - 1][0], `style ${s} ${name}`).toBe(1);
       }
     }
+  });
+});
+
+describe('a receiver set that fails to link never costs the grass', () => {
+  const TARGET = { framebuffer: null, width: 64, height: 64 } as never;
+  const MAP = new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]);
+  const BAD = { failLinkContaining: 'grassShadowCoord' }; // only the receiver text carries this: the receiver-less programs link
+  const grass = (patch: Partial<GrassInput> = {}): GrassInput => ({ ...GRASS_DEFAULTS, timeSec: 1, ...patch });
+  type Rg = ReturnType<typeof rig>;
+  const priv = (r: Rg) => r.a as unknown as { grassNext: unknown; grassRecvBroken: boolean; grassProgState: string; grassRecv: boolean; grassReceiver: boolean };
+  /** One frame; the GL calls of its drawOpaque. */
+  function one(r: Rg, g: GrassInput | null): ReturnType<Rg['fake']['since']> {
+    r.a.beginFrame({ ...frame([30, 5, 20]), grass: g });
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 });
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+    return r.fake.since(from);
+  }
+  const draws = (log: ReturnType<Rg['fake']['since']>): number => log.filter((c) => c.name === 'drawArraysInstanced').length;
+  const recvSources = (r: Rg): number => r.fake.shaderSources().filter((t) => t.includes('grassShadowCoord')).length;
+  const warned = (): { spy: ReturnType<typeof vi.spyOn>; calls: () => number } => { const spy = vi.spyOn(console, 'warn').mockImplementation(() => undefined); return { spy, calls: () => spy.mock.calls.filter((c) => String(c[0]).includes('grass shadow receiver')).length }; };
+
+  it('the FIRST compile asks for the receiver and its link fails: the grass is compiled again without it, draws, reports no receiver and no failure, warns once, and does not try the receiver again', () => {
+    const w = warned();
+    try {
+      const r = rig({}, BAD);
+      const g = grass({ receiveShadow: true });
+      let drawn = -1;
+      for (let i = 0; i < 12 && drawn < 0; i++) if (draws(one(r, g)) > 0) drawn = i;
+      expect(drawn, 'the grass draws').toBeGreaterThanOrEqual(0);
+      expect(priv(r).grassReceiver).toBe(false);
+      expect(r.a.grassProgramFailure).toBeNull();
+      expect(priv(r).grassRecvBroken).toBe(true);
+      expect(w.calls()).toBe(1);
+      const tried = recvSources(r);
+      for (let i = 0; i < 10; i++) expect(draws(one(r, g))).toBeGreaterThan(0);
+      expect(recvSources(r), 'no further receiver attempt').toBe(tried);
+      expect(w.calls()).toBe(1);
+    } finally { w.spy.mockRestore(); }
+  });
+
+  it('a REPLACEMENT with the receiver that fails to link: the live receiver-less set keeps drawing on every frame, the replacement is dropped and deleted, and the flag never reads true', () => {
+    const w = warned();
+    try {
+      const r = rig({}, BAD);
+      for (let i = 0; i < 5; i++) one(r, grass());
+      expect(priv(r).grassProgState).toBe('ready');
+      const g = grass({ receiveShadow: true });
+      const deleted = r.fake.log.filter((c) => c.name === 'deleteProgram').length;
+      for (let i = 0; i < 10; i++) { expect(draws(one(r, g)), `frame ${i}`).toBeGreaterThan(0); expect(priv(r).grassReceiver).toBe(false); }
+      expect(priv(r).grassNext).toBeNull();
+      expect(priv(r).grassRecvBroken).toBe(true);
+      expect(r.a.grassProgramFailure).toBeNull();
+      expect(r.fake.log.filter((c) => c.name === 'deleteProgram').length, 'the failed replacement was deleted').toBeGreaterThan(deleted);
+      expect(w.calls()).toBe(1);
+      const tried = recvSources(r);
+      for (let i = 0; i < 6; i++) one(r, grass());
+      for (let i = 0; i < 6; i++) one(r, g);
+      expect(recvSources(r), 'flipping the ask again never retries the receiver').toBe(tried);
+    } finally { w.spy.mockRestore(); }
+  });
+
+  it('a receiver-less failure is still the grass failing for good (the fallback is for the receiver text only)', () => {
+    const w = warned();
+    try {
+      const r = rig({}, { failLinkContaining: 'g_vtx' }); // every grass program fails
+      for (let i = 0; i < 8; i++) one(r, grass());
+      expect(r.a.grassProgramFailure).not.toBeNull();
+      expect(priv(r).grassProgState).toBe('failed');
+      expect(w.calls()).toBe(0);
+    } finally { w.spy.mockRestore(); }
+  });
+
+  it('release while the receiver replacement is pending clears it and the broken flag; the next ask tries the receiver again', () => {
+    const w = warned();
+    try {
+      const r = rig({}, BAD);
+      const g = grass({ receiveShadow: true });
+      for (let i = 0; i < 12; i++) one(r, g);
+      expect(priv(r).grassRecvBroken).toBe(true);
+      one(r, null); // frames stop asking: released
+      expect(priv(r).grassRecvBroken).toBe(false);
+      expect(priv(r).grassProgState).toBe('none');
+      const tried = recvSources(r);
+      for (let i = 0; i < 12; i++) one(r, g);
+      expect(recvSources(r), 'a fresh ask compiles the receiver again').toBeGreaterThan(tried);
+      // and a pending replacement released before it resolves
+      const ok = rig();
+      for (let i = 0; i < 5; i++) one(ok, grass());
+      one(ok, g);
+      expect(priv(ok).grassNext, 'pending').not.toBeNull();
+      one(ok, null);
+      expect(priv(ok).grassNext).toBeNull();
+      expect(priv(ok).grassProgState).toBe('none');
+    } finally { w.spy.mockRestore(); }
+  });
+
+  it('a context loss while the replacement is pending (or after a fallback) clears it and the broken flag; the grass comes back and tries the receiver', () => {
+    const w = warned();
+    try {
+      const ok = rig();
+      for (let i = 0; i < 5; i++) one(ok, grass());
+      one(ok, grass({ receiveShadow: true }));
+      expect(priv(ok).grassNext).not.toBeNull();
+      ok.a.restoreContext(); expect(ok.a.finishPrograms()).toBeNull(); // every GL object is gone: the pending replacement with it
+      expect(priv(ok).grassNext).toBeNull();
+      const g = grass({ receiveShadow: true });
+      let drawn = false;
+      for (let i = 0; i < 12 && !drawn; i++) drawn = draws(one(ok, g)) > 0;
+      expect(drawn).toBe(true);
+      expect(priv(ok).grassReceiver).toBe(true);
+
+      const bad = rig({}, BAD);
+      for (let i = 0; i < 12; i++) one(bad, g);
+      expect(priv(bad).grassRecvBroken).toBe(true);
+      bad.a.restoreContext(); expect(bad.a.finishPrograms()).toBeNull();
+      expect(priv(bad).grassRecvBroken).toBe(false);
+      const tried = recvSources(bad);
+      for (let i = 0; i < 12; i++) one(bad, g);
+      expect(recvSources(bad), 'after a restore the receiver is tried again').toBeGreaterThan(tried);
+    } finally { w.spy.mockRestore(); }
   });
 });
 

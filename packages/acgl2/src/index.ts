@@ -616,6 +616,9 @@ export class Acgl2 {
   private grassNext: ProgramSet | null = null;
   private grassNextMask = 0;
   private grassNextRecv = false;
+  /** A set compiled WITH the receiver failed to link: the grass stays on the receiver-less programs (the receiver is a refinement, never worth losing the grass) until a release or a context restore. */
+  private grassRecvBroken = false;
+  private grassRecvWarned = false;
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -1826,7 +1829,7 @@ export class Acgl2 {
       // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch), or whose receiver ask differs from the compiled
       // flag, compiles a REPLACEMENT set (the union of what the live set has and what the frame needs) while the live set keeps drawing, and swaps once the replacement has linked: no frame without grass.
       const need = grassProgramMask(gi);
-      const recv = gi.receiveShadow === true && this.shadowPass !== null; // the receiver is compiled in only for a frame that asks AND can bind a map: Medium (no shadows) compiles the programs as they were
+      const recv = gi.receiveShadow === true && this.shadowPass !== null && !this.grassRecvBroken; // the receiver is compiled in only for a frame that asks AND can bind a map: Medium (no shadows) compiles the programs as they were
       if (this.grassProgState === 'ready') {
         const mismatch = (need & ~this.grassCompiled) !== 0 || recv !== this.grassRecv;
         if (!mismatch) {
@@ -1840,11 +1843,15 @@ export class Acgl2 {
           } else if (this.setReady(this.grassNext)) {
             const next = this.grassNext;
             const fail = this.finishSet(next);
-            if (fail) { this.grassFail(fail); return; }
-            const old = this.grassProgs;
-            this.grassProgs = next; this.grassCompiled = this.grassNextMask; this.grassRecv = this.grassNextRecv;
-            this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
-            old?.dispose();
+            if (fail) {
+              if (!this.grassNextRecv) { this.grassFail(fail); return; }
+              this.grassRecvFallback(fail); // the live set keeps drawing; the next frame asks for the receiver-less programs it already has (or a receiver-less replacement)
+            } else {
+              const old = this.grassProgs;
+              this.grassProgs = next; this.grassCompiled = this.grassNextMask; this.grassRecv = this.grassNextRecv;
+              this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
+              old?.dispose();
+            }
           }
         }
       }
@@ -1855,7 +1862,11 @@ export class Acgl2 {
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
-        if (fail) { this.grassFail(fail); return; }
+        if (fail) {
+          if (!this.grassRecv) { this.grassFail(fail); return; }
+          this.grassRecvFallback(fail); // the first compile carried the receiver and failed: start again without it, next frame
+          return;
+        }
         this.grassProgState = 'ready';
       }
       if (this.grassProgState !== 'ready') return;
@@ -1890,11 +1901,24 @@ export class Acgl2 {
   private grassRelease(): void {
     const pass = this.grassPass, progs = this.grassProgs, next = this.grassNext;
     this.grassPass = null; this.grassProgs = null; this.grassNext = null; this.grassField = null;
-    this.grassCompiled = 0; this.grassRecv = false; this.grassNextMask = 0; this.grassNextRecv = false;
+    this.grassCompiled = 0; this.grassRecv = false; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecvBroken = false;
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
     next?.dispose();
+  }
+
+  /**
+   * A grass set compiled WITH the receiver failed to link (the receiver text is the only thing that set had over a receiver-less one): the grass is not turned off for it. The failed set is dropped (the
+   * replacement, or the first set, whichever it was), the receiver is off for good until a release or a context restore (`grassRecvBroken`), and the warning is logged once. A live receiver-less set keeps drawing.
+   */
+  private grassRecvFallback(why: string): void {
+    this.grassRecvBroken = true;
+    if (!this.grassRecvWarned) { this.grassRecvWarned = true; console.warn('[acgl2] grass shadow receiver disabled (the grass keeps drawing without it):', why); }
+    if (this.grassNext !== null) { this.grassDropNext(); return; }
+    const progs = this.grassProgs; // the first set: nothing has drawn from it yet
+    this.grassProgs = null; this.grassCompiled = 0; this.grassRecv = false; this.grassProgState = 'none';
+    progs?.dispose();
   }
 
   /** Throw away the replacement set that is still compiling (the ask changed again); the live set is untouched. */
@@ -2468,7 +2492,7 @@ export class Acgl2 {
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
-    this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
+    this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
     this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
     this.gpuTimer.restore();
