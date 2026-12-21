@@ -157,6 +157,10 @@ export const STRICT_LOCATE_MS = 120_000;
 const STRICT_LOCATE_POLL_MS = 3000;
 /** How long a `navto` waits for its reply: the server plans the route before it answers (more than a goto's instant teleport). */
 const NAVTO_REPLY_MS = 30_000;
+/** A respawn reload: how long its reply may take (the server answers once the landblock has repopulated), the pause before looking, and how long to look for the creature afterwards. */
+const RELOAD_REPLY_MS = 30_000;
+const RELOAD_SETTLE_MS = 2_000;
+const RELOAD_LOOK_MS = 15_000;
 /**
  * The longest the whole baked attempt (both tries) may run (ms). The daemon answers an acting call after 240 s with "still in progress", and a walk's own timeout is extended by
  * up to AgentApi.SEARCH_CREDIT_MS (90 s) while it searches, so 140 s plus that credit stays under 240 s.
@@ -1675,9 +1679,17 @@ class Attempt implements AttemptApi {
             // A creature that IS there (seen near the character, just not engaged: out of Auto Fight's reach or round a corner) is not absent: no wait, Nav goes to it.
             respawnDecided = true;
             const rs = this.respawnS(creatureWcid);
+            let seen: 'present' | 'absent' | 'unknown' | null = rs !== null || this.walkedSpawn !== null ? await this.creaturePresent(creature) : null;
+            // Absent where the character stands at its spawn: reload that landblock once, which respawns what an earlier run killed, before any wait. Still absent after it: the wait below.
+            if (seen === 'absent' && this.walkedSpawn !== null) {
+              const reloaded = await this.reloadSpawnLandblock(label, rec, describeAction(a), creature, this.walkedSpawn);
+              if (reloaded !== null) {
+                seen = reloaded;
+                if (reloaded === 'present') lastEngaged = this.now(); // it is back: Auto Fight gets its engage window again
+              }
+            }
             if (rs !== null) {
               const left = this.deadline - this.now();
-              const seen = await this.creaturePresent(creature);
               if (seen === 'present') this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: no respawn wait`);
               else if (seen === 'unknown') this.note(rec, `${describeAction(a)} => could not read what is near (is ${creature} there?): no respawn wait, Nav goes to look`);
               else if (rs * 1000 + FIGHT_KILL_S * 1000 <= left) {
@@ -1729,6 +1741,29 @@ class Attempt implements AttemptApi {
       return valid(nearest) ? nearest.respawnS : null;
     }
     return rows.every(valid) ? Math.max(...rows.map((r) => r.respawnS as number)) : null;
+  }
+
+  /**
+   * The creature `name` is absent at the spawn the character stands at (`at` is the point walked to): ask the server to reload that landblock (`reload lb <hex>`, the same reload the
+   * setup phase uses; it destroys every non-player object there and repopulates it from the generators, and does not move the character), wait for the reply and a short settle,
+   * then look for the creature. Returns what the look found, or null when no reload ran (a guide outside realm 0, which the verb does not reload, or a refused or unanswered verb:
+   * the old respawn wait applies). Class `prep` in strict.ts: it restores the world, it advances no quest.
+   */
+  private async reloadSpawnLandblock(label: string, rec: StepRecord | null, what: string, creature: string, at: CellPoint): Promise<'present' | 'absent' | 'unknown' | null> {
+    if ((this.o.guideRealm?.(this.plan.guideId) ?? 0) !== 0) return null;
+    const lb = (((at.cell >>> 16) & 0xffff).toString(16)).toUpperCase().padStart(4, '0');
+    const r = await this.shReply(`reload lb ${lb}`, label, RELOAD_REPLY_MS);
+    this.note(rec, `${what} => ${creature} absent at its spawn: shard reload lb ${lb} => ${r === null ? 'no reply' : describeResult(r)}`);
+    if (r === null || r.status !== 'OK') return null;
+    await this.sleep(RELOAD_SETTLE_MS);
+    let seen = await this.creaturePresent(creature);
+    for (const t0 = this.now(); seen === 'absent' && this.now() - t0 < RELOAD_LOOK_MS;) {
+      this.checkDeadline(label);
+      await this.sleep(FIGHT_POLL_MS);
+      seen = await this.creaturePresent(creature);
+    }
+    this.note(rec, `${what} => ${seen === 'present' ? `${creature} respawned by landblock reload` : seen === 'absent' ? `${creature} still absent after the landblock reload: the respawn wait applies` : 'could not read what is near after the landblock reload'}`);
+    return seen;
   }
 
   /**

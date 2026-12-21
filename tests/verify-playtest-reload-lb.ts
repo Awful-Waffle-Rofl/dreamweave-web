@@ -114,12 +114,12 @@ describe('reloadLandblocks: only what an earlier attempt can have changed', () =
 });
 
 describe('reload lb: the runner flag, the verb class and the playbook field', () => {
-  it('the real StrictGate lets `reload lb` through in setup and refuses it once play has begun', () => {
+  it('the real StrictGate lets `reload lb` through in setup and in play (prep: it restores the world, a kill step uses it), while a skip verb is still refused in play', () => {
     const g = new StrictGate();
     expect(() => g.check('reload', ['lb', '01E3'])).not.toThrow();
     g.beginPlay();
-    expect(() => g.check('reload', ['lb', '01E3'])).toThrow(StrictViolation);
-    expect(() => g.check('reload', ['lb', '01E3'])).toThrow(/setup verb after setup/);
+    expect(() => g.check('reload', ['lb', '01E3'])).not.toThrow();
+    expect(() => g.check('regen', ['item', '5'])).toThrow(StrictViolation);
   });
 
   it('--no-reload-lb turns it off; the default is on, and planOptions carries it to the planner', () => {
@@ -131,8 +131,8 @@ describe('reload lb: the runner flag, the verb class and the playbook field', ()
     expect(planOptions(parseArgs(['--playbook', 'p.json', '--guide', 'G'], {}))).not.toHaveProperty('reloadLb'); // a plain run: consistent with spawns, which only a strict run passes
   });
 
-  it('`reload lb` is a setup verb: classified, so a strict run may send it in setup (and the gate refuses it after)', () => {
-    expect(classifyVerb('reload lb 01E3,7202').rule?.cls).toBe('setup');
+  it('`reload lb` is a prep verb: classified, so a strict run may send it in setup and in play (a kill step reloads a landblock whose target is dead)', () => {
+    expect(classifyVerb('reload lb 01E3,7202').rule?.cls).toBe('prep');
     expect(classifyVerb('reload other').rule).toBeNull();
   });
 
