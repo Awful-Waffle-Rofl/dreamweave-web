@@ -2311,3 +2311,28 @@ describe('an action that names its target by wcid aims at that object, not at th
     expect(objectsOf(null)).toEqual([]);
   });
 });
+
+describe('walk trace wiring: the step and attempt watches the executor calls', () => {
+  it('stepWatch begins and ends around every step (also one that fails), and attemptWatch starts with the evidence mark and ends when the attempt saves', async () => {
+    const r = rig();
+    const calls: string[] = [];
+    r.ports.stepWatch = { begin: (l) => calls.push(`begin ${l}`), end: () => calls.push('end') };
+    r.ports.attemptWatch = { start: (k, m) => calls.push(`attempt ${k} ${m}`), end: () => calls.push('attempt-end') };
+    r.ports.evidence = { mark: () => 7, console: () => ({ lines: [], dropped: 0 }), trace: () => ({ lines: [], dropped: 0 }) };
+    r.ports.saveAttemptFiles = async () => '/x';
+    completes(r, 's0');
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    expect(rec.result).toBe('pass');
+    expect(calls).toEqual(['attempt G/a1-r1 7', 'begin s0', 'end', 'attempt-end']);
+  });
+
+  it('a step that throws still ends its watch', async () => {
+    const r = rig();
+    const calls: string[] = [];
+    r.ports.stepWatch = { begin: (l) => calls.push(`begin ${l}`), end: () => calls.push('end') };
+    r.agent.throwOn = 'walk';
+    const rec = await runPlan(planOf([stepOf('s0', [use(1, 'A')])]), r.ports, { retries: 0, stepMs: 3000 });
+    expect(rec.result).not.toBe('pass');
+    expect(calls).toEqual(['begin s0', 'end']);
+  });
+});

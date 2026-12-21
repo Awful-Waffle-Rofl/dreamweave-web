@@ -66,6 +66,10 @@ export interface ExecPorts {
    * The text arrives already passed through redactSecrets. Returns the directory or null. Absent: nothing is saved.
    */
   saveAttemptFiles?(key: string, files: Record<string, string>): Promise<string | null>;
+  /** Told when each step begins and ends (tools/playtest/walk-trace.ts StepHeartbeat prints a line while a step is pending long). Absent: nothing. */
+  stepWatch?: { begin(label: string): void; end(): void };
+  /** Told when an attempt starts (its evidence key and console mark) and when it saves its own files, so a signal can write the console of the attempt in flight. Absent: nothing. */
+  attemptWatch?: { start(key: string, mark: number): void; end(): void };
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -1825,6 +1829,11 @@ class Attempt implements AttemptApi {
   }
 
   private async runStep(step: PlannedStep): Promise<void> {
+    this.ports.stepWatch?.begin(step.id);
+    try { await this.runStepBody(step); } finally { this.ports.stepWatch?.end(); }
+  }
+
+  private async runStepBody(step: PlannedStep): Promise<void> {
     const t0 = this.now();
     const rec: StepRecord = { id: step.id, mode: step.mode, pre: 'none', post: 'none', actions: [], stampDiff: [], ms: 0 };
     this.steps.push(rec);
@@ -1969,6 +1978,7 @@ async function dumpFailure(plan: Plan, ports: ExecPorts, key: string, step: stri
  * `travel-trace.jsonl` (the trace of its trips; only when it had any). Best effort: a port that cannot save never fails the guide.
  */
 async function saveAttemptFiles(ports: ExecPorts, key: string, head: { guide: string; attempt: number; round: number; result: string; classification: string | null; failure: unknown }, steps: readonly StepRecord[], mark: number | null): Promise<void> {
+  ports.attemptWatch?.end();
   if (!ports.saveAttemptFiles) return;
   try {
     // Console events reach the runner a moment after the daemon's reply that ended the action: let the last ones in.
@@ -1993,6 +2003,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   const log = (l: string): void => ports.log(redactSecrets(l));
   const key = dumpKey(plan.guideId, attempt, o.repeat);
   const mark = ports.evidence?.mark() ?? null;
+  if (mark !== null) ports.attemptWatch?.start(key, mark);
   const head = (result: string, classification: string | null, failure: unknown): Parameters<typeof saveAttemptFiles>[2] => ({ guide: plan.guideId, attempt, round: o.repeat ?? 1, result, classification, failure });
   log(`[run] ${plan.guideId} attempt ${attempt} (plan mode ${plan.mode})`);
   try {
