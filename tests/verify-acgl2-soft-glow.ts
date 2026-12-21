@@ -17,7 +17,7 @@ import { createSoftGlowRecord } from '../packages/world-geom/src/records/softGlo
 import { SOFT_DECAL as REC_SOFT_DECAL } from '../packages/world-geom/src/records/markers.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
-import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
+import { ADDITIVE_LINE, gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.ts';
 import { programSources, multiProgramSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
@@ -125,6 +125,23 @@ describe('the soft variants are sources of their own; the base programs carry no
       expect(() => gradeTwinFragment(v.fragment), v.name).not.toThrow();
     }
     expect(() => softFragment('void main() {}\nvoid main() {}')).toThrow();
+  });
+  it('the VIVID twin of every soft variant declares g_acAdd and u_gradeAdd before the first use (the additive line lives in acSoftBase, which comes before the wrapper main)', () => {
+    let additive = 0;
+    for (const v of softProgramSources(all)) {
+      if (v.name === 'markerSoft') continue;
+      const t = gradeTwinVivid(v).fragment;
+      const use = t.search(/\bg_acAdd\s*=\s*max\(/);
+      if (!v.fragment.includes(ADDITIVE_LINE)) { expect(use, `${v.name}: no additive line, no use`).toBe(-1); continue; }
+      additive++;
+      const decl = t.indexOf('float g_acAdd = 0.0;');
+      expect(decl, `${v.name}: declared`).toBeGreaterThanOrEqual(0);
+      expect(t.split('float g_acAdd').length - 1, `${v.name}: declared once`).toBe(1);
+      expect(use, `${v.name}: used`).toBeGreaterThan(decl);
+      expect(t.indexOf('uniform float u_gradeAdd;'), `${v.name}: uniform ahead of its use`).toBeLessThan(use);
+      expect(t.indexOf('uniform float u_gradeAdd;'), `${v.name}: uniform declared`).toBeGreaterThanOrEqual(0);
+    }
+    expect(additive, 'the additive soft variants (mesh, cell and particle forms)').toBeGreaterThan(3);
   });
   it('multiProgramSources is untouched by the effect (the gl_DrawID forms are base text too)', () => {
     for (const s of multiProgramSources(P)) expect(s.fragment, s.name).not.toContain('softGlow');

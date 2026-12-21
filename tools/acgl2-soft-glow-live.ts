@@ -40,10 +40,12 @@ export const CASES: readonly GlowCase[] = [
   { name: 'torch-night', scene: 'eastham-square-night', wcids: [], settleMs: 2500 },
 ];
 
-const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, playerRing: !!e.playerRing }; })()`;
+const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, vividGrade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, vividGrade: !!e.vividGrade, playerRing: !!e.playerRing }; })()`;
 /** What the page says about the post chain and the effects that drive it (the ring draws after the chain when it is active: the deferred-marker pass). */
 const POST_JS = `(() => { try { const p = window.__ac.acgl2.debugInstance().post.info(); return { active: p.active, stages: p.stages, format: p.format, frames: p.frames, lastPasses: p.lastPasses }; } catch (e) { return { error: String(e) }; } })()`;
 /** The post chain's diagnostics knob (acgl2.knobs.post): 'identity' keeps the chain on with no stage that needs the sun, so the markers draw in the deferred pass after it. */
+/** The vivid grade's state in the core (High: vividGrade + softGlow): the soft variants' vivid twins must link, else the core latches the vivid grade off for the whole context (`vividFailure`). */
+const VIVID_JS = `(() => { try { const g = window.__ac.acgl2.debugInstance(); return { gradeVivid: g.gradeVivid === true, vividActive: g.vividActive === true, vividFailure: g.vividFailure === undefined ? 'unreadable' : g.vividFailure }; } catch (e) { return { error: String(e) }; } })()`;
 const KNOB_JS = (v: string): string => `(() => { const k = window.__ac.acgl2.knobs; if (!k) return null; const was = k.post; k.post = ${JSON.stringify(v)}; return was; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.softGlowStats ? JSON.parse(JSON.stringify(g.softGlowStats)) : null; })()`;
 
@@ -100,7 +102,7 @@ async function main(argv: string[]): Promise<number> {
   mkdirSync(out, { recursive: true });
   const loaded = new Map<string, PerfScenario>();
   try { for (const c of cases) loaded.set(c.name, deps.loadScenario(c.scene)); } catch (e) { log(`[softglow] ${(e as Error).message}`); return 2; }
-  const report: Record<string, unknown> = { cases: cases.map((c) => c.name), shots: [] as unknown[] };
+  const report: Record<string, unknown> = { cases: cases.map((c) => c.name), shots: [] as unknown[], vividWarnings: 0 };
   let exit = 0;
   const env: NodeJS.ProcessEnv = { ...process.env, AC_BASE: base };
   delete env.AC_URL;
@@ -109,6 +111,7 @@ async function main(argv: string[]): Promise<number> {
   const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'softglow', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
   closeOwnPageWithBrowser(browser, page);
+  page.on('console', (m) => { if (/vivid colour grade programs failed/.test(m.text())) report.vividWarnings = (report.vividWarnings as number) + 1; });
   const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
   const bp = { ...pp, front: async () => undefined, close: async () => undefined };
   const run = async (): Promise<void> => {
@@ -126,7 +129,7 @@ async function main(argv: string[]): Promise<number> {
       if (c.post) await page.evaluate(KNOB_JS(c.post));
       await page.waitForTimeout(c.settleMs);
       for (const grade of [true, false]) {
-        const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {}, post: Record<string, unknown> = {};
+        const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {}, post: Record<string, unknown> = {}, vivid: Record<string, unknown> = {};
         for (const [arm, soft] of [['off', false], ['on', true], ['off2', false]] as const) {
           inForce[arm] = await page.evaluate(SET_JS(soft, grade));
           await page.waitForTimeout(2500);
@@ -134,12 +137,15 @@ async function main(argv: string[]): Promise<number> {
           await page.screenshot({ path: file });
           stats[arm] = await page.evaluate(STATS_JS);
           post[arm] = await page.evaluate(POST_JS);
+          vivid[arm] = await page.evaluate(VIVID_JS);
           png[arm] = PNG.sync.read(readFileSync(file));
         }
         const share = differingShare(png.off!, png.on!, 8), control = differingShare(png.off!, png.off2!, 8);
         const box = stableDiff(png.off!, png.on!, png.off2!);
         if (box) writeFileSync(join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y)));
-        shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, post, softGlowStats: stats });
+        shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, post, vivid, softGlowStats: stats });
+        const vOn = vivid.on as { gradeVivid?: boolean; vividFailure?: unknown };
+        if (grade && (vOn.gradeVivid !== true || vOn.vividFailure !== null)) { log(`[softglow] ${c.name}: the vivid grade is NOT on with softGlow on (${JSON.stringify(vivid.on)})`); exit = exit || 4; }
         if (c.post && (post.on as { active?: boolean }).active !== true) log(`[softglow] ${c.name}: the post chain is NOT active in the ON arm (${JSON.stringify(post.on)}): the deferred marker pass was not exercised`);
         log(`[softglow] ${c.name} grade=${grade}: ${(share * 100).toFixed(3)}% differ ON vs OFF (control ${(control * 100).toFixed(3)}%), stats on=${JSON.stringify(stats.on)}`);
       }
@@ -147,7 +153,7 @@ async function main(argv: string[]): Promise<number> {
       if (c.post) await page.evaluate(KNOB_JS('none'));
     }
   };
-  try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[softglow] FAILED ${redactAll((e as Error).message).slice(0, 400)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, 'soft-glow-live.json'), JSON.stringify(report, null, 1)); }
+  try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[softglow] FAILED ${redactAll((e as Error).message).slice(0, 400)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); if ((report.vividWarnings as number) > 0) { log(`[softglow] the core logged ${report.vividWarnings} vivid-failure warning(s)`); exit = exit || 4; } writeFileSync(join(out, 'soft-glow-live.json'), JSON.stringify(report, null, 1)); }
   console.log(`SOFT_GLOW_LIVE dir=${out} exit=${exit}`);
   return exit;
 }
