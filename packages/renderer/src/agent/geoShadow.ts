@@ -175,6 +175,10 @@ export interface GeoAvoidDisk { x: number; y: number; r: number }
 export class GeoDriveWalk {
   /** The radius (m) of the disk kept out of the route round a refused leg's stop point. */
   static readonly AVOID_R_M = 0.8;
+  /** A disk keeps this far (m) clear of the walk's goal and start: past it the disk would shut the route's own ends (the body stands there; the goal is the aim). */
+  static readonly AVOID_KEEP_M = 0.5;
+  /** A disk clipped to under this radius (m) is not laid: it would keep nothing out. */
+  static readonly AVOID_MIN_R_M = 0.3;
   /** Re-queries one refused leg gets before the grid search takes that leg. */
   static readonly LEG_REQUERIES = 2;
   /** Re-queries one walk may make for refused legs, however far it got (a bound on a loop). */
@@ -205,8 +209,19 @@ export class GeoDriveWalk {
   /** The route last answered, start included (global): what OFF_ROUTE_M is measured against. */
   get path(): ReadonlyArray<V3> { return this.last?.path ?? []; }
 
-  /** Keep a disk of radius `r` at (x, y) out of every route this walk asks for from now on. */
-  avoid(x: number, y: number, r: number = GeoDriveWalk.AVOID_R_M): void { this.avoids.push({ x, y, r }); }
+  /**
+   * Keep a disk of radius `r` at (x, y) out of every route this walk asks for from now on, except over `keep` (the walk's goal and start): the disk is clipped to stop
+   * AVOID_KEEP_M short of the nearest of them, and not laid at all when that leaves under AVOID_MIN_R_M (a route cannot be asked round a disk over its own end: the
+   * answer is always unreachable). Returns the disk laid, or null when none was.
+   */
+  avoid(x: number, y: number, keep: ReadonlyArray<{ x: number; y: number } | null | undefined> = [], r: number = GeoDriveWalk.AVOID_R_M): GeoAvoidDisk | null {
+    let rr = r;
+    for (const k of keep) if (k) rr = Math.min(rr, Math.hypot(k.x - x, k.y - y) - GeoDriveWalk.AVOID_KEEP_M);
+    if (!(rr >= GeoDriveWalk.AVOID_MIN_R_M)) return null;
+    const d = { x, y, r: rr };
+    this.avoids.push(d);
+    return d;
+  }
 
   /** True once the walker may ask again for itself (REQUERY_GAP_MS since the last query). */
   gapPassed(): boolean { return this.owner.clock() - this.lastAt >= GeoDriveWalk.REQUERY_GAP_MS; }
