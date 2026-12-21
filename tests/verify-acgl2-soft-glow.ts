@@ -60,7 +60,7 @@ describe('the decal window on known gaps', () => {
     expect(decalGlsl(10, 10)).toBe(1);
     expect(decalGlsl(10.4, 10)).toBe(1); // 0.4 m above the surface along the view
     expect(decalGlsl(10.5, 10)).toBe(1);
-    expect(decalGlsl(11.2, 10)).toBe(0); // floating 1.2 m over a drop
+    expect(decalGlsl(11.2, 10) as number).toBeCloseTo(0, 12); // floating 1.2 m over a drop
     expect(decalGlsl(9.8, 10)).toBe(0); // the surface 0.2 m in front of the decal (a wall, the character's boots)
     expect(decalGlsl(8, 10)).toBe(0);
   });

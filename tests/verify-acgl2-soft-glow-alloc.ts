@@ -21,15 +21,15 @@ describe('the soft glow frame allocates nothing per frame once the snapshot exis
       const target = { framebuffer: null, width: 640, height: 480 };
       const f = frame([0, 0, 0]);
       const queue = (): void => { m.begin(); const it = m.next(); it.mesh = 1; it.blend = MARKER_BLEND_ADDITIVE; it.soft = SOFT_DECAL; m.active = true; };
+      // Both frame objects have ONE shape (the host's frame input always carries `softGlow`, 0 when off): two shapes through beginFrame read 48 B/frame high on the one that differs, whatever it holds.
+      const fOff = { ...f, softGlow: 0 };
       const fOn = { ...f, softGlow: 0.6 };
       const stepOn = (): void => { r.a.beginFrame(fOn); queue(); r.a.drawOpaque(target); r.a.drawAlpha(target); };
-      const stepOff = (): void => { r.a.beginFrame(f); queue(); r.a.drawOpaque(target); r.a.drawAlpha(target); };
+      const stepOff = (): void => { r.a.beginFrame(fOff); queue(); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       stepOn(); // allocates the snapshot texture
       expect(r.a.softGlowStats.captures).toBe(1);
       r.fake.setQuiet(true);
       for (let i = 0; i < 8; i++) { stepOn(); stepOff(); }
-      // The first measurement in a process reads about 48 B/frame high whichever body it is (measured: the same on and off bodies swap places and the first one reads the extra), so one throwaway measurement goes first.
-      allocPerFrame(stepOff, { frames: 1500, warmup: 15000 });
       const off = allocPerFrame(stepOff, { frames: 1500, warmup: 15000 });
       const on = allocPerFrame(stepOn, { frames: 1500, warmup: 15000 });
       console.log(`soft glow on: ${describeAlloc(on)}; off: ${describeAlloc(off)}`);
