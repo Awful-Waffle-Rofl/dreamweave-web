@@ -2,10 +2,11 @@
  * The god rays stage (W4, the `godRays` effect, High): screen-space light shafts from the sun through the trees and buildings that stand between it and the viewer. Three passes (shaders/godRays.ts):
  * a quarter-size mask of the sky around the sun, a quarter-size radial blur of it toward the sun, and a full-size composite that adds the rays, tinted by the sun's colour, to the picture.
  *
- * It declares `needsDepth` (the sky is where the scene depth was never written) and not `hdr`, and it runs at order 900, before the grade (1000), so the rays are graded with the rest of the
- * picture. It is not `direct` and not `inlineable`: it is a real stage, so while it is enabled the world draws through the chain (the offscreen scene target, the resolve and the stage passes). The
- * host (dreamweave/acgl2/godRaysHost.ts) enables it only on frames that have rays to draw (the sun on or near the screen, outdoors, the sun disc shown); on every other frame `enabled()` is false and the
- * chain falls back to the inline grade, so those frames pay nothing for it.
+ * It declares `needsDepth` (the sky is where the scene depth was never written) and not `hdr`, and it runs at order 900. The grade is not a stage of a frame that has rays: while the stage is enabled and
+ * nothing else needs the float picture, the grade stays inline (every scene program grades its own colour, PostChain.active()), so the picture the stage reads is already graded and the rays are added
+ * to it in display space. It is not `direct` and not `inlineable`: it is a real stage, so while it is enabled the world draws through the chain (the offscreen RGBA8 scene target, the resolve and the
+ * stage passes). The host (dreamweave/acgl2/godRaysHost.ts) enables it only on frames that have rays to draw (the sun on or near the screen, outdoors, the sun disc shown); on every other frame
+ * `enabled()` is false and the frame is the canvas frame, so those frames pay nothing for it.
  *
  * Which frames and where the sun is: `PostChain.godRays`, written by the host before `post.active()` and read here through `createGodRaysStage(() => this.post.godRays)` (the grade's `() => post.grade` is
  * the model). The stage owns its two quarter-size targets: made on the first `render` and again when the drawing buffer changes size, freed in `release()` and forgotten in `contextLost()`. Nothing is

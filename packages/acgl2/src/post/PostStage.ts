@@ -38,7 +38,7 @@ export interface PostStage {
   readonly order?: number;
   /** The stage wants float colour (the scene target becomes RGBA16F while it is enabled and the context has `EXT_color_buffer_float`; else RGBA8, logged once). */
   readonly hdr?: boolean;
-  /** The stage has a compiled-in equivalent (the programs' grade twins): when it is the ONLY enabled stage and nothing asks for the chain, the chain drops it and the frame draws on the canvas (PostChain.gradeInline). */
+  /** The stage has a compiled-in equivalent (the programs' grade twins): when it is the only inlineable stage enabled, no other enabled stage is `hdr`, no diagnostics mode is on and the twins have not failed, the chain drops it from the frame and the programs apply it inline (PostChain.gradeInline). With no other stage the frame then draws on the canvas; with a non-HDR one the world still draws into the chain's scene target, with the twins bound. */
   readonly inlineable?: boolean;
   /**
    * The stage is DISPLAY-READY: its output is final (every channel clamped to 0..1, alpha written), so when it is the LAST enabled stage the chain lets it draw straight onto the default framebuffer and skips the
