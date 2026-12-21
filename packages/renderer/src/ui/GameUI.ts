@@ -18720,41 +18720,40 @@ export class GameUI {
       this.inventoryBurdenReadout = { text: burdenText, cover };
       this.fillInventoryBurdenReadout();
 
-      // Pack slots: row 0 = main pack at (6,32); rows 1-7 = side-pack
-      // column at (6, 73 + (i-1)*36). All are click-to-open + drop targets.
-      const makePackSlot = (packIdx: number, top: number) => {
-        const key = this.inventoryPackSlotKey(packIdx);
-        const el = this.buildInventoryPackSlot(packIdx, top);
-        rightStripEl.appendChild(el);
-        livePackSlots.push({ packIdx, top, key, el });
-      };
-
-      makePackSlot(0, 32);
-      // Side-pack column: 7 slots (list capacity 7 in layout 0x21000022 el
-      // 0x100001ca — ACE players carry at most 7 side containers).
-      for (let i = 1; i <= 7; i++) makePackSlot(i, 73 + (i - 1) * 36);
-
+      // Pack slots: row 0 = main pack at (6,32); rows 1..N = the side-pack column,
+      // N = the player's _containersCapacity (ACE raises it from 7 with the Pack Slot augmentation).
+      // Side slots live INSIDE the list frame (positions relative to it, frame at (0,73)) so a list
+      // taller than the frame scrolls under the DAT scrollbar. All are click-to-open + drop targets.
+      const sideCount = this.inventorySidePackSlotCount();
+      const packListH = Math.max(36, 252 + invGrowDH);
       // CORE.17.p — pack-column scrollbar, el 0x100001cb at (41,73) 16x252.
       // The DAT derives it from the scrollbar widget 0x10000367@0x2100003e
       // (the gold-chain / blue-thumb bar the character and chat panels
-      // already bind), with only p131 (0x83 → SetSmoothMovement) overridden
-      // — so p121 hideDisabled keeps the base default TRUE and the whole
+      // already bind), with only p131 (0x83 -> SetSmoothMovement) overridden
+      // - so p121 hideDisabled keeps the base default TRUE and the whole
       // column hides while the list fits (UIElement_Scrollbar::UpdateLayout
-      // @ 004710d0). The 7-slot list (0x100001ca, capacity 7 = ACE's
-      // side-container cap) always fits its frame, so retail shows no bar
-      // here; the widget is still built against the list frame so it would
-      // appear if the list ever overflowed. CORE.5.c — the frame is
-      // B1-edged (layout 0x21000022) and stretches with the strip. The
-      // previous 37px template 0x100002dc (red-gem diamond thumb) was the
-      // wrong widget family.
-      const packListH = Math.max(36, 252 + invGrowDH);
+      // @ 004710d0). Seven slots (252 px) fit the frame at the default size, so
+      // no bar shows; from eight slots the list overflows and the bar scrolls
+      // it, as retail's list (0x100001ca, capacity = _containersCapacity) does.
+      // CORE.5.c - the frame is B1-edged (layout 0x21000022) and stretches with
+      // the strip. The previous 37px template 0x100002dc (red-gem diamond
+      // thumb) was the wrong widget family.
       const packListFrame = document.createElement('div');
       packListFrame.dataset.datPackList = '1';
       packListFrame.dataset.scrollKey = 'inv-packs';
       Object.assign(packListFrame.style, {
-        position: 'absolute', left: '6px', top: '73px', width: '36px', height: `${packListH}px`,
+        position: 'absolute', left: '0px', top: '73px', width: '42px', height: `${packListH}px`,
         overflow: 'hidden', pointerEvents: 'none',
       });
+      const makePackSlot = (packIdx: number, top: number, parent: HTMLElement) => {
+        const key = this.inventoryPackSlotKey(packIdx);
+        const el = this.buildInventoryPackSlot(packIdx, top);
+        parent.appendChild(el);
+        livePackSlots.push({ packIdx, top, key, el });
+      };
+
+      makePackSlot(0, 32, rightStripEl);
+      for (let i = 1; i <= sideCount; i++) makePackSlot(i, (i - 1) * 36, packListFrame);
       rightStripEl.appendChild(packListFrame);
       const packBar = document.createElement('div');
       packBar.dataset.datScrollbar = '1';
@@ -18946,6 +18945,7 @@ export class GameUI {
       this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     return JSON.stringify([
       this.selectedPackSlot,
+      this.inventorySidePackSlotCount(),
       grid ? [grid.packGuid, grid.slotCount, grid.contentsText] : null,
       shown.bodySlots, shown.body.map((d) => d.label), shown.flank.map((d) => d.label),
       this.paperdollHasBodySlots(),
@@ -18994,6 +18994,11 @@ export class GameUI {
   private inventoryEquipSlotKey(slotDef: InventoryEquipSlotDef, ctx = this.inventoryKeyContext()): string {
     const equipped = this.equippedItems.find(e => (e.slot & slotDef.mask) !== 0);
     return `${slotDef.label}|${equipped ? this.inventoryItemKey(equipped, ctx) : '-'}`;
+  }
+
+  /** The side-pack cells the column shows: the player's _containersCapacity (ACE: 7, 8 with the Pack Slot augmentation), never fewer than the packs held. */
+  private inventorySidePackSlotCount(): number {
+    return Math.max(this.inventoryContainersCapacity, this.sidePackGuids.length - 1, 0);
   }
 
   /** buildInventoryPackSlot's inputs for row `packIdx`. */
@@ -19173,7 +19178,7 @@ export class GameUI {
     return slotEl;
   }
 
-  /** One pack-column cell (row 0 = the main pack, 1-7 = side packs) at `top`, built from the current pack and item state. */
+  /** One pack-column cell (row 0 = the main pack, 1.. = side packs) at `top`, built from the current pack and item state. */
   private buildInventoryPackSlot(packIdx: number, top: number): HTMLElement {
     const packGuid = this.sidePackGuids[packIdx];
     const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
