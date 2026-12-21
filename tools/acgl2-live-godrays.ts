@@ -67,16 +67,22 @@ export const TRIPLE_JS = (look: { az: number; alt: number; hfov: number }): stri
   try {
     const grab = (on) => { g.setEffects({ godRays: on }, { persist: false }); if (g.get().effects.godRays !== on) throw new Error('the godRays switch did not take'); sm.render(); return sm.renderer.domElement.toDataURL('image/png'); };
     const off1 = grab(false);
-    // The chain's own look: the same frame through the post chain with only the identity stage (the chain is active, the god rays are not). ON minus this is the rays alone; this minus OFF is the chain's tax on the picture.
-    let ctl = null;
-    const knobs = ac.acgl2 && ac.acgl2.knobs;
-    if (knobs) { knobs.post = 'identity'; try { g.setEffects({ godRays: false }, { persist: false }); sm.render(); ctl = sm.renderer.domElement.toDataURL('image/png'); } finally { knobs.post = 'none'; } }
+    // The picture under the rays: the god rays stage runs (the chain is on, the three passes draw) but adds nothing (debug switch godRaysTintOff). Against OFF (the inline-graded canvas frame) it is the chain's own change
+    // to the picture, which must be at the noise floor; ON minus this is the rays alone.
+    let ctl = null, ctlPost = null;
+    try {
+      ac.gfxDebug.set('godRaysTintOff', true);
+      g.setEffects({ godRays: true }, { persist: false });
+      sm.render();
+      ctl = sm.renderer.domElement.toDataURL('image/png');
+      try { const p = ac.acgl2.debugInstance().post.info(); ctlPost = { stages: p.stages, active: p.active, format: p.format, lastPasses: p.lastPasses }; } catch (e) { ctlPost = { error: String(e) }; }
+    } finally { try { ac.gfxDebug.set('godRaysTintOff', false); } catch (e) {} }
     const on = grab(true);
     let rays = null, post = null;
     try { rays = ac.gfxDebug.info().godRays; } catch (e) { rays = { error: String(e) }; }
     try { const p = ac.acgl2.debugInstance().post.info(); post = { stages: p.stages, active: p.active, format: p.format, samples: p.samples, lastPasses: p.lastPasses }; } catch (e) { post = { error: String(e) }; }
     const off2 = grab(false);
-    return { off1, ctl, on, off2, rays, post, w: gl.drawingBufferWidth, h: gl.drawingBufferHeight };
+    return { off1, ctl, ctlPost, on, off2, rays, post, w: gl.drawingBufferWidth, h: gl.drawingBufferHeight };
   } finally { unaim(); }
 })()`;
 
@@ -149,7 +155,7 @@ export async function main(argv: string[]): Promise<number> {
         // No shown sun (night, a dungeon, no sky): the views still render, and none may draw rays.
         const views = sun !== null && sun.shown ? viewsFor(sun.az, sun.alt, true) : viewsFor(0, 10, false);
         for (const v of views) {
-          const r = await page.evaluate(TRIPLE_JS(v.look)) as { off1: string; ctl: string | null; on: string; off2: string; rays: { strength?: number; x?: number; y?: number } | null; post: { stages?: string[] } | null; w: number; h: number };
+          const r = await page.evaluate(TRIPLE_JS(v.look)) as { off1: string; ctl: string | null; ctlPost: { stages?: string[]; format?: string | null } | null; on: string; off2: string; rays: { strength?: number; x?: number; y?: number } | null; post: { stages?: string[] } | null; w: number; h: number };
           const tag = `${scenarioName}-tod${String(tod).replace('.', '_')}-${v.name}`;
           const off1 = decode(r.off1), on = decode(r.on), off2 = decode(r.off2);
           writeFileSync(join(dir, `${tag}-off.png`), off1); writeFileSync(join(dir, `${tag}-on.png`), on);
@@ -163,7 +169,10 @@ export async function main(argv: string[]): Promise<number> {
           const d = diffShare(pOn, pCtl ?? pOff1, PIXEL_TOL, mask);
           const gain = meanGain(pOn, pCtl ?? pOff1, mask);
           const chainGain = pCtl ? meanGain(pCtl, pOff1, mask) : 0;
-          const chainPct = pCtl ? diffShare(pCtl, pOff1, PIXEL_TOL, mask).pct : 0;
+          const chainD = pCtl ? diffShare(pCtl, pOff1, PIXEL_TOL, mask) : { pct: 0, n: 0, maxD: 0 };
+          const chainPct = chainD.pct;
+          const ctlStages = r.ctlPost?.stages ?? [];
+          const allowedPx = Math.max(NO_RAYS_MAX_SHARE * pOn.width * pOn.height, NOISE_SHARE * unstablePx);
           const offPx = diffShare(pOn, pOff1, PIXEL_TOL, mask).n;
           const staged = (r.post?.stages ?? []).includes('godRays');
           const strength = r.rays?.strength ?? 0;
@@ -171,8 +180,10 @@ export async function main(argv: string[]): Promise<number> {
           let ok: boolean, note: string;
           if (expectRays) {
             // A rays view must have the stage in the chain, a strength above 0 and a visible difference; the sun-low view (the sun just inside the top edge) may be anywhere within the ease.
-            ok = staged && strength > 0 && d.pct >= RAYS_FLOOR_PCT && unstablePct < 60;
-            note = `stage ${staged}, strength ${strength}, ${d.pct}% over ${PIXEL_TOL}/255 (floor ${RAYS_FLOOR_PCT}%), noise control moved ${unstablePct}%`;
+            // The picture under the rays is the inline-graded frame: the chain with the stage and no tint differs from OFF by no more than the noise allows, and has no separate grade stage and no float target.
+            const parity = pCtl !== null && ctlStages.includes('godRays') && !ctlStages.includes('grade') && r.ctlPost?.format === 'rgba8' && chainD.n <= allowedPx;
+            ok = staged && strength > 0 && d.pct >= RAYS_FLOOR_PCT && unstablePct < 60 && parity;
+            note = `stage ${staged}, strength ${strength}, ${d.pct}% over ${PIXEL_TOL}/255 (floor ${RAYS_FLOOR_PCT}%), noise control moved ${unstablePct}%; under the rays: stages ${JSON.stringify(ctlStages)} ${r.ctlPost?.format ?? 'none'}, ${chainD.n} px differ from the inline frame (allowed ${Math.round(allowedPx)}), parity ${parity}`;
           } else {
             ok = !staged && strength === 0 && offPx <= Math.max(NO_RAYS_MAX_SHARE * pOn.width * pOn.height, NOISE_SHARE * unstablePx) && unstablePct < 60;
             note = `stage ${staged} (want false), strength ${strength} (want 0), ${offPx} px differ over ${PIXEL_TOL}/255 (allowed ${Math.round(Math.max(NO_RAYS_MAX_SHARE * pOn.width * pOn.height, NOISE_SHARE * unstablePx))}), noise control moved ${unstablePct}%`;

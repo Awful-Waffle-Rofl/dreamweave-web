@@ -185,6 +185,18 @@ describe('GodRaysHost: when the rays are wanted', () => {
     expect(r.host.framesOn).toBe(1);
   });
 
+  it('the debug switch godRaysTintOff keeps the strength and the sun position but zeroes the tint (the stage runs and adds nothing: the live check\'s picture under the rays)', () => {
+    const r = hostRig(SUN);
+    r.host.tintOff = true;
+    r.run();
+    expect(r.rec.strength).toBe(1);
+    near(r.rec.x, 0.5, 2e-5);
+    expect([r.rec.r, r.rec.g, r.rec.b]).toEqual([0, 0, 0]);
+    r.host.tintOff = false;
+    r.run();
+    near(r.rec.r, 0.8, 1e-12);
+  });
+
   it('the tint is clamped to 0..1 per channel', () => {
     const r = hostRig(SUN);
     r.lights.sunColor[0] = 3; r.lights.sunColor[1] = -1; r.lights.sunIntensity = 1;
@@ -342,17 +354,30 @@ describe('GodRaysStage: its place in the chain and its truth table', () => {
     expect(r.fake.shaderSources().some((s) => s.includes('u_rays') || s.includes('u_mask'))).toBe(false);
   });
 
-  it('with strength above 0 the chain runs the stage before the grade, and the grade is then a stage (not inline); turning it off again returns to the inline grade', () => {
+  it('with strength above 0 and the grade on, the grade stays INLINE (the twins draw into the scene target) and the chain holds the god rays stage alone on an RGBA8 target; turning it off returns to the canvas frame', () => {
     const r = rig({ withGrade: true, extensions: ['EXT_color_buffer_float'] });
     r.chain.grade = true;
     on(r);
     expect(r.chain.active()).toBe(true);
-    expect(r.chain.gradeInline()).toBe(false);
-    expect(r.chain.info().stages).toEqual([GODRAYS_STAGE_ID, 'grade']);
+    expect(r.chain.gradeInline()).toBe(true);
     r.chain.begin(64, 32, false); r.chain.end();
+    expect(r.chain.info().stages).toEqual([GODRAYS_STAGE_ID]);
+    expect(r.chain.info().format).toBe('rgba8'); // no HDR stage: no float target, no separate grade pass
+    expect(r.chain.info().lastPasses).toBe(2); // the stage and the composite copy
     r.input.strength = 0;
     expect(r.chain.active()).toBe(false);
     expect(r.chain.gradeInline()).toBe(true);
+  });
+
+  it('with the grade link failed (inline not allowed) the grade is a stage again and runs after the rays, on the float target', () => {
+    const r = rig({ withGrade: true, extensions: ['EXT_color_buffer_float'] });
+    r.chain.grade = true; r.chain.inlineAllowed = false;
+    on(r);
+    expect(r.chain.active()).toBe(true);
+    expect(r.chain.gradeInline()).toBe(false);
+    r.chain.begin(64, 32, false); r.chain.end();
+    expect(r.chain.info().stages).toEqual([GODRAYS_STAGE_ID, 'grade']);
+    expect(r.chain.info().format).toBe('rgba16f');
   });
 
   it('alone (no grade) it is the only stage: the chain is active, the stage writes the target the composite then copies', () => {

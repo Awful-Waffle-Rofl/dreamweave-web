@@ -123,7 +123,7 @@ export class PostChain implements PostFrameApi {
    * The `Acgl2` instance registers the built-in god rays stage (GodRaysStage.ts) with `enabled: () => post.godRays.strength > 0`; a bare `PostChain` has no such stage and ignores it.
    */
   godRays: Readonly<GodRaysInput> = createGodRaysInput();
-  /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
+  /** The grade is on and no other enabled stage needs it run on the finished HDR picture, so the programs apply it inline and the grade stage is left out of the chain (set by `active()`; read by the frame). With no other stage the chain stays off; with a non-HDR one (the god rays) the world still draws into the chain's scene target, with the grade twins bound. */
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
   inlineAllowed = true;
@@ -201,9 +201,26 @@ export class PostChain implements PostFrameApi {
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
     }
-    // The grade alone (no other stage, no diagnostics mode) needs no scene target: every scene program grades its own colour (Frame.grade). The stage stays registered for the frames that also have another stage.
-    this.inlineGrade = n === 1 && en[0].inlineable === true && this.debug === 'none' && this.inlineAllowed;
-    if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
+    // The inline grade (every scene program grades its own colour, Frame.grade) stands in for the grade STAGE whenever nothing else on the chain needs the grade to run on the finished, blended, HDR picture:
+    // the grade is the only inlineable stage enabled, no other enabled stage declares `hdr`, no diagnostics mode is on, and the twins have not failed. Alone it is the whole chain (no scene target, the
+    // canvas frame); with another stage (the god rays, W4) the world still draws into the chain's scene target, but with the twins bound, so the picture the other stages see is byte for byte the inline-graded canvas
+    // frame (grading each fragment and then blending is not the same picture as blending and then grading once: the sky's layers differ by several of 255) and they work on it in display space. A stage that
+    // declares `hdr` wants the raw float picture, so the grade stays a stage of the chain (graded last, on the blended result).
+    this.inlineGrade = false;
+    if (this.debug === 'none' && this.inlineAllowed) {
+      let at = -1, ok = true;
+      for (let i = 0; i < n; i++) {
+        if (en[i].inlineable === true) { if (at >= 0) ok = false; at = i; } else if (en[i].hdr === true) ok = false;
+      }
+      if (at >= 0 && ok) {
+        this.inlineGrade = true;
+        for (let i = at; i < n - 1; i++) en[i] = en[i + 1];
+        en[n - 1] = null as unknown as PostStage;
+        n--;
+        hdr = false; depth = false;
+        for (let i = 0; i < n; i++) { if (en[i].needsDepth === true) depth = true; }
+      }
+    }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity' || this.debug === 'depth';

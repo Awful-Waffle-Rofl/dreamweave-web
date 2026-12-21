@@ -33,6 +33,8 @@ export class GodRaysHost {
   private readonly cameraOf: (ctx: Pick<GfxFrameContext, 'env'>) => CameraRecord | null;
   private readonly dir = new Float64Array(3);
   private readonly screen = { x: 0.5, y: 0.5, w: 0 };
+  /** Debug switch `godRaysTintOff`: the stage runs (the chain is on, the passes draw) but adds nothing, so the frame is the picture under the rays. The live check's control for "the chain changes nothing but the rays". */
+  tintOff = false;
   /** Frames the rays were wanted (tests, debug), and the last frame's answer (the record itself is zeroed in `endFrame`). */
   framesOn = 0;
   readonly last = { strength: 0, x: 0.5, y: 0.5 };
@@ -67,7 +69,8 @@ export class GodRaysHost {
     if (sun === null) return;
     const k = sun.sunIntensity;
     rec.x = s.x; rec.y = s.y; rec.aspect = aspect;
-    rec.r = Math.min(1, Math.max(0, sun.sunColor[0] * k)); rec.g = Math.min(1, Math.max(0, sun.sunColor[1] * k)); rec.b = Math.min(1, Math.max(0, sun.sunColor[2] * k));
+    const t = this.tintOff ? 0 : 1;
+    rec.r = t * Math.min(1, Math.max(0, sun.sunColor[0] * k)); rec.g = t * Math.min(1, Math.max(0, sun.sunColor[1] * k)); rec.b = t * Math.min(1, Math.max(0, sun.sunColor[2] * k));
     rec.strength = strength;
     this.last.strength = strength; this.last.x = s.x; this.last.y = s.y;
     this.framesOn++;
@@ -81,5 +84,6 @@ export const installGodRays: GfxFeatureInstaller = (rt) => {
   const host = new GodRaysHost();
   // Not `rendersWithThree`: the record is data the acgl2 install hands the post chain.
   rt.pipeline.addFrameHook({ id: 'godRays', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
+  rt.debugSwitch('godRaysTintOff', (on) => { host.tintOff = on; });
   rt.debugInfo('godRays', () => ({ ...host.last, tint: [godRaysRecord.r, godRaysRecord.g, godRaysRecord.b], framesOn: host.framesOn }));
 };

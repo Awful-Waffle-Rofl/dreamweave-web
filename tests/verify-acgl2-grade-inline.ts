@@ -128,27 +128,74 @@ describe('ProgramSet on a real Acgl2 (fake GL): twins compile only when asked', 
   });
 });
 
-describe('the chain: the grade alone is inline, any other stage keeps the stage', () => {
-  const other = (id: string): PostStage => ({ id, order: 1, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
-  it('grade only: not active (no scene target), gradeInline true; another stage: active with both, gradeInline false; inlineAllowed false: the stage again; debug identity: the stage', () => {
-    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
-    const a = new Acgl2({ gl: fake.gl });
+describe('the chain: the grade is inline unless another enabled stage needs the finished HDR picture', () => {
+  const other = (id: string, hdr = false): PostStage => ({ id, order: 1, enabled: () => true, ...(hdr ? { hdr: true } : {}), render: (c) => { c.drawFullscreen(); } });
+  it('grade only: not active (no scene target), gradeInline true', () => {
+    const a = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] }).gl });
     a.post.grade = true;
     expect(a.post.active()).toBe(false);
     expect(a.post.gradeInline()).toBe(true);
-    a.post.register(other('bloomish'));
+  });
+  it('another stage that is not HDR: the chain is active with that stage only, the grade stays inline (the twins draw into the scene target), and the scene target is RGBA8', () => {
+    const a = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] }).gl });
+    a.post.grade = true;
+    a.post.register(other('rays'));
+    expect(a.post.active()).toBe(true);
+    expect(a.post.gradeInline()).toBe(true);
+    a.post.begin(64, 32, false); a.post.end();
+    const info = a.post.info();
+    expect(info.stages).toEqual(['rays']);
+    expect(info.format).toBe('rgba8'); // nothing asked for float: the grade is not a stage
+    expect(info.lastPasses).toBe(2); // the stage and the composite copy: no grade pass
+    // the registry still holds the grade for the frames that need it
+    expect(a.post.stageIds().filter((x) => x !== 'identity' && x !== 'godRays')).toEqual(['rays', 'grade']);
+    // the other stage goes: back to the canvas frame, still inline
+    const b = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] }).gl });
+    b.post.grade = true;
+    expect(b.post.active()).toBe(false);
+    expect(b.post.gradeInline()).toBe(true);
+  });
+  it('another stage that is HDR keeps today\'s behaviour: the grade is a stage of the chain, graded last on the float picture', () => {
+    const a = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] }).gl });
+    a.post.grade = true;
+    a.post.register(other('bloomish', true));
     expect(a.post.active()).toBe(true);
     expect(a.post.gradeInline()).toBe(false);
-    const ids = a.post.stageIds().filter((x) => x !== 'identity' && x !== 'godRays');
-    expect(ids).toEqual(['bloomish', 'grade']);
+    a.post.begin(64, 32, false); a.post.end();
+    expect(a.post.info().stages).toEqual(['bloomish', 'grade']);
+    expect(a.post.info().format).toBe('rgba16f');
+  });
+  it('one HDR stage among several keeps the grade a stage; an HDR stage that is not enabled does not', () => {
+    const a = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] }).gl });
+    a.post.grade = true;
+    a.post.register(other('rays'));
+    let hdrOn = false;
+    a.post.register({ id: 'hdrish', order: 2, hdr: true, enabled: () => hdrOn, render: (c) => { c.drawFullscreen(); } });
+    expect(a.post.active()).toBe(true);
+    expect(a.post.gradeInline()).toBe(true);
+    hdrOn = true;
+    expect(a.post.active()).toBe(true);
+    expect(a.post.gradeInline()).toBe(false);
+  });
+  it('inlineAllowed false: the grade is the stage again, with or without another stage; the diagnostics modes keep it a stage too', () => {
     const b = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
     b.post.grade = true; b.post.inlineAllowed = false;
     expect(b.post.active()).toBe(true);
     expect(b.post.gradeInline()).toBe(false);
-    const c = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
-    c.post.grade = true; c.post.debug = 'identity';
-    expect(c.post.active()).toBe(true);
-    expect(c.post.gradeInline()).toBe(false);
+    const b2 = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
+    b2.post.grade = true; b2.post.inlineAllowed = false;
+    b2.post.register(other('rays'));
+    expect(b2.post.active()).toBe(true);
+    expect(b2.post.gradeInline()).toBe(false);
+    b2.post.begin(64, 32, false); b2.post.end();
+    expect(b2.post.info().stages).toEqual(['rays', 'grade']);
+    for (const mode of ['identity', 'target', 'depth'] as const) {
+      const c = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
+      c.post.grade = true; c.post.debug = mode;
+      c.post.register(other('rays'));
+      expect(c.post.active()).toBe(true);
+      expect(c.post.gradeInline(), mode).toBe(false);
+    }
   });
 });
 
@@ -174,6 +221,24 @@ describe('the host frame follows the twins\' state', () => {
     expect(r.seen).toEqual([{ ceiling: 1.3, inline: true, w: 64 }]);
     expect(r.fake.created('framebuffer').length).toBe(fb);
     expect(r.a.post.info().active).toBe(false);
+  });
+  it('ready with another non-HDR stage on the chain: the frame still draws into the scene target with the twins bound over the buffer size and the 1.3 ceiling, and the chain has no grade pass', () => {
+    const r = run('ready');
+    r.a.post.register({ id: 'rays', order: 1, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
+    r.draw();
+    expect(r.seen).toEqual([{ ceiling: 1.3, inline: true, w: 64 }]);
+    const info = r.a.post.info();
+    expect(info.active).toBe(true);
+    expect(info.stages).toEqual(['rays']);
+    expect(info.format).toBe('rgba8');
+    expect(info.lastPasses).toBe(2);
+  });
+  it('pending with another stage: the chain runs the stage over the plain canvas-equivalent frame (no grade, ceiling 1) until the twins are linked', () => {
+    const r = run('pending');
+    r.a.post.register({ id: 'rays', order: 1, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
+    r.draw();
+    expect(r.seen).toEqual([{ ceiling: 1, inline: false, w: 0 }]);
+    expect(r.a.post.info().stages).toEqual(['rays']);
   });
   it('pending: the frame is today\'s canvas frame (no grade, ceiling 1), every frame until the twins are linked', () => {
     const r = run('pending');
