@@ -27,8 +27,10 @@ async function walk(shadow: boolean, o: { doorway?: boolean; inject?: Inject } =
   const api = new AgentApi(host);
   const lines: string[] = [];
   vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
-  const before = AgentApi.GEO_SHADOW;
+  const before = AgentApi.GEO_SHADOW, beforeRoute = AgentApi.GEO_ROUTE;
   AgentApi.GEO_SHADOW = shadow;
+  // The shadow is the mode of GEO_ROUTE off (with it on, the geometry drives the walk: verify-agent-geo-route.ts).
+  AgentApi.GEO_ROUTE = false;
   try {
     const g = graph();
     let grids = 0;
@@ -64,6 +66,7 @@ async function walk(shadow: boolean, o: { doorway?: boolean; inject?: Inject } =
     return { r, x: host.me.x, y: host.me.y, lines: lines.filter((l) => !l.includes('geo shadow:')), geo: lines.filter((l) => l.includes('geo shadow:')), grids, objectCalls };
   } finally {
     AgentApi.GEO_SHADOW = before;
+    AgentApi.GEO_ROUTE = beforeRoute;
     vi.restoreAllMocks();
   }
 }
