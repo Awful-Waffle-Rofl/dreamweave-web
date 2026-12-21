@@ -210,7 +210,7 @@ describe('GameUI — the main pack is a drag source the toolbar takes', () => {
   };
   const packTabs = (): HTMLElement[] => {
     const strip = ui.inventoryPanelHandle.elements.get(0x100001ce);
-    return [...strip.children].filter((c: HTMLElement) => c.dataset.acTooltipText) as HTMLElement[];
+    return [...strip.children, ...strip.querySelectorAll('[data-dat-pack-list] > *')].filter((c: HTMLElement) => c.dataset.acTooltipText) as HTMLElement[];
   };
 
   it('the main-pack cell is draggable and selects the player as the drag starts (ItemList_BeginDrag)', () => {

@@ -153,6 +153,9 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+// Keeps the sharp-text fallback faces in the build graph until the renderer imports faces.ts itself: Vite only emits a font a module
+// in the graph references, and tools/check-built-assets.mjs fails the image build for a source font that is not emitted. Remove when used.
+import './dreamweave/ui/vectorText/faces.js';
 import { makeAgentTravel, traceConsoleLine } from './dreamweave/autoplay/agentTravel.js';
 import { publishRunning as publishAgentTripRunning, tripRunning as agentTripRunning } from './dreamweave/autoplay/agentTripState.js';
 import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
@@ -5545,7 +5548,7 @@ async function main() {
 
   // ── Side pack tracking ──────────────────────────────────────────
   // Side packs are container items owned by the player. Their GUIDs are used as containerId
-  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..7] = side pack GUIDs.
+  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..N] = side pack GUIDs (N = ContainersCapacity, 7 by default).
   const sidePackGuids: number[] = []; // index 0 = main pack (player guid), 1+ = side packs in order
   /** PlayerDescription's placement list (GameEventPlayerDescription.cs:401-416): the side packs' order. */
   let packPlacement: number[] = [];
@@ -12897,6 +12900,7 @@ async function main() {
         // relogin.
         if (data.key === PropertyInt.ContainersCapacity) {
           playerState.containersCapacity = val;
+          inventoryDirty = true;
         }
         if (data.key === PropertyInt.ItemsCapacity) {
           playerState.itemsCapacity = val;
@@ -19806,6 +19810,19 @@ async function main() {
           return true;
         },
         cellGraphComplete: (cell) => graphIsWhole(agentCellGraph(cell)),
+        // The whole graphs the walker already holds among the 3x3 landblocks around a cell (the geometry route planner's shadow trace). Cache-only:
+        // it never builds a graph or asks for cells; a landblock not held is absent and the geometry treats it as open terrain.
+        navGraphs: (cell) => {
+          const out: CellGraph[] = [];
+          const bx = (cell >>> 24) & 0xff, by = (cell >>> 16) & 0xff;
+          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            const x = bx + dx, y = by + dy;
+            if (x < 0 || x > 0xff || y < 0 || y > 0xff) continue;
+            const g = agentCellGraphs.get(((x << 24) | (y << 16)) >>> 0);
+            if (g && graphIsWhole(g)) out.push(g);
+          }
+          return out;
+        },
         route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
