@@ -522,6 +522,9 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the planning cost on a town with many doorways (Arwic, landblock 0xC6A9: 70 outside doorways, 4249 walls)', () => {
+  // The grid's determinism: in the geo state the first round is cold (its queries meet the work cap and fall back) and the second is warm, so the rounds may differ by
+  // design; verify-entrance-geo.ts holds the geo state's side of this (the same town, the cap lifted).
+  pinEntranceGrid();
   it('no route spends more walk-around expansions than one planning call is allowed (the ceiling), and a second round of the same calls gives the same routes', () => {
     const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
     const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) as unknown as { landDefs?: { landHeightTable?: ArrayLike<number> }; landHeightTable?: ArrayLike<number> };

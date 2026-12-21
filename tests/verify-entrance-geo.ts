@@ -7,8 +7,9 @@
  */
 import { existsSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { ENTRANCE_GEO_MAX_MS, type CellGraph, doorstep, entranceGeo, loadCellGraph, walkFeasible, walkStats } from '../packages/renderer/src/agent/cellPath.ts';
+import { ENTRANCE_GEO_MAX_MS, type CellGraph, VIA_WALK_BUDGET, doorstep, entranceGeo, findRouteViaOutside, loadCellGraph, walkFeasible, walkStats } from '../packages/renderer/src/agent/cellPath.ts';
 import { type GeoNullReason, buildNavGeom, geoRoute } from '../packages/renderer/src/agent/navGeom.ts';
+import { TerrainCollision } from '@ac/shared';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
@@ -170,4 +171,33 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     expect(entranceGeo.stats.found - s0.found).toBeGreaterThanOrEqual(1);
     expect(walkStats.expanded - e0, 'no grid search').toBe(0);
   }, 120_000);
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a town with many doorways (Arwic, landblock 0xC6A9) on the geo graph', () => {
+  it('the same calls twice give the same routes with the planner\'s work cap lifted, and the walls-aware planning ceiling holds', () => {
+    entranceGeo.enabled = true;
+    // The work cap is wall-clock: a cold first round falls back to the grid where a warm second round is answered by the planner. Lifted, the answers are the planner's both times.
+    entranceGeo.route = (geom, q) => geoRoute(geom, { ...q, maxMs: 60_000 });
+    const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+    const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) as unknown as { landDefs?: { landHeightTable?: ArrayLike<number> }; landHeightTable?: ArrayLike<number> };
+    const LB = 0xC6A90000;
+    const g = loadCellGraph(cell, portal, LB, { landHeightTable: region.landDefs?.landHeightTable ?? region.landHeightTable });
+    const exits = [...g.doors.values()].flat().filter((d) => d.b === 0xFFFF);
+    const d0 = exits[0], s0 = doorstep(g, d0);
+    const len = Math.hypot(s0.x - d0.at.x, s0.y - d0.at.y) || 1;
+    const sx = d0.at.x + (s0.x - d0.at.x) / len * 60, sy = d0.at.y + (s0.y - d0.at.y) / len * 60;
+    const start = { x: sx, y: sy, z: g.terrain ? TerrainCollision.sampleHeight(g.terrain.heights, sx, sy, g.terrain.bx, g.terrain.by) : d0.at.z };
+    const cells = [...new Set(exits.map((d) => d.a))].slice(0, 13);
+    const goalOf = (c: number) => g.centers?.get(c) ?? exits.find((d) => d.a === c)!.at;
+    let worst = 0;
+    const routes = (): string[] => cells.map((c) => {
+      walkStats.expanded = 0;
+      const r = findRouteViaOutside(g, (LB | 1) >>> 0, start, c, goalOf(c));
+      worst = Math.max(worst, walkStats.expanded);
+      return JSON.stringify(r?.map((p) => [Math.round(p.x * 10), Math.round(p.y * 10)]));
+    });
+    const first = routes();
+    expect(worst, `worst ${worst}`).toBeLessThanOrEqual(VIA_WALK_BUDGET + 400);
+    expect(routes()).toEqual(first);
+  }, 300_000);
 });
