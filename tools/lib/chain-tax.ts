@@ -32,7 +32,7 @@ export function parseArms(list: string): ChainArm[] {
 
 /** What the page's post chain reported after a chunk (`out.post` of chunkTaskJs with gpuTimer). */
 export interface PostReading {
-  info: { active: boolean; format: 'rgba8' | 'rgba16f' | null; stages: string[]; depthTexture: boolean; samples: number | null; width: number; height: number; lastPasses: number };
+  info: { active: boolean; format: 'rgba8' | 'rgba16f' | null; stages: string[]; depthTexture: boolean; samples: number | null; width: number; height: number; lastPasses: number; frames: number };
   gradeInline: boolean | null; knob: string | null;
   /** `info().frames` read before the chunk's first frame: the arm proof needs the chain to have drawn every frame of the chunk. */
   framesBefore?: number | null;

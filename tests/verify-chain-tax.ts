@@ -4,7 +4,7 @@ import { armConfigProblem, armCol, deltaCol, parseArms, formatChainScene, type C
 import { chunkTaskJs, ACGL2_ARM } from '../tools/lib/acgl2-ab-lib.ts';
 
 const reading = (o: Partial<PostReading['info']> & { knob: string; inline: boolean }): PostReading => ({
-  info: { active: true, format: 'rgba16f', stages: ['grade'], depthTexture: false, samples: 4, width: 64, height: 32, lastPasses: 2, ...o }, gradeInline: o.inline, knob: o.knob,
+  info: { active: true, format: 'rgba16f', stages: ['grade'], depthTexture: false, samples: 4, width: 64, height: 32, lastPasses: 2, frames: 0, ...o }, gradeInline: o.inline, knob: o.knob,
 });
 
 describe('armConfigProblem', () => {
