@@ -152,6 +152,9 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+// Keeps the sharp-text fallback faces in the build graph until the renderer imports faces.ts itself: Vite only emits a font a module
+// in the graph references, and tools/check-built-assets.mjs fails the image build for a source font that is not emitted. Remove when used.
+import './dreamweave/ui/vectorText/faces.js';
 import { makeAgentTravel, traceConsoleLine } from './dreamweave/autoplay/agentTravel.js';
 import { publishRunning as publishAgentTripRunning, tripRunning as agentTripRunning } from './dreamweave/autoplay/agentTripState.js';
 import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
