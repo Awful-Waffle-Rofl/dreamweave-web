@@ -163,6 +163,9 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       }
       if (t === null) {
         // The targets are refused: this frame's picture passes through untouched (tint 0), and `prepare` keeps the stage off from the next frame.
+        // Deleting the refused target's framebuffer while it was bound rebinds the default one (the canvas), so the stage's own output is bound again before the draw.
+        gl.bindFramebuffer(gl.FRAMEBUFFER, c.target);
+        gl.viewport(0, 0, c.width, c.height);
         gl.useProgram(p.comp);
         tintV.fill(0);
         gl.uniform3fv(p.compTint, tintV);

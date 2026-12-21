@@ -346,7 +346,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -374,7 +374,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
-    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, get godRays() { return opts.post!.godRays as never; }, set godRays(v) { opts.post!.godRays = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
+    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, get godRays() { return opts.post!.godRays as never; }, set godRays(v) { opts.post!.godRays = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); opts.post!.godRaysAtActive = opts.post!.godRays; opts.post!.strengthAtActive = (opts.post!.godRays as { strength?: number } | undefined)?.strength; return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -969,14 +969,19 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
   });
 
   it('the god rays record reaches the instance\'s chain every frame (post.godRays), and the values the chain reads are the ones the host wrote (W4)', async () => {
-    const post = { debug: 'none' as 'none' | 'target' | 'identity', on: false, godRays: undefined as unknown };
+    const post = { debug: 'none' as 'none' | 'target' | 'identity', on: false, godRays: undefined as unknown, godRaysAtActive: undefined as unknown, strengthAtActive: undefined as number | undefined };
     const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true, acgl2: fakeAcgl2({ post }) });
     await r.enable();
     try {
+      godRaysRecord.strength = 0.4;
       r.frame();
-      expect(post.godRays).toBe(godRaysRecord); // the chain's stage reads this object: it is the shared record, set before post.active()
+      expect(post.godRays).toBe(godRaysRecord); // the chain's stage reads this object: it is the shared record
+      // ... and it was in the chain BEFORE the chain was asked `active()` (the stages' `enabled()` read it there): captured inside the fake's active(), on the very first frame
+      expect(post.godRaysAtActive).toBe(godRaysRecord);
+      expect(post.strengthAtActive).toBe(0.4);
       godRaysRecord.strength = 0.6; godRaysRecord.x = 0.7;
       r.frame();
+      expect(post.strengthAtActive).toBe(0.6);
       expect((post.godRays as { strength: number; x: number }).strength).toBe(0.6);
       expect((post.godRays as { strength: number; x: number }).x).toBe(0.7);
     } finally { godRaysRecord.strength = 0; godRaysRecord.x = 0.5; }

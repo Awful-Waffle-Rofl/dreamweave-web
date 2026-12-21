@@ -554,6 +554,12 @@ describe('GodRaysStage: the targets and their lifetime', () => {
     expect(r.chain.active()).toBe(false); // prepare now refuses
     expect(r8Textures(r.fake).length).toBe(2);
     expect(r.fake.deleted('texture').length).toBeGreaterThanOrEqual(2); // and the refused ones are freed
+    // the passthrough draw goes to the stage's own output (the chain's target), not the canvas: deleting the refused quarter targets while one was bound rebinds the default framebuffer
+    const draws = r.fake.drawFramebuffers();
+    const first = draws[draws.length - 2]; // the stage's draw; the last one is the chain's composite copy onto the canvas
+    expect(draws[draws.length - 1]).toBe(null);
+    expect(first).not.toBe(null);
+    expect(r.fake.deleted('framebuffer')).not.toContain(first);
   });
 });
 

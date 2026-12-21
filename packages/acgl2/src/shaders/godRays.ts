@@ -3,7 +3,7 @@
  * with the sky depth as the occlusion test instead of a second scene draw). Three fullscreen passes, all on `POST_VERTEX`:
  *
  *   MASK  (quarter size)  where the scene depth is the far plane (nothing drawn there: the sky does not write depth), times a radial window around the sun's screen position. The depth is
- *                         read at four full-size texels per quarter-size pixel, so a thin trunk or a branch keeps its share of the mask instead of aliasing in and out.
+ *                         read at four full-size texels per quarter-size pixel, one at each corner of its 4 x 4 footprint, so a thin trunk or a branch keeps its share of the mask instead of aliasing in and out.
  *   BLUR  (quarter size)  a radial blur of the mask toward the sun, GODRAYS_TAPS taps with a per-tap decay and a per-pixel start jitter (turns the stepping of 40 taps over a long ray into fine
  *                         grain the upsample hides). Normalised, so a pixel whose whole ray is unoccluded sky near the sun reads the mask's own value.
  *   COMPOSITE (full size) the input colour plus the rays, tinted by the sun's colour times the strength. The rays over the SKY are scaled down (GODRAYS_SKY_SHARE): shafts are what the occluders
@@ -41,10 +41,11 @@ void main() {
   ivec2 dim = textureSize( u_depth, 0 );
   ivec2 p = ivec2( uv * vec2( dim ) );
   ivec2 hi = dim - ivec2( 1 );
-  float sky = 0.25 * ( step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2( -1, -1 ), ivec2( 0 ), hi ), 0 ).r )
-                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2(  0, -1 ), ivec2( 0 ), hi ), 0 ).r )
-                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2( -1,  0 ), ivec2( 0 ), hi ), 0 ).r )
-                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p,                  ivec2( 0 ), hi ), 0 ).r ) );
+  // p is the middle of this quarter-size pixel's 4 x 4 full-size footprint (columns 4q..4q+3 are p-2..p+1): the four taps stand at its corners, spread over the footprint (not a contiguous 2 x 2).
+  float sky = 0.25 * ( step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2( -2, -2 ), ivec2( 0 ), hi ), 0 ).r )
+                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2(  1, -2 ), ivec2( 0 ), hi ), 0 ).r )
+                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2( -2,  1 ), ivec2( 0 ), hi ), 0 ).r )
+                     + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2(  1,  1 ), ivec2( 0 ), hi ), 0 ).r ) );
   float d = length( ( uv - u_sun.xy ) * vec2( u_sun.z, 1.0 ) );
   float w = 1.0 - clamp( d / WINDOW, 0.0, 1.0 );
   o_color = vec4( sky * w * w, 0.0, 0.0, 1.0 );
