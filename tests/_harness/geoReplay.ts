@@ -220,6 +220,8 @@ export interface CaseDef {
   minBaselinePoints?: number;
   /** ...and at most this many (the measured truth pinned from above too). */
   maxBaselinePoints?: number;
+  /** Today's search finds a route here (not 'none'). */
+  baselineFound?: boolean;
   /** The M1 ruling: the candidate may return null here (the walker falls back to the grid search); a route it does return must pass every leg. */
   nullOk?: boolean;
 }

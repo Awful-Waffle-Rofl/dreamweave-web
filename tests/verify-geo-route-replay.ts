@@ -53,7 +53,7 @@ const CASES: CaseDef[] = [
     world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
     start: { x: 42887.2, y: 18584.8, z: 16.7 }, goal: { x: 42903.2, y: 18642.0, z: 18.0 }, goalZ: 18.0,
     // With the landblock seam crossed (the probe reads the destination's world) the baseline finds it, slowly: about 2173 points, not a flood.
-    expectFlood: false, minBaselinePoints: 1500, maxBaselinePoints: 4346,
+    expectFlood: false, minBaselinePoints: 1500, maxBaselinePoints: 3000, baselineFound: true,
   },
   {
     id: 'castle11', geomBlock: 0xdf61, title: 'Castle run 11: the ramp corner the walker cut',
@@ -136,7 +136,8 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
     it(`${c.id}: today's search needs ${c.minBaselinePoints} to ${c.maxBaselinePoints ?? 'any number of'} points`, () => {
       const b = reports.get(c.id)!.baseline;
       expect(b.expanded, `${c.id}: ${b.status} after ${b.expanded} points`).toBeGreaterThanOrEqual(c.minBaselinePoints!);
-      // The measured truth also has a ceiling (2x the measured 2173): a baseline that floods again is a change to see.
+      // The measured truth also has a ceiling (3000, over the measured 2173; the search caps at 4000 so a re-flood ends at 4001 or none) and, where set, a found verdict.
+      if (c.baselineFound) expect(b.status, `${c.id}: baseline ${b.status}`).toBe('found');
       if (c.maxBaselinePoints) expect(b.expanded, `${c.id}: ${b.status} after ${b.expanded} points`).toBeLessThanOrEqual(c.maxBaselinePoints);
     });
   }
