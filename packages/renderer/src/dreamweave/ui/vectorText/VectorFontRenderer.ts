@@ -1,0 +1,306 @@
+/**
+ * Sharp text, part 3: draw the dat bitmap fonts' text with real fonts at devicePixelRatio.
+ *
+ * ACFontRenderer lays text out from the dat's per-glyph metrics and blits glyph bitmaps at one backing pixel
+ * per CSS pixel, so browser zoom blurs it. This subclass keeps ALL of that layout and changes only how pixels
+ * are made:
+ *
+ *  - INVARIANT: layout and metric methods (layoutText, measureText, wrapText, wrapLines, layoutWrappedRuns,
+ *    getChar, lineHeight, outlinePadding ...) are never overridden, so a string wraps, centres and hit-tests
+ *    exactly as in retail. Each glyph is drawn with fillText at the pen position the dat layout gives it.
+ *  - Canvases are made with a backing store of ceil(css * dpr) per axis, stamped with their CSS size
+ *    (canvasCss.ts) and sized in CSS px by style.
+ *  - A canvas this renderer produced is remembered (weakly) with a replay of the call that made it. When the
+ *    device pixel ratio changes, or the bundled faces finish loading, every still-attached canvas is drawn again
+ *    IN PLACE (same element), and the onHeal listeners fire so label and chat paths repaint.
+ *  - Until the faces have loaded, or for a font with no known family, text takes the bitmap path unchanged.
+ *
+ * Nothing constructs this yet: makeFontRenderer.ts is the factory a later change calls.
+ */
+import type { ACFont } from '@ac/dat-parser/file-types/ACFont.js';
+import { ACFontRenderer, type TextLayout, type WrappedRun, type WrappedRunsLayout } from '../../../ui/ACFontRenderer.js';
+import { DW_CSS_H, DW_CSS_W } from './canvasCss.js';
+import { browserVectorTextEnv, type VectorTextEnv } from './env.js';
+import { FAMILY_CSS_STACK, familyForFont, type VectorFamily } from './faces.js';
+
+/** Marks a canvas this renderer sized to devicePixelRatio (`data-dw-vtext`). */
+export const DW_VTEXT = 'dwVtext';
+
+/**
+ * The text the font size is calibrated on: every letter of both cases and the digits, once each, no spaces
+ * (a space's advance is a dat convention more than a face's). A glyph the dat font lacks is left out of BOTH sums.
+ */
+export const CALIBRATION_SAMPLE = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+
+/** The font size the native advances are measured at: large, so hinting at small sizes cannot skew them. */
+export const CALIBRATION_PX = 100;
+
+/**
+ * The CSS font size (px) at which the browser face draws `CALIBRATION_SAMPLE` as wide as the dat font does:
+ * the browser's advance scales linearly with size, so size = 100 * datSum / nativeSum. 0 when either sum is not
+ * positive (nothing to calibrate on).
+ */
+export function calibratePx(datAdvanceSum: number, nativeAdvanceSumAt100px: number): number {
+  if (!(datAdvanceSum > 0) || !(nativeAdvanceSumAt100px > 0)) return 0;
+  const px = (CALIBRATION_PX * datAdvanceSum) / nativeAdvanceSumAt100px;
+  return Number.isFinite(px) ? px : 0;
+}
+
+/** Everything a vector draw of this font needs, fixed once the faces are ready. */
+interface Plan {
+  family: VectorFamily;
+  /** CSS font shorthand, e.g. `11.6px 'Palatino Linotype', 'DW Pagella', serif`. */
+  cssFont: string;
+}
+
+/** Whether a glyph is drawn at all (the dat has an advance for a space; nothing is inked). */
+const isInked = (code: number): boolean => code > 32 && code !== 0xa0;
+
+/** One glyph to draw: its character and where its advance cell starts. */
+interface Drawn { ch: string; pen: number }
+
+type Replay = (canvas: HTMLCanvasElement) => void;
+
+export class VectorFontRenderer extends ACFontRenderer {
+  private readonly dat: ACFont;
+  private readonly env: VectorTextEnv;
+  private readonly family: VectorFamily | null;
+  private plan_: Plan | null = null;
+  /** The calibration ran (after the faces settled): a failed one is not retried on every draw. */
+  private planTried = false;
+  /** The canvas the next createTextCanvas redraws in place instead of making a new one (set only during a replay). */
+  private reuse: HTMLCanvasElement | null = null;
+  private tracked: WeakRef<HTMLCanvasElement>[] = [];
+  private readonly replays = new WeakMap<HTMLCanvasElement, Replay>();
+  private sweepAt = 64;
+  private readonly unwatch: Array<() => void> = [];
+
+  constructor(font: ACFont, env: VectorTextEnv = browserVectorTextEnv()) {
+    super(font);
+    this.dat = font;
+    this.env = env;
+    this.family = familyForFont(font.id, font);
+    if (this.family) {
+      // Weak, so a renderer nobody holds can go; the env (one per page) outlives every renderer.
+      const self = new WeakRef(this);
+      const offs: Array<() => void> = [];
+      const guard = (run: (r: VectorFontRenderer) => void) => (): void => {
+        const r = self.deref();
+        if (r) run(r); else for (const off of offs) off();
+      };
+      offs.push(env.watchDpr(guard((r) => r.redrawAll())));
+      offs.push(env.watchFaces(guard((r) => r.redrawAll())));
+      this.unwatch.push(...offs);
+    }
+  }
+
+  /** Stop listening for dpr and face changes (a renderer that is dropped does this on its own when collected). */
+  dispose(): void {
+    for (const off of this.unwatch) off();
+    this.unwatch.length = 0;
+  }
+
+  /** The vector family this font draws with, or null when its DID and character count name none (bitmap only). */
+  get vectorFamily(): VectorFamily | null { return this.family; }
+
+  /** True when text drawn now takes the vector path (known family, faces settled, calibration possible). */
+  get vectorActive(): boolean { return this.plan() !== null; }
+
+  /**
+   * The calibrated plan, or null while the vector path is not available. Built once, after the faces settle: before
+   * that a measure would read a stand-in face, so nothing is cached and the bitmap path draws.
+   */
+  private plan(): Plan | null {
+    if (this.plan_) return this.plan_;
+    if (!this.family || this.planTried || !this.env.facesReady()) return null;
+    this.planTried = true;
+    const stack = FAMILY_CSS_STACK[this.family];
+    let dat = 0;
+    let native = 0;
+    for (const ch of CALIBRATION_SAMPLE) {
+      if (!this.getChar(ch.charCodeAt(0))) continue;
+      dat += this.measureText(ch);
+      native += this.env.nativeAdvance(`${CALIBRATION_PX}px ${stack}`, ch);
+    }
+    const px = calibratePx(dat, native);
+    if (px <= 0) return null;
+    this.plan_ = { family: this.family, cssFont: `${px}px ${stack}` };
+    return this.plan_;
+  }
+
+  /** Vector text needs no glyph sheet, so a font whose sheet is blank or still loading draws anyway. */
+  override get isReady(): boolean {
+    return this.plan() !== null || super.isReady;
+  }
+
+  /** There are no tint sheets to warm on the vector path. */
+  override prewarmTint(color: string, outlineColor: string | undefined, limit: number): number {
+    return this.plan() ? 0 : super.prewarmTint(color, outlineColor, limit);
+  }
+
+  /**
+   * The canvas for `cssW` x `cssH` layout units at `scale`. On the vector path its backing store is
+   * ceil(css * dpr) per axis and its transform maps CSS px onto it (the ratio of the two sizes, which is dpr
+   * to within the rounding of ceil, so the glyphs fill the canvas exactly). During an in-place redraw it is the
+   * canvas being redrawn, resized and cleared, with its element, listeners and other style kept.
+   */
+  protected override createTextCanvas(cssW: number, cssH: number, scale: number): HTMLCanvasElement {
+    const reuse = this.reuse;
+    this.reuse = null;
+    const cw = Math.max(1, Math.ceil(cssW * scale));
+    const ch = Math.max(1, Math.ceil(cssH * scale));
+    if (!this.plan()) {
+      if (!reuse) return super.createTextCanvas(cssW, cssH, scale);
+      reuse.width = cw;
+      reuse.height = ch;
+      delete reuse.dataset[DW_CSS_W];
+      delete reuse.dataset[DW_CSS_H];
+      delete reuse.dataset[DW_VTEXT];
+      reuse.style.width = '';
+      reuse.style.height = '';
+      return reuse;
+    }
+    const dpr = this.env.dpr();
+    const canvas = reuse ?? this.env.createCanvas();
+    const bw = Math.max(1, Math.ceil(cw * dpr));
+    const bh = Math.max(1, Math.ceil(ch * dpr));
+    canvas.width = bw;   // also clears the bitmap and resets the context's transform
+    canvas.height = bh;
+    canvas.dataset[DW_CSS_W] = String(cw);
+    canvas.dataset[DW_CSS_H] = String(ch);
+    canvas.dataset[DW_VTEXT] = '1';
+    canvas.style.width = `${cw}px`;
+    canvas.style.height = `${ch}px`;
+    canvas.getContext('2d')?.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
+    return canvas;
+  }
+
+  /**
+   * Draw `text` at (x, y) with the browser face. The glyph pen positions are the dat layout's
+   * (`glyph.x - horizontalOffsetBefore` is where a glyph's advance cell starts), the baseline is the dat's
+   * `baselineOffset` below the line top, and the face is sized so its advances match the dat's.
+   */
+  override renderToCanvas(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    y: number,
+    color?: string,
+    outlineColor?: string,
+  ): TextLayout {
+    const plan = this.plan();
+    if (!plan) return super.renderToCanvas(ctx, text, x, y, color, outlineColor);
+    const layout = this.layoutText(text);
+    const inked: Drawn[] = layout.glyphs
+      .filter((g) => isInked(g.charDesc.unicode))
+      .map((g) => ({ ch: String.fromCharCode(g.charDesc.unicode), pen: x + g.x - g.charDesc.horizontalOffsetBefore }));
+    if (inked.length === 0) return layout;
+
+    const baseline = y + this.dat.baselineOffset;
+    ctx.save();
+    try {
+      ctx.font = plan.cssFont;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+      if (outlineColor) this.drawOutline(ctx, inked, baseline, outlineColor);
+      ctx.fillStyle = color || '#ffffff';
+      for (const g of inked) ctx.fillText(g.ch, g.pen, baseline);
+    } finally {
+      ctx.restore();
+    }
+    return layout;
+  }
+
+  /**
+   * The outline pass, under the text. A font with a halo surface (border pixels) gets a soft shadow in the outline
+   * colour reaching its border pixels; a font without one gets a stroke that reaches 1 CSS px past the glyph (the
+   * bitmap path's 8-neighbour ring reaches the same).
+   */
+  private drawOutline(ctx: CanvasRenderingContext2D, glyphs: ReadonlyArray<Drawn>, baseline: number, outlineColor: string): void {
+    const border = Math.max(this.dat.numHorizontalBorderPixels, this.dat.numVerticalBorderPixels);
+    if (this.dat.backgroundSurfaceDataId && border > 0) {
+      // Canvas shadows are not transformed (HTML spec: shadowBlur and shadowOffset ignore the CTM), so the blur
+      // is given in device px: border CSS px times the transform's scale.
+      const k = ctx.getTransform?.().a ?? 1;
+      ctx.shadowColor = outlineColor;
+      ctx.shadowBlur = border * k;
+      ctx.fillStyle = outlineColor;
+      // Two passes: one pass of a thin glyph's shadow is too faint to read as the retail halo.
+      for (let pass = 0; pass < 2; pass++) {
+        for (const g of glyphs) ctx.fillText(g.ch, g.pen, baseline);
+      }
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+    } else {
+      ctx.strokeStyle = outlineColor;
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 2;   // centred on the outline: 1 CSS px shows past the fill drawn over it
+      for (const g of glyphs) ctx.strokeText(g.ch, g.pen, baseline);
+    }
+  }
+
+  /** renderTextToCanvas, remembered so the canvas can be redrawn in place. */
+  override renderTextToCanvas(text: string, color?: string, scale = 1, outlineColor?: string): HTMLCanvasElement {
+    const canvas = super.renderTextToCanvas(text, color, scale, outlineColor);
+    this.track(canvas, (c) => {
+      this.reuse = c;
+      super.renderTextToCanvas(text, color, scale, outlineColor);
+    });
+    return canvas;
+  }
+
+  /** renderWrappedRunsToCanvasWithLayout (which every wrapped and multi-run render goes through), remembered the same way. */
+  override renderWrappedRunsToCanvasWithLayout(
+    runs: ReadonlyArray<WrappedRun>,
+    maxWidth: number,
+    scale = 1,
+    outlineColor?: string,
+    hJustify: number = 2,
+  ): { canvas: HTMLCanvasElement; layout: WrappedRunsLayout } {
+    const out = super.renderWrappedRunsToCanvasWithLayout(runs, maxWidth, scale, outlineColor, hJustify);
+    const kept = runs.map((r) => ({ ...r }));
+    this.track(out.canvas, (c) => {
+      this.reuse = c;
+      super.renderWrappedRunsToCanvasWithLayout(kept, maxWidth, scale, outlineColor, hJustify);
+    });
+    return out;
+  }
+
+  private track(canvas: HTMLCanvasElement, replay: Replay): void {
+    if (!this.replays.has(canvas)) {
+      this.tracked.push(new WeakRef(canvas));
+      if (this.tracked.length > this.sweepAt) {
+        this.tracked = this.tracked.filter((r) => r.deref() !== undefined);
+        this.sweepAt = Math.max(64, this.tracked.length * 2);
+      }
+    }
+    this.replays.set(canvas, replay);
+  }
+
+  /** How many canvases are remembered for a redraw (collected ones are only counted out when swept). */
+  get trackedCanvasCount(): number { return this.tracked.filter((r) => r.deref() !== undefined).length; }
+
+  /**
+   * Draw every remembered canvas that is still attached again, in place; forget the collected and the detached;
+   * then tell the onHeal listeners so label and chat paths that built their own pictures repaint.
+   */
+  redrawAll(): void {
+    const before = this.tracked;
+    this.tracked = [];
+    for (const ref of before) {
+      const canvas = ref.deref();
+      if (!canvas || !canvas.isConnected) continue;
+      const replay = this.replays.get(canvas);
+      if (!replay) continue;
+      this.tracked.push(ref);
+      try {
+        replay(canvas);
+      } catch (e) {
+        console.warn('[AC] vector text redraw failed:', e);
+      } finally {
+        this.reuse = null;
+      }
+    }
+    this.fireHeal();
+  }
+}
