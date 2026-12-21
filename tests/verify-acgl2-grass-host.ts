@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_STYLES, grassInputForStyle } from '@ac/acgl2/grass/contract.js';
 
 /** The shipped look's input at `timeSec` (the default style's table row). */
-const shipped = (timeSec: number): object => grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec });
+const shipped = (timeSec: number): object => ({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec }), receiveShadow: false }); // the `shadows` effect is not in these frames: the receiver is not asked for
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';

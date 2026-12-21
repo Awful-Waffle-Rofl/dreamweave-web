@@ -37,10 +37,11 @@ export class GrassHost {
   frame(ctx: Pick<GfxFrameContext, 'effects'>, active: GfxPreset): void {
     this.record.eligible = grassPresetEligible(active);
     this.record.effect = ctx.effects.grass === true;
+    this.record.shadows = ctx.effects.shadows === true;
   }
 
   /** The frame hook's `after`: the frame is spent. */
-  endFrame(): void { this.record.eligible = false; this.record.effect = false; }
+  endFrame(): void { this.record.eligible = false; this.record.effect = false; this.record.shadows = false; }
 
   /** Whether grass is on in the frame last written, for this knob. */
   on(knob: GrassKnob): boolean {
@@ -52,12 +53,13 @@ export class GrassHost {
    * `FrameInput.grass` for this frame: the reused input (density from a numeric knob, `timeSec` the foliage sway's clock), or null. `style` is the DEV look selector (`?acgl2grassstyle`, `knobs.grassStyle`):
    * null (or not a whole number) = the shipped look, GRASS_DEFAULT_STYLE; a number fills the tunables from that style's table entry (`grassInputForStyle`). A numeric grass knob still overrides the density.
    */
-  input(knob: GrassKnob, timeSec: number, style: number | null = null): GrassInput | null {
+  input(knob: GrassKnob, timeSec: number, style: number | null = null, shadowKnob: boolean | null = null): GrassInput | null {
     if (!this.on(knob)) return null;
     const g = this.in;
     grassInputForStyle(style === null || !Number.isInteger(style) ? GRASS_DEFAULT_STYLE : style, g);
     if (typeof knob === 'number') g.density = knob;
     g.timeSec = timeSec;
+    g.receiveShadow = shadowKnob ?? this.record.shadows; // the sun shadow: on with the `shadows` effect (High), or as the `?acgl2grassshadow` knob forces
     return g;
   }
 }

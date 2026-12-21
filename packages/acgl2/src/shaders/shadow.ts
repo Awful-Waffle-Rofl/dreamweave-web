@@ -79,3 +79,43 @@ vec3 shadedLight(vec3 light) {
   return max(light - v_sunShare * (1.0 - f), vec3(0.0));
 }
 `;
+
+/**
+ * Vertex-stage receiver for the passive grass (`grass`, `grassBlade`, `grassCard`, `grassShell`; grass/contract.ts GrassInput.receiveShadow): ONE hardware-compare tap per vertex, taken at the
+ * blade's ROOT (the ground under it, moved `u_shA.z` metres along the ground normal toward the sun exactly as the `land` receiver does), so the whole blade carries one shadow factor and a blade in
+ * the shade of a caster matches the shadowed ground beneath it. Every vertex of one blade computes the same coordinate and taps the same texel (the draw has no index buffer, so there is no
+ * sharing to be had): the cost is one coherent tap per vertex. The tap is the `land` one: `sampler2DShadow` on the LINEAR compare sampler object, a 2x2 hardware PCF (one fetch, softer than a single
+ * tap, no extra cost), so a blade's factor steps from 0 to 1 over about one map texel at a shadow edge.
+ *
+ * `u_shA.x` < 0.5 (shadows off this frame, or an indoor frame: ShadowPass writes the off state) returns 1 before any matrix or fetch: a uniform branch, no divergence. The pieces are split so tests
+ * run the arithmetic on known inputs (`grassShadowCoord`, `grassShadowFactor`, `grassShadowLight`) and only the one `texture` call needs a GL context.
+ *
+ * `grassShadowLight` is `shadedLight` of the land fragment (`max(light - sunShare * (1 - f), 0)`) with the sun share computed at the blade's own light normal `n`, so a fully shadowed blade
+ * keeps exactly its ambient (and hemisphere) term and nothing else, like the ground under it.
+ */
+export const GLSL_SHADOW_RECEIVE_GRASS = `precision highp sampler2DShadow;
+uniform mat4 u_shMat;
+uniform vec4 u_shA;
+uniform vec3 u_shSun;
+uniform sampler2DShadow u_shMap;
+// xyz = the map coordinate (depth bias applied) of the camera-relative ground point \`rel\` with ground normal \`n\`; w = 1 inside the map, 0 outside it.
+vec4 grassShadowCoord(vec3 rel, vec3 n) {
+  vec3 nn = dot(n, u_shSun) >= 0.0 ? n : -n;
+  vec3 c = (u_shMat * vec4(rel + nn * u_shA.z, 1.0)).xyz;
+  c.z -= u_shA.w;
+  bool inside = !(any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0))));
+  return vec4(c, inside ? 1.0 : 0.0);
+}
+// The lit fraction after the tap \`t\` (1 lit, 0 shadowed) and the strength: 1 = no shadow.
+float grassShadowFactor(float t, float strength) { return mix(1.0, t, strength); }
+// The blade's light with the sun share removed by the shadow: the land's shadedLight at light normal \`n\`.
+vec3 grassShadowLight(vec3 light, vec3 n, float f) {
+  return max(light - u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * (1.0 - f), vec3(0.0));
+}
+float grassShadowVis(vec3 rel, vec3 n) {
+  if (u_shA.x < 0.5) return 1.0;
+  vec4 c = grassShadowCoord(rel, n);
+  if (c.w < 0.5) return 1.0;
+  return grassShadowFactor(texture(u_shMap, c.xyz), u_shA.y);
+}
+`;

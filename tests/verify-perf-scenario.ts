@@ -59,7 +59,9 @@ const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-
 const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
 /** The Holtburg census spot turned to face closed doors (W3, 2026-12-19): the A/B of doorway.doorclose.off needs closed doors in view (eastham-square has none that shut anything). */
 const DOOR_CLOSE = ['a9b4-census-doorsview'];
-const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+/** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */
+const GRASS_SHADE = ['grass-eastham-shade'];
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...GRASS_SHADE, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -108,7 +110,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('sky-sun'), ...loadSet('god-rays'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('sky-sun'), ...loadSet('god-rays'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass'), ...loadSet('grass-shadow')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -319,8 +321,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // eighteen sets (thirty-two in all; the milestone, grass, door-close, sky-sun and god-rays sets were added last): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, sky-sun, god-rays, water, crowd-presets, owner-bugs, door-close and dungeon-east)
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(32);
+    // eighteen sets (thirty-three in all; the milestone, grass, grass-shadow, door-close, sky-sun and god-rays sets were added last): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, sky-sun, god-rays, water, crowd-presets, owner-bugs, door-close and dungeon-east)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(33);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

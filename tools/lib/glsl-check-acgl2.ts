@@ -18,6 +18,8 @@ export function acgl2Programs(): GlslProgram[] {
     // landWater2 (Enhanced water level 2, E12) likewise: its own ProgramSet, so a compile error would only show as the level 1 water.
     // grass (Enhanced passive grass PoC) likewise: its own ProgramSet, so a compile error would only show as no grass (and one console.warn).
     for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+    // the grass programs WITH the sun-shadow receiver (GrassInput.receiveShadow): a vertex-stage sampler2DShadow tap; a compile error would only show as no grass on High
+    for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push({ name: `acgl2/${v.id}/${s.name}+receive`, vertex: s.vertex, fragment: s.fragment });
   }
   return out;
 }

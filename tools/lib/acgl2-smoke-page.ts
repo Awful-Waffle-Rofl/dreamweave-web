@@ -24,6 +24,11 @@ import { gradientSphere } from '../../packages/world-geom/src/records/skyGradien
 import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/detailMirror.js';
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
+import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
+import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
+import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
+import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
+import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
 
@@ -535,6 +540,88 @@ function main(): unknown {
     results.push({ name: 'shadow: a ground pixel behind the occluder is darker than one beside it (receiver on)', samples: [{ name: 'px', x: sx, y: sy, got: inShadow, want: litBeside, ok: darker }], ok: darker, note: `shadowed ${inShadow} lit ${litBeside}` });
     results.push({ name: 'shadow: the pixel beside the occluder is the receiver-off pixel (only the shadowed one changes)', samples: [], ok: near(litBeside, offBeside), note: `${litBeside} vs ${offBeside}` });
     results.push({ name: 'shadow: control - with the receiver off the pixel behind the occluder is as lit as the one beside it', samples: [], ok: near(offBehind, offBeside), note: `${offBehind} vs ${offBeside}` });
+  }
+
+  // 8b2. Sun shadows on the passive grass, on the real GL: the grass program built WITH the vertex-stage receiver (one shadow-map tap at each blade's root) against the same program built without it.
+  //      A flat grassland block, a side-on orthographic view of a 2 m x 2 m patch (cam 0.5 m above the ground, 1600 blades), the sun overhead. The shadow map is filled without any caster draw: cleared to
+  //      depth 1 (everything lit) and its WEST half (x < the camera) scissor-cleared to depth 0 (a caster above everything there). Frames: R0 the receiver-less program (the parent's source), then the
+  //      receiver program with the shadow off (must equal R0 byte for byte), with the map fully lit (must equal R0), and with the west half shadowed (the east half must still equal R0; the west half's
+  //      blades darker), plus the control that a shadowed map with the receiver OFF changes nothing.
+  {
+    const BX = 100, BY = 100, CAMY = 20.5;
+    const cam = [BX * 192 + 96, CAMY, BY * 192 + 96];
+    const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) }; // raw 10 * 2 m = 20 m, terrain type 1 (Grassland), no road bits
+    const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; enterWorld(): void; leave(): void; beginFrame(): void; setReceiver(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null, cam: ArrayLike<number>): void } }).shadowPass;
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    const build = (receive: boolean, progs: GrassStyleProgram[]): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
+      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, receive));
+      const fail = set.finish(); // blocks on the link
+      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); } });
+      return { set, pass, fail };
+    };
+    const made = shp.ensureMap(256);
+    const dfb = shp.mapFramebuffer!;
+    const fillMap = (westShadowed: boolean): void => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dfb); gl.viewport(0, 0, 256, 256);
+      gl.disable(gl.SCISSOR_TEST); gl.depthMask(true); gl.clearDepth(1); gl.clear(gl.DEPTH_BUFFER_BIT);
+      if (westShadowed) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 128, 256); gl.clearDepth(0); gl.clear(gl.DEPTH_BUFFER_BIT); gl.disable(gl.SCISSOR_TEST); }
+    };
+    // world -> map [0,1]^3: x' = x / 64 + 0.5, y' = z / 64 + 0.5 (world z is north), depth = 0.5 - (y - camY) / 64 (the sun above: larger depth is farther from it); f64, column-major
+    const map = new Float64Array([1 / 64, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 64, 0, 0, 0.5 - cam[0] / 64, 0.5 - cam[2] / 64, 0.5 + CAMY / 64, 1]);
+    // shells are a layer of the ground itself (their height is a few cm): looked at from above (x east to screen x, z north to screen y, height to depth), the other looks side-on
+    const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1]; // half scale: a 4 m window, 16 px a metre, so a shell's 1 m ground quads are 16 px wide
+    const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
+    const render = (p: { set: ProgramSet; pass: GrassPass }, receiver: boolean, shadowed: boolean | null, input: ReturnType<typeof grassInputForStyle>, isRecv: boolean): Uint8Array => {
+      if (shadowed !== null) fillMap(shadowed);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+      a.invalidateGlState(); a.cache.resetFrame();
+      e.frame({ ...scene, view: input.style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam); // the camera POSITION is the real one: the receiver adds it back to camera-relative positions (ShadowPass.setReceiver)
+      shp.beginFrame();
+      shp.setReceiver(receiver ? { map, sun: [0.3, 0.9, 0.3], strength: 1, offset: 0, bias: 0.002 } : null, cam); // the pass's own entry: the core's setShadowReceiver reads the camera of a beginFrame this smoke never runs
+      p.pass.stage(input, cam, src);
+      const spans = isRecv;
+      if (spans) shp.enterWorld();
+      try { p.pass.draw(0); } finally { if (spans) shp.leave(); }
+      e.err(`grass shadow: draw (${isRecv ? 'receiver program' : 'plain program'}, receiver ${receiver ? 'on' : 'off'}, map ${shadowed === null ? 'kept' : shadowed ? 'west shadowed' : 'lit'})`);
+      const b = new Uint8Array(W * H * 4);
+      gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+      return b;
+    };
+    const lum = (b: Uint8Array, x0: number, x1: number): { n: number; mean: number } => {
+      let n = 0, sum = 0;
+      for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; const l = b[i] + b[i + 1] + b[i + 2]; if (l > 0) { n++; sum += l; } }
+      return { n, mean: n ? sum / n : 0 };
+    };
+    const sameCols = (x: Uint8Array, y: Uint8Array, x0: number, x1: number): boolean => { for (let r = 0; r < H; r++) for (let c = x0; c < x1; c++) for (let k = 0; k < 4; k++) if (x[(r * W + c) * 4 + k] !== y[(r * W + c) * 4 + k]) return false; return true; };
+    // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, the shipped look) and shells (6)
+    for (const style of [0, 1, 5, 6]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      const progs = grassProgramsNeeded(input);
+      const plain = build(false, progs), recv = build(true, progs);
+      const tag = `style ${style} (${progs.join('+')})`;
+      // a shell's shadow is taken at the corners of its ground quads and interpolated across each, so the unshadowed side starts one quad's width past the edge of the shadow; a blade's, at its own root
+      const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2 : 40;
+      const linked = made && plain.fail === null && recv.fail === null;
+      results.push({ name: `grass shadow ${tag}: both grass programs (without and with the vertex-stage receiver) link on this driver, and the map exists`, samples: [], ok: linked, note: `plain ${plain.fail ?? 'ok'}, receiver ${recv.fail ?? 'ok'}` });
+      if (linked) {
+        const r0 = render(plain, false, true, input, false); // the receiver-less program: what the grass was before (the map contents are irrelevant to it)
+        const covered = lum(r0, 0, W);
+        const offF = render(recv, false, true, input, true); // receiver program, shadow OFF this frame (the map west half IS shadowed: nothing may read it)
+        const litF = render(recv, true, false, input, true);
+        const shF = render(recv, true, true, input, true);
+        const west0 = lum(r0, 0, 25), westS = lum(shF, 0, 25), east0 = lum(r0, eastFrom, W), eastS = lum(shF, eastFrom, W);
+        results.push({ name: `grass shadow ${tag}: control - the scene draws blades (a frame of nothing would pass every identity check below)`, samples: [], ok: covered.n > 200 && west0.n > 50 && east0.n > 50, note: `${covered.n} blade pixels, ${west0.n} west, ${east0.n} east` });
+        results.push({ name: `grass shadow ${tag}: shadows off - the receiver program is byte-identical to the receiver-less one, though the map holds a shadow`, samples: [], ok: eq(offF, r0) });
+        results.push({ name: `grass shadow ${tag}: shadows on, nothing shadowed - the receiver program is byte-identical to the receiver-less one (a lit blade keeps its colour)`, samples: [], ok: eq(litF, r0) });
+        results.push({ name: `grass shadow ${tag}: the unshadowed (east) half of a half-shadowed map is byte-identical to the receiver-less frame`, samples: [], ok: sameCols(shF, r0, eastFrom, W) && east0.n === eastS.n });
+        const dark = westS.mean < west0.mean * 0.85 && westS.n === west0.n;
+        results.push({ name: `grass shadow ${tag}: a blade under a caster is darker than the same blade unshadowed`, samples: [], ok: dark, note: `west blades mean ${west0.mean.toFixed(1)} -> ${westS.mean.toFixed(1)} (${westS.n} px)` });
+      }
+      plain.pass.dispose(); recv.pass.dispose(); plain.set.dispose(); recv.set.dispose();
+    }
   }
 
   // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any

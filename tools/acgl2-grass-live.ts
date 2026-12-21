@@ -20,6 +20,8 @@
  * style, in 4 interleaved chunks with OFF; 0 skips): the rAF interval and acgl2's own frame ms over consecutive live frames. NOT the paired A/B of tools/gfx-ab.ts: one page, one machine, a software
  * rasteriser, whatever else the sim runs. Each ON shot waits until the books report the style drawing (the styled programs compile on first use) and records the soft-edge resolve it got
  * (`a2c` when the frame target is multisampled, else `dither`) and the target's sample count.
+ * `--receiver`: the before/after of the grass sun-shadow receiver (GrassInput.receiveShadow): arms off, on (grass on, `knobs.grassShadow` false: compiled WITHOUT the receiver), after (grass on, the knob true: WITH it) and off2,
+ * shadows on in every arm (the scenario's High preset); the log line gives the share of pixels that differ between `on` and `after`.
  * Writes <out>/<scene>-<time>-<off|on|off2>.png (with --styles: off, s<n>, off2) and <out>/grass-live.json. Exit: 0 every shot taken, 3 the page did not load, the teleport did not arrive or there is no acgl2 / gfx contract, 2 usage.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -49,6 +51,8 @@ export function parseKnob(q: string): boolean | number {
   if (v === null || typeof v === 'boolean' && !v) throw new Error(`--knob takes acgl2grass=1 or acgl2grass=<density above 0>, got '${q.slice(0, 40)}'`);
   return v;
 }
+/** The runtime form of `?acgl2grassshadow` (null: follow the `shadows` effect): acgl2's host reads `knobs.grassShadow` every frame. */
+const RECV_JS = (v: boolean | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassShadow = ${JSON.stringify(v)}; return a.knobs.grassShadow; })()`;
 /** The runtime form of `?acgl2grassstyle=N` (null clears it): acgl2 reads `knobs.grassStyle` every frame. */
 const STYLE_JS = (v: number | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassStyle = ${JSON.stringify(v)}; return a.knobs.grassStyle; })()`;
 /** Rough cost sampler, in the page: `n` consecutive live frames after `warm`, the rAF interval (ms) and acgl2's own frame ms (CPU, handle.frameMs) of each. A promise (Playwright awaits it); gives up after 90 s. */
@@ -118,6 +122,7 @@ async function main(argv: string[]): Promise<number> {
   try { const kq = flag('knob', ''); if (kq) knob = parseKnob(kq); } catch (e) { log(`[grass] ${(e as Error).message}`); return 2; }
   let styles: number[] | null = null;
   try { const sq = flag('styles', ''); if (sq) styles = parseStyles(sq); } catch (e) { log(`[grass] ${(e as Error).message}`); return 2; }
+  const recvMode = argv.includes('--receiver'); // OFF, ON with the grass NOT receiving the sun shadow (`on`: before), ON receiving it (`after`), OFF again: the before / after of the shadow receiver, shadows on in every arm
   const costFrames = Math.max(0, Math.floor(Number(flag('cost-frames', styles ? '120' : '0'))) || 0);
   const costBudgetS = Math.max(30, Number(flag('cost-budget-s', '300')) || 300);
   const out = resolve(flag('out', 'runs-acgl2/grass'));
@@ -191,7 +196,9 @@ async function main(argv: string[]): Promise<number> {
         const png: Record<string, PNG> = {};
         const books: Record<string, unknown> = {};
         const taken: Record<string, { attempts: number; flagged: boolean; unknown: boolean }> = {};
-        const arms: Array<{ id: string; on: boolean; style: number | null }> = styles === null
+        const arms: Array<{ id: string; on: boolean; style: number | null; recv?: boolean | null }> = recvMode
+          ? [{ id: 'off', on: false, style: null, recv: null }, { id: 'on', on: true, style: null, recv: false }, { id: 'after', on: true, style: null, recv: true }, { id: 'off2', on: false, style: null, recv: null }]
+          : styles === null
           ? [{ id: 'off', on: false, style: null }, { id: 'on', on: true, style: null }, { id: 'off2', on: false, style: null }]
           : [{ id: 'off', on: false, style: null }, ...styles.map((n) => ({ id: `s${n}`, on: true, style: n })), { id: 'off2', on: false, style: null }];
         for (const arm of arms) {
@@ -201,6 +208,7 @@ async function main(argv: string[]): Promise<number> {
             const playersBefore = await page.evaluate(OTHERS_JS) as number[] | null, fxBefore = await page.evaluate(FX_JS) as FxState | null;
             const effect = await page.evaluate(SET_JS(arm.on)) as boolean;
             await page.evaluate(STYLE_JS(arm.style));
+            if (recvMode) await page.evaluate(RECV_JS(arm.recv ?? null));
             if (knob !== null) await page.evaluate(KNOB_JS(arm.on ? knob : null)); // the ON arm only; OFF and OFF2 run with no knob
             await page.waitForTimeout(6000); // the field builds over frames after the switch: give a grass-heavy view time to fill
             if (arm.style !== null) { // the styled programs compile on first use: wait (up to 60 s) for the books to say this style is drawing
@@ -224,10 +232,11 @@ async function main(argv: string[]): Promise<number> {
           png[side] = PNG.sync.read(readFileSync(file));
         }
         await page.evaluate(STYLE_JS(null));
-        const onIds = styles === null ? ['on'] : styles.map((n) => `s${n}`);
+        const onIds = recvMode ? ['on', 'after'] : styles === null ? ['on'] : styles.map((n) => `s${n}`);
+        if (recvMode) log(`[grass] ${b.name} ${t}: after (receiver) vs on (no receiver) ${(differingShare(png.on!, png.after!, 8) * 100).toFixed(3)}% of pixels differ`);
         const control = differingShare(png.off!, png.off2!);
         for (const id of onIds) {
-          const sn = styles === null ? null : Number(id.slice(1));
+          const sn = styles === null || recvMode ? null : Number(id.slice(1));
           const share = differingShare(png.off!, png[id]!, 8);
           const onBooks = (books[id] as { books?: unknown } | undefined)?.books;
           const verdict = shotVerdict(r2(share * 100), r2(control * 100), onBooks, sn === null ? 1 : expectedDraws(sn));
@@ -243,6 +252,7 @@ async function main(argv: string[]): Promise<number> {
     report.flaggedShots = flagged;
     if (flagged.length) log(`[grass] FLAGGED (still disturbed after 2 retakes, kept): ${flagged.join(', ')}`);
     await page.evaluate(SET_JS(false));
+    if (recvMode) await page.evaluate(RECV_JS(null));
     if (knob !== null) await page.evaluate(KNOB_JS(null));
   };
   try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[grass] FAILED ${redactAll((e as Error).message).slice(0, 400)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, 'grass-live.json'), JSON.stringify(report, null, 1)); }
