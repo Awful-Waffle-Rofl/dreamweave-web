@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import type { GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 import {
   GLARE_ALPHA, GLARE_ANGULAR_DIAMETER, GLARE_DISTANCE_M, GLARE_TEX_SIZE, SIN_EL_FULL, SIN_EL_NO_WARMTH, SunGlareHost, WARM_B, WARM_G,
@@ -271,7 +272,7 @@ describe('the installer and the tiers', () => {
   });
   it('registers one frame hook (before only, no state left by an after), a numeric tuning and a report; the effects listener frees the texture when the key goes off', () => {
     const { env, rec } = makeEnv();
-    const hooks: Array<{ id: string; before?: (c: unknown) => void; after?: (c: unknown) => void }> = [];
+    const hooks: GfxFrameHook[] = [];
     let listener: ((e: GfxEffects) => void) | null = null;
     const values = new Map<string, (v: number) => void>();
     const infos = new Map<string, () => unknown>();
@@ -285,11 +286,11 @@ describe('the installer and the tiers', () => {
     });
     expect(hooks.map((h) => h.id)).toEqual(['sunGlare']);
     expect(hooks[0].after).toBeUndefined();
-    hooks[0].before!({ effects: eff({ sunGlare: true }), env });
+    hooks[0].before!({ effects: eff({ sunGlare: true }), env } as never);
     expect(rec.itemCount).toBe(1);
     values.get('sunGlareSize')!(2);
     rec.begin();
-    hooks[0].before!({ effects: eff({ sunGlare: true }), env });
+    hooks[0].before!({ effects: eff({ sunGlare: true }), env } as never);
     expect(rec.items[0].sx).toBeCloseTo(2 * GLARE_DISTANCE_M * Math.tan(GLARE_ANGULAR_DIAMETER), 9);
     expect((infos.get('sunGlare')!() as { drawn: boolean }).drawn).toBe(true);
     listener!(eff({ sunGlare: true }));

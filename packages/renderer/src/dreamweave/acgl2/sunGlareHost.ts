@@ -112,7 +112,7 @@ export function makeGlareTexture(size = GLARE_TEX_SIZE): { width: number; height
         const core = Math.exp(-Math.pow(r / 0.07, 2));
         const glow = 0.55 * Math.exp(-r * 6.5);
         const halo = 0.22 * Math.exp(-r * 2.6) * streak;
-        const edge = smoothstep(1, 0.55, r); // zero at the rim
+        const edge = 1 - smoothstep(0.45, 1, r); // zero at the rim
         a = Math.min(1, core + (glow + halo) * edge);
       }
       const o = (y * size + x) * 4;
