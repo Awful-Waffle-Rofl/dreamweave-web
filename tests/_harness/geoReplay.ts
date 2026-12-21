@@ -13,6 +13,11 @@ import { planPath, straightWalk, type NavGoal, type NavPoint, type NavProbe } fr
 import { floorSearchFromY, outdoorGroundY, traceGroundAlongPath, type OutdoorGroundSources } from '../../packages/renderer/src/world/outdoorGround.js';
 import type { DungeonCollision } from '../../packages/renderer/src/world/DungeonCollision.js';
 import { buildLandblockWorld, type A9b4Blocker } from './a9b4-world.js';
+import { loadCellGraph, type CellGraph } from '../../packages/renderer/src/agent/cellPath.js';
+import { buildNavGeom, geoRoute, type NavGeom } from '../../packages/renderer/src/agent/navGeom.js';
+import { RegionDesc } from '../../packages/dat-parser/src/file-types/RegionDesc.js';
+import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
+import { DAT_PATHS, openDat } from './dat.js';
 
 /** GLOBAL metres: landblock X * 192 + local x, Y * 192 + local y. */
 export type V3 = { x: number; y: number; z: number };
@@ -30,6 +35,30 @@ export const BASELINE_OPTS = { margin: 12, maxNodes: 4000, within: 0.6 } as cons
 
 /** A closed door the probe cannot pass: a panel across y at (x, y), `halfWidth` either side of x (the mansion test's model). */
 export interface DoorCut { x: number; y: number; halfWidth: number }
+
+/** The cell graphs of a landblock (16-bit 0xBXBY) and its 3 x 3 neighbours, as tests/verify-nav-geom-dats.ts loads them. */
+export function loadGraphsAround(lb16s: readonly number[]): CellGraph[] {
+  const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+  const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) as unknown as { landDefs?: { landHeightTable?: ArrayLike<number> }; landHeightTable?: ArrayLike<number> };
+  const table = (region.landDefs?.landHeightTable ?? region.landHeightTable)!;
+  const seen = new Map<number, CellGraph>();
+  for (const lb16 of lb16s) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+    const bx = (lb16 >>> 8) + dx, by = (lb16 & 0xff) + dy;
+    if (bx < 0 || by < 0 || bx > 254 || by > 254) continue;
+    const lb = (((bx << 8) | by) << 16) >>> 0;
+    if (!seen.has(lb)) seen.set(lb, loadCellGraph(cell, portal, lb, { landHeightTable: table }));
+  }
+  return [...seen.values()];
+}
+
+/** The real planner as a CandidatePlanner: geoRoute over a NavGeom (global coordinates both ways). */
+export function geoCandidate(geom: NavGeom): CandidatePlanner {
+  return ({ start, goal, doors }) => {
+    const r = geoRoute(geom, { start, goal, doors });
+    return r ? { points: r.points, expansions: r.expansions, ms: r.ms } : null;
+  };
+}
+export { buildNavGeom };
 
 export interface WorldSpec {
   blocks: Array<{ bx: number; by: number; interiors?: boolean; blockers?: A9b4Blocker[] }>;
@@ -168,6 +197,8 @@ export interface CaseDef {
   /** The goal's floor (feet height) when known; omitted, any height counts. */
   goalZ?: number;
   doors?: ReadonlyMap<number, DoorState>;
+  /** The landblock (16-bit) whose 3 x 3 the NavGeom is built from (the castle's two are covered by 0xDF61's). */
+  geomBlock: number;
   /** Today's search should flood here (more than 3000 points, or none). */
   expectFlood: boolean;
 }
@@ -178,7 +209,7 @@ export const isFlood = (b: BaselineResult): boolean => b.status === 'none' || b.
 export interface CaseReport {
   id: string; title: string; source: string; start: V3; goal: V3; straightM: number;
   baseline: BaselineResult;
-  candidate: { stub: boolean; found: boolean; expansions: number; ms: number; legs: number; legsPassed: number; legDetail: Array<{ to: V3; ok: boolean; lengthM: number; reachedM: number }> } | null;
+  candidate: { stub: boolean; found: boolean; expansions: number; ms: number; legs: number; legsPassed: number; legDetail: Array<{ to: V3; ok: boolean; lengthM: number; reachedM: number; stoppedAt: V3 | null }>; doorCrossings: number } | null;
 }
 
 export function runCase(c: CaseDef, rw: ReplayWorld, candidate: CandidatePlanner, candidateIsStub: boolean): CaseReport {
@@ -190,9 +221,10 @@ export function runCase(c: CaseDef, rw: ReplayWorld, candidate: CandidatePlanner
     const legs = checkLegs(rw.probe, c.start, got.points, goalNav);
     cand = {
       stub: candidateIsStub, found: true, expansions: got.expansions, ms: got.ms, legs: legs.length, legsPassed: legs.filter((l) => l.ok).length,
-      legDetail: legs.map((l) => ({ to: l.to, ok: l.ok, lengthM: l.lengthM, reachedM: l.reachedM })),
+      legDetail: legs.map((l) => ({ to: l.to, ok: l.ok, lengthM: l.lengthM, reachedM: l.reachedM, stoppedAt: l.stopped ? { x: l.stopped.x, y: l.stopped.y, z: l.stopped.z } : null })),
+      doorCrossings: legs.reduce((n, l) => n + (c.world.cuts ?? []).filter((d) => (l.from.y - d.y) * (l.to.y - d.y) < 0 && Math.abs(l.from.x + ((l.to.x - l.from.x) * (d.y - l.from.y)) / (l.to.y - l.from.y) - d.x) < d.halfWidth).length, 0),
     };
-  } else cand = { stub: candidateIsStub, found: false, expansions: 0, ms: 0, legs: 0, legsPassed: 0, legDetail: [] };
+  } else cand = { stub: candidateIsStub, found: false, expansions: 0, ms: 0, legs: 0, legsPassed: 0, legDetail: [], doorCrossings: 0 };
   return { id: c.id, title: c.title, source: c.source, start: c.start, goal: c.goal, straightM: Math.hypot(c.goal.x - c.start.x, c.goal.y - c.start.y), baseline, candidate: cand };
 }
 
