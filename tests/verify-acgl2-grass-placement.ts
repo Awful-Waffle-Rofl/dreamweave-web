@@ -170,6 +170,22 @@ describe('the field hands the program the land\'s slot and cell index', () => {
     expect(g.groundCells).toBe(0);
   });
 
+  it('the books tell the three reasons for groundCells 0 apart: loadedCells 0 (no terrain in the window), groundArmed false (the knob), loaded but no slot (the world has no slot to give)', () => {
+    const src = new SlotSrc();
+    const f = new GrassField();
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect([f.loadedCells, f.groundCells, f.groundArmed]).toEqual([0, 0, true]); // nothing attached yet
+    src.put(BX, BY, block(() => 0, () => GRASSLAND << 2)); src.slots.set(BX << 8 | BY, 3); src.gen++;
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect([f.loadedCells, f.groundCells, f.groundArmed]).toEqual([64, 64, true]); // armed
+    f.setGround(false);
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect([f.loadedCells, f.groundCells, f.groundArmed]).toEqual([64, 0, false]); // the knob
+    f.setGround(true); src.slots.clear(); src.gen++;
+    f.update(camAt(GRASS_WIN_BACK), camAt(GRASS_WIN_BACK), src);
+    expect([f.loadedCells, f.groundCells, f.groundArmed]).toEqual([64, 0, true]); // loaded, armed, and still no slot
+  });
+
   it('g_cell.z is slot + 1 and g_cell.w is cellX + 8 * cellY for every cell of a loaded block; 0 for a block the source has no slot for or that is not loaded', () => {
     const src = new SlotSrc();
     src.put(BX, BY, block(() => 0, () => GRASSLAND << 2));

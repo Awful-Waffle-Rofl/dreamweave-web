@@ -388,6 +388,19 @@ describe('cleanups', () => {
     expect(r.a.grassDrawing).toBe(true);
     expect(r.a.grassStats).toBe(x);
   });
+  it('GrassPass.stats carries the field\'s ground-read books (groundCells, loadedCells, groundArmed): the console read that explains a placement that fell back to the old look', () => {
+    const s = stub();
+    Object.assign(s.field, { groundCells: 64, loadedCells: 64, groundArmed: true });
+    const { p } = pass(s);
+    p.stage(input(), [10, 99, 20], src);
+    expect(p.stats).toMatchObject({ groundCells: 64, loadedCells: 64, groundArmed: true });
+    Object.assign(s.field, { groundCells: 0, loadedCells: 9, groundArmed: false });
+    expect(p.stats).toMatchObject({ groundCells: 0, loadedCells: 9, groundArmed: false });
+    // a field that reports none (a stand-in, an older field) reads 0 / 0 / false here; the host turns an absent counter into null (verify-acgl2-host-install)
+    const bare = pass(stub()).p;
+    bare.stage(input(), [10, 99, 20], src);
+    expect(bare.stats).toMatchObject({ groundCells: 0, loadedCells: 0, groundArmed: false });
+  });
   it('UBO_BINDING_GRASS sits beside the other UBO bindings in gl/Units.ts, is the same value the contract exports, and is unique among them', () => {
     expect(Units.UBO_BINDING_GRASS).toBe(3);
     expect(UBO_BINDING_GRASS).toBe(Units.UBO_BINDING_GRASS);

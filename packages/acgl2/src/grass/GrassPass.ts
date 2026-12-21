@@ -108,11 +108,11 @@ export class GrassPass {
 
   constructor(private readonly d: GrassDeps) {}
 
-  private readonly statsOut: GrassStats = { instances: 0, draws: 0, style: 0, samples: 0, edge: 'none', rebuilds: 0, groundCells: 0 };
+  private readonly statsOut: GrassStats = { instances: 0, draws: 0, style: 0, samples: 0, edge: 'none', rebuilds: 0, groundCells: 0, loadedCells: 0, groundArmed: false };
   /** The counters (one object, refreshed in place on each read: it allocates nothing, so do not keep it across frames). */
   get stats(): GrassStats {
     const s = this.statsOut;
-    s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds; s.groundCells = this.d.field.groundCells ?? 0;
+    s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds; s.groundCells = this.d.field.groundCells ?? 0; s.loadedCells = this.d.field.loadedCells ?? 0; s.groundArmed = this.d.field.groundArmed ?? false;
     s.style = this.styleId; s.samples = this.samples; s.edge = this.edge;
     return s;
   }

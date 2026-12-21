@@ -269,6 +269,10 @@ export interface GrassFieldApi {
   readonly originVz: number;
   /** Window cells packed with a block slot in the last repack (GrassStats.groundCells). */
   readonly groundCells?: number;
+  /** Window cells (of 64) whose block has terrain loaded in the last repack (GrassStats.loadedCells). */
+  readonly loadedCells?: number;
+  /** Whether the last repack packed block slots (GrassStats.groundArmed). */
+  readonly groundArmed?: boolean;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
   /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
@@ -294,4 +298,11 @@ export interface GrassStats {
    * slot yet: the placement is then the vertex densities alone (the old look). Read it in the console: `acDebug.acgl2Info().grass.groundCells`.
    */
   groundCells: number;
+  /**
+   * Window cells (of 64) whose block has terrain loaded in the last window pack. With `groundArmed` true, `groundCells` equals this (a loaded block always has a slot); a gap, or a `groundCells` of 0 with this above 0,
+   * means the ground read is switched off or the pack never saw the slots. 0 loaded cells means the window is over blocks that have not attached yet.
+   */
+  loadedCells: number;
+  /** The last window pack carried the land's block slots (the ground knob is not off). False: the placement is the old bilinear one by request. */
+  groundArmed: boolean;
 }

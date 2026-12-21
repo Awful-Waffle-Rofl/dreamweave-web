@@ -21,6 +21,8 @@ export class GrassField implements GrassFieldApi {
   rebuilds = 0;
   /** Window cells packed with the land's block slot in the last repack. */
   groundCells = 0;
+  /** Window cells whose block has terrain loaded in the last repack. */
+  loadedCells = 0;
   private cx = NaN;
   private cz = NaN;
   private gen = NaN;
@@ -30,6 +32,9 @@ export class GrassField implements GrassFieldApi {
 
   /** Whether the window carries the land's block slots (the ground read); a change repacks at the next update. */
   setGround(on: boolean): void { this.ground = on; }
+
+  /** The last repack packed block slots (the ground knob was not off). */
+  get groundArmed(): boolean { return this.packedGround; }
 
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
     return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
@@ -46,7 +51,7 @@ export class GrassField implements GrassFieldApi {
     for (let r = 0; r < GRASS_WIN_VERTS; r++) {
       for (let c = 0; c < GRASS_WIN_VERTS; c++) this.packVertex(src, ox + c, oz + r, (c + r * GRASS_WIN_VERTS) * 4);
     }
-    this.groundCells = 0;
+    this.groundCells = 0; this.loadedCells = 0;
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) this.packCell(src, ox + c, oz + r, GRASS_CELL_OFFSET + (c + r * GRASS_WIN_CELLS) * 4);
     }
@@ -92,6 +97,7 @@ export class GrassField implements GrassFieldApi {
     const cellX = wx - bx * BV, cellY = wz - bz * BV;
     const inRange = bx >= 0 && bx <= 255 && bz >= 0 && bz <= 255;
     const loaded = inRange && src.grassTerrain(bx, bz) !== null;
+    if (loaded) this.loadedCells++;
     d[o] = inRange && computeCellSplitDir(bx, bz, cellX, cellY) ? 1 : 0;
     d[o + 1] = !loaded || src.grassBuildingCell(bx, bz, cellX, cellY) ? 1 : 0;
     // The land's slot for this block (+ 1; 0 = none) and the cell's index in it: the grass program reads the land's own cell layers by them (shaders/grassGround.ts).
