@@ -11,9 +11,10 @@ import { DungeonCollision } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
 import { landCellAt, MAX_PHYSICS_DISTANCE, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
-  remoteBodyShape, remoteCollider, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
+  remoteBodyShape, remoteCollider, remoteTransition, remoteLandingFloorZ, moverBlockedBy, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteTransitionWorld,
 } from './RemoteTransition.js';
+import { floorObjectRegistrar } from './outdoorGround.js';
 import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMovement.js';
 import {
   readyMotion, adjustMotion, applyInterpretedMotion, removeInterpretedMotion, resolveMotion,
@@ -1302,6 +1303,23 @@ export class ServerObjectManager {
    * as getBlockersNear otherwise, so the two agree on which objects count.
    */
   getFloorBlockersNear(wx: number, wz: number, range: number): CreatureBlocker[] {
+    return this.floorBlockers(wx, wz, range, (obj) => blocksLocalPlayer(obj, this.localDescFlags));
+  }
+
+  /**
+   * BUG.remote-player-slab-fall-through - {@link getFloorBlockersNear} from a remote mover's side: the objects
+   * that can be a floor to `mover` are those that stop it (moverBlockedBy, FindObjCollisions @ 0050f050 from the
+   * mover's PhysicsState and description flags, as moverObstacles tests), never the mover itself. blocksLocalPlayer
+   * is our character's view of the object and says nothing of another player's (an Ethereal mover passes a
+   * slab that is not Static; a player passes a player).
+   */
+  floorBlockersFor(mover: ServerObject, wx: number, wz: number, range: number): CreatureBlocker[] {
+    const party = { physicsState: mover.physics?.state ?? mover.physicsState, objectDescFlags: mover.objectDescFlags };
+    return this.floorBlockers(wx, wz, range, (obj) => obj !== mover && moverBlockedBy(party, obj));
+  }
+
+  /** The HasPhysicsBSP objects within `range` of render (x, z) that `accepts` (getFloorBlockersNear, floorBlockersFor). */
+  private floorBlockers(wx: number, wz: number, range: number, accepts: (obj: ServerObject) => boolean): CreatureBlocker[] {
     const result: CreatureBlocker[] = [];
     const r2 = range * range;
     for (const obj of this.objectsNear(wx, wz, range)) {
@@ -1309,12 +1327,21 @@ export class ServerObjectManager {
       if (!obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
       if (this.projectiles.has(obj.guid)) continue;
       if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
-      if (!blocksLocalPlayer(obj, this.localDescFlags)) continue;
+      if (!accepts(obj)) continue;
       const dx = obj.worldX - wx, dz = obj.worldZ - wz;
       if (dx * dx + dz * dz > r2) continue;
       result.push(this.blockerOf(obj));
     }
     return result;
+  }
+
+  /**
+   * BUG.remote-player-slab-fall-through - the registrar of the floor objects for `mover`'s ground queries
+   * (floorObjectRegistrar over floorBlockersFor), null when no object shapes are wired.
+   */
+  private floorObjectsFor(mover: ServerObject): MovementCreatureObstacles | null {
+    const physics = this.objectPhysics;
+    return physics ? floorObjectRegistrar((x, z, range) => this.floorBlockersFor(mover, x, z, range), physics) : null;
   }
 
   /**
@@ -3631,6 +3658,7 @@ export class ServerObjectManager {
       targetPosition: (id) => this.targetInfo(id)?.pos ?? null,
     };
     body.transition = (to, opts) => this.transitionFor(obj, to, opts);
+    body.landingFloor = (x, y, fromZ) => this.landingFloorFor(obj, x, y, fromZ);
     // Every position set (a blip, a snap, a teleport, any edition): objectsNear's grid lists the body there too.
     body.placed = (p) => this.noteObjectPlaced(obj, p.pos.x, p.pos.y);
     this.bindCorrections(obj);
@@ -3705,7 +3733,7 @@ export class ServerObjectManager {
       settle: (x, y) => {
         const t = remoteTransition(world, {
           shape, cell: at.cell, from: at.pos, to: { x, y }, airborne: false, edgeSlide: false,
-          slide: { slidingNormal: null }, obstacles: null, wantGround: true,
+          slide: { slidingNormal: null }, obstacles: null, wantGround: true, floorObjects: this.floorObjectsFor(obj),
         });
         if (t?.blocked) return null;
         const z = t?.groundZ ?? at.pos.z;
@@ -3750,12 +3778,26 @@ export class ServerObjectManager {
       slide: (obj.transitionSlide ??= { slidingNormal: null }),
       obstacles: this.moverObstacles(obj, me, Math.hypot(to.x - body.pos.x, to.y - body.pos.y) + shape.radius + MOVER_OBSTACLE_SLACK),
       wantGround: opts.wantGround,
+      floorObjects: opts.wantGround ? this.floorObjectsFor(obj) : null,
     });
     if (r) {
       this.transitionStats.runs++;
       if (r.blocked) this.transitionStats.blocked++;
     }
     return r;
+  }
+
+  /**
+   * BUG.remote-player-slab-fall-through - RemotePhysicsObject.landingFloor: where `obj`, falling outdoors, comes
+   * down at AC (x, y) from `fromZ`: remoteLandingFloorZ over the static world with the floor objects that stop it
+   * registered for the query. Null when it has no transition (no world, no spheres, a missile).
+   */
+  private landingFloorFor(obj: ServerObject, x: number, y: number, fromZ: number): number | null {
+    const world = this.remoteTransitionWorld;
+    const body = obj.physics;
+    if (!world || !body || !obj.transitionShape || obj.guid === this.localPlayerGuid || this.projectiles.has(obj.guid)) return null;
+    if (body.state & PhysicsState.Missile) return null;
+    return remoteLandingFloorZ(world, body.cell, x, y, fromZ, this.floorObjectsFor(obj));
   }
 
   /**
