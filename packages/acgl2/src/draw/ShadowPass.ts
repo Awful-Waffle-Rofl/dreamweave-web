@@ -42,6 +42,9 @@ const RECEIVER_PROGRAMS: readonly string[] = ['land', 'landWater', 'landWater2',
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
+/** A program's receiver uniform locations (null where it has none), and the epoch and on/off state its receiver was last written with. */
+interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null; epoch: number; on: boolean }
+
 export class ShadowPass {
   list = new Int32Array(REC_INTS * 2048);
   count = 0;
@@ -58,7 +61,8 @@ export class ShadowPass {
   private mapTex: WebGLTexture | null = null;
   private mapFb: WebGLFramebuffer | null = null;
   private mapSide = 0;
-  private locs = new Map<WebGLProgram, { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }>();
+  /** Per program: the receiver uniform locations, and the epoch (-1: never) and the on/off state its receiver was last written with. Keyed weakly, so a deleted program's record goes with it. */
+  private locs = new WeakMap<WebGLProgram, ProgramLocs>();
   private lightLoc: WebGLUniformLocation | null = null;
   private lightLocFor: WebGLProgram | null = null;
   /** V5: the lazily compiled foliage-sway set (Acgl2.swayProgramsReady), set only while the sway is the program in use: its `shadowSway` is then the caster, and its mesh variants receive. */
@@ -151,11 +155,11 @@ export class ShadowPass {
     this.cache.note(1);
   }
 
-  private locsOf(p: LinkedProgram): { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null } {
+  private locsOf(p: LinkedProgram): ProgramLocs {
     let l = this.locs.get(p.handle);
     if (!l) {
       const gl = this.gl;
-      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), sun: gl.getUniformLocation(p.handle, 'u_shSun') };
+      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
       this.locs.set(p.handle, l);
       this.cache.note(3); // the three getUniformLocation calls
     }
@@ -190,34 +194,64 @@ export class ShadowPass {
     this.waterPrograms = l1; this.water2Programs = l2; this.applied = -1;
   }
   /** The program table now hands out different programs (the inline grade's twins, or the plain ones again): the receiver uniforms must be written to whichever ones are bound next. */
-  invalidate(): void { this.applied = -1; }
+  invalidate(): void { this.applied = -1; this.epoch++; }
 
   private enter(on: boolean): void {
     this.bindUnit(on ? this.tex : null);
     const want = on ? 1 : 0;
+    this.live = true;
     if (this.applied === want) return;
     this.applied = want;
-    const gl = this.gl, a = this.recvA;
-    const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    this.epoch++; // every program armed so far holds the state of an earlier epoch: `armProgram` writes it again the next time the executor binds that program
+    // Pre-arm the programs this pass knows by name (the frame's own land and mesh variants). Any other program that samples the map (a water land program, a variant made later) is armed
+    // by `armProgram`, whatever set it came from: this list is an optimisation, not the rule.
     for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
       const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.waterPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.water2Programs?.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
-      const l = this.locsOf(p);
       this.cache.useProgram(p.handle);
-      if (l.a) gl.uniform4fv(l.a, on ? a : off);
-      if (on) {
-        if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
-        if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
-      }
-      this.cache.note(on ? 3 : 1);
+      const l = this.locsOf(p);
+      this.writeReceiver(l, on);
+      l.epoch = this.epoch;
+      l.on = on;
     }
   }
+
+  /** Write the receiver state (`on`) or the off state to the program that is bound now. A program with no `u_shA` is not a receiver: nothing is written. */
+  private writeReceiver(l: ProgramLocs, on: boolean): void {
+    const gl = this.gl;
+    if (l.a) gl.uniform4fv(l.a, on ? this.recvA : this.offA); // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    if (on) {
+      if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
+      if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
+    }
+    this.cache.note(on ? 3 : 1);
+  }
+
+  /**
+   * THE RULE for receivers: whichever program the executor binds for a draw gets this frame's receiver state before the draw, found by what the program HAS (a `u_shA` uniform), not by a name
+   * list or the set it came from. The executor calls this each time it binds a program (`Executor.programHook`, only when the pipeline or program changes), and the program is current. A program
+   * already written in this epoch (a bump of `enter` or `invalidate`: the mode, the receiver values or the program table changed) in the state it would get now (`l.on`) costs one lookup. Outside a pass
+   * (before `enter`, after `leave`) a program is armed OFF, whatever mode the pass last entered with: a draw nothing entered for must never sample a map that is no longer bound. A program that swaps into a pipeline slot
+   * later (the water land program, a link that finished mid-session, a twin) can therefore never keep the GL default `u_shA.x = 0` and silently draw unshadowed.
+   */
+  armProgram(p: LinkedProgram): void {
+    const l = this.locsOf(p), on = this.applied === 1 && this.live;
+    if (l.epoch === this.epoch && l.on === on) return;
+    l.epoch = this.epoch;
+    l.on = on;
+    if (l.a) this.writeReceiver(l, on);
+  }
+
+  /** The receiver state's generation: a program written at an older one is written again when it is next bound. */
+  private epoch = 0;
+  /** Between `enter` and `leave`: only then does `armProgram` arm a program ON (the compare sampler is bound on the shadow unit only in that span). */
+  private live = false;
 
   /** The caster program in use changed (V5: the sway set while the foliage switch is on and its variants are linked, null otherwise): `applyLight` targets it, and the receiver uniforms are sent again (a variant linked since has never had them). */
   setSwayPrograms(p: ProgramSet | null): void { this.swayPrograms = p; this.applied = -1; }
 
   /** After a pass that entered: the compare sampler must not stay on the unit, or any host texture three puts there would sample as a shadow map. */
-  leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.cache.note(1); }
+  leave(): void { this.gl.bindSampler(TEX_UNIT_SHADOW, null); this.live = false; this.cache.note(1); } // `live` is part of what armProgram compares, so a program armed ON in the pass is written OFF at its next bind outside it
 
   /**
    * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. Records go into
