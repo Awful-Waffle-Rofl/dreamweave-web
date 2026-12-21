@@ -7,7 +7,7 @@
  * its family's signature, and the UI_ChatFonts names agree with the family.
  */
 import { existsSync } from 'node:fs';
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { loadDomWindow } from './_harness/dom.js';
 import { ACFont } from '../packages/dat-parser/src/file-types/ACFont.ts';
@@ -15,6 +15,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { loadUiChatFontsMapper } from '../packages/renderer/src/ui/ChatFont.ts';
 import {
   BUNDLED_FACE_FAMILIES,
+  FACE_LOAD_TIMEOUT_MS,
   FAMILY_CSS_STACK,
   FAMILY_NUM_CHARACTERS,
   FONT_DID_FAMILY,
@@ -32,6 +33,16 @@ const SYSTEM_FIRST: Record<VectorFamily, string> = {
   arial: 'Arial',
   times: 'Times New Roman',
   gulim: 'Gulim',
+};
+
+const GENERIC: Record<VectorFamily, string> = {
+  palatino: 'serif',
+  tahoma: 'sans-serif',
+  stonehenge: 'serif',
+  courier: 'monospace',
+  arial: 'sans-serif',
+  times: 'serif',
+  gulim: 'sans-serif',
 };
 
 /** The family a UI_ChatFonts / font name implies, or null for a name that says none (Default, Default_Korean). */
@@ -94,7 +105,7 @@ describe('FAMILY_CSS_STACK', () => {
   it.each(FAMILIES)('%s: system face first, a generic family last', (family) => {
     const parts = FAMILY_CSS_STACK[family].split(',').map((s) => s.trim().replace(/^'|'$/g, ''));
     expect(parts[0]).toBe(SYSTEM_FIRST[family]);
-    expect(['serif', 'sans-serif', 'monospace']).toContain(parts[parts.length - 1]);
+    expect(parts[parts.length - 1]).toBe(GENERIC[family]);
   });
 
   it('every non-Gulim stack names exactly one bundled face, between the system face and the generic', () => {
@@ -158,6 +169,26 @@ describe('loadVectorFaces', () => {
     await expect(loadVectorFaces(doc)).resolves.toBeUndefined();
     expect(asked.length).toBe(BUNDLED_FACE_FAMILIES.length);
     for (const name of BUNDLED_FACE_FAMILIES) expect(asked.some((s) => s.includes(`'${name}'`))).toBe(true);
+  });
+
+  describe('a load that never settles', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('resolves once FACE_LOAD_TIMEOUT_MS has passed, and not before', async () => {
+      vi.useFakeTimers();
+      const doc: Document = (await loadDomWindow()).document;
+      let asked = 0;
+      Object.defineProperty(doc, 'fonts', { configurable: true, value: { load: () => { asked++; return new Promise(() => {}); } } });
+      let done = false;
+      const p = loadVectorFaces(doc).then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(FACE_LOAD_TIMEOUT_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await p;
+      expect(done).toBe(true);
+      expect(asked).toBe(BUNDLED_FACE_FAMILIES.length);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('resolves when the document has no FontFaceSet', async () => {
