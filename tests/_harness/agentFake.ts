@@ -204,6 +204,8 @@ export class FakeHost implements AgentHost {
   routeTo: Array<{ x: number; y: number; z: number }> | null = null;
   /** Whether a landblock's cell graph is whole (AgentHost.cellGraphComplete); unset = the host can't say. */
   cellGraphComplete: AgentHost['cellGraphComplete'] = undefined;
+  /** The 3x3 cell graphs around a cell (AgentHost.navGraphs); unset = no geometry shadow. */
+  navGraphs: AgentHost['navGraphs'] = undefined;
   /** The floorless cells between two rooms no route joins (cellPath routeBarrier); unset = the host can't say. */
   routeBarrier: AgentHost['routeBarrier'] = undefined;
   /** The rooms you can walk cut off from the goal (cellPath routeCutOff); unset = the host can't say. */

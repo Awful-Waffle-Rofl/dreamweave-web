@@ -59,8 +59,8 @@ describe.skipIf(!domWindow)('side-pack click (real GameUI)', () => {
     expect(frame.style.pointerEvents).toBe('none');
   });
   it('clicking the first side pack opens it in the grid', () => {
-    const strip = ui.inventoryPanelHandle.elements.get(0x100001ce);
-    const slots = [...strip.children].filter((d: HTMLElement) => d.style.width === '36px' && d.style.height === '36px' && d.style.top === '73px');
+    const frame = domWindow.document.querySelector('[data-dat-pack-list]');
+    const slots = [...frame.children].filter((d: HTMLElement) => d.style.width === '36px' && d.style.height === '36px' && d.style.top === '0px');
     slots[slots.length - 1].dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));
     expect(ui.selectedPackSlot).toBe(1);
     expect(domWindow.document.body.textContent).toContain('Contents of Sack');
