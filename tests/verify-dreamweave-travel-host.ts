@@ -404,6 +404,22 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
       expect(same.giveUp()).toMatch(/no nearer/);
     });
 
+    it('a re-plan (the walk routing round a doorway its search found no way into) forgives the time spent finding that out; the same walk with no re-plan is cut', async () => {
+      const { clock, giveUp, progress } = await setup(true);
+      progress.routeLeftM = 100;
+      expect(giveUp()).toBeNull();
+      clock.t = 15_000; progress.routeEpoch = 1; progress.routeLeftM = 100;
+      expect(giveUp()).toBeNull();
+      clock.t = 34_000; expect(giveUp()).toBeNull(); // 19 s after the turn to the new route
+      clock.t = 36_000; expect(giveUp()).toMatch(/no nearer the goal in 36 s \(window 20 s \+ 15 s forgiven for 1 route;/);
+      const same = await setup(true);
+      same.progress.routeLeftM = 100;
+      same.giveUp();
+      same.clock.t = 15_000; same.giveUp();
+      same.clock.t = 34_000;
+      expect(same.giveUp()).toMatch(/no nearer/);
+    });
+
     it('a new search tier restarts the clock once; the same count again earns nothing more', async () => {
       const { clock, giveUp, progress } = await setup(true);
       giveUp();

@@ -213,7 +213,9 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       if (cell && !cells.has(cell)) { if (cells.size) credit('cell'); cells.add(cell); }
       // The route ahead got shorter: the way round is being walked even while the straight line grows. A route put in place of the old one (a re-plan) is
       // measured against itself, not against the best of the routes before it.
-      if (progress.routeEpoch !== epochSeen) { epochSeen = progress.routeEpoch; bestRouteM = Number.POSITIVE_INFINITY; }
+      // The walk turning to another route (a leg's search found no way in and it routes round that doorway: AgentApi.LEG_SEARCH_WALL_MS) is a sign of life: the
+      // time spent finding that out is forgiven, so the window is not spent on the route the walk has just left.
+      if (progress.routeEpoch !== epochSeen) { epochSeen = progress.routeEpoch; bestRouteM = Number.POSITIVE_INFINITY; credit('route'); }
       if (progress.routeLeftM !== null && progress.routeLeftM < bestRouteM - NO_PROGRESS_M) { if (Number.isFinite(bestRouteM)) credit('route'); bestRouteM = progress.routeLeftM; }
       // A search tier began (walkTo counts distinct aim and tier pairs): the walk is escalating, not idle. Capped, so a ladder that never ends cannot hold the walk.
       if (progress.tierStarts > tiersSeen) { tiersSeen = progress.tierStarts; if (tierResets < NO_PROGRESS_TIER_RESETS && credit('tier')) tierResets++; }

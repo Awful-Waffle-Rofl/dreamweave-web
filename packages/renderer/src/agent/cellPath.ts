@@ -632,6 +632,65 @@ const DETOUR_FLOOR_M = 20;
 /** Counts, for tests and probes: walkFeasible's calls and the expansions it spent (all, and the last call's). */
 export const walkStats = { calls: 0, expanded: 0, last: 0 };
 
+/**
+ * The openings of a landblock's outside doorways (cell exits, b == 0xFFFF in a wall) as walls across them, one list per graph. An outside walk that goes
+ * through an opening is a walk through a building, not over the landscape: a passage into one of its rooms (an entrance hall, a corridor with doors in
+ * it) is closed by doors the graph does not know, and the way in by another entrance is the one the planner's own probe then searches for in vain
+ * (a building with two entrances, one reachable from the outside only through the other's corridor, whose doors are shut).
+ * A floor opening (a roof hatch, a stair's hole) is no wall doorway and has none.
+ */
+function wallsWithOpenings(g: CellGraph): WallSeg[] | undefined {
+  const walls = g.walls;
+  if (!walls?.length) return walls;
+  let list = openingWalls.get(walls);
+  if (list) return list;
+  list = [...walls];
+  const exits: CellDoor[] = [];
+  for (const doors of g.doors.values()) for (const d of doors) if (d.b === 0xFFFF && Math.abs(d.normal.z) <= 0.7 && !d.slanted) exits.push(d);
+  // A gateway (a gate house's passage: a doorway on each side, a straight way between them) is open ground: the walk goes through it. A passage that turns
+  // between its doorways, with rooms and doorways in it, is a way into the building, and doors the graph does not know can shut it. Each pair is asked
+  // once, and only within GATEWAY_MAX_M of each other: a passage is a few metres long, and a town's exits far apart are never its two ends.
+  const gateway = new Set<CellDoor>();
+  for (let i = 0; i < exits.length; i++) for (let j = i + 1; j < exits.length; j++) {
+    const a = exits[i], b = exits[j];
+    if (gateway.has(a) && gateway.has(b)) continue;
+    if (Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) > GATEWAY_MAX_M) continue;
+    if (throughPassage(g, a, b)) { gateway.add(a); gateway.add(b); }
+  }
+  for (const d of exits) {
+    if (gateway.has(d)) continue;
+    const h = Math.hypot(d.normal.x, d.normal.y);
+    if (h < 0.5) continue;
+    const half = d.half ?? Math.max(0.5, ((d.extent?.maxX ?? 0) - (d.extent?.minX ?? 0)) / 2 || 1);
+    const tx = -d.normal.y / h, ty = d.normal.x / h;
+    const feet = d.bottom ?? d.at.z - 1.4;
+    list.push({ x0: d.at.x - tx * half, y0: d.at.y - ty * half, x1: d.at.x + tx * half, y1: d.at.y + ty * half, zMin: feet - 0.1, zMax: feet + (d.height && d.height > 0 ? d.height : 2.5) });
+  }
+  openingWalls.set(walls, list);
+  return list;
+}
+const openingWalls = new WeakMap<WallSeg[], WallSeg[]>();
+
+/** The way between two outside doorways of a gateway is at most this many times the straight line between them. */
+export const GATEWAY_STRAIGHT_RATIO = 1.15;
+/** The line between a gateway's two ends is at least this parallel (cosine) to its doorways' normals. */
+export const GATEWAY_ALIGNED = 0.9;
+/** The two ends of a gateway stand at most this far apart (m). */
+export const GATEWAY_MAX_M = 30;
+/** Whether outside doorways `d` and `o` are the two ends of a gateway: opening onto opposite sides, a way through the rooms between them nearly straight. */
+function throughPassage(g: CellGraph, d: CellDoor, o: CellDoor): boolean {
+  const straight = Math.hypot(o.at.x - d.at.x, o.at.y - d.at.y);
+  if (straight < 1 || !doorwaysFaceApart(g, d, o)) return false;
+  // A straight passage runs along its doorways' normals: the line from one to the other is (nearly) parallel to them. A cheap test before the route.
+  const hd = Math.hypot(d.normal.x, d.normal.y);
+  if (hd < 0.5 || Math.abs((o.at.x - d.at.x) * d.normal.x + (o.at.y - d.at.y) * d.normal.y) / (hd * straight) < GATEWAY_ALIGNED) return false;
+  const way = findRoute(g, d.a, d.at, o.a, o.at);
+  if (!way) return false;
+  let len = 0, p: Vec3 = d.at;
+  for (const q of way) { len += Math.hypot(q.x - p.x, q.y - p.y); p = q; }
+  return len <= GATEWAY_STRAIGHT_RATIO * straight;
+}
+
 /** A shared allowance a planning call spends its walk-around checks from; `over` says it ran out (the answers after that are not to be trusted or kept). */
 export interface WalkMeter { left: number; over: boolean; /** The kept answers this meter has been charged for already (a question asked twice in one planning call is paid once). */ paid?: Map<CellDoor, Set<string>> }
 export const newWalkMeter = (): WalkMeter => ({ left: VIA_WALK_BUDGET, over: false });
@@ -713,10 +772,10 @@ function stepHitsWall(walls: WallSeg[], ref: (x: number, y: number) => number, x
  * does (run 10's castle). No wall in the box of the two ends and the planner's margin: yes, without a search. `meter` is spent from, and says when it
  * ran out (the answer is then "yes", for the caller to discard).
  */
-export function walkFeasible(g: CellGraph, a: Vec3, b: Vec3, opts: { budget?: number; meter?: WalkMeter } = {}): boolean {
+export function walkFeasible(g: CellGraph, a: Vec3, b: Vec3, opts: { budget?: number; meter?: WalkMeter; openings?: boolean } = {}): boolean {
   walkStats.calls++;
   walkStats.last = 0;
-  const walls = g.walls;
+  const walls = opts.openings ? wallsWithOpenings(g) : g.walls;
   if (!walls?.length) return true;
   const budget = opts.budget ?? WALK_BUDGET, meter = opts.meter;
   if (meter?.over) return true;
@@ -768,13 +827,13 @@ export const MEMO_MAX = 4096;
  * surfaces are known but meet the terrain nowhere it can reach (a courtyard's stair behind the front wall) is not. Answers are kept per graph
  * for starts in the same MEMO_START_M square (and 2 m of height), up to MEMO_MAX of them; with a `budget` or `meter` of its own they are not kept.
  */
-export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { budget?: number; meter?: WalkMeter } = {}): boolean {
+export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { budget?: number; meter?: WalkMeter; openings?: boolean } = {}): boolean {
   if (!g.walls?.length) return true;
-  // Not kept with a budget of its own, nor with a tall wall within a square's reach of the start: there the two sides of a wall are one square.
-  const keep = opts.budget === undefined && !wallNear(g.walls, from, MEMO_START_M);
+  // Not kept with a budget of its own (but the retry's larger one, DETOUR_BUDGET_FACTOR times the first, which has its own key), nor with a tall wall within a square's reach of the start: there the two sides of a wall are one square.
+  const keep = (opts.budget === undefined || opts.budget === WALK_BUDGET * DETOUR_BUDGET_FACTOR) && !wallNear((opts.openings ? wallsWithOpenings(g) : undefined) ?? g.walls, from, MEMO_START_M);
   let memo = doorMemo.get(g);
   if (!memo || memo.walls !== g.walls) { memo = { walls: g.walls, byDoor: new Map(), n: 0 }; doorMemo.set(g, memo); }
-  const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}`;
+  const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}${opts.openings ? 'o' : ''}${opts.budget === undefined ? '' : 'b'}`;
   if (keep) {
     const hit = memo.byDoor.get(e)?.get(k);
     if (hit) {
@@ -786,7 +845,7 @@ export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { b
   }
   const step = doorstep(g, e);
   const feet = g.exitFloors?.get(e)?.length ? g.exitContacts?.get(e) : undefined;
-  const o = { budget: opts.budget, meter: opts.meter };
+  const o = { budget: opts.budget, meter: opts.meter, openings: opts.openings };
   const spent = walkStats.expanded;
   const answer = !feet?.length
     ? walkFeasible(g, from, step, o)
@@ -1761,8 +1820,20 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
   // in by an open doorway, through the building to another doorway on the outside, and across the outside to the one the goal's rooms open from.
   // One allowance for all of this call's walk-around checks: past it the walls are no longer consulted and the route is the old one.
   const via = (list: CellDoor[]): RoutePoint[] | null => {
-    const open = outdoorEnd ? list.filter((e) => doorwayOpenFrom(g, e, outdoorEnd, { meter })) : list;
+    const open = outdoorEnd ? list.filter((e) => doorwayOpenFrom(g, e, outdoorEnd, { meter, openings: true })) : list;
     if (meter.over) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
+    // The check's budget closed every doorway (a body far from the building: the coarse search ran out before it got there): none is known open, and the
+    // shortest way in stood. Ask again with the larger budget, the doorways in the order of the routes through them, until one is open: a doorway a
+    // wall (or a building's own passage) shuts off is found shut at its cost, and the next shortest way is asked, not the nearest doorstep taken.
+    if (outdoorEnd !== null && !open.length && list.length > 1 && !meter.over) {
+      const ordered = list.map((e) => ({ e, r: bestViaExits(g, fromCell, from, toCell, to, [e], opts) })).filter((x) => x.r)
+        .sort((p, q) => routeLength(from, p.r!) - routeLength(from, q.r!));
+      for (const { e, r } of ordered) {
+        if (doorwayOpenFrom(g, e, outdoorEnd, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter, openings: true })) return r;
+        if (meter.over) break;
+      }
+      return bestViaExits(g, fromCell, from, toCell, to, list, opts);
+    }
     const walled = outdoorEnd !== null && open.length < list.length;
     const r = (walled && open.length ? bestViaExits(g, fromCell, from, toCell, to, open, opts) : null)
       ?? (walled && open.length && !fromIn && toIn ? bestViaChain(g, from, toCell, to, open, list, opts, meter) : null);
@@ -1771,7 +1842,7 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
     const straight = Math.hypot(to.x - from.x, to.y - from.y);
     const len = routeLength(from, r);
     if (len > DETOUR_RATIO * Math.max(straight, DETOUR_FLOOR_M)) {
-      const slow = meter.over ? [] : list.filter((e) => !open.includes(e) && doorwayOpenFrom(g, e, outdoorEnd!, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter }));
+      const slow = meter.over ? [] : list.filter((e) => !open.includes(e) && doorwayOpenFrom(g, e, outdoorEnd!, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter, openings: true }));
       if (slow.length && !meter.over) {
         const alt = bestViaExits(g, fromCell, from, toCell, to, [...open, ...slow], opts);
         if (alt && len > DETOUR_RATIO * routeLength(from, alt)) return alt;
@@ -1836,6 +1907,8 @@ function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: 
         if (!seen) reach.set(e2, seen = new Map());
         let reached = seen.get(e3);
         if (reached === undefined) {
+          // Without the openings, on purpose: the chain leaves one building by a doorway and crosses its own courtyard to another doorway of the same
+          // building; that courtyard is bounded by the building's openings, which must not be walls here.
           reached = doorwayOpenFrom(g, e3, s2, { meter });
           if (meter.over) return best; // the ceiling: the best route so far stands
           seen.set(e3, reached);

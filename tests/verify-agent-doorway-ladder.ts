@@ -195,14 +195,15 @@ describe('the walker\'s doorway ladder', () => {
       expect(wide, text).toBeGreaterThan(wider);
     });
 
-    it('out on the landscape no rung is cut at 6 s: a search stands SEARCH_WALL_MS', () => {
+    it('out on the landscape no rung is cut at 6 s: the leg\'s first search stands LEG_SEARCH_WALL_MS, every search after it SEARCH_WALL_MS', () => {
       vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
       wall(0xa9b40019);
       void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
-      run(api, host, 40_000);
+      run(api, host, 60_000);
       const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
-      expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(1);
-      expect(stopped.every((s) => s >= 30), JSON.stringify(stopped)).toBe(true);
+      expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(2);
+      expect(stopped[0], JSON.stringify(stopped)).toBe(AgentApi.LEG_SEARCH_WALL_MS / 1000);
+      expect(stopped.slice(1).every((s) => s >= 30), JSON.stringify(stopped)).toBe(true);
     });
   });
 
