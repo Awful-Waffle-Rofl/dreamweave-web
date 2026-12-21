@@ -95,14 +95,17 @@ describe.skipIf(!have)('navGeom on the real map', () => {
   const OBSERVED = [
     { name: 'castle run 10 (the way to the gate; its wall faces carry a lintel)', lb: 0xdf61, a: [42887.2, 18584.8, 16.7], b: [42903.2, 18642.0, 18.0] },
     { name: 'mansion run 1 (to the north doorstep)', lb: 0xb687, a: [34992.1, 26004.1, 77.0], b: [35004.5, 26041.5, 80.0] },
-    { name: 'Arwic corner to the Mines portal (the town gate is 80 m west)', lb: 0xc6a9, a: [38110.4, 32545.6, 42.0], b: [38106.6, 32588.4, 42.0] },
+    // The corner walk is a 200 m detour through the town gate and costs more than the default 150 ms work cap: it names its own.
+    { name: 'Arwic corner to the Mines portal (the town gate is 80 m west)', lb: 0xc6a9, a: [38110.4, 32545.6, 42.0], b: [38106.6, 32588.4, 42.0], maxMs: 5000 },
     { name: 'Arwic arrival to Jacob Durstan (watched-skelfort1)', lb: 0xc6a9, a: [38062.8, 32452.2, 42.0], b: [38104.29, 32534.72, 42.01] },
   ];
   for (const o of OBSERVED) {
     it(`routes the observed walk: ${o.name}`, () => {
       const geom = geoms.get(o.lb) ?? buildNavGeom(around(o.lb));
-      const r = geoRoute(geom, { start: { x: o.a[0], y: o.a[1], z: o.a[2] }, goal: { x: o.b[0], y: o.b[1], z: o.b[2] } });
-      expect(r, `${o.name}: no route`).not.toBeNull();
+      const reasons: string[] = [];
+      const r = geoRoute(geom, { start: { x: o.a[0], y: o.a[1], z: o.a[2] }, goal: { x: o.b[0], y: o.b[1], z: o.b[2] }, maxMs: (o as { maxMs?: number }).maxMs, onNull: (why) => reasons.push(why) });
+      process.stdout.write(`NAVGEOM-OBSERVED ${o.name}: ${r ? `${r.expansions} expansions, ${r.ms.toFixed(0)} ms, ${r.points.length} points` : `null ${reasons.join()}`}\n`);
+      expect(r, `${o.name}: no route (${reasons.join()})`).not.toBeNull();
       expect(r!.expansions).toBeLessThanOrEqual(4000);
       expect(r!.points[r!.points.length - 1]).toEqual({ x: o.b[0], y: o.b[1], z: o.b[2] });
     });

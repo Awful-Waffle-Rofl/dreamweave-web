@@ -117,6 +117,40 @@ describe('a long way round', () => {
   });
 });
 
+describe('the work cap and the reasons for a null', () => {
+  // A pen of pillars four metres apart with its gate on the far side: the search takes well over 32 expansions.
+  const pillars: WallSeg[] = [];
+  for (let i = 0; i < 13; i++) for (let j = 0; j < 8; j++) {
+    const x = 36 + i * 4, y = 64 + j * 4;
+    pillars.push(wall(x, y, x + 1, y), wall(x + 1, y, x + 1, y + 1), wall(x + 1, y + 1, x, y + 1), wall(x, y + 1, x, y));
+  }
+  const geom = buildNavGeom([graph(LB, { walls: [...pen(4), ...pillars] })]);
+  const q = { start: v(OX + 34, OY + 62), goal: v(OX + 20, OY + 110) };
+  /** A clock that moves `step` ms every time it is read. */
+  const clock = (step: number): (() => number) => { let t = 0; return () => (t += step); };
+
+  it('a query that runs past maxMs by its own clock is null with reason cap, and the same query finds its route without the cap', () => {
+    const free = geoRoute(geom, { ...q, now: clock(1), maxMs: 1e9 })!;
+    expect(free).not.toBeNull();
+    expect(free.expansions).toBeGreaterThanOrEqual(32);
+    const reasons: string[] = [];
+    expect(geoRoute(geom, { ...q, now: clock(400), onNull: (r) => reasons.push(r) })).toBeNull();
+    expect(reasons).toEqual(['cap']);
+  });
+
+  it('the cap defaults to 150 ms: a clock that moves 1 ms a read does not reach it', () => {
+    expect(geoRoute(geom, { ...q, now: clock(1) })).not.toBeNull();
+  });
+
+  it('names the other two nulls: the expansion budget, and a pen with no gate', () => {
+    const reasons: string[] = [];
+    expect(geoRoute(geom, { ...q, now: clock(1), maxExpansions: 3, onNull: (r) => reasons.push(r) })).toBeNull();
+    const shut = buildNavGeom([graph(LB, { walls: [...pen(0.2)] })]);
+    expect(geoRoute(shut, { start: v(OX + 60, OY + 80), goal: v(OX + 60, OY + 112), now: clock(1), onNull: (r) => reasons.push(r) })).toBeNull();
+    expect(reasons).toEqual(['budget', 'unreachable']);
+  });
+});
+
 describe('graded clearance', () => {
   // A gate 1.3 m wide: under 2 x (radius + 0.3) = 1.56, over 2 x (radius + 0.05) = 1.06.
   const narrow = 1.3;

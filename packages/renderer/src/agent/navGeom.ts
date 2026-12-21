@@ -41,6 +41,10 @@ export const DEFAULT_MAX_EXPANSIONS = 4000;
 const NODE_KEEP_FACTOR = 1.001;
 /** Edge visibility tests a query may spend per expansion it is allowed (the budget's second cap: a goal walled in tests every node against every other). */
 const TESTS_PER_EXPANSION = 25;
+/** The wall-clock work cap of a query (ms, by the query's own clock): past it the answer is null with reason 'cap'. */
+export const DEFAULT_MAX_MS = 150;
+/** The cap's clock is read every this many edge tests and this many expansions, so a small query reads the clock only at its two ends. */
+const CAP_CHECK_TESTS = 64, CAP_CHECK_EXPANSIONS = 32;
 /** How many blocking walls a node remembers (the walls that stopped the last edges into it). */
 const WITNESSES_PER_NODE = 6;
 /** Edges one clearance-and-band cache holds before it starts over. */
@@ -60,7 +64,12 @@ export interface GeoRouteQuery {
   start: V3; goal: V3; clearance?: number; doors?: ReadonlyMap<number, DoorState>; maxExpansions?: number; now?: () => number;
   /** Run speed (m/s) a closed door's DOOR_OPEN_S is converted at; RUN_ANIM_SPEED (run rate 1) when absent. */
   runSpeed?: number;
+  /** Wall-clock work cap in ms by `now` (DEFAULT_MAX_MS): a query that has run longer answers null with reason 'cap'. */
+  maxMs?: number;
+  /** Called when the answer is null, with why: 'unreachable' (no route at either clearance), 'budget' (maxExpansions or its edge-test allowance spent), 'cap' (maxMs spent). */
+  onNull?: (reason: GeoNullReason) => void;
 }
+export type GeoNullReason = 'unreachable' | 'budget' | 'cap';
 export interface GeoRouteResult { points: V3[]; expansions: number; ms: number; clearanceUsed: number; doorways: number[];
   /** Additive: edges tested for visibility (the work behind `expansions`). */
   edgeTests?: number }
@@ -497,9 +506,9 @@ class Heap {
 }
 
 interface RoutePt { x: number; y: number; door: number }
-type SearchOut = { kind: 'route'; pts: RoutePt[]; cost: number } | { kind: 'none' } | { kind: 'budget' };
+type SearchOut = { kind: 'route'; pts: RoutePt[]; cost: number } | { kind: 'none' } | { kind: 'budget' } | { kind: 'cap' };
 /** What a query has spent so far: nodes closed (`n`, the expansions) and edges tested for visibility (`tests`). */
-interface Spent { n: number; tests: number }
+interface Spent { n: number; tests: number; now: () => number; t0: number; capMs: number }
 
 /**
  * One A* over the nodes at one clearance. With a finite `limit` only the nodes inside the ellipse (start and goal its foci, `limit` the sum of distances) are
@@ -601,6 +610,7 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
         if (ws) for (const w of ws) if (wallStops(q, w, px[v], py[v], px[m], py[m], v <= 1, m <= 1)) { isBlocked = true; break; }
         if (isBlocked === undefined) {
           if (++spent.tests > maxTests) return { kind: 'budget' };
+          if (spent.tests % CAP_CHECK_TESTS === 0 && spent.now() - spent.t0 > spent.capMs) return { kind: 'cap' };
           isBlocked = blocked(q, px[v], py[v], px[m], py[m], v <= 1, m <= 1);
           if (isBlocked && witness) { const l = wit[m] ??= []; if (l.length >= WITNESSES_PER_NODE) l.shift(); l.push(witness); }
         }
@@ -618,6 +628,7 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
       return { kind: 'route', pts: idx.reverse().map((i) => ({ x: px[i], y: py[i], door: doorOf[i] })), cost: gOf[1] };
     }
     if (++spent.n > maxExp) return { kind: 'budget' };
+    if (spent.n % CAP_CHECK_EXPANSIONS === 0 && spent.now() - spent.t0 > spent.capMs) return { kind: 'cap' };
     closedList.push(m);
     for (let k = 1; k < n; k++) {
       if (closed[k]) continue;
@@ -664,7 +675,8 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const maxExp = q.maxExpansions ?? DEFAULT_MAX_EXPANSIONS;
   const { sx, sy, gx, gy, ref, bandKey } = queryBand(geom, q.start, q.goal);
   const doorM = DOOR_OPEN_S * (q.runSpeed ?? RUN_ANIM_SPEED);
-  const spent: Spent = { n: 0, tests: 0 };
+  const spent: Spent = { n: 0, tests: 0, now, t0, capMs: q.maxMs ?? DEFAULT_MAX_MS };
+  const fail = (why: GeoNullReason): null => { q.onNull?.(why); return null; };
   const maxTests = maxExp * TESTS_PER_EXPANSION;
   const direct = Math.hypot(gx - sx, gy - sy);
   const first = q.clearance ?? geom.clearance;
@@ -681,7 +693,8 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
     // A near ellipse first (most routes are a short detour), then the whole set.
     for (const limit of [direct * 1.2 + 12, Infinity]) {
       const r = search(ctx, ns, sx, sy, gx, gy, limit, maxExp, maxTests, spent);
-      if (r.kind === 'budget') return null;
+      if (r.kind === 'budget') return fail('budget');
+      if (r.kind === 'cap') return fail('cap');
       if (r.kind === 'none') continue;
       const points: V3[] = [];
       const doorways: number[] = [];
@@ -699,5 +712,5 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
       return { points, expansions: spent.n, ms: now() - t0, clearanceUsed: c, doorways, edgeTests: spent.tests };
     }
   }
-  return null;
+  return fail('unreachable');
 }
