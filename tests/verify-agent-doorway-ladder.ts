@@ -199,7 +199,7 @@ describe('the walker\'s doorway ladder', () => {
       vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
       wall(0xa9b40019);
       void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 600_000 });
-      run(api, host, 45_000);
+      run(api, host, 60_000);
       const stopped = lines.filter((l) => /walk search stopped after \d+ s standing still/.test(l.text)).map((l) => Number(/after (\d+) s/.exec(l.text)![1]));
       expect(stopped.length, lines.map((l) => l.text).join('\n')).toBeGreaterThanOrEqual(2);
       expect(stopped[0], JSON.stringify(stopped)).toBe(AgentApi.LEG_SEARCH_WALL_MS / 1000);

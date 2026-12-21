@@ -11765,6 +11765,12 @@ export class AgentApi {
     let routeSeen: RouteStep[] | null = null;
     // The last search found no way (the probe met walls all round), for the give-up message.
     let noWay = false;
+    // The last "none" came from a leg's capped first search (LEG_SEARCH_POINTS): it says the doorway is far to search, not that it is shut.
+    let noWayCapped = false;
+    // The doorways routed round on a capped search alone (their shut entries in doorsShut), and the doorways whose first search runs to the box's
+    // own 4,000 points instead (a deferred doorway given back once the routes round it fail).
+    const deferredShut: Array<{ x: number; y: number; z: number }> = [];
+    const fullLadder = new Set<string>();
     // Take-off searches for the route's leap laid again from a step aside (LEAP_REGRID), this walk.
     let leapRegrids = 0;
     // The leap leg whose take-off search ran its course and found none (the regrid ladder below is under way): remembered at a
@@ -12153,7 +12159,7 @@ export class AgentApi {
       tier = t;
       if (t >= 1 && opts.progress) { tiersStarted.add(`${aimKey(aim)}|${t}`); opts.progress.tierStarts = tiersStarted.size; }
       const jumps = t >= 2 ? jumpSearch() : null;
-      const legCap = t === 0 && !directWide && !doorDetour && route.length > 0 && aim === route[0] && aim.drop === undefined && ((this.liveMe()?.s.cell ?? 0) & 0xffff) < 0x100;
+      const legCap = t === 0 && !directWide && !doorDetour && route.length > 0 && aim === route[0] && aim.drop === undefined && !fullLadder.has(aimKey(aim)) && ((this.liveMe()?.s.cell ?? 0) & 0xffff) < 0x100;
       const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: legCap ? AgentApi.LEG_SEARCH_POINTS : 4000 };
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
       ladderSearches.add(search);
@@ -13804,6 +13810,7 @@ export class AgentApi {
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
+        noWayCapped = noWay && legCapped;
         if (r.status === 'found') leapNone = null;
         // The wide search that went first for a stair: found the way, and the walk goes on by it, the route kept for its failing is not wanted
         // back (a stale one would also lift the last resort's longer wall); found none, the route's own ladder runs, below. The search for
@@ -14060,7 +14067,11 @@ export class AgentApi {
               best = Infinity; bestAt = now;
               return null;
             }
-            doorsShut.push({ x: r0.x, y: r0.y, z: r0.z ?? here.z });
+            const shutR0 = { x: r0.x, y: r0.y, z: r0.z ?? here.z };
+            doorsShut.push(shutR0);
+            // A capped search found no way in the points it was given: the doorway is deferred, not shut for good (below).
+            if (noWayCapped) deferredShut.push(shutR0);
+            noWayCapped = false;
             const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
             // A way round many times the way it replaces (a ramp's or ledge's doorway the box search missed, not a
             // doorway blocked by shelves): one wide search straight for the goal, jumps included, first; the long way
@@ -14077,7 +14088,16 @@ export class AgentApi {
             this.trace(`walk: near that doorway: ${standNear(r0)}`);
             this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (something stands in it); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
             if (again.length) { route = again; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
-            doorsShut.pop();
+            { const i = doorsShut.lastIndexOf(shutR0); if (i >= 0) doorsShut.splice(i, 1); const k = deferredShut.indexOf(shutR0); if (k >= 0) deferredShut.splice(k, 1); }
+            // No route round this one, but doorways were left out on a capped search alone: they are given back, and each searches its full box (the points a
+            // search that finds its way across a building's front may need) before the walk gives up on it.
+            if (deferredShut.length) {
+              const back = deferredShut.splice(0);
+              for (const d of back) { const i = doorsShut.indexOf(d); if (i >= 0) doorsShut.splice(i, 1); fullLadder.add(aimKey(d)); }
+              const retry = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+              this.trace(`walk: no other doorway route; ${back.length} doorway(s) left out on a capped search alone searched again in full${retry.length ? `, ${retry.length} doorway(s)` : ', but no route'}`);
+              if (retry.length) { route = retry; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
+            }
             // What stands in it is a creature's body (an NPC, a barrier the server made a creature): the wider searches and
             // jumps after this may still find a way past it in a wide doorway, but in a narrow one they only lead through
             // it (the probe leaves creatures out but for a disk round the middle). Remembered: a stall by it ends the walk.
@@ -14799,13 +14819,16 @@ export class AgentApi {
   static readonly TIER_SEARCH_WALL_MS = 6000;
   /**
    * The first search of a leg along a doorway route, outdoors (the box search toward the next doorway's doorstep), stands at most this many
-   * points and this long (ms) before the walk tries the route round that doorway. A search that finds its way needs a few hundred points (the
-   * mansion's east entrance: 193-257 of them live); the doomed ones (the north doorstep behind the building's own wall: 3,000-4,600) ran on until
-   * the box's 4,000 and the 20 s no-progress window ended the walk before the next route was tried (2026-12-19/21 runs, landblock 0xB687). With no
-   * other route the ladder goes on as before: the wider searches follow. LEG_SEARCH_WALL_MS stays well under the travel host's no-progress window.
+   * points before the walk tries the route round that doorway. A search that finds its way needs a few hundred points (a building's entrance
+   * found in 193-257 live); the doomed ones (a doorstep behind the building's own wall, reachable only through another entrance) ran 3,000-4,600
+   * until the box's 4,000, and the 20 s no-progress window ended the walk before the next route was tried. The cap is a number of points, not
+   * a time: a slow frame spends fewer points a second (46-173 live), and a time cap cut a search that was about to win. LEG_SEARCH_WALL_MS is only
+   * the ceiling for a walk whose frames are slower still, and stays under the travel host's no-progress window. A doorway left out on a capped
+   * search alone is deferred: once no route round it is left it is given back and searched in full (a leg that needs more points than the cap).
+   * With no other route the ladder goes on as before: the wider searches follow.
    */
   static readonly LEG_SEARCH_POINTS = 700;
-  static readonly LEG_SEARCH_WALL_MS = 4000;
+  static readonly LEG_SEARCH_WALL_MS = 15_000;
   /** The trace of a doorway the searches found no way into names the avoid disks and doors within this of it (m). */
   static readonly DOORWAY_NEAR_TRACE_M = 4;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
