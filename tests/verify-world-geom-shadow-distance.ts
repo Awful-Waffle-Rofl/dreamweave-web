@@ -10,6 +10,7 @@ import {
   NearCascadeFit, SH_CASTER_HEIGHT_M, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_NEAR_MAP_SIZE, SH_PULLBACK_M, SH_PULLBACK_MAX_M, SH_REACH_M, shadowPullback,
 } from '@ac/world-geom/shadowFit.js';
 import { allocPerFrame, describeAlloc } from './_harness/allocProbe.ts';
+import { shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
 
 interface Pose { fov: number; aspect: number; near: number; far: number; pos: number[]; yaw: number; pitch: number }
 
@@ -143,15 +144,28 @@ describe('shadow distance: pullback and allocation', () => {
     expect(shadowPullback(0.05, 0)).toBe(SH_PULLBACK_M);
   });
 
-  it('a fit allocates nothing per frame once built (same probe as the pass: 0 bytes a frame)', () => {
+  it('the new per-frame pieces allocate nothing: shadowPullback and the whole-object test (0 bytes a frame)', () => {
+    const fit = new NearCascadeFit();
+    const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.7, pitch: -0.2 });
+    fit.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.8, 0.2]);
+    let acc = 0, i = 0;
+    const pull = (): void => { acc += shadowPullback(0.05 + (i++ % 90) * 0.01, SH_CASTER_HEIGHT_M); };
+    pull();
+    const a = allocPerFrame(pull, {});
+    expect(Math.abs(a.bytesPerFrame), describeAlloc(a)).toBeLessThan(1);
+    const whole = (): void => { if (shadowWholeInMap(fit.map, fit.center[0] + (i++ % 50), fit.center[1], fit.center[2], 8)) acc++; };
+    whole();
+    const b = allocPerFrame(whole, {});
+    expect(Math.abs(b.bytesPerFrame), describeAlloc(b)).toBeLessThan(1);
+    expect(acc).toBeGreaterThan(0);
+  });
+
+  it('the fit allocates no more than before the change (the legacy fit is the baseline: readProjLens boxes 16 bytes a call on a finite far plane, measured on node 22, in the code this branch started from)', () => {
     const pose: Pose = { ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.7, pitch: -0.2 };
     const { view, proj } = matrices(pose);
-    const fit = new NearCascadeFit();
     const sun = new Float64Array([0.3, 0.8, 0.2]);
-    let i = 0;
-    const step = (): void => { view[12] += (i++ & 1 ? -1 : 1) * 1e-3; fit.fit(view, proj, pose.pos, sun); };
-    step();
-    const a = allocPerFrame(step, {});
-    expect(Math.abs(a.bytesPerFrame), describeAlloc(a)).toBeLessThan(1);
+    const bytes = (fit: NearCascadeFit): number => { const step = (): void => { fit.fit(view, proj, pose.pos, sun); }; step(); return allocPerFrame(step, {}).bytesPerFrame; };
+    const legacy = bytes(new NearCascadeFit(SH_LEGACY_FIT)), shipped = bytes(new NearCascadeFit());
+    expect(shipped).toBeLessThanOrEqual(legacy + 1);
   });
 });

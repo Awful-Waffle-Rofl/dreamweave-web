@@ -212,7 +212,7 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     try {
       r.publish();
       r.frame();
-      expect(calls.filter((c) => c.startsWith('casters'))).toEqual([`casters:${SH_NEAR_MAP_SIZE}`]);
+      expect(calls.filter((c) => c.startsWith('casters'))).toEqual(['casters:2048']);
       expect(calls.filter((c) => c.startsWith('receiver'))).toEqual([]);
       calls.length = 0;
       drawResult.n = 0;
