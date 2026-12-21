@@ -2244,10 +2244,10 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
   return { guides, aborted, pending, guidesSha: check.guidesSha, exit: exitFor(guides, aborted) };
 }
 
-/** True when no record of round `round` needs --stop-on-fail to stop: every one held (pass or wired) or is a `data-gap` finding, which is not a failure. A record with no `repeat` is round 1. */
+/** True when no record of round `round` needs --stop-on-fail to stop: every one held (pass or wired), is a `data-gap` finding (not a failure), or is a chain link skipped because an earlier link did not hold (a real failure in the round is a `fail` record, which still stops). A record with no `repeat` is round 1. */
 function roundHeld(guides: readonly GuideRecord[], round: number): boolean {
   const of = guides.filter((g) => (g.repeat ?? 1) === round);
-  return of.length > 0 && of.every((g) => g.result === 'pass' || g.result === 'wired' || g.result === 'data-gap');
+  return of.length > 0 && of.every((g) => g.result === 'pass' || g.result === 'wired' || g.result === 'data-gap' || (g.result === 'skipped' && g.failure?.step === 'chain'));
 }
 
 /** One pass over the chain's links, appending to `guides`. Returns the abort (or null) and the link it stopped at. */

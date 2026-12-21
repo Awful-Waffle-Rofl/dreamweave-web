@@ -321,6 +321,26 @@ describe('a data-gap guide is neither a pass nor a failure', () => {
     expect(rounds.pending).toEqual([]);
   });
 
+  it('a two-link chain with a data-gap first link still runs round 2 under --stop-on-fail (the skipped second link is not a failure)', async () => {
+    const { shard, ports } = rig();
+    shard.done.add('q0'); shard.required = ['q0'];
+    const chain: ChainSpec = { id: 'c', links: [{ id: 'P', on: 'complete', next: { id: 'Q', step0: 'q0' } }, { id: 'Q', on: null, next: null }] };
+    const out = await runChain(chain, new Map([['P', gapPlan()], ['Q', okPlan('Q')]]), ports, { ...base, stopOnFail: true, repeat: 2 });
+    expect(out.guides.map((g) => [g.id, g.result])).toEqual([['P', 'data-gap'], ['Q', 'skipped'], ['P', 'data-gap'], ['Q', 'skipped']]);
+    expect(out.pending).toEqual([]);
+  });
+
+  it('--resume keeps a data-gap record as done: it is not run again, and the exit still counts it', async () => {
+    const { shard, world, ports } = rig();
+    shard.done.add('q0'); shard.required = ['q0'];
+    const prior: GuideRecord = { id: 'P', tier: 'A', mode: 'full', attempt: 1, result: 'data-gap', flaky: false, classification: 'data-gap', ms: 5, steps: [], failure: { step: 's0', reason: 'door-unopenable: x', dumpDir: null } };
+    const resume = { schema: 1 as const, runId: 'r', label: '', startedAt: '', server: { guidesSha: SHA, playbookSha: SHA }, clientSha: 'c', character: 'x', guides: [prior], totals: {} as never, aborted: { guide: 'Q', reason: 'lost' }, pending: ['Q'] };
+    const out = await runBatch([gapPlan(), okPlan('Q')], ports, { ...base, resume });
+    expect(out.guides.map((g) => [g.id, g.result])).toEqual([['P', 'data-gap'], ['Q', 'pass']]);
+    expect(world.acts).toEqual([]); // P's plan walks to Edda: nothing was walked, so P did not run again
+    expect(out.exit).toBe(EXIT.DATA_GAP);
+  });
+
   it('a chain stops after a data-gap link: the later link is skipped (not failed), and the exit is DATA_GAP', async () => {
     const { shard, ports } = rig();
     shard.done.add('q0'); shard.required = ['q0'];
