@@ -5540,7 +5540,7 @@ async function main() {
 
   // ── Side pack tracking ──────────────────────────────────────────
   // Side packs are container items owned by the player. Their GUIDs are used as containerId
-  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..7] = side pack GUIDs.
+  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..N] = side pack GUIDs (N = ContainersCapacity, 7 by default).
   const sidePackGuids: number[] = []; // index 0 = main pack (player guid), 1+ = side packs in order
   /** PlayerDescription's placement list (GameEventPlayerDescription.cs:401-416): the side packs' order. */
   let packPlacement: number[] = [];
@@ -12892,6 +12892,7 @@ async function main() {
         // relogin.
         if (data.key === PropertyInt.ContainersCapacity) {
           playerState.containersCapacity = val;
+          inventoryDirty = true;
         }
         if (data.key === PropertyInt.ItemsCapacity) {
           playerState.itemsCapacity = val;
