@@ -139,7 +139,7 @@ async function main(): Promise<number> {
     const bp: BuildPage = { ...pp, front: async () => { await page.bringToFront().catch(() => undefined); }, close: async () => { await page.evaluate(UNINSTALL_TWIN_JS).catch(() => undefined); await browser.close().catch(() => undefined); } };
     try {
       const went = await deps.goto(pp, scenario);
-      if (!went.arrived || !went.report || !went.report.held) throw new Error(`${build} (page ${host}): ${gotoFailureText(went)}`);
+      if (!went.arrived || !went.report || !went.report.held) throw new Error(`${build} (page ${host}): ${gotoFailureText(went)}${went.report && !went.report.held ? ` (pins not held: ${JSON.stringify(went.report.checks.filter((c) => !c.ok)).slice(0, 400)})` : ''}`);
       await page.waitForTimeout(8000);
       const inst = await page.evaluate(INSTALL_TWIN_JS) as { ok: boolean; why?: string };
       if (!inst.ok) throw new Error(`${build}: ${inst.why}`);
