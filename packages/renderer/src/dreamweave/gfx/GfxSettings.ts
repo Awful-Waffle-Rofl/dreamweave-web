@@ -20,7 +20,7 @@ const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon'];
-const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'sunGlare'];
+const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare'];
 
 /** The effects a preset turns on before any override. */
 export function presetEffects(p: GfxPreset): Readonly<GfxEffects> {

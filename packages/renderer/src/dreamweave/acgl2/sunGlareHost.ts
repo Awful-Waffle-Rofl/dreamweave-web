@@ -20,7 +20,7 @@ import { findSkyDisc, skyDiscDirection } from '@ac/world-geom/records/skyDisc.js
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 
-/** Metres from the camera to the glare quad. Far depth keeps it behind everything, so the distance only sets the quad's metre size; it is below any plausible camera far plane. */
+/** Metres from the camera to the glare quad. The `far` flag moves the quad's depth to the far plane whatever its distance, so the distance only sets the metre size of the quad (any positive distance projects the same angle). */
 export const GLARE_DISTANCE_M = 600;
 /** The glare's angular diameter in radians at tuning 1 (about 20 degrees: the halo of a lens glow, about a third of the screen height at the default field of view). */
 export const GLARE_ANGULAR_DIAMETER = 0.34;
@@ -131,7 +131,7 @@ export interface SunGlareEnv {
   indoorView(): boolean;
   outdoorSurfacesInView(): boolean;
   cameraRecord?: GfxFrameContext['env']['cameraRecord'];
-  markers?: GfxFrameContext['env']['markers'];
+  markerRecord?: GfxFrameContext['env']['markerRecord'];
 }
 
 const _dir = new Float64Array(3);
@@ -152,17 +152,17 @@ export class SunGlareHost {
   frame(ctx: Pick<GfxFrameContext, 'effects'> & { env: SunGlareEnv }): void {
     this.drawn = false;
     const on = ctx.effects.sunGlare === true;
+    this.last.on = on;
     if (!on) return; // key off: no item, nothing else touched
     const env = ctx.env;
-    const rec = env.markers?.() ?? null;
+    const rec = env.markerRecord?.() ?? null;
     const cam = env.cameraRecord?.() ?? null;
     if (!rec || !cam) return;
     const i = this.last;
-    i.on = true;
     i.indoor = env.sealedInterior() || env.indoorView() || !env.outdoorSurfacesInView();
     const disc = findSkyDisc(env.skyDiscs(), 'sun');
     i.shown = disc !== null && disc.shown && skyDiscDirection(disc, _dir);
-    if (!i.shown || i.indoor) { i.shown = false; return; }
+    if (!i.shown || i.indoor) return; // `shown` is the disc's own state, `indoor` the viewer's: the debug record keeps them apart
     i.dirX = _dir[0]; i.dirY = _dir[1]; i.dirZ = _dir[2];
     const sun = env.sun();
     if (sun) { i.sunR = sun.sunColor[0]; i.sunG = sun.sunColor[1]; i.sunB = sun.sunColor[2]; } else { i.sunR = i.sunG = i.sunB = 1; }

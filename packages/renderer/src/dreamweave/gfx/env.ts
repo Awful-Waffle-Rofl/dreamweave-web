@@ -117,8 +117,8 @@ export interface GfxWorldEnv {
    * env cells the host's collision holds (a dungeon's). Optional: absent, the contact shadows sit at the object's own feet height.
    */
   groundHeight?(x: number, z: number, fromY: number, indoor: boolean): number | null;
-  /** The marker record the overlays write each frame (acgl2's marker pass draws it), or null. Optional: an env without one draws no host markers. */
-  markers?(): MarkerRecord | null;
+  /** The world marker record (main.ts's, cleared once per drawn frame before the frame hooks run): a host may append its items. Optional: absent, marker hosts draw nothing. */
+  markerRecord?(): MarkerRecord | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -192,8 +192,8 @@ export interface GfxWorldEnvSources {
   selfShadowSubject?: () => { readonly record: ObjectRecord; readonly setupId: number } | null;
   /** The ground under a point (see GfxWorldEnv.groundHeight). Absent: none. */
   groundHeight?: (x: number, z: number, fromY: number, indoor: boolean) => number | null;
-  /** The marker record (see GfxWorldEnv.markers). Absent: none. */
-  markers?: () => MarkerRecord;
+  /** The world marker record (see GfxWorldEnv.markerRecord). Absent: none. */
+  markerRecord?: () => MarkerRecord | null;
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
@@ -240,8 +240,8 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     landHeights: () => src.landHeights?.() ?? null,
     ...(src.selfShadowSubject ? { selfShadowSubject: () => src.selfShadowSubject!() } : {}),
-    ...(src.markers ? { markers: () => src.markers!() } : {}),
     ...(src.groundHeight ? { groundHeight: (x: number, z: number, fromY: number, indoor: boolean) => src.groundHeight!(x, z, fromY, indoor) } : {}),
+    ...(src.markerRecord ? { markerRecord: () => src.markerRecord!() } : {}),
     terrainCentre: () => {
       // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.
       const c = src.terrain?.()?.getLoadedCentre?.();

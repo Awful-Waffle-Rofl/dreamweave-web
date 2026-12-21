@@ -15,6 +15,9 @@ import { MarkerAdopter, type MarkerTarget } from '../packages/renderer/src/dream
 import { BLEND_ADDITIVE, CULL_NONE, MARKER_QUAD, MarkerRecord, SHADE_SPRITE } from '../packages/world-geom/src/records/markers.ts';
 import { createSkyDiscRecord, setSkyDiscs, SKY_SUN_GFX_ID, type SkyDisc } from '../packages/world-geom/src/records/skyDisc.ts';
 import { CameraRecord } from '../packages/world-geom/src/records/camera.ts';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { loadScenario, loadSet, quatForCompass } from '../tools/lib/perf-scenario.ts';
 import type { SkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
 
 const eff = (patch: Partial<GfxEffects>): GfxEffects => ({ ...NO_EFFECTS, ...patch });
@@ -144,23 +147,24 @@ function discAt(dx: number, dy: number, dz: number, shown = true): SkyDisc {
   };
 }
 
-function cameraLookingNorth(): CameraRecord {
+/** An upright camera at (10, 2, 20) with the identity orientation. */
+function cameraIdentity(): CameraRecord {
   const cam = new CameraRecord();
   cam.setPose(10, 2, 20, 0, 0, 0, 1);
   cam.update();
   return cam;
 }
 
-function makeEnv(over: Partial<SunGlareEnv> & { disc?: SkyDisc | null; rec?: MarkerRecord | null; lightDirY?: number } = {}): { env: SunGlareEnv; rec: MarkerRecord } {
+function makeEnv(over: Partial<SunGlareEnv> & { disc?: SkyDisc | null; rec?: MarkerRecord | null; lightDirY?: number; cam?: CameraRecord } = {}): { env: SunGlareEnv; rec: MarkerRecord } {
   const rec = over.rec === undefined ? new MarkerRecord() : over.rec;
   const discs = createSkyDiscRecord();
   const d = over.disc === undefined ? discAt(0, 0.5, Math.sqrt(0.75)) : over.disc;
   if (d) setSkyDiscs(discs, [d]);
-  const cam = cameraLookingNorth();
+  const cam = over.cam ?? cameraIdentity();
   const lights = { sunColor: new Float64Array([1, 0.9, 0.7]), sunDir: new Float64Array([0, over.lightDirY ?? 0.8, 0.6]) } as unknown as SkyLightsRecord;
   const env: SunGlareEnv = {
     skyDiscs: () => discs, sun: () => lights, sealedInterior: () => false, indoorView: () => false, outdoorSurfacesInView: () => true,
-    cameraRecord: () => cam, markers: rec ? () => rec : undefined, ...over,
+    cameraRecord: () => cam, markerRecord: rec ? () => rec : undefined, ...over,
   } as SunGlareEnv;
   return { env, rec: rec ?? new MarkerRecord() };
 }
@@ -345,5 +349,153 @@ describe('the procedural glare texture', () => {
   it('is deterministic (the same bytes on every call)', () => {
     const u = makeGlareTexture();
     expect(Buffer.from(u.data).equals(Buffer.from(t.data))).toBe(true);
+  });
+});
+
+/** Quaternion product a * b (x, y, z, w). */
+function qmul(a: number[], b: number[]): [number, number, number, number] {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+const qaxis = (ax: number, ay: number, az: number, ang: number): number[] => [ax * Math.sin(ang / 2), ay * Math.sin(ang / 2), az * Math.sin(ang / 2), Math.cos(ang / 2)];
+/** clip = viewProj * (x, y, z, 1) (column-major f64); returns ndc x, y and w. */
+function project(cam: CameraRecord, x: number, y: number, z: number): { nx: number; ny: number; w: number } {
+  const m = cam.viewProj;
+  const c = (r: number): number => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r];
+  const w = c(3);
+  return { nx: c(0) / w, ny: c(1) / w, w };
+}
+
+describe('the quad centre projects where the disc is, for any camera orientation (yaw, pitch, roll)', () => {
+  // The viewer-to-disc direction the fake sky gives is (0, 0.5, sqrt(.75)): 30 degrees up, due north.
+  const D = [0, 0.5, Math.sqrt(0.75)];
+  const cases: Array<[string, number[]]> = [
+    ['yawed 40 degrees', qaxis(0, 1, 0, 0.7)],
+    ['pitched 20 degrees up', qaxis(1, 0, 0, 0.35)],
+    ['yawed and pitched', qmul(qaxis(0, 1, 0, 3.4), qaxis(1, 0, 0, 0.4))],
+    ['rolled 35 degrees', qaxis(0, 0, 1, 0.6)],
+    ['yawed, pitched and rolled', qmul(qmul(qaxis(0, 1, 0, 3.5), qaxis(1, 0, 0, 0.4)), qaxis(0, 0, 1, -0.5))],
+  ];
+  // An identity camera looks down -z (south); the sun is north, so every case starts from a half turn about +y and the sun is in front of it.
+  const north = qaxis(0, 1, 0, Math.PI);
+  for (const [name, q0] of cases) {
+    const q = qmul(north, q0);
+    it(`${name}: item position + camera up * size / 2 projects to the NDC of camera + dir * D`, () => {
+      const cam = cameraRecordOf({ position: [10, 2, 20], quat: q as [number, number, number, number] });
+      const { env, rec } = makeEnv({ cam });
+      const host = new SunGlareHost();
+      host.frame({ effects: eff({ sunGlare: true }), env });
+      expect(rec.itemCount).toBe(1);
+      const it = rec.items[0];
+      // The camera's up axis from the record's own world matrix (column 1), independent of the host's quaternion maths
+      const up = [cam.world[4], cam.world[5], cam.world[6]];
+      const got = project(cam, it.x + up[0] * it.sy / 2, it.y + up[1] * it.sy / 2, it.z + up[2] * it.sy / 2);
+      const want = project(cam, 10 + D[0] * GLARE_DISTANCE_M, 2 + D[1] * GLARE_DISTANCE_M, 20 + D[2] * GLARE_DISTANCE_M);
+      expect(got.nx).toBeCloseTo(want.nx, 6);
+      expect(got.ny).toBeCloseTo(want.ny, 6);
+      expect(got.w).toBeCloseTo(want.w, 6);
+    });
+  }
+  it('a sun behind the camera: the item is still written, and its centre projects behind the eye (w < 0), so the GPU clips it', () => {
+    const cam = cameraRecordOf({ position: [10, 2, 20], quat: [0, 0, 0, 1] }); // looking south, the sun is north
+    const { env, rec } = makeEnv({ cam });
+    new SunGlareHost().frame({ effects: eff({ sunGlare: true }), env });
+    expect(rec.itemCount).toBe(1);
+    const it = rec.items[0];
+    const up = [cam.world[4], cam.world[5], cam.world[6]];
+    expect(project(cam, it.x + up[0] * it.sy / 2, it.y + up[1] * it.sy / 2, it.z + up[2] * it.sy / 2).w).toBeLessThan(0);
+    // and the same sun in front of the camera projects in front
+    const front = cameraRecordOf({ position: [10, 2, 20], quat: north as [number, number, number, number] });
+    const ahead = makeEnv({ cam: front });
+    new SunGlareHost().frame({ effects: eff({ sunGlare: true }), env: ahead.env });
+    const a = ahead.rec.items[0];
+    expect(project(front, a.x, a.y + a.sy / 2, a.z).w).toBeGreaterThan(0);
+  });
+});
+
+describe('the installed hook through the real MarkerAdopter, frame after frame', () => {
+  interface Hook { id: string; before: (ctx: unknown) => void }
+  function fakeTarget(): MarkerTarget & { sent: Array<Record<string, unknown>>; textures: Set<number> } {
+    const t = {
+      active: false, sent: [] as Array<Record<string, unknown>>, textures: new Set<number>(),
+      defineMesh: () => true, removeMesh: () => true,
+      defineTexture(id: number): boolean { t.textures.add(id); return true; },
+      removeTexture(id: number): boolean { return t.textures.delete(id); },
+      begin(): void { t.sent.length = 0; },
+      next(): Record<string, unknown> { const o = {}; t.sent.push(o); return o; },
+    };
+    return t as never;
+  }
+  it('on, on, off, on: one far additive item per on frame (not growing), none when off, and the texture is released at off and defined again at on', () => {
+    const { env, rec } = makeEnv();
+    const hooks: Hook[] = [];
+    let listener: ((e: GfxEffects) => void) | null = null;
+    installSunGlare({
+      pipeline: { addFrameHook: (h: unknown) => { hooks.push(h as Hook); return () => {}; } },
+      onEffects: (fn: unknown) => { listener = fn as never; return () => {}; }, debugInfo: () => () => {},
+    } as never);
+    const adopter = new MarkerAdopter(rec);
+    const target = fakeTarget();
+    const run = (on: boolean): number => {
+      listener!(eff({ sunGlare: on })); // the controller's effect change
+      rec.begin(); // the frame loop's own clear
+      hooks[0].before({ effects: eff({ sunGlare: on }), env });
+      return adopter.frame(target);
+    };
+    expect(run(true)).toBe(1);
+    expect(target.sent[0].far).toBe(true); expect(target.sent[0].blend).toBe(BLEND_ADDITIVE);
+    const id = target.sent[0].tex as number;
+    expect(target.textures.has(id)).toBe(true);
+    expect(run(true)).toBe(1); expect(target.sent.length).toBe(1);
+    expect(run(false)).toBe(0); expect(target.sent.length).toBe(0);
+    expect(target.textures.size).toBe(0); // released through the record's removal drain
+    expect(run(true)).toBe(1);
+    expect(target.textures.size).toBe(1);
+  });
+});
+
+describe('the host allocates nothing per frame', () => {
+  it('steady on frames and key-off frames allocate nothing, with a positive control', () => {
+    const { env, rec } = makeEnv();
+    const host = new SunGlareHost();
+    const on = { effects: eff({ sunGlare: true }), env };
+    const off = { effects: eff({}), env };
+    const step = (): void => { rec.begin(); host.frame(on); };
+    for (let i = 0; i < 20; i++) step();
+    const steady = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    expect(steady.bytesPerFrame, describeAlloc(steady)).toBeGreaterThan(-1);
+    expect(steady.bytesPerFrame, describeAlloc(steady)).toBeLessThan(8);
+    const stepOff = (): void => { rec.begin(); host.frame(off); };
+    const idle = allocPerFrame(stepOff, { frames: 2000, warmup: 20000 });
+    expect(idle.bytesPerFrame, describeAlloc(idle)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+});
+
+describe('the debug record keeps the viewer and the disc apart, and key off clears the flag', () => {
+  it('indoors with the sun up: indoor true and shown true; key off then reads on=false', () => {
+    const { env } = makeEnv({ sealedInterior: () => true });
+    const host = new SunGlareHost();
+    host.frame({ effects: eff({ sunGlare: true }), env });
+    expect(host.last.on).toBe(true);
+    expect(host.last.indoor).toBe(true);
+    expect(host.last.shown).toBe(true);
+    host.frame({ effects: eff({}), env });
+    expect(host.last.on).toBe(false);
+  });
+});
+
+describe('the eastham-square-sun scenario', () => {
+  it('its heading and teleport quaternion agree (compass 90, due east), and it is in the sky-sun set', () => {
+    const sc = loadScenario('eastham-square-sun');
+    expect(sc.heading).toBe(90);
+    const q = quatForCompass(90);
+    expect(sc.teleport).toContain(`${q.qw} ${q.qx} ${q.qy} ${q.qz}`);
+    expect(loadSet('sky-sun')).toEqual(['eastham-square-sun']);
   });
 });
