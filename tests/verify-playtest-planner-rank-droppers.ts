@@ -14,23 +14,23 @@ const OUT_OF_SET = '0x1111';
 /** Ten droppers: wcids 2000..2009, two more than the navto takes. */
 const DROPPERS = Array.from({ length: 10 }, (_, i) => 2000 + i);
 
-const spawnIn = (lb: string): PlaybookSpawn => ({ cell: `${lb}0001`, x: 1, y: 2, z: 3, realm: 0, via: 'direct' });
+const spawnIn = (lb: string, realm = 0): PlaybookSpawn => ({ cell: `${lb}0001`, x: 1, y: 2, z: 3, realm, via: 'direct' });
 const step = (id: string, done: Condition): GuideStep => ({ id, text: `step ${id}`, done });
-const guideOf = (steps: GuideStep[]): Guide => ({ id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: { dungeon: [IN_SET] }, steps, complete: { allSteps: true } });
+const guideOf = (steps: GuideStep[], realm?: number): Guide => ({ ...(realm !== undefined ? { realm } : {}), id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: { dungeon: [IN_SET] }, steps, complete: { allSteps: true } });
 const create = (source: number, chance: number): ItemSource => ({ kind: 'create', source, destination: 8, chance });
 
-interface Fixture { chance?: Record<number, number>; spawnAt?: Record<number, string | null>; order?: number[]; done?: Condition }
+interface Fixture { realm?: number; spawnRealm?: Record<number, number>; chance?: Record<number, number>; spawnAt?: Record<number, string | null>; order?: number[]; done?: Condition }
 
 function pbOf(f: Fixture): Playbook {
   const order = f.order ?? DROPPERS;
   const spawns: Record<string, PlaybookSpawn[]> = {};
   for (const w of DROPPERS) {
     const at = f.spawnAt !== undefined && w in f.spawnAt ? f.spawnAt[w] : OUT_OF_SET;
-    if (at !== null) spawns[String(w)] = [spawnIn(at)];
+    if (at !== null) spawns[String(w)] = [spawnIn(at, f.spawnRealm?.[w] ?? 0)];
   }
   const weenies = Object.fromEntries(DROPPERS.map((w) => [String(w), { type: 10, name: `Dropper ${w}` }]));
   return {
-    schema: 2, guidesSha: '0123456789abcdef', guides: { G: guideOf([step('get', f.done ?? { hasItem: ITEM, count: 1 })]) }, dropped: [], writers: {}, weenies, carriers: {},
+    schema: 2, guidesSha: '0123456789abcdef', guides: { G: guideOf([step('get', f.done ?? { hasItem: ITEM, count: 1 })], f.realm) }, dropped: [], writers: {}, weenies, carriers: {},
     items: { [String(ITEM)]: order.map((w) => create(w, f.chance?.[w] ?? 0.1)) }, spawns,
   };
 }
@@ -68,7 +68,7 @@ describe('the cut keeps the best droppers', () => {
   it('the keys are ordered: placed outranks in-set, in-set outranks chance', () => {
     // 2000 is in a set but has no spawn (cannot be: in-set needs a spawn) so: 2001 placed out-of-set with chance 1 loses to 2002 in-set with a tiny chance.
     const k = rankDroppers(
-      { pb: pbOf({ spawnAt: { 2000: null, 2002: IN_SET } }), guide: guideOf([]), setsGuide: guideOf([]) },
+      { pb: pbOf({ spawnAt: { 2000: null, 2002: IN_SET } }), setsGuide: guideOf([]) },
       [2000, 2001, 2002].map((creature) => ({ creature, cap: 3 })),
       [create(2000, 1), create(2001, 1), create(2002, 0.01)],
     ).map((c) => c.creature);
@@ -94,8 +94,21 @@ describe('the cut keeps the best droppers', () => {
     expect(k).toEqual([2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007]);
   });
 
-  it('a single named creature is the only one killed, whatever its rank', () => {
-    expect(kept({ spawnAt: { 2000: null }, chance: { 2000: 0.001 }, done: { allOf: [{ hasItem: ITEM, count: 1 }, { kill: 2000, need: 1 }] } })).toEqual([2000]);
+  it('named creatures bypass the in-set key too: nine named, the in-set one does not jump the queue', () => {
+    const k = kept({ spawnAt: { 2008: IN_SET }, done: { allOf: [{ hasItem: ITEM, count: 1 }, { kill: [2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008], need: 1 }] } });
+    expect(k).toEqual([2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007]);
+  });
+
+  it('realm: a creature that spawns only in another realm is not placed for a realm 0 guide (so the placed key cuts it)', () => {
+    const k = kept({ spawnRealm: { 2000: 1, 2001: 1 } });
+    expect(sorted(k)).toEqual([2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009]);
+  });
+
+  it('realm: for a realm 1 guide only realm 1 spawns count, in the placed and the in-set key alike', () => {
+    const k = kept({ realm: 1, spawnRealm: { 2008: 1, 2009: 1 }, spawnAt: { 2008: IN_SET, 2009: OUT_OF_SET, 2007: IN_SET } });
+    // 2008, 2009 are the only realm 1 spawns; 2008 is in-set so it leads; 2007 is in-set but in realm 0, so it ranks as unplaced.
+    expect(k.slice(0, 2)).toEqual([2008, 2009]);
+    expect(k).not.toContain(2007);
   });
 
   it('at or under the cut the order is the playbook order (ranking only decides the cut)', () => {
