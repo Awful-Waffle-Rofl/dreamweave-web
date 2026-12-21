@@ -124,7 +124,8 @@ export async function buildReplayWorld(spec: WorldSpec, bodySpeed = 4): Promise<
     let x = from.x, z = from.y, floorY = from.z;
     for (let i = 1; i <= n; i++) {
       const tx = from.x + ((to.x - from.x) * i) / n, tz = from.y + ((to.y - from.y) * i) / n;
-      const w = of(x, z);
+      // The world of the landblock the step ENDS in: a step across a border reads the destination's collision (the source's has nothing past its edge).
+      const w = blockOf(tx, tz) !== blockOf(x, z) ? of(tx, tz) : of(x, z);
       const step = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, tx - x, tz - z, 1 / 60, w.sv);
       const fromY = floorSearchFromY(null, floorY, w.col.lastStepUp ?? 0);
       const ground = traceGroundAlongPath((qx, qz, q) => outdoorGroundY(w.body, qx, qz, q, { fallbackY: floorY }), x, z, step.x, step.z, fromY, w.col.transitionSphereRadius);
@@ -213,6 +214,10 @@ export interface CaseDef {
   geomBlock: number;
   /** Today's search should flood here (more than 3000 points, or none). */
   expectFlood: boolean;
+  /** Today's search needs at least this many points (measured: a case that is slow, not flooded). */
+  minBaselinePoints?: number;
+  /** The M1 ruling: the candidate may return null here (the walker falls back to the grid search); a route it does return must pass every leg. */
+  nullOk?: boolean;
 }
 
 export const FLOOD_POINTS = 3000;

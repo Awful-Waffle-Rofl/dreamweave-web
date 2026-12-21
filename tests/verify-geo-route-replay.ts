@@ -46,14 +46,16 @@ const CASES: CaseDef[] = [
     source: 'watched-castle10 a1-r1: "walk search none after 4001 points", from (42887.2, 18584.8, z 16.7) to the doorway (42903.2, 18642.0)',
     world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
     start: { x: 42887.2, y: 18584.8, z: 16.7 }, goal: { x: 42903.2, y: 18642.0, z: 18.0 }, goalZ: 18.0,
-    expectFlood: true,
+    // With the landblock seam crossed (the probe reads the destination's world) the baseline finds it, slowly: about 2173 points, not a flood.
+    expectFlood: false, minBaselinePoints: 1500,
   },
   {
     id: 'castle11', geomBlock: 0xdf61, title: 'Castle run 11: the ramp corner the walker cut',
     source: 'watched-castle11 a1-r1: from (42903.0, 18646.8, z 18.0) to the doorway (42904.7, 18642.0), 10 m up',
     world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
     start: { x: 42903.0, y: 18646.8, z: 18.0 }, goal: { x: 42904.7, y: 18642.0, z: 28.0 }, goalZ: 28.0,
-    expectFlood: false,
+    // A level change (z 18 under a ramp up to z 28): the M1 ruling lets geoRoute return null here, the walker falls back to the grid search.
+    expectFlood: false, nullOk: true,
   },
   {
     id: 'mansion1', geomBlock: 0xb687, title: 'Haunted Mansion run 1: the north doorstep behind three closed doors',
@@ -67,6 +69,13 @@ const CASES: CaseDef[] = [
     source: 'verify-agent-walk-town-wall.ts: corner (94.4, 97.6) to the portal at local (90.56, 140.36); the gate is 80 m west',
     world: { blocks: [{ bx: 0xc6, by: 0xa9 }] },
     start: at(0xc6, 0xa9, 94.4, 97.6, GROUND), goal: at(0xc6, 0xa9, 90.56, 140.36, GROUND),
+    expectFlood: false,
+  },
+  {
+    id: 'arwic-durstan', geomBlock: 0xc6a9, title: 'Arwic 0xC6A9: the town-portal arrival to Jacob Durstan',
+    source: 'watched-skelfort1 a1-r1 (2026-12-21): from the arrival at (38062.8, 32452.2, z 42.0) to Jacob Durstan at (38104.29, 32534.72, z 42.01), 92 m; today\'s search went none 5 times (968-2694 points)',
+    world: { blocks: [{ bx: 0xc6, by: 0xa8 }, { bx: 0xc6, by: 0xa9 }] },
+    start: { x: 38062.8, y: 32452.2, z: 42.0 }, goal: { x: 38104.29, y: 32534.72, z: 42.01 },
     expectFlood: false,
   },
   {
@@ -114,6 +123,22 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
     });
   }
 
+  for (const c of CASES.filter((x) => x.minBaselinePoints)) {
+    it(`${c.id}: today's search needs at least ${c.minBaselinePoints} points`, () => {
+      const b = reports.get(c.id)!.baseline;
+      expect(b.expanded, `${c.id}: ${b.status} after ${b.expanded} points`).toBeGreaterThanOrEqual(c.minBaselinePoints!);
+    });
+  }
+
+  it('the probe crosses a landblock border to its goal (a step reads the destination landblock\'s world)', () => {
+    // Arwic's arrival stands 4 m inside 0xC6A9; 0xC6A8 lies south of its y = 32448 edge.
+    const rw = worlds.get('arwic-durstan')!;
+    for (const [a, b] of [[{ x: 38062.8, y: 32452.2, z: 42.0 }, { x: 38062.8, y: 32444.0 }], [{ x: 38062.8, y: 32444.0, z: 42.0 }, { x: 38062.8, y: 32452.2 }]] as const) {
+      const r = rw.probe(a, b)!;
+      expect(Math.hypot(r.x - b.x, r.y - b.y), `probe from y ${a.y} to y ${b.y} stopped at (${r.x.toFixed(2)}, ${r.y.toFixed(2)})`).toBeLessThan(0.15);
+    }
+  });
+
   for (const c of CASES.filter((x) => x.expectFlood)) {
     it(`${c.id}: today's search still floods (more than 3000 points, or none)`, () => {
       const b = reports.get(c.id)!.baseline;
@@ -125,7 +150,7 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
     // Never worse than today's search: where the baseline found a way, the candidate does too.
     it.skipIf(CANDIDATE_IS_STUB)(`${c.id}: the candidate finds a route wherever the baseline did`, () => {
       const r = reports.get(c.id)!;
-      if (r.baseline.status === 'found') expect(r.candidate!.found, `${c.id}: baseline found, candidate none`).toBe(true);
+      if (r.baseline.status === 'found' && !c.nullOk) expect(r.candidate!.found, `${c.id}: baseline found, candidate none`).toBe(true);
     });
   }
   for (const id of ['castle10', 'mansion1']) {
@@ -142,8 +167,14 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
     // The verdict: every leg of the candidate's route passes the physics probe. Skipped (not failed) while the candidate is the stub.
     it.skipIf(CANDIDATE_IS_STUB)(`${c.id}: every leg of the candidate's route passes the physics probe`, () => {
       const cand = reports.get(c.id)!.candidate!;
+      if (c.nullOk && !cand.found) return; // null: the walker falls back to the grid search (M1 ruling)
       expect(cand.found, `${c.id}: the candidate found no route`).toBe(true);
-      expect(cand.legsPassed, `${c.id}: ${cand.legsPassed}/${cand.legs} legs passed`).toBe(cand.legs);
+      // A leg the probe refuses at a modelled server door is the repair tier's (W5) to re-query; reported here, any other refusal fails.
+      const doors = c.world.cuts ?? [];
+      const doorRefused = cand.legDetail.filter((l) => !l.ok && l.stoppedAt && doors.some((d) => Math.hypot(l.stoppedAt!.x - d.x, l.stoppedAt!.y - d.y) <= 1));
+      for (const l of doorRefused) console.log(`[geo-replay] ${c.id}: leg to (${l.to.x.toFixed(1)}, ${l.to.y.toFixed(1)}) refused at a server door, stopped at (${l.stoppedAt!.x.toFixed(1)}, ${l.stoppedAt!.y.toFixed(1)}): left to the repair tier`);
+      const other = cand.legDetail.filter((l) => !l.ok && !doorRefused.includes(l));
+      expect(other.map((l) => `to (${l.to.x.toFixed(1)}, ${l.to.y.toFixed(1)}) reached ${l.reachedM.toFixed(1)} of ${l.lengthM.toFixed(1)}`), `${c.id}: legs refused away from any server door`).toEqual([]);
     });
   }
 });
