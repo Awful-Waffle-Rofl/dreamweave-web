@@ -38,6 +38,8 @@ export class SoftDepth {
   private failed = false;
   private checked = false;
   /** Books: snapshots taken, snapshots that failed, and the target size of the last one. */
+  /** The fade distance this frame asks for, metres (0 = off): set by `Acgl2.beginFrame`, read by `capture` (a field, not an argument: a double passed to a call that is not inlined is boxed on every call). */
+  fadeM = 0;
   readonly stats = { captures: 0, failures: 0, width: 0, height: 0 };
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly cache: GlStateCache) {}
@@ -48,11 +50,12 @@ export class SoftDepth {
   get isFailed(): boolean { return this.failed; }
 
   /**
-   * Copy the depth of `src` (the framebuffer the world draws into, null = the canvas), `width` x `height`, into the snapshot and make the fade live for `fadeM` metres with the projection `proj`.
+   * Copy the depth of `src` (the framebuffer the world draws into, null = the canvas), `width` x `height`, into the snapshot and make the fade live for `this.fadeM` metres with the projection `proj`.
    * Returns false (and leaves the fade off) when the effect cannot run: no usable size, a projection that is not a perspective, a refused blit.
    */
-  capture(src: WebGLFramebuffer | null, width: number, height: number, proj: ArrayLike<number>, fadeM: number): boolean {
+  capture(src: WebGLFramebuffer | null, width: number, height: number, proj: ArrayLike<number>): boolean {
     this.end();
+    const fadeM = this.fadeM;
     if (this.failed || !(fadeM > 0) || !(width >= 1 && height >= 1)) return false;
     if (!softProjConstants(proj, this.proj)) return false;
     const gl = this.gl, cache = this.cache;

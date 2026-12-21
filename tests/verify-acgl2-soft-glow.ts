@@ -95,7 +95,7 @@ describe('the scene depth recovered from the stored value through the real proje
       expect(Math.abs(back - d) / d, `d=${d}`).toBeLessThan(2e-5 + d * 1e-7); // the projection constants are float32: the error grows with the distance
       expect(Math.abs(softSceneDepth(s, pc[0], pc[1]) - back)).toBeLessThan(1e-9);
     }
-    expect(softSceneDepth(1, pc[0], pc[1])).toBeCloseTo(2000, 2);
+    expect(Math.abs(softSceneDepth(1, pc[0], pc[1]) - 2000) / 2000).toBeLessThan(2e-4); // float32 projection constants
   });
   it('a projection that is not a perspective gives no constants (the fade stays off), and the mirrored one reads the same depth', () => {
     const ortho = new Float32Array(16); ortho[0] = 1; ortho[5] = 1; ortho[10] = -0.001; ortho[14] = -1; ortho[15] = 1;

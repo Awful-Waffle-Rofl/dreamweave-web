@@ -84,9 +84,10 @@ export function softDecal(gap: number): number {
  * perspective projection (P[11] is not -1 in either handedness) writes zeros and returns false: the caller keeps the fade off for the frame.
  */
 export function softProjConstants(proj: ArrayLike<number>, out: Float32Array): boolean {
+  // finite checks by arithmetic (x - x is 0 only for a finite x): a Number.isFinite call on a double is a call that may box it, and this runs every frame
   const w = proj[11];
   const p10 = proj[10], p14 = proj[14];
-  if (!(Math.abs(Math.abs(w) - 1) < 1e-4) || !Number.isFinite(p10) || !Number.isFinite(p14) || p14 === 0) { out[0] = 0; out[1] = 0; return false; }
+  if (!(Math.abs(Math.abs(w) - 1) < 1e-4) || !(p10 - p10 === 0) || !(p14 - p14 === 0) || p14 === 0) { out[0] = 0; out[1] = 0; return false; }
   // w = -1 is the usual GL perspective (w_clip = -z_eye): z_ndc = -P10 + P14 / d, so d = P14 / (z_ndc + P10). w = +1 (the view axis pointing the other way): z_ndc = P10 + P14 / d, so d = P14 / (z_ndc - P10).
   out[0] = w < 0 ? p10 : -p10; out[1] = p14;
   return true;
