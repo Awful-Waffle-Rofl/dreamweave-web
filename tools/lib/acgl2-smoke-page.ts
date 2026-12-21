@@ -1589,6 +1589,70 @@ function main(): unknown {
       results.push({ name: 'sky: ... the fade is a ramp (some pixels sit between black and full), and the lit area shrinks', samples: [], ok: countIn(faded, (r, g, b) => lit(r, g, b) && !full(r, g, b)) > 5 && countIn(faded, lit) < countIn(plain, lit), note: `faded lit ${countIn(faded, lit)} vs ${countIn(plain, lit)}` });
     }
 
+    // ---- vivid grade x additive sky quad (PR #849 and its generalisation), on a real driver with the VIVID inline twins bound: a BLACK quad of opaque alpha drawn through the sky's additive blend must
+    //      add nothing, even when its surface does NOT carry the additive bit (the sky blends every arc object additively: the draw's own blend, `u_gradeAdd`, is what keeps black black). Every vivid twin
+    //      of every program set (mesh, fade, sway, cell, particle, sky) links on this driver on the way, which proves the generated `g_acAdd` text compiles. Control: the same black quad in the ALPHA
+    //      blend (not an arc object) IS lifted by the grade's shadow lift, so the vivid twin is demonstrably the one drawing.
+    {
+      const vctx = context();
+      if (!vctx) { results.push({ name: 'vivid sky: fifth context', samples: [], ok: false, note: 'no WebGL2 context' }); }
+      else {
+        const ve = env(vctx, errors);
+        const va = ve.a;
+        const vfail = va.finishPrograms();
+        if (vfail) { out.linkFailure = vfail; return out; }
+        (va.post as { gradeParams: ArrayLike<number> | null }).gradeParams = Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2); // the Vivid preset
+        const VA = va as unknown as { gradeInlineState(): string; gradeApply(on: boolean): void; vividActive: boolean; vividFailure: string | null; vividLinkMs: number };
+        const t0 = Date.now();
+        while ((VA.gradeInlineState() === 'pending' || !VA.vividActive) && VA.vividFailure === null && Date.now() - t0 < 120000) { /* poll: the twins link in the background */ }
+        results.push({ name: 'vivid inline: every vivid twin (mesh, fade, sway, cell, particle, sky) links on this driver and binds', samples: [], ok: VA.vividActive && VA.vividFailure === null, note: `vividActive ${VA.vividActive}, failure ${VA.vividFailure}, vividLinkMs ${Math.round(VA.vividLinkMs)} after ${Date.now() - t0} ms` });
+        if (VA.vividActive) {
+          const black = va.textures!.acquire('v-black', { width: 4, height: 4 }, solid(0, 0, 0, 255))!;
+          va.surfaces!.set(1, { bucket: black.bucket, layer: black.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags: 0 }); // flags 0: the surface is NOT additive
+          const VH = 3;
+          const quad = { positions: new Float32Array([-4.52 - VH, -VH, 0.5, -4.52 + VH, -VH, 0.5, -4.52 + VH, VH, 0.5, -4.52 - VH, VH, 0.5]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint16Array([0, 1, 2, 0, 2, 3]), surfaceIndices: [1, 1] };
+          const vb = va.arena!.add(quad, () => ({ slot: 1, list: 'opaque' })).batches;
+          const vBatches = new BatchTable();
+          for (const b of vb) vBatches.push(PIPE_MESH_OPAQUE, black.bucket, 1, b.firstIndex, b.count);
+          const VG = 0x01000b02;
+          const vlib = {
+            batches: vBatches, arcEdgeFadeSurfaces: () => [], slotSurface: () => ({ surfaceId: 0x08000002 }),
+            meshes: [{ batchStart: 0, batchEnd: vBatches.n, ordered: false, cx: 0, cy: 0, cz: 0.5, radius: 20, triangles: 2 }],
+            chains: [{ gfxId: VG, degrades: null, levelMesh: Int32Array.of(0), sortX: 0, sortY: 0, sortZ: 0, boundsMesh: 0, key: 0, refs: 0, dead: false }],
+            objectFor: () => ({ objId: VG, parts: [{ gfxId: VG, chain: 0, local: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), index: 0, scale: null }], key: 0, refs: 0 }),
+            retainObject() { /* none */ }, releaseObject() { /* none */ },
+          } as unknown as ModelLib;
+          const vKey = { begin: 0, dirBright: 1, dirHeading: 0, dirPitch: 0, dirColor: 0, ambBright: 1, ambColor: 0, minWorldFog: 0, maxWorldFog: 0, worldFogColor: 0, worldFog: 0, skyObjReplace: [] };
+          const vObj = (arc: boolean) => ({ beginTime: 0, endTime: arc ? 1 : 0, beginAngle: 0, endAngle: arc ? 180 : 0, texVelocityX: 0, texVelocityY: 0, defaultGFXObjectId: VG, defaultPESObjectId: 0, properties: 0 });
+          const vin = { dayGroup: 0, timeOfDay: 0.5, weatherEnabled: true, playerOutside: true, fogOverrideActive: false, cloudUvTime: 0, follow: true };
+          const vcam = new Float64Array([WORLD0, 0, 0]);
+          VA.gradeApply(true);
+          const vdraw = (arc: boolean): Uint8Array => {
+            const group = [{ chanceOfOccur: 1, dayName: 'vivid', skyObjects: [vObj(arc)], skyTime: [vKey] }] as never;
+            const vs = new SkyPass(particleHostOf(va, vlib), group);
+            vctx.bindFramebuffer(vctx.FRAMEBUFFER, null);
+            vctx.viewport(0, 0, W, H);
+            vctx.clearColor(0, 0, 0, 1); vctx.clearDepth(1); vctx.depthMask(true);
+            vctx.clear(vctx.COLOR_BUFFER_BIT | vctx.DEPTH_BUFFER_BIT | vctx.STENCIL_BUFFER_BIT);
+            va.invalidateGlState(); va.cache.resetFrame();
+            ve.frame({ gradeInline: true, gradeWidth: W, gradeHeight: H, gradeParams: Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2) }, [0, 0, 0], [WORLD0, 0, 0]);
+            vs.update(vin, vcam);
+            vs.draw(0);
+            ve.err('vivid sky draw');
+            const buf = new Uint8Array(W * H * 4);
+            vctx.readPixels(0, 0, W, H, vctx.RGBA, vctx.UNSIGNED_BYTE, buf);
+            vs.dispose();
+            return buf;
+          };
+          const litPx = (buf: Uint8Array): number => { let n = 0; for (let i = 0; i < W * H; i++) if (buf[i * 4] + buf[i * 4 + 1] + buf[i * 4 + 2] > 0) n++; return n; };
+          const arcBuf = vdraw(true), alphaBuf = vdraw(false);
+          VA.gradeApply(false);
+          results.push({ name: 'vivid sky: a black opaque-alpha arc quad on a NON-additive surface adds nothing through the additive blend (the draw\'s blend keeps black black)', samples: [], ok: litPx(arcBuf) === 0, note: `${litPx(arcBuf)} lit px` });
+          results.push({ name: 'vivid sky: control - the same black quad in the alpha blend is lifted by the vivid shadow lift (the vivid twin is the one drawing)', samples: [], ok: litPx(alphaBuf) > 100, note: `${litPx(alphaBuf)} lit px` });
+        }
+      }
+    }
+
     // ---- sky probe (F2): real pixels of a cube face against the sky drawn the normal way in the same direction. The core's own sky (a directional gradient, so no two directions
     //      look alike, plus the red sky object) is drawn by the host's frame path (`beginFrame`, `drawSky(t, 0)`) with the host's mirrored view looking along a direction d; a page-local
     //      viewer then samples the probe's cube with the world direction of every pixel of that view, which is how a consumer (haze, water) reads it. The two images must agree.

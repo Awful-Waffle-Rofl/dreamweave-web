@@ -82,3 +82,17 @@ export const GLSL_GRADE_SELECT = `vec3 acGradeSelect( vec3 c, vec2 fc, vec2 size
   return acGradeCore( c, fc, size, es.x, es.y );
 }
 `;
+
+/**
+ * GLSL: `acGradeAdditive(colour, fragCoord, size, ga, gb, es, add)`: `acGradeSelect` for a fragment that is ADDED to the target (additive blending), `add` > 0.5. The vivid grade's shadow lift
+ * turns a black fragment into a small positive colour (`acGradeVivid(0)` = lift * tint, about 6 of 255 at the Vivid preset), and a black fragment is exactly what an additive sky quad
+ * writes outside its disc (the Moon B halo: opaque alpha, black corners), so graded in place it adds that grey over the whole quad and the quad shows as a square. The target already
+ * holds the graded sky, lift included, so an added fragment contributes only what the grade adds ABOVE black: `max(grade(c) - grade(0), 0)`. Black adds nothing; a bright colour still
+ * gets the saturation, S-curve and warmth. With `add` 0 it is `acGradeSelect` untouched. Needs `acGradeSelect`.
+ */
+export const GLSL_GRADE_ADDITIVE = `vec3 acGradeAdditive( vec3 c, vec2 fc, vec2 size, vec4 ga, vec4 gb, vec2 es, float add ) {
+  vec3 g = acGradeSelect( c, fc, size, ga, gb, es );
+  if ( add > 0.5 ) return max( g - acGradeSelect( vec3( 0.0 ), fc, size, ga, gb, es ), 0.0 );
+  return g;
+}
+`;
