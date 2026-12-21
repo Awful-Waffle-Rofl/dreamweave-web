@@ -33,7 +33,7 @@ describe('world-geom records: three-free', () => {
     expect([ring.sectors.size, ring.triangles, ring.version]).toEqual([1, 1, 1]);
     clearHorizonRing(ring);
     expect([ring.sectors.size, ring.triangles, ring.shown, horizonRing.shown]).toEqual([0, 0, false, false]);
-    expect([createGradeRecord(), gradeRecord.on, GRADE_HDR_CEILING]).toEqual([{ on: false, hdrCeiling: 1 }, false, 1.3]);
+    expect([createGradeRecord(), gradeRecord.on, GRADE_HDR_CEILING]).toEqual([expect.objectContaining({ on: false, hdrCeiling: 1, vivid: false }), false, 1.3]);
     expect(createSkyVeilRecord().faces).toBeNull();
     expect([skyVeil.on, skyVeil.cloudScale, veilSphere().indices.length]).toEqual([false, 1, 27072]);
     expect([createSkyGradientRecord().on, gradientSphere().indices.length]).toEqual([true, 2880]);

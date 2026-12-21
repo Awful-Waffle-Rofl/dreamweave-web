@@ -340,6 +340,12 @@ describe('gfx-ab cost mode: pure helpers', () => {
     expect(Object.values(armEffects('lights', false)).some(Boolean)).toBe(false);
   });
 
+  it('a key that only acts on top of another carries it in both arms (vividGrade rides on grade), and no other key gets a companion', () => {
+    expect(armEffects('vividGrade', true)).toEqual({ ...armEffects('lights', false), grade: true, vividGrade: true });
+    expect(armEffects('vividGrade', false)).toEqual({ ...armEffects('lights', false), grade: true });
+    expect(armEffects('grade', true).vividGrade).toBe(false);
+    expect(Object.entries(armEffects('lights', true)).filter(([, v]) => v).map(([k]) => k)).toEqual(['lights']);
+  });
   it('the switch expression carries the full vector and persist:false, and checkSwitch accepts exactly that state', () => {
     const js = switchEffectJs('shadows', true);
     expect(js).toContain('"shadows":true');

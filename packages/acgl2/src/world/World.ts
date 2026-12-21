@@ -130,6 +130,8 @@ export interface FrameInputLike {
   gradeInline?: boolean;
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's parameters (see FrameInput.gradeParams). */
+  gradeParams?: ArrayLike<number> | null;
 }
 
 export interface WorldStats {
@@ -1932,7 +1934,7 @@ export class World {
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
     u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
-    u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight;
+    u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = f.gradeParams;
     u.hdrCeiling = this.ambientOverride ? 1 : f.hdrCeiling ?? 1; // a sealed interior (ambientOverride, cell frame mode 2) keeps retail's clamp whatever the host says (the old `hdrActive`: not sealed)
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }

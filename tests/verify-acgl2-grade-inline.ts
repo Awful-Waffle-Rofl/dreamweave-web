@@ -10,6 +10,7 @@ import { programSources, multiProgramSources, fadeProgramSources, swayProgramSou
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_GRADE_CORE } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
+import { GRADE_PRESETS } from '../packages/world-geom/src/records/grade.js';
 import { Acgl2, PostChain, ProgramSet, type PostStage } from '../packages/acgl2/src/index.js';
 import { PIPE_LAND, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../packages/renderer/src/dreamweave/acgl2/frame.ts';
@@ -30,8 +31,8 @@ describe('the grade-off programs are the programs they were', () => {
       expect(s.vertex, s.name).not.toContain('acGradeCore');
     }
   });
-  it('the Frame block still holds 44 floats (the picture size rides in the unused detail.zw)', () => {
-    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([44, 176]);
+  it('the Frame BUFFER holds 52 floats (the picture size rides in the unused detail.zw; W1 added the two vivid-grade vec4s at 44..51, which only the vivid variants declare)', () => {
+    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
     expect(FRAME_OFFSET.gradeWidth).toBe(38);
     expect(FRAME_OFFSET.gradeHeight).toBe(39);
   });
@@ -232,6 +233,49 @@ describe('the host frame follows the twins\' state', () => {
     expect(info.stages).toEqual(['rays']);
     expect(info.format).toBe('rgba8');
     expect(info.lastPasses).toBe(2);
+  });
+  it('W4 + W1: a rays frame with the vivid grade on draws into the chain with the twins bound AND the vivid parameters in the Frame block (the rays stage does not drop them with the grade stage); without the rays stage the same parameters are packed on the canvas frame', () => {
+    const slotsOf = (inputOf: (f: { gradeInline?: boolean; gradeWidth?: number; gradeHeight?: number; gradeParams?: ArrayLike<number> | null }) => unknown): { seen: Record<string, unknown>[]; a: Acgl2; draw: () => void } => {
+      const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+      const a = new Acgl2({ gl: fake.gl });
+      a.post.grade = true;
+      const seen: Record<string, unknown>[] = [];
+      const api: Acgl2FrameApi = {
+        invalidateGlState: () => {}, beginFrame: (f) => { seen.push(f as unknown as Record<string, unknown>); }, drawSky: () => 0, drawOpaque: () => {}, drawAlpha: () => {},
+        gradeInlineState: () => 'ready',
+      };
+      const world = { getDrawingBufferSize: (v: { x: number; y: number }) => { v.x = 64; v.y = 32; return v; }, getContext: () => fake.gl };
+      const draw = (): void => { drawAcgl2Frame({ world, background: null, acgl2: api, sky: true, input: () => inputOf({}) as never, now: () => 0, fog: { on: false, color: new Float32Array(3), near: 0, far: 0 } as never, post: a.post }); };
+      return { seen, a, draw };
+    };
+    const base = {
+      view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+      sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
+    };
+    const packed = (f: Record<string, unknown>): number[] => { const o = new Float32Array(FRAME_FLOATS).fill(7); packFrame(o, { ...base, ...f } as never); return Array.from(o.slice(FRAME_OFFSET.gradeA, FRAME_OFFSET.gradeB + 4)); };
+    const expected = Array.from(new Float32Array(GRADE_PRESETS.vivid)); // six parameters in two vec4 slots: the slot layout is the packer's own, pinned by the vivid grade tests
+    const withRays = slotsOf(() => ({ frame: 1, hdrCeiling: 1.3, gradeParams: GRADE_PRESETS.vivid }));
+    withRays.a.post.register({ id: 'rays', order: 900, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
+    withRays.draw();
+    expect(withRays.a.post.info().active).toBe(true);
+    expect(withRays.a.post.info().stages).toEqual(['rays']);
+    expect(withRays.seen[0].gradeInline).toBe(true);
+    expect(withRays.seen[0].gradeWidth).toBe(64);
+    expect(withRays.seen[0].gradeParams).toBe(GRADE_PRESETS.vivid);
+    const rays = packed(withRays.seen[0]);
+    const noRays = slotsOf(() => ({ frame: 1, hdrCeiling: 1.3, gradeParams: GRADE_PRESETS.vivid }));
+    noRays.draw();
+    expect(noRays.a.post.info().active).toBe(false);
+    const canvas = packed(noRays.seen[0]);
+    expect(rays).toEqual(canvas); // the Frame block of the rays frame is the canvas frame's
+    expect(rays.some((v) => v !== 0)).toBe(true); // and it carries the parameters (not the plain grade's zeros)
+    expect(rays.slice(0, 3)).toEqual(expected.slice(0, 3));
+    // with the grade as a stage again (twins failed) the frame drops the parameters: the stage uploads them itself
+    const failed = slotsOf(() => ({ frame: 1, hdrCeiling: 1.3, gradeParams: GRADE_PRESETS.vivid }));
+    failed.a.post.inlineAllowed = false;
+    failed.a.post.register({ id: 'rays', order: 900, enabled: () => true, render: (c) => { c.drawFullscreen(); } });
+    failed.draw();
+    expect(packed(failed.seen[0])).toEqual(new Array(8).fill(0));
   });
   it('pending with another stage: the chain runs the stage over the plain canvas-equivalent frame (no grade, ceiling 1) until the twins are linked', () => {
     const r = run('pending');

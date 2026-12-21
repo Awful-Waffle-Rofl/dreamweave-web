@@ -445,7 +445,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
   };
   it('FRAME_OFFSET has no sway slot, a `sway` field handed to packFrame changes no float, and no two features share a Frame float (the look vec4 keeps its slots for the other features)', () => {
     expect('sway' in FRAME_OFFSET).toBe(false);
-    expect(FRAME_FLOATS).toBe(44);
+    expect(FRAME_FLOATS).toBe(52);
     const a = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(c, { ...base, sway: true } as never);
     expect([...c]).toEqual([...a]);

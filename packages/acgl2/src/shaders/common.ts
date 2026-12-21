@@ -54,6 +54,12 @@ vec3 hemiTint(vec3 n) {
   return mix(vec3(0.80, 0.68, 0.55), vec3(1.02, 1.08, 1.28), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
 }
 `;
+/**
+ * The Frame block as the VIVID grade variants declare it (W1): two more vec4s at the end (u_gradeA, u_gradeB: shaders/gradeMath.ts). Only the vivid twins use it, in BOTH their stages (a block must
+ * match across the stages of one program); every other program keeps GLSL_BLOCKS, byte for byte. The buffer is larger than the plain programs' declaration, which GL allows.
+ */
+export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_look;\n};', '  vec4 u_look;\n  vec4 u_gradeA;\n  vec4 u_gradeB;\n};');
+
 
 /**
  * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from

@@ -20,6 +20,7 @@ import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import type { GfxWorldEnv } from '../gfx/env.js';
 import { BLEND_ADDITIVE, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { CONTACT_FADE_HEIGHT_FULL, contactHeightFade } from '@ac/world-geom/records/contactShadow.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { pinPoolGeometry, pinRingGeometry } from '../pins/PinBeamOverlay.js';
 
 /** Ring radius (metres; the band is its outer 15%) and pool radius. */
@@ -52,8 +53,6 @@ export function playerRingOn(e: Readonly<GfxEffects>): boolean { return e.player
 export type PlayerRingEnv = Pick<GfxWorldEnv, 'cameraRecord' | 'selfShadowSubject' | 'groundHeight' | 'markerRecord'>;
 
 interface Ground { x: number; y: number; z: number; ground: number; gx: number; gz: number; indoor: boolean; has: boolean }
-
-const clampSlope = (g: number): number => (g > SLOPE_MAX ? SLOPE_MAX : g < -SLOPE_MAX ? -SLOPE_MAX : g);
 
 export class PlayerRingHost {
   private readonly ringBase = pinRingGeometry();
@@ -93,7 +92,7 @@ export class PlayerRingHost {
       const dx = cam.pos[0] - px, dy = cam.pos[1] - (py + HEAD_HEIGHT_M), dz = cam.pos[2] - pz;
       if (dx * dx + dy * dy + dz * dz < FIRST_PERSON_RADIUS_M * FIRST_PERSON_RADIUS_M) return; // first person
     }
-    const g = this.groundAt(env, px, py, pz, r.cellId !== 0);
+    const g = this.groundAt(env, r);
     if (g === null) return; // outdoors with the terrain not loaded under the player: no ring rather than a floating one
     // A cached lookup is the plane at its own x, z: evaluate it at the player's (indoors the slope is 0, so this is the floor).
     const groundNow = g.ground + g.gx * (px - g.x) + g.gz * (pz - g.z);
@@ -102,7 +101,7 @@ export class PlayerRingHost {
     const fade = h > CONTACT_FADE_HEIGHT_FULL ? contactHeightFade(h) : 1;
     if (!(fade > 0)) return;
     this.define(rec);
-    this.tilt(rec, g.gx, g.gz);
+    this.tilt(rec, g);
     const y = groundNow + GROUND_LIFT;
     const pool = rec.next();
     pool.mesh = this.poolId; pool.x = px; pool.y = y; pool.z = pz;
@@ -143,7 +142,9 @@ export class PlayerRingHost {
   }
 
   /** Lay both meshes in the plane y = gx * x + gz * z (unit coordinates; the item's uniform scale makes it the metre slope). */
-  private tilt(rec: MarkerRecord, gx: number, gz: number): void {
+  // Takes the ground entry, not its two gradients: a double passed to a method that is not inlined is boxed (a 16 B heap number per call), which showed as 16 B/frame on a slope under CI's V8.
+  private tilt(rec: MarkerRecord, g: Ground): void {
+    const gx = g.gx, gz = g.gz;
     if (Math.abs(gx - this.laid[0]) < SLOPE_EPS && Math.abs(gz - this.laid[1]) < SLOPE_EPS) return;
     this.laid[0] = gx; this.laid[1] = gz;
     const rp = this.ringPos, rb = this.ringBase.positions, pp = this.poolPos, pb = this.poolBase.positions;
@@ -154,7 +155,9 @@ export class PlayerRingHost {
   }
 
   /** The ground under the player (reused while it stands), or null when there is none to put a ring on. */
-  private groundAt(env: PlayerRingEnv, x: number, y: number, z: number, indoor: boolean): Ground | null {
+  // Takes the record and reads the position itself: three doubles passed as arguments to a method that is not inlined are boxed, 48 B a frame.
+  private groundAt(env: PlayerRingEnv, r: ObjectRecord): Ground | null {
+    const x = r.pos[0], y = r.pos[1], z = r.pos[2], indoor = r.cellId !== 0;
     const e = this.g;
     if (e.has && e.indoor === indoor && Math.abs(e.x - x) < QUERY_EPS && Math.abs(e.z - z) < QUERY_EPS && Math.abs(e.y - y) < QUERY_EPS_Y) { this.reused++; return e; }
     this.lookups++;
@@ -165,8 +168,9 @@ export class PlayerRingHost {
       if (g0 === null) { e.has = false; return null; }
       e.ground = g0;
       const gx = gh!(x + SLOPE_STEP, z, y, false), gz = gh!(x, z + SLOPE_STEP, y, false);
-      if (gx !== null) e.gx = clampSlope((gx - g0) / SLOPE_STEP);
-      if (gz !== null) e.gz = clampSlope((gz - g0) / SLOPE_STEP);
+      // The clamp is written out, not a helper: a double passed to a call that is not inlined is boxed.
+      if (gx !== null) { const k = (gx - g0) / SLOPE_STEP; e.gx = k > SLOPE_MAX ? SLOPE_MAX : k < -SLOPE_MAX ? -SLOPE_MAX : k; }
+      if (gz !== null) { const k = (gz - g0) / SLOPE_STEP; e.gz = k > SLOPE_MAX ? SLOPE_MAX : k < -SLOPE_MAX ? -SLOPE_MAX : k; }
       if (gx === null || gz === null) e.has = false; // a neighbour block is not loaded yet: flat this frame, ask again next
       return e;
     }

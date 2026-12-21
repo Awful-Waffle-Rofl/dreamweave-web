@@ -118,6 +118,8 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /** The vivid grade's six parameters (W1, vividGrade) the grade STAGE uploads while it draws (the inline grade gets them from FrameInput.gradeParams); null = the plain grade. The host copies them in every frame with `grade`. */
+  gradeParams: ArrayLike<number> | null = null;
   /**
    * The god rays (W4): where the sun is on the screen and how strongly the shafts show this frame; the host rewrites it before `active()` (dreamweave/acgl2/install.ts hands it the god rays record, packages/world-geom/src/records/godRays.ts).
    * The `Acgl2` instance registers the built-in god rays stage (GodRaysStage.ts) with `enabled: () => post.godRays.strength > 0`; a bare `PostChain` has no such stage and ignores it.

@@ -205,6 +205,7 @@ export class FrameInputBuilder {
     this.out.hazeFade = this.hazeRec.fade;
     this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.hdrCeiling = this.gradeRec.hdrCeiling;
+    this.out.gradeParams = this.gradeRec.vivid ? this.gradeRec.params : null; // W1 vividGrade: the inline grade's parameters (the frame drops them with the inline grade)
     this.out.anisotropy = this.src.anisotropy();
     this.out.fullMipChain = this.mipChainRec.full;
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.

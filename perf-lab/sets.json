@@ -177,7 +177,8 @@
       "owner-bug-seethrough"
     ],
     "dungeon-east": [
-      "dungeon-1-east"
+      "dungeon-1-east",
+      "dungeon-1-medium"
     ],
     "milestone": [
       "ms-drift-021e",
