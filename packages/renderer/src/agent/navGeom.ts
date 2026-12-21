@@ -57,6 +57,12 @@ const DOOR_NODE_OFFSET_M = 0.4;
 const MIN_WALL_M = 0.02;
 /** A circle becomes a polygon with this many sides, each tangent to it (so the polygon holds the circle: conservative by under 8%). */
 const CIRCLE_SIDES = 8;
+/**
+ * A floor wall (WallSeg.refMin) whose floor stands more than this over the query's own reference level, at the wall's own ground, is out of the body's reach and is not
+ * tested (m): a wall-walk or an upper storey's edge, for a body on the ground. Generous, so only a slope past 45 degrees across the wall's reach could put the body's
+ * reference over the floor's.
+ */
+const FLOOR_REACH_M = 2.0;
 /** Terrain obstacle edges are in every height band. */
 const TERRAIN_Z = 1e4;
 
@@ -187,6 +193,12 @@ function steepAt(terrain: NavGeom['terrain'], x: number, y: number): boolean {
   return 1 / Math.sqrt(gx * gx + gy * gy + 1) < TerrainCollision.ACE_FLOOR_Z;
 }
 
+/** The terrain height at frame metres (x, y), NaN where the geom has no terrain. */
+function terrainHeightAt(terrain: NavGeom['terrain'], x: number, y: number): number {
+  const bx = Math.floor(x / 192), by = Math.floor(y / 192), t = terrain.get(bx * 256 + by);
+  return t ? TerrainCollision.sampleHeight(t.heights, x - bx * 192, y - by * 192, t.bx, t.by) : NaN;
+}
+
 /** The edges between steep and walkable terrain triangles, as terrain-high wall segments (frame metres). */
 function terrainEdges(terrain: NavGeom['terrain']): WallSeg[] {
   const out: WallSeg[] = [];
@@ -310,6 +322,12 @@ export function buildNavGeom(graphs: readonly CellGraph[], opts: { clearance?: n
   }
   // Terrain keys above are relative to the origin block; the walls' frame is the same.
   for (const w of terrainEdges(terrain)) { walls.push(w); by.terrain++; }
+  // A floor wall's height relative to the ground at its middle (queries skip the ones out of reach, FLOOR_REACH_M).
+  if (terrain.size) for (const w of walls) {
+    if (w.refMin === undefined) continue;
+    const g = terrainHeightAt(terrain, (w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2);
+    if (Number.isFinite(g)) w.refRel = w.refMin - g;
+  }
   const geom: NavGeom = {
     originX, originY, landblocks: blocks.map((b) => g32(b.g.landblock)), walls, circles, doorways, terrain, clearance, nodeSets: new Map(), edgeCache: new Map(), nodeOk: new Map(),
     stats: { landblocks: blocks.length, walls: walls.length, wallsBySource: by, circles: circles.length, doorways: doorways.length, nodes: {}, buildMs: {} },
@@ -371,6 +389,8 @@ interface QueryCtx {
   idx: Map<number, WallSeg[]>;
   /** Per node of the clearance's set: whether it is usable in this band (NavGeom.nodeOk). */
   ok: Uint8Array;
+  /** The query's ground offset (its reference less the terrain under it, to the quarter metre the band is read at); Infinity when the band has no terrain to read it from. */
+  offHi: number;
 }
 
 /**
@@ -412,6 +432,7 @@ let witness: WallSeg | null = null;
  * then the line may not get nearer than that end already is) at a place where the wall's span reaches into the body's span.
  */
 function wallStops(q: QueryCtx, w: WallSeg, ax: number, ay: number, bx: number, by: number, freeA: boolean, freeB: boolean): boolean {
+  if (w.refRel !== undefined && w.refRel > q.offHi + FLOOR_REACH_M) return false;
   const r = q.r, r2 = (r - EDGE_EPS) * (r - EDGE_EPS);
   const d2 = segSegD2(ax, ay, bx, by, w.x0, w.y0, w.x1, w.y1);
   if (d2 >= r2) return false;
@@ -686,7 +707,7 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
 }
 
 /** The frame coordinates of a query's ends, and the height band its walls are read in: the terrain under the walk plus the ends' offset from it (bandRefFrom), cached per `bandKey`. */
-function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number; gx: number; gy: number; ref: (x: number, y: number) => number; bandKey: number } {
+function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number; gx: number; gy: number; ref: (x: number, y: number) => number; bandKey: number; offHi: number } {
   const sx = start.x - geom.originX, sy = start.y - geom.originY, gx = goal.x - geom.originX, gy = goal.y - geom.originY;
   const ground = geom.terrain.size
     ? (x: number, y: number): number => {
@@ -711,7 +732,7 @@ function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number
     if (ground && Number.isFinite(offQ)) { const g = ground(x, y); if (Number.isFinite(g)) return g + offQ; }
     return lowQ;
   };
-  return { sx, sy, gx, gy, ref, bandKey };
+  return { sx, sy, gx, gy, ref, bandKey, offHi: ground && Number.isFinite(offQ) ? offQ : Infinity };
 }
 
 /**
@@ -725,7 +746,7 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const now = q.now ?? defaultNow;
   const t0 = now();
   const maxExp = q.maxExpansions ?? DEFAULT_MAX_EXPANSIONS;
-  const { sx, sy, gx, gy, ref, bandKey } = queryBand(geom, q.start, q.goal);
+  const { sx, sy, gx, gy, ref, bandKey, offHi } = queryBand(geom, q.start, q.goal);
   const doorM = DOOR_OPEN_S * (q.runSpeed ?? RUN_ANIM_SPEED);
   const spent: Spent = { n: 0, tests: 0, hits: 0, now, t0, capMs: q.maxMs ?? DEFAULT_MAX_MS };
   const fail = (why: GeoNullReason): null => { q.onNull?.(why); return null; };
@@ -744,7 +765,7 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
     // Avoid disks change which nodes stand clear and which edges are blocked: this query's caches and nodes are its own and are never kept.
     const av = q.avoid?.length ? withAvoid(geom, ns, q.avoid) : null;
     if (av) { ns = av.ns; idx = av.idx; cache = new Map(); ok = new Uint8Array(ns.xs.length); }
-    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx, ok };
+    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx, ok, offHi };
     const ends = [sealed(ctx, ns, sx, sy, gx, gy, spent)];
     if (ends[0] === 'cap') return fail('cap');
     if (ends[0] === 'open') ends.push(sealed(ctx, ns, gx, gy, sx, sy, spent));

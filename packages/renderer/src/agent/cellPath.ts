@@ -206,7 +206,9 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
 /** A steep polygon's footprint (landblock frame): a wall a body cannot pass, as a segment with its height span. */
 export interface WallSeg { x0: number; y0: number; x1: number; y1: number; zMin: number; zMax: number;
   /** Optional: the wall binds only a body whose reference height (its feet over the local ground) is at least this: a floor's own wall, for the bodies standing on that floor and none below it. */
-  refMin?: number }
+  refMin?: number;
+  /** navGeom's own: refMin less the terrain height at the wall's middle, so a query can tell a floor wall out of its reach without reading the terrain at the hit. */
+  refRel?: number }
 
 /** A polygon more upright than this (|normal.z|) is not a floor, a roof or a ramp: a wall. */
 export const WALL_MAX_NZ = 0.5;

@@ -417,6 +417,22 @@ describe('the obstacle set', () => {
     });
   }
 
+  // On real terrain the floor walls carry refRel (refMin less the ground at their middle), and a query skips the ones whose floor stands over 2 m above its own reference.
+  it('floor walls over a terrain carry refRel, and a wall-walk still binds the body on it while the ground stays open under it', () => {
+    const zf = 3;
+    const quad = (x0: number, y0: number, x1: number, y1: number): FloorPoly => ({ pts: [{ x: x0, y: y0, z: zf }, { x: x1, y: y0, z: zf }, { x: x1, y: y1, z: zf }, { x: x0, y: y1, z: zf }], n: { x: 0, y: 0, z: 1 }, d: zf });
+    const polys = [quad(20, 60, 100, 90), quad(20, 110, 100, 140), quad(20, 90, 50, 110), quad(70, 90, 100, 110)];
+    const drops = floorDropEdges(polys, () => 0, 0.4);
+    const geom = buildNavGeom([graph(LB, { terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 }, statics: { walls: [], circles: [], drops } })]);
+    const floorWalls = geom.walls.filter((w) => w.refMin !== undefined);
+    expect(floorWalls.length).toBeGreaterThan(0);
+    for (const w of floorWalls) expect(w.refRel).toBeCloseTo(w.refMin! - 0, 9);
+    const a = v(OX + 30, OY + 100, zf);
+    const r = geoRoute(geom, { start: a, goal: v(OX + 90, OY + 100, zf), now: fakeClock() })!;
+    expect(r.points.length).toBeGreaterThan(1);
+    expect(geoRoute(geom, { start: v(OX + 10, OY + 100, 0), goal: v(OX + 30, OY + 100, 0), now: fakeClock() })!.points).toHaveLength(1);
+  });
+
   // The wall past a floor's edge is for a body standing on that floor: a body on the ground beside a low porch is kept off the porch by its foundation alone.
   describe('a ground passage between a low porch and a wall', () => {
     const porch: FloorPoly = { pts: [{ x: 20, y: 60, z: 0.8 }, { x: 100, y: 60, z: 0.8 }, { x: 100, y: 90, z: 0.8 }, { x: 20, y: 90, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0.8 };
