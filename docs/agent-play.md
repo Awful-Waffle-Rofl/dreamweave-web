@@ -1715,10 +1715,10 @@ here, not having to hardcode behavior").
   (`input/UseObject.ts`). The link toggles the door (ACE `Door.ActOnUse` closes an open door for any activator but a
   Switch or PressurePlate object, and a lever passes the player on), and it shuts itself after its ResetInterval (300 s
   for the skeleton dungeon's door 0x70145013). Observe marks such a door `opened by a lever or switch, not by hand` and
-  every door `open` / `closed`; a walk never uses one: planRoute leaves every shut one in the landblock out of the route from
-  the start (`leverShut`, a sibling of the locked-door exclusion, read off the live object so a door seen open is a way again
-  with nothing to forget), plans through one only when it is the only way (`lastLeverOnly`, and the `[walk] route:` trace
-  says which), and a shut one met in the doorway ahead is routed round (and through
+  every door `open` / `closed`; a walk never uses one: when a shut one lies on the route planRoute plans it again with
+  every shut one left out (`leverShut`, a sibling of the locked-door exclusion, read off the live object so a door seen open is
+  a way again with nothing to forget), and plans through one only when it is the only way (the walk's `walk route:` trace says
+  which); a shut one met in the doorway ahead is routed round (and through
   again once it stands open), and the answer names it with the levers, switches and plates in view within 30 m of it
   (the client never learns which one is linked). `ac_use` on it answers the same at once; a door whose Use got that
   line is remembered for the session. `ac_use` on anything reports a door within 40 m that swung open or shut. Before:
