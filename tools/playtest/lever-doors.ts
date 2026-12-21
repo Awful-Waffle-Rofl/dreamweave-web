@@ -97,7 +97,7 @@ export function resolveDoor(map: LeverDoorMap, guid: number): { guid: number; en
 }
 
 /** The finding's sentence: the fault is in the guide step's instructions, not the walker. */
-export const DOOR_UNOPENABLE_TEXT = 'no lever, plate or creature in the world data opens this door; the guide step\'s instructions need a route or opener that exists';
+export const DOOR_UNOPENABLE_TEXT = 'the playbook\'s lever-door data (lever, plate and door links) names nothing that opens this door; the guide step needs instructions that reach an opener the data has, or the data needs the opener';
 
 const stuck = (reason: LeverStuck, door: DoorRef, detail: string): LeverResult => ({ ok: false, reason, door, detail });
 

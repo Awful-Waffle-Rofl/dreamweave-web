@@ -37,7 +37,7 @@ describe('1. the lookup', () => {
     const r = await openLeverDoor(env, ref(G));
     expect(r).toMatchObject({ ok: false, reason: 'door-unopenable', door: { guid: G, name: 'Iron Door' } });
     expect(!r.ok && r.detail).toContain(`(guid ${G})`);
-    expect(!r.ok && r.detail).toContain('no lever, plate or creature in the world data opens this door');
+    expect(!r.ok && r.detail).toContain("names nothing that opens this door; the guide step needs instructions that reach an opener the data has, or the data needs the opener");
     expect(w.acts).toEqual([]);
   });
 

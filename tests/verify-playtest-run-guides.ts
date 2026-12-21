@@ -211,7 +211,7 @@ describe('report', () => {
   });
 
   it('a data-gap guide is counted in its own bucket and listed under "Missing data: guide steps to fix", not under Failures', () => {
-    const gap = rec({ id: 'Gap', result: 'fail', classification: 'data-gap', failure: { step: 's3', reason: 'door-unopenable: "Iron Door" (guid 1)', dumpDir: null } });
+    const gap = rec({ id: 'Gap', result: 'data-gap', classification: 'data-gap', failure: { step: 's3', reason: 'door-unopenable: "Iron Door" (guid 1)', dumpDir: null } });
     const bad = rec({ id: 'Bad', result: 'fail', classification: 'runner', failure: { step: 's1', reason: 'boom', dumpDir: null } });
     expect(computeTotals([gap, bad]).byClassification).toMatchObject({ 'data-gap': 1, runner: 1 });
     const text = renderSummary(buildReport(header, [gap, bad], null, [])).join('\n');

@@ -6,9 +6,11 @@
  * a skip (the guide is `pass`, not `wired`). A run without the map, a plain run, and a stop that is not lever-only behave exactly as before.
  */
 import { describe, expect, it } from 'vitest';
-import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
+import { exitFor, runBatch, runChain, runPlan, type ChainSpec, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
+import { renderSummary, buildReport, type GuideRecord } from '../tools/playtest/report.ts';
+import { EXIT } from '../tools/playtest/runner-core.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { hex, LeverWorld } from './_harness/leverWorld.ts';
 import type { TravelBlocker, TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.ts';
@@ -118,9 +120,9 @@ describe('strict walk through a lever door', () => {
   it('a door the map does not hold is a data-gap finding (door-unopenable) on the guide step, not a strict failure, and is not retried', async () => {
     const { world, ports } = rig();
     const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 2, leverDoors: {} });
-    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap', attempt: 1 });
+    expect(rec).toMatchObject({ result: 'data-gap', classification: 'data-gap', attempt: 1 });
     expect(rec.failure?.step).toBe('s0');
-    expect(rec.failure?.reason).toMatch(new RegExp(`^door-unopenable: "Iron Door" \\(guid ${G}\\); guide P step s0: no lever, plate or creature in the world data opens this door; the guide step's instructions need a route or opener that exists$`));
+    expect(rec.failure?.reason).toMatch(new RegExp(`^door-unopenable: "Iron Door" \\(guid ${G}\\); guide P step s0: the playbook's lever-door data \\(lever, plate and door links\\) names nothing that opens this door; the guide step needs instructions that reach an opener the data has, or the data needs the opener$`));
     expect(world.acts.some((c) => c.startsWith('use '))).toBe(false);
   });
 
@@ -128,7 +130,7 @@ describe('strict walk through a lever door', () => {
     const { ports } = rig();
     const wrapper: PlannedStep = { ...stepOf('s0', [useEdda]), note: 'wraps Inner through return' };
     const rec = await runPlan(planOf([wrapper]), ports, { strict: true, retries: 0, leverDoors: {} });
-    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap' });
+    expect(rec).toMatchObject({ result: 'data-gap', classification: 'data-gap' });
     expect(rec.failure?.reason).toContain('guide P step s0 (wraps guide Inner through step return)');
   });
 
@@ -239,7 +241,7 @@ describe('strict trip through a lever door', () => {
     const { world, ports } = rig();
     world.blocks.clear();
     const rec = await runPlan(planOf([travelStep]), ports, { strict: true, retries: 0, leverDoors: {} });
-    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap' });
+    expect(rec).toMatchObject({ result: 'data-gap', classification: 'data-gap' });
     expect(rec.failure?.reason).toMatch(new RegExp(`^door-unopenable: "Iron Door" \\(guid ${G}\\)`));
   });
 });
@@ -275,5 +277,67 @@ describe('everything else behaves as before', () => {
     const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, walkTries: 2, leverDoors: MAP });
     expect(rec.failure?.reason).toMatch(/^fallback:stuckwalk: /);
     expect(world.acts).toEqual(['walk Edda', 'walk Edda']);
+  });
+});
+
+describe('a data-gap guide is neither a pass nor a failure', () => {
+  const gapPlan = (): Plan => planOf([stepOf('s0', [useEdda])]);
+  const okPlan = (id: string): Plan => ({ ...planOf([{ ...stepOf('q0', []), pre: { kind: 'none' } }]), guideId: id });
+  const base = { playbookSha: SHA, retries: 0, strict: true, leverDoors: {} as LeverDoorMap, stepMs: 2000 };
+  const header = { runId: 'r', label: 'x', startedAt: '2026-12-21T00:00:00.000Z', guidesSha: SHA, playbookSha: SHA, clientSha: 'c', character: '+X' };
+
+  it('exit is DATA_GAP (5, not 1 and not 4) and the headline counts data-gap apart from fail', async () => {
+    const { shard, ports } = rig();
+    shard.done.add('q0'); shard.required = ['q0'];
+    const out = await runBatch([gapPlan(), okPlan('Q')], ports, base);
+    expect(out.guides.map((g) => [g.id, g.result])).toEqual([['P', 'data-gap'], ['Q', 'pass']]);
+    expect(out.exit).toBe(EXIT.DATA_GAP);
+    expect(EXIT.DATA_GAP).not.toBe(EXIT.STEP_FAILED);
+    const rep = buildReport(header, out.guides, null, []);
+    expect(rep.totals).toMatchObject({ pass: 1, fail: 0, 'data-gap': 1 });
+    const text = renderSummary(rep).join('\n');
+    expect(text).toContain('fail 0  skipped 0  data-gap 1');
+  });
+
+  it('exitFor: a real failure outranks a data-gap; a data-gap alone is DATA_GAP, never NOTHING_VERIFIED', () => {
+    const g = (id: string, result: GuideRecord['result']): GuideRecord => ({ id, tier: 'A', mode: 'full', attempt: 1, result, flaky: false, classification: null, ms: 0, steps: [], failure: null });
+    expect(exitFor([g('a', 'data-gap'), g('b', 'fail')], null)).toBe(EXIT.STEP_FAILED);
+    expect(exitFor([g('a', 'data-gap')], null)).toBe(EXIT.DATA_GAP);
+    expect(exitFor([g('a', 'data-gap'), g('b', 'pass')], null)).toBe(EXIT.DATA_GAP);
+    expect(exitFor([g('a', 'pass')], null)).toBe(EXIT.PASS);
+  });
+
+  it('--stop-on-fail does not stop at a data-gap guide, in a batch or between chain rounds', async () => {
+    const { shard, ports } = rig();
+    shard.done.add('q0'); shard.required = ['q0'];
+    const one = await runBatch([gapPlan(), okPlan('Q')], ports, { ...base, stopOnFail: true });
+    expect(one.guides.map((g) => g.id)).toEqual(['P', 'Q']);
+    expect(one.pending).toEqual([]);
+    // Chain rounds: a round whose only guide ended data-gap still lets the next round run under --stop-on-fail.
+    const r2 = rig();
+    const solo: ChainSpec = { id: 'c', links: [{ id: 'P', on: null, next: null }] };
+    const rounds = await runChain(solo, new Map([['P', gapPlan()]]), r2.ports, { ...base, stopOnFail: true, repeat: 2 });
+    expect(rounds.guides.map((g) => g.result)).toEqual(['data-gap', 'data-gap']);
+    expect(rounds.pending).toEqual([]);
+  });
+
+  it('a chain stops after a data-gap link: the later link is skipped (not failed), and the exit is DATA_GAP', async () => {
+    const { shard, ports } = rig();
+    shard.done.add('q0'); shard.required = ['q0'];
+    const chain: ChainSpec = { id: 'c', links: [{ id: 'P', on: 'complete', next: { id: 'Q', step0: 'q0' } }, { id: 'Q', on: null, next: null }] };
+    const out = await runChain(chain, new Map([['P', gapPlan()], ['Q', okPlan('Q')]]), ports, base);
+    expect(out.guides.map((g) => [g.id, g.result])).toEqual([['P', 'data-gap'], ['Q', 'skipped']]);
+    expect(out.exit).toBe(EXIT.DATA_GAP);
+  });
+
+  it('a nested case: a blocking door with no opener, behind a lever door, ends strict opener-beyond-door (not a data-gap)', async () => {
+    // The step stops at G; G's only opener S1 lies behind H, which the map does not hold. The inner H is unopenable, so S1 is unreachable.
+    const { world, ports } = rig();
+    world.blocks.set(hex(S1), [0x70000020]);
+    world.addDoor(0x70000020, 'Bronze Gate');
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^stuck:opener-beyond-door: "Iron Door"/);
+    expect(rec.failure?.reason).toContain('door-unopenable');
   });
 });
