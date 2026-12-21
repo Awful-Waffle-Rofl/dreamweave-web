@@ -20,6 +20,7 @@ import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import type { GfxWorldEnv } from '../gfx/env.js';
 import { BLEND_ADDITIVE, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { CONTACT_FADE_HEIGHT_FULL, contactHeightFade } from '@ac/world-geom/records/contactShadow.js';
+import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { pinPoolGeometry, pinRingGeometry } from '../pins/PinBeamOverlay.js';
 
 /** Ring radius (metres; the band is its outer 15%) and pool radius. */
@@ -93,7 +94,7 @@ export class PlayerRingHost {
       const dx = cam.pos[0] - px, dy = cam.pos[1] - (py + HEAD_HEIGHT_M), dz = cam.pos[2] - pz;
       if (dx * dx + dy * dy + dz * dz < FIRST_PERSON_RADIUS_M * FIRST_PERSON_RADIUS_M) return; // first person
     }
-    const g = this.groundAt(env, px, py, pz, r.cellId !== 0);
+    const g = this.groundAt(env, r);
     if (g === null) return; // outdoors with the terrain not loaded under the player: no ring rather than a floating one
     // A cached lookup is the plane at its own x, z: evaluate it at the player's (indoors the slope is 0, so this is the floor).
     const groundNow = g.ground + g.gx * (px - g.x) + g.gz * (pz - g.z);
@@ -156,7 +157,9 @@ export class PlayerRingHost {
   }
 
   /** The ground under the player (reused while it stands), or null when there is none to put a ring on. */
-  private groundAt(env: PlayerRingEnv, x: number, y: number, z: number, indoor: boolean): Ground | null {
+  // Takes the record and reads the position itself: three doubles passed as arguments to a method that is not inlined are boxed, 48 B a frame.
+  private groundAt(env: PlayerRingEnv, r: ObjectRecord): Ground | null {
+    const x = r.pos[0], y = r.pos[1], z = r.pos[2], indoor = r.cellId !== 0;
     const e = this.g;
     if (e.has && e.indoor === indoor && Math.abs(e.x - x) < QUERY_EPS && Math.abs(e.z - z) < QUERY_EPS && Math.abs(e.y - y) < QUERY_EPS_Y) { this.reused++; return e; }
     this.lookups++;
