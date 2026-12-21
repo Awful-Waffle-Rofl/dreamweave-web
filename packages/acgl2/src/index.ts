@@ -23,6 +23,7 @@ import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeStanda
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
+import { SoftDepth } from './draw/SoftDepth.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import type { BackdropIndoorInput } from './world/BackdropClip.js';
@@ -196,6 +197,11 @@ export interface FrameInput {
    * the frame carries no glow light. The host computes it (full at night, nearly gone at noon, 0 in a sealed interior or when the effect is off).
    */
   glowGain?: number;
+  /**
+   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft (the player ring) fade out over this distance where
+   * they sink into the opaque world, so the glow does not stop on the hard line the depth test cuts. Absent or 0: off, and the frame takes no depth snapshot and draws exactly as before. Needs a perspective `proj`.
+   */
+  softGlow?: number;
   /**
    * V4, the detail-level dither fade (world/DetailFade.ts): true cross-fades a part's switch between degrade levels over 0.25 s (both levels draw during the fade, one pixel
    * of each by an ordered dither) instead of retail's one-frame pop. The host sets it while Enhanced is active; false or omitted is retail's pop, byte for byte. Needs `timeSec`.
@@ -426,6 +432,8 @@ export interface Acgl2Health {
   reason?: string;
 }
 
+/** The projection `softProj` holds before a first frame (no perspective: the fade cannot run). */
+const ZERO_PROJ: ArrayLike<number> = new Float32Array(16);
 const NOT_READY = 'acgl2: the world is not available (unhealthy GL core, or beginFrame was not called)';
 
 /** The dat access `attachDats` needs: client_portal (0x13000000 region, surfaces, models, textures) and client_cell_1 (landblocks). */
@@ -640,7 +648,8 @@ export class Acgl2 {
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
-    this.executor.programHook = (p) => { this.shadowPass?.armProgram(p); }; // the shadow receiver reaches whatever program a draw binds (draw/ShadowPass.ts armProgram)
+    this.softDepth = new SoftDepth(gl, this.cache);
+    this.executor.programHook = (p) => { this.shadowPass?.armProgram(p); this.softDepth.armProgram(p); }; // the shadow receiver and the soft glow fade reach whatever program a draw binds (draw/ShadowPass.ts, draw/SoftDepth.ts armProgram)
     try { assertLimitsUsable(this.caps); } catch (e) {
       this.healthState = { ok: false, reason: e instanceof Error ? e.message : String(e) };
       return;
@@ -675,6 +684,7 @@ export class Acgl2 {
       gl, cache: this.cache, executor: this.executor,
       program: () => this.programs?.programs.get('marker') ?? null,
       bindFrame: () => { this.ubos?.bind(); },
+      softLive: () => this.softDepth.isLive,
     });
     (this as { contactShadows: ContactShadowPass | null }).contactShadows = new ContactShadowPass({
       gl, cache: this.cache, executor: this.executor,
@@ -1764,6 +1774,8 @@ export class Acgl2 {
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
+    this.softFadeM = f.softGlow !== undefined && f.softGlow > 0 ? f.softGlow : 0;
+    this.softProj = f.proj;
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -2134,6 +2146,13 @@ export class Acgl2 {
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
 
+  /** Soft glow edges: this frame's fade distance (0 = off) and projection, and the snapshot owner. */
+  private softFadeM = 0;
+  private softProj: ArrayLike<number> = ZERO_PROJ;
+  private readonly softDepth: SoftDepth;
+  /** The soft-glow books (snapshots taken, refused, the size of the last); null before the GL core is built. */
+  get softGlowStats(): Readonly<SoftDepth['stats']> { return this.softDepth.stats; }
+
   /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
   private landAlphaDrawn = false;
   /** With `landAlphaDrawn`: the first alpha record `drawAlpha` still has to run (`World.alphaSplit`; the records before it went in before the depth clear). */
@@ -2363,8 +2382,14 @@ export class Acgl2 {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
-    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
-    if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    const mixP = this.particles !== null && this.particles.recordCount(1) > 0;
+    // Soft glow edges: the snapshot of the opaque depth the alpha list's glows fade against, only when the frame asked and something in the list can fade (a list with no entries and no particle records draws nothing).
+    const softMarkers = !deferMarkers && this.markers !== null && this.markers.active && this.markers.softItems() > 0;
+    if (this.softFadeM > 0 && (mixP || w.alphaCount > 0 || softMarkers)) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj, this.softFadeM);
+    try {
+      this.runWorldList(w.alphaList, w.alphaCount, t, -1, mixP, this.landAlphaDrawn ? this.alphaFrom : 0);
+      if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    } finally { this.softDepth.end(); }
   }
 
   /**
@@ -2378,8 +2403,10 @@ export class Acgl2 {
     gt.begin(GPU_PASS.markers);
     try {
       if (m.active) this.bindTarget(t);
+      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade (the player ring).
+      if (this.softFadeM > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj, this.softFadeM);
       m.draw(this.frameCamera);
-    } finally { gt.end(); }
+    } finally { this.softDepth.end(); gt.end(); }
   }
 
   /** The host's frame start, before its clear (U0b): opens the per-pass GPU timer's frame, so a whole-frame reference query can span the clear too. A no-op while the timer is off. Pair with `gpuFrameEnd`. */
@@ -2403,6 +2430,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    this.softDepth.contextLost();
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
     this.vividFailure = null; this.vividActive = false; this.gradeVivid = false; this.vividLinkMs = 0; // the new context has no vivid twins: the next poll recompiles them beside the plain ones, the plain twins grading meanwhile
@@ -2505,6 +2533,7 @@ export class Acgl2 {
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
+    this.softDepth.release();
     this.gpuTimer.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();

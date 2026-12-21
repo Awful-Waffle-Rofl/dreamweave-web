@@ -44,7 +44,7 @@ import type { FrameUbos } from '../gl/Ubo.js';
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_ARRAY, TEX_UNIT_SURFACES } from '../gl/Units.js';
-import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT } from '../draw/Pipelines.js';
+import { PIPE_MESH_ADD_ONE, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_CLIP, PIPE_MESH_INVALPHA_ADD, PIPE_MESH_OPAQUE, PIPELINE_COUNT, particleSoftMode } from '../draw/Pipelines.js';
 import type { ModelLib, ObjectRec } from '../world/ModelLib.js';
 import type { World } from '../world/World.js';
 import { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './ParticleEmitter.js';
@@ -1009,7 +1009,8 @@ export class Particles {
     if (!std || !prog) return null;
     if (this.pipes && this.pipesSrc === std) return this.pipes;
     const out: ExecPipeline[] = [];
-    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined, programFade: undefined, programMultiFade: undefined };
+    // `soft`: a sprite fades where it sinks into the opaque world (shaders/softDepth.ts), on a DEPTH-TESTED table only: the sky layers' table has depth off and reads no scene depth.
+    for (let i = 0; i < PIPELINE_COUNT; i++) out[i] = { ...std[i], program: prog, programMulti: undefined, programFade: undefined, programMultiFade: undefined, soft: std[i].depthTest ? particleSoftMode(i) : 0 };
     this.pipes = out; this.pipesSrc = std;
     return out;
   }

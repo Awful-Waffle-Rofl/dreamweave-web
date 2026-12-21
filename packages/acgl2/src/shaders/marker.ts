@@ -18,6 +18,7 @@
  * `u_mode.y` > 0.5 draws at the far plane (a far pin beam: clip z = w * (1 - 1e-6)); a smaller z is only reached by geometry in front of it.
  */
 import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_PRECISION, GLSL_VERSION } from './common.js';
+import { GLSL_SOFT } from './softDepth.js';
 
 /** Clip z / w of a far beam, as the three program patch (`PIN_FAR_DEPTH_Z_SCALE` in the host's PinBeamOverlay). */
 export const MARKER_FAR_Z_SCALE = 1 - 1e-6;
@@ -65,7 +66,7 @@ void main() {
 }
 
 export function markerFragment(): string {
-  return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}uniform sampler2D u_marker;
+  return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}${GLSL_SOFT}uniform sampler2D u_marker;
 uniform vec4 u_tint;
 uniform vec4 u_mode;
 uniform vec4 u_litSky;
@@ -101,7 +102,7 @@ void main() {
     vec3 irr = mix( u_litGround.rgb, u_litSky.rgb, 0.5 + 0.5 * n.y ) + u_sunColor.rgb * max( dot( n, u_sunDir.xyz ), 0.0 );
     lin = u_tint.rgb * v_color * irr * 0.31830989;
   }
-  o_color = vec4( u_fogParams.z > 0.5 ? acLinearToSRGB( lin ) : lin, a );
+  o_color = softGlow( vec4( u_fogParams.z > 0.5 ? acLinearToSRGB( lin ) : lin, a ) );
 }
 `;
 }

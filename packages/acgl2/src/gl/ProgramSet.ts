@@ -11,7 +11,7 @@ import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../shaders/gradeInline.js';
 import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, UBO_BINDING_GRASS, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
-import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
+import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, SOFT_DEPTH_UNIT, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
 export interface LinkedProgram {
   name: string;
@@ -19,6 +19,8 @@ export interface LinkedProgram {
   uDraw: WebGLUniformLocation | null;
   uMultiPart: WebGLUniformLocation | null;
   uPass: WebGLUniformLocation | null;
+  /** `u_softMode` (soft glow edges, shaders/softDepth.ts): the per-pipeline fade mode of the mesh, cell and particle programs; null on a program without the fade. Optional so a hand-made program record needs none. */
+  uSoft?: WebGLUniformLocation | null;
 }
 
 /** The programs by name. While `useTwins` is on `get` hands out a program's grade twin when it has a linked one (the call sites are unchanged: they read `programs.get(name)`). */
@@ -266,7 +268,7 @@ export class ProgramSet {
       setI('u_hazeCube', TEX_UNIT_HAZE); setI('u_shMap', TEX_UNIT_SHADOW);
       setI('u_skyNoise', TEX_UNIT_SKY_NOISE); setI('u_waField', TEX_UNIT_WATER); setI('u_waSkyCube', WATER_SKY_CUBE_UNIT);
       setI('u_veilCube', TEX_UNIT_SKY_VEIL);
-      setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV);
+      setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV); setI('u_softDepth', SOFT_DEPTH_UNIT);
       setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
       gl.useProgram(prev);
       (kind === 'vivid' ? this.programs.vividTwins : kind === 'twin' ? this.programs.twins : this.programs).set(p.src.name, {
@@ -274,6 +276,7 @@ export class ProgramSet {
         uDraw: gl.getUniformLocation(h, 'u_draw'),
         uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
         uPass: gl.getUniformLocation(h, 'u_pass'),
+        uSoft: gl.getUniformLocation(h, 'u_softMode'),
       });
     }
     for (const p of list) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }

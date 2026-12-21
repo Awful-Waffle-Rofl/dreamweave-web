@@ -57,6 +57,8 @@ export interface GfxEffects {
   haze: boolean;
   /** Far shading: reduced-LOD terrain blocks are lit from the full-resolution slopes, so distant hills keep their shape (farshading/index.ts). */
   farShading: boolean;
+  /** Soft glow edges (Medium and up): particles, additive surfaces and the player ring fade out where they sink into terrain or a wall, instead of stopping on a hard line (acgl2/softGlowHost.ts). */
+  softGlow: boolean;
   /**
    * Horizon ring (Medium and up, owner): a low-poly, vertex-coloured terrain ring from the edge of the drawn landscape out
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
@@ -79,7 +81,7 @@ export interface GfxEffects {
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
 });
 
 export interface GfxState {

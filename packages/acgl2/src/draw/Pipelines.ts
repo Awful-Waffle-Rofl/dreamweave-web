@@ -58,6 +58,17 @@ export const PIPE_SHADOW = 17;
 export const PIPE_SHADOW_CLIP = 18;
 export const PIPELINE_COUNT = 19;
 
+/** `ExecPipeline.soft` values: fade the output alpha (SRC_ALPHA blends) or the output colour (ONE / ONE). */
+export const SOFT_ALPHA = 1;
+export const SOFT_COLOUR = 2;
+/** A ground decal (a marker item, never a list pipeline): the alpha follows a depth window around the surface (shaders/softDepth.ts softDecal), and the item draws with the depth test off. */
+export const SOFT_DECAL = 3;
+
+/** The soft mode a PARTICLE takes on each alpha-list pipeline (every blend a sprite can draw with that the fade can act on): the INV_SRC_ALPHA blends are left alone. */
+export function particleSoftMode(pipeline: number): number {
+  return pipeline === PIPE_MESH_ALPHA || pipeline === PIPE_MESH_ALPHA_ADD ? SOFT_ALPHA : pipeline === PIPE_MESH_ADD_ONE ? SOFT_COLOUR : 0;
+}
+
 /** Surface pipeline (a `ModelLib.batches` row) -> the cell program's pipeline for the same blend; a pipeline with no cell variant maps to itself. */
 export const CELL_PIPELINE_OF: Int32Array = (() => {
   const m = new Int32Array(PIPELINE_COUNT);
@@ -110,8 +121,9 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
   const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
-  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
-  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
+  // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, soft: SOFT_ALPHA };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, soft: SOFT_COLOUR };
   out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
   out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
