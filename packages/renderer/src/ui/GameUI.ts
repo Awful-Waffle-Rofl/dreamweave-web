@@ -1585,7 +1585,7 @@ interface InventoryGridModel {
 /** A wear slot of the open panel, keyed by its builder's inputs (inventoryEquipSlotKey). */
 interface InventoryLiveEquipSlot extends KeyedEl { def: InventoryEquipSlotDef }
 /** A pack-column cell of the open panel, keyed by its builder's inputs (inventoryPackSlotKey). */
-interface InventoryLivePackSlot extends KeyedEl { packIdx: number; top: number }
+interface InventoryLivePackSlot extends KeyedEl { packIdx: number; top: number; left: number }
 /**
  * PERF.inventory-equip-rebuild - the open inventory panel's cells as the fresh build made them, for
  * updateInventoryPanelInPlace. `structureKey` (inventoryStructureKey) names what only a full build changes.
@@ -18742,18 +18742,18 @@ export class GameUI {
       packListFrame.dataset.datPackList = '1';
       packListFrame.dataset.scrollKey = 'inv-packs';
       Object.assign(packListFrame.style, {
-        position: 'absolute', left: '0px', top: '73px', width: '42px', height: `${packListH}px`,
+        position: 'absolute', left: '6px', top: '73px', width: '36px', height: `${packListH}px`,
         overflow: 'hidden', pointerEvents: 'none',
       });
-      const makePackSlot = (packIdx: number, top: number, parent: HTMLElement) => {
+      const makePackSlot = (packIdx: number, top: number, left: number, parent: HTMLElement) => {
         const key = this.inventoryPackSlotKey(packIdx);
-        const el = this.buildInventoryPackSlot(packIdx, top);
+        const el = this.buildInventoryPackSlot(packIdx, top, left);
         parent.appendChild(el);
-        livePackSlots.push({ packIdx, top, key, el });
+        livePackSlots.push({ packIdx, top, left, key, el });
       };
 
-      makePackSlot(0, 32, rightStripEl);
-      for (let i = 1; i <= sideCount; i++) makePackSlot(i, (i - 1) * 36, packListFrame);
+      makePackSlot(0, 32, 6, rightStripEl);
+      for (let i = 1; i <= sideCount; i++) makePackSlot(i, (i - 1) * 36, 0, packListFrame);
       rightStripEl.appendChild(packListFrame);
       const packBar = document.createElement('div');
       packBar.dataset.datScrollbar = '1';
@@ -18915,7 +18915,7 @@ export class GameUI {
     live.equipSlots = live.equipSlots.map((slot) =>
       replaceIfChanged(slot, this.inventoryEquipSlotKey(slot.def, ctx), () => this.buildInventoryEquipSlot(slot.def)).slot);
     live.packSlots = live.packSlots.map((slot) =>
-      replaceIfChanged(slot, this.inventoryPackSlotKey(slot.packIdx, ctx), () => this.buildInventoryPackSlot(slot.packIdx, slot.top)).slot);
+      replaceIfChanged(slot, this.inventoryPackSlotKey(slot.packIdx, ctx), () => this.buildInventoryPackSlot(slot.packIdx, slot.top, slot.left)).slot);
     this.fillInventoryBurdenReadout();
     if (live.grid && grid) {
       live.cells = reconcileKeyedChildren(live.grid, live.cells, this.inventoryGridCellKeys(grid, ctx),
@@ -19178,8 +19178,8 @@ export class GameUI {
     return slotEl;
   }
 
-  /** One pack-column cell (row 0 = the main pack, 1.. = side packs) at `top`, built from the current pack and item state. */
-  private buildInventoryPackSlot(packIdx: number, top: number): HTMLElement {
+  /** One pack-column cell (row 0 = the main pack, 1.. = side packs) at (`left`, `top`) in its parent, built from the current pack and item state. */
+  private buildInventoryPackSlot(packIdx: number, top: number, left: number): HTMLElement {
     const packGuid = this.sidePackGuids[packIdx];
     const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
     const packItem = packIdx > 0 ? this.inventoryItems.find(it => it.id === packGuid) : null;
@@ -19187,7 +19187,7 @@ export class GameUI {
 
     const slot = document.createElement('div');
     Object.assign(slot.style, {
-      position: 'absolute', left: '6px', top: `${top}px`,
+      position: 'absolute', left: `${left}px`, top: `${top}px`,
       width: '36px', height: '36px',
       cursor: hasPack ? 'pointer' : 'default', pointerEvents: 'auto',
     });
