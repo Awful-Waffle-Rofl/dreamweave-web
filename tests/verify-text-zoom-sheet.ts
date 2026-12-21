@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import { PNG } from 'pngjs';
 import {
   DPRS, SHEET_LABEL_W, SHEET_MIN_CELL, SHEET_PAD, SHEET_HEAD_H, buildManifest, layoutSheet, modeMismatches, parseArgs, pixelDiff, pngSize,
+  describeFatal, exitCodeOf, failedShot, parseInitialMode, shotProblem,
   sheetHtml, sheetRows, sheetSizeProblem, shotFileName, type ShotRecord,
 } from '../tools/lib/text-zoom-sheet.ts';
 
@@ -125,5 +126,63 @@ describe('text zoom sheet', () => {
     expect(() => parseArgs(['--surfaces', 'nope'])).toThrow(/--surfaces/);
     expect(() => parseArgs(['--aa', 'chat'])).toThrow(/--aa/);
     expect(() => parseArgs(['--label', '../x'])).toThrow(/--label/);
+  });
+
+  it('rejects unknown flags, stray words, a missing value, an out-of-range --aa ratio, and drops duplicate ratios and surfaces', () => {
+    expect(() => parseArgs(['--dpr', '2'])).toThrow(/unknown flag --dpr/);
+    expect(() => parseArgs(['chat'])).toThrow(/unexpected argument/);
+    expect(() => parseArgs(['--dprs'])).toThrow(/needs a value/);
+    expect(() => parseArgs(['--aa', 'chat@0'])).toThrow(/--aa/);
+    expect(() => parseArgs(['--aa', 'chat@99'])).toThrow(/--aa/);
+    const d = parseArgs(['--dprs', '1,1,2', '--surfaces', 'chat,chat', '--modes', 'sharp,sharp']);
+    expect(d.dprs).toEqual([1, 2]);
+    expect(d.surfaces).toEqual(['chat']);
+    expect(d.modes).toEqual(['sharp']);
+    expect(parseArgs(['--attended', '--noon', '--teleloc', '@teleloc 1']).teleloc).toBe('@teleloc 1');
+  });
+
+  it('keeps all three stored text modes for the restore and treats anything else as none', () => {
+    expect(parseInitialMode('auto')).toBe('auto');
+    expect(parseInitialMode('classic')).toBe('classic');
+    expect(parseInitialMode('sharp')).toBe('sharp');
+    expect(parseInitialMode(null)).toBeNull();
+    expect(parseInitialMode('bold')).toBeNull();
+  });
+
+  it('flags a shot whose page ratio or image size is not the requested one', () => {
+    expect(shotProblem(2, 2, 100, 50, 200, 100)).toBeNull();
+    expect(shotProblem(1.25, 1.25, 101, 41, 126, 51)).toBeNull(); // rounding within a pixel
+    expect(shotProblem(2, 1, 100, 50, 200, 100)).toMatch(/page ratio/);
+    expect(shotProblem(2, 2, 100, 50, 100, 50)).toMatch(/not 100x50 CSS px at ratio 2/);
+    expect(shotProblem(2, null, 100, 50, 200, 100)).toMatch(/page ratio null/);
+  });
+
+  it('exits 3 on a missing surface, a wrong-looking shot, a mode that could not be set, a bad ratio, or no contact sheet; 0 otherwise', () => {
+    const ok = { surfaces: ['chat'], shots: [shot('chat', 'sharp', 1, 10, 10)], modeMismatches: [] as string[], modeFailures: [] as string[], shotProblems: [] as string[] };
+    expect(exitCodeOf(ok, ['contact-sheet.png'])).toBe(0);
+    expect(exitCodeOf(ok, [])).toBe(3);
+    expect(exitCodeOf({ ...ok, shots: [failedShot('chat', 'sharp', 1, 'x')] }, ['contact-sheet.png'])).toBe(3);
+    expect(exitCodeOf({ ...ok, modeMismatches: ['chat/classic/1 (vector 1, bitmap 0)'] }, ['contact-sheet.png'])).toBe(3);
+    expect(exitCodeOf({ ...ok, modeFailures: ['classic'] }, ['contact-sheet.png'])).toBe(3);
+    expect(exitCodeOf({ ...ok, shotProblems: ['chat/sharp/1: page ratio 1 is not the requested 2'] }, ['contact-sheet.png'])).toBe(3);
+  });
+
+  it('builds the manifest lists from shot problems and mode failures, and a failed shot record is empty with its note', () => {
+    const bad = shot('chat', 'sharp', 2, 100, 50, { problem: 'image is the wrong size' });
+    const m = buildManifest({ args: { dprs: [2], modes: ['sharp'], surfaces: ['chat'], world: false }, viewport: { width: 1, height: 1 }, initialMode: 'auto', shots: [bad], aa: null, modeFailures: ['classic'] });
+    expect(m.shotProblems).toEqual(['chat/sharp/2: image is the wrong size']);
+    expect(m.modeFailures).toEqual(['classic']);
+    expect(m.initialMode).toBe('auto');
+    expect(failedShot('tooltip', 'classic', 1.5, 'gone')).toMatchObject({ file: '', width: 0, note: 'gone', surface: 'tooltip' });
+  });
+
+  it('passes a fatal error through the redactor before it is printed', () => {
+    const redact = (t: string): string => t.replace(/(pass)(word)=[^&"\s]+/g, '$1$2=***');
+    const secret = ['hunt', 'er2'].join('');
+    const e = new Error(`page.goto: Timeout navigating to "http://h/?ace&account=a&${['pass', 'word'].join('')}=${secret}"`);
+    const text = describeFatal(e, redact);
+    expect(text).toContain('password=***');
+    expect(text).not.toContain(secret);
+    expect(describeFatal('plain', redact)).toBe('plain');
   });
 });

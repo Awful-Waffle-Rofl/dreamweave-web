@@ -20,7 +20,7 @@
  *     --pull verification/text-zoom -- bash tools/acgl2-live-twin.sh npx tsx tools/text-zoom-shots.ts --label run1
  * A direct run outside the queue is refused (the live-stack lock and the account come from the queue); `--attended` overrides that for an owner at the keyboard.
  *
- *   npx tsx tools/text-zoom-shots.ts [--out dir] [--label L] [--dprs 1,1.25,2] [--modes sharp,classic] [--surfaces chat,attributes,...] [--aa <surface>@<dpr>|off] [--world]
+ *   npx tsx tools/text-zoom-shots.ts [--out dir] [--label L] [--dprs 1,1.25,2] [--modes sharp,classic] [--surfaces chat,attributes,...] [--aa <surface>@<dpr>|off] [--world] [--noon] [--teleloc "@teleloc ..."]
  *   npx tsx tools/text-zoom-shots.ts --compose-only <folder>      (rebuild the sheets from the PNGs and manifest.json already in <folder>; uses a local Chromium)
  *
  * Exit codes: 0 done; 2 usage; 3 a surface could not be captured anywhere or Sharp left text as bitmap (the sheet is still written); 75-78 as the other live tools.
@@ -29,11 +29,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
 import type { Browser, CDPSession, Page } from 'playwright';
-import { adminCommand, enterWorld, gameUrl, launchBrowser, sessionArgs } from './lib/game-session.ts';
+import { adminCommand, enterWorld, gameUrl, launchBrowser, redactSecrets, sessionArgs } from './lib/game-session.ts';
+import { runLive } from './lib/perf-preflight.ts';
+import { refuseAttach } from './lib/perf-measure-lib.ts';
 import { queueContext } from './lib/queue-context.ts';
 import {
-  buildManifest, dprText, layoutSheet, parseArgs, pixelDiff, pngSize, sheetHtml, sheetRows, sheetSizeProblem, shotFileName,
-  type AaResult, type Args, type Manifest, type PixelDiff, type ShotRecord, type SheetMode,
+  buildManifest, describeFatal, dprText, exitCodeOf, failedShot, layoutSheet, parseArgs, parseInitialMode, pixelDiff, pngSize, shotProblem, sheetHtml, sheetRows, sheetSizeProblem, shotFileName,
+  type AaResult, type Args, type Manifest, type PixelDiff, type ShotRecord, type SheetMode, type StoredMode,
 } from './lib/text-zoom-sheet.ts';
 
 const VIEWPORT = { width: 1280, height: 800 };
@@ -105,7 +107,7 @@ class Session {
   }
 
   /** Picks Sharp or Classic through the Options > Configuration "Text" row; returns whether the store holds it afterwards. */
-  async setMode(mode: SheetMode): Promise<boolean> {
+  async setMode(mode: StoredMode): Promise<boolean> {
     const p = this.page;
     await p.evaluate(`(() => { const u = ${UI}; if (u.optionsPanelPage !== 'config') u.toggleOptionsPage('config'); })()`);
     const found = await until(p, `!!document.querySelector('[data-dw-text-modes] button[data-text-mode="${mode}"]')`, 5000);
@@ -145,7 +147,8 @@ class Session {
     const img = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { x, y, width: w, height: h, scale: 1 } });
     writeFileSync(path, Buffer.from(img.data, 'base64'));
     const size = pngSize(readFileSync(path));
-    return { ...empty, file: name, width: size?.width ?? 0, height: size?.height ?? 0, reportedDpr: box.dpr, canvases: box.canvases, vector: box.vector, bitmap: box.bitmap };
+    const problem = shotProblem(dpr, box.dpr, w, h, size?.width ?? 0, size?.height ?? 0);
+    return { ...empty, file: name, width: size?.width ?? 0, height: size?.height ?? 0, reportedDpr: box.dpr, canvases: box.canvases, vector: box.vector, bitmap: box.bitmap, ...(problem ? { problem } : {}) };
   }
 
   private async closePanels(): Promise<void> {
@@ -157,7 +160,7 @@ class Session {
   /** Captures one surface in the current mode and ratio into `dir` (default: the run folder). */
   async capture(surface: string, mode: SheetMode, dpr: number, dir = this.outDir, name = shotFileName(surface, mode, dpr)): Promise<ShotRecord> {
     const p = this.page;
-    const rec = (r: Promise<ShotRecord>): Promise<ShotRecord> => r.catch((e) => ({ surface, mode, dpr, file: '', width: 0, height: 0, reportedDpr: null, canvases: 0, vector: 0, bitmap: 0, note: `failed: ${String(e).slice(0, 160)}` }));
+    const rec = (r: Promise<ShotRecord>): Promise<ShotRecord> => r.catch((e) => failedShot(surface, mode, dpr, redactSecrets(`failed: ${String(e)}`).slice(0, 200)));
     switch (surface) {
       case 'chat':
         return rec(this.shoot(surface, mode, dpr, `${UI}.chatHandle && ${UI}.chatHandle.root`, dir, name));
@@ -198,7 +201,7 @@ class Session {
       }
       case 'textfield': {
         await this.closePanels();
-        await p.click('#chat-input');
+        await p.click('#chat-input', { timeout: 5000 });
         await p.keyboard.type('Sharp text: gypsy jumping 0123 {[(quiz)]}', { delay: 5 });
         await p.waitForTimeout(400);
         const r = await rec(this.shoot(surface, mode, dpr, `document.getElementById('chat-input')`, dir, name, 8));
@@ -281,31 +284,54 @@ async function run(args: Args): Promise<number> {
   const url = gameUrl({ cb: 'text-zoom-shots', role: 'perf' });
   const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'text-zoom-shots', needsStaff: true, viewport: VIEWPORT, settleMs: 6000, ...sessionArgs() });
   const errors: string[] = [];
-  page.on('pageerror', (e) => errors.push(String(e.message ?? e).slice(0, 200)));
+  page.on('pageerror', (e) => errors.push(redactSecrets(String(e.message ?? e)).slice(0, 200)));
   const s = new Session(page, dir, !args.world);
   const shots: ShotRecord[] = [];
+  const modeFailures: string[] = [];
   let aa: AaResult | null = null;
-  let initialMode: string | null = null;
+  let initialMode: StoredMode | null = null;
+  let restored = false;
+  /** Puts the profile's text mode back (the stored one, or Sharp when none was stored). Safe to call twice. */
+  const restore = async (): Promise<void> => {
+    if (restored) return;
+    restored = true;
+    await s.setMode(initialMode ?? 'sharp').catch(() => false);
+    await s.setDpr(1).catch(() => undefined);
+    if (!args.world) await s.hideWorld(false).catch(() => undefined);
+  };
+  // A sim cancel or budget kill in the middle of the Classic half must not leave the shared profile on Classic.
+  const onSignal = (sig: NodeJS.Signals): void => {
+    void Promise.race([restore(), new Promise((r) => setTimeout(r, 10_000))]).finally(() => process.exit(sig === 'SIGINT' ? 130 : 143));
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
+  let sheets: string[] = [];
+  let manifest: Manifest | null = null;
   try {
-    initialMode = await page.evaluate(`localStorage.getItem('dw.text.v1')`) as string | null;
+    initialMode = parseInitialMode(await page.evaluate(`localStorage.getItem('dw.text.v1')`));
     await s.setDpr(1);
+    if (args.teleloc) { await adminCommand(page, args.teleloc); await page.waitForTimeout(8000); }
+    if (args.noon) { await page.evaluate(`window.acDebug.pinDayGroup && window.acDebug.pinDayGroup(0); window.acDebug.freezeTimeOfDay(0.5)`); await page.waitForTimeout(2500); }
     await s.setup(args.surfaces);
     if (!args.world) await s.hideWorld(true);
+    const capture = async (surface: string, mode: SheetMode, dpr: number): Promise<ShotRecord> => {
+      try { return await s.capture(surface, mode, dpr); } catch (e) { return failedShot(surface, mode, dpr, redactSecrets(`failed: ${String(e)}`).slice(0, 200)); }
+    };
     for (const mode of args.modes) {
-      if (!(await s.setMode(mode))) console.error(`[text-zoom] could not set the text mode to ${mode}`);
+      if (!(await s.setMode(mode))) { modeFailures.push(mode); console.error(`[text-zoom] could not set the text mode to ${mode}`); }
       for (const dpr of args.dprs) {
         await s.setDpr(dpr);
         for (const surface of args.surfaces) {
-          const r = await s.capture(surface, mode, dpr);
+          const r = await capture(surface, mode, dpr);
           shots.push(r);
-          console.log(`[text-zoom] ${surface}/${mode}/${dprText(dpr)}: ${r.file ? `${r.width}x${r.height} px, canvases ${r.canvases} (vector ${r.vector}, bitmap ${r.bitmap}), page dpr ${r.reportedDpr}` : `MISSING (${r.note})`}`);
+          console.log(`[text-zoom] ${surface}/${mode}/${dprText(dpr)}: ${r.file ? `${r.width}x${r.height} px, canvases ${r.canvases} (vector ${r.vector}, bitmap ${r.bitmap}), page dpr ${r.reportedDpr}${r.problem ? ` PROBLEM ${r.problem}` : ''}` : `MISSING (${r.note})`}`);
         }
       }
     }
     if (args.aa && args.surfaces.includes(args.aa.surface)) {
       const mode: SheetMode = args.modes.includes('sharp') ? 'sharp' : args.modes[0];
       const aaDir = join(dir, 'aa');
-      await s.setMode(mode);
+      if (!(await s.setMode(mode))) modeFailures.push(mode);
       await s.setDpr(args.aa.dpr);
       const a = await s.capture(args.aa.surface, mode, args.aa.dpr, aaDir, 'a.png');
       const b = await s.capture(args.aa.surface, mode, args.aa.dpr, aaDir, 'b.png');
@@ -315,23 +341,23 @@ async function run(args: Args): Promise<number> {
       aa = { surface: args.aa.surface, mode, dpr: args.aa.dpr, backToBack, afterRoundTrip };
       console.log(`[text-zoom] A/A ${args.aa.surface}/${mode}/${dprText(args.aa.dpr)}: back to back: ${diffText(backToBack)}; vs the grid shot after the round trip: ${diffText(afterRoundTrip)}`);
     }
+  } catch (e) {
+    console.error(`[text-zoom] run failed: ${describeFatal(e, redactSecrets)}`);
   } finally {
-    if (initialMode === 'sharp' || initialMode === 'classic') await s.setMode(initialMode).catch(() => false);
-    else await s.setMode('sharp').catch(() => false);
-    await s.setDpr(1).catch(() => undefined);
-    if (!args.world) await s.hideWorld(false).catch(() => undefined);
+    await restore();
+    manifest = buildManifest({ args, viewport: VIEWPORT, initialMode, shots, aa, modeFailures });
+    try { writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, pageErrors: errors.slice(0, 20) }, null, 1)); } catch (e) { console.error(`[text-zoom] manifest failed: ${describeFatal(e, redactSecrets)}`); }
+    try { sheets = await composeSheets(browser, dir, shots, args, `text zoom ${args.label}`); } catch (e) { console.error(`[text-zoom] sheet failed: ${describeFatal(e, redactSecrets).slice(0, 300)}`); }
+    await browser.close().catch(() => undefined);
+    process.removeListener('SIGTERM', onSignal);
+    process.removeListener('SIGINT', onSignal);
   }
-  const manifest = buildManifest({ args, viewport: VIEWPORT, initialMode, shots, aa });
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, pageErrors: errors.slice(0, 20) }, null, 1));
-  let sheets: string[] = [];
-  try { sheets = await composeSheets(browser, dir, shots, args, `text zoom ${args.label}`); } catch (e) { console.error(`[text-zoom] sheet failed: ${String(e).slice(0, 300)}`); }
-  await browser.close().catch(() => undefined);
   console.log(`[text-zoom] ${shots.filter((x) => x.file).length}/${shots.length} shots, sheets: ${sheets.join(', ') || 'none'}, wrote ${dir}`);
   if (manifest.missing.length) console.log(`[text-zoom] missing: ${manifest.missing.join(', ')}`);
   if (manifest.modeMismatches.length) console.log(`[text-zoom] mode mismatches: ${manifest.modeMismatches.join(', ')}`);
-  const sharpBitmap = manifest.modeMismatches.some((m) => m.includes('/sharp/'));
-  const surfaceNowhere = args.surfaces.some((sf) => !shots.some((x) => x.surface === sf && x.file !== ''));
-  return surfaceNowhere || sharpBitmap ? 3 : 0;
+  if (manifest.shotProblems.length) console.log(`[text-zoom] shot problems: ${manifest.shotProblems.join('; ')}`);
+  if (manifest.modeFailures.length) console.log(`[text-zoom] modes that could not be set: ${manifest.modeFailures.join(', ')}`);
+  return exitCodeOf(manifest, sheets);
 }
 
 async function main(): Promise<number> {
@@ -339,11 +365,16 @@ async function main(): Promise<number> {
   if (co >= 0) return composeOnly(argv[co + 1] ?? '');
   let args: Args;
   try { args = parseArgs(argv); } catch (e) { console.error(`text-zoom-shots: ${(e as Error).message}`); return 2; }
-  if (!queueContext() && !argv.includes('--attended')) {
-    console.error('text-zoom-shots: run this through the sim queue (it supplies the live-stack lock and the account); --attended overrides for an owner at the keyboard');
+  const attended = argv.includes('--attended');
+  const inQueue = !!queueContext();
+  if (!inQueue && !attended) {
+    console.error('text-zoom-shots: run this through the sim queue (it supplies the live-stack lock and the account); --attended is for an owner at the keyboard');
     return 2;
   }
-  return run(args);
+  // Outside a grant an AC_ATTACH is somebody's unmuted browser: refused. Inside one it is the queue's own muted browser.
+  if (!inQueue) refuseAttach('text-zoom-shots', argv);
+  // The live-stack lock and the preflight (a grant that holds the locks stands in for both).
+  return runLive(() => run(args), attended ? { idleMinSecs: 0 } : {});
 }
 
-main().then((c) => process.exit(c), (e) => { console.error(e); process.exit(1); });
+main().then((c) => process.exit(c), (e) => { console.error(describeFatal(e, redactSecrets)); process.exit(1); });

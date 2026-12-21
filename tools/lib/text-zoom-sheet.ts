@@ -11,6 +11,13 @@ export const DPRS: readonly number[] = [1, 1.1, 1.25, 1.5, 2];
 /** The text looks compared, in the order they stack inside each surface. */
 export const MODES = ['sharp', 'classic'] as const;
 export type SheetMode = (typeof MODES)[number];
+/** Every mode the Text setting can hold (the run only compares Sharp and Classic, but must put a profile's Auto back). */
+export type StoredMode = SheetMode | 'auto';
+
+/** The profile's stored text mode as one of the three valid values, or null when none or an unknown one was stored. */
+export function parseInitialMode(raw: unknown): StoredMode | null {
+  return raw === 'sharp' || raw === 'classic' || raw === 'auto' ? raw : null;
+}
 
 export interface SurfaceDef { id: string; label: string }
 /** The surfaces captured, in sheet order. */
@@ -40,6 +47,8 @@ export interface ShotRecord {
   bitmap: number;
   /** Why a surface is missing, or a caveat about it. */
   note?: string;
+  /** Set when the shot is not what was asked for (the page ratio or the image size does not match the requested ratio). */
+  problem?: string;
 }
 
 /** `chat__sharp__1.25.png` */
@@ -61,25 +70,40 @@ export interface Args {
   aa: { surface: string; dpr: number } | null;
   /** Keep the 3D world canvas visible behind the panels (default: hidden, so a still frame is deterministic). */
   world: boolean;
+  /** Freeze the time of day at noon (a bright backdrop for the halo check). */
+  noon: boolean;
+  /** An `@teleloc ...` line to stand somewhere before the shots (e.g. an outdoor scene). */
+  teleloc: string | null;
   label: string;
 }
 
 const DEFAULT_AA = { surface: 'attributes', dpr: 1.5 };
 
-/** Parses the tool's flags. Throws an Error with a usage-style message on a bad value. */
+const KNOWN_FLAGS = ['--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--world', '--noon', '--teleloc', '--attended', '--compose-only'];
+const VALUE_FLAGS = ['--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--teleloc', '--compose-only'];
+const uniq = <T>(a: T[]): T[] => [...new Set(a)];
+const dprOk = (d: number): boolean => Number.isFinite(d) && d >= 0.5 && d <= 4;
+
+/** Parses the tool's flags. Throws an Error with a usage-style message on a bad or unknown flag or value. */
 export function parseArgs(argv: readonly string[]): Args {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) { if (i > 0 && VALUE_FLAGS.includes(argv[i - 1])) continue; throw new Error(`unexpected argument ${a}`); }
+    if (!KNOWN_FLAGS.includes(a)) throw new Error(`unknown flag ${a}`);
+    if (VALUE_FLAGS.includes(a) && (argv[i + 1] === undefined || argv[i + 1].startsWith('--'))) throw new Error(`${a} needs a value`);
+  }
   const get = (k: string): string | undefined => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const out = get('--out') ?? 'verification/text-zoom';
   const label = get('--label') ?? 'run';
   if (!/^[\w.-]+$/.test(label)) throw new Error('--label: letters, digits, . _ - only');
   const dprsRaw = get('--dprs');
-  const dprs = dprsRaw === undefined ? [...DPRS] : dprsRaw.split(',').map(Number);
-  if (dprs.length === 0 || dprs.some((d) => !Number.isFinite(d) || d < 0.5 || d > 4)) throw new Error('--dprs: comma-separated ratios between 0.5 and 4');
+  const dprs = uniq(dprsRaw === undefined ? [...DPRS] : dprsRaw.split(',').map(Number));
+  if (dprs.length === 0 || dprs.some((d) => !dprOk(d))) throw new Error('--dprs: comma-separated ratios between 0.5 and 4');
   const modesRaw = get('--modes');
-  const modes = (modesRaw === undefined ? [...MODES] : modesRaw.split(',')) as SheetMode[];
+  const modes = uniq((modesRaw === undefined ? [...MODES] : modesRaw.split(',')) as SheetMode[]);
   if (modes.length === 0 || modes.some((m) => !(MODES as readonly string[]).includes(m))) throw new Error(`--modes: any of ${MODES.join(', ')}`);
   const surfRaw = get('--surfaces');
-  const surfaces = surfRaw === undefined ? SURFACES.map((s) => s.id) : surfRaw.split(',');
+  const surfaces = uniq(surfRaw === undefined ? SURFACES.map((s) => s.id) : surfRaw.split(','));
   const known = SURFACES.map((s) => s.id);
   if (surfaces.length === 0 || surfaces.some((s) => !known.includes(s))) throw new Error(`--surfaces: any of ${known.join(', ')}`);
   let aa: Args['aa'] = DEFAULT_AA;
@@ -87,10 +111,27 @@ export function parseArgs(argv: readonly string[]): Args {
   if (aaRaw === 'off') aa = null;
   else if (aaRaw !== undefined) {
     const m = /^([a-z]+)@([\d.]+)$/.exec(aaRaw);
-    if (!m || !known.includes(m[1]) || !Number.isFinite(Number(m[2]))) throw new Error('--aa: <surface>@<dpr> (for example attributes@1.5) or off');
+    if (!m || !known.includes(m[1]) || !dprOk(Number(m[2]))) throw new Error('--aa: <surface>@<dpr> (a ratio between 0.5 and 4, for example attributes@1.5) or off');
     aa = { surface: m[1], dpr: Number(m[2]) };
   }
-  return { out, dprs, modes, surfaces, aa, world: argv.includes('--world'), label };
+  return { out, dprs, modes, surfaces, aa, world: argv.includes('--world'), noon: argv.includes('--noon'), teleloc: get('--teleloc') ?? null, label };
+}
+
+/** What is wrong with a shot, or null: the page must have run at the requested ratio, and the image must be the clip's CSS size times the ratio (+-1 px). */
+export function shotProblem(dpr: number, reportedDpr: number | null, clipW: number, clipH: number, pngW: number, pngH: number): string | null {
+  if (reportedDpr === null || Math.abs(reportedDpr - dpr) > 1e-3) return `page ratio ${reportedDpr} is not the requested ${dprText(dpr)}`;
+  if (Math.abs(pngW - clipW * dpr) > 1.5 || Math.abs(pngH - clipH * dpr) > 1.5) return `image ${pngW}x${pngH} is not ${clipW}x${clipH} CSS px at ratio ${dprText(dpr)}`;
+  return null;
+}
+
+/** The record for a surface that could not be captured. */
+export function failedShot(surface: string, mode: SheetMode, dpr: number, note: string): ShotRecord {
+  return { surface, mode, dpr, file: '', width: 0, height: 0, reportedDpr: null, canvases: 0, vector: 0, bitmap: 0, note };
+}
+
+/** An error as a log line, with credentials removed by `redact` (the page URL carries them and a navigation error quotes it). */
+export function describeFatal(e: unknown, redact: (s: string) => string): string {
+  return redact(String((e as { stack?: string } | null)?.stack ?? e));
 }
 
 /** A PNG's pixel size from its IHDR chunk, or null when the bytes are not a PNG. */
@@ -224,6 +265,10 @@ export interface Manifest {
   /** Shots where Sharp left canvases as bitmap, or Classic drew vector ones: `surface/mode/dpr (vector n, bitmap m)`. */
   modeMismatches: string[];
   aa: AaResult | null;
+  /** Modes the Options row could not be set to (every shot of such a mode shows the wrong look). */
+  modeFailures: string[];
+  /** Shots whose ratio or size is not the requested one, as `surface/mode/dpr: why`. */
+  shotProblems: string[];
 }
 
 /** Shots whose text canvases do not match the mode asked for. A surface with no text canvases at all reports nothing here (it is DOM text or empty). */
@@ -243,6 +288,7 @@ export function buildManifest(a: {
   initialMode: string | null;
   shots: ShotRecord[];
   aa: AaResult | null;
+  modeFailures?: string[];
 }): Manifest {
   const missing: string[] = [];
   for (const s of a.args.surfaces) for (const m of a.args.modes) for (const d of a.args.dprs) {
@@ -253,5 +299,17 @@ export function buildManifest(a: {
     dprs: [...a.args.dprs], modes: [...a.args.modes], surfaces: [...a.args.surfaces],
     worldHidden: !a.args.world, viewport: a.viewport, initialMode: a.initialMode,
     shots: a.shots, missing, modeMismatches: modeMismatches(a.shots), aa: a.aa,
+    modeFailures: a.modeFailures ?? [],
+    shotProblems: a.shots.filter((x) => x.problem).map((x) => `${x.surface}/${x.mode}/${dprText(x.dpr)}: ${x.problem}`),
   };
+}
+
+/**
+ * The tool's exit code: 3 when any surface was never captured, any shot shows the wrong look or ratio, a mode could not be set, or the contact sheet
+ * was not written; else 0. (Sheet and text mismatches are never exit 0: the sheet would be a wrong comparison.)
+ */
+export function exitCodeOf(m: Pick<Manifest, 'surfaces' | 'shots' | 'modeMismatches' | 'modeFailures' | 'shotProblems'>, sheets: readonly string[]): number {
+  const surfaceNowhere = m.surfaces.some((sf) => !m.shots.some((x) => x.surface === sf && x.file !== ''));
+  const bad = m.modeMismatches.length > 0 || m.modeFailures.length > 0 || m.shotProblems.length > 0;
+  return surfaceNowhere || bad || !sheets.includes('contact-sheet.png') ? 3 : 0;
 }
