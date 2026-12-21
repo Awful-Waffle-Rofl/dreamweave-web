@@ -51,10 +51,13 @@ const PAIR_JS = (look: { az: number; alt: number; hfov: number } | null): string
     const frame = (on) => { gfx.setEffects({ sunGlare: on }, { persist: false }); if (gfx.get().effects.sunGlare !== on) throw new Error('sunGlare not ' + on); sm.render(); sm.render(); return grab(); };
     const on = frame(true); const dbg = window.__ac.gfxDebug && window.__ac.gfxDebug.info ? window.__ac.gfxDebug.info().sunGlare : null;
     const off = frame(false);
+    const off2 = frame(false); // the noise floor: two frames with the key off (animation, particles)
+    let floor = 0; for (let i = 0; i < off.length; i += 4) { if (Math.max(Math.abs(off2[i] - off[i]), Math.abs(off2[i + 1] - off[i + 1]), Math.abs(off2[i + 2] - off[i + 2])) > 8) floor++; }
+    const dpx = new Uint8Array(w * h * 4); for (let i = 0; i < on.length; i += 4) { for (let c = 0; c < 3; c++) dpx[i + c] = Math.min(255, Math.abs(on[i + c] - off[i + c]) * 4); dpx[i + 3] = 255; }
     let n = 0, max = 0;
     for (let i = 0; i < on.length; i += 4) { const d = Math.max(Math.abs(on[i] - off[i]), Math.abs(on[i + 1] - off[i + 1]), Math.abs(on[i + 2] - off[i + 2])); if (d > 8) n++; if (d > max) max = d; }
     gfx.setEffects({ sunGlare: true }, { persist: false });
-    return { w, h, differing: n, max, drawn: dbg ? !!dbg.drawn : null, on: png(on), off: png(off) };
+    return { w, h, differing: n, floor, max, drawn: dbg ? !!dbg.drawn : null, on: png(on), off: png(off), diff: png(dpx) };
   } catch (e) { return { err: String(e && e.message || e) }; }
   finally { unaim(); }
 })()`;
@@ -100,15 +103,15 @@ export async function main(argv: string[]): Promise<number> {
         if (plain.has(name)) {
           await page.evaluate(`window.__ac.gfx.setPreset('high', { persist: false })`);
           await page.waitForTimeout(2000);
-          const r = (await page.evaluate(PAIR_JS(null))) as { err?: string; differing?: number; max?: number; drawn?: boolean | null; on?: string; off?: string };
+          const r = (await page.evaluate(PAIR_JS(null))) as { err?: string; differing?: number; max?: number; floor?: number; drawn?: boolean | null; on?: string; off?: string; diff?: string };
           if (r.err) { log(`[sun-glare-view] ${name} plain: ${r.err}`); code = code || 3; continue; }
-          for (const [k, url] of [['on', r.on], ['off', r.off]] as const) {
+          for (const [k, url] of [['on', r.on], ['off', r.off], ['diff', r.diff]] as const) {
             if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `plain-${k}.png`), Buffer.from(url.slice(22), 'base64'));
           }
           const sun = (await page.evaluate(SUN_JS)) as Sun | null;
-          log(`[sun-glare-view] ${name} plain: host drawn=${r.drawn}, ${r.differing} px differ, max channel diff ${r.max}, sun ${JSON.stringify(sun)}`);
-          writeFileSync(join(dir, 'views.json'), JSON.stringify({ scenario: name, plain: { hostDrawn: r.drawn, differingPx: r.differing, maxChannelDiff: r.max, sun } }, null, 2) + '\n');
-          if (r.differing && r.differing > 0) { log(`[sun-glare-view] ${name}: PLAIN SCENE DIFFERS with the key on (expected none)`); code = 4; }
+          log(`[sun-glare-view] ${name} plain: host drawn=${r.drawn}, ${r.differing} px differ (two key-off frames differ in ${r.floor}), max channel diff ${r.max}, sun ${JSON.stringify(sun)}`);
+          writeFileSync(join(dir, 'views.json'), JSON.stringify({ scenario: name, plain: { hostDrawn: r.drawn, differingPx: r.differing, noiseFloorPx: r.floor, maxChannelDiff: r.max, sun } }, null, 2) + '\n');
+          if (r.differing && r.differing > (r.floor ?? 0) + 8) { log(`[sun-glare-view] ${name}: PLAIN SCENE DIFFERS with the key on (expected none beyond the key-off noise floor)`); code = 4; }
           continue;
         }
         await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);
@@ -124,15 +127,17 @@ export async function main(argv: string[]): Promise<number> {
         shots.push({ name: 'offset', time: 0.5, look: { az: az0 + 22, alt: alt0 - 12, hfov: 100 }, mustDiffer: true });
         // low sun: the clock stepped until the disc is 4 to 12 degrees up (morning first, then evening)
         let low: { t: number; sun: Sun } | null = null;
-        for (const t of [0.24, 0.255, 0.27, 0.285, 0.3, 0.7, 0.715, 0.73, 0.745, 0.76, 0.775]) {
+        for (const t of [0.24, 0.255, 0.27, 0.285, 0.3, 0.33, 0.36, 0.4, 0.7, 0.73, 0.76]) {
           const s = await sunAt(t);
-          log(`[sun-glare-view] ${name}: clock ${t} sun ${s && s.shown ? `${deg(Math.asin(s.y)).toFixed(1)} deg up` : 'hidden'}`);
-          if (s && s.shown && s.y > Math.sin(4 * Math.PI / 180) && s.y < Math.sin(12 * Math.PI / 180)) { low = { t, sun: s }; break; }
+          log(`[sun-glare-view] ${name}: clock ${t} sun ${s && s.shown ? `az ${deg(Math.atan2(s.x, s.z)).toFixed(1)} alt ${deg(Math.asin(s.y)).toFixed(1)} deg` : 'hidden'}`);
+          if (!low && s && s.shown && s.y > Math.sin(4 * Math.PI / 180) && s.y < Math.sin(12 * Math.PI / 180)) low = { t, sun: s };
         }
         if (low) {
           const az = deg(Math.atan2(low.sun.x, low.sun.z)), alt = deg(Math.asin(low.sun.y));
           shots.push({ name: 'low', time: low.t, look: { az, alt: Math.max(alt, 3), hfov: 70 }, mustDiffer: true });
-          for (const d of [-30, -15, -8, 8, 15, 30]) shots.push({ name: `sweep${d > 0 ? '+' : ''}${d}`, time: low.t, look: { az: az + d, alt: alt + 3, hfov: 60 }, mustDiffer: false });
+          // the occlusion pairs: the sun low behind the tree line and the hill, the camera dropped so the horizon sits mid-frame
+          for (const [da, dh] of [[-3, 6], [0, 5], [3, 4], [6, 5]] as const) shots.push({ name: `occl${da >= 0 ? '+' : ''}${da}`, time: low.t, look: { az: az + da, alt: alt - dh, hfov: 45 }, mustDiffer: false });
+          for (const d of [-30, -15, 15, 30]) shots.push({ name: `sweep${d > 0 ? '+' : ''}${d}`, time: low.t, look: { az: az + d, alt: alt + 3, hfov: 60 }, mustDiffer: false });
         } else log(`[sun-glare-view] ${name}: no clock value gave a sun 4 to 12 degrees up; the low and sweep views are skipped`);
 
         const out: unknown[] = [];
@@ -140,14 +145,14 @@ export async function main(argv: string[]): Promise<number> {
         for (const sh of shots) {
           if (sh.time !== curT) { await sunAt(sh.time); curT = sh.time; }
           const sun = (await page.evaluate(SUN_JS)) as Sun | null;
-          const r = (await page.evaluate(PAIR_JS(sh.look))) as { err?: string; w?: number; h?: number; differing?: number; max?: number; drawn?: boolean | null; on?: string; off?: string };
+          const r = (await page.evaluate(PAIR_JS(sh.look))) as { err?: string; w?: number; h?: number; differing?: number; max?: number; floor?: number; drawn?: boolean | null; on?: string; off?: string; diff?: string };
           if (r.err) { log(`[sun-glare-view] ${name} ${sh.name}: ${r.err}`); code = code || 3; continue; }
-          for (const [k, url] of [['on', r.on], ['off', r.off]] as const) {
+          for (const [k, url] of [['on', r.on], ['off', r.off], ['diff', r.diff]] as const) {
             if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `${sh.name}-${k}.png`), Buffer.from(url.slice(22), 'base64'));
           }
           const pct = r.w && r.h ? (100 * (r.differing ?? 0)) / (r.w * r.h) : 0;
-          out.push({ shot: sh.name, time: sh.time, look: sh.look, sun, hostDrawn: r.drawn, differingPx: r.differing, differingPct: Number(pct.toFixed(3)), maxChannelDiff: r.max });
-          log(`[sun-glare-view] ${name} ${sh.name}: clock ${sh.time} look az ${sh.look.az.toFixed(1)} alt ${sh.look.alt.toFixed(1)} hfov ${sh.look.hfov}: host drawn=${r.drawn}, ${r.differing} px differ (${pct.toFixed(2)}%), max channel diff ${r.max}`);
+          out.push({ shot: sh.name, time: sh.time, look: sh.look, sun, hostDrawn: r.drawn, differingPx: r.differing, noiseFloorPx: r.floor, differingPct: Number(pct.toFixed(3)), maxChannelDiff: r.max });
+          log(`[sun-glare-view] ${name} ${sh.name}: clock ${sh.time} look az ${sh.look.az.toFixed(1)} alt ${sh.look.alt.toFixed(1)} hfov ${sh.look.hfov}: host drawn=${r.drawn}, ${r.differing} px differ (${pct.toFixed(2)}%; two key-off frames differ in ${r.floor}), max channel diff ${r.max}`);
           if (sh.mustDiffer && !(r.differing && r.differing > 0)) { log(`[sun-glare-view] ${name} ${sh.name}: NO DIFFERENCE where a glare is expected`); code = 4; }
         }
         const msgs = await page.evaluate(`(window.__acgl2ProbeMsgs || []).filter((m) => m.type === 'error' || m.type === 'pageerror' || m.type === 'rejection').slice(0, 10)`);
