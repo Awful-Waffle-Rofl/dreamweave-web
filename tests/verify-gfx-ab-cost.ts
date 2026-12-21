@@ -588,3 +588,45 @@ describe('gfx-ab grade twin state (the timed frames must have been graded)', () 
     expect(diffGradeCounts(c({ none: 1, inline: 2 }), c({ none: 4, inline: 12, staged: 1 }))).toEqual(c({ none: 3, inline: 10, staged: 1 }));
   });
 });
+
+describe('code-path arms (the grass shadow receiver): pseudo keys', () => {
+  it('--effects takes them beside the effect keys, and an unknown name is still refused', async () => {
+    const { COST_KEYS, PSEUDO_KEYS, isPseudo } = await import('../tools/lib/gfx-ab-cost.ts');
+    expect(parseCostArgs(['--effects', 'grassShadowRecv,grassUnderShadow,lights']).keys).toEqual(['grassShadowRecv', 'grassUnderShadow', 'lights']);
+    expect(() => parseCostArgs(['--effects', 'grassShadowRecvv'])).toThrow(/unknown effect key/);
+    expect(Object.keys(PSEUDO_KEYS).every((k) => isPseudo(k) && COST_KEYS.includes(k))).toBe(true);
+    expect(EFFECT_KEYS.some((k) => isPseudo(k))).toBe(false);
+    expect(parseCostArgs(['--effects', 'grassShadowRecv', '--expect-none', 'grassShadowRecv@eastham-square', '--scenes', 'eastham-square']).expectations).toHaveLength(1);
+  });
+
+  it('grassShadowRecv: both arms carry the SAME effect vector (grass and shadows on, everything else off) and differ by the page hook alone', () => {
+    const off = armEffects('grassShadowRecv', false), on = armEffects('grassShadowRecv', true);
+    expect(on).toEqual(off);
+    expect(Object.keys(on).filter((k) => (on as unknown as Record<string, boolean>)[k]).sort()).toEqual(['grass', 'shadows']);
+    const jsOff = switchEffectJs('grassShadowRecv', false), jsOn = switchEffectJs('grassShadowRecv', true);
+    expect(jsOff).toContain('a.knobs.grassShadow = false');
+    expect(jsOn).toContain('a.knobs.grassShadow = true');
+    expect(jsOff.replace('false', 'X')).toBe(jsOn.replace('true', 'X').replace(/"grass":true/, '"grass":true'));
+  });
+
+  it('grassShadowRecvNoShadow keeps the sun shadows OFF in both arms; grassUnderShadow flips grass alone with the knob back on the effect', () => {
+    expect(armEffects('grassShadowRecvNoShadow', true)).toEqual({ ...NO_EFFECTS, grass: true });
+    expect(armEffects('grassShadowRecvNoShadow', false)).toEqual(armEffects('grassShadowRecvNoShadow', true));
+    expect(armEffects('grassUnderShadow', true)).toEqual({ ...NO_EFFECTS, grass: true, shadows: true });
+    expect(armEffects('grassUnderShadow', false)).toEqual({ ...NO_EFFECTS, shadows: true });
+    expect(switchEffectJs('grassUnderShadow', true)).toContain('a.knobs.grassShadow = null');
+    expect(switchEffectJs('grassUnderShadow', false)).toContain('a.knobs.grassShadow = null');
+  });
+
+  it('a plain effect key is unchanged: its switch carries no hook, and the vector is the key alone', () => {
+    expect(switchEffectJs('lights', true)).not.toContain('knobs');
+    expect(armEffects('lights', true)).toEqual({ ...NO_EFFECTS, lights: true });
+  });
+
+  it('checkSwitch accepts the pseudo key\'s own vector and refuses another effect leaking in', () => {
+    const v = armEffects('grassShadowRecv', true);
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: v }, 'grassShadowRecv', true)).not.toThrow();
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: { ...v, lights: true } }, 'grassShadowRecv', true)).toThrow(/effect lights/);
+    expect(() => checkSwitch({ ok: true, active: 'high', effects: { ...v, shadows: false } }, 'grassShadowRecv', false)).toThrow(/effect shadows/);
+  });
+});
