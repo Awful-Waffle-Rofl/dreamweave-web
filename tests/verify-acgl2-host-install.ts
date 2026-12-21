@@ -374,7 +374,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
-    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, get godRays() { return opts.post!.godRays; }, set godRays(v) { opts.post!.godRays = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
+    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, get godRays() { return opts.post!.godRays as never; }, set godRays(v) { opts.post!.godRays = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
