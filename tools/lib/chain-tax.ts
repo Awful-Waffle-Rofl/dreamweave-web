@@ -15,7 +15,7 @@
  * page task at frozen time, timed on the CPU, after `gl.finish` + a 1x1 read (total) and by one EXT_disjoint_timer_query_webgl2 TIME_ELAPSED query per frame (GPU).
  * The page proves what each arm ran: after every chunk it reads the chain's info (format, stages, depth texture, inline flag) and `assertArmConfig` throws if it is not the arm's configuration.
  */
-import { ACGL2_ARM, armOrder, chunkTaskJs, mean, sampleSd } from './acgl2-ab-lib.ts';
+import { ACGL2_ARM, armOrder, chunkTaskJs, mean, readGpuQueriesJs, sampleSd } from './acgl2-ab-lib.ts';
 import { tCritical975 } from './gfx-ab-cost.ts';
 import type { BuildPage } from './acgl2-verify-run.ts';
 
@@ -103,6 +103,10 @@ export async function runChainTax(page: BuildPage, scene: string, o: ChainOption
       const r = await page.evaluate(chunkTaskJs(ACGL2_ARM, o.warm, o.chunk, { liveTime: o.liveTime, timedOnly: true, postKnob: arm, gpuTimer: true })) as { ok: boolean; why?: string; cpu: number[]; total: number[]; gpu?: number[] | null; post?: PostReading | null };
       if (!r.ok) throw new Error(`${scene} ${arm}: ${r.why ?? 'chunk failed'}`);
       if (r.cpu.length !== o.chunk || r.total.length !== o.chunk) throw new Error(`${scene} ${arm}: the chunk returned ${r.cpu.length} timings, expected ${o.chunk}`);
+      const g = await page.evaluate(readGpuQueriesJs()) as { ok: boolean; why?: string; gpu: number[] | null; disjoint?: boolean; landed?: boolean };
+      if (!g.ok) throw new Error(`${scene} ${arm}: ${g.why ?? 'no GPU timer read'}`);
+      if (g.gpu && g.gpu.length !== o.chunk) throw new Error(`${scene} ${arm}: ${g.gpu.length} GPU timings, expected ${o.chunk}`);
+      r.gpu = g.gpu;
       const bad = armConfigProblem(arm, r.post ?? null);
       if (bad) throw new Error(`${scene} rep ${rep} ${arm}: ${bad}`);
       configs[arm] = r.post ?? null;

@@ -184,9 +184,8 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     }
     if (tq) {
       gl.finish();
-      const disjoint = !!gl.getParameter(tq.GPU_DISJOINT_EXT);
-      out.gpu = disjoint ? null : queries.map((q) => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
-      for (const q of queries) gl.deleteQuery(q);
+      // A WebGL query's result only becomes available in a LATER task (spec): reading it here returns 0. The queries are stashed and readGpuQueriesJs reads them in the next task.
+      window.__chainQueries = { gl, tq, queries };
       const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), pc = inst && inst.post;
       out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null } : null;
     }
@@ -234,3 +233,16 @@ export function tCritical95(df: number): number {
   const z = 1.6448536269514722;
   return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
 }
+
+/** The page task that follows a `gpuTimer` chunk: read the stashed per-frame TIME_ELAPSED results (ms), or null when the GPU was disjoint or a result never landed. Waits up to 2 s for them to become available. */
+export const readGpuQueriesJs = (): string => `(async () => {
+  const s = window.__chainQueries; if (!s) return { ok: false, why: 'no stashed queries' };
+  const { gl, tq, queries } = s; delete window.__chainQueries;
+  const t0 = performance.now();
+  while (queries.length && !gl.getQueryParameter(queries[queries.length - 1], gl.QUERY_RESULT_AVAILABLE) && performance.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 5));
+  const disjoint = !!gl.getParameter(tq.GPU_DISJOINT_EXT);
+  const ok = queries.every((q) => gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE));
+  const gpu = disjoint || !ok ? null : queries.map((q) => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+  for (const q of queries) gl.deleteQuery(q);
+  return { ok: true, gpu, disjoint, landed: ok };
+})()`;
