@@ -3,7 +3,6 @@ import { resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
-import { workspaceSourceWatchPlugin } from './tools/lib/vite-workspace-watch';
 import { diagBuild, diagBuildConfig, diagHtml } from './tools/lib/diag-build';
 import { agentBuild, agentBuildConfig, agentHtml } from './tools/lib/agent-build';
 // @ts-expect-error -- a plain .mjs tool without type declarations
@@ -88,8 +87,6 @@ export default defineConfig(({ command }) => {
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
   plugins: [emitBuildId(buildId), editionHtml(edition), editionAssets(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null,
-    // Watch the workspace package sources the aliases serve from outside the root: a replaced file there (git checkout) must not stay stale (tools/lib/vite-workspace-watch.ts).
-    workspaceSourceWatchPlugin(__dirname) as Plugin,
     // DreamWeave fork: index.html says whether this bundle kept diagnostics (tools/lib/diag-build.ts diagHtml).
     { name: 'acjs-diag-html', apply: 'build', transformIndexHtml: (html: string) => diagHtml(html, edition, keepDiag) } as Plugin,
     // DreamWeave fork: index.html says whether this bundle may expose the agent API (tools/lib/agent-build.ts agentHtml), serve and build.

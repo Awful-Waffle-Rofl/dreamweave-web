@@ -23,7 +23,6 @@ COPY services ./services
 COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
 # DreamWeave fork: vite.config.ts also imports these two (F1).
 COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
-COPY tools/lib/vite-workspace-watch.ts ./tools/lib/vite-workspace-watch.ts
 COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
 # DreamWeave fork: and the diagnostics build define (tools/lib/diag-build.ts).
 COPY tools/lib/diag-build.ts ./tools/lib/diag-build.ts
