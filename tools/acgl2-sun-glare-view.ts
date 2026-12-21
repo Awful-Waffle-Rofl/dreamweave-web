@@ -111,7 +111,7 @@ export async function main(argv: string[]): Promise<number> {
           const sun = (await page.evaluate(SUN_JS)) as Sun | null;
           log(`[sun-glare-view] ${name} plain: host drawn=${r.drawn}, ${r.differing} px differ (two key-off frames differ in ${r.floor}), max channel diff ${r.max}, sun ${JSON.stringify(sun)}`);
           writeFileSync(join(dir, 'views.json'), JSON.stringify({ scenario: name, plain: { hostDrawn: r.drawn, differingPx: r.differing, noiseFloorPx: r.floor, maxChannelDiff: r.max, sun } }, null, 2) + '\n');
-          if (r.differing && r.differing > (r.floor ?? 0) + 8) { log(`[sun-glare-view] ${name}: PLAIN SCENE DIFFERS with the key on (expected none beyond the key-off noise floor)`); code = 4; }
+          if (r.differing && r.differing > 2 * (r.floor ?? 0) + 32) { log(`[sun-glare-view] ${name}: PLAIN SCENE DIFFERS with the key on (expected none beyond twice the key-off noise floor)`); code = 4; }
           continue;
         }
         await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);

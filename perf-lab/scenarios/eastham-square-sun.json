@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "eastham-square-sun",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "heading": 90,
+  "pitch": 0,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.3,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-10T00:00:00.000Z"
+  },
+  "notes": "The eastham-square outdoor spot looking due east at the morning sun (clock 0.3: the Sunny day group's sun disc is at azimuth 89.9 and 16.3 degrees up, measured by tools/acgl2-sun-glare-view.ts), so the sun disc is in view: the scene the sunGlare effect (W2) is costed and pixel-checked at (tools/gfx-ab.ts --effects sunGlare --expect-diff sunGlare@eastham-square-sun). The other eastham scenes look north at noon, with the sun out of view, where the glare writes an item but draws no pixel."
+}
