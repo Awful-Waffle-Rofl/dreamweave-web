@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "grass-eastham-west",
-  "teleport": "@teleloc 0xCE940004 [14 89.3 26] 1 0 0 0",
+  "teleport": "@teleloc 0xCE940004 [14 89.3 26] 0.9239 0 0 -0.3827",
   "heading": 45,
   "pitch": -6,
   "cameraDistance": 2.87,
