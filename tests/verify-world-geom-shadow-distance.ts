@@ -148,16 +148,17 @@ describe('shadow distance: pullback and allocation', () => {
     const fit = new NearCascadeFit();
     const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.7, pitch: -0.2 });
     fit.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.8, 0.2]);
-    let acc = 0, i = 0;
-    const pull = (): void => { acc += shadowPullback(0.05 + (i++ % 90) * 0.01, SH_CASTER_HEIGHT_M); };
+    const sink = new Float64Array(2); // a captured `let` holding a fraction would itself box a number per store, and the probe would measure the test
+    let i = 0;
+    const pull = (): void => { sink[0] += shadowPullback(0.05 + (i++ % 90) * 0.01, SH_CASTER_HEIGHT_M); };
     pull();
     const a = allocPerFrame(pull, {});
     expect(Math.abs(a.bytesPerFrame), describeAlloc(a)).toBeLessThan(1);
-    const whole = (): void => { if (shadowWholeInMap(fit.map, fit.center[0] + (i++ % 50), fit.center[1], fit.center[2], 8)) acc++; };
+    const whole = (): void => { if (shadowWholeInMap(fit.map, fit.center[0] + (i++ % 50), fit.center[1], fit.center[2], 8)) sink[1]++; };
     whole();
     const b = allocPerFrame(whole, {});
     expect(Math.abs(b.bytesPerFrame), describeAlloc(b)).toBeLessThan(1);
-    expect(acc).toBeGreaterThan(0);
+    expect(sink[1]).toBeGreaterThan(0);
   });
 
   it('the fit allocates no more than before the change (the legacy fit is the baseline: readProjLens boxes 16 bytes a call on a finite far plane, measured on node 22, in the code this branch started from)', () => {

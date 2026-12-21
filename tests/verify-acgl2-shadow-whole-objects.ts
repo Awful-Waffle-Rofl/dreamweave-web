@@ -114,9 +114,9 @@ describe('shadowWholeInMap: the object height sets the reach along the light', (
   it('a wide, low object (a house: radius 19, height 9) is whole where the same radius taken as its height would leave it out', () => {
     const fit = fitFor([0.5, 0.35, 0.3]); // a 20 degree sun: a long shadow per metre of height
     const c = fit.center, z = fit.z;
-    // Slide the object along the light toward the sun until the full-radius reach no longer fits but the true one does.
+    // Slide the object along the light AWAY from the sun (toward the depth range's far end) until the full-radius reach no longer fits but the true one still does.
     let found = false;
-    for (let t = 0; t < fit.depthRange && !found; t += 0.5) {
+    for (let t = 0; t > -fit.depthRange && !found; t -= 0.5) {
       const o = [c[0] + z[0] * t, c[1] + z[1] * t, c[2] + z[2] * t];
       const low = shadowWholeInMap(fit.map, o[0], o[1], o[2], 19, 9), tall = shadowWholeInMap(fit.map, o[0], o[1], o[2], 19);
       if (low && !tall) found = true;
