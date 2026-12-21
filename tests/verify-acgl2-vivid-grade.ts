@@ -15,6 +15,8 @@ import { GRADE_FRAGMENT, GRADE_FRAGMENT_VIVID } from '../packages/acgl2/src/shad
 import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { GLSL_BLOCKS, GLSL_BLOCKS_VIVID } from '../packages/acgl2/src/shaders/common.js';
 import { Acgl2 } from '../packages/acgl2/src/index.js';
+import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
+import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
 import { readFileSync } from 'node:fs';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
@@ -373,19 +375,62 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
     const plainTwinOf = new Set(bases.map((f) => { try { return gradeTwinFragment(f); } catch { return ''; } }));
     for (const x of twins) expect(plainTwinOf.has(x), 'a twin that is not the pre-W1 twin of any base program').toBe(true);
   });
-  it('asking for the vivid grade builds the vivid twins (the extended Frame block, acGradeVivid) beside nothing else; turning it off frees them and rebuilds the plain twins', () => {
+  it('asking for the vivid grade builds the vivid twins (the extended Frame block, acGradeVivid) BESIDE the plain twins; turning it off frees the vivid ones and compiles nothing', () => {
     const on = compiled((a) => { (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = GRADE_PRESETS.vivid; });
     const vividSrc = on.sources.filter((x) => x.includes('acGradeVivid'));
     expect(vividSrc.length).toBeGreaterThanOrEqual(5);
     for (const x of vividSrc) expect(x.includes('vec4 u_gradeA;')).toBe(true);
-    expect(on.sources.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBe(0); // no plain twin was built while the key was on
+    expect(on.sources.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBeGreaterThanOrEqual(5); // the plain twins are held beside them
     expect(on.a.vividLinkMs).toBeGreaterThanOrEqual(0);
     const before = on.fake.log.filter((c) => c.name === 'shaderSource').length;
     (on.a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = null;
-    for (let i = 0; i < 8 && on.a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
-    const after = on.fake.log.filter((c) => c.name === 'shaderSource').slice(before).map((c) => String(c.args[1]));
-    expect(after.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBeGreaterThanOrEqual(5);
     expect(on.a.gradeInlineState()).toBe('ready');
+    expect(on.fake.log.filter((c) => c.name === 'shaderSource').length).toBe(before); // no recompile on the way back
+  });
+  describe('a toggle never shows an ungraded frame on the inline path', () => {
+    type Priv = { programs: ProgramSet; gradeApply(on: boolean): void };
+    const make = () => {
+      const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'] });
+      const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+      const priv = a as unknown as Priv;
+      const setParams = (v: ArrayLike<number> | null): void => { (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = v; };
+      /** One host frame: the poll, then the bind the frame does. */
+      const frame = (): { state: string; bound: unknown } => { const state = a.gradeInlineState(); priv.gradeApply(state === 'ready'); return { state, bound: priv.programs.programs.get('land')!.handle }; };
+      for (let i = 0; i < 6 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+      const m = priv.programs.programs;
+      return { fake, a, priv, setParams, frame, plain: m.twins.get('land')!.handle, ungraded: Map.prototype.get.call(m, 'land').handle };
+    };
+    it('key on: until the vivid twins report linked every frame binds the plain GRADED twin (state ready, never the ungraded program), then the vivid twin; key off: the plain twin again at once, no recompile', () => {
+      const t = make();
+      expect(t.frame().bound).toBe(t.plain);
+      t.fake.setOptions({ completion: () => false });
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) {
+        const f = t.frame();
+        expect(f.state).toBe('ready');
+        expect(f.bound).toBe(t.plain);
+        expect(f.bound).not.toBe(t.ungraded);
+      }
+      t.fake.setOptions({ completion: () => true });
+      const f = t.frame();
+      expect(f.state).toBe('ready');
+      const vivid = t.priv.programs.programs.vividTwins.get('land')!.handle;
+      expect(f.bound).toBe(vivid);
+      const before = t.fake.log.filter((c) => c.name === 'shaderSource').length;
+      t.setParams(null);
+      const g = t.frame();
+      expect([g.state, g.bound]).toEqual(['ready', t.plain]);
+      expect(t.fake.log.filter((c) => c.name === 'shaderSource').length).toBe(before);
+    });
+    it('the pipeline table is rebuilt over the vivid twin when it binds and over the plain twin when it goes off (the table holds program handles)', () => {
+      const t = make();
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) t.frame();
+      expect(t.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(t.priv.programs.programs.vividTwins.get('mesh')!.handle);
+      t.setParams(null);
+      t.frame();
+      expect(t.a.standardPipelines()![PIPE_MESH_OPAQUE].program.handle).toBe(t.priv.programs.programs.twins.get('mesh')!.handle);
+    });
   });
   it('a vivid twin that fails to link turns the vivid grade off with one log line, leaves the plain inline grade working and the instance healthy', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acGradeVivid' });

@@ -724,11 +724,11 @@ export class Acgl2 {
     this.gradeAsked = true;
     const sets = this.gradeSets();
     let pending = false;
-    // W1: the vivid twins exist only while the effect asks for them (the host writes `post.gradeParams` before the frame); a change frees the old variant's twins and starts the other's.
+    // W1: the vivid twins are compiled beside the plain ones only while the effect asks for them (the host writes `post.gradeParams` before the frame). The plain twins keep the grade
+    // meanwhile (no ungraded frame on a toggle); `vividStep` binds the vivid ones once every set has linked them, and a toggle off goes back to the held plain twins at once.
     this.gradeVivid = this.post.gradeParams !== null && this.vividFailure === null;
-    let retargeted = false;
-    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.setVivid(this.gradeVivid)) retargeted = true; }
-    if (retargeted) { this.gradeApply(false); this.rebuildTable(); this.shadowPass?.invalidate(); }
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(this.gradeVivid);
+    if (!this.gradeVivid && this.vividActive) this.vividRelease();
     for (let i = 0; i < sets.length; i++) {
       const s = sets[i];
       if (s === null) continue;
@@ -737,11 +737,40 @@ export class Acgl2 {
       if (s.twinsLinked()) continue;
       if (!s.twinsReady()) { pending = true; continue; }
       const fail = s.finishTwins();
-      if (fail) { if (s.vividMode) { this.vividFail(fail); return 'pending'; } this.gradeFail(fail); return 'failed'; }
+      if (fail) { this.gradeFail(fail); return 'failed'; }
       if (!s.twinsLinked()) pending = true;
-      else if (s.vividMode && s.vividLinkMs > this.vividLinkMs) this.vividLinkMs = s.vividLinkMs;
     }
+    if (this.gradeVivid && !pending) this.vividStep(sets);
     return pending ? 'pending' : 'ready';
+  }
+
+  /** The vivid twins are the bound grade (every set linked them); the plain twins are held beside them. */
+  private vividActive = false;
+
+  /** Poll the vivid twins (the sway-variant pattern) and bind them once EVERY set has linked its own, so no frame mixes variants; a set made later joins as its own links finish. */
+  private vividStep(sets: ReadonlyArray<ProgramSet | null>): void {
+    let all = true;
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      if (s === null) continue;
+      if (!s.twinsAsked || s.compiling) { all = false; continue; }
+      if (s.vividLinked()) continue;
+      if (!s.vividReady()) { all = false; continue; }
+      const fail = s.finishVivid();
+      if (fail) { this.vividFail(fail); return; }
+      if (s.vividLinked()) { if (s.vividLinkMs > this.vividLinkMs) this.vividLinkMs = s.vividLinkMs; } else all = false;
+    }
+    if (!all && !this.vividActive) return;
+    let changed = false;
+    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.vividLinked() && t.useVividTwins(true)) changed = true; }
+    this.vividActive = true;
+    if (changed) { this.rebuildTable(); this.shadowPass?.invalidate(); }
+  }
+
+  /** The effect went off: bind the held plain twins (the vivid ones were freed by `setVivid(false)`), no recompile. */
+  private vividRelease(): void {
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate();
   }
 
   /** The vivid twins failed: log once, turn the vivid grade off (plain twins from the next frame, the stage on its plain program), the rest of the grade untouched. */
@@ -752,13 +781,15 @@ export class Acgl2 {
     this.gradeVivid = false;
     const sets = this.gradeSets();
     for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(false);
-    this.gradeApply(false); this.rebuildTable(); this.shadowPass?.invalidate();
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate(); // the plain twins stay bound: the grade never drops out
   }
 
   /** A twin failed: log once, free every twin, bind the plain programs. The renderer stays healthy; only the inline grade is off. */
   private gradeFail(fail: string): void {
     if (this.gradeFailure !== null) return;
     this.gradeFailure = fail;
+    this.vividActive = false;
     console.warn(`[acgl2] the inline colour grade programs failed to link; the grade runs as a post stage (${fail})`);
     const sets = this.gradeSets();
     for (let i = 0; i < sets.length; i++) sets[i]?.disposeTwins();
@@ -802,7 +833,7 @@ export class Acgl2 {
     if (fail) return fail;
     if (s.twinsAsked) {
       const tf = s.finishTwins();
-      if (tf) { if (s.vividMode) this.vividFail(tf); else this.gradeFail(tf); }
+      if (tf) this.gradeFail(tf);
       else s.useGrade(this.gradeUsing);
     }
     return null;

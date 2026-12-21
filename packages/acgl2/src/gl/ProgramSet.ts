@@ -24,9 +24,15 @@ export interface LinkedProgram {
 /** The programs by name. While `useTwins` is on `get` hands out a program's grade twin when it has a linked one (the call sites are unchanged: they read `programs.get(name)`). */
 export class ProgramMap extends Map<string, LinkedProgram> {
   readonly twins = new Map<string, LinkedProgram>();
+  /** The VIVID twins (W1, vividGrade), linked beside the plain ones; handed out only while `useVivid` is on and the program has one, else its plain twin (never the ungraded program). */
+  readonly vividTwins = new Map<string, LinkedProgram>();
   useTwins = false;
+  useVivid = false;
   override get(name: string): LinkedProgram | undefined {
-    if (this.useTwins) { const t = this.twins.get(name); if (t !== undefined) return t; }
+    if (this.useTwins) {
+      if (this.useVivid) { const v = this.vividTwins.get(name); if (v !== undefined) return v; }
+      const t = this.twins.get(name); if (t !== undefined) return t;
+    }
     return super.get(name);
   }
 }
@@ -43,10 +49,12 @@ export class ProgramSet {
   readonly programs = new ProgramMap();
   private pending: Pending[] = [];
   private twinPending: Pending[] = [];
+  private vividPending: Pending[] = [];
   private readonly allSources: ProgramSource[] = [];
   private twinsOn = false;
-  /** The twins are the VIVID variant (W1, vividGrade: `gradeTwinVivid`, the Frame block with two more vec4s); false = the plain twins, whose text is what it was before the effect existed. */
+  /** The vividGrade effect is on (W1): the vivid twins (`gradeTwinVivid`, the Frame block with two more vec4s) are compiled BESIDE the plain twins, whose text is what it was before the effect existed. */
   private vivid = false;
+  private readonly vividState = { failure: null as string | null };
   private twinStart = 0;
   /** Milliseconds from starting the vivid twins to their links resolving (0 until they have); the gallery tool reports it. */
   vividLinkMs = 0;
@@ -61,7 +69,7 @@ export class ProgramSet {
   compile(sources: ProgramSource[]): void {
     this.allSources.push(...sources);
     this.start(sources, this.pending, false);
-    if (this.twinsOn) this.compileTwins(sources);
+    if (this.twinsOn) { this.compileTwins(sources); if (this.vivid) this.compileVivid(sources); }
   }
 
   /** Start the grade twins of the programs that have one (inline colour grade; see shaders/gradeInline.ts). Idempotent; later `compile` calls add their twins too. */
@@ -69,14 +77,26 @@ export class ProgramSet {
     if (this.twinsOn) return;
     this.twinsOn = true;
     this.compileTwins(this.allSources);
+    if (this.vivid) this.compileVivid(this.allSources);
+  }
+
+  private compileVivid(sources: ProgramSource[]): void {
+    if (this.twinStart === 0) this.twinStart = typeof performance !== 'undefined' ? performance.now() : 0;
+    const twins: ProgramSource[] = [];
+    for (const src of sources) {
+      if (!hasGradeTwin(src.name)) continue;
+      try { twins.push({ ...src, ...gradeTwinVivid(src) }); } catch (e) {
+        this.vividState.failure = this.vividState.failure ?? `program ${src.name}: ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
+    this.start(twins, this.vividPending, true);
   }
 
   private compileTwins(sources: ProgramSource[]): void {
     const twins: ProgramSource[] = [];
-    if (this.vivid && this.twinStart === 0) this.twinStart = typeof performance !== 'undefined' ? performance.now() : 0;
     for (const src of sources) {
       if (!hasGradeTwin(src.name)) continue;
-      try { twins.push(this.vivid ? { ...src, ...gradeTwinVivid(src) } : { ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
+      try { twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
         // A source that cannot be wrapped is a twin failure (the grade falls back to the chain's stage), never a throw out of the frame.
         this.twin.failure = this.twin.failure ?? `program ${src.name}: ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -110,20 +130,44 @@ export class ProgramSet {
 
   get twinFailure(): string | null { return this.twin.failure; }
 
-  /** The twins are the vivid variant. */
+  /** The vivid twins are wanted (the effect is on). */
   get vividMode(): boolean { return this.vivid; }
 
+  /** Every vivid twin link has finished (always true without KHR_parallel_shader_compile; true with none pending). */
+  vividReady(): boolean {
+    if (this.vividPending.length === 0) return true;
+    if (!this.caps.parallelShaderCompile) return true;
+    return this.vividPending.every((p) => this.gl.getProgramParameter(p.program, COMPLETION_STATUS_KHR) === true);
+  }
+
+  /** The vivid twins are wanted, and all of them have linked. */
+  vividLinked(): boolean { return this.vivid && this.twinsOn && this.vividPending.length === 0 && this.vividState.failure === null; }
+
+  /** Query the vivid twins' link results (as `finish`); null on success. The plain twins keep drawing until `useVividTwins` binds these. */
+  finishVivid(): string | null {
+    const r = this.resolve('vivid');
+    if (r === null && this.twinStart > 0 && typeof performance !== 'undefined') this.vividLinkMs = performance.now() - this.twinStart;
+    return r;
+  }
+
   /**
-   * Choose the twin variant (W1): the vivid twins are compiled only while the `vividGrade` effect is on, so with it off no vivid text exists in any program. A change frees the twins and starts the
-   * other variant's (when the twins were asked for); the plain programs are untouched. Returns whether anything changed.
+   * Turn the vivid twins on or off (W1): they are compiled only while the `vividGrade` effect is on, so with it off no vivid text exists in any program. Turning on starts their
+   * compile beside the plain twins and changes nothing bound (the plain twins keep the grade until `useVividTwins`); turning off frees them and the plain twins are drawing already.
+   * Returns whether the wanted state changed.
    */
   setVivid(on: boolean): boolean {
     if (on === this.vivid) return false;
-    const was = this.twinsOn;
-    this.disposeTwins();
-    this.vivid = on; this.twin.failure = null; this.twinStart = 0;
-    if (was) this.enableGradeTwins();
+    this.vivid = on;
+    if (on) { this.vividState.failure = null; if (this.twinsOn) this.compileVivid(this.allSources); }
+    else this.disposeVivid();
     return true;
+  }
+
+  /** Bind the vivid twins (true; only the linked ones are handed out) or the plain twins (false). Returns whether that changed what `programs.get` hands out. */
+  useVividTwins(on: boolean): boolean {
+    const changed = this.programs.useVivid !== on;
+    this.programs.useVivid = on;
+    return changed;
   }
 
   /** Bind the twins (true) or the plain programs (false) from now on. Returns whether that changed what `programs.get` hands out. */
@@ -149,12 +193,30 @@ export class ProgramSet {
       for (const p of this.twinPending) if (p.program === current) ours = true;
       if (ours) this.gl.useProgram(null);
     }
+    this.disposeVivid();
     this.programs.useTwins = false;
     for (const p of this.programs.twins.values()) this.gl.deleteProgram(p.handle);
     this.programs.twins.clear();
     for (const p of this.twinPending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
     this.twinPending = [];
     this.twinsOn = false; // a later `compile` (the multi-draw programs) must not start twins nobody will resolve
+  }
+
+  /** Free the vivid twins (the effect went off, or their link failed); the plain twins and programs are untouched, and the bound grade falls back to the plain twins at once. */
+  private disposeVivid(): void {
+    const current = this.gl.getParameter(this.gl.CURRENT_PROGRAM) as WebGLProgram | null;
+    if (current !== null) {
+      let ours = false;
+      for (const p of this.programs.vividTwins.values()) if (p.handle === current) ours = true;
+      for (const p of this.vividPending) if (p.program === current) ours = true;
+      if (ours) this.gl.useProgram(null);
+    }
+    this.programs.useVivid = false;
+    for (const p of this.programs.vividTwins.values()) this.gl.deleteProgram(p.handle);
+    this.programs.vividTwins.clear();
+    for (const p of this.vividPending) { this.gl.deleteShader(p.vs); this.gl.deleteShader(p.fs); this.gl.deleteProgram(p.program); }
+    this.vividPending = [];
+    this.vividState.failure = null; this.twinStart = 0;
   }
 
   /** True once every link has finished (always true without KHR_parallel_shader_compile). */
@@ -168,19 +230,16 @@ export class ProgramSet {
    * Query the link results (blocking if a link is still running), resolve locations, free the shader objects.
    * Returns null on success, else the first failure's log.
    */
-  finish(): string | null { return this.resolve(false); }
+  finish(): string | null { return this.resolve('base'); }
 
   /** Query the grade twins' link results (as `finish`); null on success. */
-  finishTwins(): string | null {
-    const r = this.resolve(true);
-    if (r === null && this.vivid && this.twinStart > 0 && typeof performance !== 'undefined') this.vividLinkMs = performance.now() - this.twinStart;
-    return r;
-  }
+  finishTwins(): string | null { return this.resolve('twin'); }
 
-  private resolve(twin: boolean): string | null {
+  private resolve(kind: 'base' | 'twin' | 'vivid'): string | null {
     const gl = this.gl;
-    const st = twin ? this.twin : this.base;
-    for (const p of twin ? this.twinPending : this.pending) {
+    const st = kind === 'vivid' ? this.vividState : kind === 'twin' ? this.twin : this.base;
+    const list = kind === 'vivid' ? this.vividPending : kind === 'twin' ? this.twinPending : this.pending;
+    for (const p of list) {
       if (st.failure) break;
       if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) {
         const vlog = gl.getShaderParameter(p.vs, gl.COMPILE_STATUS) ? '' : `vertex: ${(gl.getShaderInfoLog(p.vs) ?? '').trim()} `;
@@ -209,15 +268,15 @@ export class ProgramSet {
       setI('u_marker', TEX_UNIT_MARKER); setI('u_partUv', TEX_UNIT_PART_UV);
       setI('u_detail', p.src.name.startsWith('cell') ? TEX_UNIT_DETAIL_ENV : TEX_UNIT_DETAIL_BUILDING);
       gl.useProgram(prev);
-      (twin ? this.programs.twins : this.programs).set(p.src.name, {
+      (kind === 'vivid' ? this.programs.vividTwins : kind === 'twin' ? this.programs.twins : this.programs).set(p.src.name, {
         name: p.src.name, handle: h,
         uDraw: gl.getUniformLocation(h, 'u_draw'),
         uMultiPart: gl.getUniformLocation(h, 'u_multiPart'),
         uPass: gl.getUniformLocation(h, 'u_pass'),
       });
     }
-    for (const p of twin ? this.twinPending : this.pending) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }
-    if (twin) this.twinPending = []; else this.pending = [];
+    for (const p of list) { gl.deleteShader(p.vs); gl.deleteShader(p.fs); if (st.failure) gl.deleteProgram(p.program); }
+    if (kind === 'vivid') this.vividPending = []; else if (kind === 'twin') this.twinPending = []; else this.pending = [];
     return st.failure;
   }
 
