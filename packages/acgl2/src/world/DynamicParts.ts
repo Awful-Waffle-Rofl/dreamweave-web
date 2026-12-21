@@ -336,7 +336,7 @@ export class DynamicParts {
       w.chainOf[i] = p.chain; w.flags[i] = PART_DYNAMIC; w.alive[i] = 1; w.stamp[i] = -1; w.punchOf[i] = -1;
       w.casterFlags[i] = w.store.casterBits ? w.store.casterBits(p.chain, false) : 0;
       w.objOf[i] = rec.objId | 0; w.blockOf[i] = 0; w.nextInBlock[i] = -1;
-      w.rad[i] = 0; w.invScale[i] = 1; w.objRad[i] = objR;
+      w.rad[i] = 0; w.invScale[i] = 1; w.objRad[i] = objR; w.objH[i] = objR;
       if (this.frad !== null) this.frad[i] = -1;
       w.liveParts++;
       w.store.retainObject?.(rec);

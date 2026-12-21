@@ -110,6 +110,22 @@ describe('the caster pass: a straddling object casts all of itself or none', () 
   });
 });
 
+describe('shadowWholeInMap: the object height sets the reach along the light', () => {
+  it('a wide, low object (a house: radius 19, height 9) is whole where the same radius taken as its height would leave it out', () => {
+    const fit = fitFor([0.5, 0.35, 0.3]); // a 20 degree sun: a long shadow per metre of height
+    const c = fit.center, z = fit.z;
+    // Slide the object along the light toward the sun until the full-radius reach no longer fits but the true one does.
+    let found = false;
+    for (let t = 0; t < fit.depthRange && !found; t += 0.5) {
+      const o = [c[0] + z[0] * t, c[1] + z[1] * t, c[2] + z[2] * t];
+      const low = shadowWholeInMap(fit.map, o[0], o[1], o[2], 19, 9), tall = shadowWholeInMap(fit.map, o[0], o[1], o[2], 19);
+      if (low && !tall) found = true;
+      expect(tall && !low, 'a taller object cannot fit where a lower one does not').toBe(false);
+    }
+    expect(found).toBe(true);
+  });
+});
+
 describe('shadowWholeInMap: the depth end is the ground, not the end sphere', () => {
   /** An object on the map's centre line (so only the depth can decide) whose shadow tip sits `gap` metres short of the far end of the depth range along the light. */
   function onCentreLine(fit: NearCascadeFit, R: number, gap: number): boolean {

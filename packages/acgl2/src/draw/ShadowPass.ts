@@ -287,7 +287,8 @@ export class ShadowPass {
         if (whole) {
           // All or nothing per OBJECT: every part of an object carries the object's own sphere (`objRad`), so they all get one answer; a part with none (a bare addPart) stands for itself.
           const orad = w.objRad[i];
-          const inside = orad > 0 ? shadowWholeInMap(map, w.ox[i], w.oy[i], w.oz[i], orad) : shadowWholeInMap(map, w.cx[i], w.cy[i], w.cz[i], w.rad[i]);
+          const oh = w.objH[i];
+          const inside = orad > 0 ? shadowWholeInMap(map, w.ox[i], w.oy[i], w.oz[i], orad, oh > 0 ? oh : orad) : shadowWholeInMap(map, w.cx[i], w.cy[i], w.cz[i], w.rad[i]);
           if (!inside) { if (pass === 0) st.excluded++; continue; }
         } else if (!fr.sphereVisible(w.cx[i], w.cy[i], w.cz[i], w.rad[i])) continue;
         const ch = chains[w.chainOf[i]];

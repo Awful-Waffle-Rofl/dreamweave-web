@@ -32,7 +32,7 @@ export const CASTERS_JS = `(() => {
     if (!(w.rad[r] >= 3)) continue;
     const dx = w.cx[r] - cam[0], dz = w.cz[r] - cam[2], d = Math.hypot(dx, dz);
     if (d > 100) continue;
-    out.push({ row: r, d, az: Math.atan2(dx, dz) * 180 / Math.PI, rad: w.rad[r], dy: w.cy[r] - cam[1], c: [w.cx[r], w.cy[r], w.cz[r]], o: [w.ox[r], w.oy[r], w.oz[r]], orad: w.objRad[r] });
+    out.push({ row: r, d, az: Math.atan2(dx, dz) * 180 / Math.PI, rad: w.rad[r], dy: w.cy[r] - cam[1], c: [w.cx[r], w.cy[r], w.cz[r]], o: [w.ox[r], w.oy[r], w.oz[r]], orad: w.objRad[r], oh: w.objH[r] });
   }
   out.sort((a, b) => a.d - b.d);
   return { cam: [cam[0], cam[1], cam[2]], total: out.length, casters: out.slice(0, 60) };
@@ -79,7 +79,7 @@ export function throughMap(m: readonly number[], p: readonly number[]): { u: num
 const inside = (c: { u: number; v: number; w: number }): boolean => c.u >= 0 && c.u <= 1 && c.v >= 0 && c.v <= 1 && c.w >= 0 && c.w <= 1;
 
 interface ArmShot { url: string; sh: Record<string, unknown> & { map: number[]; center: number[]; reachM: number; mapSize: number; half: number; radius: number; texel: number; pullback: number }; st: unknown }
-interface Caster { row: number; d: number; az: number; rad: number; dy: number; c: number[]; o: number[]; orad: number }
+interface Caster { row: number; d: number; az: number; rad: number; dy: number; c: number[]; o: number[]; orad: number; oh: number }
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
@@ -141,8 +141,8 @@ export async function main(argv: string[]): Promise<number> {
           }
           return out;
         });
-        const wholeShipped = shadowWholeInMap(r.shipped.sh.map, t.o[0]!, t.o[1]!, t.o[2]!, t.orad > 0 ? t.orad : t.rad);
-        const row = { n: n - 1, building: { d: +t.d.toFixed(1), az: +t.az.toFixed(1), rad: +t.rad.toFixed(1), objRad: +t.orad.toFixed(1) }, wholeInShippedMap: wholeShipped, shippedStats: r.shipped.st, look, darkerUnderShipped: darker, controlPx: ctl, projections };
+        const wholeShipped = shadowWholeInMap(r.shipped.sh.map, t.o[0]!, t.o[1]!, t.o[2]!, t.orad > 0 ? t.orad : t.rad, t.oh > 0 ? t.oh : undefined);
+        const row = { n: n - 1, building: { d: +t.d.toFixed(1), az: +t.az.toFixed(1), rad: +t.rad.toFixed(1), objRad: +t.orad.toFixed(1), objH: +t.oh.toFixed(1) }, wholeInShippedMap: wholeShipped, shippedStats: r.shipped.st, look, darkerUnderShipped: darker, controlPx: ctl, projections };
         rows.push(row);
         log(`[shadow-distance] #${n - 1} building d ${t.d.toFixed(1)} m rad ${t.rad.toFixed(1)}: pixels darker under the shipped fit ${darker}, whole in the shipped map ${wholeShipped} (same-arm control ${ctl}); ${JSON.stringify(projections.map((p) => ({ arm: p.arm, reachM: p.reachM, mapSize: p.mapSize, tip: p.tip, building: p.building })))}`);
       }
@@ -155,7 +155,7 @@ export async function main(argv: string[]): Promise<number> {
         const trace: Array<{ off: number; whole: boolean; excluded: unknown }> = [];
         for (let off = -70; off <= 70 && !flip; off += 2) {
           const r1 = await page.evaluate(ONE_JS({ az: edgeT.az + off, alt: pitch, hfov }, false, false)) as { sh: ArmShot['sh']; st: { excluded?: number } };
-          const whole = shadowWholeInMap(r1.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad);
+          const whole = shadowWholeInMap(r1.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad, edgeT.oh > 0 ? edgeT.oh : undefined);
           trace.push({ off, whole, excluded: r1.st?.excluded });
           if (prev !== null && prev.whole !== whole) flip = { a: prev.off, b: off };
           prev = { off, whole };
@@ -166,7 +166,7 @@ export async function main(argv: string[]): Promise<number> {
           for (const [name, off, legacy] of shots) {
             const r2 = await page.evaluate(ONE_JS({ az: edgeT.az + off, alt: pitch, hfov }, legacy, true)) as { url: string; sh: ArmShot['sh']; st: unknown };
             writeFileSync(join(dir, `${scenarioName}-straddle-${name}.png`), decode(r2.url));
-            const whole = shadowWholeInMap(r2.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad);
+            const whole = shadowWholeInMap(r2.sh.map, edgeT.o[0]!, edgeT.o[1]!, edgeT.o[2]!, edgeT.orad > 0 ? edgeT.orad : edgeT.rad, edgeT.oh > 0 ? edgeT.oh : undefined);
             straddle.push({ name, aimOffset: off, legacy, wholeInMap: whole, stats: r2.st, reachM: r2.sh.reachM, mapSize: r2.sh.mapSize });
           }
         }
