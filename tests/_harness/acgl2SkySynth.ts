@@ -115,7 +115,9 @@ export function offPathScript(): Record<string, { frames: string[]; drawn: numbe
       const from = r.fake.log.length;
       const d0 = r.a.drawSky(SCRIPT_TARGET, 0), d1 = r.a.drawSky(SCRIPT_TARGET, 1);
       if (k === 0) continue;
-      res.frames.push(rle(r.fake.since(from).map(token)));
+      // The one intentional addition since the golden (PR #861, the moon box): SkyPass writes u_skyBlendAdd per draw (the coverage rule follows the blend). Those writes are left out here so the
+      // rest of the stream is still compared call for call with the parent's; verify-acgl2-sky-pass.ts pins the writes themselves.
+      res.frames.push(rle(r.fake.since(from).filter((c) => !(c.name === 'uniform1f' && (c.args[0] as { name?: string } | null)?.name === 'u_skyBlendAdd')).map(token)));
       res.drawn.push(d0, d1);
     }
     out[cfg.name] = res;
