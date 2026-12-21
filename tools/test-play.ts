@@ -62,7 +62,7 @@ async function anyAnswer(port: number): Promise<boolean> {
   try { return (await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
 
-const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }));
+const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), REPO);
 
 interface Lease { child: ChildProcess; job: string; alive: boolean }
 
@@ -187,7 +187,7 @@ async function run(s: TestPlaySettings, printOnly: boolean): Promise<void> {
   if (printOnly) { console.log('[test-play] --print: not opening the browser'); return; }
   const isWsl = process.platform === 'linux' && /microsoft/i.test(release());
   const open = openCommand(playUrl(s, HOST), process.platform, isWsl);
-  // explorer.exe reports exit 1 on success; only a spawn failure matters.
+  // The opener's exit code is not reliable on Windows; only a spawn failure matters.
   const r = spawnSync(open.cmd, open.args, { stdio: 'ignore' });
   if (r.error) console.error(redactPassword(`[test-play] could not run ${open.cmd} (${r.error.message}); open the URL above yourself, with your real password in place of ***`, s));
   else console.log('[test-play] opened in your default browser');

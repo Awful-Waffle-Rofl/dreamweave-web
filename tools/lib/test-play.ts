@@ -102,19 +102,26 @@ export function redactPassword(text: string, s: Pick<TestPlaySettings, 'password
 export interface OpenCommand { cmd: string; args: string[] }
 
 /**
- * How to open `url` in the owner's default browser: `explorer.exe` under WSL and on Windows (it takes the URL as one argument, `&` included), `open` on macOS,
+ * How to open `url` in the owner's default browser: `rundll32.exe url.dll,FileProtocolHandler` under WSL and on Windows (the URL is one argument,
+ * `&` and `?` included; `explorer.exe <url>` with a query string opened a File Explorer window at Documents instead, seen live 2026-12-21), `open` on macOS,
  * `xdg-open` elsewhere. `isWsl` is whether the Linux kernel reports Microsoft (os.release()).
  */
 export function openCommand(url: string, platform: NodeJS.Platform, isWsl: boolean): OpenCommand {
   if (platform === 'darwin') return { cmd: 'open', args: [url] };
-  if (platform === 'win32' || isWsl) return { cmd: 'explorer.exe', args: [url] };
+  if (platform === 'win32' || isWsl) return { cmd: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] };
   return { cmd: 'xdg-open', args: [url] };
 }
 
-// This check proves the code (this change's source is being served), not which tree or branch is checked out.
-/** A file only this tree serves, and a token that file contains once this change is in it. */
-export const IDENTITY_PATH = '/packages/renderer/src/launcher/urlLogin.ts';
+/**
+ * The identity file, asked for through Vite's `/@fs/<absolute path>` route: the dev server's root is packages/renderer
+ * (vite.config.ts), so a root-relative `/packages/...` URL only ever got the SPA fallback page. `/@fs/` with THIS tree's
+ * absolute path proves the tree as well as the code: another worktree's Vite refuses a path outside its own fs.allow.
+ */
+export const IDENTITY_FILE = 'packages/renderer/src/launcher/urlLogin.ts';
 export const IDENTITY_MARK = 'matchUrlCharacter';
+export function identityPath(repoRoot: string): string {
+  return `/@fs${repoRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${IDENTITY_FILE}`;
+}
 
 export type ServerProbe = 'ours' | 'other' | 'down';
 type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>;
@@ -123,9 +130,9 @@ type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string>
  * Is the listener on `port` THIS tree's dev server? Other worktrees run Vite on 3000 too (tools/check-stack.ts), and a bare
  * 200 would send the browser to a different tree. 'down' = nothing answered; 'other' = something answered without our file.
  */
-export async function probeServer(port: number, fetchFn: FetchLike, host = '127.0.0.1'): Promise<ServerProbe> {
+export async function probeServer(port: number, fetchFn: FetchLike, repoRoot: string, host = '127.0.0.1'): Promise<ServerProbe> {
   try {
-    const r = await fetchFn(`http://${host}:${port}${IDENTITY_PATH}`);
+    const r = await fetchFn(`http://${host}:${port}${identityPath(repoRoot)}`);
     if (!r.ok) return 'other';
     return (await r.text()).includes(IDENTITY_MARK) ? 'ours' : 'other';
   } catch { return 'down'; }

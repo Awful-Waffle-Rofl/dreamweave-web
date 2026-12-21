@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
 import { chooseMode, leaseArgs, leaseReadyJob, onPath, parseCliArgs, parseExportLine, settingsFromLease } from '../tools/lib/test-play.ts';
-import { DEFAULT_BRIDGE, IDENTITY_PATH, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
+import { DEFAULT_BRIDGE, identityPath, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
 import { resolveUrlLogin } from '@ac/renderer/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '@ac/renderer/config/urlOverrides.js';
 
@@ -122,10 +122,10 @@ describe('the dev server and the browser', () => {
     expect(env.PATH).toBe('/bin');
   });
 
-  it('opens with explorer.exe under WSL and Windows, open on macOS, xdg-open elsewhere', () => {
+  it('opens with rundll32 url.dll,FileProtocolHandler under WSL and Windows, open on macOS, xdg-open elsewhere', () => {
     const u = 'http://127.0.0.1:3000/?a=1&b=2';
-    expect(openCommand(u, 'linux', true)).toEqual({ cmd: 'explorer.exe', args: [u] });
-    expect(openCommand(u, 'win32', false).cmd).toBe('explorer.exe');
+    expect(openCommand(u, 'linux', true)).toEqual({ cmd: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', u] });
+    expect(openCommand(u, 'win32', false).cmd).toBe('rundll32.exe');
     expect(openCommand(u, 'darwin', false).cmd).toBe('open');
     expect(openCommand(u, 'linux', false).cmd).toBe('xdg-open');
   });
@@ -139,18 +139,22 @@ describe('probeServer (is the listener this tree?)', () => {
   it('ours: serves urlLogin.ts with matchUrlCharacter, asked at the identity path', async () => {
     let asked = '';
     const f = async (u: string) => { asked = u; return { ok: true, text: async () => 'export function matchUrlCharacter() {}' }; };
-    expect(await probeServer(3000, f)).toBe('ours');
-    expect(asked).toBe(`http://127.0.0.1:3000${IDENTITY_PATH}`);
+    expect(await probeServer(3000, f, '/home/u/repo')).toBe('ours');
+    expect(asked).toBe('http://127.0.0.1:3000/@fs/home/u/repo/packages/renderer/src/launcher/urlLogin.ts');
+  });
+
+  it('identityPath: /@fs/ plus this tree\'s absolute path (the dev root is packages/renderer), trailing slash dropped', () => {
+    expect(identityPath('/home/u/repo/')).toBe('/@fs/home/u/repo/packages/renderer/src/launcher/urlLogin.ts');
   });
 
   it('another tree (file without the token, or a 404, or the SPA fallback): other', async () => {
-    expect(await probeServer(3000, reply(true, 'export function resolveUrlLogin() {}'))).toBe('other');
-    expect(await probeServer(3000, reply(false, ''))).toBe('other');
-    expect(await probeServer(3000, reply(true, '<!doctype html>'))).toBe('other');
+    expect(await probeServer(3000, reply(true, 'export function resolveUrlLogin() {}'), '/r')).toBe('other');
+    expect(await probeServer(3000, reply(false, ''), '/r')).toBe('other');
+    expect(await probeServer(3000, reply(true, '<!doctype html>'), '/r')).toBe('other');
   });
 
   it('nothing listening: down', async () => {
-    expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); })).toBe('down');
+    expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); }, '/r')).toBe('down');
   });
 });
 
