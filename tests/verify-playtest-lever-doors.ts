@@ -32,11 +32,12 @@ const stepOnPlate = (w: LeverWorld, guid: number, toggles: number[]): void => w.
 // ----------------------------------------------------------------------------------------------------------------------------------- 1 lookup
 
 describe('1. the lookup', () => {
-  it('a door the map does not hold is stuck noopener, names the door by guid and name, and touches nothing', async () => {
+  it('a door the map does not hold is stuck door-unopenable, names the door by guid and name, and touches nothing', async () => {
     const { w, env } = rig({}, (x) => { x.addDoor(G, 'Iron Door'); });
     const r = await openLeverDoor(env, ref(G));
-    expect(r).toMatchObject({ ok: false, reason: 'noopener', door: { guid: G, name: 'Iron Door' } });
+    expect(r).toMatchObject({ ok: false, reason: 'door-unopenable', door: { guid: G, name: 'Iron Door' } });
     expect(!r.ok && r.detail).toContain(`(guid ${G})`);
+    expect(!r.ok && r.detail).toContain('no lever, plate or creature in the world data opens this door');
     expect(w.acts).toEqual([]);
   });
 

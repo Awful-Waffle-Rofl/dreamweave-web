@@ -6,7 +6,8 @@
  * to the doorway while the door is still open, and returns; the executor then resumes the step's own walk. Test tooling only: nothing here reaches a player build.
  *
  * Order of work (owner ruling: the server gives milestones, the client does all the granular walking):
- *   1. look the door up (a leaf follows `leafOf` once). Not in the map: stuck `noopener`; no openers (all traps): stuck `onlytraps`.
+ *   1. look the door up (a leaf follows `leafOf` once). Not in the map: stuck `door-unopenable` (the world data has nothing that opens it: the executor reports it as a `data-gap`
+ *      on the guide step, never a walker defect, and never guesses a lever); no openers (all traps): stuck `onlytraps`. `noopener` is left for a port that cannot read a door.
  *   2. open in the client's view already: nothing to pull (a second activation through a link SHUTS an open door: ACE Door.cs).
  *   3. the openers in the map's order (nearest the door first): the first the client's own walk reaches with the door still shut. A walk to an opener that ends stuck behind
  *      ANOTHER lever door H recurses into H (visited set, depth 3); a door met a second time, or past the depth: stuck `lever-cycle`. Every opener unreachable: stuck
@@ -22,7 +23,7 @@ import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts'
 import { mapCoordsText } from '../../packages/renderer/src/dreamweave/autoplay/mapCoords.ts';
 
 /** Why a lever step ended stuck. The step's failure text starts with `stuck:<reason>: `. */
-export type LeverStuck = 'noopener' | 'onlytraps' | 'opener-beyond-door' | 'timed-door' | 'lever-cycle' | 'noswing';
+export type LeverStuck = 'noopener' | 'door-unopenable' | 'onlytraps' | 'opener-beyond-door' | 'timed-door' | 'lever-cycle' | 'noswing';
 
 /** The playbook's door reset when it names none (ACE Door.cs: ResetInterval unset means 30 s). */
 export const DEFAULT_RESET_S = 30;
@@ -95,6 +96,9 @@ export function resolveDoor(map: LeverDoorMap, guid: number): { guid: number; en
   return p !== undefined && !isLeverLeaf(p) ? { guid: e.leafOf, entry: p } : null;
 }
 
+/** The finding's sentence: the fault is in the guide step's instructions, not the walker. */
+export const DOOR_UNOPENABLE_TEXT = 'no lever, plate or creature in the world data opens this door; the guide step\'s instructions need a route or opener that exists';
+
 const stuck = (reason: LeverStuck, door: DoorRef, detail: string): LeverResult => ({ ok: false, reason, door, detail });
 
 /**
@@ -105,7 +109,7 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
   const { agent } = env;
   if (agent.doorOpen === undefined || agent.walkToPoint === undefined) return stuck('noopener', door, 'this agent port cannot read a door or walk to a point, so no lever can be worked');
   const found = resolveDoor(env.map, door.guid);
-  if (found === null) return stuck('noopener', door, `the playbook's leverDoors names nothing that opens ${doorText(door)}`);
+  if (found === null) return stuck('door-unopenable', door, `the playbook's leverDoors names nothing that opens ${doorText(door)}: ${DOOR_UNOPENABLE_TEXT}`);
   const { entry } = found;
   if (entry.openers.length === 0) return stuck('onlytraps', door, `every opener of ${doorText(door)} is a trap (${entry.skipped} skipped), so the playbook offers none to work`);
 

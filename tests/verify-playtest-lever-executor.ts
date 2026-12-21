@@ -115,13 +115,29 @@ describe('strict walk through a lever door', () => {
     expect(world.acts.some((c) => c.startsWith('use #'))).toBe(false);
   });
 
-  it('a door the map does not hold fails the guide strict as stuck:noopener, naming the door by guid and name', async () => {
+  it('a door the map does not hold is a data-gap finding (door-unopenable) on the guide step, not a strict failure, and is not retried', async () => {
     const { world, ports } = rig();
-    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: {} });
-    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 2, leverDoors: {} });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap', attempt: 1 });
     expect(rec.failure?.step).toBe('s0');
-    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:noopener: "Iron Door" \\(guid ${G}\\): `));
+    expect(rec.failure?.reason).toMatch(new RegExp(`^door-unopenable: "Iron Door" \\(guid ${G}\\); guide P step s0: no lever, plate or creature in the world data opens this door; the guide step's instructions need a route or opener that exists$`));
     expect(world.acts.some((c) => c.startsWith('use '))).toBe(false);
+  });
+
+  it('a wrapper step names the wrapped guide and the through-step', async () => {
+    const { ports } = rig();
+    const wrapper: PlannedStep = { ...stepOf('s0', [useEdda]), note: 'wraps Inner through return' };
+    const rec = await runPlan(planOf([wrapper]), ports, { strict: true, retries: 0, leverDoors: {} });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap' });
+    expect(rec.failure?.reason).toContain('guide P step s0 (wraps guide Inner through step return)');
+  });
+
+  it('a door with a known opener still runs the lever path (pass, no data-gap)', async () => {
+    const { shard, world, ports } = rig();
+    shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(rec.classification).toBeNull();
+    expect(world.acts.some((c) => c.startsWith('use #'))).toBe(true);
   });
 
   it('a door that keeps standing in the walk\'s way after it is open ends as stuck:timed-door after 3 lever steps, and the open door was pulled only once', async () => {
@@ -219,12 +235,12 @@ describe('strict trip through a lever door', () => {
     }
   });
 
-  it('a trip stuck at a door the map does not hold fails strict as stuck:noopener (not fallback:stuck)', async () => {
+  it('a trip stuck at a door the map does not hold is a data-gap, door-unopenable (not fallback:stuck)', async () => {
     const { world, ports } = rig();
     world.blocks.clear();
     const rec = await runPlan(planOf([travelStep]), ports, { strict: true, retries: 0, leverDoors: {} });
-    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
-    expect(rec.failure?.reason).toMatch(new RegExp(`^stuck:noopener: "Iron Door" \\(guid ${G}\\)`));
+    expect(rec).toMatchObject({ result: 'fail', classification: 'data-gap' });
+    expect(rec.failure?.reason).toMatch(new RegExp(`^door-unopenable: "Iron Door" \\(guid ${G}\\)`));
   });
 });
 

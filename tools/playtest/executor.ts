@@ -38,7 +38,7 @@ import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './
 import { recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
+import { doorText, DOOR_UNOPENABLE_TEXT, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
@@ -623,8 +623,16 @@ class Attempt implements AttemptApi {
     };
     this.note(rec, `lever: the walk stopped at ${doorText(door)}, a door only a lever, switch or plate opens`);
     const r = await openLeverDoor(env, door);
+    if (!r.ok && r.reason === 'door-unopenable') throw new GuideFailure(label, 'data-gap', `door-unopenable: ${doorText(r.door)}; ${this.stepIdentity(label)}: ${DOOR_UNOPENABLE_TEXT}`);
     if (!r.ok) throw new GuideFailure(label, 'strict', `stuck:${r.reason}: ${doorText(r.door)}: ${r.detail}`);
     this.note(rec, `lever: ${r.note}`);
+  }
+
+  /** `guide G step S` for the running step, plus `(wraps W through T)` when the step wraps another guide: where the guide's instructions are to be fixed. */
+  private stepIdentity(label: string): string {
+    const note = this.plan.steps.find((s) => s.id === label)?.note ?? '';
+    const w = /wraps (\S+) through (\S+?)(?:;|$)/.exec(note);
+    return `guide ${this.plan.guideId} step ${label}${w ? ` (wraps guide ${w[1]} through step ${w[2]})` : ''}`;
   }
 
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
@@ -2069,7 +2077,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     const gateRefusal = out.classification === 'strict' && (out.failure?.reason.startsWith('skip:') ?? false);
     // `no-weapon` is the kit's fault, and a fresh setup gives the same kit: not retried either.
     const noWeapon = out.classification === 'setup' && (out.failure?.reason.startsWith('no-weapon:') ?? false);
-    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && attempt <= retries;
+    const retry = out.result === 'fail' && out.classification !== 'guide-data' && out.classification !== 'data-gap' && !gateRefusal && !noWeapon && attempt <= retries;
     if (retry) { first ??= out.failure ?? undefined; ports.log(`[run] ${plan.guideId} retrying with fresh setup`); continue; }
     const held = out.result === 'pass' || out.result === 'wired';
     const rec: GuideRecord = {
