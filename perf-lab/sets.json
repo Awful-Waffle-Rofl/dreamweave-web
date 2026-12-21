@@ -150,6 +150,9 @@
     "sky-rain": [
       "eastham-square-rain"
     ],
+    "god-rays": [
+      "eastham-square-sun"
+    ],
     "water": [
       "water-river",
       "water-coast",
