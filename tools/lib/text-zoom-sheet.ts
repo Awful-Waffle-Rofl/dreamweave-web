@@ -6,6 +6,8 @@
  * scaled shot would hide the very softness the sheet exists to show), so a column is as wide as its widest shot and a row as tall as its tallest.
  */
 
+import { TELEPORT_RE } from './perf-scenario.ts';
+
 /** The device pixel ratios, in sheet column order. */
 export const DPRS: readonly number[] = [1, 1.1, 1.25, 1.5, 2];
 /** The text looks compared, in the order they stack inside each surface. */
@@ -114,7 +116,9 @@ export function parseArgs(argv: readonly string[]): Args {
     if (!m || !known.includes(m[1]) || !dprOk(Number(m[2]))) throw new Error('--aa: <surface>@<dpr> (a ratio between 0.5 and 4, for example attributes@1.5) or off');
     aa = { surface: m[1], dpr: Number(m[2]) };
   }
-  return { out, dprs, modes, surfaces, aa, world: argv.includes('--world'), noon: argv.includes('--noon'), teleloc: get('--teleloc') ?? null, label };
+  const teleloc = get('--teleloc') ?? null;
+  if (teleloc !== null && !TELEPORT_RE.test(teleloc)) throw new Error('--teleloc: one `@teleloc 0xCELLID [x y z] qw qx qy qz` line (the form the perf scenarios use)');
+  return { out, dprs, modes, surfaces, aa, world: argv.includes('--world'), noon: argv.includes('--noon'), teleloc, label };
 }
 
 /** What is wrong with a shot, or null: the page must have run at the requested ratio, and the image must be the clip's CSS size times the ratio (+-1 px). */
@@ -308,8 +312,8 @@ export function buildManifest(a: {
  * The tool's exit code: 3 when any surface was never captured, any shot shows the wrong look or ratio, a mode could not be set, or the contact sheet
  * was not written; else 0. (Sheet and text mismatches are never exit 0: the sheet would be a wrong comparison.)
  */
-export function exitCodeOf(m: Pick<Manifest, 'surfaces' | 'shots' | 'modeMismatches' | 'modeFailures' | 'shotProblems'>, sheets: readonly string[]): number {
+export function exitCodeOf(m: Pick<Manifest, 'surfaces' | 'shots' | 'missing' | 'modeMismatches' | 'modeFailures' | 'shotProblems'>, sheets: readonly string[]): number {
   const surfaceNowhere = m.surfaces.some((sf) => !m.shots.some((x) => x.surface === sf && x.file !== ''));
-  const bad = m.modeMismatches.length > 0 || m.modeFailures.length > 0 || m.shotProblems.length > 0;
+  const bad = m.missing.length > 0 || m.modeMismatches.length > 0 || m.modeFailures.length > 0 || m.shotProblems.length > 0;
   return surfaceNowhere || bad || !sheets.includes('contact-sheet.png') ? 3 : 0;
 }

@@ -23,7 +23,8 @@
  *   npx tsx tools/text-zoom-shots.ts [--out dir] [--label L] [--dprs 1,1.25,2] [--modes sharp,classic] [--surfaces chat,attributes,...] [--aa <surface>@<dpr>|off] [--world] [--noon] [--teleloc "@teleloc ..."]
  *   npx tsx tools/text-zoom-shots.ts --compose-only <folder>      (rebuild the sheets from the PNGs and manifest.json already in <folder>; uses a local Chromium)
  *
- * Exit codes: 0 done; 2 usage; 3 a surface could not be captured anywhere or Sharp left text as bitmap (the sheet is still written); 75-78 as the other live tools.
+ * Exit codes: 0 done; 1 a capture or the run threw (the manifest and sheets are still written); 2 usage (or a preflight that could not run, from runLive); 3 a shot is missing, shows the
+ * wrong look or ratio, a mode could not be set, or there is no contact sheet; 10 preflight skipped (runLive); 130 / 143 stopped by SIGINT / SIGTERM (the text mode is restored first); 75-78 as the other live tools.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -305,6 +306,7 @@ async function run(args: Args): Promise<number> {
   };
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
+  let fatal = false; // a capture or the run itself threw: the exit code is 1 whatever the sheet shows
   let sheets: string[] = [];
   let manifest: Manifest | null = null;
   try {
@@ -315,7 +317,7 @@ async function run(args: Args): Promise<number> {
     await s.setup(args.surfaces);
     if (!args.world) await s.hideWorld(true);
     const capture = async (surface: string, mode: SheetMode, dpr: number): Promise<ShotRecord> => {
-      try { return await s.capture(surface, mode, dpr); } catch (e) { return failedShot(surface, mode, dpr, redactSecrets(`failed: ${String(e)}`).slice(0, 200)); }
+      try { return await s.capture(surface, mode, dpr); } catch (e) { fatal = true; return failedShot(surface, mode, dpr, redactSecrets(`failed: ${String(e)}`).slice(0, 200)); }
     };
     for (const mode of args.modes) {
       if (!(await s.setMode(mode))) { modeFailures.push(mode); console.error(`[text-zoom] could not set the text mode to ${mode}`); }
@@ -342,6 +344,7 @@ async function run(args: Args): Promise<number> {
       console.log(`[text-zoom] A/A ${args.aa.surface}/${mode}/${dprText(args.aa.dpr)}: back to back: ${diffText(backToBack)}; vs the grid shot after the round trip: ${diffText(afterRoundTrip)}`);
     }
   } catch (e) {
+    fatal = true;
     console.error(`[text-zoom] run failed: ${describeFatal(e, redactSecrets)}`);
   } finally {
     await restore();
@@ -357,7 +360,7 @@ async function run(args: Args): Promise<number> {
   if (manifest.modeMismatches.length) console.log(`[text-zoom] mode mismatches: ${manifest.modeMismatches.join(', ')}`);
   if (manifest.shotProblems.length) console.log(`[text-zoom] shot problems: ${manifest.shotProblems.join('; ')}`);
   if (manifest.modeFailures.length) console.log(`[text-zoom] modes that could not be set: ${manifest.modeFailures.join(', ')}`);
-  return exitCodeOf(manifest, sheets);
+  return fatal ? 1 : exitCodeOf(manifest, sheets);
 }
 
 async function main(): Promise<number> {
@@ -371,7 +374,8 @@ async function main(): Promise<number> {
     console.error('text-zoom-shots: run this through the sim queue (it supplies the live-stack lock and the account); --attended is for an owner at the keyboard');
     return 2;
   }
-  // Outside a grant an AC_ATTACH is somebody's unmuted browser: refused. Inside one it is the queue's own muted browser.
+  // Outside a grant an AC_ATTACH is somebody's unmuted browser: refused. Inside one it is the queue's own muted browser, which this tool uses (so refuseAttach is not called there: its
+  // in-grant message says the tool ignores AC_ATTACH, which is not true here).
   if (!inQueue) refuseAttach('text-zoom-shots', argv);
   // The live-stack lock and the preflight (a grant that holds the locks stands in for both).
   return runLive(() => run(args), attended ? { idleMinSecs: 0 } : {});

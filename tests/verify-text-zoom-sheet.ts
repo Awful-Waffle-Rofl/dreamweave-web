@@ -138,7 +138,10 @@ describe('text zoom sheet', () => {
     expect(d.dprs).toEqual([1, 2]);
     expect(d.surfaces).toEqual(['chat']);
     expect(d.modes).toEqual(['sharp']);
-    expect(parseArgs(['--attended', '--noon', '--teleloc', '@teleloc 1']).teleloc).toBe('@teleloc 1');
+    expect(parseArgs(['--attended', '--noon', '--teleloc', '@teleloc 0xA9B40019 [84 7 94] 0 0 0 -1']).teleloc).toBe('@teleloc 0xA9B40019 [84 7 94] 0 0 0 -1');
+    expect(() => parseArgs(['--teleloc', '@smite all'])).toThrow(/--teleloc/);
+    expect(() => parseArgs(['--teleloc', 'teleloc 0xA9B40019 [84 7 94] 0 0 0 -1'])).toThrow(/--teleloc/);
+    expect(() => parseArgs(['--teleloc', '@teleloc 0xA9B40019 [84 7 94] 0 0 0 -1\n@smite all'])).toThrow(/--teleloc/);
   });
 
   it('keeps all three stored text modes for the restore and treats anything else as none', () => {
@@ -158,7 +161,7 @@ describe('text zoom sheet', () => {
   });
 
   it('exits 3 on a missing surface, a wrong-looking shot, a mode that could not be set, a bad ratio, or no contact sheet; 0 otherwise', () => {
-    const ok = { surfaces: ['chat'], shots: [shot('chat', 'sharp', 1, 10, 10)], modeMismatches: [] as string[], modeFailures: [] as string[], shotProblems: [] as string[] };
+    const ok = { surfaces: ['chat'], shots: [shot('chat', 'sharp', 1, 10, 10)], missing: [] as string[], modeMismatches: [] as string[], modeFailures: [] as string[], shotProblems: [] as string[] };
     expect(exitCodeOf(ok, ['contact-sheet.png'])).toBe(0);
     expect(exitCodeOf(ok, [])).toBe(3);
     expect(exitCodeOf({ ...ok, shots: [failedShot('chat', 'sharp', 1, 'x')] }, ['contact-sheet.png'])).toBe(3);
