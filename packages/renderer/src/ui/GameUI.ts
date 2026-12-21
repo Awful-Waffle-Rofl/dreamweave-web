@@ -32257,8 +32257,6 @@ export class GameUI {
             this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
           }, 'screenBrightness');
         this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
-        // Sharp text (DreamWeave): Sharp / Classic / Auto. The renderers read the store themselves and redraw in place.
-        if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
         const gfxGap = document.createElement('div');
         gfxGap.className = 'options-gap';
         Object.assign(gfxGap.style, { height: '8px', width: '100%', flexShrink: '0' });
@@ -32310,6 +32308,9 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
+        // Sharp text (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
+        // themselves and redraw in place.
+        if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));
