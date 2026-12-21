@@ -63,7 +63,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
-import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -8881,9 +8881,11 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, tooltipWrapWidth());
-      textW = Math.min(m.width, textCanvasCssSize(run).width); textH = textCanvasCssSize(run).height;
+      const css = textCanvasCssSize(run);
+      textW = Math.min(m.width, css.width); textH = css.height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = textCanvasCssSize(run).width; textH = textCanvasCssSize(run).height;
+      const css = textCanvasCssSize(run);
+      textW = css.width; textH = css.height;
     } else {
       // No DAT font: measure the fallback span in the frame.
       run.style.display = 'inline-block';
@@ -30217,8 +30219,7 @@ export class GameUI {
       const text = this.renderDatText(label, ref, state, look ? { color: state === UI_STATE_DISABLED ? look.disabledColor : look.enabledColor } : {});
       const boxW = parseFloat(btn.style.width) || btn.offsetWidth || (desc?.width ?? 80);
       const boxH = parseFloat(btn.style.height) || btn.offsetHeight || (desc?.height ?? 32);
-      const textW = parseFloat(text.style.width) || (text as HTMLCanvasElement).width || 0;
-      const textH = parseFloat(text.style.height) || (text as HTMLCanvasElement).height || 0;
+      const { width: textW, height: textH } = textElementCssSize(text);
       // An outlined label's canvas is grown by the halo and pulled back by negative margins.
       const m = (v: string): number => parseFloat(v) || 0;
       const laidW = textW + m(text.style.marginLeft) + m(text.style.marginRight);
@@ -40252,9 +40253,11 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, wrapWidth);
-      textW = Math.min(m.width, textCanvasCssSize(run).width); textH = textCanvasCssSize(run).height;
+      const css = textCanvasCssSize(run);
+      textW = Math.min(m.width, css.width); textH = css.height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = textCanvasCssSize(run).width; textH = textCanvasCssSize(run).height;
+      const css = textCanvasCssSize(run);
+      textW = css.width; textH = css.height;
     } else {
       // No DAT font: measure the fallback span in the document.
       run.style.display = 'inline-block';

@@ -19,3 +19,22 @@ export function textCanvasCssSize(c: HTMLCanvasElement): { width: number; height
   }
   return { width: c.width, height: c.height };
 }
+
+/**
+ * A text element's size in CSS px: its inline `style.width` / `style.height` when set, else the canvas's CSS size
+ * (0 for a non-canvas element with no inline size).
+ */
+export function textElementCssSize(el: HTMLElement): { width: number; height: number } {
+  const isCanvas = el.tagName === 'CANVAS';
+  const css = isCanvas ? textCanvasCssSize(el as HTMLCanvasElement) : { width: 0, height: 0 };
+  return {
+    width: parseFloat(el.style.width) || css.width || 0,
+    height: parseFloat(el.style.height) || css.height || 0,
+  };
+}
+
+/** The inline CSS width / height strings a box laid over a text canvas takes: the canvas's own style, else its CSS size in px. */
+export function textCanvasCssStyle(canvas: HTMLCanvasElement): { width: string; height: string } {
+  const css = textCanvasCssSize(canvas);
+  return { width: canvas.style.width || `${css.width}px`, height: canvas.style.height || `${css.height}px` };
+}

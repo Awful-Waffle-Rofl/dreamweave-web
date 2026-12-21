@@ -7,10 +7,11 @@
  * layout px, the reported rect is in client px); DatEditField canvases get an explicit CSS size from the datasets.
  */
 import { describe, it, expect, afterEach } from 'vitest';
-import { DW_CSS_H, DW_CSS_W, textCanvasCssSize } from '../packages/renderer/src/dreamweave/ui/vectorText/canvasCss.js';
+import { DW_CSS_H, DW_CSS_W, textCanvasCssSize, textCanvasCssStyle, textElementCssSize } from '../packages/renderer/src/dreamweave/ui/vectorText/canvasCss.js';
 import {
   installChatLinkListeners, setChatCoordClickHandler, setChatLinkRects, type ChatCoordClick,
 } from '../packages/renderer/src/dreamweave/ui/chatLinkClicks.js';
+import { wrapChatRun, type ChatMetrics } from '../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
 import { attachDatEditField, type DatEditFont } from '../packages/renderer/src/ui/DatEditField.js';
 
 function canvas(w: number, h: number, css?: { w: string; h: string }): HTMLCanvasElement {
@@ -74,6 +75,12 @@ describe('chat link clicks on a canvas with a backing store larger than its CSS 
     expect(clicks).toHaveLength(0);
   });
 
+  it('a click outside the rect in layout px is a miss even though it is inside in backing px', () => {
+    const { click, clicks } = rig(true);
+    click(16, 8); // layout (6, 3): outside x 10..30, y 5..15; read as backing px (x2) it would be (12, 6): inside
+    expect(clicks).toHaveLength(0);
+  });
+
   it('without datasets the mapping is the old backing-px one (200 px over 100 CSS px)', () => {
     const { click, clicks } = rig(false);
     click(10 + 15, 5 + 8); // backing (30, 16): outside the rect
@@ -109,5 +116,31 @@ describe('DatEditField canvases carry an explicit CSS size', () => {
     expect(c.style.width).toBe('30px');
     expect(c.style.height).toBe('12px');
     handle.destroy();
+  });
+});
+
+describe('other readers of a text canvas size', () => {
+  it('textElementCssSize: inline style first, then the canvas CSS size, 0 for a non-canvas', () => {
+    const c = canvas(80, 24, { w: '40', h: '12' });
+    expect(textElementCssSize(c)).toEqual({ width: 40, height: 12 });
+    c.style.width = '33px';
+    expect(textElementCssSize(c)).toEqual({ width: 33, height: 12 });
+    expect(textElementCssSize(document.createElement('div'))).toEqual({ width: 0, height: 0 });
+  });
+
+  it('textCanvasCssStyle: the canvas style, else its CSS size in px', () => {
+    const c = canvas(80, 24, { w: '40', h: '12' });
+    expect(textCanvasCssStyle(c)).toEqual({ width: '40px', height: '12px' });
+    c.style.width = '50px';
+    expect(textCanvasCssStyle(c)).toEqual({ width: '50px', height: '12px' });
+  });
+
+  it('wrapChatRun sizes the text layer from the CSS size when the canvas has no inline size', () => {
+    const c = canvas(80, 24, { w: '40', h: '12' });
+    const metrics: ChatMetrics = { lineHeight: 12, measureText: (t) => t.length * 6, wrapLines: (t) => [t] };
+    const wrap = wrapChatRun(c, { text: 'hi', scale: 1, wrapWidth: undefined, metrics, measureNative: () => 6 });
+    const layer = wrap.querySelector('.dw-chat-tl') as HTMLElement;
+    expect(layer.style.width).toBe('40px');
+    expect(layer.style.height).toBe('12px');
   });
 });

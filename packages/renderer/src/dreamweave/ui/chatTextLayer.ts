@@ -25,6 +25,7 @@
  */
 import { lineSourceSpans } from '../../ui/ACFontRenderer.js';
 import { chatSelection } from './chatSelection.js';
+import { textCanvasCssStyle } from './vectorText/canvasCss.js';
 
 export { chatContextMenuAllowed, chatCopyChordActive, chatSelection } from './chatSelection.js';
 
@@ -305,8 +306,9 @@ export function wrapChatRun(canvas: HTMLElement, o: WrapChatRunOptions): HTMLEle
 
   const layer = doc.createElement('div');
   layer.className = 'dw-chat-tl';
-  layer.style.width = canvas.style.width || `${(canvas as HTMLCanvasElement).width}px`;
-  layer.style.height = canvas.style.height || `${(canvas as HTMLCanvasElement).height}px`;
+  const layerCss = textCanvasCssStyle(canvas as HTMLCanvasElement);
+  layer.style.width = layerCss.width;
+  layer.style.height = layerCss.height;
   const lineH = o.metrics.lineHeight * o.scale;
   const fontPx = Math.max(6, Math.round(lineH * 0.8));
   const measure = o.measureNative ?? ((t: string, px: number) => nativeWidth(doc, t, px));
