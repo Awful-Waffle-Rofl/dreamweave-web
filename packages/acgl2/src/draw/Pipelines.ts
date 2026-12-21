@@ -196,7 +196,7 @@ export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: rea
  * same programs, so the same cut-out shape), colour off, depth write on, depth func LEQUAL. Retail's delayed clip entries write no depth (`SetSurface @ 0059c4d0`, see
  * `makeMultiPassAlphaPipelines`), but acgl2's post stages read the world's depth buffer where retail has no such stage: the god rays' sky mask (`post/godRays.ts`), the sun glare's occlusion
  * test, the soft-glow depth snapshot. Left as retail has it they would read a canopy as sky and empty air. So after the blended clip draw `Acgl2.runWorldList` runs the clip rows once more with
- * this table (`multiPassAlphaDepthMask` picks the rows): the colour is retail's, the depth buffer is what the options without Multiple Pass Alpha leave. Deviation from retail, flagged as one.
+ * this table (`ListFill` records which runs of the list are clip records, `ListOut.clipRanges`): the colour is retail's, the depth buffer is what the options without Multiple Pass Alpha leave. Deviation from retail, flagged as one.
  * LEQUAL, not LESS: a row that passed the blended draw's LESS test against the opaque depth also passes here, and the clip rows' own overlap (two cards at one depth) writes the same value twice.
  */
 export function makeMultiPassAlphaDepthPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
@@ -205,14 +205,6 @@ export function makeMultiPassAlphaDepthPipelines(gl: WebGL2RenderingContext, std
     out[p] = { ...std[p], colorWrite: false, depthWrite: true, depthTest: true, depthFunc: gl.LEQUAL, blend: null, alphaToCoverage: false };
   }
   return out;
-}
-
-/** The per-pipeline flags for `ExecContext.only` that select just the two clip pipelines of a table of `length` entries (a fresh array; `Acgl2` builds it once per table). */
-export function multiPassAlphaDepthMask(length: number): Uint8Array {
-  const m = new Uint8Array(length);
-  m[PIPE_MESH_CLIP] = 1;
-  m[PIPE_CELL_CLIP] = 1;
-  return m;
 }
 
 /**

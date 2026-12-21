@@ -433,6 +433,9 @@ export class World implements GrassTerrainSource {
   alphaKey = new Float32Array(1024);
   /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
   opaqueSplit = 0;
+  /** The runs of `opaqueList` that are clip records, [start, end) pairs (`ListOut.clipRanges`): what Multiple Pass Alpha's depth pass redraws. */
+  clipRanges = new Int32Array(64);
+  clipRangeCount = 0;
   /** Split of `alphaList` at the landscape's last flush (`FLUSH_LANDSCAPE_END`), the same point as `opaqueSplit`: [0, alphaSplit) is the alpha the indoor view flushes before its depth clear (`PView::DrawCells @ 005a4840`: `LScape::draw`, `FlushAlphaList(0.0)`, `Clear(4)`), the rest the cells'. = alphaCount when there is no cell record. */
   alphaSplit = 0;
   /** What the retail list fill counted this frame (list entries, flushes by reason, drops). Separate from `stats`, and from the host's pinned FrameStats keys. */
