@@ -24,8 +24,9 @@
  *
  * Three modes, picked per PIPELINE (`ExecPipeline.soft`, a uniform the executor sets): 0 off; 1 fade the output ALPHA (SRC_ALPHA blends); 2 fade the output COLOUR (the ONE / ONE additive
  * blend, which ignores alpha). Whole-frame state rides one vec4 (`u_softP`), written by `SoftDepth.armProgram` only while a snapshot is live: x, y = the projection constants,
- * z = 1 / fadeMetres (0 = off), w unused.
+ * z = 1 / fadeMetres (0 = off), w = the size of a pixel in radians (the coplanar test).
  */
+import type { ProgramName, ProgramSource } from './index.js';
 
 /**
  * Ground decal window, over `gap` = the surface's view depth minus the decal fragment's (view metres): none while the surface is DECAL_BEHIND or more in front of the decal, rising to full at 0 (the decal on the surface)
@@ -97,9 +98,9 @@ export function softFragment(fragment: string): string {
 }
 
 /** The soft twins of the sources whose names are in SOFT_BASES (other sources are skipped); the vertex shader is the base's, unchanged. */
-export function softProgramSources<T extends { name: string; vertex: string; fragment: string }>(sources: readonly T[]): Array<{ name: string; vertex: string; fragment: string }> {
-  const out: Array<{ name: string; vertex: string; fragment: string }> = [];
-  for (const s of sources) if (SOFT_BASES.includes(s.name)) out.push({ name: `${s.name}Soft`, vertex: s.vertex, fragment: softFragment(s.fragment) });
+export function softProgramSources(sources: ReadonlyArray<{ name: string; vertex: string; fragment: string }>): ProgramSource[] {
+  const out: ProgramSource[] = [];
+  for (const s of sources) if (SOFT_BASES.includes(s.name)) out.push({ name: `${s.name}Soft` as ProgramName, vertex: s.vertex, fragment: softFragment(s.fragment) });
   return out;
 }
 

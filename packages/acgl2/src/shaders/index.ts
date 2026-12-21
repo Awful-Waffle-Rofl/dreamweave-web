@@ -18,7 +18,8 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell'
+  | 'meshSoft' | 'meshMultiSoft' | 'meshSwaySoft' | 'meshMultiSwaySoft' | 'cellSoft' | 'cellMultiSoft' | 'particleSoft' | 'markerSoft'; // the last eight: the soft glow variants (shaders/softDepth.ts)
 
 export interface ProgramSource {
   name: ProgramName;

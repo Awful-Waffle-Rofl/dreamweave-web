@@ -11,7 +11,7 @@ import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter,
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
-import { ProgramSet } from './gl/ProgramSet.js';
+import { ProgramSet, type LinkedProgram } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
@@ -728,7 +728,6 @@ export class Acgl2 {
       get vao() { return self.arena!.vertexArray; },
       get particles() { return self.particles; },
       markerProgram: () => this.programs?.programs.get('marker') ?? null,
-      softParticle: () => (this.softBound ? this.softSet?.programs.get('particleSoft') : undefined) ?? null,
       standardPipelines: () => this.standardPipelines(),
       shadowOff: () => { this.shadowOff(); },
       shadowLeave: () => { this.shadowLeave(); },
@@ -1651,6 +1650,9 @@ export class Acgl2 {
     this.terrainArrays?.terr.setMipFilter(mode);
     this.terrainArrays?.alpha.setMipFilter(mode);
   }
+
+  /** The particle host's soft program: the soft variant of the particle program while the effect is bound, else null (Particles reads it through the ParticleHost this class is). */
+  softParticle(): LinkedProgram | null { return (this.softBound ? this.softSet?.programs.get('particleSoft') : undefined) ?? null; }
 
   /** Soft glow edges: the soft variants of the mesh, cell, particle and marker programs (shaders/softDepth.ts), a ProgramSet of their own compiled the first frame the effect is on (V4 / V5 pattern). */
   private softSet: ProgramSet | null = null;

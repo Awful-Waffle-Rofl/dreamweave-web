@@ -9,6 +9,7 @@
  * afterwards), and what it shows:
  *   shard-grass   a glowing pickup on grass (the Obsidian Shard, wcid 9225) next to the character on the Holtburg field: its sparkle emitter is a camera-facing particle sprite on the ground;
  *   ring-road     the player ring on the Holtburg road (High, `playerRing` on): a ground decal;
+ *   ring-chain    the same view with the post chain forced on (knob `post` = identity): the ring is drawn by the deferred marker pass after the chain, the path the F1 review found broken;
  *   portal-town   a swirling portal (wcid 14564) in the Holtburg square: an additive dat surface;
  *   lifestone     a Life Stone (wcid 509) in the square: additive glow geometry standing on the ground;
  *   leyline       a Ley Line (wcid 34952): a ground glow lying ON the surface (the coplanar exemption: it must not be erased);
@@ -28,10 +29,11 @@ import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { HIDE_SKY_PARTICLES_JS, pinWorldLook } from './lib/acgl2-verify-run.ts';
 import { differingShare, r2, waitForQuietFx } from './lib/foliage-live-lib.ts';
 
-export interface GlowCase { name: string; scene: string; wcids: number[]; settleMs: number }
+export interface GlowCase { name: string; scene: string; wcids: number[]; settleMs: number; post?: 'identity' }
 export const CASES: readonly GlowCase[] = [
   { name: 'shard-grass', scene: 'grass-holtburg-field', wcids: [9225, 10803], settleMs: 4000 },
   { name: 'ring-road', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500 },
+  { name: 'ring-chain', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500, post: 'identity' },
   { name: 'portal-town', scene: 'eastham-square', wcids: [14564], settleMs: 4000 },
   { name: 'lifestone', scene: 'eastham-square', wcids: [509], settleMs: 4000 },
   { name: 'leyline', scene: 'eastham-square', wcids: [34952], settleMs: 4000 },
@@ -40,7 +42,9 @@ export const CASES: readonly GlowCase[] = [
 
 const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, playerRing: !!e.playerRing }; })()`;
 /** What the page says about the post chain and the effects that drive it (the ring draws after the chain when it is active: the deferred-marker pass). */
-const POST_JS = `(() => { const i = window.acDebug.acgl2Info(); const o = {}; for (const k of Object.keys(i || {})) if (/post|chain|godray|sun/i.test(k)) o[k] = i[k]; return o; })()`;
+const POST_JS = `(() => { try { const p = window.__ac.acgl2.debugInstance().post.info(); return { active: p.active, stages: p.stages, format: p.format, frames: p.frames, lastPasses: p.lastPasses }; } catch (e) { return { error: String(e) }; } })()`;
+/** The post chain's diagnostics knob (acgl2.knobs.post): 'identity' keeps the chain on with no stage that needs the sun, so the markers draw in the deferred pass after it. */
+const KNOB_JS = (v: string): string => `(() => { const k = window.__ac.acgl2.knobs; if (!k) return null; const was = k.post; k.post = ${JSON.stringify(v)}; return was; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.softGlowStats ? JSON.parse(JSON.stringify(g.softGlowStats)) : null; })()`;
 
 const chan = (p: PNG, q: PNG, i: number): number => Math.max(Math.abs(p.data[i]! - q.data[i]!), Math.abs(p.data[i + 1]! - q.data[i + 1]!), Math.abs(p.data[i + 2]! - q.data[i + 2]!));
@@ -119,6 +123,7 @@ async function main(argv: string[]): Promise<number> {
       await pinWorldLook(bp, 2500, { timeOfDay: b.pins.timeOfDay, dayGroup: b.pins.dayGroup });
       await page.evaluate(HIDE_SKY_PARTICLES_JS);
       for (const w of c.wcids) { await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(`@create ${w}`)})`); await page.waitForTimeout(1500); }
+      if (c.post) await page.evaluate(KNOB_JS(c.post));
       await page.waitForTimeout(c.settleMs);
       for (const grade of [true, false]) {
         const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {}, post: Record<string, unknown> = {};
@@ -135,9 +140,11 @@ async function main(argv: string[]): Promise<number> {
         const box = stableDiff(png.off!, png.on!, png.off2!);
         if (box) writeFileSync(join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y)));
         shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, post, softGlowStats: stats });
+        if (c.post && (post.on as { active?: boolean }).active !== true) log(`[softglow] ${c.name}: the post chain is NOT active in the ON arm (${JSON.stringify(post.on)}): the deferred marker pass was not exercised`);
         log(`[softglow] ${c.name} grade=${grade}: ${(share * 100).toFixed(3)}% differ ON vs OFF (control ${(control * 100).toFixed(3)}%), stats on=${JSON.stringify(stats.on)}`);
       }
       await page.evaluate(SET_JS(false, true));
+      if (c.post) await page.evaluate(KNOB_JS('none'));
     }
   };
   try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[softglow] FAILED ${redactAll((e as Error).message).slice(0, 400)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, 'soft-glow-live.json'), JSON.stringify(report, null, 1)); }
