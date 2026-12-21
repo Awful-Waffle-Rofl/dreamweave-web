@@ -98,8 +98,11 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
       const withZ = (v: V3): V3 => (Number.isNaN(v.z) ? { ...v, z: rw.terrainAt(v.x, v.y) ?? 0 } : v);
       const resolved: CaseDef = { ...c, start: withZ(c.start), goal: withZ(c.goal) };
       const geom = buildNavGeom(loadGraphsAround([c.geomBlock]));
-      reports.set(c.id, runCase(resolved, rw, geoCandidate(geom), CANDIDATE_IS_STUB));
-      if (!reports.get(c.id)!.candidate!.found) console.log(`[geo-replay] ${c.id}: geoRoute null -> ${explainNull(geom, resolved.start, resolved.goal)}`);
+      const notes: { nullReason?: string } = {};
+      reports.set(c.id, runCase(resolved, rw, geoCandidate(geom, notes), CANDIDATE_IS_STUB));
+      const cand = reports.get(c.id)!.candidate!;
+      console.log(`[geo-replay] ${c.id}: geoRoute ${cand.found ? 'found' : `null (${notes.nullReason ?? '?'})`} in ${cand.ms.toFixed(1)} real ms, ${cand.expansions} expansions`);
+      if (!cand.found) console.log(`[geo-replay] ${c.id}: ${explainNull(geom, resolved.start, resolved.goal)}`);
     }
     // One console table per case.
     for (const r of reports.values()) {
