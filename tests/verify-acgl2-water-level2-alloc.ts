@@ -3,8 +3,8 @@
  * disc record, through the real `createGfxWorldEnv` getters over a sky stub whose doubles change every frame), the record-to-input copy, `Acgl2.beginFrame` (the water frame, the probe's life, the level 2 Water block write) and `drawOpaque` (the program swap, the cube bind), with the
  * frame input and the camera reused. The probe's own face draws are F2's (its allocation test is verify-acgl2-sky-probe-alloc); no sky is drawn here.
  *
- * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and
- * warms the path up first.
+ * Measured with tests/_harness/allocProbe.ts (a window a GC ran inside is discarded, the empty-body noise is subtracted, and the positive control runs through the same machinery). Its own file
+ * on purpose: the probe still shares V8's type feedback with whatever ran before it in the worker (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and warms the path up first.
  */
 import { describe, expect, it } from 'vitest';
 import { type FrameInput } from '../packages/acgl2/src/index.js';
@@ -82,6 +82,8 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
       stage = 15;
       const gross = allocPerFrame(once, opts);
       const delta = gross.bytesPerFrame - baseline.bytesPerFrame;
+      // the baseline must read what it is documented to (the stub's own stores, about 16 B a frame): a baseline that read high would let a negative delta hide a leak in the code under test
+      expect(Math.abs(baseline.bytesPerFrame - 16), describeAlloc(baseline)).toBeLessThan(8);
       if (delta >= 5) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
         const parts: string[] = [];
         for (const [name, bits] of [['inputs-only', 0], ['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
@@ -98,5 +100,5 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
     } finally {
       r.fake.setQuiet(false);
     }
-  });
+  }, 120_000);
 });

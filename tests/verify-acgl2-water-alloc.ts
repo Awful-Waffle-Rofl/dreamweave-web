@@ -2,8 +2,8 @@
  * The Enhanced water allocates nothing per frame once its field has settled: `Acgl2.beginFrame` (the water frame, the field drain, the dirty-row check, the camera transform, the Water
  * block write) and `drawOpaque` (the pipeline swap into the land table) with `FrameInput.water` on, and the host's record-to-input copy, all with the frame input and the camera reused.
  *
- * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (the V4 probe was misled that way, see
- * tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and warms the path up first.
+ * Measured with tests/_harness/allocProbe.ts (a window a GC ran inside is discarded, the empty-body noise is subtracted, and the positive control runs through the same machinery). Its own file
+ * on purpose: the probe still shares V8's type feedback with whatever ran before it in the worker (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and warms the path up first.
  */
 import { describe, expect, it } from 'vitest';
 import { Acgl2, type FrameInput } from '../packages/acgl2/src/index.js';
@@ -62,5 +62,5 @@ describe('the Enhanced water allocates nothing per frame at steady state', () =>
     } finally {
       r.fake.setQuiet(false);
     }
-  });
+  }, 120_000);
 });
