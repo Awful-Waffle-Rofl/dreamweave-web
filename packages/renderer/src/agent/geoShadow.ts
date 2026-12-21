@@ -187,10 +187,12 @@ export class GeoDriveWalk {
   static readonly DOOR_WATCH_MS = 500;
   /** A door object this near (m) to a doorway's centre is that doorway's door. */
   static readonly DOOR_MATCH_M = 3;
+  /** Door objects within this many metres of the body are matched to the route's doorways. */
+  static readonly DOOR_SCAN_M = 60;
 
   private readonly avoids: GeoAvoidDisk[] = [];
   private last: { geom: NavGeom; doorways: number[]; path: V3[] } | null = null;
-  private queries = 0;
+  private off = false;
   private lastAt = -Infinity;
   private doorAt = -Infinity;
   private doorSigAt = '';
@@ -198,7 +200,8 @@ export class GeoDriveWalk {
   constructor(private readonly owner: GeoShadow) {}
 
   get avoidDisks(): ReadonlyArray<GeoAvoidDisk> { return this.avoids; }
-  get queryCount(): number { return this.queries; }
+  /** True once a query ran over GeoShadow.SLOW_MS: the walk asks no more (the grid ladder takes over). */
+  get backedOff(): boolean { return this.off; }
   /** The route last answered, start included (global): what OFF_ROUTE_M is measured against. */
   get path(): ReadonlyArray<V3> { return this.last?.path ?? []; }
 
@@ -245,6 +248,7 @@ export class GeoDriveWalk {
 
   /** The route from `start` to `goal` (global), or null (with the walker to go on by its own ladder). `why` is said in the trace line. */
   route(cell: number, start: V3, goal: V3, doors: (geom: NavGeom) => ReadonlyMap<number, DoorState> | undefined, why: string): GeoDriven | null {
+    if (this.off) return null;
     const clock = this.owner.clock;
     const t0 = clock();
     try {
@@ -255,8 +259,11 @@ export class GeoDriveWalk {
       const q: GeoRouteQuery & { avoid?: ReadonlyArray<GeoAvoidDisk> } = { start, goal, now: clock, onNull: (w) => { reason = w; }, ...(dm ? { doors: dm } : {}), ...(this.avoids.length ? { avoid: this.avoids.map((d) => ({ ...d })) } : {}) };
       const r: GeoRouteResult | null = this.owner.router(geom, q);
       const end = clock();
-      this.queries++;
       this.lastAt = end;
+      if (end - t0 > GeoShadow.SLOW_MS) {
+        this.off = true;
+        this.owner.say(`geo route: query took ${(end - t0).toFixed(0)} ms (over ${GeoShadow.SLOW_MS}); no more geo queries for the rest of this walk`);
+      }
       if (!r) {
         this.last = null;
         this.owner.say(`geo route: none (${reason}) after ${(end - t0).toFixed(0)} ms${reason === 'budget' ? ` (up to ${DEFAULT_MAX_EXPANSIONS} exp)` : ''} [${why}]; the grid ladder takes it`);

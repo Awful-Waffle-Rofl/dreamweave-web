@@ -12297,7 +12297,7 @@ export class AgentApi {
     const geoDoorStates = (geom: NavGeom): ReadonlyMap<number, DoorState> | undefined => {
       if (!geom.doorways.length) return undefined;
       const m = new Map<number, DoorState>();
-      for (const o of this.nearby(60, undefined, undefined, 'door', true)) {
+      for (const o of this.nearby(GeoDriveWalk.DOOR_SCAN_M, undefined, undefined, 'door', true)) {
         if (o.kind !== 'door') continue;
         const p = doorPos(o);
         if (!Number.isFinite(p.x)) continue;
@@ -12366,7 +12366,8 @@ export class AgentApi {
       // outdoors only; a null (any reason) leaves everything below as it was.
       if (geoPending) {
         geoPending = false;
-        farRoute = []; geoLive = false;
+        // Only what the geo tier owns is cleared: a far route the grid ladder found (a null geo answer, a stall replan) is the ladder's, and kept.
+        if (geoLive) { farRoute = []; geoLive = false; }
         if (geoDrive && !doorDetour && !directWide && !partial && aim.drop === undefined && !otherFloor && (me.s.cell & 0xffff) < 0x100 && geoQuery(geoRequeries ? `re-query ${geoRequeries}` : 'plan', true)) { planLegs(); return; }
       }
       if (far > 60 && !farRoute.length && !geoLive) {
@@ -14494,7 +14495,7 @@ export class AgentApi {
       while (!legs.length && (!route.length || geoLive) && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? (geoLive ? route[0] : undefined) ?? gl, geoLive ? AgentApi.GEO_WAYPOINT_M : AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; if (geoLive) geoStrikes = 0; }
       // GeoPlan M2: a body something else moved off the route (a fight pushed it or drew it away), or a door of the route that opened or shut: the route is asked
       // again from where the body stands, at most once in GeoDriveWalk.REQUERY_GAP_MS.
-      if (geoDrive && geoLive && !advanced && !search && !legs.length && !doorDetour && geoDrive.gapPassed()) {
+      if (geoDrive && geoLive && !advanced && !search && !legs.length && !doorDetour && !geoDrive.backedOff && geoRequeries < GeoDriveWalk.MAX_REQUERIES && geoDrive.gapPassed()) {
         const off = geoDrive.offRoute(me.g.x, me.g.y);
         const doorsMoved = geoDrive.doorChanged(geoDoorStates);
         if (off > GeoDriveWalk.OFF_ROUTE_M || doorsMoved) {

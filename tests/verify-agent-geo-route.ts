@@ -35,6 +35,8 @@ interface World {
   /** Called once a tick, with the host and the tick number. */
   onTick?: (host: FakeHost, tick: number) => void;
   maxTicks?: number;
+  /** Each query of the stub router takes this many simulated ms (the driver's clock is the host's plus this skew). */
+  slowMs?: number;
   /** A doorway route (landblock-local point, plane normal): the goal is behind it, as a building's. */
   doorway?: { x: number; y: number; ny: number };
 }
@@ -55,10 +57,11 @@ async function walk(w: World, o: { geoRoute?: boolean } = {}): Promise<Outcome> 
     const graphs: CellGraph[] = [{ landblock: LB, doors: new Map(), complete: true, walls: w.walls },
       ...(w.neighbours ?? []).map((n) => ({ landblock: (LB + n.dx * 0x01000000) >>> 0, doors: new Map(), complete: true, walls: n.walls }))];
     host.navGraphs = () => graphs;
+    let skew = 0;
     if (w.stub) {
       const stub = w.stub;
-      const route = ((geom: NavGeom, q: GeoRouteQuery) => { queries.push(q); return stub(geom, q); }) as unknown as typeof geoRoute;
-      (api as unknown as { geoShadowOf: GeoShadow }).geoShadowOf = new GeoShadow((c) => host.navGraphs?.(c) ?? [], (m) => console.log(`[AC:Agent] ${m}`), { now: () => host.t, build: buildNavGeom, route });
+      const route = ((geom: NavGeom, q: GeoRouteQuery) => { queries.push(q); skew += w.slowMs ?? 0; return stub(geom, q); }) as unknown as typeof geoRoute;
+      (api as unknown as { geoShadowOf: GeoShadow }).geoShadowOf = new GeoShadow((c) => host.navGraphs?.(c) ?? [], (m) => console.log(`[AC:Agent] ${m}`), { now: () => host.t + skew, build: buildNavGeom, route });
     }
     host.floors = () => [94];
     host.me.x = w.start.x; host.me.y = w.start.y; host.me.z = 94;
@@ -273,6 +276,66 @@ describe('a null falls back to today\'s ladder', () => {
       expect(lines.filter((l) => l.includes('geo route:'))).toEqual([]);
     } finally { vi.restoreAllMocks(); }
   });
+});
+
+/** A wall like GATE's with its gate only 60 m east (x 80..84): the grid ladder's far search (80 m margin) finds it. */
+const NEAR_GATE: World = {
+  wall: (x, y) => Math.abs(y - 96.5) < 0.4 && x > -192 && x < 384 && !(x > 80 && x < 84),
+  walls: [wall(0, 96.5, 80, 96.5), wall(84, 96.5, 192, 96.5)],
+  neighbours: [{ dx: -1, walls: [wall(0, 96.5, 192, 96.5)] }, { dx: 1, walls: [wall(0, 96.5, 192, 96.5)] }],
+  start: { x: 20, y: 60 },
+  goal: { x: 20, y: 130 },
+  maxTicks: 12_000,
+};
+
+describe('a null leaves the ladder\'s far route alone', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('a stall replan after a geo null keeps the far route the grid ladder found: the same trace as with the switch off', async () => {
+    // At tick 150 (the body on the far route's first leg, 32 m short of its point) a tree the map and the leg's probe did not know stands on the way: the body
+    // stalls on it, and the walk plans again (stall 1 and 2 plan; a stall the dodge step takes does not). The same in both runs.
+    let tree = false;
+    const wallWithTree = (x: number, y: number): boolean => NEAR_GATE.wall(x, y) || (tree && Math.hypot(x - 54, y - 93) < 1.4);
+    const hold = (_h: FakeHost, tick: number): void => { if (tick === 150) tree = true; };
+    const world: World = { ...NEAR_GATE, wall: wallWithTree, onTick: hold };
+    const off = await walk(world, { geoRoute: false });
+    tree = false;
+    const on = await walk({ ...world, stub: (_g, q) => { q.onNull?.('budget'); return null; } });
+    expect(off.lines.some((l) => /searching 80 m round/.test(l))).toBe(true);
+    expect(off.lines.some((l) => /walk stall 1/.test(l))).toBe(true);
+    expect(on.geo.length).toBeGreaterThanOrEqual(2);
+    const quiet = (ls: string[]): string[] => ls.filter((l) => !l.includes('geo route:') && !l.includes('geo shadow:'));
+    expect(quiet(on.lines)).toEqual(quiet(off.lines));
+    expect(on.r).toEqual(off.r);
+  }, 120_000);
+});
+
+describe('the geo tier backs off', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('after a query over 300 ms no more queries are asked this walk, and the grid ladder takes the walk', async () => {
+    const o = await walk({ ...TREE, stub: straightStub(true), slowMs: 400 });
+    expect(o.r?.ok, o.r?.message).toBe(true);
+    expect(o.queries).toHaveLength(1);
+    expect(o.lines.some((l) => /geo route: query took 4\d\d ms \(over 300\); no more geo queries for the rest of this walk/.test(l))).toBe(true);
+    // The refused leg went to the grid search, not to a re-query.
+    expect(o.lines.some((l) => /walk leg blocked straight; searching/.test(l))).toBe(true);
+  });
+
+  it('a query under 300 ms does not switch it off', async () => {
+    const o = await walk({ ...TREE, stub: straightStub(true), slowMs: 250 });
+    expect(o.r?.ok, o.r?.message).toBe(true);
+    expect(o.queries.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('a walk dragged off its route again and again asks at most MAX_REQUERIES more times', async () => {
+    // Every 3 s from tick 100 the body is carried 25 m north or south of where it was (a fight's displacement).
+    const o = await walk({ ...GATE, maxTicks: 900, onTick: (host, tick) => { if (tick >= 100 && tick % 30 === 0) host.me.y = host.me.y > 30 ? host.me.y - 25 : host.me.y + 25; } });
+    expect(o.geo.length).toBeGreaterThan(8);
+    expect(o.geo.length).toBeLessThanOrEqual(1 + GeoDriveWalk.MAX_REQUERIES);
+  }, 120_000);
 });
 
 describe('the route is asked again from where the body stands', () => {
