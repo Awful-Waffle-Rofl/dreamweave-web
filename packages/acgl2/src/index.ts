@@ -1783,7 +1783,8 @@ export class Acgl2 {
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
-    this.softDepth.fadeM = f.softGlow !== undefined && f.softGlow > 0 ? f.softGlow : 0; // a field of the pass, not a capture argument: a double passed to a call that is not inlined is boxed, 16 B a frame
+    const sg = f.softGlow;
+    this.softDepth.fade[0] = sg !== undefined && sg > 0 ? sg : 0; // a typed-array cell of the pass, not a capture argument or a double field: no boxing whatever shapes the frame objects have
     this.softProj = f.proj;
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
@@ -2450,7 +2451,7 @@ export class Acgl2 {
     const mixP = this.particles !== null && this.particles.recordCount(1) > 0;
     // Soft glow edges: the snapshot of the opaque depth the alpha list's glows fade against, only when the frame asked and something in the list can fade (a list with no entries and no particle records draws nothing).
     const softMarkers = !deferMarkers && this.markers !== null && this.markers.active && this.markers.softItems() > 0;
-    if (this.softDepth.fadeM > 0 && (mixP || w.alphaCount > 0 || softMarkers)) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
+    if (this.softDepth.fade[0] > 0 && (mixP || w.alphaCount > 0 || softMarkers)) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
     try {
       this.runWorldList(w.alphaList, w.alphaCount, t, -1, mixP, this.landAlphaDrawn ? this.alphaFrom : 0);
       if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
@@ -2469,7 +2470,7 @@ export class Acgl2 {
     try {
       if (m.active) this.bindTarget(t);
       // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade (the player ring).
-      if (this.softDepth.fadeM > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
+      if (this.softDepth.fade[0] > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
       m.draw(this.frameCamera);
     } finally { this.softDepth.end(); gt.end(); }
   }
