@@ -170,7 +170,7 @@ describe('Veil: constants and wiring', () => {
   });
 
   it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-4)).toBe(installSky);
+    expect(GFX_FEATURES.at(-5)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);
