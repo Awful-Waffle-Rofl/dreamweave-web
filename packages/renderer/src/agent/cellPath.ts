@@ -204,7 +204,9 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
 }
 
 /** A steep polygon's footprint (landblock frame): a wall a body cannot pass, as a segment with its height span. */
-export interface WallSeg { x0: number; y0: number; x1: number; y1: number; zMin: number; zMax: number }
+export interface WallSeg { x0: number; y0: number; x1: number; y1: number; zMin: number; zMax: number;
+  /** Optional: the wall binds only a body whose reference height (its feet over the local ground) is at least this: a floor's own wall, for the bodies standing on that floor and none below it. */
+  refMin?: number }
 
 /** A polygon more upright than this (|normal.z|) is not a floor, a roof or a ramp: a wall. */
 export const WALL_MAX_NZ = 0.5;
@@ -577,6 +579,8 @@ const DROP_NEAR_LOOK_M = 0.05;
 const DROP_SEAM_RETRACT_M = BODY_RADIUS_M;
 /** The most a wall's floor may rise along it (m): the band starts WALL_BAND_LO_M over a body's feet, and a body within a radius of the wall's lower end must have the wall's top under it, so a ramp's flank is cut into stretches of this rise. */
 const DROP_STRETCH_RISE_M = 0.2;
+/** How far under a floor's lowest height a body's reference may be and still stand on that floor (m): past the quarter metre the planner reads a band's offset to, and well over a ground body's gap under the nearest floor that counts as a drop (a step). */
+const DROP_FLOOR_REF_MARGIN_M = 0.2;
 /** The step the drop edge is cut into pieces by, to read the floor's height over the terrain along it (m). */
 const DROP_SPLIT_M = 0.5;
 
@@ -587,8 +591,10 @@ const DROP_SPLIT_M = 0.5;
  * (DROP_LOOK_M) is a step, whatever its tread depth). Each stretch is two WallSegs: the footprint from the terrain under it up to the edge, which stops a body on the
  * ground (a foundation), and a wall one body radius past the edge (DROP_FLOOR_OUTSET_M) reaching DROP_FLOOR_BAND_M over the floor, which stops a body on the
  * floor with its centre at the edge, so a narrow ramp keeps its width.
- * Only the stretches where the floor stands no more than `foundationMax` over the terrain are a foundation: a body walks under a floor higher
- * than itself (a gate under a wall-walk, a ramp over its own undercroft), and the walls the solid parts have are their own steep polygons.
+ * Only the stretches where the floor stands no more than `foundationMax` over the terrain get the foundation: a body walks under a floor higher
+ * than itself (a gate under a wall-walk, a ramp over its own undercroft), and the walls the solid parts have are their own steep polygons. The wall past the edge
+ * is emitted at any height over the terrain (a body on a wall-walk falls off its inner edge as it does off a porch's), and binds only bodies standing on the floor
+ * (WallSeg.refMin), so a body on the ground beside a low floor is not kept a second radius from it.
  */
 export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number) => number, step: number, foundationMax: number = DROP_FOUNDATION_MAX_M): WallSeg[] {
   const out: WallSeg[] = [];
@@ -626,26 +632,32 @@ export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number
         const x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t, z = p.z + (q.z - p.z) * t;
         return { x, y, z, g: ground(x, y) };
       };
-      const holds = (e: { z: number; g: number }): boolean => e.z - e.g > step && e.z - e.g <= foundationMax;
-      let from: ReturnType<typeof at> | null = null, prev = at(0), zLo = Infinity, zHi = -Infinity, fLo = Infinity, fromIdx = 0, fromSeam = false;
+      const holds = (e: { z: number; g: number }): boolean => e.z - e.g > step;
+      /** Whether a point's floor is within a body's height of the terrain: the foundation stands there. */
+      const found = (e: { z: number; g: number }): boolean => e.z - e.g <= foundationMax;
+      let from: ReturnType<typeof at> | null = null, prev = at(0), zLo = Infinity, zHi = -Infinity, fLo = Infinity, fromIdx = 0, fromSeam = false, stretchFound = false;
       const flush = (end: ReturnType<typeof at>, endIdx: number, split = false): void => {
         if (from) {
-          out.push({ x0: from.x, y0: from.y, x1: end.x, y1: end.y, zMin: zLo - 1, zMax: zHi });
+          if (stretchFound) out.push({ x0: from.x, y0: from.y, x1: end.x, y1: end.y, zMin: zLo - 1, zMax: zHi });
           const ox = side * nx * DROP_FLOOR_OUTSET_M, oy = side * ny * DROP_FLOOR_OUTSET_M;
           const sx = end.x - from.x, sy = end.y - from.y, sl = Math.hypot(sx, sy);
           let ra = fromSeam ? DROP_SEAM_RETRACT_M : 0, rb = !split && endIdx < pieces ? DROP_SEAM_RETRACT_M : 0;
           if (ra + rb > sl - 0.05) { const k = Math.max(0, (sl - 0.05) / (ra + rb)); ra *= k; rb *= k; }
           const ux = sl > 0 ? sx / sl : 0, uy = sl > 0 ? sy / sl : 0;
-          out.push({ x0: from.x + ux * ra + ox, y0: from.y + uy * ra + oy, x1: end.x - ux * rb + ox, y1: end.y - uy * rb + oy, zMin: fLo + DROP_FLOOR_WALL_FROM_M, zMax: zHi + DROP_FLOOR_BAND_M });
+          out.push({ x0: from.x + ux * ra + ox, y0: from.y + uy * ra + oy, x1: end.x - ux * rb + ox, y1: end.y - uy * rb + oy, zMin: fLo + DROP_FLOOR_WALL_FROM_M, zMax: zHi + DROP_FLOOR_BAND_M, refMin: fLo - DROP_FLOOR_REF_MARGIN_M });
         }
         from = null; zLo = Infinity; zHi = -Infinity; fLo = Infinity;
       };
       for (let j = 1; j <= pieces; j++) {
         const cur = at(j / pieces);
         if (holds(prev) && holds(cur) && dropAt((j - 0.5) / pieces)) {
+          // A stretch is all foundation or all floor wall alone: it is cut where the floor passes the foundation's height (the floor wall carries on, joined: no seam).
+          const fnd = found(prev) && found(cur);
+          if (from && fnd !== stretchFound) { flush(prev, j - 1, true); from = prev; fromIdx = j - 1; fromSeam = false; }
           // A wall's height span stays small (DROP_STRETCH_RISE_M) over its lowest floor, or the foundation of a ramp's upper part would stand in the band of a body on its lower part.
           if (from && Math.max(zHi, prev.z, cur.z) - Math.min(fLo, prev.z, cur.z) > DROP_STRETCH_RISE_M) { flush(prev, j - 1, true); from = prev; fromIdx = j - 1; fromSeam = false; }
           if (!from) { from = prev; fromIdx = j - 1; fromSeam = j - 1 > 0; }
+          stretchFound = fnd;
           zLo = Math.min(zLo, prev.g, cur.g); zHi = Math.max(zHi, prev.z, cur.z); fLo = Math.min(fLo, prev.z, cur.z);
         } else flush(prev, j - 1);
         prev = cur;
@@ -891,7 +903,7 @@ export function bandRefFrom(ground: ((x: number, y: number) => number) | null, i
 }
 
 /** Whether a wall's height span reaches into the body's span at that reference height. */
-export const inBand = (w: WallSeg, ref: number): boolean => w.zMax > ref + WALL_BAND_LO_M && w.zMin < ref + WALL_BAND_HI_M;
+export const inBand = (w: WallSeg, ref: number): boolean => w.zMax > ref + WALL_BAND_LO_M && w.zMin < ref + WALL_BAND_HI_M && (w.refMin === undefined || ref >= w.refMin);
 
 /**
  * Whether the segment (x0,y0)-(x1,y1), a body's step, crosses a wall whose span reaches into the body's span there. `tMax` ends the part of the

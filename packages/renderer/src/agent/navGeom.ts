@@ -99,6 +99,8 @@ export interface NavNodeSet {
   clearance: number; radius: number; xs: number[]; ys: number[]; door: number[];
   /** The height span of the wall each node is a corner of (a doorway node: the opening's): a node is a turn only where that wall is in the body's band. */
   zLo: number[]; zHi: number[];
+  /** The lowest body reference height at which the wall a node is a corner of binds (WallSeg.refMin; -Infinity for a wall that binds every body): the node is a turn only at a reference at or over it. */
+  refLo: number[];
 }
 
 export interface NavGeomStats {
@@ -233,7 +235,7 @@ function circleWalls(c: StaticCircle): WallSeg[] {
  * is no obstacle to the jambs under it), so that is decided when a query reads them (`usable`), not here.
  */
 function cornerNodes(walls: WallSeg[], doorways: NavDoorway[], r: number): NavNodeSet {
-  const xs: number[] = [], ys: number[] = [], door: number[] = [], zLo: number[] = [], zHi: number[] = [];
+  const xs: number[] = [], ys: number[] = [], door: number[] = [], zLo: number[] = [], zHi: number[] = [], refLo: number[] = [];
   const at = new Map<number, number>();
   for (const w of walls) {
     const dx = w.x1 - w.x0, dy = w.y1 - w.y0, len = Math.hypot(dx, dy);
@@ -244,18 +246,19 @@ function cornerNodes(walls: WallSeg[], doorways: NavDoorway[], r: number): NavNo
         const x = px + r * (ux * sgn + nx * side), y = py + r * (uy * sgn + ny * side);
         const k = Math.round(x * 100) * 4194304 + Math.round(y * 100);
         const have = at.get(k);
-        if (have === undefined) { at.set(k, xs.length); xs.push(x); ys.push(y); door.push(-1); zLo.push(w.zMin); zHi.push(w.zMax); }
-        else { zLo[have] = Math.min(zLo[have], w.zMin); zHi[have] = Math.max(zHi[have], w.zMax); }
+        const rl = w.refMin ?? -Infinity;
+        if (have === undefined) { at.set(k, xs.length); xs.push(x); ys.push(y); door.push(-1); zLo.push(w.zMin); zHi.push(w.zMax); refLo.push(rl); }
+        else { zLo[have] = Math.min(zLo[have], w.zMin); zHi[have] = Math.max(zHi[have], w.zMax); refLo[have] = Math.min(refLo[have], rl); }
       }
     }
   }
   doorways.forEach((d, i) => {
     for (const side of [1, -1]) {
       xs.push(d.cx + d.nx * DOOR_NODE_OFFSET_M * side); ys.push(d.cy + d.ny * DOOR_NODE_OFFSET_M * side);
-      door.push(i); zLo.push(d.zBottom); zHi.push(d.zTop);
+      door.push(i); zLo.push(d.zBottom); zHi.push(d.zTop); refLo.push(-Infinity);
     }
   });
-  return { clearance: r - BODY_RADIUS_M, radius: r, xs, ys, door, zLo, zHi };
+  return { clearance: r - BODY_RADIUS_M, radius: r, xs, ys, door, zLo, zHi, refLo };
 }
 
 /**
@@ -275,7 +278,7 @@ export function buildNavGeom(graphs: readonly CellGraph[], opts: { clearance?: n
   const circles: StaticCircle[] = [];
   const doorways: NavDoorway[] = [];
   const terrain: NavGeom['terrain'] = new Map();
-  const seg = (w: WallSeg, ox: number, oy: number): WallSeg => ({ x0: w.x0 + ox, y0: w.y0 + oy, x1: w.x1 + ox, y1: w.y1 + oy, zMin: w.zMin, zMax: w.zMax });
+  const seg = (w: WallSeg, ox: number, oy: number): WallSeg => ({ x0: w.x0 + ox, y0: w.y0 + oy, x1: w.x1 + ox, y1: w.y1 + oy, zMin: w.zMin, zMax: w.zMax, ...(w.refMin !== undefined ? { refMin: w.refMin } : {}) });
   for (const { g, bx, by: byy } of blocks) {
     const ox = bx * 192 - originX, oy = byy * 192 - originY;
     for (const w of g.walls ?? []) { walls.push(seg(w, ox, oy)); by.graph++; }
@@ -347,7 +350,7 @@ function withAvoid(geom: NavGeom, base: NavNodeSet, avoid: ReadonlyArray<{ x: nu
   const more = cornerNodes(extra, [], base.radius);
   const ns: NavNodeSet = {
     clearance: base.clearance, radius: base.radius,
-    xs: base.xs.concat(more.xs), ys: base.ys.concat(more.ys), door: base.door.concat(more.door), zLo: base.zLo.concat(more.zLo), zHi: base.zHi.concat(more.zHi),
+    xs: base.xs.concat(more.xs), ys: base.ys.concat(more.ys), door: base.door.concat(more.door), zLo: base.zLo.concat(more.zLo), zHi: base.zHi.concat(more.zHi), refLo: base.refLo.concat(more.refLo),
   };
   const idx = new Map(wallIndex(geom.walls));
   for (const [k, list] of wallIndex(extra)) idx.set(k, idx.get(k)?.concat(list) ?? list);
@@ -467,7 +470,7 @@ function usable(q: QueryCtx, ns: NavNodeSet, i: number): boolean {
   const v = q.ok[i];
   if (v) return v === 1;
   const x = ns.xs[i], y = ns.ys[i], h = q.ref(x, y);
-  let good = ns.zHi[i] > h + WALL_BAND_LO_M && ns.zLo[i] < h + WALL_BAND_HI_M;
+  let good = ns.zHi[i] > h + WALL_BAND_LO_M && ns.zLo[i] < h + WALL_BAND_HI_M && h >= ns.refLo[i];
   if (good) {
     const lim = q.r * (ns.door[i] >= 0 ? 1 : NODE_KEEP_FACTOR), lim2 = lim * lim;
     const x1 = Math.floor((x + lim) / WALL_BUCKET_M), y1 = Math.floor((y + lim) / WALL_BUCKET_M);
