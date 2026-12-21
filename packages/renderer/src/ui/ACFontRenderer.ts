@@ -236,9 +236,25 @@ export class ACFontRenderer {
     const bgOk = !this.backgroundSource || this.backgroundCanvas !== null;
     if (!fgOk || !bgOk || !this.unhealthy) return;
     this.unhealthy = false;
+    this.fireHeal();
+  }
+
+  /** Tell the onHeal listeners the text should be drawn again (a subclass whose canvases changed calls it too). */
+  protected fireHeal(): void {
     for (const listener of [...this.healListeners]) {
       try { listener(); } catch (e) { console.warn('[AC] font heal listener failed:', e); }
     }
+  }
+
+  /**
+   * The canvas a text render draws into, for `cssW` x `cssH` layout units drawn at `scale`: one backing pixel
+   * per CSS pixel. DreamWeave's VectorFontRenderer overrides it to size the backing store to devicePixelRatio.
+   */
+  protected createTextCanvas(cssW: number, cssH: number, scale: number): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.ceil(cssW * scale));
+    canvas.height = Math.max(1, Math.ceil(cssH * scale));
+    return canvas;
   }
 
   /**
@@ -478,9 +494,7 @@ export class ACFontRenderer {
   renderTextToCanvas(text: string, color?: string, scale = 1, outlineColor?: string): HTMLCanvasElement {
     const layout = this.layoutText(text);
     const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.ceil((layout.width + 2 * pad.x) * scale));
-    canvas.height = Math.max(1, Math.ceil((layout.height + 2 * pad.y) * scale));
+    const canvas = this.createTextCanvas(layout.width + 2 * pad.x, layout.height + 2 * pad.y, scale);
     const ctx = canvas.getContext('2d')!;
 
     if (scale !== 1) {
@@ -608,9 +622,7 @@ export class ACFontRenderer {
     // 73px log where retail fits 4 full + a clipped fifth).
     const lineHeight = this.lineHeight;
     const layout = this.layoutWrappedRuns(runs, maxWidth / scale, hJustify, { outline: !!outlineColor, scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.ceil(layout.width * scale));
-    canvas.height = Math.max(1, Math.ceil(layout.height * scale));
+    const canvas = this.createTextCanvas(layout.width, layout.height, scale);
     const ctx = canvas.getContext('2d')!;
 
     if (scale !== 1) {
