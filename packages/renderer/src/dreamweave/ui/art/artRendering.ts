@@ -12,8 +12,8 @@
  * variable unset draws as before. This module only computes and publishes the variable; no art site reads it yet.
  */
 import type { TextMode, TextModeStore } from '../vectorText/textMode.js';
-import { AUTO_UNITY_TOLERANCE } from '../vectorText/textMode.js';
-import type { VectorTextEnv } from '../vectorText/env.js';
+import { AUTO_UNITY_TOLERANCE, textModeStore } from '../vectorText/textMode.js';
+import { browserVectorTextEnv, type VectorTextEnv } from '../vectorText/env.js';
 import { uiArtPolicyAvailable } from '../../edition.js';
 
 export type ArtRendering = 'pixelated' | 'auto';
@@ -22,8 +22,30 @@ export type ArtRendering = 'pixelated' | 'auto';
 export const ART_VAR = '--dw-art-ir';
 /** For a site that is `pixelated` today (the dat's sprites): the variable when set, else pixelated. */
 export const ART_PIXEL = 'var(--dw-art-ir, pixelated)';
-/** For a site that is `auto` today (window chrome): the variable when set, else auto. */
-export const ART_CHROME = 'var(--dw-art-ir, auto)';
+/**
+ * For window chrome, which sets no image-rendering today: the variable when set, else `inherit`. (`auto` would not be
+ * the same as unset: the property is inherited, so an `auto` on an element under a `pixelated` parent would break
+ * that inheritance. `inherit` takes the parent's value, which is what an unset property computes to.)
+ */
+export const ART_CHROME = 'var(--dw-art-ir, inherit)';
+
+/**
+ * `image-rendering` for a piece of window chrome drawn from the data URL `url`: the rule's ART_CHROME, except for a
+ * JPEG, which is a photographic backdrop and stays smooth (an empty string, so the element keeps the browser default
+ * and any value an earlier state set is cleared).
+ */
+export function artRenderingForUrl(url: string | null | undefined): string {
+  return typeof url === 'string' && url.startsWith('data:image/jpeg') ? '' : ART_CHROME;
+}
+
+/**
+ * Stamp window chrome drawn from `url` on `el`. An element a site already stamped ART_PIXEL keeps it: a replayed
+ * applyMediaNow (replayMissedMedia) must not clobber the sprite rule the site chose for that element.
+ */
+export function applyChromeRendering(el: HTMLElement, url: string | null | undefined): void {
+  if (el.style.imageRendering === ART_PIXEL) return;
+  el.style.imageRendering = artRenderingForUrl(url);
+}
 
 /** The answer for `mode` at `dpr`, or null for "leave the sites as they are today". */
 export function artRenderingFor(mode: TextMode, dpr: number): ArtRendering | null {
@@ -60,4 +82,14 @@ export function installArtPolicy(
     offMode();
     root.style.removeProperty(ART_VAR);
   };
+}
+
+/**
+ * The page's one install: the shared text setting and the shared browser env, on `document`. Called once at boot
+ * from the DreamWeave hook point; a no-op returning a no-op outside the DreamWeave edition. The page keeps the
+ * policy for its whole life, so the returned function is only for tests.
+ */
+export function installPageArtPolicy(): () => void {
+  if (!uiArtPolicyAvailable()) return () => {};
+  return installArtPolicy(document, textModeStore(), browserVectorTextEnv());
 }

@@ -12,6 +12,7 @@
  * Height cap: with `maxHeight` set, the body clips under a fade and the footer stays; call `refreshItemPopoverFade`
  * after the card is attached (`updateItemPopover` does it itself when the card is already attached).
  */
+import { ART_PIXEL } from '../art/artRendering.js';
 import { ZLayer, zLayer } from '../../../ui/ZIndexRegistry.js';
 import {
   CANTRIP_COLOR, CHECK_COLOR, CROSS_COLOR, DOWN_COLOR, UP_COLOR, VALUE_COLOR,
@@ -67,7 +68,7 @@ const CSS = `
 .dw-item-popover svg{display:block;flex:none}
 .dwip-head{display:flex;gap:10px;align-items:center;padding:11px 12px 10px;flex:none}
 .dwip-icon{width:38px;height:38px;flex:none;border:1px solid #6b5a3e;border-radius:4px;background:#241e16;overflow:hidden}
-.dwip-icon img{width:100%;height:100%;display:block;image-rendering:pixelated}
+.dwip-icon img{width:100%;height:100%;display:block;image-rendering:${ART_PIXEL}}
 .dwip-titles{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
 .dwip-title{font-family:Spectral,Georgia,serif;font-size:16px;font-weight:600;line-height:1.2;color:${NEUTRAL}}
 .dwip-sub{font-size:11.5px;line-height:1.35;color:${MUTED}}

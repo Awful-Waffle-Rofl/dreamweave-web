@@ -148,6 +148,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
@@ -1639,6 +1640,7 @@ async function main() {
   // DreamWeave fork: the edition, its feature switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
+  installPageArtPolicy();
 
   // DreamWeave fork: the diagnostics switch (dreamweave/diagnostics.ts), read once. Off (the DreamWeave default, `?diag=1`
   // turns it on), the reporters below are never built: error capture stays, and everything that steers behaviour.

@@ -18,6 +18,7 @@ import {
 } from '../RadarBlips.js';
 import { clampWindowPosition, type FloatyWindowState } from '../FloatyWindowModel.js';
 import { wheelNotches } from '../wheelScroll.js';
+import { ART_PIXEL } from '../../dreamweave/ui/art/artRendering.js';
 import { RadarSprites } from './RadarSprites.js';
 import { watchDragAbort, type SnapDrag } from '../../dreamweave/ui/snap/snapDrag.js';
 import type { Rect } from '../../dreamweave/ui/snap/snapModel.js';
@@ -268,7 +269,7 @@ export class SquareRadar {
     lock.id = 'radar-lock-button';
     Object.assign(lock.style, {
       position: 'absolute', left: '6px', top: '6px', width: '27px', height: '27px',
-      cursor: 'pointer', imageRendering: 'pixelated', zIndex: '12',
+      cursor: 'pointer', imageRendering: ART_PIXEL, zIndex: '12',
     });
     lock.addEventListener('click', (e) => { e.stopPropagation(); deps.toggleLock(); });
     this.lockButton = lock;
@@ -278,7 +279,7 @@ export class SquareRadar {
     move.id = 'radar-drag-button';
     Object.assign(move.style, {
       position: 'absolute', right: '6px', top: '6px', width: '27px', height: '27px',
-      cursor: 'move', imageRendering: 'pixelated', zIndex: '12', pointerEvents: 'auto',
+      cursor: 'move', imageRendering: ART_PIXEL, zIndex: '12', pointerEvents: 'auto',
     });
     move.addEventListener('mousedown', (e) => this.beginMove(e));
     this.moveButton = move;

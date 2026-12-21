@@ -75,7 +75,7 @@ describe('artRenderingFor', () => {
 
   it('the fallbacks are each site kind\'s value today', () => {
     expect(ART_PIXEL).toBe('var(--dw-art-ir, pixelated)');
-    expect(ART_CHROME).toBe('var(--dw-art-ir, auto)');
+    expect(ART_CHROME).toBe('var(--dw-art-ir, inherit)');
   });
 });
 
