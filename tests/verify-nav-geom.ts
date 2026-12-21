@@ -427,7 +427,7 @@ describe('the obstacle set', () => {
     const drops = floorDropEdges(polys, (x) => slope * x, 0.4);
     return { geom: buildNavGeom([graph(LB, { terrain: { heights, bx: 5, by: 5 }, statics: { walls: [], circles: [], drops } })]), Z };
   };
-  for (const zf of [1.5, 3]) for (const slope of [0, 0.002, 0.004, 0.01]) {
+  for (const zf of [1.5, 3]) for (const slope of [0, 0.002, 0.004, 0.01, 0.02]) {
     it(`a terrace at ${zf} m over terrain sloping ${slope}: the walk across it goes round the hole, as it did before the floor wall had an offset`, () => {
       const { geom, Z } = holeTerrace(slope, zf);
       const a = v(OX + 30, OY + 100, Z);
@@ -458,6 +458,33 @@ describe('the obstacle set', () => {
       expect(walls.filter((w) => inBand(w, 0) && 0 >= (w.offMin ?? -Infinity)).every((w) => w.offMin === undefined)).toBe(true);
     });
   }
+
+  // A floor wall that does not bind a ground query does not reject other walls' turn nodes either: the squeeze between a fence end and a low porch's foundation is walked.
+  for (const endY of [91.6, 91.9]) {
+    it(`a fence end ${(endY - 90).toFixed(1)} m from a 0.8 m porch's edge is passed on the ground, not walked round`, () => {
+      const porch: FloorPoly = { pts: [{ x: 20, y: 60, z: 0.8 }, { x: 100, y: 60, z: 0.8 }, { x: 100, y: 90, z: 0.8 }, { x: 20, y: 90, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0.8 };
+      const geom = buildNavGeom([graph(LB, { walls: [wall(60, endY, 60, 150)], statics: { walls: [], circles: [], drops: floorDropEdges([porch], () => 0, 0.4) } })]);
+      const start = v(OX + 40, OY + 110, 0), r = geoRoute(geom, { start, goal: v(OX + 80, OY + 110, 0), now: fakeClock() })!;
+      expect(r).not.toBeNull();
+      const line = [start, ...r.points];
+      let len = 0;
+      for (let i = 1; i < line.length; i++) len += Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y);
+      expect(len).toBeLessThan(60);
+      expect(r.points).toHaveLength(3);
+    });
+  }
+
+  it('a geometry with terrain, asked about ends on a block it has no terrain for, binds every floor wall (the safe side): the 2 m passage is walked round, where with terrain it is straight', () => {
+    const porch: FloorPoly = { pts: [{ x: 20, y: 60, z: 0.8 }, { x: 100, y: 60, z: 0.8 }, { x: 100, y: 90, z: 0.8 }, { x: 20, y: 90, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0.8 };
+    const block = (terrain: boolean): CellGraph[] => {
+      const east = graph(0x06050000, { walls: [wall(10, 92, 110, 92)], statics: { walls: [], circles: [], drops: floorDropEdges([porch], () => 0, 0.4) } });
+      return [graph(LB, { terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 } }), terrain ? { ...east, terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 } } : east];
+    };
+    const ask = (graphs: CellGraph[]) => geoRoute(buildNavGeom(graphs), { start: v(OX + 192 + 12, OY + 91, 0), goal: v(OX + 192 + 104, OY + 91, 0), now: fakeClock() })!;
+    expect(ask(block(true)).points).toHaveLength(1);
+    const r = ask(block(false));
+    expect(r === null || r.points.length > 1).toBe(true);
+  });
 
   // The nodes of a floor's wall are turns only for a query that the wall binds: the node cache says so per band.
   it('a floor wall\'s corner nodes are read as unusable for a ground query and usable for one on the floor', () => {

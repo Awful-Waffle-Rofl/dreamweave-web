@@ -586,6 +586,8 @@ const DROP_STRETCH_RISE_M = 0.2;
  * How much of a floor's height over the terrain a body's offset must reach for the floor's wall to bind it: half, so a body on the floor may stand that far under it
  * (a slope across a deck, the quarter metre an offset is read to) and a body on the ground, whose offset is nothing, stays clear of a floor that is only a step up.
  * Capped where the foundation's band ends (floorDropEdges), so no offset is left between the two.
+ * Limit: a query has one offset, so a flat deck that stands more than twice the query's offset over the ground at a wall (a long deck on a hillside, about its height over thirty metres
+ * of fall; the hole in a 3 m deck is crossed from a slope of 0.05) does not bind it there.
  */
 const DROP_FLOOR_OFF_SHARE = 0.5;
 /** The step the drop edge is cut into pieces by, to read the floor's height over the terrain along it (m). */

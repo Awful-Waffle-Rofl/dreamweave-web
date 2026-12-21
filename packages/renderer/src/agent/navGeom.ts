@@ -364,6 +364,7 @@ function withAvoid(geom: NavGeom, base: NavNodeSet, baseIdx: Map<number, WallSeg
   };
   const idx = new Map(baseIdx);
   for (const [k, list] of wallIndex(extra)) idx.set(k, idx.get(k)?.concat(list) ?? list);
+  // Result-neutral (a node inside a disk can only be used through an edge that is blocked anyway): it only keeps the search from carrying nodes a disk has already taken.
   // The geometry's own reads of which nodes stand clear carry over (a disk only adds an obstacle, so a node read as unusable stays so); the ones near a disk are read again.
   const ok = new Uint8Array(ns.xs.length);
   ok.set(baseOk.subarray(0, Math.min(baseOk.length, base.xs.length)));
@@ -388,7 +389,12 @@ interface QueryCtx {
   idx: Map<number, WallSeg[]>;
   /** Per node of the clearance's set: whether it is usable in this band (NavGeom.nodeOk). */
   ok: Uint8Array;
-  /** The query's ground offset (the walkers' feet over the terrain under them, to the quarter metre the band is read at; with no terrain to read it from, the lower end's own height). */
+  /**
+   * The query's ground offset (the walkers' feet over the terrain under them, to the quarter metre the band is read at). A geometry with no terrain at all reads the lower end's own
+   * height (ground taken as 0); a geometry with terrain whose ends it cannot read gets Infinity, so every floor wall binds (the safe side).
+   * It is ONE number for the query (the smaller end's): a query whose ends are at different levels is not protected by floor walls, and a deck far higher over the ground at a wall
+   * than at the ends (more than twice the query's offset: a flat deck on a slope of about its height over thirty metres) is walked off again. The walker's probe plus an avoid disk is the fallback.
+   */
   offHi: number;
 }
 
@@ -497,7 +503,7 @@ function usable(q: QueryCtx, ns: NavNodeSet, i: number): boolean {
     const x1 = Math.floor((x + lim) / WALL_BUCKET_M), y1 = Math.floor((y + lim) / WALL_BUCKET_M);
     scan: for (let bx = Math.floor((x - lim) / WALL_BUCKET_M); bx <= x1; bx++) for (let by = Math.floor((y - lim) / WALL_BUCKET_M); by <= y1; by++) {
       const list = q.idx.get(bucketKey(bx, by));
-      if (list) for (const w of list) if (inBand(w, h) && ptSegD2(x, y, w.x0, w.y0, w.x1, w.y1) < lim2) { good = false; break scan; }
+      if (list) for (const w of list) if (inBand(w, h) && (w.offMin === undefined || q.offHi >= w.offMin) && ptSegD2(x, y, w.x0, w.y0, w.x1, w.y1) < lim2) { good = false; break scan; }
     }
   }
   q.ok[i] = good ? 1 : 2;
@@ -727,7 +733,7 @@ function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number
     if (ground && Number.isFinite(offQ)) { const g = ground(x, y); if (Number.isFinite(g)) return g + offQ; }
     return lowQ;
   };
-  return { sx, sy, gx, gy, ref, bandKey, offHi: ground && Number.isFinite(offQ) ? offQ : lowQ };
+  return { sx, sy, gx, gy, ref, bandKey, offHi: ground && Number.isFinite(offQ) ? offQ : geom.terrain.size ? Infinity : lowQ };
 }
 
 /**
