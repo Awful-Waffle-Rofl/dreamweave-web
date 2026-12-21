@@ -30,7 +30,7 @@ describe('the grade-off programs are the programs they were', () => {
       expect(s.vertex, s.name).not.toContain('acGradeCore');
     }
   });
-  it('the Frame block holds 52 floats (the picture size rides in the unused detail.zw; W1 added the vivid grade's two vec4s at 44..51)', () => {
+  it('the Frame block holds 52 floats (the picture size rides in the unused detail.zw; W1 added the two vivid-grade vec4s at 44..51)', () => {
     expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
     expect(FRAME_OFFSET.gradeWidth).toBe(38);
     expect(FRAME_OFFSET.gradeHeight).toBe(39);

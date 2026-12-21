@@ -126,7 +126,7 @@ describe('the Frame block carries the ceiling', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
   };
-  it('look.y is float 41 and the block is 52 floats (W1 added the vivid grade's two vec4s); omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
+  it('look.y is float 41 and the block is 52 floats (W1 added the two vivid-grade vec4s); omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
     expect(FRAME_OFFSET.hdrCeiling).toBe(41);
     expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS), d = new Float32Array(FRAME_FLOATS);

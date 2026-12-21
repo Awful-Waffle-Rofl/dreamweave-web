@@ -165,12 +165,17 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
 // ---- the page side --------------------------------------------------------------------------------------------------------------------
 
 /**
- * The effect vector of one arm: every effect OFF except `key`, which is `on`. A full vector on purpose: an override cannot be cleared one key at a
+ * The effect vector of one arm: every effect OFF except `key`, which is `on` (and the key's ARM_COMPANIONS, on in both arms). A full vector on purpose: an override cannot be cleared one key at a
  * time, and a leftover override of an earlier key would leak into this arm.
  */
 export function armEffects(key: keyof GfxEffects, on: boolean): GfxEffects {
-  return { ...NO_EFFECTS, [key]: on };
+  const base: GfxEffects = { ...NO_EFFECTS };
+  for (const k of ARM_COMPANIONS[key] ?? []) base[k] = true; // a key that only acts on top of another is measured against that other alone (both arms carry it)
+  return { ...base, [key]: on };
 }
+
+/** Effects a key needs in force to do anything at all, kept ON in both arms: the cost of `vividGrade` is its difference from the plain `grade` (the key does nothing without it). */
+export const ARM_COMPANIONS: Readonly<Partial<Record<keyof GfxEffects, ReadonlyArray<keyof GfxEffects>>>> = { vividGrade: ['grade'] };
 
 /** The page expression that puts the preset in force with its overrides cleared (once per scene), so a later key switch starts from a known state. */
 export const preparePresetJs = (preset: GfxPreset): string => `(() => {
