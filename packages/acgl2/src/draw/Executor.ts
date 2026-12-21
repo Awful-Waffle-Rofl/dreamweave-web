@@ -66,6 +66,11 @@ export interface ExecPipeline {
   colorWrite: boolean;
   /** Written to u_pass when the program has one: 0 opaque, 1 clip, 2 alpha. */
   pass: number;
+  /**
+   * Soft glow edges (shaders/softDepth.ts), written to `u_softMode` when the program has one: 0 or absent = no fade, 1 = fade the output alpha, 2 = fade the output colour (the ONE / ONE blend). Only an
+   * alpha-list pipeline sets it, and the fade runs only while `SoftDepth` has a snapshot live (its per-frame vector is zero otherwise), so a frame without the effect draws exactly as before.
+   */
+  soft?: number;
   polygonOffset?: { factor: number; units: number };
   /**
    * The stencil state of a pipeline that uses the stencil buffer (the portal punch's mark and erase passes): test `func` against `ref` under `funcMask`, `zpass` the op when the depth test
@@ -116,7 +121,7 @@ export interface ExecSummary {
   multiFallback: boolean;
 }
 
-interface ProgramLast { part: number; slot: number; pass: number }
+interface ProgramLast { part: number; slot: number; pass: number; soft: number }
 
 /**
  * The pixel box (x, y, width, height; GL origin bottom left) of the NDC rectangle at `r[o .. o + 4)` on a `w` x `h` target, written to `out`: grown by a pixel each side (it bounds the portal and
@@ -158,7 +163,7 @@ export class Executor {
 
   private lastOf(p: LinkedProgram): ProgramLast {
     let l = this.last.get(p);
-    if (!l) { l = { part: -1, slot: -1, pass: -1 }; this.last.set(p, l); }
+    if (!l) { l = { part: -1, slot: -1, pass: -1, soft: -1 }; this.last.set(p, l); }
     return l;
   }
 
@@ -199,9 +204,10 @@ export class Executor {
     c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);
     if (pl.polygonOffset) c.setPolygonOffset(true, pl.polygonOffset.factor, pl.polygonOffset.units);
     else c.setPolygonOffset(false);
-    if (prog.uPass) {
+    if (prog.uPass || prog.uSoft) {
       const l = this.lastOf(prog);
-      if (l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
+      if (prog.uPass && l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
+      if (prog.uSoft) { const s = pl.soft ?? 0; if (l.soft !== s) { c.uniform1i(prog.uSoft, s); l.soft = s; } }
     }
   }
 

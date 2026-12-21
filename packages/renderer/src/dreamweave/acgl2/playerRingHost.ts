@@ -10,6 +10,8 @@
  * WHERE: on the ground under the player, like the contact shadow: the terrain outdoors (plus its slope from two more height reads), the floor the host's collision holds indoors
  * (`groundHeight(.., true)`), GROUND_LIFT above it. A lookup that moved less than QUERY_EPS since the last one is reused. The two meshes are tilted into the slope by rewriting their
  * vertex heights (the marker item has a yaw, no tilt), only when the slope changed.
+ * SOFT EDGE (`softGlow` on): both items are DECALS (`soft` = SOFT_DECAL): the marker pass draws them with the depth test off and a depth window around the surface (acgl2 shaders/softDepth.ts `softDecal`), so where the flat
+ * disc lies a little under the terrain (the plane is fitted through three height samples and the terrain is not a plane) it fades out instead of being cut on a straight line, and a ring over a drop fades instead of floating. Off: depth-tested as before.
  * FADE: with height above the ground (`contactHeightFade`, the same fade the contact shadow uses): a jumper's ring thins out and is gone at the top.
  *
  * Writes nothing when off: no item, and the meshes are removed from the record on the frame the key goes off (none are defined before it was first on). The items go into the marker record AFTER the frame's other overlays (this runs in the frame hook, which is after `markerRecord.begin()`).
@@ -18,7 +20,7 @@ import type { GfxEffects } from '../gfx/contract.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import type { GfxWorldEnv } from '../gfx/env.js';
-import { BLEND_ADDITIVE, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
+import { BLEND_ADDITIVE, CULL_NONE, SHADE_COLOR, SOFT_DECAL, type MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { CONTACT_FADE_HEIGHT_FULL, contactHeightFade } from '@ac/world-geom/records/contactShadow.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { pinPoolGeometry, pinRingGeometry } from '../pins/PinBeamOverlay.js';
@@ -73,10 +75,10 @@ export class PlayerRingHost {
   touches = 0;
   on = false;
 
-  frame(ctx: GfxFrameContext): void { this.write(playerRingOn(ctx.effects), ctx.env); }
+  frame(ctx: GfxFrameContext): void { this.write(playerRingOn(ctx.effects), ctx.env, ctx.effects.softGlow === true); }
 
   /** The frame hook's body with the switch given (tests call this). */
-  write(on: boolean, env: PlayerRingEnv): void {
+  write(on: boolean, env: PlayerRingEnv, soft = false): void {
     this.written = 0; this.lookups = 0; this.reused = 0; this.touches = 0;
     this.on = on;
     if (!on) { this.release(); return; }
@@ -109,12 +111,14 @@ export class PlayerRingHost {
     pool.r = POOL_TINT[0] * fade; pool.g = POOL_TINT[1] * fade; pool.b = POOL_TINT[2] * fade;
     pool.blend = BLEND_ADDITIVE; pool.shade = SHADE_COLOR; pool.cull = CULL_NONE;
     pool.offsetFactor = OFFSET_FACTOR; pool.offsetUnits = OFFSET_UNITS;
+    pool.soft = soft ? SOFT_DECAL : 0;
     const ring = rec.next();
     ring.mesh = this.ringId; ring.x = px; ring.y = y; ring.z = pz;
     ring.sx = ring.sy = ring.sz = RING_RADIUS_M;
     ring.r = RING_TINT[0] * fade; ring.g = RING_TINT[1] * fade; ring.b = RING_TINT[2] * fade;
     ring.blend = BLEND_ADDITIVE; ring.shade = SHADE_COLOR; ring.cull = CULL_NONE;
     ring.offsetFactor = OFFSET_FACTOR; ring.offsetUnits = OFFSET_UNITS;
+    ring.soft = soft ? SOFT_DECAL : 0;
     this.written = 2;
   }
 

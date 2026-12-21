@@ -38,6 +38,8 @@ export const SHADE_COLOR = 0, SHADE_MATCAP = 1, SHADE_SPRITE = 2, SHADE_LIT = 3;
 export const CULL_NONE = 0, CULL_BACK = 1, CULL_FRONT = 2;
 /** `depth`: the blend's own rule (opaque writes, the rest only test), a blended item that also writes, or neither test nor write. Values match acgl2's MARKER_DEPTH_* (PR #605). */
 export const DEPTH_DEFAULT = 0, DEPTH_WRITE = 1, DEPTH_OFF = 2;
+/** `MarkerItemRec.soft`: no fade (the hard depth-tested edge), a soft particle fade, or a ground DECAL (the pass draws it with the depth test off and a depth window; acgl2 shaders/softDepth.ts). */
+export const SOFT_NONE = 0, SOFT_FADE = 1, SOFT_DECAL = 3;
 
 /** One item of this frame (MarkerPass's MarkerItem, field for field). */
 export interface MarkerItemRec {
@@ -52,6 +54,8 @@ export interface MarkerItemRec {
   offsetFactor: number; offsetUnits: number;
   order: number;
   count: number;
+  /** Soft glow edges: 1 = fade the item's alpha where it sinks into the opaque world (a ground decal; MarkerItem.soft). Absent or 0: the hard depth-tested edge. */
+  soft?: number;
 }
 
 /** A texture's pixels: a canvas or image, or raw RGBA8 bytes. Structural, so this file needs no DOM types. */
@@ -91,7 +95,7 @@ export interface MarkerWriter {
 function resetItem(it: MarkerItemRec): MarkerItemRec {
   it.mesh = MARKER_QUAD; it.x = it.y = it.z = it.yaw = 0; it.sx = it.sy = it.sz = 1;
   it.r = it.g = it.b = it.a = 1; it.blend = BLEND_NORMAL; it.shade = SHADE_COLOR; it.tex = -1; it.cull = CULL_NONE;
-  it.far = false; it.depth = DEPTH_DEFAULT; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0;
+  it.far = false; it.depth = DEPTH_DEFAULT; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0; it.soft = 0;
   return it;
 }
 

@@ -96,7 +96,7 @@ export class MarkerAdopter {
       b.r = a.r; b.g = a.g; b.b = a.b; b.a = a.a;
       b.blend = a.blend; b.shade = a.shade; b.tex = a.tex; b.cull = a.cull; b.far = a.far;
       b.depth = a.depth;
-      b.offsetFactor = a.offsetFactor; b.offsetUnits = a.offsetUnits; b.order = a.order; b.count = a.count;
+      b.offsetFactor = a.offsetFactor; b.offsetUnits = a.offsetUnits; b.order = a.order; b.count = a.count; b.soft = a.soft ?? 0;
     }
     rec.begin();
     return n;

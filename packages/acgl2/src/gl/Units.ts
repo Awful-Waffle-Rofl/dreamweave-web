@@ -62,3 +62,11 @@ export const UBO_BINDING_GRASS = 3;
  * Veil draws in the sky pass before the world and every bind of either goes through the state cache, so whichever draws next binds its own cube. A probe's face draw also uses unit 11 and unbinds it.
  */
 export const WATER_SKY_CUBE_UNIT = TEX_UNIT_SKY_VEIL;
+
+/**
+ * The soft-glow depth snapshot (`sampler2D u_softDepth`, fragment stage of `mesh`, `cell`, `particle` and `marker`): a single-sample copy of the opaque depth, bound only while the alpha list and the
+ * markers draw (`draw/SoftDepth.ts`). All 16 units are taken, so it SHARES unit 10 with the sky's cloud-detail noise on purpose (not a TEX_UNIT_ export: the unique-slot guard is about accidental
+ * collisions). Safe because no program has both samplers (only the `sky` programs read `u_skyNoise`, and none of them has `u_softDepth`), the sky draws before the alpha list, and every bind of
+ * either goes through the state cache, so whichever draws next binds its own texture.
+ */
+export const SOFT_DEPTH_UNIT = TEX_UNIT_SKY_NOISE;

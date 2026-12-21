@@ -5,6 +5,7 @@ import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
+import { softGlowRecord as sharedSoftGlow, type SoftGlowRecord } from '@ac/world-geom/records/softGlow.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
@@ -41,6 +42,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   water?: WaterRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
+  /** The soft glow record (`records/softGlow`): the fade distance of the glow edges this frame, 0 = off (softGlowHost.ts writes it). Absent: the shared one. */
+  softGlow?: SoftGlowRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
@@ -125,6 +128,7 @@ export class FrameInputBuilder {
     sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0,
   };
   private readonly farShadingRec: FarShadingRecord;
+  private readonly softGlowRec: SoftGlowRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
@@ -144,6 +148,7 @@ export class FrameInputBuilder {
     this.mipChainRec = src.mipChain ?? sharedMipChain;
     this.waterRec = src.water ?? sharedWater;
     this.farShadingRec = src.farShading ?? sharedFarShading;
+    this.softGlowRec = src.softGlow ?? sharedSoftGlow;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
@@ -219,6 +224,7 @@ export class FrameInputBuilder {
     this.out.environmentHighRes = src.environmentHighRes ? src.environmentHighRes() : null;
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
     this.out.farShading = this.farShadingRec.on;
+    this.out.softGlow = this.softGlowRec.fadeM;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
