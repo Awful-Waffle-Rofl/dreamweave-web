@@ -769,6 +769,44 @@ export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' 
   return null;
 }
 
+/** The landblock ids (the top 16 bits of a spawn cell) where creature `wcid` spawns in realm `realm` (the guide's); empty when the playbook has no spawn for it there. */
+function spawnLandblocks(pb: Playbook, wcid: number, realm: number): Set<number> {
+  const out = new Set<number>();
+  for (const sp of pb.spawns?.[String(wcid)] ?? []) {
+    if (sp.realm !== realm) continue;
+    const m = /^0x([0-9a-fA-F]{8})$/.exec(sp.cell);
+    if (m !== null) out.add(Number.parseInt(m[1].slice(0, 4), 16));
+  }
+  return out;
+}
+
+/**
+ * Strict: order the corpse-dropper candidates BEFORE `acquire` cuts them to MAX_NAVTO_WCIDS (the playbook order is a string sort, so the first 8 were arbitrary:
+ * Dryreach kept two far Standard Bearers and dropped the Tumerok Major that spawns in the guide's own dungeon). Keys, strongest first, ties broken by wcid ascending:
+ *  1. the creature has any `spawns` entry in the guide's realm (it exists in that world at all);
+ *  2. one of its spawn landblocks is in one of the guide's `landblockSets` (any set of the guide whose sets the step reads);
+ *  3. the higher drop chance (a destination without the Treasure bit drops on every kill: 1).
+ * Same members out as in; only the order changes.
+ */
+export function rankDroppers(ctx: Pick<Ctx, 'pb' | 'setsGuide'>, candidates: readonly LootCandidate[], drops: readonly ItemSource[]): LootCandidate[] {
+  const inSet = new Set<number>();
+  for (const set of Object.values(ctx.setsGuide.landblockSets)) for (const lb of setLandblocks(set)) inSet.add(lb);
+  const realm = ctx.setsGuide.realm ?? 0;
+  const chanceOf = (creature: number): number => {
+    const d = drops.find((x) => x.source === creature);
+    if (d === undefined) return 0;
+    if (((d.destination as number) & 8) === 0) return 1;
+    return typeof d.chance === 'number' && d.chance > 0 ? d.chance : 0;
+  };
+  const key = (c: LootCandidate) => {
+    const lbs = spawnLandblocks(ctx.pb, c.creature, realm);
+    return { placed: lbs.size > 0, inSet: [...lbs].some((lb) => inSet.has(lb)), chance: chanceOf(c.creature) };
+  };
+  const keyed = candidates.map((c) => ({ c, k: key(c) }));
+  keyed.sort((a, b) => Number(b.k.placed) - Number(a.k.placed) || Number(b.k.inSet) - Number(a.k.inSet) || b.k.chance - a.k.chance || a.c.creature - b.c.creature);
+  return keyed.map((x) => x.c);
+}
+
 /**
  * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. The guide step that wants the item decides first (`stepSource`): a creature it
  * names that drops the item is killed, an item its pin shows on the ground is picked up, and the create-list history below applies only when the guide names no source. In order:
@@ -811,6 +849,12 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   const candidates: LootCandidate[] = [];
   for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: dropCap(d) });
   const notes: string[] = [];
+  if (candidates.length > MAX_NAVTO_WCIDS && guided?.kind !== 'kill') {
+    // The cut keeps the best droppers, not the first in playbook order; a creature the guide step names is never cut or ranked (the branch above).
+    const ranked = rankDroppers(ctx, candidates, drops);
+    candidates.length = 0;
+    candidates.push(...ranked);
+  }
   if (candidates.length > MAX_NAVTO_WCIDS) {
     // The server takes at most MAX_NAVTO_WCIDS wcids in one navto: the later droppers are never offered, so say so in the plan rather than cut silently.
     notes.push(`${label}: ${candidates.length} corpse droppers, the navto names only the first ${MAX_NAVTO_WCIDS} (dropped: ${candidates.slice(MAX_NAVTO_WCIDS).map((c) => c.creature).join(', ')})`);
