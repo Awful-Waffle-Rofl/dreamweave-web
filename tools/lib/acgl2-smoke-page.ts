@@ -1736,6 +1736,41 @@ function main(): unknown {
           VA.gradeApply(false);
           results.push({ name: 'vivid sky: a black opaque-alpha arc quad on a NON-additive surface adds nothing through the additive blend (the draw\'s blend keeps black black)', samples: [], ok: litPx(arcBuf) === 0, note: `${litPx(arcBuf)} lit px` });
           results.push({ name: 'vivid sky: control - the same black quad in the alpha blend is lifted by the vivid shadow lift (the vivid twin is the one drawing)', samples: [], ok: litPx(alphaBuf) > 100, note: `${litPx(alphaBuf)} lit px` });
+          // ---- sky add coverage (the moon box, third fix): an ADDITIVE surface's texture is colour only (Moon B's halo: R8G8B8, opaque black corners), and the shipped sky program derives its
+          //      coverage from that colour (skyOutAlpha), so a black opaque additive arc quad over a target cleared to grey at alpha 0.5 leaves EVERY pixel as cleared, colour and alpha: the path
+          //      an alpha-0 clip-map corner takes (Moon A). The rule follows the draw's blend (u_skyBlendAdd), so the same quad on a surface WITHOUT the additive bit, drawn as an arc (additively),
+          //      leaves it too. Controls: that quad as a non-arc object (the alpha blend) covers (the alpha moves), and a lit additive quad draws (the draw happened).
+          const cdraw = (flags: number, tex: { bucket: number; layer: number }, arc = true): Uint8Array => {
+            va.surfaces!.set(1, { bucket: tex.bucket, layer: tex.layer, alphaRef: 0, luminosity: 0, translucency: 0, uvScrollU: 0, uvScrollV: 0, flags });
+            for (let i = 0; i < vBatches.n; i++) vBatches.bucket[i] = tex.bucket;
+            const group = [{ chanceOfOccur: 1, dayName: 'cover', skyObjects: [vObj(arc)], skyTime: [vKey] }] as never;
+            const vs = new SkyPass(particleHostOf(va, vlib), group);
+            vctx.bindFramebuffer(vctx.FRAMEBUFFER, null);
+            vctx.viewport(0, 0, W, H);
+            vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clearDepth(1); vctx.depthMask(true);
+            vctx.clear(vctx.COLOR_BUFFER_BIT | vctx.DEPTH_BUFFER_BIT | vctx.STENCIL_BUFFER_BIT);
+            va.invalidateGlState(); va.cache.resetFrame();
+            ve.frame({ gradeInline: true, gradeWidth: W, gradeHeight: H, gradeParams: Float32Array.of(1.06, 1.38, 0.34, 1.6, 0.025, 0.2) }, [0, 0, 0], [WORLD0, 0, 0]);
+            vs.update(vin, vcam);
+            vs.draw(0);
+            ve.err('sky add coverage draw');
+            const buf = new Uint8Array(W * H * 4);
+            vctx.readPixels(0, 0, W, H, vctx.RGBA, vctx.UNSIGNED_BYTE, buf);
+            vs.dispose();
+            return buf;
+          };
+          const cleared = (() => { vctx.bindFramebuffer(vctx.FRAMEBUFFER, null); vctx.clearColor(0.2, 0.2, 0.2, 0.5); vctx.clear(vctx.COLOR_BUFFER_BIT); const b = new Uint8Array(4); vctx.readPixels(0, 0, 1, 1, vctx.RGBA, vctx.UNSIGNED_BYTE, b); return b; })();
+          const moved = (buf: Uint8Array, ch: 'rgb' | 'a'): number => { let n = 0; for (let i = 0; i < W * H; i++) { const k = i * 4; if (ch === 'a' ? buf[k + 3] !== cleared[3] : (buf[k] !== cleared[0] || buf[k + 1] !== cleared[1] || buf[k + 2] !== cleared[2])) n++; } return n; };
+          const lit = va.textures!.acquire('v-lit', { width: 4, height: 4 }, solid(128, 128, 128, 255))!;
+          VA.gradeApply(true);
+          const addBlack = cdraw(1, black), plainBlack = cdraw(0, black), alphaBlack = cdraw(0, black, false), addLit = cdraw(1, lit);
+          VA.gradeApply(false);
+          const addBlackPlain = cdraw(1, black);
+          results.push({ name: 'sky add coverage: a black opaque quad on an ADDITIVE surface leaves the target exactly as cleared, colour and alpha (vivid twin)', samples: [], ok: moved(addBlack, 'rgb') === 0 && moved(addBlack, 'a') === 0, note: `rgb ${moved(addBlack, 'rgb')} px, alpha ${moved(addBlack, 'a')} px moved; cleared ${Array.from(cleared)}` });
+          results.push({ name: 'sky add coverage: ... and through the plain sky program', samples: [], ok: moved(addBlackPlain, 'rgb') === 0 && moved(addBlackPlain, 'a') === 0, note: `rgb ${moved(addBlackPlain, 'rgb')} px, alpha ${moved(addBlackPlain, 'a')} px moved` });
+          results.push({ name: 'sky add coverage: the same quad on a surface WITHOUT the additive bit, drawn as an arc (additively), leaves the target as cleared too (the rule follows the blend)', samples: [], ok: moved(plainBlack, 'rgb') === 0 && moved(plainBlack, 'a') === 0, note: `rgb ${moved(plainBlack, 'rgb')} px, alpha ${moved(plainBlack, 'a')} px moved` });
+          results.push({ name: 'sky add coverage: control - that quad as a non-arc object (the alpha blend) covers (the target alpha moves)', samples: [], ok: moved(alphaBlack, 'a') > 200, note: `alpha ${moved(alphaBlack, 'a')} px moved` });
+          results.push({ name: 'sky add coverage: control - a lit additive quad draws (the quad is on screen)', samples: [], ok: moved(addLit, 'rgb') > 200, note: `rgb ${moved(addLit, 'rgb')} px moved` });
         }
       }
     }

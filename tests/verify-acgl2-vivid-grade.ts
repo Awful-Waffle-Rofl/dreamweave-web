@@ -18,6 +18,7 @@ import { Acgl2 } from '../packages/acgl2/src/index.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
+import { GLSL_SKY_OUT_ALPHA } from '../packages/acgl2/src/shaders/sky.js';
 import { readFileSync } from 'node:fs';
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
@@ -361,7 +362,34 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
     expect(now.core).toBe(golden.core);
     expect(now.stage).toBe(golden.stage);
     expect(Object.keys(now.programs).sort()).toEqual(Object.keys(golden.programs).sort());
-    for (const [name, g] of Object.entries(golden.programs)) expect(now.programs[name], name).toEqual(g);
+    for (const [name, g] of Object.entries(golden.programs)) {
+      if (name === 'sky') continue; // the one intentional deviation, pinned exactly by the next test
+      expect(now.programs[name], name).toEqual(g);
+    }
+  });
+  /**
+   * THE ONE INTENTIONAL DEVIATION (PR #861, the moon box): the sky fragment's output alpha is `skyOutAlpha` (GLSL_SKY_OUT_ALPHA, keyed on the `u_skyBlendAdd` uniform) in every key state.
+   * The current sky fragment with exactly those three edits undone (the function text, the uniform line, the old `o_color` line) must hash to the pre-W1 fragment and twin, so any OTHER change
+   * to the sky source still fails here.
+   */
+  const preMoonBoxSky = (fragment: string): string => {
+    const cut = (src: string, piece: string, by: string): string => { expect(src.split(piece).length - 1, `exactly one ${JSON.stringify(piece.slice(0, 40))}`).toBe(1); return src.replace(piece, by); };
+    let f = cut(fragment, GLSL_SKY_OUT_ALPHA, '');
+    f = cut(f, 'uniform float u_skyBlendAdd;\n', '');
+    return cut(f, 'o_color = vec4(outc, skyOutAlpha(texel, u_skyBlendAdd, u_skyParams.z, u_skyBase));', 'o_color = vec4(outc, u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);');
+  };
+  const skySrc = programSources({ multiDraw: false } as never).find((x) => x.name === 'sky')!;
+  it('sky: the current fragment, the moon-box edits undone, is text for text the pre-W1 fragment and plain twin; its vertex stage is unchanged', () => {
+    const g = golden.programs.sky;
+    expect(now.programs.sky.v).toBe(g.v);
+    const pre = preMoonBoxSky(skySrc.fragment);
+    expect(sha(pre)).toBe(g.f);
+    expect(sha(gradeTwinFragment(pre))).toBe(g.tf);
+  });
+  it('sky, control: any other edit to the sky fragment still fails that comparison (one changed line outside the moon-box edits)', () => {
+    const edited = skySrc.fragment.replace('float thin = 0.0;', 'float thin = 0.0001;');
+    expect(edited).not.toBe(skySrc.fragment);
+    expect(sha(preMoonBoxSky(edited))).not.toBe(golden.programs.sky.f);
   });
   it('control: a changed source would fail that comparison (the vivid twin hashes differently from the plain one)', () => {
     const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
