@@ -5,12 +5,11 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  BootTimeline, bootSettleMs, enterAtOnce, fastTestBoot, isCompleteWarmCopy, rangedSplashWaitMs, withFastSplashPlan,
+  BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, fastTestBoot, isCompleteWarmCopy, withFastSplashPlan,
   type CharListFacts,
 } from '../packages/renderer/src/boot/fastTestBoot.js';
 import { interrogateDat, loadDatWithCache, type DatBlobStore, type DatCacheMeta } from '../packages/renderer/src/dat/DatCache.js';
 import { patchBootPlan } from '../packages/renderer/src/ui/PatchScreen.js';
-import { resolveUrlLogin } from '../packages/renderer/src/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '../packages/renderer/src/config/urlOverrides.js';
 
 describe('the gate: fastTestBoot', () => {
@@ -25,22 +24,35 @@ describe('the gate: fastTestBoot', () => {
     expect(fastTestBoot(true, true, true)).toBe(false);
   });
 
-  it('a deployed page can never reach it from a link: no overrides, so resolveUrlLogin gives no auto-login', () => {
+  it('a deployed page can never reach it from a link: no overrides, so no URL login, whatever the link says', () => {
     const link = `?ace&bridge=ws://x&account=a&${'pass' + 'word'}=p&fastboot=1`; // built from pieces: the push scan reads a literal as a credential
     const overrides = urlOverridesEnabled({ DEV: false }); // a deployed build
     expect(overrides).toBe(false);
-    expect(fastTestBoot(overrides, resolveUrlLogin(link, overrides).autoLogin !== null)).toBe(false);
+    expect(fastBootFor(link, overrides)).toBe(false);
   });
+});
 
-  it('the dev server with a URL login is on', () => {
-    const overrides = urlOverridesEnabled({ DEV: true });
-    expect(fastTestBoot(overrides, resolveUrlLogin('?ace&account=a', overrides).autoLogin !== null)).toBe(true);
+describe('fastBootFor: the composition main.ts asks at load', () => {
+  const dev = urlOverridesEnabled({ DEV: true });
+  it('the dev server with ?account= is on', () => { expect(fastBootFor('?ace&account=a', dev)).toBe(true); });
+  it('a URL-overrides build (VITE_ACJS_URL_OVERRIDES=1) with ?account= is on', () => {
+    expect(fastBootFor('?account=a', urlOverridesEnabled({ VITE_ACJS_URL_OVERRIDES: '1' }))).toBe(true);
+  });
+  it('the dev server without ?account= is off (no URL login)', () => {
+    expect(fastBootFor('?ace&bridge=ws://x', dev)).toBe(false);
+    expect(fastBootFor('', dev)).toBe(false);
+  });
+  it('?fastboot=0 is off, any other value is on', () => {
+    expect(fastBootFor('?account=a&fastboot=0', dev)).toBe(false);
+    expect(fastBootFor('?account=a&fastboot=1', dev)).toBe(true);
+  });
+  it('a player page is off whatever the link carries', () => {
+    expect(fastBootFor('?account=a&fastboot=1', false)).toBe(false);
   });
 });
 
 describe('the splash wait and the settle delays', () => {
   it('a player keeps the 5 s ranged-splash wait and the settle delays', () => {
-    expect(rangedSplashWaitMs(false, 5000)).toBe(5000);
     expect(bootSettleMs(false, 50)).toBe(50);
     const plan = patchBootPlan({ resumingEraSwitch: false, streamedInterface: false });
     expect(plan.rangedSplash).toBe(true);
@@ -49,7 +61,6 @@ describe('the splash wait and the settle delays', () => {
   });
 
   it('the fast boot has no splash wait, no ranged read and no settle delay; everything else in the plan is kept', () => {
-    expect(rangedSplashWaitMs(true, 5000)).toBe(0);
     expect(bootSettleMs(true, 50)).toBe(0);
     const plan = patchBootPlan({ resumingEraSwitch: false, streamedInterface: false });
     expect(withFastSplashPlan(plan, true)).toEqual({ ...plan, rangedSplash: false, waitForRangedSplash: false });
@@ -59,7 +70,7 @@ describe('the splash wait and the settle delays', () => {
 
 const BASE: CharListFacts = {
   fast: true, hasAutoSlot: true, firstList: true, resumingAfterDrop: false, charSelectResume: false, chargenResume: false,
-  chargenDraftPending: false, autoEnterOff: false, otherHandler: false,
+  chargenDraftPending: false, autoEnterOff: false,
 };
 
 describe('enterAtOnce: when character select is skipped', () => {
@@ -79,9 +90,55 @@ describe('enterAtOnce: when character select is skipped', () => {
     ['a chargen resume', { chargenResume: true }],
     ['a chargen draft decision', { chargenDraftPending: true }],
     ['?autoenter=false', { autoEnterOff: true }],
-    ['another handler owns the list', { otherHandler: true }],
   ] as const)('stays at character select: %s', (_why, patch) => {
     expect(enterAtOnce({ ...BASE, ...patch })).toBe(false);
+  });
+});
+
+describe("charListFactsFor: the handler's values map to the facts", () => {
+  const IN = { fast: true, autoSlot: { id: '1' }, listRole: 'first', doorResuming: false, charSelectResume: false, chargenResume: false, draftKind: 'none', autoEnter: true };
+  it('a plain first list with a slot enters at once', () => {
+    expect(enterAtOnce(charListFactsFor(IN))).toBe(true);
+  });
+  it.each([
+    ['no slot', { autoSlot: null }],
+    ['a repeat list', { listRole: 'repeat' }],
+    ['a resume after a drop (doorResuming)', { doorResuming: true }],
+    ['a charselect resume', { charSelectResume: true }],
+    ['a chargen resume', { chargenResume: true }],
+    ['a draft decision', { draftKind: 'restore' }],
+    ['?autoenter=false', { autoEnter: false }],
+    ['not the fast boot', { fast: false }],
+  ])('does not enter at once: %s', (_why, patch) => {
+    expect(enterAtOnce(charListFactsFor({ ...IN, ...patch }))).toBe(false);
+  });
+  it('maps each input to its own fact', () => {
+    const f = charListFactsFor({ ...IN, listRole: 'repeat', doorResuming: true, draftKind: 'created', autoEnter: false });
+    expect(f).toEqual({ fast: true, hasAutoSlot: true, firstList: false, resumingAfterDrop: true, charSelectResume: false, chargenResume: false, chargenDraftPending: true, autoEnterOff: true });
+  });
+});
+
+describe('FastEnterState: the flag lifecycle', () => {
+  it('starts clear, is set by a fast enter and cleared by the world, a session end or a non-fast list', () => {
+    const f = new FastEnterState();
+    expect(f.isPending).toBe(false);
+    f.entered();
+    expect(f.isPending).toBe(true);
+    f.clear();
+    expect(f.isPending).toBe(false);
+  });
+  it('a refused fast enter is not "connecting": the char-select dialog route, not the session-ending account route', async () => {
+    const { characterErrorRoute } = await import('../packages/renderer/src/session/RefusalRoute.js');
+    const f = new FastEnterState();
+    expect(f.connectingFor(true)).toBe(true); // the plain connecting screen
+    expect(f.connectingFor(false)).toBe(false);
+    const code = 0x0D; // "character is still in the world": a dialog refusal
+    expect(characterErrorRoute(code, { inWorld: false, connecting: f.connectingFor(true) }).route).toBe('account');
+    f.entered();
+    expect(f.connectingFor(true)).toBe(false); // connectingMode stays true on a fast enter, but a character list is behind it
+    expect(characterErrorRoute(code, { inWorld: false, connecting: f.connectingFor(true) }).route).toBe('charselect');
+    f.clear(); // the world answered: an in-world refusal takes its own routes again
+    expect(f.connectingFor(true)).toBe(true);
   });
 });
 
@@ -178,8 +235,32 @@ describe('trustWarmCopy in the interrogation and the load', () => {
     const store = fakeStore();
     store.meta.set('client_portal.dat', META(100));
     const headMeta = vi.fn(async () => META(100));
-    expect(await interrogateDat('/client_portal.dat', { store, headMeta, trustWarmCopy: true })).toEqual({ source: 'cache', size: 0 }.source === 'cache' && false ? { source: 'cache', size: 0 } : { source: 'cache', size: 0 });
+    expect(await interrogateDat('/client_portal.dat', { store, headMeta, trustWarmCopy: true })).toEqual({ source: 'cache', size: 0 }); // the normal verdict, as before
     expect(headMeta).toHaveBeenCalled(); // the trusted shortcut did not apply: the normal HEAD check ran
+  });
+
+  it('a getDataSize that rejects or throws is not trusted: the HEAD runs', async () => {
+    for (const getDataSize of [async () => { throw new Error('boom'); }, () => { throw new Error('sync boom'); }]) {
+      const store = fakeStore();
+      store.data.set('client_portal.dat', buf(100));
+      store.meta.set('client_portal.dat', META(100));
+      store.getDataSize = getDataSize as DatBlobStore['getDataSize'];
+      const headMeta = vi.fn(async () => META(100));
+      expect(await interrogateDat('/client_portal.dat', { store, headMeta, trustWarmCopy: true })).toEqual({ source: 'cache', size: 0 });
+      expect(headMeta).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('flag off, same-size entry, a CHANGED etag: re-fetched (the player path still revalidates)', async () => {
+    const store = fakeStore();
+    store.data.set('client_portal.dat', buf(100));
+    store.meta.set('client_portal.dat', META(100, 'old'));
+    const headMeta = vi.fn(async () => META(100, 'new'));
+    const fetchData = vi.fn(async () => buf(100));
+    expect(await interrogateDat('/client_portal.dat', { store, headMeta })).toEqual({ source: 'network', size: 100 });
+    const res = await loadDatWithCache('/client_portal.dat', { store, headMeta, fetchData });
+    expect(res.fromCache).toBe(false);
+    expect(fetchData).toHaveBeenCalledOnce();
   });
 
   it('a store that cannot report sizes never takes the shortcut', async () => {

@@ -33,7 +33,13 @@ if [ ! -e dat/client_portal.dat ]; then
 fi
 PORT=3241
 while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT + 1)); done
-ACJS_VITE_NO_RELOAD=1 NODE_OPTIONS=--max-old-space-size=2048 node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 &
+# BOOT_EDITION=dreamweave serves the DreamWeave edition (what `npm run test-play` serves since the edition change); unset = the plain dev edition.
+if [ -n "${BOOT_EDITION:-}" ] && [ "$BOOT_EDITION" = dreamweave ] && [ -z "${AC_DW_FILES_DIR:-}" ]; then
+  for d in "${ACJS_DAT_DIR:-}" "$HOME/ace-dats" "/mnt/c/Turbine/Asheron's Call"; do
+    if [ -n "$d" ] && [ -f "$d/client_portal.dat" ]; then export AC_DW_FILES_DIR="$d"; break; fi
+  done
+fi
+( export ACJS_VITE_NO_RELOAD=1 NODE_OPTIONS=--max-old-space-size=2048; [ -n "${BOOT_EDITION:-}" ] && export VITE_ACJS_EDITION="$BOOT_EDITION"; exec node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 ) &
 VP=$!
 up=0
 for _ in $(seq 1 60); do
@@ -42,7 +48,7 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 if [ "$up" != 1 ]; then echo "vite did not come up on $PORT"; tail -n 20 "$LOGDIR/vite.log"; exit 5; fi
-echo "serving this worktree (plain edition) on http://localhost:$PORT/ (vite pid $VP)"
+echo "serving this worktree (edition ${BOOT_EDITION:-plain}) on http://localhost:$PORT/ (vite pid $VP)"
 AC_BASE="http://localhost:$PORT/" npx tsx tools/boot-timeline.ts "$@" &
 TP=$!
 wait "$TP"

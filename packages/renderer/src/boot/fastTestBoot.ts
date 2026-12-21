@@ -15,12 +15,26 @@
  * can never turn this on from a link.
  */
 
+import { resolveUrlLogin } from '../launcher/urlLogin.js';
+
 /**
  * The fast test boot is on: URL overrides enabled and a URL login present. `optedOut` is `?fastboot=0` (read only where
  * overrides are on): the same build then boots as a player's does, so a paired A/B can interleave both arms in one job.
  */
 export function fastTestBoot(overridesEnabled: boolean, hasUrlLogin: boolean, optedOut = false): boolean {
   return overridesEnabled && hasUrlLogin && !optedOut;
+}
+
+/**
+ * What main.ts asks once at module load: the page's `search` and `urlOverridesEnabled()`. A URL login exists only through
+ * resolveUrlLogin (overrides on and `?account=`), so a deployed page's link can never switch this on.
+ */
+export function fastBootFor(search: string, overridesEnabled: boolean): boolean {
+  return fastTestBoot(
+    overridesEnabled,
+    resolveUrlLogin(search, overridesEnabled).autoLogin !== null,
+    overridesEnabled && new URLSearchParams(search).get('fastboot') === '0',
+  );
 }
 
 /** The pieces of the patch plan this module changes (ui/PatchScreen.ts PatchBootPlan has more). */
@@ -35,11 +49,6 @@ export interface RangedSplashPlan {
  */
 export function withFastSplashPlan<P extends RangedSplashPlan>(plan: P, fast: boolean): P {
   return fast ? { ...plan, rangedSplash: false, waitForRangedSplash: false } : plan;
-}
-
-/** How long the interrogation waits for the ranged splash read: `normalMs` for a player, nothing on the fast boot. */
-export function rangedSplashWaitMs(fast: boolean, normalMs: number): number {
-  return fast ? 0 : normalMs;
 }
 
 /** The cosmetic settle delay between two boot steps: `normalMs` for a player; the fast boot still yields once (0 ms). */
@@ -73,16 +82,14 @@ export interface CharListFacts {
   hasAutoSlot: boolean;
   /** The list is the session's first (not a repeat of a list a chargen or a world resume already met). */
   firstList: boolean;
-  /** A drop's resume is under way, or the player logged out on purpose earlier in this page. */
+  /** A drop's resume is under way (SessionLifecycle.resumingAfterDrop, read before the list ends it). A deliberate logout gives no auto-enter slot. */
   resumingAfterDrop: boolean;
   charSelectResume: boolean;
   chargenResume: boolean;
   /** A chargen draft decision other than 'none' (a draft offer, a created character). */
   chargenDraftPending: boolean;
-  /** `?autoenter=false`. */
+  /** `?autoenter=false` (or no URL login). */
   autoEnterOff: boolean;
-  /** The front door or a meta's next login is handling this list. */
-  otherHandler: boolean;
 }
 
 /**
@@ -93,7 +100,47 @@ export interface CharListFacts {
  */
 export function enterAtOnce(f: CharListFacts): boolean {
   return f.fast && f.hasAutoSlot && f.firstList && !f.resumingAfterDrop && !f.charSelectResume && !f.chargenResume
-    && !f.chargenDraftPending && !f.autoEnterOff && !f.otherHandler;
+    && !f.chargenDraftPending && !f.autoEnterOff;
+}
+
+/** The character-list handler's own values, mapped to CharListFacts (the front door's list returns before this is asked). */
+export function charListFactsFor(i: {
+  fast: boolean;
+  autoSlot: unknown | null;
+  /** characterListRole(...): 'first' for the session's first list. */
+  listRole: string;
+  /** sessionLifecycle.resumingAfterDrop, read before takeListResume. */
+  doorResuming: boolean;
+  charSelectResume: boolean;
+  chargenResume: boolean;
+  /** decideChargenDraft's kind. */
+  draftKind: string;
+  /** urlLogin.autoLogin !== null && ?autoenter !== 'false'. */
+  autoEnter: boolean;
+}): CharListFacts {
+  return {
+    fast: i.fast, hasAutoSlot: i.autoSlot !== null && i.autoSlot !== undefined, firstList: i.listRole === 'first',
+    resumingAfterDrop: i.doorResuming, charSelectResume: i.charSelectResume, chargenResume: i.chargenResume,
+    chargenDraftPending: i.draftKind !== 'none', autoEnterOff: !i.autoEnter,
+  };
+}
+
+/**
+ * Whether the fast test boot entered a character from the connecting screen and the enter is still unanswered. Set when it
+ * enters; cleared when the world arrives (playerCreate), when the session ends, and at the top of a character list that is
+ * not entered at once, so a later in-world CharacterError (a Logoff, a Delete) never opens character select over the world.
+ */
+export class FastEnterState {
+  private pending = false;
+  get isPending(): boolean { return this.pending; }
+  entered(): void { this.pending = true; }
+  clear(): void { this.pending = false; }
+  /**
+   * `connecting` for characterErrorRoute: the connecting screen is up (GameUI.connectingScreenShown) AND no fast enter is
+   * under way. A refused fast enter has a character list behind it, so it takes the char-select dialog route, not the
+   * account refusal that ends the session.
+   */
+  connectingFor(connectingScreenShown: boolean): boolean { return connectingScreenShown && !this.pending; }
 }
 
 /** One mark on the boot timeline. */

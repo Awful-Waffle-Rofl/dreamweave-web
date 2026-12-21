@@ -16,7 +16,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { gameUrl, openSession, redactSecrets, sessionArgs } from './lib/game-session.ts';
+import { gameUrl, importDreamWeaveFilesIfRequested, openSession, redactSecrets, sessionArgs } from './lib/game-session.ts';
 
 interface Row { name: string; ms: number; deltaMs: number }
 type Arm = 'A' | 'B';
@@ -31,17 +31,26 @@ if (!(runs >= 1 && runs <= 12) || !(settleMs >= 0)) { console.error('boot-timeli
 
 const median = (xs: number[]): number => { const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length ? (s.length % 2 ? s[m]! : Math.round((s[m - 1]! + s[m]!) / 2)) : NaN; };
 
-async function oneRun(page: import('playwright').Page, arm: Arm): Promise<Row[] | null> {
+/** What the page shows when a run never reached the world: a prompt (first-run files, front door, folder permission) shows here. */
+async function stuckSummary(page: import('playwright').Page): Promise<string> {
+  const t = await page.evaluate(`(document.body && document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 240)`).catch(() => '') as string;
+  const kinds = await page.evaluate(`['.first-run-file-input', '#front-door', '[class*=front-door]', '#charsel-inner', '#loading-overlay'].filter((q) => document.querySelector(q))`).catch(() => []) as string[];
+  return redactSecrets(`elements: ${kinds.join(' ') || 'none'}; text: ${t}`);
+}
+
+async function oneRun(page: import('playwright').Page, arm: Arm, afterFirstGoto?: () => Promise<void>): Promise<Row[] | null> {
   const url = gameUrl({ params: [['fastboot', arm === 'A' ? '0' : '1']] });
   await page.goto('about:blank');
   await page.waitForTimeout(settleMs); // the server releases the previous session
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  if (afterFirstGoto) await afterFirstGoto();
   const until = Date.now() + 120_000;
   while (Date.now() < until) {
     const rows = await page.evaluate(`(window.__bootTimeline || null)`).catch(() => null) as Row[] | null;
     if (rows && rows.some((r) => r.name === 'in_world')) return rows;
     await page.waitForTimeout(250);
   }
+  console.error(`[boot-timeline] arm ${arm} never reached the world; the page: ${await stuckSummary(page)}`);
   return null;
 }
 
@@ -76,7 +85,12 @@ async function main(): Promise<number> {
   try {
     console.log(`[boot-timeline] ${redactSecrets(gameUrl({ params: [] }))}`);
     console.log('[boot-timeline] warm-up load (fills the DAT cache; not measured)');
-    if (!(await oneRun(page, 'A'))) { console.error('[boot-timeline] the warm-up never reached the world'); return 3; }
+    // The DreamWeave edition keeps the player's own game files in the browser's private storage: the first load of an origin shows the
+    // first-run "game files" screen, and the import (AC_DW_FILES_DIR) is the extra step this tool reports. The plain edition has none.
+    let importResult = 'not asked';
+    const importT0 = Date.now();
+    if (!(await oneRun(page, 'A', async () => { importResult = await importDreamWeaveFilesIfRequested(page, { attached: !!sessionArgs().attach }); }))) { console.error('[boot-timeline] the warm-up never reached the world'); return 3; }
+    console.log(`[boot-timeline] edition ${process.env.BOOT_EDITION || 'plain'}: first-run game-file import on the warm-up load: ${importResult} (warm-up took ${Math.round((Date.now() - importT0) / 1000)} s in all)`);
     await page.waitForTimeout(20_000); // the cache write runs in the background after the first download
     for (let i = 0; i < runs; i++) {
       for (const arm of ['A', 'B'] as const) {

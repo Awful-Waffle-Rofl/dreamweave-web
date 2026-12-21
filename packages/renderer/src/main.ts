@@ -356,7 +356,7 @@ import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
-import { BootTimeline, bootSettleMs, enterAtOnce, fastTestBoot, rangedSplashWaitMs, withFastSplashPlan } from './boot/fastTestBoot.js';
+import { BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, withFastSplashPlan } from './boot/fastTestBoot.js';
 import { matchUrlCharacter, resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, connectUrlFor, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
@@ -1346,11 +1346,7 @@ let patchPlan: PatchBootPlan = patchBootPlan({ resumingEraSwitch: false, streame
  * TEST-ONLY fast boot (boot/fastTestBoot.ts): URL overrides on AND a URL login. A player's page, and a test page without
  * `?account=`, never has it. `?fastboot=0` turns it off on a test page (paired A/B runs).
  */
-const fastBoot = typeof window !== 'undefined' && fastTestBoot(
-  urlOverridesEnabled(),
-  resolveUrlLogin(window.location.search, urlOverridesEnabled()).autoLogin !== null,
-  new URLSearchParams(window.location.search).get('fastboot') === '0',
-);
+const fastBoot = typeof window !== 'undefined' && fastBootFor(window.location.search, urlOverridesEnabled());
 /** The quiet boot's progress line (patchPlan.quietProgress). */
 let quietPatch: QuietPatchProgress | null = null;
 let quietPatchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1919,7 +1915,7 @@ async function main() {
     worldStreamingDats = separateWorld ? null : streamed;
     exposeDebugGlobal('__datStream', streamed);
   } else {
-    if (patchPlan.waitForRangedSplash) await Promise.race([rangedSplash, new Promise((r) => setTimeout(r, rangedSplashWaitMs(fastBoot, RANGED_SPLASH_WAIT_MS)))]);
+    if (patchPlan.waitForRangedSplash) await Promise.race([rangedSplash, new Promise((r) => setTimeout(r, RANGED_SPLASH_WAIT_MS))]);
     bootMark('splash_wait_done');
     if (patchCancelled) throw patchAbortError();
     onPatchEvent({ kind: 'interrogation' });
@@ -8996,6 +8992,8 @@ async function main() {
   // credentials; only dev builds may log in from the URL (the probe
   // tooling's ?account=&password=), see launcher/urlLogin.ts.
   const urlLogin = resolveUrlLogin(window.location.search, urlOverridesEnabled());
+  /** The fast test boot entered a character from the connecting screen: a refusal then builds character select first (see the CharacterError case). */
+  const fastEnter = new FastEnterState();
   // ?world=<id or name>: preselects a launcher world, credential-free, so it
   // works on deployed builds. Consumed once (stripped from the URL): a later
   // launcher or an era reload keeps the player's own choice.
@@ -9592,6 +9590,7 @@ async function main() {
     if (!urlLogin.autoLogin && reloadIfUpdatePending()) return;
     cancelProvenLoginRetry();
     serverDiedShown = false;
+    fastEnter.clear();
     sessionLifecycle.noteDisconnected();
     // TELEMETRY.account-taken-endcause — our own deliberate disconnect (a world still up here ends
     // by our hand, not a drop); a no-op when the session already ended.
@@ -9779,6 +9778,7 @@ async function main() {
     accountTabGuard.release();
     sessionLifecycle.noteDisconnected();
     enterRequestTimer.cancel();
+    fastEnter.clear();
     aceConnection.disconnect();
     pageStorage('session').setItem('aceDisconnectTime', Date.now().toString());
   };
@@ -10017,8 +10017,6 @@ async function main() {
   // cancelling the first slot's pending auto-enter timer, it fires after
   // the retarget and briefly binds session state to the deleted character.
   const autoEnterTimer = new RestartableTimer();
-  /** The fast test boot entered a character from the connecting screen: a refusal then builds character select first (see the CharacterError case). */
-  let fastEnterPending = false;
   // FAITHFUL.363 — Per-player dynamic chat channel IDs from
   // SetTurbineChatChannels (ACE: GameEventSetTurbineChatChannels.cs).
   // Used to label incoming ChannelBroadcast / TurbineChat messages
@@ -20700,16 +20698,15 @@ async function main() {
           const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter, namedSlot);
           // TEST-ONLY fast boot (boot/fastTestBoot.ts enterAtOnce): a plain first list with a character to enter goes
           // straight to EnterWorld from the connecting screen; character select is never built and no timer runs.
-          if (autoSlot && enterAtOnce({
-            fast: fastBoot, hasAutoSlot: true, firstList: listRole === 'first', resumingAfterDrop: doorResuming,
-            charSelectResume, chargenResume, chargenDraftPending: draftAction.kind !== 'none',
-            autoEnterOff: !autoEnter, otherHandler: false,
-          })) {
+          if (autoSlot && enterAtOnce(charListFactsFor({
+            fast: fastBoot, autoSlot, listRole, doorResuming, charSelectResume, chargenResume, draftKind: draftAction.kind, autoEnter,
+          }))) {
             console.log(`[AC] ACE: fast test boot: entering with ${autoSlot.name} straight from the connecting screen (character select is skipped)`);
-            fastEnterPending = true;
+            fastEnter.entered();
             gameUI.enterFromConnectingScreen(characterSlots, aceCharList.slotCount, autoSlot);
             break;
           }
+          fastEnter.clear(); // a list that is not entered at once (character select is built below)
           gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
           bootMark('charselect_shown');
           console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
@@ -20942,6 +20939,7 @@ async function main() {
           frontDoorHandoff.progress(); // DreamWeave front door: the world is loading (handoff.ts no-progress timeout)
           inWorldWait.end();
           enterRequestTimer.cancel();
+          fastEnter.clear(); // the world answered the fast enter
 
           // Initialize side pack tracking: index 0 = main pack (player GUID)
           sidePackGuids.length = 0;
@@ -21331,7 +21329,7 @@ async function main() {
             // The enter is over (a refusal the player can answer by trying again).
             if (!sessionLifecycle.inWorld) { sessionLifecycle.noteEnterRefused(); enterRequestTimer.cancel(); }
             const inWorldNow = gameStarted || sessionLifecycle.inWorld;
-            const charError = characterErrorRoute(code, { inWorld: inWorldNow, connecting: gameUI.connectingScreenShown });
+            const charError = characterErrorRoute(code, { inWorld: inWorldNow, connecting: fastEnter.connectingFor(gameUI.connectingScreenShown) });
             const notice = charError.notice;
             if (!gameStarted) preworldReporter?.connectionError(event, notice.token || null);
             if (charError.route === 'account') {
@@ -21346,9 +21344,9 @@ async function main() {
               if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', charSelectText); break; }
               // QueueUIModeWithError(0x1000000a): a fresh character select
               // (the wait dialogs go with the old one), then the OK dialog.
-              if (fastEnterPending) {
+              if (fastEnter.isPending) {
                 // The fast test boot skipped character select: a refusal needs it under the dialog, as ever.
-                fastEnterPending = false;
+                fastEnter.clear();
                 gameUI.showCharacterSelect(aceCharList?.characters.map(c => ({ id: c.id.toString(), name: c.name, deleteTime: c.deleteTime } as CharacterSlot)) ?? [], aceCharList?.slotCount);
               }
               gameUI.showCharacterErrorDialog(charSelectText, aceCharList?.characters.map(c => ({

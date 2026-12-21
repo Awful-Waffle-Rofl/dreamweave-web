@@ -6379,8 +6379,13 @@ export class GameUI {
     const i = model.slots.findIndex((c) => c.id === slot.id);
     if (i >= 0) model.selectCharacter(i);
     this.selectScreen = model;
+    this.connectingStatus = null; // a stale "server still releasing the session" line must not outlive this attempt
+    this.fastEnterFromConnecting = true;
     this.callbacks.onEnterWorld?.(slot);
   }
+
+  /** The fast test boot entered from the connecting screen: the world (showGame) takes connectingMode down. */
+  private fastEnterFromConnecting = false;
 
   /** 1999 pending deletes: id → the list's deleteTimeout (s) and when it runs out (ms). */
   private pendingDeleteExpiry = new Map<string, { seconds: number; at: number }>();
@@ -6871,7 +6876,7 @@ export class GameUI {
 
   private *showGameStepsBody(): Generator<void, void, unknown> {
     this.cancelQueuedChargenOpen();
-    this.connectingMode = false; // the fast test boot enters from the connecting screen (enterFromConnectingScreen); a normal enter is already out of it
+    if (this.fastEnterFromConnecting) { this.connectingMode = false; this.fastEnterFromConnecting = false; } // only after enterFromConnectingScreen; a normal enter is already out of the connecting mode
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';
     // BUG.stale-wait-plate-modal (2026-10-14) — char select's wait dialogs

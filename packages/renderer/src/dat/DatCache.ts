@@ -87,7 +87,8 @@ export interface TrustWarmCopy {
 
 async function warmCopyTrusted(store: DatBlobStore, key: string, cachedMeta: DatCacheMeta): Promise<boolean> {
   if (!store.getDataSize) return false;
-  const storedSize = await store.getDataSize(key).catch(() => null);
+  let storedSize: number | null = null;
+  try { storedSize = await store.getDataSize(key); } catch { /* a store that throws or rejects is not trusted */ }
   return isCompleteWarmCopy({ manifestSize: cachedMeta.size, storedSize });
 }
 
