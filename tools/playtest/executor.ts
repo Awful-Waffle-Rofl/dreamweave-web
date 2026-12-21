@@ -38,7 +38,7 @@ import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './
 import { recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import { doorText, openLeverDoor, type LeverEnv } from './lever-doors.ts';
+import { doorText, DOOR_UNOPENABLE_TEXT, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
@@ -242,7 +242,7 @@ export class AbortBatch extends Error {
 
 class GuideFailure extends Error {
   /** Every failure message passes through redactSecrets here: it ends up in report.json, summary.md, failure.txt and the console. */
-  constructor(readonly step: string, readonly classification: Classification | null, message: string, readonly result: 'fail' | 'skipped' = 'fail') { super(redactSecrets(message)); }
+  constructor(readonly step: string, readonly classification: Classification | null, message: string, readonly result: 'fail' | 'skipped' | 'data-gap' = 'fail') { super(redactSecrets(message)); }
 }
 
 class StuckWalking extends Error {}
@@ -623,8 +623,16 @@ class Attempt implements AttemptApi {
     };
     this.note(rec, `lever: the walk stopped at ${doorText(door)}, a door only a lever, switch or plate opens`);
     const r = await openLeverDoor(env, door);
+    if (!r.ok && r.reason === 'door-unopenable') throw new GuideFailure(label, 'data-gap', `door-unopenable: ${doorText(r.door)}; ${this.stepIdentity(label)}: ${DOOR_UNOPENABLE_TEXT}`, 'data-gap');
     if (!r.ok) throw new GuideFailure(label, 'strict', `stuck:${r.reason}: ${doorText(r.door)}: ${r.detail}`);
     this.note(rec, `lever: ${r.note}`);
+  }
+
+  /** `guide G step S` for the running step, plus `(wraps W through T)` when the step wraps another guide: where the guide's instructions are to be fixed. */
+  private stepIdentity(label: string): string {
+    const note = this.plan.steps.find((s) => s.id === label)?.note ?? '';
+    const w = /wraps (\S+) through (\S+?)(?:;|$)/.exec(note);
+    return `guide ${this.plan.guideId} step ${label}${w ? ` (wraps guide ${w[1]} through step ${w[2]})` : ''}`;
   }
 
   /** Walk to `name` and run `act`, up to `walkTries` times. All tries ending in a failed walk is StuckWalking; a failed act is a runner failure. */
@@ -2018,7 +2026,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
       ? e
       : new GuideFailure(a.steps[a.steps.length - 1]?.id ?? 'setup', 'runner', `${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}`);
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
-    const dumpDir = f.result === 'fail' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
+    const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
     return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
   }
@@ -2115,12 +2123,13 @@ export interface BatchResult {
 }
 
 /**
- * 2 aborted | 1 a guide failed | 4 (NOTHING_VERIFIED) guides were selected and none held: every one was skipped, so a green exit would say nothing was
+ * 2 aborted | 1 a guide failed | 5 (DATA_GAP) none failed but a guide ended `data-gap` | 4 (NOTHING_VERIFIED) guides were selected and none held: every one was skipped, so a green exit would say nothing was
  * checked while looking like a pass | 0 otherwise.
  */
 export function exitFor(guides: readonly GuideRecord[], aborted: Report['aborted']): number {
   if (aborted) return EXIT.SETUP;
   if (guides.some((g) => g.result === 'fail')) return EXIT.STEP_FAILED;
+  if (guides.some((g) => g.result === 'data-gap')) return EXIT.DATA_GAP;
   if (guides.length > 0 && !guides.some((g) => g.result === 'pass' || g.result === 'wired')) return EXIT.NOTHING_VERIFIED;
   return EXIT.PASS;
 }
@@ -2235,10 +2244,10 @@ export async function runChain(chain: ChainSpec, plans: ReadonlyMap<string, Plan
   return { guides, aborted, pending, guidesSha: check.guidesSha, exit: exitFor(guides, aborted) };
 }
 
-/** True when every record of round `round` held (pass or wired). A record with no `repeat` is round 1. */
+/** True when no record of round `round` needs --stop-on-fail to stop: every one held (pass or wired), is a `data-gap` finding (not a failure), or is a chain link skipped because an earlier link did not hold (a real failure in the round is a `fail` record, which still stops). A record with no `repeat` is round 1. */
 function roundHeld(guides: readonly GuideRecord[], round: number): boolean {
   const of = guides.filter((g) => (g.repeat ?? 1) === round);
-  return of.length > 0 && of.every((g) => g.result === 'pass' || g.result === 'wired');
+  return of.length > 0 && of.every((g) => g.result === 'pass' || g.result === 'wired' || g.result === 'data-gap' || (g.result === 'skipped' && g.failure?.step === 'chain'));
 }
 
 /** One pass over the chain's links, appending to `guides`. Returns the abort (or null) and the link it stopped at. */

@@ -207,7 +207,23 @@ describe('report', () => {
   it('totals count each result, flaky guides and the classification of everything that did not pass', () => {
     const t = computeTotals([rec(), rec({ id: 'B', result: 'wired' }), rec({ id: 'C', result: 'fail', classification: 'content', failure: { step: 's', reason: 'r', dumpDir: '/d' } }), rec({ id: 'D', result: 'skipped', classification: 'env' }), rec({ id: 'E', flaky: true, attempt: 2 })]);
     expect(t).toMatchObject({ guides: 5, pass: 2, wired: 1, fail: 1, skipped: 1, flaky: 1, ms: 7500 });
-    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1, strict: 0 });
+    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1, strict: 0, 'data-gap': 0 });
+  });
+
+  it('a data-gap guide is counted in its own bucket and listed under "Missing data: guide steps to fix", not under Failures', () => {
+    const gap = rec({ id: 'Gap', result: 'data-gap', classification: 'data-gap', failure: { step: 's3', reason: 'door-unopenable: "Iron Door" (guid 1)', dumpDir: null } });
+    const bad = rec({ id: 'Bad', result: 'fail', classification: 'runner', failure: { step: 's1', reason: 'boom', dumpDir: null } });
+    expect(computeTotals([gap, bad]).byClassification).toMatchObject({ 'data-gap': 1, runner: 1 });
+    const text = renderSummary(buildReport(header, [gap, bad], null, [])).join('\n');
+    const [missing, failures] = [text.indexOf('## Missing data: guide steps to fix'), text.indexOf('## Failures')];
+    expect(missing).toBeGreaterThan(-1);
+    expect(failures).toBeGreaterThan(-1);
+    const gapSection = text.slice(missing, failures > missing ? failures : undefined);
+    expect(gapSection).toContain('Gap at s3: door-unopenable');
+    expect(gapSection).not.toContain('Bad');
+    const failSection = text.slice(failures, missing > failures ? missing : undefined);
+    expect(failSection).toContain('Bad [fail, runner]');
+    expect(failSection).not.toContain('Gap');
   });
 
   it('roundStats: null without repeat; a held round, a failed round and a pending round break the streak at the right place', () => {

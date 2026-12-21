@@ -46,9 +46,10 @@
  *   --no-walk-trace  do not stream the walker's console lines (`[walk] ...`) to stdout, no step heartbeat, and no partial console.txt on SIGTERM/SIGINT (default on; tools/playtest/walk-trace.ts).
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
- * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
+ * Exit: 0 at least one guide held (pass or wired) and none failed or data-gap | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
  *       batch aborted (server lost; the report is resumable) | 3 not the agent TEST build | 4 guides were selected and none held (all skipped: nothing
- *       was verified; summary.md opens with a warning) | 10 live preflight skip.
+ *       was verified; summary.md opens with a warning) | 5 no guide failed but at least one ended `data-gap` (the lever-door data names nothing that
+ *       opens a door the step needs: summary.md lists it under "Missing data: guide steps to fix", a finding on the guide step, not a walker defect) | 10 live preflight skip.
  * A guide is `pass` only when its plan is `full`; with any shortcut it is `wired`. See tools/playtest/report.ts for the report and classifications.
  */
 import { execFileSync } from 'node:child_process';
@@ -201,7 +202,7 @@ export const USAGE = [
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
   '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb] [--headed]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
-  'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
+  'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 5 data-gap (a guide step needs data the playbook lacks; none failed), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-setup', 'run-timeout-s', 'sessions', 'viewport', 'dist']);

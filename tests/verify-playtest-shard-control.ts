@@ -521,7 +521,7 @@ describe('runGate', () => {
   });
 
   it('the exit codes are the documented ones', () => {
-    expect(EXIT).toEqual({ PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 });
+    expect(EXIT).toEqual({ PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, DATA_GAP: 5, PREFLIGHT_SKIP: 10 });
   });
 });
 

@@ -12,8 +12,8 @@ import type { FightScene, LootPhases } from './fight.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import type { LeverPoint } from './lever-doors.ts';
 
-/** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
-export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
+/** DATA_GAP (5): no guide failed, but at least one ended `data-gap` (missing world data; fix the guide step). NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
+export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, DATA_GAP: 5, PREFLIGHT_SKIP: 10 } as const;
 
 /** What the page says it is (meta stamps from tools/lib/agent-build.ts and edition-html.mjs, and the runtime switch). */
 export interface BuildIdentity {

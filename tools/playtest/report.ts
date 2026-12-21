@@ -9,10 +9,11 @@
  *     totals: { guides, pass, wired, fail, skipped, flaky, ms, byClassification, travel?, pickups?, actErrorButDone?, dialogs? },
  *     aborted: { guide, reason } | null, pending: [ids not run] }
  *
- * `result`: pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
+ * `result`: data-gap (the world data lacks what the guide step needs: neither pass nor fail, see `Classification`) | pass (plan mode `full` and every assertion held) | wired (held, but the plan used a shortcut: the shard wrote an outcome the guide's
  * own mechanism was not exercised for) | fail | skipped (not run to a verdict: the server refused to track it, the plan has nothing to run, or a chain
  * stopped before it). `classification` says why it did not pass (null for pass and wired): setup | guide-data | content | runner | env | strict (a strict run only: the
- * failure reason starts with `skip:<verb>`, `fallback:<why>` or `notpresent`, see strict.ts).
+ * failure reason starts with `skip:<verb>`, `fallback:<why>` or `notpresent`, see strict.ts) | data-gap (the world data lacks something the guide step needs, e.g. `door-unopenable`:
+ * a finding on the guide step's instructions, not a walker or step defect; summary.md lists it under "Missing data: guide steps to fix", apart from "Failures").
  * An aborted batch lists the guide it was on in `aborted.guide`; that guide is NOT in `guides`, so `--resume` runs it again.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -22,9 +23,9 @@ import type { LootPhases } from './fight.ts';
 import { redactSecrets } from './runner-core.ts';
 import type { GuideTier } from './playbook.ts';
 
-export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped';
-export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env' | 'strict';
-export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env', 'strict'];
+export type GuideResult = 'pass' | 'wired' | 'fail' | 'skipped' | 'data-gap';
+export type Classification = 'setup' | 'guide-data' | 'content' | 'runner' | 'env' | 'strict' | 'data-gap';
+export const CLASSIFICATIONS: readonly Classification[] = ['setup', 'guide-data', 'content', 'runner', 'env', 'strict', 'data-gap'];
 
 export interface StampDiffEntry {
   name: string;
@@ -149,6 +150,8 @@ export interface Totals {
   wired: number;
   fail: number;
   skipped: number;
+  /** Guides that ended `data-gap`: a finding on the guide step, counted apart from `fail`. */
+  'data-gap': number;
   flaky: number;
   ms: number;
   byClassification: Record<Classification, number>;
@@ -193,7 +196,7 @@ export interface Report {
 export const recordKey = (id: string, repeat?: number): string => (repeat !== undefined && repeat > 1 ? `${id}#${repeat}` : id);
 
 export function computeTotals(guides: readonly GuideRecord[]): Totals {
-  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0, strict: 0 } };
+  const t: Totals = { guides: guides.length, pass: 0, wired: 0, fail: 0, skipped: 0, 'data-gap': 0, flaky: 0, ms: 0, byClassification: { setup: 0, 'guide-data': 0, content: 0, runner: 0, env: 0, strict: 0, 'data-gap': 0 } };
   for (const g of guides) {
     t[g.result]++;
     if (g.flaky) t.flaky++;
@@ -287,7 +290,7 @@ export function asciiEscape(s: string): string {
 
 /** The line at the top of summary.md and the console when guides were selected and none held. */
 export const NOTHING_HELD_WARNING = (t: Totals): string =>
-  `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
+  `WARNING: no guide held: ${t.fail} failed, ${t.skipped} skipped${t['data-gap'] > 0 ? `, ${t['data-gap']} data-gap` : ''}, 0 passed or wired. NOTHING WAS VERIFIED by this run (exit code 4 when only skips).`;
 
 /** The STRICT header's list of items setup gave, per guide; nothing when no guide's plan gave any. */
 function setupItemLines(guides: readonly GuideRecord[]): string[] {
@@ -313,7 +316,7 @@ function renderSummaryRaw(r: Report): string[] {
     ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}${s.level != null ? ` L${s.level}` : ''}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
-    `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}  flaky ${t.flaky}  (${sec(t.ms)})`,
+    `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}${t['data-gap'] > 0 ? `  data-gap ${t['data-gap']}` : ''}  flaky ${t.flaky}  (${sec(t.ms)})`,
   ];
   const rs = roundStats(r);
   if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
@@ -337,7 +340,12 @@ function renderSummaryRaw(r: Report): string[] {
     const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
     out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''}${g.setupItems && g.setupItems.length > 0 ? ` (setup gave ${g.setupItems.length} item${g.setupItems.length === 1 ? '' : 's'})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
   }
-  const failed = r.guides.filter((g) => g.failure !== null);
+  const gaps = r.guides.filter((g) => g.failure !== null && g.result === 'data-gap');
+  if (gaps.length > 0) {
+    out.push('', '## Missing data: guide steps to fix', '', 'Not walker or step defects: the lever-door data lacks what the guide step needs, so the step\'s instructions (or the data) are what to fix.', '');
+    for (const g of gaps) out.push(`- ${recordKey(g.id, g.repeat)} at ${g.failure!.step}: ${g.failure!.reason}`);
+  }
+  const failed = r.guides.filter((g) => g.failure !== null && g.result !== 'data-gap');
   if (failed.length > 0) {
     out.push('', '## Failures', '');
     for (const g of failed) {
