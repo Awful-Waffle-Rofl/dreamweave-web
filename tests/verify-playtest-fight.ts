@@ -9,7 +9,7 @@ import {
   corpseName, decideKit, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
-import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
+import { SenderUnavailable, ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 import { sceneOf } from '../tools/playtest/session.ts';
 
 const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
@@ -26,6 +26,9 @@ class World {
   sent: string[] = [];
   done = new Set<string>();
   inv = new Map<string, number>();
+  reloads: string[] = [];
+  onReload: (() => void) | null = null;
+  reloadReply: ShardResult = res('reload', 'OK');
   call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
     this.sent.push([verb, ...args].join(' '));
     const a = args.map(String);
@@ -33,6 +36,7 @@ class World {
       case 'reset': this.done.clear(); return res('reset', 'OK');
       case 'track': case 'goto': case 'navto': return res(verb, 'OK');
       case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
+      case 'reload': this.reloads.push(a.join(' ')); this.onReload?.(); return this.reloadReply;
       case 'snapshot': return res('snapshot', 'OK', null, { stamps: '' });
       case 'assert':
         if (a[0] === 'step') return res('assert-step', this.done.has(a[2]) === (a[3] === 'done') ? 'PASS' : 'FAIL');
@@ -1016,7 +1020,8 @@ describe('F23 review: a creature that is present is not absent, and the wait fol
 
 describe('F23 review: a server without the reload verb fails setup with a readable reason', () => {
   it('an ERR reply to `reload lb` is a setup failure that names --no-reload-lb and WaffleACE#2736 (the fake shard answers ERR badargs for a verb it does not know)', async () => {
-    const { agent, ports } = rig();
+    const { w, agent, ports } = rig();
+    w.reloadReply = res('reload', 'ERR', 'badargs');
     const plan = { ...planOf([fight(1)]), setup: [shard('reset quests G'), shard('reload lb 01E3'), shard('track G')] };
     const rec = await runPlan(plan, ports, { ...OPTS, retries: 0 });
     expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
@@ -1027,3 +1032,180 @@ describe('F23 review: a server without the reload verb fails setup with a readab
 });
 
 const G_RESP = 0x80009;
+
+describe('a kill target dead at its spawn: the landblock is reloaded before any respawn wait', () => {
+  const NEAR = { name: GOLEM_NAME, kind: 'monster' };
+  const row = (cell: string, x: number, respawnS?: number) => ({ cell, x, y: 10, z: 0, realm: 0, via: 'direct' as const, ...(respawnS === undefined ? {} : { respawnS }) });
+  const spawnsOf = (...rows: ReturnType<typeof row>[]): ExecOptions => ({ ...OPTS, spawns: { [String(GOLEM)]: rows } });
+  const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
+  /** A plan that walks to the baked spawn (landblock 01E2) and then fights; the creature is dead until `respawns` says the reload brings it back. */
+  const run = async (respawns: boolean, rows = [row('0x01E20010', 1, 480)], present = false) => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    (agent as unknown as Record<string, unknown>).walkToPoint = async () => ({ ok: true, text: 'arrived' });
+    let back = present;
+    agent.near = () => (back ? [NEAR] : []);
+    w.onReload = () => { if (respawns) { back = true; agent.targetFrom = w.now; agent.kills = [{ at: w.now + 5000, guid: G_RESP, drops: true }]; } };
+    const rec = await runPlan(planOf([shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }, fightLoot(3)]), ports, spawnsOf(...rows));
+    return { w, agent, rec };
+  };
+
+  it('absent, the reload brings it back: one reload of the spawn landblock, the fight goes on, no 480 s wait, and the note says it was respawned by landblock reload', async () => {
+    const { w, rec } = await run(true);
+    expect(w.reloads).toEqual(['lb 01E2']);
+    expect(notes(rec)).toMatch(/shard reload lb 01E2 => /);
+    expect(notes(rec)).toMatch(/Sparring Golem respawned by landblock reload/);
+    expect(notes(rec)).not.toMatch(/waiting up to/);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(w.now).toBeLessThan(120_000);
+  });
+
+  it('still absent after the reload: one reload only, then today\'s respawn wait', async () => {
+    const { w, rec } = await run(false);
+    expect(w.reloads).toEqual(['lb 01E2']);
+    expect(notes(rec)).toMatch(/still absent after the landblock reload: the respawn wait applies/);
+    expect(notes(rec)).toMatch(/waiting up to 480 s for a respawn/);
+  });
+
+  it('target present: no reload', async () => {
+    const { w, rec } = await run(true, [row('0x01E20010', 1, 480)], true);
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/is present but not engaged: no respawn wait/);
+  });
+
+  it('a refused reload (ERR) is noted, the look after a reload never runs (a look would leave an `after the landblock reload` note) and the respawn wait applies as before', async () => {
+    const { w, agent, ports } = rig();
+    w.reloadReply = res('reload', 'ERR', 'badargs');
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    (agent as unknown as Record<string, unknown>).walkToPoint = async () => ({ ok: true, text: 'arrived' });
+    agent.near = () => [];
+    const rec = await runPlan(planOf([shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }, fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(w.reloads).toEqual(['lb 01E2']);
+    expect(notes(rec)).toMatch(/reload lb 01E2 => .*ERR/);
+    expect(notes(rec)).not.toMatch(/after the landblock reload/);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('the server routed the body there (no walked spawn): the landblock the body stands in is reloaded', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0xD85D0021, x: 1, y: 10, z: 0 });
+    let back = false;
+    agent.near = () => (back ? [NEAR] : []);
+    w.onReload = () => { back = true; agent.targetFrom = w.now; agent.kills = [{ at: w.now + 5000, guid: G_RESP, drops: true }]; };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 480)));
+    expect(w.reloads).toEqual(['lb D85D']);
+    expect(notes(rec)).toMatch(/respawned by landblock reload/);
+    expect(notes(rec)).not.toMatch(/waiting up to/);
+  });
+
+  it('neither a walked spawn nor a readable body: no reload', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('after a kill of this step (an unlooted corpse of its own) the reload never runs: it would destroy the corpse a later fightLoot needs', async () => {
+    const { w, agent, ports } = rig();
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    (agent as unknown as Record<string, unknown>).walkToPoint = async () => ({ ok: true, text: 'arrived' });
+    agent.kills = [{ at: 4000, guid: 0x80031 }];
+    const sceneOf1 = agent.scene;
+    agent.scene = async () => { const sc = await sceneOf1(); return sc === null ? null : { ...sc, targetName: w.now < 5000 ? GOLEM_NAME : null }; };
+    agent.near = () => [];
+    const rec = await runPlan(planOf([shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }, fight(2)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('a guide of realm 1 never reloads (the verb reloads the base world only)', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...spawnsOf(row('0x01E20010', 1, 30)), guideRealm: () => 1 });
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).not.toMatch(/reload/);
+    const b = rig();
+    b.agent.targetFrom = null;
+    (b.agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    b.agent.near = () => [];
+    await runPlan(planOf([fightLoot(3)]), b.ports, { ...spawnsOf(row('0x01E20010', 1, 30)), guideRealm: () => 0 });
+    expect(b.w.reloads).toEqual(['lb 01E2']); // control: the same run in realm 0 reloads
+  });
+
+  it('guard A alone: a kill of this step whose corpse is already looted (empty) still blocks the reload', async () => {
+    const { w, agent, ports } = rig();
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.kills = [{ at: 4000, guid: 0x80041 }]; // no drop: looted empty, so no unlooted corpse is left
+    const sceneOf1 = agent.scene;
+    agent.scene = async () => { const sc = await sceneOf1(); return sc === null ? null : { ...sc, targetName: w.now < 5000 ? GOLEM_NAME : null }; };
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(agent.loots.map((l) => l.container)).toEqual([0x80041]);
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('guard B alone: fight then fightLoot, the fight\'s corpse is unlooted and out of sight, the loot step has made 0 kills: no reload', async () => {
+    const { w, agent, ports } = rig();
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.kills = [{ at: 4000, guid: 0x80051 }];
+    const sceneOf1 = agent.scene;
+    // The corpse leaves the scene after the fight step (so the loot step never loots it) and the creature is gone from the second step on.
+    agent.scene = async () => { const sc = await sceneOf1(); return sc === null ? null : { ...sc, corpses: w.now >= 14_000 ? [] : sc.corpses, targetName: w.now < 5000 ? GOLEM_NAME : null }; };
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fight(1), { kind: 'wait', ms: 10_000 }, fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(agent.loots).toEqual([]);
+    expect(w.reloads).toEqual([]);
+    expect(rec.steps[0].actions.join('\n')).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('an AbortBatch that is not "lost the server" (here: the sender went away) still propagates out of the reload', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const call = w.call;
+    w.call = async (verb, args = []) => { if (verb === 'reload') throw new SenderUnavailable('no chat sender'); return call(verb, args); };
+    await expect(runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)))).rejects.toThrow(/cannot send \/test lines: no chat sender/);
+  });
+
+  it('`--no-reload-lb` (respawnReload: false) turns this reload off as well: the respawn wait applies', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...spawnsOf(row('0x01E20010', 1, 30)), respawnReload: false });
+    expect(w.reloads).toEqual([]);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+  });
+
+  it('a server too busy to answer the ping after the reload is not "lost": the respawn wait applies', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    (agent as unknown as Record<string, unknown>).bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    agent.near = () => [];
+    const call = w.call;
+    let reloadTried = false;
+    w.call = async (verb, args = []) => {
+      if (verb === 'reload') { reloadTried = true; throw new ShardTimeout('reload', 30_000, []); }
+      if (verb === 'ping' && reloadTried) throw new ShardTimeout('ping', 5_000, []);
+      return call(verb, args);
+    };
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, spawnsOf(row('0x01E20010', 1, 30)));
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+    expect(rec.failure?.reason ?? '').not.toMatch(/lost the server/);
+  });
+
+  it('strict mode (OPTS.strict) lets the reload through in the play phase: no skip refusal', async () => {
+    const { w, rec } = await run(true);
+    expect(w.reloads).toHaveLength(1);
+    expect(notes(rec)).not.toMatch(/skip:/);
+  });
+});

@@ -22,7 +22,7 @@ describe('the verb table', () => {
     ['ping', 'observe'], ['assert step G s0 done', 'observe'], ['assert item 5 >=1', 'observe'], ['snapshot stamps', 'observe'], ['snapshot inv', 'observe'], ['locate item 12709', 'observe'],
     ['navto npc 12', 'route'], ['navto item 5', 'route'], ['navto step G s0', 'route'],
     ['reset quests G', 'setup'], ['reset inv', 'setup'], ['track G', 'setup'], ['give 5', 'setup'], ['give 5 3', 'setup'], ['stamp set Foo 1', 'setup'], ['stamp erase Foo', 'setup'], ['goto step G s0', 'setup'],
-    ['spawn 5', 'skip'], ['kill 5', 'skip'], ['regen item 5', 'skip'],
+    ['spawn 5', 'skip'], ['kill 5', 'skip'], ['regen item 5', 'skip'], ['reload lb 01E3', 'prep'],
   ] as const)('%s is %s', (line, cls) => {
     expect(classifyVerb(line).rule?.cls).toBe(cls);
   });
@@ -40,7 +40,7 @@ describe('the verb table', () => {
   });
 
   it('every rule has a class and only goto is limited to one use', () => {
-    expect(STRICT_VERBS.every((r) => ['observe', 'route', 'setup', 'skip'].includes(r.cls))).toBe(true);
+    expect(STRICT_VERBS.every((r) => ['observe', 'route', 'prep', 'setup', 'skip'].includes(r.cls))).toBe(true);
     expect(STRICT_VERBS.filter((r) => r.maxUses !== undefined).map((r) => [r.verb, r.maxUses])).toEqual([['goto', 1]]);
   });
 });
