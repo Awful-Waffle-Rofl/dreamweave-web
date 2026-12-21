@@ -24,11 +24,11 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, openSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_PORT, IDENTITY_FILE, SETTINGS_FILE, chooseMode, leaseArgs, leaseReadyJob, maskedUrl, onPath, parseCliArgs, parseExportLine, probeServer, settingsFromLease, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
+import { DEFAULT_PORT, IDENTITY_FILE, SETTINGS_FILE, chooseMode, leaseArgs, leaseReadyJob, listenerPid, maskedUrl, onPath, parseCliArgs, parseExportLine, probeServer, settingsFromLease, treeVerdict, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
@@ -62,8 +62,21 @@ async function anyAnswer(port: number): Promise<boolean> {
   try { return (await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
 
-const identitySource = readFileSync(join(REPO, IDENTITY_FILE), 'utf8');
-const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), identitySource);
+/** The working directory of the process listening on `port` (Linux/WSL), resolved; null when it cannot be read. */
+function listenerCwd(port: number): string | null {
+  if (process.platform !== 'linux') return null;
+  const r = spawnSync('ss', ['-ltnpH', `sport = :${port}`], { encoding: 'utf8' });
+  const pid = r.status === 0 ? listenerPid(r.stdout) : null;
+  if (pid === null) return null;
+  try { return realpathSync(`/proc/${pid}/cwd`); } catch { return null; }
+}
+
+const probe = async (port: number) => {
+  let source: string;
+  try { source = readFileSync(join(REPO, IDENTITY_FILE), 'utf8'); } catch { return fail(66, `test-play: cannot read ${IDENTITY_FILE} in this tree`); }
+  const content = await probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), source);
+  return treeVerdict(content, content === 'ours' ? listenerCwd(port) : null, realpathSync(REPO));
+};
 
 interface Lease { child: ChildProcess; job: string; alive: boolean }
 

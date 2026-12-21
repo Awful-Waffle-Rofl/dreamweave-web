@@ -124,6 +124,23 @@ export const IDENTITY_FILE = 'packages/renderer/src/launcher/urlLogin.ts';
 export const IDENTITY_URL = '/src/launcher/urlLogin.ts?raw';
 
 export type ServerProbe = 'ours' | 'other' | 'down';
+
+/** The listener's pid from `ss -ltnpH 'sport = :<port>'` output (`users:(("node",pid=24573,fd=24))`), or null. */
+export function listenerPid(ssOutput: string): number | null {
+  const m = /pid=(\d+)/.exec(ssOutput);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The content check proves the code, not the tree: once a change merges, every checkout serves the same urlLogin.ts, so main's
+ * Vite would pass for a worktree. Where the listener's working directory can be read (Linux/WSL: ss + /proc), it must be this
+ * tree too. `listenerCwd` null = unknown (other platforms): the content check alone decides.
+ */
+export function treeVerdict(content: ServerProbe, listenerCwd: string | null, repoRoot: string): ServerProbe {
+  if (content !== 'ours' || listenerCwd === null) return content;
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm(listenerCwd) === norm(repoRoot) ? 'ours' : 'other';
+}
 type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>;
 
 /**
@@ -250,20 +267,19 @@ export function leaseReadyJob(line: string): string | null {
   return /^# sim lease (\S+) ready\b/.exec(line.trim())?.[1] ?? null;
 }
 
-/**
- * Settings from a lease's variables: AC_ACCOUNT, AC_PASSWORD, AC_BRIDGE and AC_DW_FILES_DIR (as `datDir`). The pool has no
- * character names, so `character` is the caller's (null = the client enters the last-used or first one). Never names a value in an error.
- */
 /** The pool account the sim config keeps without a password; its password is the client's dev default (DEV_DEFAULT_PASSWORD). */
 export const PASSWORDLESS_POOL_ACCOUNT = 'testacjs';
 
+/**
+ * Settings from a lease's variables: AC_ACCOUNT, AC_PASSWORD, AC_BRIDGE and AC_DW_FILES_DIR (as `datDir`). The pool has no
+ * character names, so `character` is the caller's (null = the client enters the last-used or first one). Never names a value in an error.
+ * Only PASSWORDLESS_POOL_ACCOUNT may come without a password: the URL then carries no password= and the client uses its default.
+ */
+
 export function settingsFromLease(vars: Readonly<Record<string, string>>, character: string | null, port: number): TestPlaySettings {
   const account = vars.AC_ACCOUNT?.trim();
-  // A pool account with no password in the sim config (testacjs) gets none: the URL then carries no password= and the
-  // client uses its dev default (DEV_DEFAULT_PASSWORD, launcher/urlLogin.ts), which is that account's password.
   if (!account) throw new Error('test-play: the lease granted no AC_ACCOUNT');
   const password = vars.AC_PASSWORD ?? '';
-  // Only the dev-default account may come without one: any other account's login would fail with the default.
-  if (!password && account.toLowerCase() !== PASSWORDLESS_POOL_ACCOUNT) throw new Error(`test-play: the lease granted ${account} with no AC_PASSWORD (does the sim config give this account a password?)`);
+  if (!password && account !== PASSWORDLESS_POOL_ACCOUNT) throw new Error(`test-play: the lease granted ${account} with no AC_PASSWORD (does the sim config give this account a password?)`);
   return { account, password, character, bridge: vars.AC_BRIDGE?.trim() || DEFAULT_BRIDGE, datDir: vars.AC_DW_FILES_DIR?.trim() || null, port };
 }

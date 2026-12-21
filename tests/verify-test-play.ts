@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
 import { chooseMode, leaseArgs, leaseReadyJob, onPath, parseCliArgs, parseExportLine, settingsFromLease } from '../tools/lib/test-play.ts';
-import { DEFAULT_BRIDGE, IDENTITY_URL, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
+import { DEFAULT_BRIDGE, IDENTITY_URL, listenerPid, probeServer, treeVerdict, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
 import { resolveUrlLogin } from '@ac/renderer/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '@ac/renderer/config/urlOverrides.js';
 
@@ -154,6 +154,19 @@ describe('probeServer (is the listener this tree?)', () => {
 
   it('nothing listening: down', async () => {
     expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); }, SRC)).toBe('down');
+  });
+
+  it('treeVerdict: identical file served from ANOTHER tree (main after merge) is other; same tree ours; unknown cwd keeps the content verdict', () => {
+    expect(treeVerdict('ours', '/home/u/repo', '/home/u/repo/.claude/worktrees/wt')).toBe('other');
+    expect(treeVerdict('ours', '/home/u/repo/.claude/worktrees/wt/', '/home/u/repo/.claude/worktrees/wt')).toBe('ours');
+    expect(treeVerdict('ours', null, '/r')).toBe('ours');
+    expect(treeVerdict('other', '/r', '/r')).toBe('other');
+    expect(treeVerdict('down', null, '/r')).toBe('down');
+  });
+
+  it('listenerPid reads the pid from ss -ltnpH output', () => {
+    expect(listenerPid('LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=24573,fd=24))')).toBe(24573);
+    expect(listenerPid('')).toBeNull();
   });
 });
 
