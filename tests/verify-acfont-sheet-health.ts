@@ -253,7 +253,7 @@ describe('LayoutRenderer — labels drawn while the font is missing or blank are
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const paint = (lr: any, el: HTMLElement, text: string): void => lr['renderTextInto'](el, text, '#ffffff', null);
 
-  it('a label painted while the sheet is blank takes the fallback; the heal repaints it with glyphs', () => {
+  it('a label painted while the sheet is blank takes the fallback; the heal repaints it with glyphs', async () => {
     const font = new ACFontRenderer(testFont());
     backing.broken = true;
     font.initSpritesheet(32, 16, sheetPixels());
@@ -265,7 +265,8 @@ describe('LayoutRenderer — labels drawn while the font is missing or blank are
     expect(drawn(health)?.tagName).toBe('SPAN');
     expect(drawn(title)?.tagName).toBe('SPAN');
     backing.broken = false;
-    expect(font.isReady).toBe(true);             // any later use rebuilds → heal → repaintAllLabels
+    expect(font.isReady).toBe(true);             // any later use rebuilds → heal → repaintAllLabels (queued for the end of the task)
+    await Promise.resolve();
     for (const el of [health, title]) {
       const c = drawn(el) as HTMLCanvasElement;
       expect(c.tagName).toBe('CANVAS');

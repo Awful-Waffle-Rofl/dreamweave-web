@@ -13,18 +13,20 @@
  *  - A canvas this renderer produced is remembered (weakly) with a replay of the call that made it. When the
  *    device pixel ratio changes, or the bundled faces finish loading, every still-attached canvas is drawn again
  *    IN PLACE (same element), and the onHeal listeners fire so label and chat paths repaint.
- *  - Until the faces have loaded, or for a font with no known family, text takes the bitmap path unchanged.
+ *  - Until the faces have loaded, for a font with no known family, or when the player's text setting asks for the
+ *    bitmap (Classic, or Auto at ratio 1: textMode.ts), text takes the bitmap path unchanged. A change of that
+ *    setting redraws the remembered canvases in place, either way, and fires onHeal.
  *
- * Nothing constructs this yet: makeFontRenderer.ts is the factory a later change calls.
+ * makeFontRenderer.ts is the factory the game builds its font renderers through.
  */
 import type { ACFont } from '@ac/dat-parser/file-types/ACFont.js';
 import { ACFontRenderer, type TextLayout, type WrappedRun, type WrappedRunsLayout } from '../../../ui/ACFontRenderer.js';
-import { DW_CSS_H, DW_CSS_W } from './canvasCss.js';
+import { DW_CSS_H, DW_CSS_W, DW_PIX, DW_VTEXT } from './canvasCss.js';
 import { browserVectorTextEnv, type VectorTextEnv } from './env.js';
 import { FAMILY_CSS_STACK, familyForFont, type VectorFamily } from './faces.js';
+import { textModeStore, type TextModeSource } from './textMode.js';
 
-/** Marks a canvas this renderer sized to devicePixelRatio (`data-dw-vtext`). */
-export const DW_VTEXT = 'dwVtext';
+export { DW_VTEXT };
 
 /**
  * The text the font size is calibrated on: every letter of both cases and the digits, once each, no spaces
@@ -105,25 +107,40 @@ export class VectorFontRenderer extends ACFontRenderer {
   private readonly replays = new WeakMap<HTMLCanvasElement, Replay>();
   private sweepAt = 64;
   private readonly unwatch: Array<() => void> = [];
+  private readonly mode: TextModeSource;
+  /** The canvases last drawn were vector ones: a change that ends the plan still has them to redraw as bitmap. */
+  private vectorDrawn = false;
 
-  constructor(font: ACFont, env: VectorTextEnv = browserVectorTextEnv()) {
+  constructor(font: ACFont, env: VectorTextEnv = browserVectorTextEnv(), mode: TextModeSource = textModeStore()) {
     super(font);
     this.dat = font;
     this.env = env;
+    this.mode = mode;
     this.family = familyForFont(font.id, font);
     if (this.family) {
       // Weak, so a renderer nobody holds can go; the env (one per page) outlives every renderer.
       const self = new WeakRef(this);
-      const offs: Array<() => void> = [];
+      const offs = this.unwatch;
       const guard = (run: (r: VectorFontRenderer) => void) => (): void => {
         const r = self.deref();
         if (r) run(r); else for (const off of offs) off();
       };
       // With no plan (faces not settled, or a calibration that failed) every canvas is a bitmap one: nothing to redraw.
-      const redrawIfVector = (r: VectorFontRenderer): void => { if (r.plan()) r.redrawAll(); };
-      offs.push(env.watchDpr(guard(redrawIfVector)));
-      offs.push(env.watchFaces(guard(redrawIfVector)));
-      this.unwatch.push(...offs);
+      // The one exception is the setting taking vector text away (Classic, or Auto back at ratio 1): the vector canvases
+      // it leaves behind are drawn again from the bitmap.
+      const redrawIfChanged = (r: VectorFontRenderer): void => {
+        if (r.plan() || (r.vectorDrawn && !mode.vectorWanted(env.dpr()))) r.redrawAll();
+      };
+      // The bundled faces are fetched only once the setting wants vector text (Classic never downloads them).
+      let facesWatched = false;
+      const watchFacesIfWanted = (): void => {
+        if (facesWatched || !mode.vectorWanted(env.dpr())) return;
+        facesWatched = true;
+        offs.push(env.watchFaces(guard(redrawIfChanged)));
+      };
+      offs.push(env.watchDpr(guard((r) => { watchFacesIfWanted(); redrawIfChanged(r); })));
+      offs.push(mode.watch(guard((r) => { watchFacesIfWanted(); redrawIfChanged(r); })));
+      watchFacesIfWanted();
     }
   }
 
@@ -145,6 +162,7 @@ export class VectorFontRenderer extends ACFontRenderer {
    * face that lands after the wait gave up on it (a new epoch) makes the old measure stale, so it is made again.
    */
   private plan(): Plan | null {
+    if (!this.family || !this.mode.vectorWanted(this.env.dpr())) return null;
     const epoch = this.env.facesEpoch();
     if (epoch !== this.planEpoch) {
       this.planEpoch = epoch;
@@ -152,7 +170,7 @@ export class VectorFontRenderer extends ACFontRenderer {
       this.planTried = false;
     }
     if (this.plan_) return this.plan_;
-    if (!this.family || this.planTried || !this.env.facesReady()) return null;
+    if (this.planTried || !this.env.facesReady()) return null;
     this.planTried = true;
     const stack = FAMILY_CSS_STACK[this.family];
     let dat = 0;
@@ -204,6 +222,7 @@ export class VectorFontRenderer extends ACFontRenderer {
       delete reuse.dataset[DW_CSS_W];
       delete reuse.dataset[DW_CSS_H];
       delete reuse.dataset[DW_VTEXT];
+      if (reuse.dataset[DW_PIX] === '1') reuse.style.imageRendering = 'pixelated';
       return reuse;
     }
     const canvas = reuse ?? this.env.createCanvas();
@@ -213,6 +232,8 @@ export class VectorFontRenderer extends ACFontRenderer {
     canvas.dataset[DW_CSS_W] = String(cw);
     canvas.dataset[DW_CSS_H] = String(ch);
     canvas.dataset[DW_VTEXT] = '1';
+    this.vectorDrawn = true;
+    if (canvas.dataset[DW_PIX] === '1') canvas.style.imageRendering = 'auto';
     canvas.style.width = `${cw}px`;
     canvas.style.height = `${ch}px`;
     canvas.getContext('2d')?.setTransform(bw / cw, 0, 0, bh / ch, 0, 0);
@@ -345,6 +366,7 @@ export class VectorFontRenderer extends ACFontRenderer {
         this.reuse = null;
       }
     }
+    this.vectorDrawn = this.plan() !== null;
     this.fireHeal();
   }
 }

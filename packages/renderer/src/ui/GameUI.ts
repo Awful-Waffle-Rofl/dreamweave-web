@@ -62,8 +62,11 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
-import { textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vectorUiTextAvailable } from '../dreamweave/edition.js';
+import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
+import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
+import { disposeFontRenderer, makeFontRenderer, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -4413,7 +4416,7 @@ export class GameUI {
       if (fontData) {
         const font = ACFont.read(new DatReader(fontData));
         const previous = this.fontRenderer;
-        this.fontRenderer = new ACFontRenderer(font);
+        this.fontRenderer = makeFontRenderer(font);
 
         // Load the font spritesheet texture
         if (this.uiTextureManager && font.foregroundSurfaceDataId) {
@@ -4449,6 +4452,8 @@ export class GameUI {
       for (const log of this.chatLogElements()) this.refontChatLog(log);
     }
     this.watchChatFontHeal(renderer);
+    // The replaced renderer is no longer used: a vector one stops listening for ratio and setting changes at once.
+    if (previous && previous !== renderer) disposeFontRenderer(previous);
   }
 
   private chatHealWatched = new WeakSet<ACFontRenderer>();
@@ -5907,7 +5912,7 @@ export class GameUI {
     let el: HTMLElement;
     if (fontRenderer?.isReady) {
       const canvas = fontRenderer.renderWrappedRunsToCanvas(colored, maxWidth, 1, outline);
-      canvas.style.imageRendering = 'pixelated';
+      applyTextImageRendering(canvas);
       const cssSize = textCanvasCssSize(canvas);
       canvas.style.width = `${cssSize.width}px`;
       canvas.style.height = `${cssSize.height}px`;
@@ -5994,6 +5999,7 @@ export class GameUI {
     const run = isDreamWeave() && renderer?.isReady && el.tagName === 'CANVAS'
       ? wrapChatRun(el, {
         text, scale, wrapWidth: maxWidth, metrics: renderer, name: nameRange,
+        fontFamily: selectionFontFamily(renderer),
         onName: (name, from) => this.startTellFromLog(name, from),
       })
       : el;
@@ -6029,7 +6035,7 @@ export class GameUI {
           ? fontRenderer.renderWrappedTextToCanvas(text, maxWidth, color ?? AC_COLORS.goldLight, scale, outlineColor, hJustify)
           : fontRenderer.renderTextToCanvas(text, color ?? AC_COLORS.goldLight, scale, outlineColor);
       }
-      canvas.style.imageRendering = 'pixelated';
+      applyTextImageRendering(canvas);
       const cssSize = textCanvasCssSize(canvas);
       canvas.style.width = `${cssSize.width}px`;
       canvas.style.height = `${cssSize.height}px`;
@@ -6187,7 +6193,7 @@ export class GameUI {
       const data = uiDb.getFileData(did);
       if (!data) return null;
       const font = ACFont.read(new DatReader(data));
-      const renderer = new ACFontRenderer(font);
+      const renderer = makeFontRenderer(font);
       if (uiTm && font.foregroundSurfaceDataId) {
         const rgba = uiTm.getIconRGBA(font.foregroundSurfaceDataId);
         if (rgba) renderer.initSpritesheet(rgba.width, rgba.height, rgba.data);
@@ -32251,6 +32257,8 @@ export class GameUI {
             this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
           }, 'screenBrightness');
         this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+        // Sharp text (DreamWeave): Sharp / Classic / Auto. The renderers read the store themselves and redraw in place.
+        if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
         const gfxGap = document.createElement('div');
         gfxGap.className = 'options-gap';
         Object.assign(gfxGap.style, { height: '8px', width: '100%', flexShrink: '0' });
