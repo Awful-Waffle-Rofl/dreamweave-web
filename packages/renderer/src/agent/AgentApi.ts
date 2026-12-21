@@ -10131,6 +10131,10 @@ export class AgentApi {
   static readonly GEO_LEG_TOL_M = 0.15;
   /** Times one leg end is taken as reached on the probe's word alone (the stepped walk refused it) before a refusal counts: a bound on a body that cannot walk it. */
   static readonly GEO_ACCEPTS_MAX = 2;
+  /** On a refused geo leg the objects the client holds within this (m) of the probe's stop point are traced (what stands there that the map data does not show). */
+  static readonly GEO_REFUSAL_OBJECTS_M = 3;
+  /** At most this many of them are listed (nearest first). */
+  static readonly GEO_REFUSAL_OBJECTS_MAX = 8;
   private geoShadowOf: GeoShadow | null = null;
   /** The geometry (cache) the shadow and the geo-route tier share: one per api, built on first use from the host's cache-only graphs. */
   private geoOwner(): GeoShadow {
@@ -12345,6 +12349,23 @@ export class AgentApi {
       return true;
     };
     const planLegs = (): void => { planLegsInner(); shadowPlan(); };
+    // What the client holds within GEO_REFUSAL_OBJECTS_M of a refused leg's stop point, for the trace: name, wcid, object type, door state, distance and collision reach.
+    const objectsAt = (at: { x: number; y: number }): string => {
+      const r = AgentApi.GEO_REFUSAL_OBJECTS_M;
+      const near = this.nearby(DOOR_SCAN_M, undefined, undefined, undefined, true)
+        .map((o) => ({ o, p: this.objectPoint(o) }))
+        .filter((e): e is { o: AgentObject; p: { x: number; y: number; z: number } } => !!e.p && Math.hypot(e.p.x - at.x, e.p.y - at.y) <= r)
+        .map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.y - at.y) }))
+        .sort((a, b) => a.d - b.d);
+      if (!near.length) return `no object the client holds within ${r} m of it`;
+      const list = near.slice(0, AgentApi.GEO_REFUSAL_OBJECTS_MAX).map(({ o, d }) => {
+        const h = this.host.object(o.guid);
+        const reach = this.host.objectReach?.(o.guid);
+        const door = o.kind === 'door' ? `, door ${o.open || isOpenNow(o.guid) ? 'open' : o.notByHand ? 'locked (lever)' : 'closed'}` : '';
+        return `${o.name} #${o.guid.toString(16)} (wcid ${o.wcid ?? h?.wcid ?? 'unknown'}, type 0x${(h?.itemType ?? 0).toString(16)}, ${o.kind}${door}, ${d.toFixed(1)} m${reach !== undefined ? `, reach ${reach.toFixed(1)} m` : ''})`;
+      });
+      return `${near.length} object(s) within ${r} m of it: ${list.join('; ')}`;
+    };
     const planLegsInner = (): void => {
       refreshTargetReach();
       legs = [];
@@ -12438,6 +12459,7 @@ export class AgentApi {
             return;
           }
         }
+        if (stop) this.trace(`walk: geo leg of ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) stops at (${stop.x.toFixed(1)}, ${stop.y.toFixed(1)}); ${objectsAt(stop)}`);
         // A shut door the probe stops at (a server door the map data does not show, in an arch or a gate): opened as a player does, then the same leg walked on. Not a
         // disk and a new route round a door that opens, and not the grid ladder's minutes of searching for a way round it. A door only a lever opens is not looked for here
         // (runDoorAhead leaves it out): that leg is repaired below, the route asked round it.

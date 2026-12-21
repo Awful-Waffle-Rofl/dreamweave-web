@@ -564,3 +564,36 @@ describe('a closed door the geo leg runs into', () => {
     expect(o.lines.some((l) => /walk leg blocked straight; searching/.test(l))).toBe(true);
   });
 });
+
+describe('a refused geo leg traces what the client holds at the stop point', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('names a nearby object with its wcid, type, kind, distance and reach, and leaves out one 3 m or more away', async () => {
+    const o = await walk({
+      ...TREE, stub: straightStub(true),
+      setup: (host) => {
+        host.add({ guid: 0x80001234, name: 'Old Stump', wcid: 1234, itemType: 0x80, objectDescFlags: 0, x: 80.5, y: 38.6 });
+        host.add({ guid: 0x80001235, name: 'Far Cairn', wcid: 99, itemType: 0x80, objectDescFlags: 0, x: 80, y: 30 });
+        host.objectReach = (g) => (g === 0x80001234 ? 0.9 : 0);
+      },
+    });
+    const line = o.lines.find((l) => /walk: geo leg of [\d.]+ m to \(\d+\.\d, \d+\.\d\) stops at \(\d+\.\d, \d+\.\d\); /.test(l));
+    expect(line, o.lines.join('\n')).toBeDefined();
+    expect(line).toMatch(/1 object\(s\) within 3 m of it: Old Stump #80001234 \(wcid 1234, type 0x80, \w+, \d\.\d m, reach 0\.9 m\)/);
+    expect(line).not.toMatch(/Far Cairn/);
+  });
+
+  it('says so when nothing is held there', async () => {
+    const o = await walk({ ...TREE, stub: straightStub(true) });
+    expect(o.lines.some((l) => /stops at \(\d+\.\d, \d+\.\d\); no object the client holds within 3 m of it/.test(l)), o.lines.join('\n')).toBe(true);
+  });
+
+  it('a door there is listed as a door with its state', async () => {
+    const o = await walk({
+      wall: (x, y) => Math.abs(y - 40) < 0.4 && Math.abs(x - 80) < 1.5, walls: [], start: { x: 80, y: 20 }, goal: { x: 80, y: 60 }, stub: straightStub(true), maxTicks: 40,
+      setup: (host) => { host.add({ guid: 0x7860bbbb, name: 'Door', wcid: 5, objectDescFlags: 0x1000, physicsState: 0, useability: USEABLE_NO, x: 80, y: 40 }); },
+    });
+    expect(o.lines.some((l) => /stops at \(\d+\.\d, \d+\.\d\); 1 object\(s\) within 3 m of it: Door #7860bbbb \(wcid 5, type 0x0, door, door locked \(lever\), \d\.\d m/.test(l)), o.lines.join('\n')).toBe(true);
+  });
+});
