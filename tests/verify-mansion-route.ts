@@ -114,6 +114,8 @@ describe('C: a leg whose first search finds no way in is followed at once by the
   let api: AgentApi;
   let trace: string[];
   let clock: number;
+  /** What a point costs the search's own clock (ms): 6 as the live walker spent, 1 on a fast machine. */
+  let perPoint = 6;
   const real = PathSearch.prototype.step;
   const GOAL = 0x8000004b, GOAL_ROOM = 0xa9b40120;
   /** The doorway the first route aims at, in an enclosure no walk gets into; the other one is open. */
@@ -145,11 +147,12 @@ describe('C: a leg whose first search finds no way in is followed at once by the
     api = new AgentApi(host);
     trace = [];
     clock = 0;
+    perPoint = 6;
     vi.spyOn(console, 'log').mockImplementation((m: unknown) => { trace.push(`${host.t} ${String(m)}`); });
     // Each point costs 6 ms of the search's own clock, as it did live (5.7-6.9 ms), so a frame's few ms of search spends 1-4 points.
     PathSearch.prototype.step = function (this: PathSearch, budgetMs?: number): ReturnType<PathSearch['step']> {
       let c = 0;
-      return real.call(this, budgetMs, () => (c += 6));
+      return real.call(this, budgetMs, () => (c += perPoint));
     };
   });
   afterEach(() => { PathSearch.prototype.step = real; vi.restoreAllMocks(); vi.useRealTimers(); });
@@ -174,6 +177,21 @@ describe('C: a leg whose first search finds no way in is followed at once by the
     expect(r!.at).toBeLessThan(AgentApi.LEG_SEARCH_WALL_MS + 3000);
     // The new route's doorway is the open one: the body goes on to it.
     expect(Math.hypot(host.me.x - OPEN.x, host.me.y - OPEN.y)).toBeLessThan(Math.hypot(80 - OPEN.x, 20 - OPEN.y));
+  });
+
+  it('on a fast machine (1 ms a point) the point cap cuts the search before the wall does, and the walk is routed round at once', () => {
+    perPoint = 1;
+    setupWalk(true);
+    void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 120_000 });
+    advance(30_000);
+    const r = roundIt();
+    expect(r, trace.join('\n')).toBeDefined();
+    const searched = /walk search none after (\d+) points in ([\d.]+) s/.exec(trace.join('\n'));
+    process.stdout.write(`[mansion C] fake walk, 1 ms a point: routed round the doorway ${(r!.at / 1000).toFixed(1)} s in, search ${searched ? `${searched[1]} points in ${searched[2]} s` : '?'}\n`);
+    expect(searched, trace.join('\n')).not.toBeNull();
+    expect(Number(searched![1])).toBe(AgentApi.LEG_SEARCH_POINTS + 1);
+    expect(Number(searched![2]) * 1000).toBeLessThan(AgentApi.LEG_SEARCH_WALL_MS);
+    expect(r!.at).toBeLessThan(AgentApi.LEG_SEARCH_WALL_MS);
   });
 
   it('control: with no wall the first doorway is reached by its own leg, with no search cut and no routing round', () => {

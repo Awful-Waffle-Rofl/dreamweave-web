@@ -13791,6 +13791,9 @@ export class AgentApi {
           this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? (legCapped ? ' (the most a leg\'s first search stands)' : ' (the most one rung of the ladder stands)') : ''}`);
         }
         if (!r) return idle('search');
+        // A leg search that stopped at its point cap met no edge of its box and is not closed in: it is "boxed" (a wider box can still find more), as the
+        // cut at a rung's wall is, so the ladder goes on to the wider search as it did when the box's own 4,000 points ran out.
+        if (legCapped && r.status === 'none' && !r.boxed && !r.enclosed) r = { ...r, boxed: true };
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
         if (fresh && r.status === 'none' && searchWorld() === timedWorld) {
           const k = `${sr.signature}|${timedWorld}`;
