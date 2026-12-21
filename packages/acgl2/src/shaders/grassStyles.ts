@@ -25,6 +25,7 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
+import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { COMP, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
 
 /** The float slots of `uniform vec4 u_gS[4]` (slot = 4 * vec4 index + component): GrassPass writes by this table and the shader reads by it. */
@@ -79,7 +80,8 @@ vec3 colorJitter(vec3 base, uint h, float jit) {
 }
 `;
 
-const HEADER_VS = `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
+/** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS). Without it the text is what it was before the receiver existed. */
+const headerVs = (receive: boolean): string => `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];
 };
@@ -87,7 +89,7 @@ uniform ivec4 u_gI;
 uniform ivec4 u_gW;
 uniform vec4 u_g[4];
 uniform vec4 u_gS[4];
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}${toneFunction()}`;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}${toneFunction()}`;
 
 const EMIT_NOTHING = `// A point that draws nothing: a position outside the clip volume (every vertex of the instance is the same point, so no triangle survives clipping).
 void emitNothing() {
@@ -137,8 +139,8 @@ ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
 
 // ---- grassBlade -----------------------------------------------------------------------------------------------------------------------------------------------------------
 
-export function grassBladeVertex(): string {
-  return `${HEADER_VS}out vec3 v_col;
+export function grassBladeVertex(receive = false): string {
+  return `${headerVs(receive)}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -184,7 +186,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
   // Rounded normal: tilted along the facing by the blade's bend, then across the width (left edge faces left, right edge right, the middle none), so the strip lights like a half cylinder.
   vec3 nCurve = normalize(nrm + vec3(bendDir.x, 0.0, bendDir.y) * 0.45);
   vec3 nRound = normalize(nCurve + vec3(right.x, 0.0, right.y) * (sideSign * 0.75 * (1.0 - t)));
-  v_light = vertexLight(nRound);
+  v_light = ${receive ? `grassShadowLight(vertexLight(nRound), nRound, grassShadowVis(vec3(rel.x, gy - ${gu(GRASS_U.camY)}, rel.y), nrm))` : 'vertexLight(nRound)'};
   v_rel = pos;
   v_t = t;
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
@@ -232,8 +234,8 @@ ${RESOLVE_ALPHA}  }
 
 // ---- grassCard -------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-export function grassCardVertex(): string {
-  return `${HEADER_VS}out vec3 v_col;
+export function grassCardVertex(receive = false): string {
+  return `${headerVs(receive)}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -257,7 +259,8 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
-  v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up
+  ${receive ? `vec3 nCard = normalize(nrm + vec3(0.0, 0.7, 0.0)); // a card is not a slab: light it from the ground's side, tilted up
+  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVis(vec3(rel.x, gy - ${gu(GRASS_U.camY)}, rel.y), nrm));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
   v_rel = pos;
   v_uv = vec2(uu, vv);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
@@ -304,8 +307,8 @@ ${RESOLVE_ALPHA}  vec3 col = v_col * shade * (0.85 + 0.3 * tone) * vec3(1.0, 1.0
 
 // ---- grassShell ------------------------------------------------------------------------------------------------------------------------------------------------------------
 
-export function grassShellVertex(): string {
-  return `${HEADER_VS}out vec3 v_col;
+export function grassShellVertex(receive = false): string {
+  return `${headerVs(receive)}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -339,7 +342,8 @@ ${WINDOW_READ}  float densC = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
-  v_light = vertexLight(normalize(vec3(-slope.x, 1.0, -slope.y)));
+  ${receive ? `vec3 nShell = normalize(vec3(-slope.x, 1.0, -slope.y));
+  v_light = grassShadowLight(vertexLight(nShell), nShell, grassShadowVis(vec3(p.x, gy - ${gu(GRASS_U.camY)}, p.y), nShell));` : `v_light = vertexLight(normalize(vec3(-slope.x, 1.0, -slope.y)));`}
   v_rel = pos;
   v_loc = frp * ${f(GRASS_CELL_M)};
   v_cell = u_gW.xy + cc;

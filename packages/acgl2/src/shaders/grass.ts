@@ -28,11 +28,13 @@
  *
  * Edge: the last `fadeFraction` of the radius dithers out with V4's `bayer8` (a flat per-blade fade, `v_fade`). Lighting and fog are the `land` program's: `vertexLight` (hdr ceiling, hemisphere
  * tint) with the terrain triangle's normal, `vertexFog`, `retailColorCeil` and the haze fog colour, so a blade matches the ground at noon and at dusk. The colour is a per-terrain-type tint
- * darkened toward the root. No shadow receive (PoC). The pipeline is opaque: depth test and write, no cull, no blend.
+ * darkened toward the root. Sun shadows (`receive`, GrassInput.receiveShadow): ONE tap of the shadow map at the blade's root in the vertex stage (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS), applied to the whole blade's
+ * light the way the `land` fragment applies it, so a blade in shade matches the shadowed ground; compiled out (the source is byte-identical to the one before this) when the frame does not ask. The pipeline is opaque: depth test and write, no cull, no blend.
  */
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
+import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
@@ -132,14 +134,15 @@ ${lines.join('\n')}
 `;
 }
 
-export function grassVertex(): string {
+/** `receive`: the shadow-receiving variant (one root tap, see the header); false is the program as it was before the receiver existed. */
+export function grassVertex(receive = false): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];
 };
 uniform ivec4 u_gI;
 uniform vec4 u_g[4];
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}out vec3 v_col;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -197,7 +200,7 @@ void main() {
   pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
-  v_light = vertexLight(nrm);
+  v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(rel.x, gy - ' + gu(GRASS_U.camY) + ', rel.y), nrm))' : 'vertexLight(nrm)'};
   v_rel = pos;
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);

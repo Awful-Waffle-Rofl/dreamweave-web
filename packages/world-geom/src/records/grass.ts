@@ -9,9 +9,11 @@ export interface GrassRecord {
   eligible: boolean;
   /** The `grass` effect is in force this frame (an override: no preset has it yet). */
   effect: boolean;
+  /** The `shadows` effect is in force this frame (High): the grass then receives the sun shadow (GrassInput.receiveShadow) unless the `?acgl2grassshadow` knob says otherwise. */
+  shadows: boolean;
 }
 
-export function createGrassRecord(): GrassRecord { return { eligible: false, effect: false }; }
+export function createGrassRecord(): GrassRecord { return { eligible: false, effect: false, shadows: false }; }
 
 /** The shared record the grass hook writes and the host's grass source reads. */
 export const grassRecord: GrassRecord = createGrassRecord();

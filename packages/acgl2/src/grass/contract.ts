@@ -83,6 +83,13 @@ export interface GrassInput {
    * and compiles only the program(s) it draws with (`grassProgramsNeeded`; a look change compiles the missing ones once); 0 draws today's blades. The host fills the tunables above from the style's table entry (`grassInputForStyle`).
    */
   style?: number | undefined;
+  /**
+   * Receive the sun shadow (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): the grass programs are compiled WITH one shadow-map tap at each blade's root (the whole blade takes that factor), and the draw
+   * runs inside the shadow pass's receiver span. Absent or false: the programs are compiled WITHOUT it (the source is what it was before the receiver existed), nothing is bound or written for it, and
+   * grass costs exactly what it did. A change recompiles the grass programs (the frame in between draws no grass). The host sets it from the `shadows` effect (High). Whether a given frame HAS a shadow is the
+   * shadow pass's own state (`u_shA.x`): a frame with none takes the uniform branch and pays one compare.
+   */
+  receiveShadow?: boolean | undefined;
 }
 
 /** The PoC defaults (the knob and the effect start from these). */
