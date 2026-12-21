@@ -51,6 +51,8 @@ const SKY_RAIN = ['eastham-square-rain'];
 const SKY_SUN = ['eastham-square-sun'];
 /** W4: the god rays cost scene (the sun in the picture over the tree line, Clear day group, tod 0.78). */
 const GOD_RAYS = ['eastham-square-godrays'];
+// The Multiple Pass Alpha live check's forest views (tools/acgl2-multipass-alpha-live.ts): landblock 0x34DA, facing north, east and west.
+const FOREST = ['forest-34da-e', 'forest-34da-n', 'forest-34da-w'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
 const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
 /** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
@@ -62,7 +64,7 @@ const DOOR_CLOSE = ['a9b4-census-doorsview'];
 /** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */
 const GRASS_SHADE = ['grass-eastham-shade'];
 const SHADOW_DIST = ['shadow-dist-eastham', 'shadow-dist-holtburg'];
-const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...GRASS_SHADE, ...SHADOW_DIST, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...GRASS_SHADE, ...SHADOW_DIST, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...FOREST, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
