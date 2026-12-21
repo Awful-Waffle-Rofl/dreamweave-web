@@ -63,10 +63,12 @@ Named places where the client deliberately differs from the decompiled retail cl
 "fix" them back. Add a line here when you add one.
 
 - **Portal space exit (2026-12-21).** Retail holds the tunnel 2-5 s after the destination is in (TELEPORT_ANIM_MIN_CONTINUE_TIME 2 s, then a wait
-  for the 120-frame loop to be 1.1-1.3 s from its end, 5 s cap). Ours leaves CONTINUE 0.3 s after `end()`, or when the arrival's hold
-  drops, whichever is later (`TELEPORT_ANIM_CONTINUE_FLOOR_TIME`, `effects/PortalSpaceModel.ts`). The 1 s tunnel zoom-out, the 1 s world
-  zoom-in, the roll and the sounds are retail's. The GPU-warm / arrival-ring hold (up to 30 s) is also ours and stays: without it the
-  fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall).
+  for the 120-frame loop to be 1.1-1.3 s from its end, 5 s cap). An ARRIVAL of ours leaves CONTINUE 0.3 s after the later of `end()` and the pass
+  that first showed the tunnel, or when the arrival's hold drops, whichever is later (`TELEPORT_ANIM_CONTINUE_FLOOR_TIME`,
+  `effects/PortalSpaceModel.ts`). A LOGOFF keeps retail's CONTINUE timing exactly (`session/LogoutFlow.ts` relies on it while ACE's logout runs).
+  The 1 s tunnel zoom-out, the 1 s world zoom-in, the roll and the sounds are retail's. The hold (GPU warm and arrival ring) also stays: without
+  it the fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall). Its binding caps are the
+  ring's 4.5 s deadline and the 6 s `WORLD_READY_CAP_MS`; `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
   LoginComplete goes out when the animation ends, so ACE keeps the player hidden and unable to act for that much less time too.
 
 ## Tests

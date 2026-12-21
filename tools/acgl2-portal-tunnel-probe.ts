@@ -17,12 +17,18 @@ import { join, resolve } from 'node:path';
 import { DEFAULT_RUNS_DIR, defaultDeps } from './perf-ablate.ts';
 import { gotoFailureText } from './lib/perf-scenario.ts';
 
-/** The tunnel's first seconds are the measured window (the owner's freeze reports were at the hop start). */
+/**
+ * The tunnel's first seconds are the measured window (the owner's freeze reports were at the hop start). It is also clipped at the first sampler row
+ * in TunnelFadeOut or later (TUNNEL_EXIT_STATE): since the portal-space exit stopped padding (PR #853) an arrival's tunnel is only about 1.3 s up, so an
+ * unclipped 2 s window would count the zoom-in's world frames as tunnel frames.
+ */
 const TUNNEL_WINDOW_MS = 2000;
+/** TeleportAnimState.TunnelFadeOut: the window ends at the first row in this state or a later one (TunnelFadeOut 5, WorldFadeIn 6). */
+const TUNNEL_EXIT_STATE = 5;
 /** A frame gap over this in the window fails the run (the brief's "hop hitch over ~100 ms"). */
 const HITCH_MS = 100;
-/** The screenshot is taken this long after the tunnel mounted (inside the window, past the fade-in). */
-const SHOT_AFTER_MS = 1200;
+/** The screenshot is taken this long after the tunnel mounted: inside the window and before the exit, which since PR #853 starts as little as 0.3 s after the position lands. */
+const SHOT_AFTER_MS = 250;
 
 /**
  * The screenshot: the page canvas has no preserved drawing buffer, so the pixels are read in the same call that drew the tunnel (a wrapped `portalTunnel.draw`),
@@ -90,7 +96,9 @@ export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks
   const after = rows.filter((r) => r.t >= fromT);
   const up = after.find((r) => r.mounted === true);
   if (!up) return { hop, to, mountedAt: null, frames: 0, maxGapMs: 0, meanGapMs: 0, longTasks: [], drawsInWindow: 0, maxGapAtMs: 0, maxGapState: null, gapsOver40: [] };
-  const win = after.filter((r) => r.t >= up.t && r.t <= up.t + TUNNEL_WINDOW_MS);
+  const exit = after.find((r) => r.t > up.t && typeof r.state === 'number' && r.state >= TUNNEL_EXIT_STATE);
+  const endT = Math.min(up.t + TUNNEL_WINDOW_MS, exit ? exit.t : Infinity);
+  const win = after.filter((r) => r.t >= up.t && r.t <= endT && (exit === undefined || r.t < exit.t));
   let max = 0, sum = 0, maxAt = 0, maxState: unknown = null;
   const over: Array<[number, number]> = [];
   for (let i = 1; i < win.length; i++) {
@@ -101,7 +109,7 @@ export function hopStat(hop: number, to: string, rows: readonly Row[], longTasks
   const first = win[0]?.draws ?? 0, last = win[win.length - 1]?.draws ?? 0;
   return {
     hop, to, mountedAt: up.t, frames: win.length, maxGapMs: Math.round(max * 10) / 10, meanGapMs: win.length > 1 ? Math.round((sum / (win.length - 1)) * 10) / 10 : 0,
-    longTasks: longTasks.filter((l) => l.start >= up.t && l.start <= up.t + TUNNEL_WINDOW_MS), drawsInWindow: last - first,
+    longTasks: longTasks.filter((l) => l.start >= up.t && l.start <= endT), drawsInWindow: last - first,
     maxGapAtMs: Math.round(maxAt), maxGapState: maxState, gapsOver40: over,
   };
 }

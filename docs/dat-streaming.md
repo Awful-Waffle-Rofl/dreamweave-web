@@ -144,7 +144,7 @@ Measured gate sets:
 - Holtburg: ~760 leaf requests, ~4.4 MB gzip, plus 25 small bundles.
 - Holtburg dungeon: 177 leaf requests, 0.65 MB.
 
-The terrain ring itself costs nothing extra, because terrain ships as one 3.5 MB pack (§3.2). Retail's own tunnel already runs at least 2 s (PortalSpaceModel), which covers most of this on a decent connection.
+The terrain ring itself costs nothing extra, because terrain ships as one 3.5 MB pack (§3.2). The tunnel no longer runs a fixed 2-5 s after the position lands (PortalSpaceModel dropped retail's padding, PR #853); it stays up while the ring and acgl2 still owe the arrival's content (`portalTunnelHold`), so a slow connection is covered by that hold, not by a timer.
 
 ### 2.2 Quantified (cold first session, gzip transfer, HTTP/2 with 64 concurrent streams)
 
@@ -792,8 +792,9 @@ remember it. Ours shows it on nearly every portal into a new area because the DA
   hold begins and ends when it releases (or on disconnect). The queued-objects pass runs at critical priority (it is the
   gate) and logs what it still needs by type.
 
-The tunnel's 3–7 s after the hold releases is retail's own exit (`EndTeleportAnimation` @ 004d65a0: ≥ 2 s more tunnel, up
-to 5 s waiting for the loop's end, 1 s zoom out, 1 s zoom in) and stays.
+The tunnel's time after the hold releases (as of PR #853) is a 0.3 s floor, the 1 s zoom out and the 1 s zoom in. Before that PR it
+was retail's own exit (`EndTeleportAnimation` @ 004d65a0: ≥ 2 s more tunnel, up to 5 s waiting for the loop's end, then the
+same two fades: 3–7 s), which a logoff still keeps.
 
 **"Take forever" was the request count.** Request timing on a cold teleport to Shoushi (real GPU, `--edge-bust`,
 2026-10-08 at 05:5x UTC): 834 requests in 13.0 s. Under a burst of ~96, an R2 edge miss took 1–3.4 s to first byte even for a

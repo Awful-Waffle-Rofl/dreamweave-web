@@ -509,6 +509,7 @@ describe('(g) TeleportAnimation driven by the hold', () => {
     const anim = new TeleportAnimation(() => 0.5);
     anim.begin(TeleportAnimState.Tunnel, 0);
     clock.t = 500;
+    anim.update(clock.t / 1000, 0); // the loop has already shown the tunnel when the position lands
     ring.arrive(B, B, NEAR_X, NEAR_Z, clock.t);
     for (const k of RING()) { const [x, y] = k.split(',').map(Number); st.show(x, y); }
     const endAt = clock.t / 1000;

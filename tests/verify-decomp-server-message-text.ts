@@ -231,14 +231,17 @@ describe('GameUI (happy-dom): the teleport animation end and the PopupString dia
     const t0 = performance.now() / 1000;
     ui.teleportTick(t0);
     ui.endPortalSpace();
-    ui.teleportTick(t0 + 6.0);
-    ui.teleportTick(t0 + 7.1);
+    ui.teleportTick(t0 + 0.1);
+    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue); // inside the 0.3 s floor
+    ui.teleportTick(t0 + 0.5); // an arrival with nothing held leaves CONTINUE after the floor
+    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    ui.teleportTick(t0 + 1.6); // the 1 s zoom-out is over
     expect(ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeIn);
     expect(finished).toBe(0); // the tunnel is gone but the world is still zooming in
-    ui.teleportTick(t0 + 8.2);
+    ui.teleportTick(t0 + 2.7);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.Off);
     expect(finished).toBe(1);
-    ui.teleportTick(t0 + 9);
+    ui.teleportTick(t0 + 3.5);
     expect(finished).toBe(1);
   });
 

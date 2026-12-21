@@ -121,3 +121,22 @@ let doorwayPlanesOverride: boolean | null = null;
 export function setDoorwayPlanesOverride(on: boolean | null): void { doorwayPlanesOverride = on; }
 export const doorwayPlanesOverrideValue = (): boolean | null => doorwayPlanesOverride;
 export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doorwayPlanesPage();
+
+/**
+ * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding
+ * (effects/PortalSpaceModel.ts, PR #853). On in EVERY edition (the default is true whatever isDreamWeave() says, unlike the switches above); `=0` is the
+ * kill switch and the A/B tools' retail arm, honoured on every build like the other off values. A logoff never reads it: it keeps retail's timing.
+ */
+export const PORTAL_FAST_EXIT_DEFAULT = true;
+
+let portalFastExitPage: boolean | null = null;
+
+export const portalFastExitOn: () => boolean = () => {
+  portalFastExitPage ??= perfSwitchOn('portalfastexit', {
+    search: typeof location !== 'undefined' ? location.search : '',
+    dreamWeave: true,
+    urlOverrides: urlOverridesEnabled(),
+    dreamWeaveDefault: PORTAL_FAST_EXIT_DEFAULT,
+  });
+  return portalFastExitPage;
+};

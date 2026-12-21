@@ -194,7 +194,7 @@ describe('GameUI — the logout dialog, the logoff fade and character select (ha
     // The mismatch: no position update to wait for.
     H.ui.teleportTick(1005.25);
     expect(H.ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
-    H.ui.teleportTick(1010.3); // past the 5 s cap → fade out
+    H.ui.teleportTick(1010.3); // a logoff keeps retail's CONTINUE (2 s minimum, 5 s cap), so this is past the 5 s cap → fade out
     expect(H.ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
     H.ui.teleportTick(1011.4);
     expect(H.ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeIn);
