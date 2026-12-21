@@ -7,7 +7,7 @@
  *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
  *          [--resume <report.json>] [--plan-only] [--allow-unknown-sha] [--label <name>] [--out <dir>]
  *          [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <vite port>] [--chat-source daemon|page] [--run-timeout-s <n>]
- *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb] [--help]
+ *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb] [--headed] [--help]
  * Env:   the same as phase0-gate.ts (AC_ACCOUNT / AC_PASSWORD / AC_BRIDGE, AC_BASE, AC_ATTACH, AC_CHARACTER, AC_DW_FILES_DIR, AC_BROWSER_PROFILE_DIR),
  *        and with --sessions N the other sessions' logins: AC_ACCOUNT_2..N, AC_PASSWORD_2..N (default: the account name), AC_CHARACTER_2..N (default: the account's only character).
  *
@@ -39,6 +39,8 @@
  *   --run-setup <f>  a strict run first makes sure the character holds the configured items and has the configured blocking flags clear (run-setup.ts; default tools/playtest/run-setup.json:
  *                    the Facility Hub Portal Gem, and the Training Academy's RecallsDisabled flag, which leaves the server's nav with no recall). --no-run-setup leaves it out. A command
  *                    the server does not confirm exits 2.
+ *   --headed         ask the sim job manager to restart the job's browser HEADED (a visible window on the owner's desktop) before the pages open (tools/playtest/headed.ts). For on-request observation
+ *                    runs only: the machine must allow `headed` (SIM_BROWSER_CAPS) and the job must be `sim submit --class exclusive`. A refusal or a missing capability exits 2: never falls back to headless.
  *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
  *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
  *   --no-walk-trace  do not stream the walker's console lines (`[walk] ...`) to stdout, no step heartbeat, and no partial console.txt on SIGTERM/SIGINT (default on; tools/playtest/walk-trace.ts).
@@ -76,6 +78,7 @@ import { loadDialogRules, makePopupPort } from './popups.ts';
 import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
+import { openAfterHeaded, realHeadedDeps } from './headed.ts';
 
 export class UsageError extends Error {}
 
@@ -123,6 +126,8 @@ export interface RunArgs {
   walkTrace: boolean;
   /** A strict run's setup reloads the landblocks of what the plan kills, picks up or works and of its enter sets (`reload lb`); `--no-reload-lb` turns it off, for a server without the verb (WaffleACE#2736). Default on; a plain run never sends it. */
   reloadLb: boolean;
+  /** `--headed`: ask the job manager for a headed browser before the pages open (headed.ts). */
+  headed: boolean;
   /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
   dialogRules: string | null;
   /** `--run-setup <file>`: the run setup config (run-setup.ts); null = the tracked default. */
@@ -194,13 +199,13 @@ export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
   '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
-  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
+  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb] [--headed]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-setup', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-walk-trace', 'no-reload-lb', 'no-run-setup', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-walk-trace', 'no-reload-lb', 'headed', 'no-run-setup', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -292,6 +297,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     samples: !bools.has('no-samples'),
     walkTrace: !bools.has('no-walk-trace'),
     reloadLb: !bools.has('no-reload-lb'),
+    headed: bools.has('headed'),
     dialogRules: get('dialog-rules') ?? null,
     runSetup: get('run-setup') ?? null,
     noRunSetup: bools.has('no-run-setup'),
@@ -442,10 +448,12 @@ async function main(): Promise<number> {
     // A parallel run's report text fields go through the same mask as the log lines (maskReportText: free text only): session passwords never reach disk. One session: unchanged.
     const write = (r: Report): void => writeReport(runDir, r, undefined, n > 1 ? mask : null);
     const inner = async (signal: { expired: boolean }): Promise<number> => {
-      const all = await openAllSessions({
+      const gate = await openAfterHeaded({ headed: args.headed, attach: args.attach, envAttach: process.env.AC_ATTACH, deps: () => realHeadedDeps(), log: (l) => console.log(l), error: (l) => console.error(l) }, () => openAllSessions({
         specs, character, attach: args.attach, port: args.port, viewport, dist: args.dist, rebuild: args.rebuild, urlParams: playtestUrlParams(n, args.render ? true : null), chatSource: args.chatSource, command: args.command,
         signal, buildHint, shared, sessionRes, mask,
-      });
+      }));
+      if ('stop' in gate) return gate.stop;
+      const all = gate.value;
       if (!all.ok) return all.exit;
       const opened = all.sessions;
       if (sampler) await attachBrowserSampling(sampler, { tabs: opened.map((o, i) => ({ session: specs[i].k, page: o.session.page })), attach: args.attach });
