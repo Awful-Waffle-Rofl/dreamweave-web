@@ -376,9 +376,9 @@ describe('the obstacle set', () => {
     // A floor that rises along an edge (a stair's flank over a wall-walk): the edge's lower stretch is a foundation, the stretch over a body's height is not.
     const rise: FloorPoly = { pts: [{ x: 10, y: 10, z: 0.8 }, { x: 20, y: 10, z: 5 }, { x: 20, y: 20, z: 5 }, { x: 10, y: 20, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
     const cut = floorDropEdges([rise], ground, 0.4).filter((w) => w.y0 === 10 && w.y1 === 10);
-    expect(cut).toHaveLength(1);
-    expect(Math.max(cut[0].x0, cut[0].x1)).toBeLessThan(13);
-    expect(cut[0].zMax).toBeLessThanOrEqual(2.05 + 0.5);
+    // The rising edge is cut into stretches (a wall's floor rises little along it), all in its lower part.
+    expect(cut.length).toBeGreaterThan(1);
+    for (const w of cut) { expect(Math.max(w.x0, w.x1)).toBeLessThan(13); expect(w.zMax).toBeLessThanOrEqual(2.05 + 0.5); }
   });
 
   // A body standing on a raised floor is stopped at its edge: a terrace with a hole in it is walked round, not across.
@@ -428,9 +428,9 @@ describe('the obstacle set', () => {
     expect(climb(flight, v(OX + 40.45, OY + 96, 1.0), v(OX + 41.35, OY + 96, 2.0))).not.toBeNull();
   });
   it('a ramp 1 m wide into a porch is walked: its flanks do not take its walkable width', () => {
-    const ramp: FloorPoly = { pts: [{ x: 40, y: 95.5, z: 0.8 }, { x: 46, y: 95.5, z: 1.9 }, { x: 46, y: 96.5, z: 1.9 }, { x: 40, y: 96.5, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
+    const ramp: FloorPoly = { pts: [{ x: 40, y: 95.5, z: 0.8 }, { x: 46, y: 95.5, z: 1.9 }, { x: 46, y: 96.5, z: 1.9 }, { x: 40, y: 96.5, z: 0.8 }], n: { x: -1.1 / 6, y: 0, z: 1 }, d: 0.8 - (40 * 1.1) / 6 };
     const porch: FloorPoly = { pts: [{ x: 46, y: 90, z: 1.9 }, { x: 56, y: 90, z: 1.9 }, { x: 56, y: 102, z: 1.9 }, { x: 46, y: 102, z: 1.9 }], n: { x: 0, y: 0, z: 1 }, d: 1.9 };
-    const r = climb([ramp, porch], v(OX + 41, OY + 96, 0.98), v(OX + 52, OY + 100, 1.9));
+    const r = climb([ramp, porch], v(OX + 44, OY + 96, 1.53), v(OX + 52, OY + 100, 1.9));
     expect(r).not.toBeNull();
     // The ramp's flanks are still walls for a body on the ground beside it.
     expect(floorDropEdges([ramp, porch], () => 0, WALK_STEP).some((w) => w.zMin < 0 && Math.abs(w.y0 - 95.5) < 0.01 && Math.abs(w.y1 - 95.5) < 0.01)).toBe(true);

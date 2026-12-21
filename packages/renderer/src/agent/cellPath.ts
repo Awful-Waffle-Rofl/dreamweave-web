@@ -570,6 +570,13 @@ const DROP_FLOOR_WALL_FROM_M = 0.3;
 const DROP_FLOOR_OUTSET_M = BODY_RADIUS_M;
 /** How far past an edge the nearest look for a surface a body steps onto reads (m): the next tread of a flight, whatever its depth. */
 const DROP_NEAR_LOOK_M = 0.05;
+/**
+ * How far a floor wall's end is pulled back where its stretch ends at a seam (a ramp's mouth, a step onto another floor) rather than at the floor's own corner (m): the
+ * wall's inflated end cap reaches a body radius past the end, so a mouth as wide as a ramp would be narrowed by two caps. A corner stays closed.
+ */
+const DROP_SEAM_RETRACT_M = BODY_RADIUS_M;
+/** The most a wall's floor may rise along it (m): the band starts WALL_BAND_LO_M over a body's feet, and a body within a radius of the wall's lower end must have the wall's top under it, so a ramp's flank is cut into stretches of this rise. */
+const DROP_STRETCH_RISE_M = 0.2;
 /** The step the drop edge is cut into pieces by, to read the floor's height over the terrain along it (m). */
 const DROP_SPLIT_M = 0.5;
 
@@ -620,24 +627,30 @@ export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number
         return { x, y, z, g: ground(x, y) };
       };
       const holds = (e: { z: number; g: number }): boolean => e.z - e.g > step && e.z - e.g <= foundationMax;
-      let from: ReturnType<typeof at> | null = null, prev = at(0), zLo = Infinity, zHi = -Infinity, fLo = Infinity;
-      const flush = (end: ReturnType<typeof at>): void => {
+      let from: ReturnType<typeof at> | null = null, prev = at(0), zLo = Infinity, zHi = -Infinity, fLo = Infinity, fromIdx = 0, fromSeam = false;
+      const flush = (end: ReturnType<typeof at>, endIdx: number, split = false): void => {
         if (from) {
           out.push({ x0: from.x, y0: from.y, x1: end.x, y1: end.y, zMin: zLo - 1, zMax: zHi });
           const ox = side * nx * DROP_FLOOR_OUTSET_M, oy = side * ny * DROP_FLOOR_OUTSET_M;
-          out.push({ x0: from.x + ox, y0: from.y + oy, x1: end.x + ox, y1: end.y + oy, zMin: fLo + DROP_FLOOR_WALL_FROM_M, zMax: zHi + DROP_FLOOR_BAND_M });
+          const sx = end.x - from.x, sy = end.y - from.y, sl = Math.hypot(sx, sy);
+          let ra = fromSeam ? DROP_SEAM_RETRACT_M : 0, rb = !split && endIdx < pieces ? DROP_SEAM_RETRACT_M : 0;
+          if (ra + rb > sl - 0.05) { const k = Math.max(0, (sl - 0.05) / (ra + rb)); ra *= k; rb *= k; }
+          const ux = sl > 0 ? sx / sl : 0, uy = sl > 0 ? sy / sl : 0;
+          out.push({ x0: from.x + ux * ra + ox, y0: from.y + uy * ra + oy, x1: end.x - ux * rb + ox, y1: end.y - uy * rb + oy, zMin: fLo + DROP_FLOOR_WALL_FROM_M, zMax: zHi + DROP_FLOOR_BAND_M });
         }
         from = null; zLo = Infinity; zHi = -Infinity; fLo = Infinity;
       };
       for (let j = 1; j <= pieces; j++) {
         const cur = at(j / pieces);
         if (holds(prev) && holds(cur) && dropAt((j - 0.5) / pieces)) {
-          if (!from) from = prev;
+          // A wall's height span stays small (DROP_STRETCH_RISE_M) over its lowest floor, or the foundation of a ramp's upper part would stand in the band of a body on its lower part.
+          if (from && Math.max(zHi, prev.z, cur.z) - Math.min(fLo, prev.z, cur.z) > DROP_STRETCH_RISE_M) { flush(prev, j - 1, true); from = prev; fromIdx = j - 1; fromSeam = false; }
+          if (!from) { from = prev; fromIdx = j - 1; fromSeam = j - 1 > 0; }
           zLo = Math.min(zLo, prev.g, cur.g); zHi = Math.max(zHi, prev.z, cur.z); fLo = Math.min(fLo, prev.z, cur.z);
-        } else flush(prev);
+        } else flush(prev, j - 1);
         prev = cur;
       }
-      flush(prev);
+      flush(prev, pieces);
     }
   }
   return out;
