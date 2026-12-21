@@ -6,6 +6,7 @@
  */
 import { parseGoCoords, type GoCoords } from '@ac/shared';
 import { linkRectAt, type ChatLink, type LinkRect } from './chatLinks.js';
+import { textCanvasCssSize } from './vectorText/canvasCss.js';
 
 /** What a coordinate click hands the plugged-in handler. `coords` is null when the text does not parse. */
 export interface ChatCoordClick {
@@ -124,9 +125,10 @@ function linkUnder(log: HTMLElement, ev: MouseEvent): { link: ChatLink; rect: Ch
     const canvas = linkCanvasOf(el);
     if (canvas) {
       const box = canvas.getBoundingClientRect();
-      const p = canvasPoint(box, canvas.width, canvas.height, ev.clientX, ev.clientY);
+      const css = textCanvasCssSize(canvas);
+      const p = canvasPoint(box, css.width, css.height, ev.clientX, ev.clientY);
       const hit = linkRectAt(rectsByCanvas.get(canvas)!, p.x, p.y);
-      return hit ? { link: hit.link, rect: clientRect(box, canvas.width, canvas.height, hit) } : null;
+      return hit ? { link: hit.link, rect: clientRect(box, css.width, css.height, hit) } : null;
     }
     el = el.parentElement;
   }
