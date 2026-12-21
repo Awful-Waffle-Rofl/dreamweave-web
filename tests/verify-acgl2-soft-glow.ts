@@ -183,6 +183,16 @@ describe('which pipelines fade', () => {
     const off = r.a.standardPipelines()!;
     for (const p of [PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_CELL_ALPHA_ADD, PIPE_CELL_ADD_ONE]) { expect(off[p].soft ?? 0, `off ${p}`).toBe(0); expect(off[p].program.name).not.toMatch(/Soft$/); }
   });
+  it('the particle host hands the particle system the soft particle program only while the effect is bound (the system reads it off the Acgl2 instance itself)', () => {
+    const r = okRig();
+    expect(r.a.softParticle()).toBeNull();
+    prime(r);
+    const p = r.a.softParticle();
+    expect(p, 'bound while the effect is on').not.toBeNull();
+    expect(p!.name).toBe('particleSoft');
+    r.a.beginFrame(frame([0, 0, 0]));
+    expect(r.a.softParticle(), 'plain again once the effect is off').toBeNull();
+  });
   it('with the effect never on, no soft source is ever compiled; the first frame that asks compiles them, and every compiled source carries the effect', () => {
     const r = okRig();
     const sources = (): string[] => r.fake.log.filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
