@@ -113,6 +113,19 @@ describe.skipIf(!have)('navGeom on the real map', () => {
 
   // The ruled fallback, pinned: at the default work cap the Arwic corner walk (a 200 m detour, 700 ms) is a null with reason cap, and the grid search takes over.
   // A planner fast enough to finish it inside 150 ms flips this test on purpose.
+  // Holtburg's stair (its treads' flanks are 0.35-0.4 m edges beside a step of the flight): the walls a body steps over are not drops. Before the near look
+  // past an edge (DROP_NEAR_LOOK_M) these two edges were walled; a step of 0.5 or less is walked, so they are not.
+  it('Holtburg\'s staircase has no foundation wall along the treads', () => {
+    const g = load(0xa9b4)!;
+    const same = (w: { x0: number; y0: number; x1: number; y1: number }, a: number[]): boolean => {
+      const near = (p: number, q: number): boolean => Math.abs(p - q) < 0.02;
+      return (near(w.x0, a[0]) && near(w.y0, a[1]) && near(w.x1, a[2]) && near(w.y1, a[3])) || (near(w.x0, a[2]) && near(w.y0, a[3]) && near(w.x1, a[0]) && near(w.y1, a[1]));
+    };
+    const drops = g.statics?.drops ?? [];
+    expect(drops.length).toBeGreaterThan(0);
+    for (const edge of [[159.79, 45.83, 159.81, 45.49], [165.57, 40.63, 165.91, 40.67]]) expect(drops.filter((w) => same(w, edge))).toHaveLength(0);
+  });
+
   it('the Arwic corner walk at the default cap is a cap null (the grid search takes it)', () => {
     const geom = buildNavGeom(around(0xc6a9));
     const reasons: string[] = [];

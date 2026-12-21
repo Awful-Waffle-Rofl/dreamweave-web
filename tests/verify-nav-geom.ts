@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { TerrainCollision } from '@ac/shared';
-import { floorDropEdges, type CellDoor, type CellGraph, type FloorPoly, type WallSeg } from '../packages/renderer/src/agent/cellPath.ts';
+import { WALK_STEP_UP_M, floorDropEdges, type CellDoor, type CellGraph, type FloorPoly, type WallSeg } from '../packages/renderer/src/agent/cellPath.ts';
 import { DOOR_OPEN_S } from '../packages/renderer/src/agent/navCost.ts';
 import { BODY_RADIUS_M } from '../packages/renderer/src/agent/portalAvoid.ts';
 import { DEFAULT_CLEARANCE_M, MIN_CLEARANCE_M, buildNavGeom, doorwayId, geoRoute, type DoorState, type V3 } from '../packages/renderer/src/agent/navGeom.ts';
@@ -370,7 +370,8 @@ describe('the obstacle set', () => {
   it('a raised floor edge is a foundation only where the floor is within a body\'s height of the ground', () => {
     const flat = (z: number): FloorPoly => ({ pts: [{ x: 10, y: 10, z }, { x: 20, y: 10, z }, { x: 20, y: 20, z }, { x: 10, y: 20, z }], n: { x: 0, y: 0, z: 1 }, d: z });
     const ground = (): number => 0;
-    expect(floorDropEdges([flat(1.2)], ground, 0.4)).toHaveLength(4);
+    // Each of the four edges is two walls: the foundation a ground body meets, and the wall past the edge a body on the floor meets.
+    expect(floorDropEdges([flat(1.2)], ground, 0.4)).toHaveLength(8);
     expect(floorDropEdges([flat(5)], ground, 0.4)).toHaveLength(0);
     // A floor that rises along an edge (a stair's flank over a wall-walk): the edge's lower stretch is a foundation, the stretch over a body's height is not.
     const rise: FloorPoly = { pts: [{ x: 10, y: 10, z: 0.8 }, { x: 20, y: 10, z: 5 }, { x: 20, y: 20, z: 5 }, { x: 10, y: 20, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
@@ -398,6 +399,49 @@ describe('the obstacle set', () => {
     }
     // A body on the ground cannot walk onto the terrace through its edge (the foundation): no route from the ground to a point on the terrace at ground height.
     expect(geoRoute(geom, { start: v(OX + 10, OY + 100, 0), goal: v(OX + 30, OY + 100, 0), now: fakeClock() })).toBeNull();
+  });
+
+  // A walkable surface that climbs a step at a time (a stair's treads) or in one slope (a ramp) is no drop: the foundation walls stand only where a body falls.
+  const WALK_STEP = WALK_STEP_UP_M;
+  const stairs = (width: number, treads: number, riser = 0.2): FloorPoly[] => Array.from({ length: treads }, (_, k) => {
+    const x0 = 40 + 0.3 * k, x1 = x0 + 0.3, z = riser * (k + 1), y0 = 96 - width / 2, y1 = 96 + width / 2;
+    return { pts: [{ x: x0, y: y0, z }, { x: x1, y: y0, z }, { x: x1, y: y1, z }, { x: x0, y: y1, z }], n: { x: 0, y: 0, z: 1 }, d: z };
+  });
+  const climb = (polys: FloorPoly[], from: V3, to: V3) => {
+    const drops = floorDropEdges(polys, () => 0, WALK_STEP);
+    return geoRoute(buildNavGeom([graph(LB, { statics: { walls: [], circles: [], drops } })]), { start: from, goal: to, now: fakeClock() });
+  };
+  for (const width of [3, 1]) {
+    it(`a flight of treads (riser 0.2, tread 0.3), ${width} m wide, is walked up from one tread to another`, () => {
+      const flight = stairs(width, 14);
+      // No wall across the flight: the treads' fronts and backs are steps, not drops.
+      const across = floorDropEdges(flight, () => 0, WALK_STEP).filter((w) => Math.abs(w.y0 - w.y1) > 0.5);
+      expect(across).toHaveLength(0);
+      const r = climb(flight, v(OX + 40 + 0.3 * 3 + 0.15, OY + 96, 0.8), v(OX + 40 + 0.3 * 12 + 0.15, OY + 96, 2.6));
+      expect(r).not.toBeNull();
+    });
+  }
+  // Risers up to a step are walked: a tread's front is no drop however deep the treads are (the look past it must not read the tread beyond the next).
+  it('a flight with the biggest riser a body steps (0.5), 3 m wide, is walked up with no wall across it', () => {
+    const flight = stairs(3, 8, 0.5);
+    expect(floorDropEdges(flight, () => 0, WALK_STEP).filter((w) => Math.abs(w.y0 - w.y1) > 0.5)).toHaveLength(0);
+    expect(climb(flight, v(OX + 40.45, OY + 96, 1.0), v(OX + 41.35, OY + 96, 2.0))).not.toBeNull();
+  });
+  it('a ramp 1 m wide into a porch is walked: its flanks do not take its walkable width', () => {
+    const ramp: FloorPoly = { pts: [{ x: 40, y: 95.5, z: 0.8 }, { x: 46, y: 95.5, z: 1.9 }, { x: 46, y: 96.5, z: 1.9 }, { x: 40, y: 96.5, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
+    const porch: FloorPoly = { pts: [{ x: 46, y: 90, z: 1.9 }, { x: 56, y: 90, z: 1.9 }, { x: 56, y: 102, z: 1.9 }, { x: 46, y: 102, z: 1.9 }], n: { x: 0, y: 0, z: 1 }, d: 1.9 };
+    const r = climb([ramp, porch], v(OX + 41, OY + 96, 0.98), v(OX + 52, OY + 100, 1.9));
+    expect(r).not.toBeNull();
+    // The ramp's flanks are still walls for a body on the ground beside it.
+    expect(floorDropEdges([ramp, porch], () => 0, WALK_STEP).some((w) => w.zMin < 0 && Math.abs(w.y0 - 95.5) < 0.01 && Math.abs(w.y1 - 95.5) < 0.01)).toBe(true);
+  });
+  // The same step the walker reads off the human Setup is not the only one in use: a smaller one reads the same flight.
+  it('a flight of treads (riser 0.2, tread 0.3), 2 m wide, is walked with a step of 0.4 too', () => {
+    const flight = stairs(2, 14);
+    const drops = floorDropEdges(flight, () => 0, 0.4);
+    expect(drops.filter((w) => Math.abs(w.y0 - w.y1) > 0.5)).toHaveLength(0);
+    const r = geoRoute(buildNavGeom([graph(LB, { statics: { walls: [], circles: [], drops } })]), { start: v(OX + 41.05, OY + 96, 0.8), goal: v(OX + 43.65, OY + 96, 2.6), now: fakeClock() });
+    expect(r).not.toBeNull();
   });
 
   it('is plain data: it survives a structured clone and routes the same', () => {

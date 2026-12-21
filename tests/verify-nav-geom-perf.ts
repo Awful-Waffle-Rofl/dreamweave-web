@@ -34,6 +34,7 @@ describe.skipIf(!have)('navGeom query cost on the real map', () => {
     const table = (region.landDefs?.landHeightTable ?? region.landHeightTable)!;
     const load = (lb16: number): CellGraph | null => ((lb16 >>> 8) > 254 || (lb16 & 0xff) > 254 ? null : loadCellGraph(cell, portal, (lb16 << 16) >>> 0, { landHeightTable: table }));
     const lines: string[] = [];
+    const results: Array<{ lb: number; found: number[]; nulls: number[] }> = [];
     for (const lb of TARGETS) {
       const graphs: CellGraph[] = [];
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const g = load((((lb >>> 8) + dx) << 8) | ((lb & 0xff) + dy)); if (g) graphs.push(g); }
@@ -57,9 +58,13 @@ describe.skipIf(!have)('navGeom query cost on the real map', () => {
       }
       lines.push(`NAVGEOM-PERF 0x${lb.toString(16)} fronts ${fronts.length} found ${found.length} p50 ${pct(found, 0.5).toFixed(1)} p95 ${pct(found, 0.95).toFixed(1)} max ${Math.max(0, ...found).toFixed(1)} | null ${nulls.length} p50 ${pct(nulls, 0.5).toFixed(1)} p95 ${pct(nulls, 0.95).toFixed(1)} max ${Math.max(0, ...nulls).toFixed(1)} reasons ${JSON.stringify(reasons)}`);
       process.stdout.write(lines[lines.length - 1] + '\n');
-      expect(found.length, `0x${lb.toString(16)} routes found`).toBeGreaterThanOrEqual(10);
-      if (found.length) expect(pct(found, 0.95), `0x${lb.toString(16)} found p95`).toBeLessThan(FOUND_P95_MAX_MS[lb]);
-      if (nulls.length) expect(Math.max(...nulls), `0x${lb.toString(16)} slowest null`).toBeLessThan(DEFAULT_MAX_MS + NULL_SLACK_MS);
+      results.push({ lb, found, nulls });
+    }
+    // Every landblock is measured and printed first, then judged: one over its bound does not hide the others' numbers.
+    for (const { lb, found, nulls } of results) {
+      expect.soft(found.length, `0x${lb.toString(16)} routes found`).toBeGreaterThanOrEqual(10);
+      if (found.length) expect.soft(pct(found, 0.95), `0x${lb.toString(16)} found p95`).toBeLessThan(FOUND_P95_MAX_MS[lb]);
+      if (nulls.length) expect.soft(Math.max(...nulls), `0x${lb.toString(16)} slowest null`).toBeLessThan(DEFAULT_MAX_MS + NULL_SLACK_MS);
     }
   }, 600_000);
 });
