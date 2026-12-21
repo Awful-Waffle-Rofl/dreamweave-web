@@ -85,7 +85,7 @@ describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s de
       expect(mpa[i].depthWrite).toBe(false);
       expect(mpa[i].cullBack).toBe(true);
       expect(mpa[i].colorWrite).toBe(true);
-      expect(mpa[i].alphaToCoverage).toBeFalsy();
+      expect(mpa[i].alphaToCoverage).toBe(false); // explicit: a table that already carried the foliage A2C clip loses it
     }
   });
 

@@ -186,7 +186,7 @@ export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecP
 export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
-    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE } };
+    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, alphaToCoverage: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE } };
   }
   return out;
 }
