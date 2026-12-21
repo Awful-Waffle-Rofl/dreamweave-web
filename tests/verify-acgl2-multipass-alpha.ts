@@ -318,7 +318,7 @@ describe('the host: the record, the frame input and the installer', () => {
     expect(hooks.map((h) => h.id)).toEqual(['multiPassAlpha']);
     expect(infos).toEqual(['multiPassAlpha']);
     const b = new FrameInputBuilder(src());
-    hooks[0].before!(ctx(true));
+    hooks[0].before!(ctx(true) as never);
     expect(b.build(true).multiPassAlpha).toBe(true);
     hooks[0].after!();
     expect(b.build(true).multiPassAlpha).toBe(false);

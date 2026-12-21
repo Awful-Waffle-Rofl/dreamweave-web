@@ -25,16 +25,29 @@ import { stableDiff, tripleCrop } from './acgl2-soft-glow-live.ts';
 
 export interface MpaCase { name: string; scene: string; settleMs: number }
 export const CASES: readonly MpaCase[] = [
+  { name: 'holtburg-field', scene: 'grass-holtburg-field', settleMs: 6000 },
+  { name: 'holtburg-away', scene: 'holtburg-away', settleMs: 6000 },
+  { name: 'forest-w', scene: 'forest-34da-w', settleMs: 6000 },
   { name: 'forest-n', scene: 'forest-34da-n', settleMs: 6000 },
   { name: 'forest-e', scene: 'forest-34da-e', settleMs: 6000 },
-  { name: 'forest-w', scene: 'forest-34da-w', settleMs: 6000 },
-  { name: 'holtburg-away', scene: 'holtburg-away', settleMs: 6000 },
   { name: 'holtburg-town', scene: 'holtburg-town-view', settleMs: 6000 },
-  { name: 'holtburg-field', scene: 'grass-holtburg-field', settleMs: 6000 },
 ];
 
-/** Set the effect (everything else as the High preset has it) and read back what is in force. */
-const SET_JS = (on: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ multiPassAlpha: ${on} }, { persist: false }); const s = g.get(); return { preset: s.active, multiPassAlpha: s.effects.multiPassAlpha, foliage: s.effects.foliage }; })()`;
+/**
+ * Set the effect (everything else as the High preset has it) and read back what is in force. `foliage` false is the retail-look pair: no alpha-to-coverage edge, no coverage mips, so the two
+ * arms are exactly retail's option off and on (the High pair keeps the foliage effect on, which already softens the cut-out edge).
+ */
+const SET_JS = (on: boolean, foliage = true): string => `(() => { const g = window.__ac.gfx; g.setEffects({ multiPassAlpha: ${on}, foliage: ${foliage} }, { persist: false }); const s = g.get(); return { preset: s.active, multiPassAlpha: s.effects.multiPassAlpha, foliage: s.effects.foliage }; })()`;
+/** Hide every element but the world canvas (gfx-ab's trick), so the shots are the world and not the HUD over it. */
+const HIDE_HUD_JS = `(() => {
+  const c = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.renderer && window.__ac.sceneManager.renderer.domElement;
+  if (!c) return false;
+  c.classList.add('dw-mpa-world');
+  let st = document.getElementById('dw-mpa-hide');
+  if (!st) { st = document.createElement('style'); st.id = 'dw-mpa-hide'; document.head.appendChild(st); }
+  st.textContent = 'body *{visibility:hidden !important} canvas.dw-mpa-world{visibility:visible !important}';
+  return true;
+})()`;
 const PRESET_JS = `(() => { const g = window.__ac.gfx; g.setPreset('high', { persist: false, clearOverrides: true }); const s = g.get(); return { preset: s.active, multiPassAlpha: s.effects.multiPassAlpha }; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.multiPassAlphaStats ? JSON.parse(JSON.stringify({ stats: g.multiPassAlphaStats, options: g.options })) : null; })()`;
 
@@ -75,10 +88,11 @@ async function main(argv: string[]): Promise<number> {
       report.preset = await page.evaluate(PRESET_JS);
       await pinWorldLook(bp, 2500, { timeOfDay: b.pins.timeOfDay, dayGroup: b.pins.dayGroup });
       await page.evaluate(HIDE_SKY_PARTICLES_JS);
+      report.hudHidden = await page.evaluate(HIDE_HUD_JS);
       await page.waitForTimeout(c.settleMs);
       const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {};
-      for (const [arm, on] of [['off', false], ['on', true], ['off2', false]] as const) {
-        inForce[arm] = await page.evaluate(SET_JS(on));
+      for (const [arm, on, foliage] of [['off', false, true], ['on', true, true], ['off2', false, true], ['retail-off', false, false], ['retail-on', true, false]] as const) {
+        inForce[arm] = await page.evaluate(SET_JS(on, foliage));
         await page.waitForTimeout(2500);
         const file = join(out, `${c.name}-${arm}.png`);
         await page.screenshot({ path: file });
@@ -86,13 +100,17 @@ async function main(argv: string[]): Promise<number> {
         png[arm] = PNG.sync.read(readFileSync(file));
       }
       const share = differingShare(png.off!, png.on!, 8), control = differingShare(png.off!, png.off2!, 8);
-      const box = stableDiff(png.off!, png.on!, png.off2!);
-      if (box) writeFileSync(join(out, `${c.name}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y)));
-      shots.push({ case: c.name, scene: c.scene, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, multiPassAlphaStats: stats });
+      const box = stableDiff(png.off!, png.on!, png.off2!, 360, 260);
+      if (box) writeFileSync(join(out, `${c.name}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y, 360, 260)));
+      // The retail-look pair (foliage off in both arms): the crop is OFF | ON | OFF again at the box where those two differ most (the same pixels the High pair is cropped at when they overlap).
+      const rShare = differingShare(png['retail-off']!, png['retail-on']!, 8);
+      const rBox = stableDiff(png['retail-off']!, png['retail-on']!, png['retail-off']!, 360, 260);
+      if (rBox) writeFileSync(join(out, `${c.name}-retail-crop-off-on.png`), PNG.sync.write(tripleCrop(png['retail-off']!, png['retail-on']!, png['retail-off']!, rBox.x, rBox.y, 360, 260)));
+      shots.push({ case: c.name, scene: c.scene, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, retailDifferingSharePct: r2(rShare * 100), retailBox: rBox, inForce, multiPassAlphaStats: stats });
       const lists = (a: unknown): number => ((a as { stats?: { lists?: number } } | null)?.stats?.lists ?? -1);
       if (lists(stats.on) <= lists(stats.off)) { log(`[mpa] ${c.name}: the ON arm drew no blended clip table (lists off ${lists(stats.off)}, on ${lists(stats.on)})`); exit = exit || 3; }
       log(`[mpa] ${c.name}: ${(share * 100).toFixed(3)}% differ ON vs OFF (control ${(control * 100).toFixed(3)}%), stats on=${JSON.stringify(stats.on)}`);
-      await page.evaluate(SET_JS(false));
+      await page.evaluate(SET_JS(false, true));
     }
   };
   try { await deps.runLive(async () => { await run(); return exit; }); } catch (e) { log(`[mpa] FAILED ${redactAll((e as Error).message).slice(0, 400)}`); exit = exit || 3; } finally { await deps.closeOwnPages(); writeFileSync(join(out, 'multipass-alpha-live.json'), JSON.stringify(report, null, 2)); }
