@@ -161,13 +161,12 @@ export function viteArgs(port: number): string[] {
 }
 
 /**
- * The environment for the dev server child: the edition define is dropped so the page is the plain dev client, which
- * reads the dats from dat/ and has no game-folder step (the DreamWeave edition's boot gate wants the files in the browser).
+ * The environment for the dev server child: the DreamWeave edition (title, branding, HUD), whatever the caller's environment says.
+ * Its game-files gate is off on this page: a URL login with overrides on (the fast test boot, boot/fastTestBoot.ts useLocalGameFiles)
+ * reads the dats from dat/ over HTTP, so there is no first-run screen, import or folder prompt.
  */
 export function viteEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const out = { ...env };
-  delete out.VITE_ACJS_EDITION;
-  return out;
+  return { ...env, VITE_ACJS_EDITION: 'dreamweave' };
 }
 
 /** What to do about `dat/` at the repo root: `ok` (portal dat reachable), `link` (create the symlink to datDir), or `fail` with why. */

@@ -37,6 +37,16 @@ export function fastBootFor(search: string, overridesEnabled: boolean): boolean 
   );
 }
 
+/**
+ * Whether this boot reads the player's own game files from the browser's private storage (the DreamWeave edition's way: the boot
+ * gate with its first-run "game files" screen, then local sources and local dat streaming). The fast test boot does not: it reads
+ * the dev server's `dat/` over HTTP exactly as the plain dev edition does, so a fresh origin, port or profile needs no import, no
+ * prompt and no permission step. Everything else of the DreamWeave edition (title, branding, HUD, graphics) is unchanged.
+ */
+export function useLocalGameFiles(dreamweave: boolean, fast: boolean): boolean {
+  return dreamweave && !fast;
+}
+
 /** The pieces of the patch plan this module changes (ui/PatchScreen.ts PatchBootPlan has more). */
 export interface RangedSplashPlan {
   rangedSplash: boolean;

@@ -356,7 +356,7 @@ import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
-import { BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, withFastSplashPlan } from './boot/fastTestBoot.js';
+import { BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, useLocalGameFiles, withFastSplashPlan } from './boot/fastTestBoot.js';
 import { matchUrlCharacter, resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, connectUrlFor, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
@@ -1761,7 +1761,7 @@ async function main() {
   {
     const pending = takeEraSwitch();
     const wanted = resolveBootEra({ search: location.search, pending });
-    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes());
+    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes(), useLocalGameFiles(isDreamWeave(), fastBoot));
     if (plan && 'missing' in plan) {
       // The era's hosted files can't be reached right now: boot end of
       // retail; entering that world tries again.
@@ -1780,7 +1780,7 @@ async function main() {
       eraWorldStream = sets;
     } else {
       activeEra = eraProfile(EOR_ERA_ID)!;
-      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes()) as EraDatPlan).sources };
+      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes(), useLocalGameFiles(isDreamWeave(), fastBoot)) as EraDatPlan).sources };
     }
     pendingEraLogin = resumableEraSwitch(pending, activeEra);
     // ERA.switch-no-splash — resuming an era-switch ENTER is the second half
@@ -1811,7 +1811,8 @@ async function main() {
 
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
   // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
-  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
+  // TEST-ONLY fast boot: no game-files gate (the dats come from the dev server's dat/, as in the plain edition; boot/fastTestBoot.ts useLocalGameFiles).
+  if (useLocalGameFiles(isDreamWeave(), fastBoot)) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
   await returnFilesReady();
   preworldReporter?.bootStage('patch_check'); bootMark('patch_check');

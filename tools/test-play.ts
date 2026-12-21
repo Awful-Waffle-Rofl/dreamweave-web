@@ -15,7 +15,8 @@
  * (the Vite dev server or a VITE_ACJS_URL_OVERRIDES=1 build; config/urlOverrides.ts). This tool starts the dev server only,
  * and the deployed image never has overrides on.
  *
- * It starts the plain Vite dev server (no VITE_ACJS_EDITION), which serves the dats out of dat/ and has no game-folder step.
+ * It starts the DreamWeave edition of the Vite dev server (VITE_ACJS_EDITION=dreamweave: the DreamWeave title and branding). The URL-login page reads the
+ * dats out of dat/ over HTTP and has no game-folder step (boot/fastTestBoot.ts useLocalGameFiles).
  * It uses no Playwright and no browser profile, so it does not touch the agents' live stack (ACE on 3241, the persistent
  * profile of AC_BROWSER_PROFILE_DIR). The browser is your own default one. The password reaches the browser as an argument
  * of the opener process and lands in that browser's history; it is never printed or written by this tool.

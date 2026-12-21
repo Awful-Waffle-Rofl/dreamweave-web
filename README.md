@@ -117,8 +117,8 @@ is no longer held. The account, password, bridge and dat folder all come from th
 sim manager running (exit 69 otherwise).
 
 **Fast boot.** On this URL-login page (and only there: the Vite dev server or a `VITE_ACJS_URL_OVERRIDES=1` build, with `?account=`),
-the boot skips the 5 s splash wait, uses a complete cached copy of each game file with no server check, and enters the character
-straight from the connecting screen, so character select is never drawn. The first visit on a port still copies the files. A
+the boot skips the splash wait, uses a complete cached copy of each game file with no server check, and enters the character
+straight from the connecting screen, so character select is never drawn (the Entering World plate is not shown either: the connecting screen's Please Wait stays up until the world). The first visit on a port still copies the files. A
 resume after a drop, a logout, `?autoenter=false` and a `?character=` that matches nothing still stop at character select;
 `?fastboot=0` boots as a player's page does (`tools/boot-timeline.ts` uses it for a paired A/B). Players' pages are unchanged.
 The boot's own stage times are in the console (`[AC:boot] <stage> <ms> (+<ms>)`) and in `window.__bootTimeline` on these pages.
@@ -154,8 +154,9 @@ shows `password=***`; the real one goes only to your browser, so `password=` sta
   the normal launcher or front door shows.
 - No `character` set: the last character entered, else the first one. A `character` that is not on the
   account: the page stays at character select and logs a console line.
-- The tool starts the plain dev server (no `VITE_ACJS_EDITION`), which reads the dats from `dat/`. It
-  keeps running after the command ends; stop it with `kill <pid>` (the pid the command printed is Vite's own).
+- The tool starts the DreamWeave edition of the dev server (`VITE_ACJS_EDITION=dreamweave`, so the title and
+  branding are DreamWeave's). On this URL-login page it reads the dats from `dat/` over HTTP, so there is no
+  game-files screen, import or folder prompt. It keeps running after the command ends; stop it with `kill <pid>` (the pid the command printed is Vite's own).
 - It uses your own browser, not the agents' browser profile (`AC_BROWSER_PROFILE_DIR`), and port 3000
   (`port` to change it), so it does not touch the live stack.
 

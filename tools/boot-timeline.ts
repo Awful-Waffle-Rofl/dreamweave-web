@@ -91,6 +91,8 @@ async function main(): Promise<number> {
     const importT0 = Date.now();
     if (!(await oneRun(page, 'A', async () => { importResult = await importDreamWeaveFilesIfRequested(page, { attached: !!sessionArgs().attach }); }))) { console.error('[boot-timeline] the warm-up never reached the world'); return 3; }
     console.log(`[boot-timeline] edition ${process.env.BOOT_EDITION || 'plain'}: first-run game-file import on the warm-up load: ${importResult} (warm-up took ${Math.round((Date.now() - importT0) / 1000)} s in all)`);
+    // The fast arm reads the dev server's dats over HTTP (its own cache entries): fill them too, so the measured runs are warm for both arms.
+    if (!(await oneRun(page, 'B'))) { console.error('[boot-timeline] the fast-arm warm-up never reached the world'); return 3; }
     await page.waitForTimeout(20_000); // the cache write runs in the background after the first download
     for (let i = 0; i < runs; i++) {
       for (const arm of ['A', 'B'] as const) {

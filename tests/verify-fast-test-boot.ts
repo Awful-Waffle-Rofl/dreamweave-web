@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import {
-  BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, fastTestBoot, isCompleteWarmCopy, withFastSplashPlan,
+  BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, fastTestBoot, isCompleteWarmCopy, useLocalGameFiles, withFastSplashPlan,
   type CharListFacts,
 } from '../packages/renderer/src/boot/fastTestBoot.js';
 import { interrogateDat, loadDatWithCache, type DatBlobStore, type DatCacheMeta } from '../packages/renderer/src/dat/DatCache.js';
@@ -49,6 +49,15 @@ describe('fastBootFor: the composition main.ts asks at load', () => {
   it('a player page is off whatever the link carries', () => {
     expect(fastBootFor('?account=a&fastboot=1', false)).toBe(false);
   });
+});
+
+describe('useLocalGameFiles: the DreamWeave edition keeps its game-files gate for players only', () => {
+  it('the DreamWeave edition on a player boot uses the local files gate', () => { expect(useLocalGameFiles(true, false)).toBe(true); });
+  it('the fast test boot reads the dev server dats instead, in either edition', () => {
+    expect(useLocalGameFiles(true, true)).toBe(false);
+    expect(useLocalGameFiles(false, true)).toBe(false);
+  });
+  it('the plain edition never uses it', () => { expect(useLocalGameFiles(false, false)).toBe(false); });
 });
 
 describe('the splash wait and the settle delays', () => {
