@@ -390,9 +390,9 @@ try {
         const b = scene([trunk, wall]);
         const gb = gain(b, 8, 32);
         results.push({ name: 'a wall between the trunk and the sun takes rays away from the trunk (occlusion is read from the resolved scene depth)', ok: gb[0] < gt[0] - 4, samples: [], note: `without ${gt}, with ${gb}` });
-        // a pixel far on the sun's side of everything, in open sky, is not lit like the shadowed trunk: the sky keeps only its share
-        const gs = gain(a, 56, 32);
-        results.push({ name: 'open sky next to the sun gets rays, but less than the trunk does (the sky keeps a fraction)', ok: gs[0] >= 0 && gs[0] < gt[0], samples: [], note: `sky ${gs}, trunk ${gt}` });
+        // the very same pixel with the trunk taken away is open sky: it keeps only its share of the rays (the same distance from the sun, so the comparison is the surface and nothing else)
+        const gs = gain(scene([]), 8, 32);
+        results.push({ name: 'the same pixel as open sky (no trunk) gets rays, but fewer than the trunk does (the sky keeps a fraction)', ok: gs[0] >= 0 && gs[0] < gt[0], samples: [], note: `sky ${gs}, trunk ${gt}` });
         patches = null; markersOn = true;
       }
       // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte

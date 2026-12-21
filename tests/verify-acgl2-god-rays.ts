@@ -593,7 +593,7 @@ describe('the cost scene and the live tool (what the live run is judged by)', ()
     expect(v.map((x) => x.name)).toEqual(['sun', 'sun-low', 'horizon', 'away']);
     expect(v[0]!.look.alt).toBe(22);
     expect(22 - v[1]!.look.alt).toBeCloseTo(VERT_HALF_DEG - SUN_LOW_FROM_TOP, 6);
-    expect(v[2]!.look.alt).toBeCloseTo(18, 6);
+    expect(v[2]!.look.alt).toBe(12); // 22 - 4 = 18, held to 12 so the tree line stays in the lower half of the picture
     expect(Math.abs(((v[3]!.look.az - 270 + 540) % 360) - 180)).toBeCloseTo(0, 6);
     expect(v[3]!.rays).toBe(false);
     expect(viewsFor(270, 75, true).map((x) => x.name)).toEqual(['sun', 'sun-low', 'away']); // an overhead sun has no tree line to stand behind
