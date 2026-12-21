@@ -171,18 +171,85 @@ describe('what the renderer hands the GL', () => {
     expect(samplerCalls(log)).toBe(samplerCalls(base));
   });
 
-  it('asking for the receiver compiles the receiver text; changing the ask recompiles (the frame between draws no grass) and the receiver reaches the new programs', () => {
+  const nextOf = (r: Rg): unknown => (r.a as unknown as { grassNext: unknown }).grassNext;
+  const recvOf = (r: Rg): boolean => (r.a as unknown as { grassRecv: boolean }).grassRecv;
+  const count = (r: Rg, name: string): number => r.fake.log.filter((c) => c.name === name).length;
+
+  it('changing the ask compiles a replacement while the old programs keep drawing: no frame without grass, and the receiver reaches the new programs on the frame they swap in', () => {
     const r = ready(grass());
+    const old = handleOf(r);
     expect(r.fake.shaderSources().some((t) => t.includes('g_vtx') && t.includes('u_shMap'))).toBe(false);
+    expect(recvOf(r)).toBe(false);
     const g = grass({ receiveShadow: true });
-    const first = one(r, g, true);
-    expect(grassDrawAt(first)).toBe(-1); // the new set is linking: no grass this frame, and no half-built one
-    for (let i = 0; i < 3; i++) one(r, g, true);
+    let swappedAt = -1;
+    for (let i = 0; i < 12 && swappedAt < 0; i++) {
+      const log = one(r, g, true);
+      expect(grassDrawAt(log), `frame ${i} after the flip still draws grass`).toBeGreaterThanOrEqual(0);
+      if (handleOf(r) !== old) {
+        swappedAt = i;
+        const w = shAWrites(log, handleOf(r), grassDrawAt(log));
+        expect(w.length, 'the swap frame arms the new programs').toBeGreaterThan(0);
+        expect(w[w.length - 1][0]).toBe(1);
+      } else {
+        expect(recvOf(r), 'the old set is still the receiver-less one').toBe(false);
+        expect(shAWrites(log, old, log.length), 'nothing of the receiver is written to the old set').toHaveLength(0);
+      }
+    }
+    expect(swappedAt, 'the replacement swapped in').toBeGreaterThan(0);
+    expect(nextOf(r)).toBeNull();
+    expect(recvOf(r)).toBe(true);
     expect(r.fake.shaderSources().some((t) => t.includes('g_vtx') && t.includes('u_shMap'))).toBe(true);
+    expect(count(r, 'deleteProgram'), 'the old set was disposed at the swap').toBeGreaterThan(0);
     const log = one(r, g, true);
-    const w = shAWrites(log, handleOf(r), grassDrawAt(log));
-    expect(w.length).toBeGreaterThan(0);
-    expect(w[w.length - 1][0]).toBe(1);
+    expect(grassDrawAt(log)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('the ask flipping back before the replacement is ready drops the replacement and keeps the live set; nothing swaps afterwards', () => {
+    const r = ready(grass());
+    const old = handleOf(r);
+    const on = grass({ receiveShadow: true });
+    expect(grassDrawAt(one(r, on, true))).toBeGreaterThanOrEqual(0);
+    expect(nextOf(r), 'the replacement is compiling').not.toBeNull();
+    const deletedBefore = count(r, 'deleteProgram');
+    const log = one(r, grass(), true);
+    expect(nextOf(r), 'dropped at once').toBeNull();
+    expect(count(r, 'deleteProgram'), 'its programs were deleted').toBeGreaterThan(deletedBefore);
+    expect(grassDrawAt(log)).toBeGreaterThanOrEqual(0);
+    for (let i = 0; i < 8; i++) { expect(grassDrawAt(one(r, grass(), true))).toBeGreaterThanOrEqual(0); expect(handleOf(r)).toBe(old); }
+    expect(recvOf(r)).toBe(false);
+  });
+
+  it('the replacement set is a grade slot: when the inline grade asks while it compiles, its twins start too (the swap does not drop the grade)', () => {
+    const r = ready(grass());
+    one(r, grass({ receiveShadow: true }), true);
+    const next = nextOf(r) as { twinsAsked: boolean } | null;
+    expect(next, 'the replacement is compiling').not.toBeNull();
+    expect(next!.twinsAsked).toBe(false);
+    r.a.gradeInlineState();
+    expect(next!.twinsAsked).toBe(true);
+  });
+
+  it('a look switch to a program the set lacks keeps the live set, the pass and the field while the replacement links (that look draws nothing until then), then swaps and draws', () => {
+    const a = grassInputForStyle(0, { ...GRASS_DEFAULTS, timeSec: 1 });
+    const b = grassInputForStyle(1, { ...GRASS_DEFAULTS, timeSec: 1 });
+    const r = ready(a);
+    const held = r.a as unknown as { grassPass: unknown; grassField: unknown; grassProgs: unknown };
+    const pass = held.grassPass, field = held.grassField, set = held.grassProgs, old = handleOf(r);
+    let swapped = false;
+    for (let i = 0; i < 12 && !swapped; i++) {
+      const log = one(r, b, true);
+      swapped = held.grassProgs !== set;
+      if (!swapped) {
+        expect(nextOf(r), `frame ${i}: the replacement is compiling`).not.toBeNull();
+        expect(handleOf(r)).toBe(old);
+        expect(grassDrawAt(log), `frame ${i}: the new look has no program yet`).toBe(-1);
+      }
+      expect(held.grassPass, `frame ${i}`).toBe(pass);
+      expect(held.grassField, `frame ${i}`).toBe(field);
+    }
+    expect(swapped).toBe(true);
+    expect(nextOf(r)).toBeNull();
+    expect(grassDrawAt(one(r, b, true))).toBeGreaterThanOrEqual(0);
   });
 
   it('every look the dev switch offers gets the receiver (each program the styles draw with is linked with it)', () => {

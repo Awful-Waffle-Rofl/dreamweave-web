@@ -165,6 +165,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly grassDrawing?: boolean;
   readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string } | null;
   readonly grassProgramFailure?: string | null;
+  /** The live grass programs carry the sun-shadow receiver (compiled in); absent on an older core. */
+  readonly grassReceiver?: boolean;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
   readonly water2Drawing?: boolean;
   readonly water2ProgramFailure?: string | null;
@@ -347,7 +349,7 @@ export interface Acgl2Info {
     level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
   } | null;
   /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
-  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; style?: number; samples?: number; edge?: string } | null;
+  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; style?: number; samples?: number; edge?: string } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -860,7 +862,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         } : undefined,
       } : null,
       grass: instance && instance.grassDrawing !== undefined ? {
-        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null,
+        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null, recv: instance.grassReceiver === true,
         style: instance.grassStats?.style ?? 0, samples: instance.grassStats?.samples ?? 0, edge: instance.grassStats?.edge ?? 'none',
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,

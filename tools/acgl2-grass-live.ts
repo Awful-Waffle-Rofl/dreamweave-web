@@ -20,6 +20,8 @@
  * style, in 4 interleaved chunks with OFF; 0 skips): the rAF interval and acgl2's own frame ms over consecutive live frames. NOT the paired A/B of tools/gfx-ab.ts: one page, one machine, a software
  * rasteriser, whatever else the sim runs. Each ON shot waits until the books report the style drawing (the styled programs compile on first use) and records the soft-edge resolve it got
  * (`a2c` when the frame target is multisampled, else `dither`) and the target's sample count.
+ * `--receiver`: the before/after of the grass sun-shadow receiver (GrassInput.receiveShadow): arms off, on (grass on, `knobs.grassShadow` false: compiled WITHOUT the receiver), after (grass on, the knob true: WITH it) and off2,
+ * shadows on in every arm (the scenario's High preset); the log line gives the share of pixels that differ between `on` and `after`.
  * Writes <out>/<scene>-<time>-<off|on|off2>.png (with --styles: off, s<n>, off2) and <out>/grass-live.json. Exit: 0 every shot taken, 3 the page did not load, the teleport did not arrive or there is no acgl2 / gfx contract, 2 usage.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -49,9 +51,9 @@ export function parseKnob(q: string): boolean | number {
   if (v === null || typeof v === 'boolean' && !v) throw new Error(`--knob takes acgl2grass=1 or acgl2grass=<density above 0>, got '${q.slice(0, 40)}'`);
   return v;
 }
-/** The runtime form of `?acgl2grassstyle=N` (null clears it): acgl2 reads `knobs.grassStyle` every frame. */
 /** The runtime form of `?acgl2grassshadow` (null: follow the `shadows` effect): acgl2's host reads `knobs.grassShadow` every frame. */
 const RECV_JS = (v: boolean | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassShadow = ${JSON.stringify(v)}; return a.knobs.grassShadow; })()`;
+/** The runtime form of `?acgl2grassstyle=N` (null clears it): acgl2 reads `knobs.grassStyle` every frame. */
 const STYLE_JS = (v: number | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) return 'no knobs'; a.knobs.grassStyle = ${JSON.stringify(v)}; return a.knobs.grassStyle; })()`;
 /** Rough cost sampler, in the page: `n` consecutive live frames after `warm`, the rAF interval (ms) and acgl2's own frame ms (CPU, handle.frameMs) of each. A promise (Playwright awaits it); gives up after 90 s. */
 const SAMPLE_JS = (warm: number, n: number): string => `new Promise((resolve) => {

@@ -8,7 +8,7 @@ import type { BuildPage } from '../tools/lib/acgl2-verify-run.ts';
 import {
   ARM_OFF, ARM_ON, COST_COLUMNS, EFFECT_KEYS, STANDARD_SCENES, armEffects, checkSwitch, columnStat, controlFailures, costExitCode, costLine, formatCostReport, pairedDeltas,
   parseCostArgs, pixelCheck, fxSettled, waitFxSettled, snapChanged, readsOf, runKeyCost, switchEffectJs, tCritical975, refreshPeriodOf, measureRefreshPeriod, DEFAULT_REPS, CAPTURE_PLAN,
-  gradeArmProblem, waitGradeInline, readGradeFrames, diffGradeCounts, type GradeCounts,
+  gradeArmProblem, grassArmProblem, grassRecvAsk, waitGrassDrawing, waitGradeInline, readGradeFrames, diffGradeCounts, type GradeCounts,
   type CostOptions, type CostRecord, type CostResult, type CostRun,
 } from '../tools/lib/gfx-ab-cost.ts';
 import { vsyncLock } from '../tools/lib/gfx-ab-cost.ts';
@@ -40,6 +40,8 @@ interface FakeOpts {
   firstOnOutlier?: number;
   /** The SNAP_JS answers, one per ask (default: nobody else, steady counts). */
   snaps?: Array<{ others: number[] | null; fx: { emitters: number; scripts: number; detached: number } | null }>;
+  /** A grass report on `acgl2Info().grass`: `recv` follows the receiver knob the switch last set (the host rule, shadows on, when the knob is null); `recvStuckAfterChunk` makes it read false from that chunk on (a set that swapped back mid-run). */
+  grass?: { recvStuckAfterChunk?: number };
 }
 
 /** A page that answers the four things the cost run asks: the switch, a timed chunk, the acgl2 state read, a capture chunk. It records every switch in order. */
@@ -50,6 +52,7 @@ function fakePage(key: string, f: FakeOpts = {}) {
   const captureTasks: string[] = [];
   const chunkSources: string[] = [];
   let lastVec: Record<string, boolean> = { ...NO_EFFECTS };
+  let knob: boolean | null = null;
   let chunks = 0, firstOnSeen = false;
   const dr = rng(f.driftSeed ?? 3);
   const fw = f.frameW ?? W, fh = f.frameH ?? H;
@@ -72,11 +75,17 @@ function fakePage(key: string, f: FakeOpts = {}) {
         const m = /g\.setEffects\((\{[^}]*\})/.exec(js)!;
         const vec = JSON.parse(m[1]) as Record<string, boolean>;
         lastVec = vec;
+        const km = /knobs\.grassShadow = (true|false|null)/.exec(js);
+        if (km) knob = km[1] === 'null' ? null : km[1] === 'true';
         on = vec[key] === true;
         switches.push(on);
         return { ok: true, active: f.classic ? 'classic' : 'high', effects: f.ignoreSwitch ? { ...NO_EFFECTS } : vec };
       }
       if (js.includes('getAllObjects')) return f.snaps && f.snaps.length ? f.snaps.shift()! : { others: [], fx: { emitters: 2, scripts: 0, detached: 0 } };
+      if (js.includes('i.grass') && f.grass) {
+        const asked = knob ?? lastVec.shadows === true;
+        return { drawing: true, instances: 9409, failure: null, recv: f.grass.recvStuckAfterChunk !== undefined && chunks >= f.grass.recvStuckAfterChunk ? false : asked };
+      }
       if (js.includes('acgl2Info')) return { failure: null, built: true, enabled: true };
       chunkSources.push(js);
       chunks++;
@@ -629,5 +638,54 @@ describe('code-path arms (the grass shadow receiver): pseudo keys', () => {
     expect(() => checkSwitch({ ok: true, active: 'high', effects: v }, 'grassShadowRecv', true)).not.toThrow();
     expect(() => checkSwitch({ ok: true, active: 'high', effects: { ...v, lights: true } }, 'grassShadowRecv', true)).toThrow(/effect lights/);
     expect(() => checkSwitch({ ok: true, active: 'high', effects: { ...v, shadows: false } }, 'grassShadowRecv', false)).toThrow(/effect shadows/);
+  });
+
+  it('each arm names the compiled receiver flag it must show: the keys that flip the receiver ask on/off, the grass-off arm asks nothing, a plain key asks nothing', () => {
+    expect(grassRecvAsk('grassShadowRecv', true)).toBe(true);
+    expect(grassRecvAsk('grassShadowRecv', false)).toBe(false);
+    expect(grassRecvAsk('grassShadowRecvNoShadow', true)).toBe(true);
+    expect(grassRecvAsk('grassShadowRecvNoShadow', false)).toBe(false);
+    expect(grassRecvAsk('grassUnderShadow', true)).toBe(true);
+    expect(grassRecvAsk('grassUnderShadow', false)).toBeNull();
+    expect(grassRecvAsk('lights', true)).toBeNull();
+  });
+
+  const read = (patch: Partial<{ drawing: boolean; instances: number; failure: string | null; recv: boolean | null }> = {}) => ({ drawing: true, instances: 9409, failure: null, recv: true, ...patch });
+
+  it('grassArmProblem fails unless the grass draws AND the compiled flag equals the ask (drawing from the OLD programs is not the arm)', () => {
+    expect(grassArmProblem(read({ recv: true }), true)).toBeNull();
+    expect(grassArmProblem(read({ recv: false }), false)).toBeNull();
+    expect(grassArmProblem(read({ recv: false }), true)).toMatch(/flag is false but this arm asks for true/);
+    expect(grassArmProblem(read({ recv: true }), false)).toMatch(/flag is true but this arm asks for false/);
+    expect(grassArmProblem(read({ recv: null }), true)).toMatch(/does not report the compiled receiver flag/);
+    expect(grassArmProblem(read({ drawing: false }), true)).toMatch(/not drawing/);
+    expect(grassArmProblem(read({ instances: 0 }), false)).toMatch(/not drawing/);
+    expect(grassArmProblem(read({ failure: 'link failed' }), true)).toMatch(/link failed/);
+    expect(grassArmProblem(null, true)).toMatch(/no acgl2Info/);
+    expect(grassArmProblem(read({ recv: null }), null)).toBeNull(); // no ask: drawing is enough
+  });
+
+  it('waitGrassDrawing polls through the old set (drawing, wrong flag) and returns when the flag matches; it throws when it never does', async () => {
+    let i = 0; const seq = [read({ recv: false }), read({ recv: false }), read({ recv: true })];
+    const page = { evaluate: async () => seq[Math.min(i++, seq.length - 1)], waitForTimeout: async () => undefined, close: async () => undefined } as unknown as BuildPage;
+    const got = await waitGrassDrawing(page, true, 5000, 1);
+    expect(got.recv).toBe(true);
+    expect(i).toBe(3);
+    const stuck = { evaluate: async () => read({ recv: false }), waitForTimeout: async () => new Promise<void>((r) => setTimeout(r, 2)), close: async () => undefined } as unknown as BuildPage;
+    await expect(waitGrassDrawing(stuck, true, 20, 1)).rejects.toThrow(/flag is false but this arm asks for true/);
+  });
+
+  it('a cost run on a pseudo key waits for each arm\'s compiled flag, checks it after every chunk, and prints it in the line', async () => {
+    const r = await run('grassShadowRecv', { grass: {} }, 6);
+    expect(r.result.grassRecv).toMatchObject({ on: true, off: false });
+    expect(r.result.grassRecv!.chunks).toBe(14); // (6 reps + the warm rep) x 2 arms
+    expect(costLine(r.result)).toContain('compiled receiver flag: ON arm true, OFF arm false, verified before and after 14 chunks');
+    const under = await run('grassUnderShadow', { grass: {} }, 4);
+    expect(under.result.grassRecv).toMatchObject({ on: true, off: null });
+    expect(costLine(under.result)).toContain('OFF arm n/a (no grass)');
+  });
+
+  it('a run whose flag leaves the asked state during a chunk (a set that swapped back) throws, naming the arm; ', async () => {
+    await expect(run('grassShadowRecv', { grass: { recvStuckAfterChunk: 3 } }, 6)).rejects.toThrow(/grassShadowRecv rep \d (on|off) chunk: the compiled receiver flag is false but this arm asks for true/);
   });
 });
