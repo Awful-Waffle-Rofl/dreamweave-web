@@ -2,7 +2,7 @@
   "account": "your-account-name",
   "password": "your-password",
   "character": "Your Character Name",
-  "bridge": "ws://localhost:9090",
+  "bridge": "ws://127.0.0.1:9090",
   "datDir": "/path/to/your/asheron's-call-folder",
   "port": 3000
 }

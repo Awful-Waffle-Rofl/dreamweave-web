@@ -11,7 +11,7 @@
  * maskedUrl().
  */
 
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 export interface TestPlaySettings {
   account: string;
@@ -26,7 +26,8 @@ export interface TestPlaySettings {
   port: number;
 }
 
-export const DEFAULT_BRIDGE = 'ws://localhost:9090';
+/** Loopback by address: Vite in WSL binds IPv4 only, and Windows resolves `localhost` to ::1 first. */
+export const DEFAULT_BRIDGE = 'ws://127.0.0.1:9090';
 /** Vite's own default (vite.config.ts server.port). The live ACE stack's 3241 is a different service. */
 export const DEFAULT_PORT = 3000;
 export const SETTINGS_FILE = '.test-login.json';
@@ -41,7 +42,8 @@ const ENV_KEYS = {
 } as const;
 
 /** Placeholder values of `.test-login.example.json`: a run that still has them has not been set up. */
-export const PLACEHOLDER_PREFIX = 'your-';
+export const PLACEHOLDER_ACCOUNT = 'your-account-name';
+export const PLACEHOLDER_PASSWORD = 'your-password';
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
@@ -59,9 +61,9 @@ export function resolveSettings(file: unknown, env: NodeJS.ProcessEnv): TestPlay
   const port = portRaw === undefined || portRaw === '' ? DEFAULT_PORT : Number(portRaw);
   const problems: string[] = [];
   if (!account) problems.push(`account (${ENV_KEYS.account} or "account" in ${SETTINGS_FILE})`);
-  else if (account.startsWith(PLACEHOLDER_PREFIX)) problems.push(`account is still the placeholder from the example file`);
+  else if (account === PLACEHOLDER_ACCOUNT) problems.push(`account is still the placeholder from the example file`);
   if (!password) problems.push(`password (${ENV_KEYS.password} or "password" in ${SETTINGS_FILE})`);
-  else if (password.startsWith(PLACEHOLDER_PREFIX)) problems.push(`password is still the placeholder from the example file`);
+  else if (password === PLACEHOLDER_PASSWORD) problems.push(`password is still the placeholder from the example file`);
   if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push('port must be an integer 1-65535');
   const bridge = str(env[ENV_KEYS.bridge]) ?? str(f.bridge) ?? DEFAULT_BRIDGE;
   if (!/^wss?:\/\//.test(bridge)) problems.push('bridge must start with ws:// or wss://');
@@ -71,7 +73,7 @@ export function resolveSettings(file: unknown, env: NodeJS.ProcessEnv): TestPlay
     password: password as string,
     character: str(env[ENV_KEYS.character]) ?? str(f.character),
     bridge,
-    datDir: str(env[ENV_KEYS.datDir]) ?? str(f.datDir),
+    datDir: ((d) => (d && !isAbsolute(d) ? resolve(d) : d))(str(env[ENV_KEYS.datDir]) ?? str(f.datDir)),
     port,
   };
 }
@@ -109,9 +111,28 @@ export function openCommand(url: string, platform: NodeJS.Platform, isWsl: boole
   return { cmd: 'xdg-open', args: [url] };
 }
 
-/** The Vite dev server's argv: bound to loopback on the chosen port, and no fallback port (the printed URL must be the real one). */
+/** A file only this tree serves, and a token that file contains once this change is in it. */
+export const IDENTITY_PATH = '/packages/renderer/src/launcher/urlLogin.ts';
+export const IDENTITY_MARK = 'matchUrlCharacter';
+
+export type ServerProbe = 'ours' | 'other' | 'down';
+type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>;
+
+/**
+ * Is the listener on `port` THIS tree's dev server? Other worktrees run Vite on 3000 too (tools/check-stack.ts), and a bare
+ * 200 would send the browser to a different tree. 'down' = nothing answered; 'other' = something answered without our file.
+ */
+export async function probeServer(port: number, fetchFn: FetchLike, host = '127.0.0.1'): Promise<ServerProbe> {
+  try {
+    const r = await fetchFn(`http://${host}:${port}${IDENTITY_PATH}`);
+    if (!r.ok) return 'other';
+    return (await r.text()).includes(IDENTITY_MARK) ? 'ours' : 'other';
+  } catch { return 'down'; }
+}
+
+/** The Vite dev server's argv (run `node_modules/.bin/vite` itself, so the spawned pid is Vite's): bound to loopback on the chosen port, and no fallback port (the printed URL must be the real one). */
 export function viteArgs(port: number): string[] {
-  return ['vite', '--host', '127.0.0.1', '--port', String(port), '--strictPort'];
+  return ['--host', '127.0.0.1', '--port', String(port), '--strictPort'];
 }
 
 /**

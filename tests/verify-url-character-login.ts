@@ -100,6 +100,12 @@ describe('SessionLifecycle.pickAutoEnterSlot with a named character', () => {
     expect(s.pickAutoEnterSlot(slots, true, { slot: slots[3] })).toBe(slots[0]);
   });
 
+  it('last-entered character set, not resuming, named points elsewhere: the last-entered slot wins', () => {
+    const s = new SessionLifecycle();
+    s.noteEnterWorldRequested(1342177280);
+    expect(s.pickAutoEnterSlot(slots, true, { slot: slots[3] })).toBe(slots[0]);
+  });
+
   it('?autoenter=false still wins', () => {
     const s = new SessionLifecycle();
     expect(s.pickAutoEnterSlot(slots, false, { slot: slots[3] })).toBeNull();

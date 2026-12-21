@@ -24,7 +24,7 @@ import { existsSync, lstatSync, openSync, readFileSync, rmSync, symlinkSync } fr
 import { release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SETTINGS_FILE, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
+import { SETTINGS_FILE, maskedUrl, probeServer, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
@@ -53,12 +53,12 @@ function probeDat(datDir: string | null): DatProbe {
   };
 }
 
-async function serverUp(port: number): Promise<boolean> {
-  try {
-    const r = await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(2000) });
-    return r.ok;
-  } catch { return false; }
+/** Anything answering on the port (polling our own spawn). */
+async function anyAnswer(port: number): Promise<boolean> {
+  try { return (await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
+
+const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }));
 
 async function main(): Promise<void> {
   const printOnly = process.argv.includes('--print');
@@ -75,18 +75,24 @@ async function main(): Promise<void> {
     console.log(`[test-play] dat/ -> ${plan.target}`);
   }
 
-  if (await serverUp(s.port)) {
-    console.log(`[test-play] dev server already up on ${HOST}:${s.port}; reusing it`);
+  const found = await probe(s.port);
+  if (found === 'ours') {
+    console.log(`[test-play] this tree's dev server is already up on ${HOST}:${s.port}; reusing it`);
+  } else if (found === 'other') {
+    return fail(69, `test-play: port ${s.port} is serving something else (another worktree's dev server?); set "port" in ${SETTINGS_FILE} or TEST_PLAY_PORT`);
   } else {
     const log = viteLogPath(tmpdir(), s.port);
     const fd = openSync(log, 'a');
-    const child = spawn('npx', viteArgs(s.port), { cwd: REPO, env: viteEnv(process.env), detached: true, stdio: ['ignore', fd, fd] });
+    const child = spawn(join(REPO, 'node_modules', '.bin', 'vite'), viteArgs(s.port), { cwd: REPO, env: viteEnv(process.env), detached: true, stdio: ['ignore', fd, fd] });
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    child.once('error', () => { exited = true; });
     child.unref();
-    console.log(`[test-play] starting the dev server on ${HOST}:${s.port} (pid ${child.pid}, log ${log}); it keeps running after this command ends`);
+    console.log(`[test-play] starting the dev server on ${HOST}:${s.port} (pid ${child.pid}, log ${log}); it keeps running after this command ends. Stop it with: kill ${child.pid}`);
     const until = Date.now() + 120_000;
-    while (Date.now() < until && !(await serverUp(s.port))) await new Promise((r) => setTimeout(r, 1000));
-    if (!(await serverUp(s.port))) {
-      return fail(69, redactPassword(`test-play: the dev server did not answer on ${HOST}:${s.port} within 120 s; see ${log}. Is the port taken, or did "npm install" never run?`, s));
+    while (Date.now() < until && !exited && !(await anyAnswer(s.port))) await new Promise((r) => setTimeout(r, 500));
+    if (exited || !(await anyAnswer(s.port))) {
+      return fail(69, redactPassword(`test-play: the dev server ${exited ? 'exited at once (port taken, or "npm install" never ran?)' : `did not answer within 120 s`}; see ${log}`, s));
     }
   }
 

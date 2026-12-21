@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_BRIDGE, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
+import { resolve } from 'node:path';
+import { DEFAULT_BRIDGE, IDENTITY_PATH, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
 import { resolveUrlLogin } from '@ac/renderer/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '@ac/renderer/config/urlOverrides.js';
 
@@ -111,7 +112,7 @@ describe('planDat', () => {
 
 describe('the dev server and the browser', () => {
   it('serves on loopback on the chosen port with no fallback port', () => {
-    expect(viteArgs(3010)).toEqual(['vite', '--host', '127.0.0.1', '--port', '3010', '--strictPort']);
+    expect(viteArgs(3010)).toEqual(['--host', '127.0.0.1', '--port', '3010', '--strictPort']);
   });
 
   it('drops the edition define so the DreamWeave boot gate (game-folder step) is off', () => {
@@ -126,5 +127,44 @@ describe('the dev server and the browser', () => {
     expect(openCommand(u, 'win32', false).cmd).toBe('explorer.exe');
     expect(openCommand(u, 'darwin', false).cmd).toBe('open');
     expect(openCommand(u, 'linux', false).cmd).toBe('xdg-open');
+  });
+});
+
+const PW = 'fixture-pw-1';
+
+describe('probeServer (is the listener this tree?)', () => {
+  const reply = (ok: boolean, body: string) => async () => ({ ok, text: async () => body });
+
+  it('ours: serves urlLogin.ts with matchUrlCharacter, asked at the identity path', async () => {
+    let asked = '';
+    const f = async (u: string) => { asked = u; return { ok: true, text: async () => 'export function matchUrlCharacter() {}' }; };
+    expect(await probeServer(3000, f)).toBe('ours');
+    expect(asked).toBe(`http://127.0.0.1:3000${IDENTITY_PATH}`);
+  });
+
+  it('another tree (file without the token, or a 404, or the SPA fallback): other', async () => {
+    expect(await probeServer(3000, reply(true, 'export function resolveUrlLogin() {}'))).toBe('other');
+    expect(await probeServer(3000, reply(false, ''))).toBe('other');
+    expect(await probeServer(3000, reply(true, '<!doctype html>'))).toBe('other');
+  });
+
+  it('nothing listening: down', async () => {
+    expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); })).toBe('down');
+  });
+});
+
+describe('settings details', () => {
+  it('default bridge is the IPv4 loopback address', () => {
+    expect(DEFAULT_BRIDGE).toBe('ws://127.0.0.1:9090');
+  });
+
+  it('only the exact example strings are placeholders', () => {
+    expect(() => resolveSettings({ account: 'your-account-name', password: PW }, {})).toThrow(/placeholder/);
+    expect(resolveSettings({ account: 'your-friend', password: PW }, {}).account).toBe('your-friend');
+  });
+
+  it('a relative datDir is resolved before it is linked', () => {
+    expect(resolveSettings({ account: 'a', password: PW, datDir: 'rel/ac' }, {}).datDir).toBe(resolve('rel/ac'));
+    expect(resolveSettings({ account: 'a', password: PW, datDir: '/abs/ac' }, {}).datDir).toBe('/abs/ac');
   });
 });
