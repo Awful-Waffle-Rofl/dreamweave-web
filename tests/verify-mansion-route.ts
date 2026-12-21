@@ -260,6 +260,8 @@ describe('C: a leg whose first search finds no way in is followed at once by the
     expect(Number(found![1])).toBeGreaterThan(150);
     expect(Number(found![2]) * 1000).toBeGreaterThan(4000);
     expect(roundIt(), text()).toBeUndefined();
+    // Not cut at all: no "none" and no wall stop before the search that found the way.
+    expect(text()).not.toMatch(/walk search (none|stopped)/);
     void p;
   });
 
