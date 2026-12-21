@@ -7,7 +7,9 @@
  *   1. the real frame path (a regression pin, true with the name list too): with water drawing the land, the program the executor binds for the land slot gets `u_shA.x = 1` and the frame's
  *      values, and a frame with no receiver leaves it at 0 (the receiver follows the frame, never stays on from an earlier one);
  *   2. the rule itself (fails without `Executor.programHook`): a program the pass has never heard of, bound through a pipeline slot, is armed by what it HAS (a `u_shA` uniform), and a
- *      program without one is left alone.
+ *      program without one is left alone;
+ *   3. the span (fails without the `live` flag and the `leave()` epoch bump): a program is armed ON only between `enter` and `leave`, OFF outside it and after `shadowOff()`, and `invalidate()`'s
+ *      epoch bump makes the next bind write again.
  */
 import { describe, expect, it } from 'vitest';
 import { PIPE_LAND, PIPE_MESH_OPAQUE, type ExecPipeline, type FrameInput } from '../packages/acgl2/src/index.js';
@@ -105,45 +107,111 @@ describe('the receiver is armed by what a program has, for any program bound thr
   }
   const slotWith = (r: Rig, program: ExecPipeline['program']): ExecPipeline => ({ ...r.a.standardPipelines()![PIPE_MESH_OPAQUE], program });
 
+  /** `drawOpaque`, binding `p` through a pipeline slot once the world draw has entered (the executor binds a record's program in the middle of the pass, between `enter` and `leave`). Answers the log index to read from. */
+  function bindDuringPass(r: Rig, p: ExecPipeline['program']): number {
+    const from = r.fake.log.length;
+    const exec = r.a.executor.execute.bind(r.a.executor);
+    let bound = false;
+    r.a.executor.execute = ((...args: unknown[]) => {
+      if (!bound) { bound = true; r.a.executor.applyPipeline(slotWith(r, p)); }
+      return (exec as (...a: unknown[]) => unknown)(...args);
+    }) as typeof r.a.executor.execute;
+    try { r.a.drawOpaque(TARGET); } finally { r.a.executor.execute = exec as typeof r.a.executor.execute; }
+    expect(bound).toBe(true);
+    return from;
+  }
+  const onFrame = (r: Rig): void => { r.a.beginFrame(frame([50, 50, -30])); r.a.setShadowReceiver(RECEIVER); };
+  /** The pass's mutable state, reached the way the facade reaches it: `invalidate()` has no public trigger of its own besides the table rebuilds. */
+  const passOf = (r: Rig): { invalidate(): void } => (r.a as unknown as { shadowPass: { invalidate(): void } }).shadowPass;
+
   it('a program swapped into a pipeline slot that the pass never named gets the frame\'s receiver when it is bound', () => {
     const r = rig();
     const p = makeProgram(r, true);
-    r.a.beginFrame(frame([50, 50, -30]));
-    r.a.setShadowReceiver(RECEIVER);
-    r.a.drawOpaque(TARGET); // the pass enters its receiver mode
-    const from = r.fake.log.length;
-    r.a.executor.applyPipeline(slotWith(r, p));
+    onFrame(r);
+    const from = bindDuringPass(r, p);
     const w = shAWrites(r, p.handle, from);
     expect(w.length).toBe(1);
     expect(w[0][0]).toBe(1);
     expect(w[0][1]).toBeCloseTo(0.7, 5);
   });
 
-  it('it is armed once per epoch: bound again in the same frame it costs no write, and after the receiver changes it is written again', () => {
+  it('it is armed once per epoch: bound again in the same pass it costs no write, and after the receiver changes it is written again', () => {
     const r = rig();
     const p = makeProgram(r, true);
-    r.a.beginFrame(frame([50, 50, -30]));
-    r.a.setShadowReceiver(RECEIVER);
-    r.a.drawOpaque(TARGET);
-    r.a.executor.applyPipeline(slotWith(r, p));
+    onFrame(r);
+    bindDuringPass(r, p);
+    // Same pass, same epoch: bind twice inside one drawOpaque.
     const from = r.fake.log.length;
-    r.a.executor.applyPipeline(slotWith(r, p));
-    expect(shAWrites(r, p.handle, from)).toEqual([]);
+    const exec = r.a.executor.execute.bind(r.a.executor);
+    r.a.executor.execute = ((...args: unknown[]) => { r.a.executor.applyPipeline(slotWith(r, p)); r.a.executor.applyPipeline(slotWith(r, p)); return (exec as (...a: unknown[]) => unknown)(...args); }) as typeof r.a.executor.execute;
+    try { r.a.drawOpaque(TARGET); } finally { r.a.executor.execute = exec as typeof r.a.executor.execute; }
+    // leave() bumped the epoch after the first pass, so this pass's first bind writes once and the second costs nothing.
+    expect(shAWrites(r, p.handle, from).length).toBe(1);
     r.a.beginFrame(frame([50, 50, -30])); // no receiver this frame
-    r.a.drawOpaque(TARGET);
-    const from2 = r.fake.log.length;
-    r.a.executor.applyPipeline(slotWith(r, p));
+    const from2 = bindDuringPass(r, p);
     expect(shAWrites(r, p.handle, from2).pop()![0]).toBe(0);
   });
 
   it('a program with no u_shA is left alone', () => {
     const r = rig();
     const p = makeProgram(r, false);
-    r.a.beginFrame(frame([50, 50, -30]));
-    r.a.setShadowReceiver(RECEIVER);
-    r.a.drawOpaque(TARGET);
+    onFrame(r);
+    const from = bindDuringPass(r, p);
+    expect(r.fake.since(from).filter((c) => (c.name === 'uniform4fv' || c.name === 'uniformMatrix4fv' || c.name === 'uniform3fv') && (c.args[0] as Loc | null)?.name?.startsWith('u_sh') && (c.args[0] as Loc).program === p.handle)).toEqual([]);
+  });
+
+  it('after leave() an unarmed program is armed OFF: the sampler is unbound, so ON would sample a map that is gone', () => {
+    const r = rig();
+    const p = makeProgram(r, true);
+    onFrame(r);
+    r.a.drawOpaque(TARGET); // enters ON and leaves: the mode `applied` is still ON
     const from = r.fake.log.length;
     r.a.executor.applyPipeline(slotWith(r, p));
-    expect(r.fake.since(from).filter((c) => c.name === 'uniform4fv' || c.name === 'uniformMatrix4fv' || c.name === 'uniform3fv')).toEqual([]);
+    const w = shAWrites(r, p.handle, from);
+    expect(w.length).toBe(1);
+    expect(w[0][0]).toBe(0);
+  });
+
+  it('a program armed ON inside the pass is written again after leave(): its ON state does not outlive the bound sampler', () => {
+    const r = rig();
+    const p = makeProgram(r, true);
+    onFrame(r);
+    const inPass = bindDuringPass(r, p);
+    expect(shAWrites(r, p.handle, inPass).pop()![0]).toBe(1); // ON inside the pass
+    const from = r.fake.log.length;
+    r.a.executor.applyPipeline(slotWith(r, p)); // the pass has left
+    expect(shAWrites(r, p.handle, from).pop()![0]).toBe(0);
+  });
+
+  it('shadowOff() after an ON pass: a generic program binds with x = 0, and the next ON pass arms it ON again', () => {
+    const r = rig();
+    const p = makeProgram(r, true);
+    onFrame(r);
+    bindDuringPass(r, p);
+    r.a.shadowOff(); // a viewport or an unshadowed list: the pass enters OFF
+    const from = r.fake.log.length;
+    r.a.executor.applyPipeline(slotWith(r, p));
+    const off = shAWrites(r, p.handle, from);
+    expect(off.length).toBe(1);
+    expect(off[0][0]).toBe(0);
+    onFrame(r);
+    const from2 = bindDuringPass(r, p);
+    expect(shAWrites(r, p.handle, from2).pop()![0]).toBe(1);
+  });
+
+  it('invalidate() bumps the epoch: a program armed before it is written again at its next bind', () => {
+    const r = rig();
+    const p = makeProgram(r, true);
+    onFrame(r);
+    bindDuringPass(r, p);
+    r.a.shadowOff(); // enter OFF: a fresh epoch with `live` set, so the program is armed here, then left alone
+    r.a.executor.applyPipeline(slotWith(r, p));
+    const from = r.fake.log.length;
+    r.a.executor.applyPipeline(slotWith(r, p));
+    expect(shAWrites(r, p.handle, from)).toEqual([]); // the control: same epoch, no write
+    passOf(r).invalidate();
+    const from2 = r.fake.log.length;
+    r.a.executor.applyPipeline(slotWith(r, p));
+    expect(shAWrites(r, p.handle, from2).length).toBe(1);
   });
 });

@@ -53,7 +53,7 @@ export const PAIR_JS = (look: { az: number; alt: number; hfov: number }, off: re
   ${AIM_CAMERA_JS}
   const ac = window.__ac, sm = ac.sceneManager, gl = sm.renderer.getContext(), g = ac.gfx;
   const unaim = aimCamera(${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
-  const known = g.get().effects, patch = {};
+  const known = Object.assign({}, g.get().effects), patch = {}; // a copy: setEffects must not move what the run restores
   for (const k of ['godRays', 'vividGrade', 'sunGlare', 'playerRing', 'water', 'waterdetail']) if (k in known) patch[k] = true; // an older tree has fewer of them
   for (const k of ${JSON.stringify(off)}) if (k in patch) patch[k] = false;
   try {
@@ -71,7 +71,7 @@ export const PAIR_JS = (look: { az: number; alt: number; hfov: number }, off: re
     const offShot = grab(false);
     const on2 = grab(true);
     return { on, off: offShot, on2, w: gl.drawingBufferWidth, h: gl.drawingBufferHeight };
-  } finally { unaim(); for (const k of Object.keys(patch)) patch[k] = true; g.setEffects(Object.assign({ shadows: true }, patch), { persist: false }); }
+  } finally { unaim(); const restore = {}; for (const k of Object.keys(patch)) restore[k] = known[k]; g.setEffects(Object.assign({ shadows: known.shadows }, restore), { persist: false }); }
 })()`;
 
 const decode = (url: string): Buffer => Buffer.from(url.slice(url.indexOf(',') + 1), 'base64');
