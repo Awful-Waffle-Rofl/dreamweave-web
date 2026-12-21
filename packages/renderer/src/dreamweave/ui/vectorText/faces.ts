@@ -88,7 +88,7 @@ interface BundledFace {
  */
 const BUNDLED_FACES: readonly BundledFace[] = [
   { family: 'DW Pagella', url: new URL('./fonts/tex-gyre-pagella-latin-400-normal.woff2', import.meta.url).href },
-  { family: 'DW PT Sans', url: new URL('./fonts/pt-sans-latin-400-normal.woff2', import.meta.url).href },
+  { family: 'DW Humanist Sans', url: new URL('./fonts/pt-sans-latin-400-normal.woff2', import.meta.url).href },
   { family: 'DW Uncial Antiqua', url: new URL('./fonts/uncial-antiqua-latin-400-normal.woff2', import.meta.url).href },
   { family: 'DW Cousine', url: new URL('./fonts/cousine-latin-400-normal.woff2', import.meta.url).href },
   { family: 'DW Arimo', url: new URL('./fonts/arimo-latin-400-normal.woff2', import.meta.url).href },
@@ -101,13 +101,16 @@ export const BUNDLED_FACE_FAMILIES: readonly string[] = BUNDLED_FACES.map((f) =>
 /** CSS font-family value per family: the system face first, then the bundled face, then a generic. */
 export const FAMILY_CSS_STACK: Readonly<Record<VectorFamily, string>> = {
   palatino: "'Palatino Linotype', 'DW Pagella', serif",
-  tahoma: "Tahoma, 'DW PT Sans', sans-serif",
+  tahoma: "Tahoma, 'DW Humanist Sans', sans-serif",
   stonehenge: "Stonehenge, 'DW Uncial Antiqua', serif",
   courier: "'Courier New', 'DW Cousine', monospace",
   arial: "Arial, 'DW Arimo', sans-serif",
   times: "'Times New Roman', 'DW Tinos', serif",
   gulim: "Gulim, 'Malgun Gothic', sans-serif",
 };
+
+/** How long loadVectorFaces waits on one face before it resolves without it. */
+export const FACE_LOAD_TIMEOUT_MS = 3000;
 
 const STYLE_ID = 'dw-vector-faces';
 const loads = new WeakMap<Document, Promise<void>>();
@@ -122,7 +125,7 @@ function fontFaceCss(): string {
 /**
  * Inject the @font-face rules once per document and wait for each bundled face to load. Idempotent: a second
  * call returns the first call's promise and adds no second style element. Always resolves: a face that fails to
- * load (offline, blocked, no FontFaceSet) leaves the system face or the generic family to draw the text.
+ * load or does not settle within FACE_LOAD_TIMEOUT_MS (offline, blocked, no FontFaceSet) leaves the system face or the generic family to draw the text.
  */
 export function loadVectorFaces(doc: Document): Promise<void> {
   const existing = loads.get(doc);
@@ -136,10 +139,17 @@ export function loadVectorFaces(doc: Document): Promise<void> {
   const set = (doc as Document & { fonts?: { load?: (font: string) => Promise<unknown> } }).fonts;
   const p = Promise.all(
     BUNDLED_FACES.map(async (f) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await set?.load?.(`16px '${f.family}'`);
+        // A load that never settles (a stalled request) must not hang the caller: give up after FACE_LOAD_TIMEOUT_MS.
+        await Promise.race([
+          set?.load?.(`16px '${f.family}'`),
+          new Promise<void>((resolve) => { timer = setTimeout(resolve, FACE_LOAD_TIMEOUT_MS); }),
+        ]);
       } catch {
         // resolve anyway: the CSS stack falls back to the system face / generic family
+      } finally {
+        clearTimeout(timer);
       }
     }),
   ).then(() => undefined);
