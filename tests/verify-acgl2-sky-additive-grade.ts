@@ -16,7 +16,7 @@
 import { describe, expect, it } from 'vitest';
 import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { ADDITIVE_LINE, gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources } from '../packages/acgl2/src/shaders/index.js';
+import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources, grassProgramSources, GRASS_ALL_PROGRAMS } from '../packages/acgl2/src/shaders/index.js';
 import { GRADE_PRESETS, GRADE_PRESET_ORDER } from '../packages/world-geom/src/records/grade.js';
 import { glslFunction } from './_harness/glslEval.ts';
 
@@ -95,6 +95,18 @@ describe('the vivid twin of every program keeps black black wherever the program
       if (all.some((x) => x.name === n)) expect(carries(gradeTwinVivid(byName(n)).fragment), n).toBe(true);
     }
     for (const n of ['land', 'horizon', 'skygrad', 'veil']) if (all.some((x) => x.name === n)) expect(carries(gradeTwinVivid(byName(n)).fragment), n).toBe(false);
+  });
+  it('the grass programs (their own ProgramSet, no `bool additive` line) build a vivid twin that carries no additive grade flag', () => {
+    const grass = grassProgramSources(GRASS_ALL_PROGRAMS);
+    expect(grass.map((g) => g.name)).toEqual([...GRASS_ALL_PROGRAMS]);
+    for (const src of grass) {
+      expect(src.fragment, `${src.name} source`).not.toContain(ADDITIVE_LINE);
+      expect(additiveOf(src), src.name).toBe(false);
+      expect(() => gradeTwinVivid(src), src.name).not.toThrow();
+      const t = gradeTwinVivid(src).fragment;
+      expect(t, `${src.name} twin`).not.toContain('g_acAdd');
+      expect(carries(t), src.name).toBe(false); // the rule above, applied to the grass: no additive bit read, so no additive grade
+    }
   });
   it('the flag is taken from the line the program already writes: a twin fetches no more surface data than its program (a fade variant\'s slot expression is never copied), and the plain twin is untouched', () => {
     for (const src of all) {
