@@ -179,6 +179,7 @@ describe('slope', () => {
       expect(checked).toBeGreaterThan(40);
       expect(d.version).toBe(1); // touched once for the tilt
     }
+    expect(r.host.slope()).toEqual([0.5, 0.25]); // what the page's debug info reports
   });
   it('flat ground restores flat vertices, and an unchanged slope does not re-upload', () => {
     const r = rig(); r.state.ground = hill; frameOf(r);

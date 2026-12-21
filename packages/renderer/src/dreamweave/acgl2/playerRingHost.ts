@@ -115,6 +115,9 @@ export class PlayerRingHost {
     this.written = 2;
   }
 
+  /** The slope the meshes are laid at now (gradient along x and z; NaN before the first tilt). */
+  slope(): [number, number] { return [this.slopeX, this.slopeZ]; }
+
   /** The frame's end: nothing to release (the items live in the record, which its owner clears). Kept so the hook has the same shape as the others. */
   endFrame(): void { /* the marker record is cleared by its owner */ }
 
@@ -168,5 +171,5 @@ export const installPlayerRing: GfxFeatureInstaller = (rt) => {
   const host = new PlayerRingHost();
   // Not `rendersWithThree`: the items are data acgl2 reads.
   rt.pipeline.addFrameHook({ id: 'playerRing', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
-  rt.debugInfo('playerRing', () => ({ on: host.on, written: host.written, lookups: host.lookups, reused: host.reused, touches: host.touches }));
+  rt.debugInfo('playerRing', () => ({ on: host.on, written: host.written, lookups: host.lookups, reused: host.reused, touches: host.touches, slope: host.slope() }));
 };
