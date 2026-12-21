@@ -567,7 +567,9 @@ export class Acgl2 {
   /** Bumped by every context restore: the host re-arms the inline grade (a failure latch it keeps) when it changes. */
   gradeEpoch = 0;
   /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
-  readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0, vividLinkMs: 0 };
+  readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
+  /** Milliseconds the vivid inline twins took from start to linked (W1, vividGrade; 0 until they have): measured once for the PR, read by tools/w1-grade-shots.ts. */
+  vividLinkMs = 0;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -737,7 +739,7 @@ export class Acgl2 {
       const fail = s.finishTwins();
       if (fail) { if (s.vividMode) { this.vividFail(fail); return 'pending'; } this.gradeFail(fail); return 'failed'; }
       if (!s.twinsLinked()) pending = true;
-      else if (s.vividMode && s.vividLinkMs > this.gradeStats.vividLinkMs) this.gradeStats.vividLinkMs = s.vividLinkMs;
+      else if (s.vividMode && s.vividLinkMs > this.vividLinkMs) this.vividLinkMs = s.vividLinkMs;
     }
     return pending ? 'pending' : 'ready';
   }

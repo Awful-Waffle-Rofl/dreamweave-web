@@ -36,7 +36,7 @@ export const variantJs = (v: GradeVariant): string => `(() => {
   g.setEffects(e, { persist: false });
   if (d.set('gradeReset', true) !== true || d.set('gradePreset', ${v.preset}) !== true) return { ok: false, why: 'gfxDebug refused the grade knob' };
   const s = g.get(), i = d.info();
-  let linkMs = null; try { linkMs = window.__ac.acgl2.debugInstance().gradeStats.vividLinkMs; } catch (e) { /* diag only */ }
+  let linkMs = null; try { linkMs = window.__ac.acgl2.debugInstance().vividLinkMs; } catch (e) { /* diag only */ }
   return { ok: true, active: s.active, vividGrade: s.effects.vividGrade, grade: s.effects.grade, report: i.vividGrade || null, vividLinkMs: linkMs };
 })()`;
 
