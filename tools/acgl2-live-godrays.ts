@@ -12,6 +12,7 @@
  * pixels that held still between the two OFF shots; a view that should not (away, night, a dungeon) must show no stage and no difference at all.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-godrays.ts --scenario eastham-square --tods 0.5,0.78 --label w4-godrays --runs-dir runs-acgl2
+ *   ... --scenario dungeon-1 --tods 0.5 --expect-none      (a sealed interior: no view may draw rays)
  *
  * Output: `<runs-dir>/<label>/<scenario>-tod<tod>-<view>-{off,on}.png` and `godrays-live-<scenario>.json`. Exit 0 when every view met its expectation, 4 when one did not, 3 when the page did not load or has
  * no acgl2 contract. Never reads or logs `location.search`.
@@ -116,6 +117,7 @@ export async function main(argv: string[]): Promise<number> {
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const scenarioName = flag('scenario', 'eastham-square'), label = flag('label', 'w4-godrays'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
   const tods = flag('tods', '0.5').split(',').map(Number);
+  const none = argv.includes('--expect-none'); // a sealed interior: no view may draw rays, whatever the sky record says
   if (!/^[A-Za-z0-9._-]+$/.test(label) || tods.some((t) => !(t >= 0 && t <= 1))) { log('[godrays-live] --label is letters, digits, dot, underscore, hyphen; --tods are numbers in 0..1'); return 2; }
   const deps = defaultDeps(log, { argv });
   const scenario = deps.loadScenario(scenarioName);
@@ -152,7 +154,7 @@ export async function main(argv: string[]): Promise<number> {
           const gain = meanGain(pOn, pOff1, mask);
           const staged = (r.post?.stages ?? []).includes('godRays');
           const strength = r.rays?.strength ?? 0;
-          const expectRays = v.rays && sun !== null && sun.shown;
+          const expectRays = !none && v.rays && sun !== null && sun.shown;
           let ok: boolean, note: string;
           if (expectRays) {
             // A rays view must have the stage in the chain, a strength above 0 and a visible difference; the sun-low view (the sun just inside the top edge) may be anywhere within the ease.

@@ -45,6 +45,16 @@ describe('presets', () => {
     expect(presetEffects('medium').horizon).toBe(true);
     expect(presetEffects('high').horizon).toBe(true);
   });
+  it('godRays is on for High only: off in Classic, Low, Medium and NO_EFFECTS, and a shed to Medium drops it', () => {
+    expect(NO_EFFECTS.godRays).toBe(false);
+    expect([presetEffects('classic').godRays, presetEffects('low').godRays, presetEffects('medium').godRays, presetEffects('high').godRays]).toEqual([false, false, false, true]);
+    const c = createGfxSettings({ storage: new MemStorage() });
+    c.setPreset('high', { persist: false });
+    expect(c.get().effects.godRays).toBe(true);
+    expect(c.shed()).toBe(true);
+    expect(c.get().effects.godRays).toBe(false); // the rays are the first thing a slow frame gives up with the other High-only looks
+    expect(c.get().chosenEffects.godRays).toBe(true); // what the player chose is still High
+  });
   it('default to classic with no effects', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
     expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
@@ -55,7 +65,7 @@ describe('presets', () => {
       classic: [],
       low: ['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'sky', 'skydetail', 'water'],
       medium: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'sky', 'skydetail', 'water', 'waterdetail'],
-      high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
+      high: ['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'godRays', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing', 'water', 'waterdetail', 'watermirror'],
     };
     for (const p of GFX_PRESET_ORDER) {
       c.setPreset(p, { persist: false });
@@ -286,7 +296,7 @@ describe('chosenEffects (Wave C: what compiles)', () => {
     c.setPreset('high', { persist: false });
     expect(on(c.get().chosenEffects)).toEqual(on(presetEffects('high')));
     c.setEffects({ smoothing: false }, { persist: false });
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'godRays', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
     expect(c.shed()).toBe(true);
     expect(c.get().active).toBe('medium');
     expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail']); // override still applies on top; the shed drops watermirror

@@ -61,6 +61,8 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
   /** The programs failed to link, or the targets are incomplete: the stage stays off for this context (a restore forgets it), so a driver that refuses it is asked once, not every frame. */
   let failure: string | null = null;
   let logged = false;
+  /** The per-frame uniform values, rewritten in place: a double handed to a GL call is boxed (an allocation per number per frame), a typed array is not. */
+  const maskSunV = new Float32Array(3), blurSunV = new Float32Array(2), tintV = new Float32Array(3);
 
   const link = (gl: WebGL2RenderingContext): Programs => {
     const made: WebGLProgram[] = [];
@@ -162,7 +164,8 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       if (t === null) {
         // The targets are refused: this frame's picture passes through untouched (tint 0), and `prepare` keeps the stage off from the next frame.
         gl.useProgram(p.comp);
-        gl.uniform3f(p.compTint, 0, 0, 0);
+        tintV.fill(0);
+        gl.uniform3fv(p.compTint, tintV);
         gl.bindTexture(gl.TEXTURE_2D, c.color);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.depth);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, c.color);
@@ -172,14 +175,16 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.bindFramebuffer(gl.FRAMEBUFFER, t.maskFb);
         gl.viewport(0, 0, t.qw, t.qh);
         gl.useProgram(p.mask);
-        gl.uniform3f(p.maskSun, inp.x, inp.y, inp.aspect);
+        maskSunV[0] = inp.x; maskSunV[1] = inp.y; maskSunV[2] = inp.aspect;
+        gl.uniform3fv(p.maskSun, maskSunV);
         gl.uniform2f(p.maskSize, t.qw, t.qh);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.depth);
         c.drawFullscreen();
         // 2. the radial blur toward the sun, quarter size.
         gl.bindFramebuffer(gl.FRAMEBUFFER, t.raysFb);
         gl.useProgram(p.blur);
-        gl.uniform2f(p.blurSun, inp.x, inp.y);
+        blurSunV[0] = inp.x; blurSunV[1] = inp.y;
+        gl.uniform2fv(p.blurSun, blurSunV);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.maskTex);
         c.drawFullscreen();
         // 3. the composite onto the stage's own output, full size.
@@ -187,7 +192,8 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.viewport(0, 0, c.width, c.height);
         gl.useProgram(p.comp);
         const k = GODRAYS_GAIN * inp.strength;
-        gl.uniform3f(p.compTint, inp.r * k, inp.g * k, inp.b * k);
+        tintV[0] = inp.r * k; tintV[1] = inp.g * k; tintV[2] = inp.b * k;
+        gl.uniform3fv(p.compTint, tintV);
         gl.bindTexture(gl.TEXTURE_2D, c.color);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, t.raysTex);
         c.drawFullscreen();
