@@ -1837,7 +1837,6 @@ export class Acgl2 {
         const fail = this.finishSet(this.grassProgs);
         if (fail) { this.grassFail(fail); return; }
         this.grassProgState = 'ready';
-        this.shadowPass?.setGrassPrograms(this.grassRecv ? this.grassProgs : null); // the shadow pass writes its receiver state to these (the by-name list, ShadowPass RECEIVER_PROGRAMS)
       }
       if (this.grassProgState !== 'ready') return;
       if (this.grassPass === null) this.grassPass = this.makeGrassPass();
@@ -1872,7 +1871,6 @@ export class Acgl2 {
     const pass = this.grassPass, progs = this.grassProgs;
     this.grassPass = null; this.grassProgs = null; this.grassField = null;
     this.grassCompiled = 0; this.grassRecv = false;
-    this.shadowPass?.setGrassPrograms(null);
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
@@ -2356,7 +2354,8 @@ export class Acgl2 {
     const gp = this.grassPass;
     if (gp !== null) {
       if (split < 0) {
-        // A grass set compiled with the receiver samples the shadow map in its vertex stage: the draw runs inside the shadow pass's receiver span (map and compare sampler bound, the state written), then leaves it.
+        // A grass set compiled with the receiver samples the shadow map in its vertex stage: the draw runs inside the shadow pass's receiver span (map and compare sampler bound), and the program is armed with
+        // the frame's receiver state when the executor binds it (Executor.programHook -> ShadowPass.armProgram: any program with a `u_shA`), then the span is left.
         const sp = this.grassRecv && gp.stats.instances > 0 ? this.shadowPass : null;
         if (sp !== null) sp.enterWorld();
         try { gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); } finally { if (sp !== null) sp.leave(); }

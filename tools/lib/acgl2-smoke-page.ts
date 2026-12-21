@@ -552,7 +552,7 @@ function main(): unknown {
     const cam = [BX * 192 + 96, CAMY, BY * 192 + 96];
     const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) }; // raw 10 * 2 m = 20 m, terrain type 1 (Grassland), no road bits
     const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
-    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; enterWorld(): void; leave(): void; beginFrame(): void; setGrassPrograms(p: ProgramSet | null): void } }).shadowPass;
+    const shp = (a as unknown as { shadowPass: { ensureMap(n: number): boolean; mapFramebuffer: WebGLFramebuffer | null; enterWorld(): void; leave(): void; beginFrame(): void } }).shadowPass;
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     const build = (receive: boolean, progs: GrassStyleProgram[]): { set: ProgramSet; pass: GrassPass; fail: string | null } => {
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, receive));
@@ -578,7 +578,6 @@ function main(): unknown {
       e.frame(scene, [0, 0, 0], [0, 0, 0]);
       shp.beginFrame();
       (a as unknown as { setShadowReceiver(r: unknown): void }).setShadowReceiver(receiver ? { map, sun: [0.3, 0.9, 0.3], strength: 1, offset: 0, bias: 0.002 } : null);
-      shp.setGrassPrograms(isRecv ? p.set : null);
       p.pass.stage(input, cam, src);
       const spans = isRecv;
       if (spans) shp.enterWorld();
@@ -619,7 +618,6 @@ function main(): unknown {
       }
       plain.pass.dispose(); recv.pass.dispose(); plain.set.dispose(); recv.set.dispose();
     }
-    shp.setGrassPrograms(null);
   }
 
   // 8c. M6 wide parts: a Sky Rift decor disc is a faded ADDITIVE part (alpha x (1 - part translucency), SRC_ALPHA / ONE, no depth write) thousands of times larger than any

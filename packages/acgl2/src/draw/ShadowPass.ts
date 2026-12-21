@@ -38,7 +38,7 @@ export interface ShadowStats { casters: number; inBox: number; records: number; 
  * The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). `landWater` and `landWater2` are `land` with the Enhanced water
  * terms: with the water effect on (the High tier) one of them draws the WHOLE terrain in place of `land` (Acgl2.waterSwapIn), so they must receive too, or the ground has no shadow at all.
  */
-const RECEIVER_PROGRAMS: readonly string[] = ['land', 'landWater', 'landWater2', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway', 'grass', 'grassBlade', 'grassCard', 'grassShell']; // the grass programs (shaders/grass.ts, grassStyles.ts) take the receiver too, when compiled with it: they live in the grass set; the variants of `mesh` receive too: a fading or swaying part keeps its shadow (`cellFade` has no shadow include)
+const RECEIVER_PROGRAMS: readonly string[] = ['land', 'landWater', 'landWater2', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway']; // the variants of `mesh` receive too: a fading or swaying part keeps its shadow (`cellFade` has no shadow include)
 
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
@@ -74,8 +74,6 @@ export class ShadowPass {
   /** The Enhanced water's land variants live in their own sets (Acgl2.waterFrame); set only while linked, so the receiver state reaches `landWater` / `landWater2` whenever one draws the terrain. */
   private waterPrograms: ProgramSet | null = null;
   private water2Programs: ProgramSet | null = null;
-  /** The passive grass's own set (Acgl2.grassFrame), set only while its programs are compiled WITH the receiver (GrassInput.receiveShadow): its programs sample the map in the vertex stage. */
-  private grassPrograms: ProgramSet | null = null;
   private tex: WebGLTexture | null = null;
   private readonly offA = new Float32Array(4);
 
@@ -195,8 +193,6 @@ export class ShadowPass {
     if (l1 === this.waterPrograms && l2 === this.water2Programs) return;
     this.waterPrograms = l1; this.water2Programs = l2; this.applied = -1;
   }
-  /** The grass set now in play (null: none, or compiled without the receiver): a change is written to the new programs at the next enter. */
-  setGrassPrograms(p: ProgramSet | null): void { if (p === this.grassPrograms) return; this.grassPrograms = p; this.applied = -1; }
   /** The program table now hands out different programs (the inline grade's twins, or the plain ones again): the receiver uniforms must be written to whichever ones are bound next. */
   invalidate(): void { this.applied = -1; this.epoch++; }
 
@@ -210,7 +206,7 @@ export class ShadowPass {
     // Pre-arm the programs this pass knows by name (the frame's own land and mesh variants). Any other program that samples the map (a water land program, a variant made later) is armed
     // by `armProgram`, whatever set it came from: this list is an optimisation, not the rule.
     for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
-      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.waterPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.water2Programs?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.grassPrograms?.programs.get(RECEIVER_PROGRAMS[k]);
+      const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.waterPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.water2Programs?.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
       this.cache.useProgram(p.handle);
       const l = this.locsOf(p);

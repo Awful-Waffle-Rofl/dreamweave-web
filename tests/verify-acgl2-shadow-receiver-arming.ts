@@ -8,7 +8,7 @@
  *      values, and a frame with no receiver leaves it at 0 (the receiver follows the frame, never stays on from an earlier one);
  *   2. the rule itself (fails without `Executor.programHook`): a program the pass has never heard of, bound through a pipeline slot, is armed by what it HAS (a `u_shA` uniform), and a
  *      program without one is left alone;
- *   3. the span (fails without the `live` flag and the `leave()` epoch bump): a program is armed ON only between `enter` and `leave`, OFF outside it and after `shadowOff()`, and `invalidate()`'s
+ *   3. the span (fails without the `live` flag and the per-program state compare): a program is armed ON only between `enter` and `leave`, OFF outside it and after `shadowOff()`, and `invalidate()`'s
  *      epoch bump makes the next bind write again.
  */
 import { describe, expect, it } from 'vitest';

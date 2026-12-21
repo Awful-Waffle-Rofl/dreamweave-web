@@ -1,5 +1,5 @@
 /**
- * Sun shadows on the passive grass (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS, GrassInput.receiveShadow, ShadowPass.setGrassPrograms, the host's knob).
+ * Sun shadows on the passive grass (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS, GrassInput.receiveShadow, the program arming of ShadowPass.armProgram, the host's knob).
  *
  * What is pinned here is what vitest can run: the receiver-less programs are the programs that shipped before (golden hashes taken from origin/acgl2 c421728b2's own `grassProgramSources`, so
  * "grass costs what it did" is a fact about the text and not a comparison of a function with itself), the arithmetic of the receiver GLSL run on known inputs, and what the renderer hands the
