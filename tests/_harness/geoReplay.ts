@@ -218,6 +218,8 @@ export interface CaseDef {
   expectFlood: boolean;
   /** Today's search needs at least this many points (measured: a case that is slow, not flooded). */
   minBaselinePoints?: number;
+  /** ...and at most this many (the measured truth pinned from above too). */
+  maxBaselinePoints?: number;
   /** The M1 ruling: the candidate may return null here (the walker falls back to the grid search); a route it does return must pass every leg. */
   nullOk?: boolean;
 }

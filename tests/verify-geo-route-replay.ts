@@ -40,6 +40,12 @@ const at = (bx: number, by: number, x: number, y: number, z: number): V3 => ({ x
 // so they reach the probe only (the planner is not told of them): the report counts the route's legs that cross one.
 const MANSION_CUTS = [[35011.8, 26023.8], [35011.8, 26035.2], [35004.4, 26035.6]].map(([x, y]) => ({ x, y, halfWidth: 1.2 }));
 
+/** The refusal point's distance to a door panel: the segment across y = d.y from d.x - halfWidth to d.x + halfWidth (the probe's cut model). */
+const distToPanel = (p: { x: number; y: number }, d: { x: number; y: number; halfWidth: number }): number =>
+  Math.hypot(Math.max(Math.abs(p.x - d.x) - d.halfWidth, 0), p.y - d.y);
+/** A refusal this close to a panel segment is the panel's (the cut stops the body 0.1 m short of it). */
+const DOOR_PANEL_TOL_M = 0.3;
+
 const CASES: CaseDef[] = [
   {
     id: 'castle10', geomBlock: 0xdf61, title: 'Castle run 10: the portal drop toward the single gate',
@@ -47,7 +53,7 @@ const CASES: CaseDef[] = [
     world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
     start: { x: 42887.2, y: 18584.8, z: 16.7 }, goal: { x: 42903.2, y: 18642.0, z: 18.0 }, goalZ: 18.0,
     // With the landblock seam crossed (the probe reads the destination's world) the baseline finds it, slowly: about 2173 points, not a flood.
-    expectFlood: false, minBaselinePoints: 1500,
+    expectFlood: false, minBaselinePoints: 1500, maxBaselinePoints: 4346,
   },
   {
     id: 'castle11', geomBlock: 0xdf61, title: 'Castle run 11: the ramp corner the walker cut',
@@ -127,9 +133,11 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
   }
 
   for (const c of CASES.filter((x) => x.minBaselinePoints)) {
-    it(`${c.id}: today's search needs at least ${c.minBaselinePoints} points`, () => {
+    it(`${c.id}: today's search needs ${c.minBaselinePoints} to ${c.maxBaselinePoints ?? 'any number of'} points`, () => {
       const b = reports.get(c.id)!.baseline;
       expect(b.expanded, `${c.id}: ${b.status} after ${b.expanded} points`).toBeGreaterThanOrEqual(c.minBaselinePoints!);
+      // The measured truth also has a ceiling (2x the measured 2173): a baseline that floods again is a change to see.
+      if (c.maxBaselinePoints) expect(b.expanded, `${c.id}: ${b.status} after ${b.expanded} points`).toBeLessThanOrEqual(c.maxBaselinePoints);
     });
   }
 
@@ -172,9 +180,10 @@ describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs
       const cand = reports.get(c.id)!.candidate!;
       if (c.nullOk && !cand.found) return; // null: the walker falls back to the grid search (M1 ruling)
       expect(cand.found, `${c.id}: the candidate found no route`).toBe(true);
+      // The probe reports only where it stopped, not what it hit, so the refusal is matched to the panel by the distance to the panel segment alone.
       // A leg the probe refuses at a modelled server door is the repair tier's (W5) to re-query; reported here, any other refusal fails.
       const doors = c.world.cuts ?? [];
-      const doorRefused = cand.legDetail.filter((l) => !l.ok && l.stoppedAt && doors.some((d) => Math.hypot(l.stoppedAt!.x - d.x, l.stoppedAt!.y - d.y) <= 1));
+      const doorRefused = cand.legDetail.filter((l) => !l.ok && l.stoppedAt && doors.some((d) => distToPanel(l.stoppedAt!, d) <= DOOR_PANEL_TOL_M));
       for (const l of doorRefused) console.log(`[geo-replay] ${c.id}: leg to (${l.to.x.toFixed(1)}, ${l.to.y.toFixed(1)}) refused at a server door, stopped at (${l.stoppedAt!.x.toFixed(1)}, ${l.stoppedAt!.y.toFixed(1)}): left to the repair tier`);
       const other = cand.legDetail.filter((l) => !l.ok && !doorRefused.includes(l));
       expect(other.map((l) => `to (${l.to.x.toFixed(1)}, ${l.to.y.toFixed(1)}) reached ${l.reachedM.toFixed(1)} of ${l.lengthM.toFixed(1)}`), `${c.id}: legs refused away from any server door`).toEqual([]);
