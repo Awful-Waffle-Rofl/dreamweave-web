@@ -140,17 +140,30 @@ describe('the shadow\'s cost guard, on a simulated clock', () => {
     expect(k.count().routed).toBe(2);
   });
 
-  it('a query over 150 ms is logged and the rest of that walk is not shadowed; the next walk is', () => {
-    const k = rig(() => 200);
+  it('a query that overshoots the 150 ms cap (over 300 ms) is logged and the rest of that walk is not shadowed; the next walk is', () => {
+    const k = rig(() => 400);
     const w = k.shadow.walk();
     w.plan(HOLTBURG, start, goal, never);
-    expect(k.said.some((m) => /query took 200 ms \(over 150\): shadow off for the rest of this walk/.test(m))).toBe(true);
+    expect(k.said.some((m) => /query took 400 ms \(over 300\): shadow off for the rest of this walk/.test(m))).toBe(true);
     expect(w.backedOff).toBe(true);
     k.t.v += 600_000; w.plan(HOLTBURG, start, goal, never);
     expect(k.count().routed).toBe(1);
     const w2 = k.shadow.walk();
     w2.plan(HOLTBURG, start, goal, never);
     expect(k.count().routed).toBe(2);
+  });
+
+  it('a null with reason cap is traced and does not switch the shadow off', () => {
+    const t = { v: 0 };
+    const said: string[] = [];
+    const route = ((_g: unknown, q: { onNull?: (r: 'cap') => void }) => { t.v += 160; q.onNull?.('cap'); return null; }) as unknown as typeof geoRoute;
+    const shadow = new GeoShadow(() => [graph()], (m) => said.push(m), { now: () => t.v, build: buildNavGeom, route });
+    const w = shadow.walk();
+    w.plan(HOLTBURG, start, goal, never);
+    expect(said.some((m) => /geo shadow: none \(cap\) after 160 ms \| grid: direct/.test(m))).toBe(true);
+    expect(w.backedOff).toBe(false);
+    t.v += 5000; w.plan(HOLTBURG, start, goal, never);
+    expect(said.filter((m) => m.includes('none (cap)'))).toHaveLength(2);
   });
 
   it('rebuilds the geometry when the set of graphs around the centre changes, and not otherwise', () => {

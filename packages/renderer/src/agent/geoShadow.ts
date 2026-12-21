@@ -27,8 +27,8 @@ export class GeoShadow {
   static readonly WINDOW_FACTOR = 10;
   /** And never sooner than this after the last one. */
   static readonly MIN_GAP_MS = 1000;
-  /** A query over this switches the walk's shadow off. */
-  static readonly SLOW_MS = 150;
+  /** geoRoute's own wall-clock cap is 150 ms (a 'cap' null is expected); a query that overshoots it this far switches the walk's shadow off. */
+  static readonly SLOW_MS = 300;
   /** Two doorway centres this near are the same doorway. */
   static readonly SAME_DOOR_M = 4;
 
@@ -96,7 +96,8 @@ export class GeoShadowWalk {
       const geom = this.owner.geomFor(cell);
       if (!geom) return;
       const t0 = clock();
-      const r = this.owner.router(geom, { start, goal, now: clock, ...(doors ? { doors } : {}) });
+      let why = 'unknown';
+      const r = this.owner.router(geom, { start, goal, now: clock, onNull: (w) => { why = w; }, ...(doors ? { doors } : {}) });
       const spent = clock() - t0;
       this.lastEnd = clock();
       this.lastMs = spent;
@@ -112,7 +113,7 @@ export class GeoShadowWalk {
         this.owner.say(`geo shadow: route ${r.points.length} pts, ${len.toFixed(0)} m, ${r.doorways.length} doorways, ${r.expansions} exp, ${r.ms.toFixed(0)} ms (clearance ${r.clearanceUsed}) | grid: ${g.text}`);
       } else {
         if (this.geoFirst === undefined) this.geoFirst = null;
-        this.owner.say(`geo shadow: none after up to ${DEFAULT_MAX_EXPANSIONS} exp, ${spent.toFixed(0)} ms | grid: ${g.text}`);
+        this.owner.say(`geo shadow: none (${why}) after ${spent.toFixed(0)} ms${why === 'budget' ? ` (up to ${DEFAULT_MAX_EXPANSIONS} exp)` : ''} | grid: ${g.text}`);
       }
       if (spent > GeoShadow.SLOW_MS) {
         this.off = true;
