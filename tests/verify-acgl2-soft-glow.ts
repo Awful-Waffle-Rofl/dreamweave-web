@@ -192,7 +192,9 @@ describe('which pipelines fade', () => {
     prime(r);
     const added = sources().slice(n);
     expect(added.length).toBeGreaterThan(0);
-    expect(added.every((x) => x.includes('softGlow'))).toBe(true);
+    const fragments = added.filter((x) => x.includes('o_color'));
+    expect(fragments.length).toBeGreaterThan(0);
+    expect(fragments.every((x) => x.includes('softGlow')), 'every fragment shader compiled for the effect carries it').toBe(true);
   });
 });
 
@@ -278,7 +280,8 @@ describe('the frame path on the fake GL', () => {
     const r = okRig();
     const on = decalFrame({ softGlow: SOFT_FADE_M }, { r });
     expect(softP(on.calls).some((v) => v[2] > 0)).toBe(true);
-    const off = decalFrame({}, { r });
+    const off = decalFrame({ softGlow: SOFT_FADE_M }, { r, soft: 0 }); // the variants stay bound, nothing in the frame can fade: no snapshot
+    expect(blits(off.calls)).toHaveLength(0);
     const writes = softP(off.calls);
     expect(writes.length).toBeGreaterThan(0);
     expect(writes.every((v) => v[2] === 0)).toBe(true);
