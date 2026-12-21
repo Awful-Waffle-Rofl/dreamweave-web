@@ -7,7 +7,7 @@
  *   offset      noon again with the sun a quarter of the view off the centre and a wide field of view (the glare must follow the disc, and a sun at the frame edge still glows)
  *   sweep       at the low sun, the camera swung in azimuth steps across the sun so a tree or building edge can cross the disc (the occlusion pairs; each shot is labelled with its offset)
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-sun-glare-view.ts --scenarios eastham-square --label w2-glare --runs-dir runs-acgl2
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-sun-glare-view.ts --scenarios eastham-square --plain eastham-square-night,dungeon-1 --label w2-glare --runs-dir runs-acgl2
  *
  * Output: `<runs-dir>/<label>/<scenario>/<view>-on.png`, `<view>-off.png`, and `views.json` (per shot: the sun direction, the host's drawn flag, the on/off pixel counts that differ and the largest
  * channel difference). Exit 0 when every shot ran, 3 when the page did not load, has no acgl2 or the host never reported a sun, 4 when a shot reported no difference where a glare is expected (noon, offset).
@@ -38,7 +38,7 @@ const SETTLE_JS = (t: number): string => `(async () => {
 })()`;
 
 /** Page task: one pair. Aim along `look`, render with the key on, grab; render with it off, grab; put the view back. Returns the diff counts and both PNGs. */
-const PAIR_JS = (look: { az: number; alt: number; hfov: number }): string => `(() => {
+const PAIR_JS = (look: { az: number; alt: number; hfov: number } | null): string => `(() => {
   ${AIM_CAMERA_JS}
   const ac = window.__ac, sm = ac.sceneManager, gfx = ac.gfx, gl = sm.renderer.getContext();
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
@@ -68,6 +68,9 @@ export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(s); };
   const flag = (n: string, dflt: string): string => { const i = argv.indexOf(`--${n}`); return i >= 0 && argv[i + 1] ? argv[i + 1]! : dflt; };
   const names = flag('scenarios', 'eastham-square').split(',').filter(Boolean);
+  // --plain: scenarios shot as they are (no clock, day group or camera change): the key must change NOTHING there (night, a dungeon)
+  const plain = new Set(flag('plain', '').split(',').filter(Boolean));
+  for (const p of plain) if (!names.includes(p)) names.push(p);
   const label = flag('label', 'acgl2-sun-glare-view'), runsDir = flag('runs-dir', DEFAULT_RUNS_DIR);
   const settleMs = Number(flag('settle-ms', '8000'));
   const deps = defaultDeps(log, { argv });
@@ -94,6 +97,20 @@ export async function main(argv: string[]): Promise<number> {
           await page.waitForTimeout(1000);
         }
         await page.waitForTimeout(8000);
+        if (plain.has(name)) {
+          await page.evaluate(`window.__ac.gfx.setPreset('high', { persist: false })`);
+          await page.waitForTimeout(2000);
+          const r = (await page.evaluate(PAIR_JS(null))) as { err?: string; differing?: number; max?: number; drawn?: boolean | null; on?: string; off?: string };
+          if (r.err) { log(`[sun-glare-view] ${name} plain: ${r.err}`); code = code || 3; continue; }
+          for (const [k, url] of [['on', r.on], ['off', r.off]] as const) {
+            if (typeof url === 'string' && url.startsWith('data:image/png;base64,')) writeFileSync(join(dir, `plain-${k}.png`), Buffer.from(url.slice(22), 'base64'));
+          }
+          const sun = (await page.evaluate(SUN_JS)) as Sun | null;
+          log(`[sun-glare-view] ${name} plain: host drawn=${r.drawn}, ${r.differing} px differ, max channel diff ${r.max}, sun ${JSON.stringify(sun)}`);
+          writeFileSync(join(dir, 'views.json'), JSON.stringify({ scenario: name, plain: { hostDrawn: r.drawn, differingPx: r.differing, maxChannelDiff: r.max, sun } }, null, 2) + '\n');
+          if (r.differing && r.differing > 0) { log(`[sun-glare-view] ${name}: PLAIN SCENE DIFFERS with the key on (expected none)`); code = 4; }
+          continue;
+        }
         await page.evaluate(`window.__ac.skybox.setWeatherEnabled(false)`);
         await page.evaluate(`window.acDebug.pinDayGroup('Sunny')`);
 
