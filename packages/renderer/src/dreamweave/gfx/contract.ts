@@ -66,11 +66,13 @@ export interface GfxEffects {
   playerRing: boolean;
   /** Sun glare (High): a soft additive glare around the visible sun disc, drawn as a depth-tested marker (acgl2/sunGlareHost.ts). */
   sunGlare: boolean;
+  /** Vivid colour grade (High, W1): the grade runs with a brighter, warmer, more contrasty preset (Warm / Vivid / Golden hour; default Vivid) in place of today's constants. Needs `grade`. */
+  vividGrade: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, sunGlare: false, playerRing: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, sunGlare: false, playerRing: false, vividGrade: false,
 });
 
 export interface GfxState {

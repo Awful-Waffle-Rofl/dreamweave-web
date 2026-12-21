@@ -237,6 +237,8 @@ export interface FrameInput {
   /** The drawing buffer's size, for the inline grade's vignette. */
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's parameters (W1, vividGrade): exposure, saturation, S-curve, warmth, shadow lift, vignette (shaders/gradeMath.ts GRADE_PARAM_*); read only while `gradeInline`. Absent/null: the plain grade. */
+  gradeParams?: ArrayLike<number> | null;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -554,6 +556,10 @@ export class Acgl2 {
   private waterProgs: ProgramSet | null = null;
   /** The inline colour grade's twin programs failed to link: the grade falls back to the post chain's stage for this context (logged once). */
   private gradeFailure: string | null = null;
+  /** The vivid inline twins failed to link (W1, vividGrade): said once; the inline grade then runs the plain twins and the stage path the plain program, the effect off. */
+  private vividFailure: string | null = null;
+  /** The vivid inline twins are what the program sets are building or binding (`post.gradeParams` non-null and no failure). */
+  private gradeVivid = false;
   /** The grade twins are the programs the frame binds right now. */
   private gradeUsing = false;
   /** A frame has asked for the inline grade (since the last failure or context restore): program sets built after that start their twins at once, beside their plain programs. */
@@ -562,6 +568,8 @@ export class Acgl2 {
   gradeEpoch = 0;
   /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
   readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
+  /** Milliseconds the vivid inline twins took from start to linked (W1, vividGrade; 0 until they have): measured once for the PR, read by tools/w1-grade-shots.ts. */
+  vividLinkMs = 0;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -583,7 +591,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
-    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -716,6 +724,11 @@ export class Acgl2 {
     this.gradeAsked = true;
     const sets = this.gradeSets();
     let pending = false;
+    // W1: the vivid twins are compiled beside the plain ones only while the effect asks for them (the host writes `post.gradeParams` before the frame). The plain twins keep the grade
+    // meanwhile (no ungraded frame on a toggle); `vividStep` binds the vivid ones once every set has linked them, and a toggle off goes back to the held plain twins at once.
+    this.gradeVivid = this.post.gradeParams !== null && this.vividFailure === null;
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(this.gradeVivid);
+    if (!this.gradeVivid && this.vividActive) this.vividRelease();
     for (let i = 0; i < sets.length; i++) {
       const s = sets[i];
       if (s === null) continue;
@@ -727,13 +740,65 @@ export class Acgl2 {
       if (fail) { this.gradeFail(fail); return 'failed'; }
       if (!s.twinsLinked()) pending = true;
     }
+    if (this.gradeVivid && !pending) this.vividStep(sets);
     return pending ? 'pending' : 'ready';
+  }
+
+  /** The vivid twins are the bound grade (every set linked them); the plain twins are held beside them. */
+  private vividActive = false;
+
+  /** Poll the vivid twins (the sway-variant pattern) and bind them once EVERY set has linked its own, so no frame mixes variants; a set made later joins as its own links finish. */
+  private vividStep(sets: ReadonlyArray<ProgramSet | null>): void {
+    let all = true;
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      if (s === null) continue;
+      if (!s.twinsAsked || s.compiling) { all = false; continue; }
+      if (s.vividLinked()) continue;
+      if (!s.vividReady()) { all = false; continue; }
+      const fail = s.finishVivid();
+      if (fail) { this.vividFail(fail); return; }
+      if (s.vividLinked()) { if (s.vividLinkMs > this.vividLinkMs) this.vividLinkMs = s.vividLinkMs; } else all = false;
+    }
+    if (!all && !this.vividActive) return;
+    let changed = false;
+    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.vividLinked() && t.useVividTwins(true)) changed = true; }
+    this.vividActive = true;
+    if (changed) { this.rebuildTable(); this.shadowPass?.invalidate(); }
+  }
+
+  /** Every set back on its plain twins (the vivid ones stay linked); `vividStep` binds them again once all sets have linked theirs. */
+  private vividUnbind(): void {
+    if (!this.vividActive) return;
+    this.vividActive = false;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.useVividTwins(false);
+    this.rebuildTable(); this.shadowPass?.invalidate();
+  }
+
+  /** The effect went off: bind the held plain twins (the vivid ones were freed by `setVivid(false)`), no recompile. */
+  private vividRelease(): void {
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate();
+  }
+
+  /** The vivid twins failed: log once, turn the vivid grade off (plain twins from the next frame, the stage on its plain program), the rest of the grade untouched. */
+  private vividFail(fail: string): void {
+    if (this.vividFailure !== null) return;
+    this.vividFailure = fail;
+    console.warn(`[acgl2] the vivid colour grade programs failed to link; the vivid grade is off (${fail})`);
+    this.gradeVivid = false;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(false);
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate(); // the plain twins stay bound: the grade never drops out
   }
 
   /** A twin failed: log once, free every twin, bind the plain programs. The renderer stays healthy; only the inline grade is off. */
   private gradeFail(fail: string): void {
     if (this.gradeFailure !== null) return;
     this.gradeFailure = fail;
+    this.vividActive = false;
     console.warn(`[acgl2] the inline colour grade programs failed to link; the grade runs as a post stage (${fail})`);
     const sets = this.gradeSets();
     for (let i = 0; i < sets.length; i++) sets[i]?.disposeTwins();
@@ -764,12 +829,12 @@ export class Acgl2 {
   /** A program set built for a feature that came on late: it starts its grade twins with its plain programs while the inline grade is in play, so its first draw is already graded. */
   private newSet(src: ProgramSource[]): ProgramSet {
     const s = new ProgramSet(this.gl, this.caps, src);
-    if (this.gradeAsked && this.gradeFailure === null) { s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
+    if (this.gradeAsked && this.gradeFailure === null) { s.setVivid(this.gradeVivid); s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
     return s;
   }
 
   /** A late set is usable once its plain programs AND its twins (when asked) have linked: the feature then turns on graded, with no frame in which the whole grade drops out. */
-  private setReady(s: ProgramSet): boolean { return s.ready() && s.twinsReady(); }
+  private setReady(s: ProgramSet): boolean { return s.ready() && s.twinsReady() && (!this.vividActive || !s.twinsAsked || s.vividReady()); }
 
   /** Resolve a late set's links: the plain programs (null on success, else the failure, the set's own) and then its twins (a twin failure is the grade's, never the feature's). */
   private finishSet(s: ProgramSet): string | null {
@@ -778,7 +843,14 @@ export class Acgl2 {
     if (s.twinsAsked) {
       const tf = s.finishTwins();
       if (tf) this.gradeFail(tf);
-      else s.useGrade(this.gradeUsing);
+      else {
+        s.useGrade(this.gradeUsing);
+        // W1: while the vivid grade is bound everywhere, a late or extended set joins it only with its own vivid twins linked (setReady waited for them), so no set draws plain beside vivid ones.
+        if (this.vividActive && s.vividMode) {
+          const vf = s.finishVivid();
+          if (vf) this.vividFail(vf); else if (s.vividLinked()) s.useVividTwins(true);
+        }
+      }
     }
     return null;
   }
@@ -899,6 +971,7 @@ export class Acgl2 {
     if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
       this.multiBuilt = true;
       this.programs.compile(multiProgramSources(this.shaderParams));
+      this.vividUnbind(); // the main set's new programs have no vivid twin yet: every set draws its plain twins until they all have
       this.programsDone = false;
       this.pipelines = null;
       this.a2cTable = null;
@@ -2065,6 +2138,7 @@ export class Acgl2 {
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
+    this.vividFailure = null; this.vividActive = false; this.gradeVivid = false; this.vividLinkMs = 0; // the new context has no vivid twins: the next poll recompiles them beside the plain ones, the plain twins grading meanwhile
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));

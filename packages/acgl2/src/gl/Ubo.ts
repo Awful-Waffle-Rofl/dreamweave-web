@@ -2,7 +2,7 @@
  * The Frame uniform block (std140) and the block-offset data texture: pure packers plus the GL objects that hold them (updated once per
  * frame with bufferSubData / texSubImage2D).
  *
- * ---- Frame (binding 0), 176 bytes, floats [index] ---------------------------------------------------------------------
+ * ---- Frame (binding 0), 208 bytes, floats [index] ---------------------------------------------------------------------
  *   mat4  viewProj        [0..15]   column-major; proj * (view ROTATION only). View translation is left out on purpose:
  *                                   every position the shaders see is camera-relative (block offset - camera, see Blocks).
  *   vec4  sunDir          [16..19]  xyz = unit vector from the surface TOWARD the sun, world space (Y up); w = landTexScale (the land program's terrain texture coordinates per
@@ -20,6 +20,8 @@
  *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts);
  *                                   y = the HDR light ceiling (PR #730, E5; 1 = retail's clamp: NOT a flag, never read as one; the E5 HDR ceiling lifts it, read by the `land` and `mesh` programs only: `retailColorCeil`, `vertexLight` with `hdr`),
  *                                   z = haze colour tint strength (HAZE_K x the host's fade, 0 = off: the fog mix is exactly what it was), read by `acFogColor` (shaders/common.ts); w unused
+ *   vec4  gradeA          [44..47]  the vivid grade (W1, vividGrade): xyz = exposure, saturation, S-curve strength; w = 1 while it is on (the grade twins then call acGradeVivid), 0 = off (all four 0)
+ *   vec4  gradeB          [48..51]  xyz = warmth, shadow lift, vignette; w unused
  * std140 rules applied: mat4 = 4 vec4 columns; every member here is a vec4/mat4, so there is no padding to get wrong.
  *
  * ---- Blocks (texture unit TEX_UNIT_BLOCKS), RGBA32F, BLOCK_TEX_WIDTH x BLOCK_TEX_ROWS texels; texel i = block slot i ---------------
@@ -31,7 +33,7 @@ import type { GlStateCache } from './GlStateCache.js';
 import { BLOCK_TEX_ROWS, BLOCK_TEX_WIDTH, MAX_BLOCKS } from './Capabilities.js';
 import { TEX_UNIT_BLOCKS, UBO_BINDING_FRAME } from './Units.js';
 
-export const FRAME_FLOATS = 44;
+export const FRAME_FLOATS = 52;
 export const FRAME_BYTES = FRAME_FLOATS * 4;
 export const BLOCKS_FLOATS = MAX_BLOCKS * 4;
 export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
@@ -39,7 +41,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, hdrCeiling: 41, haze: 42, gradeWidth: 38, gradeHeight: 39,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, hdrCeiling: 41, haze: 42, gradeWidth: 38, gradeHeight: 39, gradeA: 44, gradeB: 48,
 } as const;
 
 export interface FrameUboInput {
@@ -71,6 +73,8 @@ export interface FrameUboInput {
   gradeInline?: boolean;
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's six parameters (shaders/gradeMath.ts GRADE_PARAM_*), written only while the inline grade is on; absent or null = the plain grade (Frame.gradeA/gradeB stay 0). */
+  gradeParams?: ArrayLike<number> | null;
 }
 
 const ROT_SCRATCH = new Float64Array(16);
@@ -109,6 +113,12 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   const gradeOn = f.gradeInline === true && f.gradeWidth !== undefined && f.gradeHeight !== undefined && f.gradeWidth >= 1 && f.gradeHeight >= 1;
   out[FRAME_OFFSET.gradeWidth] = gradeOn ? f.gradeWidth! : 0;
   out[FRAME_OFFSET.gradeHeight] = gradeOn ? f.gradeHeight! : 0;
+  const gp = gradeOn ? f.gradeParams : null;
+  if (gp && gp.length >= 6) {
+    const a = FRAME_OFFSET.gradeA, b = FRAME_OFFSET.gradeB;
+    out[a] = gp[0]; out[a + 1] = gp[1]; out[a + 2] = gp[2]; out[a + 3] = 1;
+    out[b] = gp[3]; out[b + 1] = gp[4]; out[b + 2] = gp[5];
+  }
   out[FRAME_OFFSET.objectAmbientScale] = f.objectAmbientScale;
   if (f.fog) {
     for (let i = 0; i < 3; i++) out[FRAME_OFFSET.fogColor + i] = f.fog.color[i];
