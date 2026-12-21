@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BrowserCtl, ctlEnv, type CtlReply } from '../tools/lib/browser-ctl.ts';
-import { headedForRun, HeadedError, requestHeaded, type HeadedDeps } from '../tools/playtest/headed.ts';
+import { attachRefusal, headedForRun, headedStep, HeadedError, openAfterHeaded, requestHeaded, type HeadedDeps } from '../tools/playtest/headed.ts';
 import { parseArgs } from '../tools/playtest/run-guides.ts';
 
 const dirs: string[] = [];
@@ -87,5 +87,59 @@ describe('run-guides --headed', () => {
   it('the flag is parsed', () => {
     expect(parseArgs(['--playbook', 'p.json', '--all', '--character', 'C', '--headed'], {}).headed).toBe(true);
     expect(parseArgs(['--playbook', 'p.json', '--all', '--character', 'C'], {}).headed).toBe(false);
+  });
+
+  const ATT = 'http://127.0.0.1:9222';
+  const step = (r: Rig, o: { headed?: boolean; attach?: string | undefined; envAttach?: string | undefined } = {}) => {
+    const out: string[] = []; const err: string[] = [];
+    const opts = { headed: o.headed ?? true, attach: 'attach' in o ? o.attach : ATT, envAttach: 'envAttach' in o ? o.envAttach : ATT, deps: () => r.deps, log: (l: string) => out.push(l), error: (l: string) => err.push(l) };
+    return { opts, out, err };
+  };
+
+  it('refuses before any request when the run has no attach endpoint (it would launch its own headless browser)', async () => {
+    const r = rig('headless,headed', okReply);
+    const s = step(r, { attach: undefined, envAttach: undefined });
+    expect(await headedStep(s.opts)).toBe(2);
+    expect(s.err.join('\n')).toContain('would launch its own headless browser');
+    expect(r.requests()).toEqual([]);
+  });
+
+  it('refuses before any request when --attach differs from AC_ATTACH, or AC_ATTACH is unset', async () => {
+    const r = rig('headless,headed', okReply);
+    const s = step(r, { attach: 'http://127.0.0.1:9333' });
+    expect(await headedStep(s.opts)).toBe(2);
+    expect(s.err.join('\n')).toContain('not the job\'s browser');
+    const s2 = step(r, { envAttach: undefined });
+    expect(await headedStep(s2.opts)).toBe(2);
+    expect(r.requests()).toEqual([]);
+    expect(attachRefusal(ATT, ATT)).toBeNull();
+  });
+
+  it('the step: a refusal returns the setup code and prints the text; success logs the pid and returns null', async () => {
+    const bad = rig('headless,headed', (n) => ({ v: 1, n, ok: false, refused: 'headed: not exclusive', launch: { mode: 'headless', dsf: null }, pid: 0, renderer: '', flags: [] }));
+    const sb = step(bad);
+    expect(await headedStep(sb.opts)).toBe(2);
+    expect(sb.err.join('\n')).toContain('headed: not exclusive');
+    const good = rig('headless,headed', okReply);
+    const sg = step(good);
+    expect(await headedStep(sg.opts)).toBeNull();
+    expect(sg.out.join('\n')).toContain('pid 4242');
+  });
+
+  it('the request comes before the sessions open, and a stop opens nothing', async () => {
+    const r = rig('headless,headed', okReply);
+    const order: string[] = [];
+    const s = step(r);
+    const res = await openAfterHeaded(s.opts, async () => { order.push(`open after ${r.requests().length} request`); return 'sessions'; });
+    expect(res).toEqual({ value: 'sessions' });
+    expect(order).toEqual(['open after 1 request']);
+    const none = rig('headless', okReply);
+    let opened = false;
+    const stopped = await openAfterHeaded(step(none).opts, async () => { opened = true; return 1; });
+    expect(stopped).toEqual({ stop: 2 });
+    expect(opened).toBe(false);
+    const plain = rig('headless', okReply);
+    expect(await openAfterHeaded(step(plain, { headed: false, attach: undefined }).opts, async () => 'x')).toEqual({ value: 'x' });
+    expect(plain.requests()).toEqual([]);
   });
 });

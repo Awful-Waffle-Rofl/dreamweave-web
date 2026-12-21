@@ -78,7 +78,7 @@ import { loadDialogRules, makePopupPort } from './popups.ts';
 import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
 import { DEFAULT_COMMAND } from './shard-control.ts';
-import { headedForRun, HeadedError, realHeadedDeps } from './headed.ts';
+import { openAfterHeaded, realHeadedDeps } from './headed.ts';
 
 export class UsageError extends Error {}
 
@@ -448,18 +448,12 @@ async function main(): Promise<number> {
     // A parallel run's report text fields go through the same mask as the log lines (maskReportText: free text only): session passwords never reach disk. One session: unchanged.
     const write = (r: Report): void => writeReport(runDir, r, undefined, n > 1 ? mask : null);
     const inner = async (signal: { expired: boolean }): Promise<number> => {
-      try {
-        const r = await headedForRun(args.headed, () => realHeadedDeps());
-        if (r !== null) console.log(`[run] headed browser started (pid ${r.pid}, renderer ${r.renderer})`);
-      } catch (e) {
-        if (!(e instanceof HeadedError)) throw e;
-        console.error(e.message);
-        return EXIT.SETUP;
-      }
-      const all = await openAllSessions({
+      const gate = await openAfterHeaded({ headed: args.headed, attach: args.attach, envAttach: process.env.AC_ATTACH, deps: () => realHeadedDeps(), log: (l) => console.log(l), error: (l) => console.error(l) }, () => openAllSessions({
         specs, character, attach: args.attach, port: args.port, viewport, dist: args.dist, rebuild: args.rebuild, urlParams: playtestUrlParams(n, args.render ? true : null), chatSource: args.chatSource, command: args.command,
         signal, buildHint, shared, sessionRes, mask,
-      });
+      }));
+      if ('stop' in gate) return gate.stop;
+      const all = gate.value;
       if (!all.ok) return all.exit;
       const opened = all.sessions;
       if (sampler) await attachBrowserSampling(sampler, { tabs: opened.map((o, i) => ({ session: specs[i].k, page: o.session.page })), attach: args.attach });
