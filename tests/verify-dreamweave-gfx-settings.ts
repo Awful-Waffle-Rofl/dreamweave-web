@@ -302,7 +302,7 @@ describe('chosenEffects (Wave C: what compiles)', () => {
     expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail']); // override still applies on top; the shed drops watermirror
     c.shed();
     expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'shadows', 'sky', 'skydetail', 'water']);
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'farShading', 'foliage', 'godRays', 'grade', 'haze', 'hemi', 'horizon', 'lights', 'shadows', 'sky', 'skydetail', 'water', 'waterdetail', 'watermirror']);
     expect(Object.isFrozen(c.get().chosenEffects)).toBe(true);
   });
 

@@ -62,7 +62,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
   let failure: string | null = null;
   let logged = false;
   /** The per-frame uniform values, rewritten in place: a double handed to a GL call is boxed (an allocation per number per frame), a typed array is not. */
-  const maskSunV = new Float32Array(3), blurSunV = new Float32Array(2), tintV = new Float32Array(3);
+  const maskSunV = new Float32Array(3), blurSunV = new Float32Array(2), tintV = new Float32Array(3), sizeV = new Float32Array(2);
 
   const link = (gl: WebGL2RenderingContext): Programs => {
     const made: WebGLProgram[] = [];
@@ -116,7 +116,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
   const ensureTargets = (gl: WebGL2RenderingContext, w: number, h: number): Targets | null => {
     if (targets !== null && targets.w === w && targets.h === h) return targets;
     freeTargets();
-    const qw = Math.max(1, Math.ceil(w / GODRAYS_DIVISOR)), qh = Math.max(1, Math.ceil(h / GODRAYS_DIVISOR));
+    const qw = Math.max(1, ((w + GODRAYS_DIVISOR - 1) / GODRAYS_DIVISOR) | 0), qh = Math.max(1, ((h + GODRAYS_DIVISOR - 1) / GODRAYS_DIVISOR) | 0); // `| 0`, not Math.ceil: an int field passed to gl.viewport stays a Smi (a double there is boxed on every call)
     const a = makeTarget(gl, qw, qh), b = makeTarget(gl, qw, qh);
     const bad = [a.fb, b.fb].some((f) => { gl.bindFramebuffer(gl.FRAMEBUFFER, f); return gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE; });
     gl.bindTexture(gl.TEXTURE_2D, null);
@@ -177,7 +177,8 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.useProgram(p.mask);
         maskSunV[0] = inp.x; maskSunV[1] = inp.y; maskSunV[2] = inp.aspect;
         gl.uniform3fv(p.maskSun, maskSunV);
-        gl.uniform2f(p.maskSize, t.qw, t.qh);
+        sizeV[0] = t.qw; sizeV[1] = t.qh;
+        gl.uniform2fv(p.maskSize, sizeV);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.depth);
         c.drawFullscreen();
         // 2. the radial blur toward the sun, quarter size.

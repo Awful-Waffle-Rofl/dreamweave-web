@@ -43,7 +43,7 @@ export const SUN_ANGLES_JS = `(() => {
   return { shown: d.shown === true, az: Math.atan2(x, z) * 180 / Math.PI, alt: Math.asin(y / len) * 180 / Math.PI };
 })()`;
 
-export interface View { name: 'sun' | 'sun-low' | 'away'; rays: boolean; look: { az: number; alt: number; hfov: number } }
+export interface View { name: 'sun' | 'sun-low' | 'horizon' | 'away'; rays: boolean; look: { az: number; alt: number; hfov: number } }
 
 /** The views for a sun at (az, alt) degrees. `sun-low` puts the sun SUN_LOW_FROM_TOP degrees below the top edge of a 16:9 picture at hfov 90 (vertical half-angle about 26 degrees). */
 export const SUN_LOW_FROM_TOP = 4;
@@ -53,6 +53,8 @@ export function viewsFor(az: number, alt: number, sunUp: boolean): View[] {
   return [
     { name: 'sun', rays: sunUp, look: { az, alt, hfov: 90 } },
     { name: 'sun-low', rays: sunUp, look: { az, alt: Math.max(-10, alt - (VERT_HALF_DEG - SUN_LOW_FROM_TOP)), hfov: 90 } },
+    // A low sun seen over the tree line: the eye 4 degrees under the sun (clamped near the horizon), so the trees and roofs stand between the camera and the disc. Only for a sun low enough to share the frame with them.
+    ...(sunUp && alt < 30 ? [{ name: 'horizon' as const, rays: true, look: { az, alt: Math.min(12, Math.max(-2, alt - 4)), hfov: 90 } }] : []),
     { name: 'away', rays: false, look: { az: wrap(az + 180), alt: Math.min(alt, 20), hfov: 90 } },
   ];
 }
@@ -65,12 +67,16 @@ export const TRIPLE_JS = (look: { az: number; alt: number; hfov: number }): stri
   try {
     const grab = (on) => { g.setEffects({ godRays: on }, { persist: false }); if (g.get().effects.godRays !== on) throw new Error('the godRays switch did not take'); sm.render(); return sm.renderer.domElement.toDataURL('image/png'); };
     const off1 = grab(false);
+    // The chain's own look: the same frame through the post chain with only the identity stage (the chain is active, the god rays are not). ON minus this is the rays alone; this minus OFF is the chain's tax on the picture.
+    let ctl = null;
+    const knobs = ac.acgl2 && ac.acgl2.knobs;
+    if (knobs) { knobs.post = 'identity'; try { g.setEffects({ godRays: false }, { persist: false }); sm.render(); ctl = sm.renderer.domElement.toDataURL('image/png'); } finally { knobs.post = 'none'; } }
     const on = grab(true);
     let rays = null, post = null;
     try { rays = ac.gfxDebug.info().godRays; } catch (e) { rays = { error: String(e) }; }
     try { const p = ac.acgl2.debugInstance().post.info(); post = { stages: p.stages, active: p.active, format: p.format, samples: p.samples, lastPasses: p.lastPasses }; } catch (e) { post = { error: String(e) }; }
     const off2 = grab(false);
-    return { off1, on, off2, rays, post, w: gl.drawingBufferWidth, h: gl.drawingBufferHeight };
+    return { off1, ctl, on, off2, rays, post, w: gl.drawingBufferWidth, h: gl.drawingBufferHeight };
   } finally { unaim(); }
 })()`;
 
@@ -107,10 +113,10 @@ export function meanGain(on: PNG, off: PNG, mask: Uint8Array): number {
   return n === 0 ? 0 : +(s / (3 * n)).toFixed(3);
 }
 
-/** The thresholds: a rays view must change at least this share of the stable pixels over PIXEL_TOL/255; a no-rays view must change none (a handful of pixels is the cloud edge the mask missed). */
-export const PIXEL_TOL = 2, RAYS_FLOOR_PCT = 1, NO_RAYS_MAX_PX = 0;
+/** The thresholds: a rays view must change at least this share of the stable pixels over PIXEL_TOL/255; a no-rays view may change at most 0.1% of the picture (the pixels a cloud or a wave moved between the first and the last shot, the stage being absent from its chain). */
+export const PIXEL_TOL = 2, RAYS_FLOOR_PCT = 1, NO_RAYS_MAX_SHARE = 0.001;
 
-interface Shot { tag: string; view: string; tod: number; sun: unknown; rays: unknown; post: unknown; pct: number; maxD: number; px: number; gain: number; unstablePct: number; expectRays: boolean; ok: boolean; note: string }
+interface Shot { tag: string; view: string; tod: number; sun: unknown; rays: unknown; post: unknown; pct: number; maxD: number; px: number; gain: number; chainGain: number; chainPct: number; unstablePct: number; expectRays: boolean; ok: boolean; note: string }
 
 export async function main(argv: string[]): Promise<number> {
   const log = (s: string): void => { console.error(redactAll(s)); };
@@ -136,22 +142,28 @@ export async function main(argv: string[]): Promise<number> {
       let exit = 0;
       for (const tod of tods) {
         await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500,
-          { timeOfDay: tod, dayGroup: tod >= 0.7 && tod <= 0.85 ? 'Clear' : scenario.pins.dayGroup });
+          { timeOfDay: tod, dayGroup: tod >= 0.7 && tod <= 0.92 ? 'Clear' : scenario.pins.dayGroup });
         await page.waitForTimeout(3000);
         const sun = await page.evaluate(SUN_ANGLES_JS) as { shown: boolean; az: number; alt: number } | null;
         log(`[godrays-live] tod ${tod}: sun ${JSON.stringify(sun)}`);
         // No shown sun (night, a dungeon, no sky): the views still render, and none may draw rays.
         const views = sun !== null && sun.shown ? viewsFor(sun.az, sun.alt, true) : viewsFor(0, 10, false);
         for (const v of views) {
-          const r = await page.evaluate(TRIPLE_JS(v.look)) as { off1: string; on: string; off2: string; rays: { strength?: number; x?: number; y?: number } | null; post: { stages?: string[] } | null; w: number; h: number };
+          const r = await page.evaluate(TRIPLE_JS(v.look)) as { off1: string; ctl: string | null; on: string; off2: string; rays: { strength?: number; x?: number; y?: number } | null; post: { stages?: string[] } | null; w: number; h: number };
           const tag = `${scenarioName}-tod${String(tod).replace('.', '_')}-${v.name}`;
           const off1 = decode(r.off1), on = decode(r.on), off2 = decode(r.off2);
           writeFileSync(join(dir, `${tag}-off.png`), off1); writeFileSync(join(dir, `${tag}-on.png`), on);
           const pOff1 = PNG.sync.read(off1), pOn = PNG.sync.read(on), pOff2 = PNG.sync.read(off2);
           const mask = stableMask(pOff1, pOff2, PIXEL_TOL);
           const unstablePct = +(100 * (1 - mask.reduce((n, m) => n + m, 0) / mask.length)).toFixed(2);
-          const d = diffShare(pOn, pOff1, PIXEL_TOL, mask);
-          const gain = meanGain(pOn, pOff1, mask);
+          // The rays alone are ON against the identity-chain control (the same chain path, no rays); without a control, against OFF.
+          const pCtl = r.ctl ? PNG.sync.read(decode(r.ctl)) : null;
+          if (r.ctl) writeFileSync(join(dir, `${tag}-chain.png`), decode(r.ctl));
+          const d = diffShare(pOn, pCtl ?? pOff1, PIXEL_TOL, mask);
+          const gain = meanGain(pOn, pCtl ?? pOff1, mask);
+          const chainGain = pCtl ? meanGain(pCtl, pOff1, mask) : 0;
+          const chainPct = pCtl ? diffShare(pCtl, pOff1, PIXEL_TOL, mask).pct : 0;
+          const offPx = diffShare(pOn, pOff1, PIXEL_TOL, mask).n;
           const staged = (r.post?.stages ?? []).includes('godRays');
           const strength = r.rays?.strength ?? 0;
           const expectRays = !none && v.rays && sun !== null && sun.shown;
@@ -161,12 +173,12 @@ export async function main(argv: string[]): Promise<number> {
             ok = staged && strength > 0 && d.pct >= RAYS_FLOOR_PCT && unstablePct < 60;
             note = `stage ${staged}, strength ${strength}, ${d.pct}% over ${PIXEL_TOL}/255 (floor ${RAYS_FLOOR_PCT}%), noise control moved ${unstablePct}%`;
           } else {
-            ok = !staged && strength === 0 && d.n <= NO_RAYS_MAX_PX && unstablePct < 60;
-            note = `stage ${staged} (want false), strength ${strength} (want 0), ${d.n} px differ over ${PIXEL_TOL}/255 (want ${NO_RAYS_MAX_PX}), noise control moved ${unstablePct}%`;
+            ok = !staged && strength === 0 && offPx <= NO_RAYS_MAX_SHARE * pOn.width * pOn.height && unstablePct < 60;
+            note = `stage ${staged} (want false), strength ${strength} (want 0), ${offPx} px differ over ${PIXEL_TOL}/255 (allowed ${Math.round(NO_RAYS_MAX_SHARE * pOn.width * pOn.height)}), noise control moved ${unstablePct}%`;
           }
           if (!ok) exit = 4;
-          shots.push({ tag, view: v.name, tod, sun, rays: r.rays, post: r.post, pct: d.pct, maxD: d.maxD, px: d.n, gain, unstablePct, expectRays, ok, note });
-          log(`[godrays-live] ${tag}: ${note}; mean gain ${gain} /255; sun screen ${JSON.stringify(r.rays)}; post ${JSON.stringify(r.post)} ok=${ok}`);
+          shots.push({ tag, view: v.name, tod, sun, rays: r.rays, post: r.post, pct: d.pct, maxD: d.maxD, px: d.n, gain, chainGain, chainPct, unstablePct, expectRays, ok, note });
+          log(`[godrays-live] ${tag}: ${note}; mean gain ${gain} /255 over the chain control (the chain alone moved ${chainPct}% of the pixels, mean ${chainGain}); sun screen ${JSON.stringify(r.rays)}; post ${JSON.stringify(r.post)} ok=${ok}`);
         }
       }
       writeFileSync(join(dir, `godrays-live-${scenarioName}.json`), JSON.stringify({ scenario: scenarioName, shots }, null, 1) + '\n');
