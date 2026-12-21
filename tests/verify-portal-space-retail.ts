@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import {
   ANIM_LEVELS, getAnimLevel, animFraction, fovForViewDistanceRatio, TeleportAnimation, TeleportAnimState,
   TRANSITION_VIEW_PLANE_DISTANCE, PORTAL_SPACE_NOTICE, worldViewDistanceRatio,
+  TELEPORT_ANIM_CONTINUE_FLOOR_TIME, TELEPORT_ANIM_WARM_HOLD_MAX_TIME,
 } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import {
   resolvePortalSpaceDids, portalAnimFrame, PORTAL_SETUP_ID, PORTAL_ANIMATION_ID, PORTAL_DID_MAPPER,
@@ -101,19 +102,195 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     for (const d of durations) { expect(d).toBeGreaterThanOrEqual(0.6 - 1e-9); expect(d).toBeLessThan(1.8 + 0.05 + 1e-9); }
   });
 
-  it('end → CONTINUE ≥ 2 s; released in the 1.1–1.3 s-before-the-loop-end window, else at 5 s', () => {
+  // Browser-UX exception to retail (CLAUDE.md): retail's CONTINUE padding (2 s minimum, then the 1.1-1.3 s-before-loop-end window or 5 s) is gone.
+  it('end → CONTINUE leaves on the first pass after the 0.3 s floor when nothing holds it: no 2 s minimum, no loop alignment, no 5 s cap', () => {
+    // Every animFrame, including the ones retail's 1.1-1.3 s window and its 5 s cap keyed on, now releases at the floor.
+    for (const frame of [0, 72, 119]) {
+      const a = new TeleportAnimation(() => 0.5);
+      a.begin(TeleportAnimState.Tunnel, 0);
+      a.update(0, frame);
+      a.end(1);
+      expect(a.update(1.0, frame).state).toBe(TeleportAnimState.TunnelContinue); // the end() instant: the floor has not passed
+      expect(a.update(1 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME - 0.01, frame).state).toBe(TeleportAnimState.TunnelContinue);
+      expect(a.update(1 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME, frame).state).toBe(TeleportAnimState.TunnelFadeOut);
+    }
+  });
+
+  it('the floor is short (retail padded 2-5 s) but not zero', () => {
+    expect(TELEPORT_ANIM_CONTINUE_FLOOR_TIME).toBeGreaterThan(0);
+    expect(TELEPORT_ANIM_CONTINUE_FLOOR_TIME).toBeLessThanOrEqual(0.5);
+  });
+
+  it('a warm hold keeps CONTINUE up; it leaves on the first pass after the hold drops, with no further wait', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0);
+    a.end(0);
+    // Held well past the floor, past retail's old 5 s cap, and at a frame retail's window would have released on.
+    for (const t of [0.3, 1, 2.5, 5, 5.5, 12, 29.9]) expect(a.update(t, 72, true).state).toBe(TeleportAnimState.TunnelContinue);
+    const f = a.update(30.5, 0, false);
+    expect(f.state).toBe(TeleportAnimState.TunnelFadeOut); // the hold dropped: gone at once
+    // The hold dropping early (at 3 s) is gone at 3 s, not at retail's 5 s.
+    const b = new TeleportAnimation(() => 0.5);
+    b.begin(TeleportAnimState.Tunnel, 0);
+    b.update(0, 0, true);
+    b.end(0);
+    expect(b.update(2.9, 0, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(b.update(3.0, 0, false).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('a hold that never drops still lets go at TELEPORT_ANIM_WARM_HOLD_MAX_TIME', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0, true);
+    a.end(0);
+    expect(a.update(TELEPORT_ANIM_WARM_HOLD_MAX_TIME - 0.01, 0, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(a.update(TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 0, true).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('a hold that drops inside the floor still waits out the floor', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0, true);
+    a.end(0);
+    expect(a.update(0.1, 0, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(a.update(0.2, 0, false).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(a.update(TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0, false).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('the floor counts from the tunnel\'s first visible pass when end() came first (the login: end() lands before any pass)', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.end(0.1); // before the loop's first pass
+    const first = a.update(5, 0, false); // the pass that first shows the tunnel, long after end()
+    expect(first.tunnelShown).toBe(true);
+    expect(first.state).toBe(TeleportAnimState.TunnelContinue); // measured from end() it would release here, on the frame the tunnel appears
+    expect(a.update(5 + 0.29, 0, false).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(a.update(5 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0, false).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('retailContinue (a logoff, or an arrival with ?portalfastexit=0): at least 2 s, then the loop window or the 5 s cap', () => {
+    const mk = (): TeleportAnimation => {
+      const a = new TeleportAnimation(() => 0.5);
+      a.begin(TeleportAnimState.Tunnel, 0);
+      a.update(0, 0, false, true);
+      a.end(1);
+      return a;
+    };
+    // At least 2 s, whatever the loop frame says.
+    const a = mk();
+    expect(a.update(1.3, 72, false, true).state).toBe(TeleportAnimState.TunnelContinue); // the floor an arrival would release at
+    expect(a.update(2.9, 72, false, true).state).toBe(TeleportAnimState.TunnelContinue); // 1.9 s in, frame 72 is in the window but 2 s has not passed
+    expect(a.update(3.0, 72, false, true).state).toBe(TeleportAnimState.TunnelFadeOut); // 2 s in, 1.2 s left on the loop
+    // Outside the window: held to the 5 s cap.
+    const b = mk();
+    expect(b.update(5.9, 0, false, true).state).toBe(TeleportAnimState.TunnelContinue); // 4.9 s in, 3 s left
+    expect(b.update(6.0, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut); // the 5 s cap
+  });
+
+  it('retailContinue does NOT drop the warm hold (as origin/main did for an arrival): held CONTINUE stays up past the 5 s cap and the loop window, to the 30 s hold cap', () => {
+    const mk = (): TeleportAnimation => {
+      const a = new TeleportAnimation(() => 0.5);
+      a.begin(TeleportAnimState.Tunnel, 0);
+      a.update(0, 0, false, true);
+      a.end(1);
+      return a;
+    };
+    const a = mk();
+    for (const t of [2.0, 3.0, 6.0, 12.0, 30.9]) expect(a.update(t, 72, true, true).state).toBe(TeleportAnimState.TunnelContinue); // 72: a frame inside retail's window
+    expect(a.update(31.0, 72, true, true).state).toBe(TeleportAnimState.TunnelFadeOut); // 30 s after end(1): the backstop
+    // The hold dropping at 6 s hands over to retail's rule: past the 5 s cap, so it leaves at once.
+    const b = mk();
+    expect(b.update(6.0, 0, true, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(b.update(6.1, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut);
+    // The hold dropping at 2.5 s with the loop outside its window: retail's rule still waits for the 5 s cap.
+    const c = mk();
+    expect(c.update(2.5, 0, true, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(c.update(2.6, 0, false, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(c.update(6.0, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('begin() during CONTINUE (a back-to-back teleport) goes back into the tunnel; the next end() starts a fresh CONTINUE with its own floor', () => {
     const a = new TeleportAnimation(() => 0.5);
     a.begin(TeleportAnimState.Tunnel, 0);
     a.update(0, 0);
     a.end(1);
-    // frame 72 → (120 − 72)/40 = 1.2 s left: in the window, but not before 2 s.
-    expect(a.update(2.5, 72).state).toBe(TeleportAnimState.TunnelContinue);
-    expect(a.update(3.0, 72).state).toBe(TeleportAnimState.TunnelFadeOut);
-    const b = new TeleportAnimation(() => 0.5);
-    b.begin(TeleportAnimState.Tunnel, 0);
-    b.end(0);
-    expect(b.update(4.9, 0).state).toBe(TeleportAnimState.TunnelContinue); // 3 s left — outside the window
-    expect(b.update(5.0, 0).state).toBe(TeleportAnimState.TunnelFadeOut); // the 5 s cap
+    expect(a.update(1.1, 0).state).toBe(TeleportAnimState.TunnelContinue);
+    a.begin(TeleportAnimState.Tunnel, 1.2); // the second teleport begins inside the first one's floor
+    const back = a.update(1.25, 0);
+    expect(back.state).toBe(TeleportAnimState.Tunnel);
+    expect(back.tunnelVisible).toBe(true); // the tunnel never went away
+    expect(back.tunnelShown).toBe(false); // ...so it is not re-shown
+    expect(a.update(9, 0).state).toBe(TeleportAnimState.Tunnel); // no stale release of the first CONTINUE
+    a.end(9.5);
+    expect(a.update(9.5 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME - 0.05, 0).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(a.update(9.5 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+  });
+
+  it('begin() during the fade-out (an arrival right behind another) goes back into the tunnel, which is still up', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0);
+    a.end(0);
+    expect(a.update(TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+    a.begin(TeleportAnimState.Tunnel, 0.6);
+    const f = a.update(0.7, 0);
+    expect(f.state).toBe(TeleportAnimState.Tunnel);
+    expect(f.tunnelVisible).toBe(true);
+    expect(f.viewDistanceRatio).toBeNull(); // no zoom override: back at the tunnel's own view
+  });
+
+  it('end() twice: a second end() during TunnelFadeOut restarts CONTINUE (retail EndTeleportAnimation takes any running animation), and one during Off does nothing', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0);
+    a.end(0);
+    expect(a.update(TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+    const t = TELEPORT_ANIM_CONTINUE_FLOOR_TIME + 0.4;
+    expect(a.update(t, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+    a.end(t); // a second arrival's position lands mid zoom-out
+    const again = a.update(t + 0.01, 0);
+    expect(again.state).toBe(TeleportAnimState.TunnelContinue);
+    expect(again.tunnelVisible).toBe(true); // the tunnel is still up: no tear-down, no second tunnelShown
+    expect(again.tunnelHidden).toBe(false);
+    expect(again.viewDistanceRatio).toBeNull();
+    expect(a.update(t + TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0).state).toBe(TeleportAnimState.TunnelFadeOut); // its own floor
+    // From Off, end() is ignored.
+    const o = new TeleportAnimation(() => 0.5);
+    o.end(3);
+    expect(o.state).toBe(TeleportAnimState.Off);
+    expect(o.update(9, 0).finished).toBe(false);
+  });
+
+  it('the original exit is intact after the early release: 1 s zoom-out, tear-down with the exit sound, 1 s zoom-in, then OFF (total end-to-OFF = floor + 2 s)', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0);
+    a.end(0);
+    const t0 = TELEPORT_ANIM_CONTINUE_FLOOR_TIME;
+    expect(a.update(t0, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+    expect(a.update(t0 + 0.99, 0).tunnelHidden).toBe(false); // the zoom-out is a full second
+    expect(a.update(t0 + 0.99, 0).state).toBe(TeleportAnimState.TunnelFadeOut);
+    const torn = a.update(t0 + 1 + 1e-6, 0);
+    expect(torn.tunnelHidden).toBe(true); // GameUI plays Sound_UI_ExitPortal on this frame
+    expect(torn.state).toBe(TeleportAnimState.WorldFadeIn);
+    expect(a.update(t0 + 1.99, 0).finished).toBe(false); // the zoom-in is a full second
+    const done = a.update(t0 + 2 + 1e-4, 0);
+    expect(done.finished).toBe(true); // LoginComplete goes out here
+    expect(done.state).toBe(TeleportAnimState.Off);
+  });
+
+  it('the roll keeps running through the shortened CONTINUE and the fade-out (each new segment still posts the notice)', () => {
+    const a = new TeleportAnimation(() => 0.5);
+    a.begin(TeleportAnimState.Tunnel, 0);
+    a.update(0, 0); // segment 1: 0.6 + 0.5 * 1.2 = 1.2 s
+    a.end(0.5);
+    const mid = a.update(0.7, 0);
+    expect(mid.state).toBe(TeleportAnimState.TunnelContinue);
+    expect(mid.rollDeg).toBeGreaterThan(0);
+    const out = a.update(1.3, 0); // segment 1 ended at 1.2 s: segment 2 starts; the floor (0.5 + 0.3) has passed, so this pass releases
+    expect(out.state).toBe(TeleportAnimState.TunnelFadeOut);
+    expect(out.postNotice).toBe(true);
   });
 
   it('the exit: the tunnel zooms out over 1 s, is torn down, the world zooms back in over 1 s, then OFF', () => {
@@ -145,7 +322,7 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     a.begin(TeleportAnimState.Tunnel, 0);
     expect(worldViewDistanceRatio(a.update(0, 0))).toBeNull();
     a.end(0);
-    expect(worldViewDistanceRatio(a.update(1, 0))).toBeNull(); // CONTINUE
+    expect(worldViewDistanceRatio(a.update(0.1, 0))).toBeNull(); // CONTINUE (inside the floor)
     const fadeOut = a.update(5, 0);
     expect(fadeOut.state).toBe(TeleportAnimState.TunnelFadeOut);
     expect(worldViewDistanceRatio(fadeOut)).toBe(1 / TRANSITION_VIEW_PLANE_DISTANCE);
@@ -260,16 +437,19 @@ describe('GameUI drives it (happy-dom)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let H: any;
   const ratios: Array<number | null> = [];
+  /** What UIHost.portalTunnelHold reports: the arrival's GPU warm / ring still owes work. */
+  let warmHold = false;
   beforeAll(async () => {
     const { mountGameUI } = await import('./_harness/gameui.js');
     H = await mountGameUI();
-    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: (r: number | null) => ratios.push(r) });
+    H.ui.setUIHost({ gameFov: 90, setViewDistanceRatio: (r: number | null) => ratios.push(r), portalTunnelHold: () => warmHold });
     H.ui.playUISound = () => {};
   });
   afterAll(() => H?.teardown());
 
-  it('show → tunnel overlay + notice on the first pass; end → ≥2 s, tunnel torn down, world zoom-in, then OFF', () => {
+  it('show → tunnel overlay + notice on the first pass; end → tunnel zooms out after the 0.3 s floor, is torn down, world zoom-in, then OFF', () => {
     const ui = H.ui;
+    warmHold = false;
     const notices: string[] = [];
     const orig = ui.displayErrorText.bind(ui);
     ui.displayErrorText = (t: string) => { notices.push(t); return orig(t); };
@@ -281,20 +461,108 @@ describe('GameUI drives it (happy-dom)', () => {
     expect(ui.portalSpaceCovering).toBe(true);
     expect(notices).toEqual([PORTAL_SPACE_NOTICE]);
     ui.endPortalSpace();
-    ui.teleportTick(t0 + 1.9);
-    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
-    ui.teleportTick(t0 + 6.0); // past the 5 s cap (with slack for the real clock endPortalSpace stamps) → fade out
+    ui.teleportTick(t0 + 0.1);
+    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue); // inside the floor
+    ui.teleportTick(t0 + 0.5); // past the floor (with slack for the real clock endPortalSpace stamps), nothing held: fade out. Retail waited 2-5 s here.
     expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
     expect(ui.portalSpaceCovering).toBe(true);
-    ui.teleportTick(t0 + 7.1); // the tunnel is torn down, the world zooms in
+    ui.teleportTick(t0 + 1.6); // the 1 s zoom-out is over: the tunnel is torn down, the world zooms in
     expect(ui.portalSpaceCovering).toBe(false);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeIn);
     ratios.length = 0;
-    ui.teleportTick(t0 + 7.6);
+    ui.teleportTick(t0 + 2.1);
     expect(ratios.at(-1)!).toBeGreaterThan(1);
-    ui.teleportTick(t0 + 8.2);
+    ui.teleportTick(t0 + 2.7);
     expect(ui.portalSpaceState).toBe(TeleportAnimState.Off);
     expect(ratios.at(-1)).toBeNull();
+  });
+
+  it('UIHost.portalTunnelHold keeps CONTINUE up (the GPU warm / arrival ring), and CONTINUE leaves on the first pass after it drops', () => {
+    const ui = H.ui;
+    ui.showPortalSpace();
+    const t0 = performance.now() / 1000;
+    ui.teleportTick(t0);
+    warmHold = true;
+    ui.endPortalSpace();
+    for (const dt of [0.5, 2.5, 6, 20]) {
+      ui.teleportTick(t0 + dt);
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+    }
+    warmHold = false;
+    ui.teleportTick(t0 + 20.1);
+    expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    ui.hidePortalSpace();
+  });
+
+  it('a logoff fade keeps retail\'s CONTINUE (at least 2 s, 5 s cap) and never waits on the warm hold', () => {
+    const ui = H.ui;
+    warmHold = true;
+    try {
+      ui.noteLogOffRequested(false);
+      const t1 = performance.now() / 1000 + 4; // past the request's 3 s delay
+      expect(ui.pollLogOffRequest(t1)).toBe(true);
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeOut);
+      ui.teleportTick(t1 + 1.0); // WorldFadeOut -> TunnelFadeIn
+      ui.teleportTick(t1 + 2.0); // TunnelFadeIn -> Tunnel
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.Tunnel);
+      ui.teleportTick(t1 + 2.1); // the loop ends a logoff's tunnel itself: CONTINUE
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+      ui.teleportTick(t1 + 2.5); // an arrival would be gone by now
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+      ui.teleportTick(t1 + 4.0); // 1.9 s in
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+      ui.teleportTick(t1 + 7.2); // past the 5 s cap, warmHold true and ignored
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    } finally {
+      warmHold = false;
+      ui.hidePortalSpace();
+    }
+  });
+
+  it('?portalfastexit=0 (portalFastExitOverride = false) gives an arrival retail\'s padding back: at least 2 s, and the page default is the fast exit', async () => {
+    const { portalFastExitOn } = await import('../packages/renderer/src/dreamweave/perf/perfSwitch.js');
+    expect(portalFastExitOn()).toBe(true); // no ?portalfastexit= on the test page: on in every edition
+    const ui = H.ui;
+    warmHold = false;
+    ui.portalFastExitOverride = false;
+    try {
+      ui.showPortalSpace();
+      const t0 = performance.now() / 1000;
+      ui.teleportTick(t0);
+      ui.endPortalSpace();
+      ui.teleportTick(t0 + 0.5); // an arrival with the fast exit would be gone by now
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+      ui.teleportTick(t0 + 1.9);
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue);
+      ui.teleportTick(t0 + 6.0); // the 5 s cap
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    } finally {
+      ui.portalFastExitOverride = null;
+      ui.hidePortalSpace();
+    }
+  });
+
+  it('?portalfastexit=0 keeps the warm hold: an arrival with portalFastExitOverride = false and warmHold = true is still in CONTINUE at t0+6, and leaves after the hold drops', () => {
+    const ui = H.ui;
+    ui.portalFastExitOverride = false;
+    warmHold = true;
+    try {
+      ui.showPortalSpace();
+      const t0 = performance.now() / 1000;
+      ui.teleportTick(t0);
+      ui.endPortalSpace();
+      for (const dt of [0.5, 2.5, 6.0]) {
+        ui.teleportTick(t0 + dt);
+        expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue); // past retail's 5 s cap, held
+      }
+      warmHold = false;
+      ui.teleportTick(t0 + 6.1);
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    } finally {
+      warmHold = false;
+      ui.portalFastExitOverride = null;
+      ui.hidePortalSpace();
+    }
   });
 
   // 2026-12-02 owner capture: one frame of the world at its own projection

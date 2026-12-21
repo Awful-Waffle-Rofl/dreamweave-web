@@ -65,6 +65,7 @@ import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js'
 import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vectorUiTextAvailable } from '../dreamweave/edition.js';
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
+import { portalFastExitOn } from '../dreamweave/perf/perfSwitch.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
 import { ART_PIXEL, artRenderingForUrl } from '../dreamweave/ui/art/artRendering.js';
 import { disposeFontRenderer, makeFontRenderer, prepareReadoutCanvas, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
@@ -6912,8 +6913,9 @@ export class GameUI {
    *   tunnel replaces the world at once (SmartBox::Hide), Sound_UI_EnterPortal
    *   plays once.
    * - endPortalSpace() = EndTeleportAnimation @ 004d65a0, when the teleport
-   *   completes: at least 2 s more of tunnel, then the tunnel zooms out
-   *   (view distance → 0.001) over 1 s, is torn down with Sound_UI_ExitPortal,
+   *   completes: the tunnel zooms out (view distance → 0.001) over 1 s as soon
+   *   as the destination is ready (retail waits 2-5 s first; an arrival leaves
+   *   after a 0.3 s floor, a logoff keeps retail's wait; see PortalSpaceModel), is torn down with Sound_UI_ExitPortal,
    *   and the world zooms back in over 1 s.
    * - "In Portal Space - Please Wait..." is a SPEW BOX line (DisplayStringInfo
    *   0x1a), re-posted each time the roll starts a new segment
@@ -7019,6 +7021,8 @@ export class GameUI {
   get portalSpaceState(): TeleportAnimState { return this.teleportAnim.state; }
 
   private teleportAnim = new TeleportAnimation();
+  /** Probes and tests: false = an arrival keeps retail's CONTINUE padding, true = the fast exit, null = the page's `?portalfastexit=` (default on). */
+  portalFastExitOverride: boolean | null = null;
   /** pinPortalSpace is inside showPortalSpace: no mount ahead of the loop's pass (the still mounts at the pinned time). */
   private pinningPortalSpace = false;
   /** showPortalSpace mounted the overlay itself (a login's tunnel): the pass that reports tunnelShown must not mount again. */
@@ -7085,9 +7089,12 @@ export class GameUI {
     if (this.logOffFadeRunning && this.teleportAnim.state === TeleportAnimState.Tunnel) {
       this.teleportAnim.end(now);
     }
-    // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
+    // PERF.firefox-cover-compile-stall - an arrival's tunnel waits for the world's GPU warm and the ring (their own caps bind; TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s, is the backstop); a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
-    const f = this.teleportAnim.update(now, this.tunnelMounted ? this.portalAnimClock.frame : 0, holdForWarm);
+    // A logoff keeps retail's CONTINUE timing (2 s minimum, loop window, 5 s cap): session/LogoutFlow.ts relies on it while ACE's logout runs.
+    // So does an arrival when `?portalfastexit=0` (or a probe's `portalFastExitOverride = false`) asks for retail's padding back.
+    const retailContinue = this.logOffFadeRunning || !(this.portalFastExitOverride ?? portalFastExitOn());
+    const f = this.teleportAnim.update(now, this.tunnelMounted ? this.portalAnimClock.frame : 0, holdForWarm, retailContinue);
     if (f.tunnelShown) {
       if (this.tunnelMountedAhead && this.tunnelMounted) this.tunnelMountedAhead = false;
       else this.mountPortalSpaceTunnel();

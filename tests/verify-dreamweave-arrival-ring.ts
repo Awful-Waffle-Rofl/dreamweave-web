@@ -10,7 +10,7 @@
  * (d) The tunnel hold stays true until all 9 ring blocks are shown.
  * (e) At the deadline each remaining block gets one loadNow and the hold ends.
  * (f) The set never grows.
- * (g) TeleportAnimation driven by the hold keeps CONTINUE <= max(5, 4.5 + flush).
+ * (g) TeleportAnimation driven by the hold: CONTINUE leaves when the hold drops, so it is <= 4.5 + flush (retail's 2-5 s padding is gone).
  * (h) Switch off / upstream edition: loadAround as before, hold always false.
  * (o) Release-frame split candidate 4 (`?firstpumpskip=`, default off): the
  *     first pump after an arrival has a zero budget; mandatory still drains.
@@ -30,7 +30,7 @@ import {
   FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn, COLLISION_FIRST_DREAMWEAVE_DEFAULT, collisionFirstOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
-import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
+import { TeleportAnimation, TeleportAnimState, TELEPORT_ANIM_CONTINUE_FLOOR_TIME } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
 import { GROUND_INTERIOR_BLOCKS } from '../packages/renderer/src/dreamweave/world/groundInteriorBlocks.js';
 import { LandblockObjectStreamer, type LandblockObjectStreamerDeps } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
@@ -474,31 +474,56 @@ describe('(g) TeleportAnimation driven by the hold', () => {
       const hold = ring.holdTunnel(clock.t);
       if (flushAfterEndS === null && ring.debugReadings.flushFired) flushAfterEndS = before / 1000 - endAt;
       flushS += (clock.t - before) / 1000;
-      // animFrame 0: the 1.1-1.3 s animation window never opens, so only the caps release CONTINUE.
+      // animFrame is no longer read by the model; the hold and the floor release CONTINUE.
       anim.update(clock.t / 1000, 0, hold);
       if (anim.state === TeleportAnimState.TunnelFadeOut) return { continueS: clock.t / 1000 - endAt, flushS, flushAfterEndS };
     }
     throw new Error('CONTINUE never released');
   }
 
-  it('no flush cost: CONTINUE ends at retail\'s 5 s cap', () => {
+  it('no flush cost: the ring never finishing on its own holds CONTINUE to the 4.5 s deadline, and it leaves the first pass after (no 5 s cap to wait for)', () => {
     const { continueS } = continueLength(0);
-    expect(continueS).toBeLessThanOrEqual(5 + 0.016 + 1e-9);
+    expect(continueS).toBeGreaterThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 - 1e-9);
+    expect(continueS).toBeLessThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 + 0.016 + 1e-9);
   });
 
   it('a slow flush: CONTINUE <= 4.5 s + flush (+ one tick), never the 30 s warm cap', () => {
     const { continueS, flushS } = continueLength(400); // 5 blocks x 400 ms = 2 s flush
     expect(flushS).toBeCloseTo(2, 5);
-    expect(continueS).toBeLessThanOrEqual(Math.max(5, ARRIVAL_DEADLINE_MS / 1000 + flushS) + 0.016 + 1e-9);
-    expect(continueS).toBeGreaterThan(5);
+    expect(continueS).toBeLessThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 + flushS + 0.016 + 1e-9);
+    expect(continueS).toBeGreaterThan(ARRIVAL_DEADLINE_MS / 1000);
   });
 
-  it('a 2 s startGame before end(): the flush waits for CONTINUE + 4.5 s, and CONTINUE still ends at 5 s', () => {
+  it('a 2 s startGame before end(): the flush waits for CONTINUE + 4.5 s, and CONTINUE ends with it', () => {
     const { continueS, flushAfterEndS } = continueLength(0, 2000);
     expect(flushAfterEndS).not.toBeNull();
     expect(flushAfterEndS!).toBeGreaterThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 - 1e-9);
     expect(flushAfterEndS!).toBeLessThan(ARRIVAL_DEADLINE_MS / 1000 + 0.016 + 1e-9);
-    expect(continueS).toBeLessThanOrEqual(5 + 0.016 + 1e-9);
+    expect(continueS).toBeLessThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 + 0.016 + 1e-9);
+  });
+
+  it('a ring that finishes on its own (every block shown) releases CONTINUE at the 0.3 s floor, not at the deadline', () => {
+    const clock = { t: 0 };
+    const st = fakeStreamer({ loadNowCostMs: 0, clock });
+    const ring = new ArrivalRing(st, () => true);
+    const anim = new TeleportAnimation(() => 0.5);
+    anim.begin(TeleportAnimState.Tunnel, 0);
+    clock.t = 500;
+    anim.update(clock.t / 1000, 0); // the loop has already shown the tunnel when the position lands
+    ring.arrive(B, B, NEAR_X, NEAR_Z, clock.t);
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); st.show(x, y); }
+    const endAt = clock.t / 1000;
+    anim.end(endAt);
+    ring.continueBegan(clock.t);
+    let releasedAfterS: number | null = null;
+    for (let i = 0; i < 200 && releasedAfterS === null; i++) {
+      clock.t += 16;
+      anim.update(clock.t / 1000, 0, ring.holdTunnel(clock.t));
+      if (anim.state === TeleportAnimState.TunnelFadeOut) releasedAfterS = clock.t / 1000 - endAt;
+    }
+    expect(releasedAfterS).not.toBeNull();
+    expect(releasedAfterS!).toBeGreaterThanOrEqual(TELEPORT_ANIM_CONTINUE_FLOOR_TIME - 1e-9);
+    expect(releasedAfterS!).toBeLessThanOrEqual(TELEPORT_ANIM_CONTINUE_FLOOR_TIME + 0.016 + 1e-9);
   });
 });
 

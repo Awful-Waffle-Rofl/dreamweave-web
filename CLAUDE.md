@@ -57,6 +57,20 @@ Read `NOTICE.md` for what this fork is and is not.
 
 **Vite only bundles an asset referenced as `new URL(<string or template literal>, import.meta.url)`.** A variable first argument works under `vite dev` and in vitest but is left unrewritten by `vite build`, so the file is never emitted and 404s in production - silently, when `font-display: swap` falls back to another font. Real case (2026-12-06, PR #306): the combat-text fonts. `tools/check-built-assets.mjs` runs after the web image's vite build and fails when a source `.woff2` has no hashed copy in the build output.
 
+## Browser-UX exceptions to retail
+
+Named places where the client deliberately differs from the decompiled retail client, so a parity check does not
+"fix" them back. Add a line here when you add one.
+
+- **Portal space exit (2026-12-21).** Retail holds the tunnel 2-5 s after the destination is in (TELEPORT_ANIM_MIN_CONTINUE_TIME 2 s, then a wait
+  for the 120-frame loop to be 1.1-1.3 s from its end, 5 s cap). An ARRIVAL of ours leaves CONTINUE 0.3 s after the later of `end()` and the pass
+  that first showed the tunnel, or when the arrival's hold drops, whichever is later (`TELEPORT_ANIM_CONTINUE_FLOOR_TIME`,
+  `effects/PortalSpaceModel.ts`). A LOGOFF keeps retail's CONTINUE timing exactly (`session/LogoutFlow.ts` relies on it while ACE's logout runs). `?portalfastexit=0` gives an arrival retail's timing back too, but the hold still wins there, as on origin/main.
+  The 1 s tunnel zoom-out, the 1 s world zoom-in, the roll and the sounds are retail's. The hold (GPU warm and arrival ring) also stays: without
+  it the fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall). Its binding caps are the
+  ring's 4.5 s deadline and the 6 s `WORLD_READY_CAP_MS`; `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
+  LoginComplete goes out when the animation ends, so ACE keeps the player hidden and unable to act for that much less time too.
+
 ## Tests
 
 - A full `npm test` on a CLEAN `origin/main` already fails about 51 files, because upstream's reference

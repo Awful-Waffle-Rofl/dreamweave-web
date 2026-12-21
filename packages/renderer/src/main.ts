@@ -6555,8 +6555,8 @@ async function main() {
     sceneManager.setWorldShown(true);
 
     // The world is in place: EndTeleportAnimation (gmSmartBoxUI @ 004d65a0) —
-    // retail holds the tunnel ≥ 2 s more, then zooms out of it and back
-    // into the world (PortalSpaceModel.ts).
+    // retail holds the tunnel 2-5 s more; ours zooms out of it and back into
+    // the world as soon as the area is ready (PortalSpaceModel.ts).
     portalSpaceHideTimer.cancel();
     endArrivalTunnel();
 

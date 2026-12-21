@@ -14,11 +14,20 @@
  *   @ 004d6e30), which zooms the world out and fades the tunnel in.
  * - The teleport completing (teleport_in_progress false) calls
  *   EndTeleportAnimation @ 004d65a0: TAS_TUNNEL → TAS_TUNNEL_CONTINUE.
- * - CONTINUE lasts at least TELEPORT_ANIM_MIN_CONTINUE_TIME (2 s). It then
- *   waits for the tunnel animation to be 1.1–1.3 s from its end
- *   (0x78 = 120 frames at TELEPORT_ANIM_FPS 40), or at most
- *   TELEPORT_ANIM_MAX_CONTINUE_TIME (5 s), before TAS_TUNNEL_FADE_OUT.
- *   (Ours: an arrival's GPU-warm hold can keep it up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, update().)
+ * - Retail's CONTINUE lasts at least 2 s (TELEPORT_ANIM_MIN_CONTINUE_TIME), then
+ *   waits for the tunnel animation to be 1.1-1.3 s from its end (0x78 = 120
+ *   frames at TELEPORT_ANIM_FPS 40), or at most 5 s
+ *   (TELEPORT_ANIM_MAX_CONTINUE_TIME), before TAS_TUNNEL_FADE_OUT. After an
+ *   arrival that is 2-5 s of pure padding once the destination is in. OURS DOES
+ *   NOT PAD AN ARRIVAL (a browser-UX exception to retail, listed in CLAUDE.md):
+ *   CONTINUE leaves TELEPORT_ANIM_CONTINUE_FLOOR_TIME (0.3 s) after the later of
+ *   end() and the pass that first showed the tunnel, as soon as the host says the
+ *   destination is ready (update()'s `holdContinue`: the GPU warm and the arrival
+ *   ring). The hold's own caps (the ring's deadline, WORLD_READY_CAP_MS) bound it;
+ *   TELEPORT_ANIM_WARM_HOLD_MAX_TIME (30 s) is the absolute backstop.
+ *   A LOGOFF keeps retail's CONTINUE timing exactly (update()'s `retailContinue`):
+ *   session/LogoutFlow.ts relies on that window while ACE's logout runs.
+ *   The 1 s TunnelFadeOut and the 1 s WorldFadeIn are retail's, unchanged.
  * - Every fade lasts TELEPORT_ANIM_FADE_TIME (1 s). A fade does not dim
  *   anything: it moves the view-plane distance (SmartBox::
  *   SetOverrideFovDistance) between the game's own and
@@ -44,10 +53,18 @@ export enum TeleportAnimState {
 export const TELEPORT_ANIM_FPS = 40;
 /** TELEPORT_ANIM_FADE_TIME (s). */
 export const TELEPORT_ANIM_FADE_TIME = 1;
-/** TELEPORT_ANIM_MIN_CONTINUE_TIME (s). */
+/** TELEPORT_ANIM_MIN_CONTINUE_TIME (s). Retail's; ours only for a logoff (`retailContinue`). */
 export const TELEPORT_ANIM_MIN_CONTINUE_TIME = 2;
-/** TELEPORT_ANIM_MAX_CONTINUE_TIME (s). */
+/** TELEPORT_ANIM_MAX_CONTINUE_TIME (s). Retail's; ours only for a logoff (`retailContinue`). */
 export const TELEPORT_ANIM_MAX_CONTINUE_TIME = 5;
+/**
+ * Ours, not retail's: the shortest an ARRIVAL's CONTINUE lasts (s) once the destination is ready, counted from the later of end() and the pass
+ * that first showed the tunnel (an end() that lands before the tunnel's first pass must not release on the frame it appears). Retail's minimum
+ * is 2 s and its cap 5 s; after an arrival both were padding (see the header). The floor is not padding: the tunnel mounts on the loop's first
+ * pass and the zoom-out's ease starts slowly, so releasing on the same frame the tunnel appears would show it for no time at its resting view,
+ * and the roll and the enter sound would be cut off before the player sees either. 0.3 s is about 18 frames at 60 fps.
+ */
+export const TELEPORT_ANIM_CONTINUE_FLOOR_TIME = 0.3;
 /**
  * Ours, not retail's (PERF.firefox-cover-compile-stall): the longest CONTINUE
  * waits for a sliced GPU warm (s). A tenth of ACE's 5 min MaximumTeleportTime
@@ -56,7 +73,7 @@ export const TELEPORT_ANIM_MAX_CONTINUE_TIME = 5;
 export const TELEPORT_ANIM_WARM_HOLD_MAX_TIME = 30;
 /** TRANSITION_VIEW_PLANE_DISTANCE — the fully zoomed-out view-plane distance. */
 export const TRANSITION_VIEW_PLANE_DISTANCE = 0.001;
-/** The CONTINUE release reads 0x78 − get_curr_frame_number (the animation's 120 frames). */
+/** The CONTINUE release reads 0x78 − get_curr_frame_number (the animation's 120 frames). Retail's; ours only for a logoff (`retailContinue`). */
 export const TELEPORT_ANIM_FRAMES = 0x78;
 /** The spew notice each roll segment posts (a literal in UseTime). */
 export const PORTAL_SPACE_NOTICE = 'In Portal Space - Please Wait...';
@@ -198,6 +215,8 @@ export class TeleportAnimation {
   private rotEndAngle = 0;
   private rotCurAngle = 0;
   private tunnelShowing = false;
+  /** The pass that first showed the tunnel: an arrival's CONTINUE floor counts from here when end() came first. */
+  private tunnelShownAt = -Infinity;
 
   constructor(private readonly rand: () => number = Math.random) {}
 
@@ -232,18 +251,31 @@ export class TeleportAnimation {
   }
 
   /**
-   * One gmSmartBoxUI::UseTime pass. `holdContinue`: the world's GPU warm is
-   * not done (RendererWarmup.tunnelHold: the sliced warm without
-   * KHR_parallel_shader_compile, PERF.firefox-cover-compile-stall; with it,
-   * the arrival's compile and sweep, PERF.p1-warm-misses), so
-   * CONTINUE stays, past retail's TELEPORT_ANIM_MAX_CONTINUE_TIME, until the
-   * hold drops (then it leaves at once, the 5 s having passed) or
-   * TELEPORT_ANIM_WARM_HOLD_MAX_TIME. A browser-UX exception to retail
-   * (to be named in CLAUDE.md's list): retail had no shader links to wait for, and without the
-   * hold the fade-out's first world draw linked every remaining program in
-   * one frame (3.3 s on the live Firefox A/B) with the tunnel frozen.
+   * One gmSmartBoxUI::UseTime pass. `holdContinue`: the destination is not
+   * ready yet. It is true while the world's GPU warm is not done
+   * (RendererWarmup.tunnelHold: the sliced warm without KHR_parallel_shader_compile,
+   * PERF.firefox-cover-compile-stall; with it, the arrival's compile and sweep,
+   * PERF.p1-warm-misses) or while the arrival ring still owes blocks. CONTINUE
+   * stays while it is true, up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, and
+   * leaves on the first pass after it drops, no sooner than
+   * TELEPORT_ANIM_CONTINUE_FLOOR_TIME after the later of end() and the pass
+   * that showed the tunnel.
+   *
+   * `retailContinue` (a logoff, or an arrival with `?portalfastexit=0`): retail's
+   * CONTINUE timing - at least TELEPORT_ANIM_MIN_CONTINUE_TIME, then the loop's
+   * 1.1-1.3 s-from-the-end window (`animFrame`, the tunnel loop's frame) or
+   * TELEPORT_ANIM_MAX_CONTINUE_TIME. `holdContinue` still wins there, exactly as in
+   * origin/main (CONTINUE stays until the hold drops, 30 s at most, and then the
+   * retail rule applies): the kill switch must not bring back the first-world-draw
+   * stall. A logoff never holds (GameUI passes false for it), so its path is unchanged.
+   *
+   * Two browser-UX exceptions to retail (listed in CLAUDE.md), both for arrivals. The hold: retail had
+   * no shader links to wait for, and without it the fade-out's first world draw
+   * linked every remaining program in one frame (3.3 s on the live Firefox A/B)
+   * with the tunnel frozen. No padding: retail's 2 s minimum and its wait for the
+   * loop's window (or 5 s) are gone, so the exit starts as soon as the area is ready.
    */
-  update(now: number, animFrame: number, holdContinue = false): TeleportAnimFrame {
+  update(now: number, animFrame: number, holdContinue = false, retailContinue = false): TeleportAnimFrame {
     const out: TeleportAnimFrame = {
       state: this.state, tunnelVisible: this.tunnelShowing, viewDistanceRatio: null,
       rollDeg: this.rotCurAngle, postNotice: false, tunnelShown: false, tunnelHidden: false, finished: false,
@@ -256,6 +288,7 @@ export class TeleportAnimation {
     if (s0 === S.TunnelFadeIn || s0 === S.Tunnel || s0 === S.TunnelContinue || s0 === S.TunnelFadeOut) {
       if (!this.tunnelShowing) {
         this.tunnelShowing = true;
+        this.tunnelShownAt = now;
         out.tunnelShown = true;
       }
       if (rollSegmentRunning(this.rotStart, this.rotDuration, now)) {
@@ -274,13 +307,22 @@ export class TeleportAnimation {
       this.curVDist = fadeV;
       override = this.curVDist;
     }
-    if (this.state === S.TunnelContinue && now - this.transitionStart >= TELEPORT_ANIM_MIN_CONTINUE_TIME) {
-      const remaining = (TELEPORT_ANIM_FRAMES - animFrame) / TELEPORT_ANIM_FPS;
+    if (this.state === S.TunnelContinue) {
       const elapsed = now - this.transitionStart;
-      const release = holdContinue
-        ? elapsed >= TELEPORT_ANIM_WARM_HOLD_MAX_TIME
-        : elapsed >= TELEPORT_ANIM_MAX_CONTINUE_TIME
-          || (TELEPORT_ANIM_FADE_TIME + 0.1 < remaining && remaining < TELEPORT_ANIM_FADE_TIME + 0.3);
+      let release: boolean;
+      if (holdContinue) {
+        // The hold wins on both branches, as origin/main's did: an arrival with `?portalfastexit=0` keeps the first-world-draw stall guard.
+        // (A logoff never holds: GameUI passes holdContinue false for it.)
+        release = elapsed >= TELEPORT_ANIM_WARM_HOLD_MAX_TIME;
+      } else if (retailContinue) {
+        const remaining = (TELEPORT_ANIM_FRAMES - animFrame) / TELEPORT_ANIM_FPS;
+        release = elapsed >= TELEPORT_ANIM_MIN_CONTINUE_TIME
+          && (elapsed >= TELEPORT_ANIM_MAX_CONTINUE_TIME
+            || (TELEPORT_ANIM_FADE_TIME + 0.1 < remaining && remaining < TELEPORT_ANIM_FADE_TIME + 0.3));
+      } else {
+        // 1e-9: `now - from` of two nearby seconds values can read a hair under the floor (5.3 - 5 = 0.2999999999999998).
+        release = now - Math.max(this.transitionStart, this.tunnelShownAt) >= TELEPORT_ANIM_CONTINUE_FLOOR_TIME - 1e-9;
+      }
       if (release) {
         this.state = S.TunnelFadeOut;
         this.transitionStart = now;
