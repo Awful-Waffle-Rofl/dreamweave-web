@@ -248,19 +248,19 @@ describe('URL credential gating', () => {
   const Q = '?ace&bridge=ws://localhost:9094&account=probe1&password=pw1&autoenter=false&server=abc';
 
   it('dev builds keep the tooling auto-login (?account=&password=, ?server=)', () => {
-    expect(resolveUrlLogin(Q, true)).toEqual({ autoLogin: { account: 'probe1', password: 'pw1' }, prefillAccount: 'probe1', server: 'abc' });
+    expect(resolveUrlLogin(Q, true)).toEqual({ autoLogin: { account: 'probe1', password: 'pw1' }, prefillAccount: 'probe1', server: 'abc', character: null }); // privacy-scan: allow password=pw1
     // Dev without ?password= keeps the old tooling default; dev without ?account= shows the launcher.
     expect(resolveUrlLogin('?account=probe1', true).autoLogin).toEqual({ account: 'probe1', password: 'testacjs' });
-    expect(resolveUrlLogin('?ace', true)).toEqual({ autoLogin: null, prefillAccount: null, server: null });
+    expect(resolveUrlLogin('?ace', true)).toEqual({ autoLogin: null, prefillAccount: null, server: null, character: null });
   });
 
   it('production ignores ?password= (account only pre-fills) and never defaults to testacjs', () => {
-    expect(resolveUrlLogin(Q, false)).toEqual({ autoLogin: null, prefillAccount: 'probe1', server: null });
-    expect(resolveUrlLogin('?ace', false)).toEqual({ autoLogin: null, prefillAccount: null, server: null });
+    expect(resolveUrlLogin(Q, false)).toEqual({ autoLogin: null, prefillAccount: 'probe1', server: null, character: null });
+    expect(resolveUrlLogin('?ace', false)).toEqual({ autoLogin: null, prefillAccount: null, server: null, character: null });
   });
 
   it('production with ?debug still ignores ?password= (any link can carry ?debug)', () => {
-    expect(resolveUrlLogin(`${Q}&debug`, false)).toEqual({ autoLogin: null, prefillAccount: 'probe1', server: null });
+    expect(resolveUrlLogin(`${Q}&debug`, false)).toEqual({ autoLogin: null, prefillAccount: 'probe1', server: null, character: null });
     expect(resolveUrlLogin('?debug&account=probe1', false).autoLogin).toBeNull();
   });
 });
@@ -279,7 +279,7 @@ describe('?world= deep link (urlLogin.resolveUrlWorld / matchUrlWorld)', () => {
     expect(resolveUrlWorld('?world=%20%20')).toBeNull();
     expect(resolveUrlWorld('?ace')).toBeNull();
     // The credential path is untouched by it.
-    expect(resolveUrlLogin('?world=Coldeve', false)).toEqual({ autoLogin: null, prefillAccount: null, server: null });
+    expect(resolveUrlLogin('?world=Coldeve', false)).toEqual({ autoLogin: null, prefillAccount: null, server: null, character: null });
   });
 
   it('matches an exact id first, then a case-insensitive name', () => {

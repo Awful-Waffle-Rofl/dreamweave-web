@@ -34,6 +34,9 @@ tools/gdl-classic/run/
 /dat-sets/
 tools/monitor/github-seen.tsv
 
+# Owner's local quick-login settings (tools/test-play.ts; template .test-login.example.json)
+/.test-login.json
+
 # DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
 dreamweave.env
 **/dreamweave.env

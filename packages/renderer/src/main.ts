@@ -356,7 +356,7 @@ import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
-import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
+import { matchUrlCharacter, resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, connectUrlFor, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
@@ -20714,7 +20714,10 @@ async function main() {
           // login lands on character select, as retail's did.
           const autoEnter = urlLogin.autoLogin !== null && urlParams.get('autoenter') !== 'false';
           // UX.charselect-resume — the player was at character select: never auto-enter from its resume.
-          const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter);
+          // `?character=<name>` (URL overrides only, urlLogin.character): that character, or character select when it is not on the list.
+          const namedSlot = autoEnter && urlLogin.character ? { slot: matchUrlCharacter(characterSlots, urlLogin.character) } : null;
+          if (namedSlot && !namedSlot.slot && !charSelectResume) console.log(`[AC] ACE: ?character=${urlLogin.character} matches no enterable character on this account; staying at character select`);
+          const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter, namedSlot);
           // A resume whose character is gone (deleted meanwhile) ends at character select.
           if (!autoSlot && sessionLifecycle.resumingAfterDrop) {
             sessionLifecycle.noteResumeRestored();
