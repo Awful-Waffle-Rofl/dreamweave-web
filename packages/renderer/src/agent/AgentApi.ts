@@ -33,6 +33,7 @@ import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDi
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import type { CellGraph, RouteCutOff, RouteGap } from './cellPath.js';
+import { entranceGeo } from './cellPath.js';
 import { GeoDriveWalk, GeoShadow, type GridChoice } from './geoShadow.js';
 import { buildNavGeom, geoRoute, type DoorState, type NavGeom } from './navGeom.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
@@ -10121,7 +10122,8 @@ export class AgentApi {
    * kept out of the route at the probe's stop point, and a null (any reason) or a leg refused twice leaves the walk to today's grid ladder. False: the walk is
    * byte-for-byte what it was before (GEO_SHADOW then still applies). The walk-test setup reads GEO_ROUTE=0 from the environment (tests/_harness/geo-route-env.ts).
    */
-  static GEO_ROUTE = true;
+  static get GEO_ROUTE(): boolean { return entranceGeo.enabled; } // one switch: cellPath's entrance check reads the same flag, live
+  static set GEO_ROUTE(on: boolean) { entranceGeo.enabled = on; }
   /**
    * A point of the geometry route is reached within this (m), not within FAR_WAYPOINT_M: its corners are the walls' own inflated by the body's radius and 0.3 m, so a
    * body 1 m short of one can still be inside a wall's reach, and its next leg refused for it (a gate's jamb, in the fake world of tests/verify-agent-geo-route.ts).

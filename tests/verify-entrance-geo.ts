@@ -11,6 +11,7 @@ import { type CellGraph, doorstep, entranceGeo, loadCellGraph, walkFeasible, wal
 import { type GeoNullReason, geoRoute } from '../packages/renderer/src/agent/navGeom.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const v = (x: number, y: number, z = 0) => ({ x, y, z });
@@ -92,6 +93,25 @@ describe('the entrance check asks the geometry planner first', () => {
     expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(true);
     entranceGeo.enabled = false;
     expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(false);
+  });
+});
+
+describe('AgentApi.GEO_ROUTE is the entrance check\'s switch, read live', () => {
+  const savedRoute = AgentApi.GEO_ROUTE;
+  afterEach(() => { AgentApi.GEO_ROUTE = savedRoute; });
+
+  it('with GEO_ROUTE off the entrance check never asks the planner, and flipping it back on takes effect with no reload', () => {
+    entranceGeo.route = () => { throw new Error('route asked with GEO_ROUTE off'); };
+    AgentApi.GEO_ROUTE = false;
+    expect(entranceGeo.enabled).toBe(false);
+    const asked = entranceGeo.stats.asked;
+    expect(walkFeasible(wallGraph(RING), v(0, -30), v(0, 20))).toBe(false);
+    expect(entranceGeo.stats.asked).toBe(asked);
+    AgentApi.GEO_ROUTE = true;
+    expect(entranceGeo.enabled).toBe(true);
+    entranceGeo.route = answering('found');
+    expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(true);
+    expect(entranceGeo.stats.asked).toBe(asked + 1);
   });
 });
 
