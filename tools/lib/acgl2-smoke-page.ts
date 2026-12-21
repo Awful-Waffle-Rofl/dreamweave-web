@@ -27,7 +27,7 @@ import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/C
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
-import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
+import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
@@ -602,6 +602,8 @@ function main(): unknown {
       const progs = grassProgramsNeeded(input);
       const plain = build(false, progs), recv = build(true, progs);
       const tag = `style ${style} (${progs.join('+')})`;
+      // a shell's shadow is taken at the corners of its ground quads and interpolated across each, so the unshadowed side starts one quad's width past the edge of the shadow; a blade's, at its own root
+      const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 32) + 2 : 40;
       const linked = made && plain.fail === null && recv.fail === null;
       results.push({ name: `grass shadow ${tag}: both grass programs (without and with the vertex-stage receiver) link on this driver, and the map exists`, samples: [], ok: linked, note: `plain ${plain.fail ?? 'ok'}, receiver ${recv.fail ?? 'ok'}` });
       if (linked) {
@@ -610,11 +612,11 @@ function main(): unknown {
         const offF = render(recv, false, true, input, true); // receiver program, shadow OFF this frame (the map west half IS shadowed: nothing may read it)
         const litF = render(recv, true, false, input, true);
         const shF = render(recv, true, true, input, true);
-        const west0 = lum(r0, 0, 25), westS = lum(shF, 0, 25), east0 = lum(r0, 40, W), eastS = lum(shF, 40, W);
+        const west0 = lum(r0, 0, 25), westS = lum(shF, 0, 25), east0 = lum(r0, eastFrom, W), eastS = lum(shF, eastFrom, W);
         results.push({ name: `grass shadow ${tag}: control - the scene draws blades (a frame of nothing would pass every identity check below)`, samples: [], ok: covered.n > 200 && west0.n > 50 && east0.n > 50, note: `${covered.n} blade pixels, ${west0.n} west, ${east0.n} east` });
         results.push({ name: `grass shadow ${tag}: shadows off - the receiver program is byte-identical to the receiver-less one, though the map holds a shadow`, samples: [], ok: eq(offF, r0) });
         results.push({ name: `grass shadow ${tag}: shadows on, nothing shadowed - the receiver program is byte-identical to the receiver-less one (a lit blade keeps its colour)`, samples: [], ok: eq(litF, r0) });
-        results.push({ name: `grass shadow ${tag}: the unshadowed (east) half of a half-shadowed map is byte-identical to the receiver-less frame`, samples: [], ok: sameCols(shF, r0, 40, W) && east0.n === eastS.n });
+        results.push({ name: `grass shadow ${tag}: the unshadowed (east) half of a half-shadowed map is byte-identical to the receiver-less frame`, samples: [], ok: sameCols(shF, r0, eastFrom, W) && east0.n === eastS.n });
         const dark = westS.mean < west0.mean * 0.85 && westS.n === west0.n;
         results.push({ name: `grass shadow ${tag}: a blade under a caster is darker than the same blade unshadowed`, samples: [], ok: dark, note: `west blades mean ${west0.mean.toFixed(1)} -> ${westS.mean.toFixed(1)} (${westS.n} px)` });
       }
