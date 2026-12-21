@@ -1,0 +1,20 @@
+Bundled fallback faces for the sharp-text renderer (faces.ts). Regular weight, Latin subset, woff2.
+Made 2026-12-20 with fonttools pyftsubset (unicodes: Basic Latin, Latin-1, common punctuation; layout features kern, liga; no hinting).
+
+arimo-latin-400-normal.woff2             Arimo (stands in for Arial). SIL OFL 1.1, OFL-Arimo.txt.
+  Source: https://github.com/google/fonts/tree/main/ofl/arimo (Arimo[wght].ttf, instanced to wght=400); upstream https://github.com/googlefonts/arimo
+cousine-latin-400-normal.woff2           Cousine (stands in for Courier New). SIL OFL 1.1, OFL-Cousine.txt.
+  Source: https://github.com/google/fonts/tree/main/ofl/cousine (Cousine-Regular.ttf); upstream https://github.com/googlefonts/cousine
+tinos-latin-400-normal.woff2             Tinos (stands in for Times New Roman). SIL OFL 1.1, OFL-Tinos.txt (from the upstream repo).
+  Source: https://github.com/google/fonts/tree/main/ofl/tinos (Tinos-Regular.ttf); upstream https://github.com/googlefonts/tinos
+pt-sans-latin-400-normal.woff2           PT Sans (stands in for Tahoma). SIL OFL 1.1, OFL-PTSans.txt.
+  Source: https://github.com/google/fonts/tree/main/ofl/ptsans (PT_Sans-Web-Regular.ttf); upstream ParaType, http://www.paratype.com/public
+tex-gyre-pagella-latin-400-normal.woff2  TeX Gyre Pagella (stands in for Palatino Linotype). GUST Font License, GUST-TeXGyrePagella.txt.
+  Source: https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyrepagella-regular.otf ; licence https://mirrors.ctan.org/fonts/tex-gyre/doc/GUST-FONT-LICENSE.txt
+  The file is a subset, so it carries a different file name from the original, as the licence asks.
+uncial-antiqua-latin-400-normal.woff2    Uncial Antiqua (stands in for Stonehenge). SIL OFL 1.1, OFL-UncialAntiqua.txt.
+  Source: tools/site/fonts/uncial-antiqua-400.woff2 in this repo (copied); upstream https://github.com/google/fonts/tree/main/ofl/uncialantiqua
+  OFL-UncialAntiqua.txt leaves the author's e-mail address out of the copyright line (this public repo's push scan refuses e-mail addresses);
+  the unabridged text is at the upstream URL.
+
+Gulim has no bundled face: no open-licence font covers its Hangul and Hanja set at a size worth shipping. It stays system-only.

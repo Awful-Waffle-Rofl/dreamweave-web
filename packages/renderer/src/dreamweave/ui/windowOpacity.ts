@@ -7,6 +7,9 @@
  * the sliders show on a fresh character. The inactive value shows while the pointer is off the window and
  * nothing inside it has focus; the active value shows on hover or focus.
  */
+// Keeps the sharp-text fallback faces in the build graph until the renderer imports faces.ts itself: Vite only emits a font a module
+// in the graph references, and tools/check-built-assets.mjs fails the image build for a source font that is not emitted. Remove when used.
+import './vectorText/faces.js';
 import { CHAT_OPACITY_FADE_MS, CHAT_INTERFACE_CTOR_OPACITY, chatOpacityFor, resolveChatOpacity, type ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 
 /** The background alpha (0..1) for the given options and whether the window is engaged (hovered or focused). */
