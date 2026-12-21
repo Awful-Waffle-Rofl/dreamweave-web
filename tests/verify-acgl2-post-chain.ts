@@ -536,12 +536,12 @@ describe('PostChain: nothing is looked up or allocated per frame', () => {
     }
   });
 
-  it('the whole cycle (active, begin, the stages, end) allocates nothing once warm; the probe sees an allocation when one is added', () => {
+  for (const mode of ['identity', 'depth'] as const) it(`the whole cycle (active, begin, the stages, end) allocates nothing once warm in debug mode ${mode}; the probe sees an allocation when one is added`, () => {
     const r = rig();
     const noopStage: PostStage = { id: 'alloc-probe', enabled: () => true, render: (c) => { c.drawFullscreen(); } };
     r.chain.register(noopStage);
-    r.chain.debug = 'identity';
-    const cycle = (): void => { r.chain.active(); r.chain.begin(64, 32, true); r.chain.end(); };
+    r.chain.debug = mode;
+    const cycle = (): void => { r.chain.active(); r.chain.begin(64, 32, mode === 'identity'); r.chain.end(); };
     for (let i = 0; i < 4; i++) cycle(); // real fake-GL frames: the targets, the programs and the first binds happen here
     r.fake.setQuiet(true);
     try {

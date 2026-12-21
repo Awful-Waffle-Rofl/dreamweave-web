@@ -297,6 +297,7 @@ async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { w
             const cr = await runChainTax(page, sc.name, { arms: chain.arms, reps: o.reps, chunk: o.chunk, warm: o.warm, liveTime: o.liveTime }, deadline, Date.now, logR);
             cr.viewport = { w: vp.bw, h: vp.bh };
             chainResults.push(cr);
+            writeFileSync(join(dir, `chain-tax-${sc.name}.json`), JSON.stringify({ tool: 'gfx-ab', mode: 'chain', schema: 1, label: o.label, at: new Date().toISOString(), preset: o.preset, results: [cr] }) + '\n'); // one file per scene: a lost job keeps what it finished
             logR(`[gfx-ab] ${sc.name}: chain tax done (drawing buffer ${vp.bw}x${vp.bh}, window ${vp.w}x${vp.h}, refresh ${refreshMs === null ? 'unknown' : refreshMs.toFixed(2)} ms)`);
             if (cr.stopped) run.stopped = cr.stopped;
             continue;
@@ -338,6 +339,7 @@ function chainFlags(argv: string[]): { rest: string[]; chain: { arms: ChainArm[]
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--arms') { try { arms = parseArms(argv[++i] ?? ''); } catch (e) { throw new CostUsageError((e as Error).message); } }
     else if (argv[i] === '--viewport') { const m = /^(\d+)x(\d+)$/.exec(argv[++i] ?? ''); if (!m) throw new CostUsageError('--viewport is WxH'); viewport = { width: Number(m[1]), height: Number(m[2]) }; }
+    else if (argv[i] === '--effects' || argv[i] === '--expect-diff' || argv[i] === '--expect-none') throw new CostUsageError(`${argv[i]} belongs to the cost mode; chain mode has no effect keys or controls`);
     else rest.push(argv[i]);
   }
   return { rest, chain: { arms, viewport } };

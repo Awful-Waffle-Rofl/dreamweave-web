@@ -85,6 +85,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const seqVecs = opts.captureSeq === undefined ? null : JSON.stringify(opts.captureSeq);
   const postKnob = opts.postKnob === undefined ? null : JSON.stringify(opts.postKnob), gpuTimer = opts.gpuTimer === true;
+  if (gpuTimer && opts.capture === true) throw new Error('chunkTaskJs: gpuTimer and capture cannot be combined (the capture frames would run inside no timer window and the stash would leak)');
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   const seqBlock = seqVecs === null ? '' : `
       const seqList = ${seqVecs};
@@ -124,15 +125,19 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const cam0 = camState.id(sm); let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
-  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
-  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
+  // Every refusal comes BEFORE the first mutation of the page (pose blend, knobs), so a refused chunk leaves nothing behind.
   const kn = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null;
-  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
-  const post0 = kn ? kn.post : undefined;
-  if (${postKnob} !== null) { if (!kn) return { ok: false, why: 'no acgl2 knobs (postKnob needs them)' }; kn.post = ${postKnob}; }
+  if (${postKnob} !== null && !kn) return { ok: false, why: 'no acgl2 knobs (postKnob needs them)' };
   const tq = ${gpuTimer} ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
   if (${gpuTimer} && !tq) return { ok: false, why: 'no EXT_disjoint_timer_query_webgl2' };
-  const queries = [];
+  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
+  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
+  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
+  const post0 = kn ? kn.post : undefined;
+  if (${postKnob} !== null) kn.post = ${postKnob};
+  const queries = []; let stashed = false;
+  const inst0 = ${gpuTimer} && ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+  const framesBefore = inst0 && inst0.post ? inst0.post.info().frames : null;
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -149,12 +154,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       reseed();
       window.requestAnimationFrame = () => 0;
       let q = null;
-      if (tq && measure) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
+      // flush right after begin (perf-frame-recorder's flushAtBegin): without it the commands queued since the last submit are not in the query's window, and the GPU idle before the frame can count.
+      if (tq && measure) { q = gl.createQuery(); queries.push(q); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); gl.flush(); }
       const a = realNow();
       if (adv > 0) simNow += adv;
-      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; }
+      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; if (q) gl.endQuery(tq.TIME_ELAPSED_EXT); }
       const b = realNow();
-      if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); queries.push(q); }
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
       const c = realNow();
@@ -185,12 +190,13 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     if (tq) {
       gl.finish();
       // A WebGL query's result only becomes available in a LATER task (spec): reading it here returns 0. The queries are stashed and readGpuQueriesJs reads them in the next task.
-      window.__chainQueries = { gl, tq, queries };
+      window.__chainQueries = { gl, tq, queries }; stashed = true;
       const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), pc = inst && inst.post;
-      out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null } : null;
+      out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null, framesBefore } : null;
     }
     if (${timedOnly}) return out;
   } finally {
+    if (tq && !stashed) { for (const q of queries) { try { gl.deleteQuery(q); } catch (e) {} } } // a throw before the stash: nothing reads these
     if (${postKnob} !== null && kn) kn.post = post0;
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;

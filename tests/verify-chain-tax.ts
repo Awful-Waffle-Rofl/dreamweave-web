@@ -66,3 +66,135 @@ describe('the chunk task carries the arm', () => {
     expect(() => new Function(arm)).not.toThrow(); // parses as a function body (a return inside is legal there)
   });
 });
+
+// ---- the chunk task and the reader, run in node:vm ------------------------------------------------------------------------------------------------------
+
+import { makePage, runInPage } from './_harness/chunkVm.ts';
+import { readGpuQueriesJs } from '../tools/lib/acgl2-ab-lib.ts';
+import { runChainTax, gpuDiscarded, gpuPairedReps } from '../tools/lib/chain-tax.ts';
+
+const chunk = (arm: 'none' | 'depth', extra: Record<string, unknown> = {}) => chunkTaskJs(ACGL2_ARM, 2, 3, { timedOnly: true, postKnob: arm, gpuTimer: true, ...extra });
+
+describe('the chunk task sets and restores acgl2.knobs.post', () => {
+  it('the loop sees the arm and the knob is back afterwards', () => {
+    const p = makePage({ timer: true });
+    const out = runInPage(chunk('depth'), p.win);
+    expect(out.ok).toBe(true);
+    expect(p.calls.every((c) => c === 'loop post=depth')).toBe(true);
+    expect(p.knobs!.post).toBe('orig');
+  });
+  it('and when the loop throws', () => {
+    const p = makePage({ timer: true, loopThrows: true });
+    expect(() => runInPage(chunk('depth'), p.win)).toThrow(/loop failed/);
+    expect(p.knobs!.post).toBe('orig');
+  });
+  it('a missing timer extension or missing knobs is refused before any page mutation (pose blend, knobs)', () => {
+    const noTimer = makePage({ timer: false });
+    const r = runInPage(chunk('depth'), noTimer.win);
+    expect(r.ok).toBe(false);
+    expect(noTimer.win.acDebug.setPoseBlend()).toBe(false);
+    expect(noTimer.knobs).toEqual({ post: 'orig', stopAfter: 'main', gpuProbe: 'x' });
+    const noKnobs = makePage({ timer: true, knobs: null });
+    expect(runInPage(chunk('depth'), noKnobs.win).ok).toBe(false);
+    expect(noKnobs.win.acDebug.setPoseBlend()).toBe(false);
+  });
+});
+
+describe('the GPU timer window', () => {
+  it('flushes right after begin, and closes every query even when the loop throws', () => {
+    const p = makePage({ timer: true });
+    runInPage(chunk('depth'), p.win);
+    const seq = p.timer.calls.filter((c) => c === 'begin' || c === 'flush' || c === 'end');
+    expect(seq.slice(0, 3)).toEqual(['begin', 'flush', 'end']);
+    expect(seq.filter((c) => c === 'begin')).toHaveLength(3);
+    expect(seq.filter((c) => c === 'end')).toHaveLength(3);
+    const t = makePage({ timer: true, loopThrows: true, throwAt: 4 }); // 2 warm frames, then the 2nd measured frame throws inside its timer window
+    expect(() => runInPage(chunk('depth'), t.win)).toThrow();
+    expect(t.timer.calls.filter((c) => c === 'begin')).toHaveLength(2);
+    expect(t.timer.calls.filter((c) => c === 'begin').length).toBe(t.timer.calls.filter((c) => c === 'end').length);
+    expect(t.timer.deleted).toBe(t.timer.created); // a chunk that died before the stash leaves no query behind
+  });
+  it('capture and gpuTimer together are refused', () => {
+    expect(() => chunkTaskJs(ACGL2_ARM, 1, 1, { gpuTimer: true, capture: true })).toThrow(/cannot be combined/);
+  });
+});
+
+describe('readGpuQueriesJs', () => {
+  const stash = (o: { disjoint?: boolean; available?: boolean }) => {
+    const p = makePage({ timer: true });
+    runInPage(chunk('depth'), p.win);
+    p.timer.disjoint = o.disjoint === true; p.timer.available = o.available !== false;
+    return p;
+  };
+  it('returns the per-frame ms and deletes every query', async () => {
+    const p = stash({});
+    const r = await runInPage(readGpuQueriesJs(), p.win);
+    expect(r.gpu).toEqual([2, 2, 2]);
+    expect(p.timer.deleted).toBe(p.timer.created);
+    expect(p.win.__chainQueries).toBeUndefined();
+  });
+  it('is null when the GPU was disjoint, and still deletes every query', async () => {
+    const p = stash({ disjoint: true });
+    const r = await runInPage(readGpuQueriesJs(), p.win);
+    expect(r.gpu).toBeNull();
+    expect(p.timer.deleted).toBe(p.timer.created);
+  });
+  it('is null when a result never lands, and still deletes every query', async () => {
+    const p = stash({ available: false });
+    const r = await runInPage(readGpuQueriesJs(), p.win);
+    expect(r.gpu).toBeNull();
+    expect(p.timer.deleted).toBe(p.timer.created);
+  });
+});
+
+// ---- runChainTax over a fake page ---------------------------------------------------------------------------------------------------------------------------
+
+type Fake = { inlineForDepth?: boolean; framesForDepth?: number; disjointEvery?: number; depthTexForDepth?: boolean };
+function fakePage(f: Fake) {
+  let n = 0;
+  return {
+    async evaluate(js: string): Promise<unknown> {
+      if (js.includes('delete window.__chainQueries')) { n++; return { ok: true, gpu: f.disjointEvery && n % f.disjointEvery === 0 ? null : [1, 1, 1], disjoint: false, landed: true }; }
+      const depth = js.includes('kn.post = "depth"');
+      const inline = depth ? f.inlineForDepth === true : true;
+      return { ok: true, cpu: [1, 1, 1], total: [2, 2, 2], post: {
+        info: { active: depth, format: depth ? 'rgba16f' : null, stages: depth ? ['grade'] : [], depthTexture: depth && f.depthTexForDepth !== false, samples: 4, width: 4, height: 2, frames: 100 + (depth ? f.framesForDepth ?? 5 : 0), lastPasses: depth ? 2 : 0 },
+        gradeInline: inline, knob: depth ? 'depth' : 'none', framesBefore: 100 } };
+    },
+    async waitForTimeout() { /* */ },
+  };
+}
+const opts = { arms: ['none', 'depth'] as Array<'none' | 'depth'>, reps: 2, chunk: 3, warm: 2, liveTime: false };
+
+describe('runChainTax arm proof', () => {
+  it('positive control: a depth arm that really ran the separate grade, with the frames advanced, is accepted', async () => {
+    const r = await runChainTax(fakePage({}) as never, 's', opts, Infinity);
+    expect(r.records).toHaveLength(4);
+  });
+  it('rejects a depth arm whose grade was inline', async () => {
+    await expect(runChainTax(fakePage({ inlineForDepth: true }) as never, 's', opts, Infinity)).rejects.toThrow(/inline/);
+  });
+  it('rejects a depth arm whose chain did not draw the chunk frames', async () => {
+    await expect(runChainTax(fakePage({ framesForDepth: 4 }) as never, 's', opts, Infinity)).rejects.toThrow(/drew 4 frames/);
+  });
+  it('rejects a depth arm with no depth texture', async () => {
+    await expect(runChainTax(fakePage({ depthTexForDepth: false }) as never, 's', opts, Infinity)).rejects.toThrow(/depth texture/);
+  });
+  it('counts discarded GPU chunks and pairs the statistics over the reps present in every arm', async () => {
+    const r = await runChainTax(fakePage({ disjointEvery: 3 }) as never, 's', { ...opts, reps: 6 }, Infinity);
+    const d = gpuDiscarded(r.records, opts.arms);
+    expect(d.none.discarded + d.depth.discarded).toBeGreaterThan(0);
+    const pr = gpuPairedReps(r.records, opts.arms);
+    expect(pr.size).toBeLessThan(6);
+    for (const rep of pr) expect(r.records.filter((x) => x.rep === rep && x.gpu !== null)).toHaveLength(2);
+    const text = formatChainScene(r);
+    expect(text).toContain('GPU chunks discarded');
+    for (const a of opts.arms) expect(text).toMatch(new RegExp(`gpu\\s+${a}\\s.*\\(${pr.size} chunks\\)`)); // the GPU statistics are over the paired reps only
+  });
+  it('armConfigProblem: the not-advanced case and a chain that ran under two passes', () => {
+    const base = { info: { active: true, format: 'rgba16f' as const, stages: ['grade'], depthTexture: true, samples: 4, width: 4, height: 2, lastPasses: 2, frames: 105 }, gradeInline: false, knob: 'depth', framesBefore: 100 };
+    expect(armConfigProblem('depth', base, true, 5)).toBeNull();
+    expect(armConfigProblem('depth', base, true, 6)).toMatch(/drew 5 frames/);
+    expect(armConfigProblem('depth', { ...base, info: { ...base.info, lastPasses: 1 } }, true, 5)).toMatch(/passes/);
+  });
+});

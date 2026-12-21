@@ -34,16 +34,19 @@ export function parseArms(list: string): ChainArm[] {
 export interface PostReading {
   info: { active: boolean; format: 'rgba8' | 'rgba16f' | null; stages: string[]; depthTexture: boolean; samples: number | null; width: number; height: number; lastPasses: number };
   gradeInline: boolean | null; knob: string | null;
+  /** `info().frames` read before the chunk's first frame: the arm proof needs the chain to have drawn every frame of the chunk. */
+  framesBefore?: number | null;
 }
 
 /** The configuration the arm must have produced (grade on at High). Returns the problem, or null when the chain ran what the arm names. */
-export function armConfigProblem(arm: ChainArm, p: PostReading | null, gradeOn = true): string | null {
+export function armConfigProblem(arm: ChainArm, p: PostReading | null, gradeOn = true, frames?: number): string | null {
   if (!p) return 'the page reports no post chain';
   if (p.knob !== arm) return `the knob reads '${p.knob}', the arm is '${arm}'`;
   const i = p.info;
   if (arm === 'none') {
+    // The real guard is gradeInline: the chain declined to run, so the world drew on the canvas. (info().format may still show a target that the idle release has not freed yet.)
     if (gradeOn && p.gradeInline !== true) return 'arm none must run the grade inline, but the chain says it did not';
-    if (i.stages.length > 0 || (i.format !== null && i.active)) return `arm none must leave the chain off (stages ${i.stages.join(',') || '-'}, active ${i.active})`;
+    if (i.stages.length > 0) return `arm none must leave the chain off (stages ${i.stages.join(',')})`;
     return null;
   }
   if (p.gradeInline === true) return `arm ${arm} must run the grade as a separate stage, but it was inline`;
@@ -51,6 +54,13 @@ export function armConfigProblem(arm: ChainArm, p: PostReading | null, gradeOn =
   if (i.format !== 'rgba16f') return `arm ${arm}: the scene target is ${i.format}, not rgba16f (the grade declares hdr)`;
   if (arm === 'identity' && !i.stages.includes('identity')) return 'arm identity: the identity stage did not run';
   if (arm === 'depth' && !i.depthTexture) return 'arm depth: no resolved depth texture';
+  if (frames !== undefined) {
+    // The chain must have drawn every warm and measured frame of the chunk, through at least the stage and the composite: a knob that did not take, or a chain that fell back, shows here.
+    if (typeof p.framesBefore !== 'number') return `arm ${arm}: the page did not report the chain's frame count before the chunk`;
+    const advanced = i.frames - p.framesBefore;
+    if (advanced < frames) return `arm ${arm}: the chain drew ${advanced} frames of the chunk's ${frames}`;
+    if (i.lastPasses < 2) return `arm ${arm}: the last chain frame ran ${i.lastPasses} fullscreen passes, expected at least 2 (stage + composite)`;
+  }
   return null;
 }
 
@@ -63,21 +73,34 @@ export interface ChainRecord { rep: number; arm: ChainArm; cpu: number[]; total:
 const med = (v: number[]): number => { const a = [...v].sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 const p95 = (v: number[]): number => { const a = [...v].sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.ceil(a.length * 0.95) - 1)]; };
 
+/** The reps whose GPU reading is present in EVERY arm: the GPU statistics are taken over these only, so a rep a disjoint chunk spoiled in one arm does not skew the other. */
+export function gpuPairedReps(records: readonly ChainRecord[], arms: readonly ChainArm[]): Set<number> {
+  const reps = new Set(records.map((r) => r.rep));
+  for (const rep of [...reps]) for (const a of arms) if (!records.some((r) => r.rep === rep && r.arm === a && r.gpu !== null)) { reps.delete(rep); break; }
+  return reps;
+}
+
+/** GPU chunks discarded (disjoint, or a result that never landed) per arm. */
+export function gpuDiscarded(records: readonly ChainRecord[], arms: readonly ChainArm[]): Record<string, { discarded: number; chunks: number }> {
+  return Object.fromEntries(arms.map((a) => { const rs = records.filter((r) => r.arm === a); return [a, { discarded: rs.filter((r) => r.gpu === null).length, chunks: rs.length }]; }));
+}
+
 export interface ArmCol { chunks: number; frames: number; mean: number; median: number; p95: number; /** SD of the chunk means across reps */ sdChunkMeans: number }
 export interface DeltaCol { reps: number; mean: number; half: number; sd: number }
 
 function frames(r: ChainRecord, c: ChainCol): number[] | null { return c === 'gpu' ? r.gpu : r[c]; }
 
-export function armCol(records: readonly ChainRecord[], arm: ChainArm, c: ChainCol): ArmCol | null {
-  const rs = records.filter((r) => r.arm === arm && frames(r, c) !== null);
+export function armCol(records: readonly ChainRecord[], arm: ChainArm, c: ChainCol, onlyReps?: ReadonlySet<number>): ArmCol | null {
+  const rs = records.filter((r) => r.arm === arm && frames(r, c) !== null && (onlyReps === undefined || onlyReps.has(r.rep)));
   if (rs.length === 0) return null;
   const all = rs.flatMap((r) => frames(r, c)!);
   return { chunks: rs.length, frames: all.length, mean: mean(all), median: med(all), p95: p95(all), sdChunkMeans: sampleSd(rs.map((r) => mean(frames(r, c)!))) };
 }
 
 /** Paired per-rep change of the chunk MEANS, arm minus base, with its 95% half width (Student t). */
-export function deltaCol(records: readonly ChainRecord[], arm: ChainArm, base: ChainArm, c: ChainCol): DeltaCol | null {
-  const by = (a: ChainArm): Map<number, number> => new Map(records.filter((r) => r.arm === a && frames(r, c) !== null).map((r) => [r.rep, mean(frames(r, c)!)]));
+export function deltaCol(records: readonly ChainRecord[], arm: ChainArm, base: ChainArm, c: ChainCol | 'sync', onlyReps?: ReadonlySet<number>): DeltaCol | null {
+  const val = (r: ChainRecord): number | null => (c === 'sync' ? mean(r.total) - mean(r.cpu) : frames(r, c) === null ? null : mean(frames(r, c)!));
+  const by = (a: ChainArm): Map<number, number> => new Map(records.filter((r) => r.arm === a && val(r) !== null && (onlyReps === undefined || onlyReps.has(r.rep))).map((r) => [r.rep, val(r)!]));
   const A = by(base), B = by(arm);
   const d: number[] = [];
   for (const [rep, b] of B) { const a = A.get(rep); if (a !== undefined) d.push(b - a); }
@@ -107,7 +130,7 @@ export async function runChainTax(page: BuildPage, scene: string, o: ChainOption
       if (!g.ok) throw new Error(`${scene} ${arm}: ${g.why ?? 'no GPU timer read'}`);
       if (g.gpu && g.gpu.length !== o.chunk) throw new Error(`${scene} ${arm}: ${g.gpu.length} GPU timings, expected ${o.chunk}`);
       r.gpu = g.gpu;
-      const bad = armConfigProblem(arm, r.post ?? null);
+      const bad = armConfigProblem(arm, r.post ?? null, true, o.warm + o.chunk);
       if (bad) throw new Error(`${scene} rep ${rep} ${arm}: ${bad}`);
       configs[arm] = r.post ?? null;
       if (rep > 0) records.push({ rep, arm, cpu: r.cpu, total: r.total, gpu: r.gpu ?? null, depthTex: !!(r.post && r.post.info.depthTexture) });
@@ -124,15 +147,23 @@ const f2 = (x: number): string => x.toFixed(2);
 export function formatChainScene(r: ChainSceneResult): string {
   const base = r.options.arms[0];
   const lines: string[] = [`${r.scene}${r.viewport ? ` ${r.viewport.w}x${r.viewport.h}` : ''}, ${r.options.reps} paired reps x ${r.options.chunk} frames, time=${r.options.liveTime ? 'live' : 'frozen'}${r.stopped ? `, STOPPED: ${r.stopped}` : ''}`];
+  const pr = gpuPairedReps(r.records, r.options.arms);
+  const disc = gpuDiscarded(r.records, r.options.arms);
+  lines.push(`  GPU chunks discarded (disjoint or unlanded): ${r.options.arms.map((a) => `${a} ${disc[a].discarded}/${disc[a].chunks}`).join(', ')}; GPU statistics use the ${pr.size} reps present in every arm`);
+  for (const a of r.options.arms) if (disc[a].chunks > 0 && disc[a].discarded / disc[a].chunks > 0.2) lines.push(`  !!! MORE THAN 20% OF THE ${a} GPU CHUNKS WERE DISCARDED (${disc[a].discarded}/${disc[a].chunks}): the GPU column is not trustworthy`);
   for (const c of CHAIN_COLS) {
     for (const arm of r.options.arms) {
-      const a = armCol(r.records, arm, c);
+      const a = armCol(r.records, arm, c, c === 'gpu' ? pr : undefined);
       lines.push(`  ${c.padEnd(5)} ${arm.padEnd(8)} ${a ? `mean ${f2(a.mean)} median ${f2(a.median)} p95 ${f2(a.p95)} ms, chunk-mean SD ${f2(a.sdChunkMeans)} (${a.chunks} chunks)` : 'unavailable'}`);
     }
     for (const arm of r.options.arms.slice(1)) {
-      const d = deltaCol(r.records, arm, base, c);
+      const d = deltaCol(r.records, arm, base, c, c === 'gpu' ? pr : undefined);
       lines.push(`  ${c.padEnd(5)} ${arm}-${base}: ${d ? `${d.mean >= 0 ? '+' : ''}${f2(d.mean)} +/- ${f2(d.half)} ms (95%, ${d.reps} reps, per-rep SD ${f2(d.sd)})` : 'unavailable'}`);
     }
+  }
+  for (const arm of r.options.arms.slice(1)) {
+    const g = deltaCol(r.records, arm, base, 'gpu', pr), sy = deltaCol(r.records, arm, base, 'sync', pr);
+    if (g && sy) lines.push(`  agreement ${arm}-${base}: GPU timer delta ${f2(g.mean)} ms vs (total - cpu) delta ${f2(sy.mean)} ms, gap ${f2(g.mean - sy.mean)} ms`);
   }
   const cfg = Object.entries(r.configs).map(([a, p]) => `${a}: ${p ? `${p.info.format ?? 'off'} stages[${p.info.stages.join(',')}] depthTex ${p.info.depthTexture} samples ${p.info.samples ?? '-'} ${p.info.width}x${p.info.height} gradeInline ${p.gradeInline}` : 'none'}`);
   const dt = r.options.arms.map((a) => { const rs = r.records.filter((x) => x.arm === a); return `${a} ${rs.filter((x) => x.depthTex).length}/${rs.length}`; });
