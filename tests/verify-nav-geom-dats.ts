@@ -111,6 +111,16 @@ describe.skipIf(!have)('navGeom on the real map', () => {
     });
   }
 
+  // The ruled fallback, pinned: at the default work cap the Arwic corner walk (a 200 m detour, 700 ms) is a null with reason cap, and the grid search takes over.
+  // A planner fast enough to finish it inside 150 ms flips this test on purpose.
+  it('the Arwic corner walk at the default cap is a cap null (the grid search takes it)', () => {
+    const geom = buildNavGeom(around(0xc6a9));
+    const reasons: string[] = [];
+    const r = geoRoute(geom, { start: { x: 38110.4, y: 32545.6, z: 42.0 }, goal: { x: 38106.6, y: 32588.4, z: 42.0 }, onNull: (why) => reasons.push(why) });
+    expect(r).toBeNull();
+    expect(reasons).toEqual(['cap']);
+  });
+
   it('routes between outdoor doorway fronts: every route found keeps the clearance it says it used, and none costs more than the budget', () => {
     let found = 0, tried = 0;
     for (const t of TARGETS) {

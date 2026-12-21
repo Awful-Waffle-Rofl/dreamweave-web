@@ -151,6 +151,41 @@ describe('the work cap and the reasons for a null', () => {
   });
 });
 
+describe('caches that are kept per quantised band', () => {
+  // Kerb walls 0.45 m high: in the body's band for feet at 0, not for feet at 0.1 unless the band is read at its quarter metre (0 for both).
+  const kerbs = pen(4).map((w) => ({ ...w, zMin: 0, zMax: 0.45 }));
+  const ask = (geom: ReturnType<typeof buildNavGeom>, z: number) => geoRoute(geom, { start: v(OX + 52, OY + 80, z), goal: v(OX + 52, OY + 112, z), now: fakeClock() });
+  it('the answer to a query does not depend on which query came first', () => {
+    const ab = buildNavGeom([graph(LB, { walls: kerbs })]);
+    const a1 = ask(ab, 0.1), b1 = ask(ab, 0);
+    const ba = buildNavGeom([graph(LB, { walls: kerbs })]);
+    const b2 = ask(ba, 0), a2 = ask(ba, 0.1);
+    expect(a1).not.toBeNull();
+    expect(b1).not.toBeNull();
+    expect(a1?.points).toEqual(a2?.points);
+    expect(b1?.points).toEqual(b2?.points);
+    expect(a1?.points.map((t) => [t.x, t.y])).toEqual(b1?.points.map((t) => [t.x, t.y]));
+  });
+});
+
+describe('the cap inside the sealed-end pass', () => {
+  it('a goal sealed in a box among hundreds of corners is a cap null when the clock runs out, and unreachable when it does not', () => {
+    const pillars: WallSeg[] = [];
+    for (let i = 0; i < 12; i++) for (let j = 0; j < 8; j++) {
+      const x = 36 + i * 4, y = 64 + j * 4;
+      pillars.push(wall(x, y, x + 1, y), wall(x + 1, y, x + 1, y + 1), wall(x + 1, y + 1, x, y + 1), wall(x, y + 1, x, y));
+    }
+    const box = [wall(100, 100, 104, 100), wall(104, 100, 104, 104), wall(104, 104, 100, 104), wall(100, 104, 100, 100)];
+    const geom = buildNavGeom([graph(LB, { walls: [...pillars, ...box] })]);
+    const q = { start: v(OX + 30, OY + 60), goal: v(OX + 102, OY + 102) };
+    const clock = (): (() => number) => { let t = 0; return () => (t += 1); };
+    const why: string[] = [];
+    expect(geoRoute(geom, { ...q, now: clock(), maxMs: 2, onNull: (r) => why.push(r) })).toBeNull();
+    expect(geoRoute(geom, { ...q, now: clock(), maxMs: 1e9, onNull: (r) => why.push(r) })).toBeNull();
+    expect(why).toEqual(['cap', 'unreachable']);
+  });
+});
+
 describe('graded clearance', () => {
   // A gate 1.3 m wide: under 2 x (radius + 0.3) = 1.56, over 2 x (radius + 0.05) = 1.06.
   const narrow = 1.3;
@@ -229,7 +264,11 @@ describe('doors', () => {
     const round = geoRoute(buildNavGeom([layout(150)]), { ...q, doors: doors('locked'), now: fakeClock() })!;
     expect(round.doorways).toEqual([]);
     expect(routeLen(round.points, q.start)).toBeGreaterThan(200);
-    expect(geoRoute(buildNavGeom([layout(null)]), { ...q, doors: doors('locked'), now: fakeClock() })).toBeNull();
+    const why: string[] = [];
+    const none = geoRoute(buildNavGeom([layout(null)]), { ...q, doors: doors('locked'), now: fakeClock(), onNull: (r) => why.push(r) });
+    expect(none).toBeNull();
+    // A goal behind only a locked door is unreachable, not out of budget or time.
+    expect(why).toEqual(['unreachable']);
     // The control: the same sealed layout with the door closed is a route through it.
     expect(geoRoute(buildNavGeom([layout(null)]), { ...q, doors: doors('closed'), now: fakeClock() })!.doorways).toEqual([id]);
   });
@@ -338,7 +377,27 @@ describe('the obstacle set', () => {
     const cut = floorDropEdges([rise], ground, 0.4).filter((w) => w.y0 === 10 && w.y1 === 10);
     expect(cut).toHaveLength(1);
     expect(Math.max(cut[0].x0, cut[0].x1)).toBeLessThan(13);
-    expect(cut[0].zMax).toBeLessThanOrEqual(2.05);
+    expect(cut[0].zMax).toBeLessThanOrEqual(2.05 + 0.5);
+  });
+
+  // A body standing on a raised floor is stopped at its edge: a terrace with a hole in it is walked round, not across.
+  it('a terrace with a hole: a walk from one side of the terrace to the other goes round the hole', () => {
+    const quad = (x0: number, y0: number, x1: number, y1: number): FloorPoly => ({ pts: [{ x: x0, y: y0, z: 1.5 }, { x: x1, y: y0, z: 1.5 }, { x: x1, y: y1, z: 1.5 }, { x: x0, y: y1, z: 1.5 }], n: { x: 0, y: 0, z: 1 }, d: 1.5 });
+    const polys = [quad(20, 60, 100, 90), quad(20, 110, 100, 140), quad(20, 90, 50, 110), quad(70, 90, 100, 110)];
+    const drops = floorDropEdges(polys, () => 0, 0.4);
+    const geom = buildNavGeom([graph(LB, { statics: { walls: [], circles: [], drops } })]);
+    const a = v(OX + 30, OY + 100, 1.5);
+    const r = geoRoute(geom, { start: a, goal: v(OX + 90, OY + 100, 1.5), now: fakeClock() })!;
+    expect(r).not.toBeNull();
+    expect(r.points.length).toBeGreaterThan(1);
+    // No leg of the route enters the hole (x 50..70, y 90..110).
+    const line = [a, ...r.points];
+    for (let i = 1; i < line.length; i++) for (let k = 0; k <= 200; k++) {
+      const x = line[i - 1].x + ((line[i].x - line[i - 1].x) * k) / 200 - OX, y = line[i - 1].y + ((line[i].y - line[i - 1].y) * k) / 200 - OY;
+      expect(x > 50 && x < 70 && y > 90 && y < 110).toBe(false);
+    }
+    // A body on the ground cannot walk onto the terrace through its edge (the foundation): no route from the ground to a point on the terrace at ground height.
+    expect(geoRoute(geom, { start: v(OX + 10, OY + 100, 0), goal: v(OX + 30, OY + 100, 0), now: fakeClock() })).toBeNull();
   });
 
   it('is plain data: it survives a structured clone and routes the same', () => {

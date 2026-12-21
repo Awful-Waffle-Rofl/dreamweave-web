@@ -18,10 +18,10 @@ const TARGETS = [0xa9b4, 0xc6a9, 0xdf61, 0xb687];
 
 /**
  * The most a found route's p95 may take per landblock (ms): the design's target is 100, held where it is met (Holtburg 67.6 measured on the sim queue 2026-12-21,
- * the mansion 38.7 -> 80, the castle 11.8 -> 25: about twice the measure). Arwic measured 112.8 and misses the target: its bound is twice that, a guard against
- * getting worse, not a pass of the 100 ms target (its large walled yards make a found route pay for the pockets it leaves).
+ * the mansion 38.7 -> 80, the castle 11.8 -> 25: about twice the measure). Arwic measured 98-113 and sits at the target: its bound is 150, a guard against
+ * getting worse (about 1.3 x the measure), not a pass of the 100 ms target (its large walled yards make a found route pay for the pockets it leaves).
  */
-const FOUND_P95_MAX_MS: Record<number, number> = { 0xa9b4: 100, 0xc6a9: 225, 0xdf61: 25, 0xb687: 80 };
+const FOUND_P95_MAX_MS: Record<number, number> = { 0xa9b4: 100, 0xc6a9: 150, 0xdf61: 25, 0xb687: 80 };
 /** How far past the work cap a null may run (ms): the cap is read every few hundred edge tests, and one edge test is microseconds, but a loaded machine stalls. */
 const NULL_SLACK_MS = 100;
 
@@ -57,6 +57,7 @@ describe.skipIf(!have)('navGeom query cost on the real map', () => {
       }
       lines.push(`NAVGEOM-PERF 0x${lb.toString(16)} fronts ${fronts.length} found ${found.length} p50 ${pct(found, 0.5).toFixed(1)} p95 ${pct(found, 0.95).toFixed(1)} max ${Math.max(0, ...found).toFixed(1)} | null ${nulls.length} p50 ${pct(nulls, 0.5).toFixed(1)} p95 ${pct(nulls, 0.95).toFixed(1)} max ${Math.max(0, ...nulls).toFixed(1)} reasons ${JSON.stringify(reasons)}`);
       process.stdout.write(lines[lines.length - 1] + '\n');
+      expect(found.length, `0x${lb.toString(16)} routes found`).toBeGreaterThanOrEqual(10);
       if (found.length) expect(pct(found, 0.95), `0x${lb.toString(16)} found p95`).toBeLessThan(FOUND_P95_MAX_MS[lb]);
       if (nulls.length) expect(Math.max(...nulls), `0x${lb.toString(16)} slowest null`).toBeLessThan(DEFAULT_MAX_MS + NULL_SLACK_MS);
     }

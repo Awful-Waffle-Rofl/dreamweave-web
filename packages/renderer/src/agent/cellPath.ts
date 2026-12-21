@@ -557,6 +557,8 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
 const DROP_LOOK_M = 0.4;
 /** How far above the terrain a raised floor still counts as a foundation a ground body is stopped by (m): a body's height. A floor higher than that leaves room to walk under it (an arch, a gate under a wall-walk, a stair's undercroft). */
 const DROP_FOUNDATION_MAX_M = 2.0;
+/** How far the foundation wall reaches above the floor's own height (m): past the body's band floor (WALL_BAND_LO_M, with a margin), so a body standing ON the floor is in its band too and the drop stops it. */
+const DROP_FLOOR_BAND_M = 0.45;
 /** The step the drop edge is cut into pieces by, to read the floor's height over the terrain along it (m). */
 const DROP_SPLIT_M = 0.5;
 
@@ -564,7 +566,7 @@ const DROP_SPLIT_M = 0.5;
  * The raised edges of walkable surfaces `polys` (a porch, a terrace, a ramp's flank): an edge whose floor stands more than `step` over the terrain
  * (`ground`) at both ends and over the terrain just past it, with no other surface within a step of it there (so a stair's riser, a ramp's foot
  * and the seam between two floor polygons are no drop). The footprint is a WallSeg from the terrain under it up to the edge: a body on the ground
- * is stopped by a foundation, a body on the floor by the drop (the height band, bandRef, reads the body's feet over the terrain).
+ * is stopped by a foundation, a body on the floor by the drop (the wall reaches DROP_FLOOR_BAND_M over the floor, so it is in the band of feet standing on it).
  * Only the stretches where the floor stands no more than `foundationMax` over the terrain are a foundation: a body walks under a floor higher
  * than itself (a gate under a wall-walk, a ramp over its own undercroft), and the walls the solid parts have are their own steep polygons.
  */
@@ -590,11 +592,14 @@ export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number
       if (p.z - ground(p.x, p.y) <= step || q.z - ground(q.x, q.y) <= step) continue;
       // The side away from the floor's own outline.
       const nx = -(q.y - p.y) / len, ny = (q.x - p.x) / len;
-      const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2, mz = (p.z + q.z) / 2;
+      const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
       const side = insideXY(f.pts, mx + nx * 0.05, my + ny * 0.05) ? -1 : 1;
-      const sx = mx + side * nx * DROP_LOOK_M, sy = my + side * ny * DROP_LOOK_M;
-      if (mz - ground(sx, sy) <= step) continue;
-      if (grid.get(bucketKey(Math.floor(sx / WALL_BUCKET_M), Math.floor(sy / WALL_BUCKET_M)))?.some((o) => o !== f && insideXY(o.pts, sx, sy) && Math.abs(zOn(o, sx, sy) - mz) <= step)) continue;
+      /** Whether the edge is a drop at fraction t along it: no other surface within a step of its height just past it (read piece by piece: a long edge may run along another floor for part of its length). */
+      const dropAt = (t: number): boolean => {
+        const x = p.x + (q.x - p.x) * t + side * nx * DROP_LOOK_M, y = p.y + (q.y - p.y) * t + side * ny * DROP_LOOK_M, z = p.z + (q.z - p.z) * t;
+        if (z - ground(x, y) <= step) return false;
+        return !grid.get(bucketKey(Math.floor(x / WALL_BUCKET_M), Math.floor(y / WALL_BUCKET_M)))?.some((o) => o !== f && insideXY(o.pts, x, y) && Math.abs(zOn(o, x, y) - z) <= step);
+      };
       // The stretches of the edge where the floor is a foundation (more than a step over the terrain, no more than a body's height).
       const pieces = Math.max(1, Math.ceil(len / DROP_SPLIT_M));
       const at = (t: number): { x: number; y: number; z: number; g: number } => {
@@ -604,12 +609,12 @@ export function floorDropEdges(polys: FloorPoly[], ground: (x: number, y: number
       const holds = (e: { z: number; g: number }): boolean => e.z - e.g > step && e.z - e.g <= foundationMax;
       let from: ReturnType<typeof at> | null = null, prev = at(0), zLo = Infinity, zHi = -Infinity;
       const flush = (end: ReturnType<typeof at>): void => {
-        if (from) out.push({ x0: from.x, y0: from.y, x1: end.x, y1: end.y, zMin: zLo - 1, zMax: zHi });
+        if (from) out.push({ x0: from.x, y0: from.y, x1: end.x, y1: end.y, zMin: zLo - 1, zMax: zHi + DROP_FLOOR_BAND_M });
         from = null; zLo = Infinity; zHi = -Infinity;
       };
       for (let j = 1; j <= pieces; j++) {
         const cur = at(j / pieces);
-        if (holds(prev) && holds(cur)) {
+        if (holds(prev) && holds(cur) && dropAt((j - 0.5) / pieces)) {
           if (!from) from = prev;
           zLo = Math.min(zLo, prev.g, cur.g); zHi = Math.max(zHi, prev.z, cur.z);
         } else flush(prev);

@@ -457,18 +457,28 @@ function usable(q: QueryCtx, ns: NavNodeSet, i: number): boolean {
  * Whether the point (ex, ey) is walled in at this clearance: it sees neither the other end (ox, oy) nor a single node, so no route leaves it. Looks at the nearest
  * nodes first (an open point sees one at once); a point inside an obstacle's inflation tests them all, which is the price of answering null without a search.
  */
-function sealed(q: QueryCtx, ns: NavNodeSet, ex: number, ey: number, ox: number, oy: number, spent: Spent): boolean {
+function sealed(q: QueryCtx, ns: NavNodeSet, ex: number, ey: number, ox: number, oy: number, spent: Spent): 'sealed' | 'open' | 'cap' {
   spent.tests++;
-  if (!blocked(q, ex, ey, ox, oy, true, true)) return false;
+  if (!blocked(q, ex, ey, ox, oy, true, true)) return 'open';
   const d2 = (i: number): number => (ns.xs[i] - ex) * (ns.xs[i] - ex) + (ns.ys[i] - ey) * (ns.ys[i] - ey);
   const order: number[] = [];
-  for (let i = 0; i < ns.xs.length; i++) if (usable(q, ns, i)) order.push(i);
+  for (let i = 0; i < ns.xs.length; i++) {
+    if ((i & 255) === 255 && overCap(spent)) return 'cap';
+    if (usable(q, ns, i) && !lockedNode(q, ns, i)) order.push(i);
+  }
   order.sort((a, b) => d2(a) - d2(b));
+  let k = 0;
   for (const i of order) {
     spent.tests++;
-    if (!blocked(q, ex, ey, ns.xs[i], ns.ys[i], true, false)) return false;
+    if ((++k & 63) === 0 && overCap(spent)) return 'cap';
+    if (!blocked(q, ex, ey, ns.xs[i], ns.ys[i], true, false)) return 'open';
   }
-  return true;
+  return 'sealed';
+}
+
+/** Whether node `i` is a doorway node of a door the query was told is locked: no way through it, so no use as a turn. */
+function lockedNode(q: QueryCtx, ns: NavNodeSet, i: number): boolean {
+  return ns.door[i] >= 0 && q.doors?.get(q.geom.doorways[ns.door[i]].id) === 'locked';
 }
 
 /** A binary min-heap on `f`. */
@@ -508,7 +518,9 @@ class Heap {
 interface RoutePt { x: number; y: number; door: number }
 type SearchOut = { kind: 'route'; pts: RoutePt[]; cost: number } | { kind: 'none' } | { kind: 'budget' } | { kind: 'cap' };
 /** What a query has spent so far: nodes closed (`n`, the expansions) and edges tested for visibility (`tests`). */
-interface Spent { n: number; tests: number; now: () => number; t0: number; capMs: number }
+interface Spent { n: number; tests: number; hits: number; now: () => number; t0: number; capMs: number }
+/** Whether the query has run past its work cap by its own clock. */
+const overCap = (spent: Spent): boolean => spent.now() - spent.t0 > spent.capMs;
 
 /**
  * One A* over the nodes at one clearance. With a finite `limit` only the nodes inside the ellipse (start and goal its foci, `limit` the sum of distances) are
@@ -522,10 +534,13 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
   const px = [sx, gx], py = [sy, gy], doorOf = [-1, -1], gid = [-1, -1];
   for (let i = 0; i < ns.xs.length; i++) {
     if (Math.hypot(ns.xs[i] - sx, ns.ys[i] - sy) + Math.hypot(ns.xs[i] - gx, ns.ys[i] - gy) > limit) continue;
-    if (!usable(q, ns, i)) continue;
+    if ((i & 255) === 255 && overCap(spent)) return { kind: 'cap' };
+    if (!usable(q, ns, i) || lockedNode(q, ns, i)) continue;
     px.push(ns.xs[i]); py.push(ns.ys[i]); doorOf.push(ns.door[i]); gid.push(i);
   }
   const n = px.length;
+  /** The edge cache key of a node pair: the two ids in one number, collision-free for any node count (a * count + b). */
+  const nodeCount = ns.xs.length;
   const dist = (a: number, b: number): number => { const dx = px[a] - px[b], dy = py[a] - py[b]; return Math.sqrt(dx * dx + dy * dy); };
   const h = (i: number): number => { const dx = px[i] - gx, dy = py[i] - gy; return Math.sqrt(dx * dx + dy * dy); };
   const closed = new Uint8Array(n), tested = new Uint8Array(n);
@@ -548,12 +563,12 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
    * (a snapshot; its top is the next parent to try, struck off when it fails); nodes closed since are read from the tail of the closed list, so the work of a failure does
    * not grow with the closed set.
    */
-  const snapV: Array<Int32Array | undefined> = new Array(n), snapC: Array<Float64Array | undefined> = new Array(n), snapN = new Int32Array(n), snapLen = new Int32Array(n);
+  const snapV: Array<number[] | undefined> = new Array(n), snapC: Array<number[] | undefined> = new Array(n), snapLen = new Int32Array(n);
   const snapPop = (m: number): void => {
     const vs = snapV[m]!, cs = snapC[m]!;
-    const last = --snapN[m];
-    if (last <= 0) return;
-    const v = vs[last], c = cs[last];
+    const v = vs.pop()!, c = cs.pop()!;
+    const last = vs.length;
+    if (last === 0) return;
     let i = 0;
     for (;;) {
       let k = 2 * i + 1;
@@ -564,7 +579,7 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
     }
     vs[i] = v; cs[i] = c;
   };
-  const siftUp = (vs: Int32Array, cs: Float64Array, from: number): void => {
+  const siftUp = (vs: number[], cs: number[], from: number): void => {
     const v = vs[from], c = cs[from];
     let i = from;
     while (i > 0) {
@@ -579,22 +594,22 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
     const bad = failedFrom[m];
     if (bad) for (const v of bad) stamp[v] = stampN;
     let vs = snapV[m], cs = snapC[m];
-    if (!vs || !cs) { vs = snapV[m] = new Int32Array(n); cs = snapC[m] = new Float64Array(n); }
+    if (!vs || !cs) { vs = snapV[m] = []; cs = snapC[m] = []; }
     // Absorb the nodes closed since the last look (the ones that already failed for m stay out).
     for (let i = snapLen[m]; i < closedList.length; i++) {
       const v = closedList[i];
       if (stamp[v] === stampN) continue;
-      const at = snapN[m]++;
-      vs[at] = v; cs[at] = gOf[v] + dist(v, m);
-      siftUp(vs, cs, at);
+      vs.push(v); cs.push(gOf[v] + dist(v, m));
+      siftUp(vs, cs, vs.length - 1);
     }
     snapLen[m] = closedList.length;
-    if (snapN[m] === 0) { bestG[m] = Infinity; bestFrom[m] = -1; ver[m]++; return; }
+    if (vs.length === 0) { bestG[m] = Infinity; bestFrom[m] = -1; ver[m]++; return; }
     offer(m, cs[0], vs[0], false);
   };
   /** Node m's entry from v was blocked: strike v off m's parents (the snapshot's top is popped, any other goes on the failed list). */
   const strike = (m: number, v: number): void => {
-    if (snapV[m] && snapN[m] > 0 && snapV[m]![0] === v) snapPop(m);
+    const top = snapV[m];
+    if (top && top.length > 0 && top[0] === v) snapPop(m);
     else (failedFrom[m] ??= []).push(v);
   };
   offer(0, 0, -1, true);
@@ -603,8 +618,9 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
     if (closed[m] || e.ver !== ver[m]) continue;
     if (!tested[m]) {
       const v = bestFrom[m];
-      const key = v > 1 && m > 1 ? (gid[v] < gid[m] ? gid[v] * 65536 + gid[m] : gid[m] * 65536 + gid[v]) : -1;
+      const key = v > 1 && m > 1 ? (gid[v] < gid[m] ? gid[v] * nodeCount + gid[m] : gid[m] * nodeCount + gid[v]) : -1;
       let isBlocked = key >= 0 ? q.cache.get(key) : undefined;
+      if (isBlocked !== undefined && (++spent.hits & 255) === 0 && overCap(spent)) return { kind: 'cap' };
       if (isBlocked === undefined) {
         const ws = wit[m];
         if (ws) for (const w of ws) if (wallStops(q, w, px[v], py[v], px[m], py[m], v <= 1, m <= 1)) { isBlocked = true; break; }
@@ -650,15 +666,21 @@ function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number
     : null;
   const lowZ = Math.min(start.z, goal.z);
   const base = bandRefFrom(ground, (p) => Number.isFinite(ground ? ground(p.x, p.y) : NaN), { x: sx, y: sy, z: start.z }, { x: gx, y: gy, z: goal.z });
-  // No terrain under a point (a missing neighbour): the lower end's own height.
-  const ref = (x: number, y: number): number => { const v = base(x, y); return Number.isFinite(v) ? v : lowZ; };
-  // The band's ground offset (the walkers' ends above the terrain), to a quarter metre: edges are cached per band.
+  // The band's ground offset (the walkers' ends above the terrain), to a quarter metre, and the band itself is read at that offset: the edge and node caches are kept per
+  // quantised band, so every query that shares one must see the same walls (an answer may not depend on which query filled the cache first).
   let bandKey = Math.round(lowZ * 4);
+  let offQ = NaN;
   if (ground) {
     const g0 = ground(sx, sy), g1 = ground(gx, gy);
     const off = Number.isFinite(g0) ? base(sx, sy) - g0 : Number.isFinite(g1) ? base(gx, gy) - g1 : NaN;
-    if (Number.isFinite(off)) bandKey = Math.round(off * 4) + 1_000_000;
+    if (Number.isFinite(off)) { bandKey = Math.round(off * 4) + 1_000_000; offQ = Math.round(off * 4) / 4; }
   }
+  const lowQ = Math.round(lowZ * 4) / 4;
+  // No terrain under a point (a missing neighbour): the lower end's own height, to the same quarter metre.
+  const ref = (x: number, y: number): number => {
+    if (ground && Number.isFinite(offQ)) { const g = ground(x, y); if (Number.isFinite(g)) return g + offQ; }
+    return lowQ;
+  };
   return { sx, sy, gx, gy, ref, bandKey };
 }
 
@@ -675,7 +697,7 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const maxExp = q.maxExpansions ?? DEFAULT_MAX_EXPANSIONS;
   const { sx, sy, gx, gy, ref, bandKey } = queryBand(geom, q.start, q.goal);
   const doorM = DOOR_OPEN_S * (q.runSpeed ?? RUN_ANIM_SPEED);
-  const spent: Spent = { n: 0, tests: 0, now, t0, capMs: q.maxMs ?? DEFAULT_MAX_MS };
+  const spent: Spent = { n: 0, tests: 0, hits: 0, now, t0, capMs: q.maxMs ?? DEFAULT_MAX_MS };
   const fail = (why: GeoNullReason): null => { q.onNull?.(why); return null; };
   const maxTests = maxExp * TESTS_PER_EXPANSION;
   const direct = Math.hypot(gx - sx, gy - sy);
@@ -689,7 +711,11 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
     let ok = geom.nodeOk.get(cacheKey);
     if (!ok) geom.nodeOk.set(cacheKey, ok = new Uint8Array(ns.xs.length));
     const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx: wallIndex(geom.walls), ok };
-    if (sealed(ctx, ns, sx, sy, gx, gy, spent) || sealed(ctx, ns, gx, gy, sx, sy, spent)) continue;
+    const ends = [sealed(ctx, ns, sx, sy, gx, gy, spent)];
+    if (ends[0] === 'cap') return fail('cap');
+    if (ends[0] === 'open') ends.push(sealed(ctx, ns, gx, gy, sx, sy, spent));
+    if (ends[ends.length - 1] === 'cap') return fail('cap');
+    if (ends.includes('sealed')) continue;
     // A near ellipse first (most routes are a short detour), then the whole set.
     for (const limit of [direct * 1.2 + 12, Infinity]) {
       const r = search(ctx, ns, sx, sy, gx, gy, limit, maxExp, maxTests, spent);
