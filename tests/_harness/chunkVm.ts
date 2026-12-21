@@ -15,6 +15,8 @@ export interface ChunkVmOptions {
   /** `info().frames` the fake chain starts at, and how many it adds per loop call (0 = the chain never ran). */
   chainFramesPerLoop?: number;
   poseBlend?: { value: boolean };
+  /** A fake `__ac.acgl2.gpuPass`: `enable` answers `enables` (default true) and every call lands in `log`. Absent: the page has no gpuPass. */
+  gpuPass?: { enables?: boolean; log: string[] };
   post?: { inline: boolean; stages: string[]; format: string | null; depthTexture: boolean; lastPasses: number };
 }
 
@@ -42,6 +44,10 @@ export function makePage(o: ChunkVmOptions = {}): { win: Record<string, any>; ti
   const pose = o.poseBlend ?? { value: false };
   win.__ac = { sceneManager: sm, acgl2: { knobs, debugInstance: () => ({ post: { info: () => ({ frames, lastPasses: post.lastPasses, format: post.format, stages: post.stages, depthTexture: post.depthTexture, active: true, samples: 4, width: 4, height: 2 }), gradeInline: () => post.inline } }) } };
   if (knobs === null) win.__ac.acgl2 = { debugInstance: win.__ac.acgl2.debugInstance };
+  if (o.gpuPass) {
+    const gp = o.gpuPass;
+    win.__ac.acgl2.gpuPass = { enable: (on: boolean) => { gp.log.push(`enable(${on})`); return on ? gp.enables !== false : false; }, drain: () => { gp.log.push('drain'); return []; }, stats: () => ({ why: 'fake timer unavailable' }) };
+  }
   win.acDebug = { setPoseBlend: (v?: boolean) => { if (v !== undefined) pose.value = v; return pose.value; } };
   let tick = 0;
   win.performance = { now: () => 1000 + tick++ };

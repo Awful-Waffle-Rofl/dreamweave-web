@@ -99,6 +99,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const seqVecs = opts.captureSeq === undefined ? null : JSON.stringify(opts.captureSeq);
   const postKnob = opts.postKnob === undefined ? null : JSON.stringify(opts.postKnob), gpuTimer = opts.gpuTimer === true;
   if (gpuTimer && opts.capture === true) throw new Error('chunkTaskJs: gpuTimer and capture cannot be combined (the capture frames would run inside no timer window and the stash would leak)');
+  if (gpuTimer && opts.gpuPass !== undefined) throw new Error('chunkTaskJs: gpuTimer and gpuPass cannot be combined (both open TIME_ELAPSED queries around the same frames: only one timer may run in a chunk)');
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   const seqBlock = seqVecs === null ? '' : `
       const seqList = ${seqVecs};
@@ -138,29 +139,37 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const cam0 = camState.id(sm); let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
-  // Every refusal comes BEFORE the first mutation of the page (pose blend, knobs), so a refused chunk leaves nothing behind.
+  // Every refusal comes BEFORE the first mutation of the page (pose blend, knobs, the GPU timer), so a refused chunk leaves nothing behind.
   const kn = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null;
   if (${postKnob} !== null && !kn) return { ok: false, why: 'no acgl2 knobs (postKnob needs them)' };
   const tq = ${gpuTimer} ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
   if (${gpuTimer} && !tq) return { ok: false, why: 'no EXT_disjoint_timer_query_webgl2' };
-  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
-  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
-  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
   const gpuOpt = ${JSON.stringify(opts.gpuPass ?? null)};
   const gp = gpuOpt && ac.acgl2 ? ac.acgl2.gpuPass : null;
-  if (gpuOpt) {
-    if (!gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing (a build without the per-pass GPU timer)' };
-    if (!gp.enable(true, gpuOpt)) return { ok: false, why: 'the per-pass GPU timer is unavailable: ' + gp.stats().why };
-    gp.drain();
-  }
+  if (gpuOpt && !gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing (a build without the per-pass GPU timer)' };
+  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
+  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
+  const stop0 = kn ? kn.stopAfter : undefined, probe0 = kn ? kn.gpuProbe : undefined;
+  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
   const post0 = kn ? kn.post : undefined;
   if (${postKnob} !== null) kn.post = ${postKnob};
   const queries = []; let stashed = false;
   const inst0 = ${gpuTimer} && ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
   const framesBefore = inst0 && inst0.post ? inst0.post.info().frames : null;
+  // The per-pass timer is switched on after the mutations above, so a timer that cannot be switched on is undone like any other failure (below): the knobs and pose blend are put back and the timer is never left on.
+  // It stays on after a good chunk (the records are drained by a LATER evaluate); a chunk that fails for any reason switches it off again.
+  let gpuOn = false, gpuFailed = false;
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
+    if (gpuOpt) {
+      if (!gp.enable(true, gpuOpt)) {
+        if (kn) { kn.stopAfter = stop0; kn.gpuProbe = probe0; }
+        return { ok: false, why: 'the per-pass GPU timer is unavailable: ' + gp.stats().why };
+      }
+      gpuOn = true;
+      gp.drain();
+    }
     sm.render = function () {
       // The camera is the record on an acgl2 build and the three camera on the pinned fdf0e334 reference: camState reads and restores either (tools/lib/camera-state.ts).
       const c = camState.id(sm);
@@ -217,7 +226,10 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null, framesBefore } : null;
     }
     if (${timedOnly}) return out;
+  } catch (e) {
+    gpuFailed = true; throw e;
   } finally {
+    if (gpuOn && gpuFailed) { try { gp.enable(false); } catch (e) {} }
     if (tq && !stashed) { for (const q of queries) { try { gl.deleteQuery(q); } catch (e) {} } } // a throw before the stash: nothing reads these
     if (${postKnob} !== null && kn) kn.post = post0;
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
