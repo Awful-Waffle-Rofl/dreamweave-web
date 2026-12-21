@@ -95,7 +95,7 @@ describe('GrassHost with a style', () => {
     const plain = h.input(null, 2, null)!;
     expect(plain).toBe(styled); // the one reused object
     expect(plain.style).toBe(GRASS_DEFAULT_STYLE);
-    expect(plain).toEqual(grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }));
+    expect(plain).toEqual({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }), receiveShadow: false }); // no shadows effect in this frame: the receiver is not asked for
     expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCard');
   });
   it('a style fills the tunables from its row; a numeric grass knob still overrides the density; style 0 is a style (it compiles the family, draws today\'s blades)', () => {

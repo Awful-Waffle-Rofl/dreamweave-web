@@ -569,13 +569,15 @@ function main(): unknown {
     };
     // world -> map [0,1]^3: x' = x / 64 + 0.5, y' = z / 64 + 0.5 (world z is north), depth = 0.5 - (y - camY) / 64 (the sun above: larger depth is farther from it); f64, column-major
     const map = new Float64Array([1 / 64, 0, 0, 0, 0, 0, -1 / 64, 0, 0, 1 / 64, 0, 0, 0.5 - cam[0] / 64, 0.5 - cam[2] / 64, 0.5 + CAMY / 64, 1]);
+    // shells are a layer of the ground itself (their height is a few cm): looked at from above (x east to screen x, z north to screen y, height to depth), the other looks side-on
+    const TOP_DOWN = [1, 0, 0, 0, 0, 0, -0.5, 0, 0, 1, 0, 0, 0, 0, 0, 1];
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
     const render = (p: { set: ProgramSet; pass: GrassPass }, receiver: boolean, shadowed: boolean | null, input: ReturnType<typeof grassInputForStyle>, isRecv: boolean): Uint8Array => {
       if (shadowed !== null) fillMap(shadowed);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
       a.invalidateGlState(); a.cache.resetFrame();
-      e.frame(scene, [0, 0, 0], [0, 0, 0]);
+      e.frame({ ...scene, view: input.style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam); // the camera POSITION is the real one: the receiver adds it back to camera-relative positions (ShadowPass.setReceiver)
       shp.beginFrame();
       (a as unknown as { setShadowReceiver(r: unknown): void }).setShadowReceiver(receiver ? { map, sun: [0.3, 0.9, 0.3], strength: 1, offset: 0, bias: 0.002 } : null);
       p.pass.stage(input, cam, src);

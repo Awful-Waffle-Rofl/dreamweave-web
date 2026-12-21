@@ -137,13 +137,14 @@ describe('what the renderer hands the GL', () => {
 
   it('a frame with grass that receives but the shadow pass has no receiver this frame (shadows off, indoors): the grass program gets the OFF state (u_shA.x = 0) and no map or sun', () => {
     const r = ready(grass({ receiveShadow: true }), false);
-    const log = one(r, grass({ receiveShadow: true }), false);
-    const at = grassDrawAt(log);
+    one(r, grass({ receiveShadow: true }), false);
     const h = handleOf(r);
-    const w = shAWrites(log, h, at);
+    // a program already armed OFF in this epoch is not written again, so look at every write since the rig began: at least one (the arming), all of them off, no map or sun ever
+    const all = r.fake.log;
+    const w = shAWrites(all, h, all.length);
     expect(w.length).toBeGreaterThan(0);
-    expect(w[w.length - 1][0]).toBe(0);
-    expect(log.slice(0, at).some((c) => c.name === 'uniformMatrix4fv' && locOf(c)?.name === 'u_shMat' && locOf(c)?.program === h)).toBe(false);
+    for (const v of w) expect(v[0]).toBe(0);
+    expect(all.some((c) => (c.name === 'uniformMatrix4fv' && locOf(c)?.name === 'u_shMat' && locOf(c)?.program === h) || (c.name === 'uniform3fv' && locOf(c)?.name === 'u_shSun' && locOf(c)?.program === h))).toBe(false);
   });
 
   it('after a shadows-on frame, a shadows-off frame writes the off state again (the on state does not stick)', () => {
