@@ -5,6 +5,7 @@
  *                   CPU and total per frame (sync proxy = total - CPU, a GPU proxy), median and p95, at the standard perf-lab scenes, through sim. One
  *                   PR-body-ready line per scene and key. Positive and negative controls (--expect-diff, --expect-none). The logic is tools/lib/gfx-ab-cost.ts.
  *                     bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts --scenes eastham-square-night --effects lights --expect-diff lights@eastham-square-night
+ *   --mode chain    the post chain's fixed cost (V0): arms none (grade inline, chain off) vs depth (chain on, RGBA16F, separate grade, resolved depth), paired; CPU, total and GPU timer. See tools/lib/chain-tax.ts.
  *   --mode ab       the same-frame pixel A/B against Classic, judged against an expectation table (tools/lib/gfx-ab-expect): each row names two captures of
  *                   a scene (a preset, `fx:<effect>`, `fx:none`, or Classic again after everything else, `classic@end`) and whether they must be identical,
  *                   differ (by at least a share of pixels) or are only reported. `--expect-identical` is the Phase 0 acceptance: every preset must match
@@ -32,6 +33,7 @@ import { gotoFailureText, needsLocalOnly, type PerfScenario } from './lib/perf-s
 import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
+import { CHAIN_ARMS, formatChainScene, parseArms, runChainTax, type ChainArm, type ChainSceneResult } from './lib/chain-tax.ts';
 import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
@@ -232,7 +234,7 @@ async function mainAb(argv: string[]): Promise<number> {
  * Cost mode: per scene, one login (a sim job for each scene keeps a lost job to one scene), the scenario's own pins applied by goto (preset, tier rows, day group, clock,
  * sky emitters, camera), the acgl2 sky particles hidden (they step in real time and would add noise to a frozen frame), then every key in turn through runKeyCost.
  */
-async function mainCost(argv: string[]): Promise<number> {
+async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { width: number; height: number } } | null = null): Promise<number> {
   const o = parseCostArgs(argv);
   if (o.help) { console.log(COST_USAGE); return 0; }
   const logR = (m: string): void => console.error(redactAll(m));
@@ -252,7 +254,7 @@ async function mainCost(argv: string[]): Promise<number> {
     delete env.AC_URL;
     const url = await ablateGameUrl(scenario.pins, env, argv);
     const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
-    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'gfx-ab', needsStaff: true, timing: true, viewport: LIVE_VIEWPORT, ...sessionArgs() });
+    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'gfx-ab', needsStaff: true, timing: true, viewport: chain ? chain.viewport : LIVE_VIEWPORT, ...sessionArgs() });
     closeOwnPageWithBrowser(browser, page);
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
     let refreshMs: number | null = null;
@@ -283,12 +285,22 @@ async function mainCost(argv: string[]): Promise<number> {
 
   return deps.runLive(async () => {
     const run: CostRun = { results: [] as CostResult[], stopped: null };
+    const chainResults: ChainSceneResult[] = [];
     try {
       for (const sc of scenarios) {
         if (run.stopped) break;
         logR(`[gfx-ab] scene ${sc.name}`);
         const { bp: page, refreshMs } = await openScene(sc);
         try {
+          if (chain) {
+            const vp = await page.evaluate('({ w: window.innerWidth, h: window.innerHeight, bw: window.__ac.sceneManager.renderer.getContext().drawingBufferWidth, bh: window.__ac.sceneManager.renderer.getContext().drawingBufferHeight })') as { w: number; h: number; bw: number; bh: number };
+            const cr = await runChainTax(page, sc.name, { arms: chain.arms, reps: o.reps, chunk: o.chunk, warm: o.warm, liveTime: o.liveTime }, deadline, Date.now, logR);
+            cr.viewport = { w: vp.bw, h: vp.bh };
+            chainResults.push(cr);
+            logR(`[gfx-ab] ${sc.name}: chain tax done (drawing buffer ${vp.bw}x${vp.bh}, window ${vp.w}x${vp.h}, refresh ${refreshMs === null ? 'unknown' : refreshMs.toFixed(2)} ms)`);
+            if (cr.stopped) run.stopped = cr.stopped;
+            continue;
+          }
           for (const key of o.keys) {
             if (run.stopped) break;
             const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs }, deadline, Date.now, logR);
@@ -299,6 +311,11 @@ async function mainCost(argv: string[]): Promise<number> {
         } finally { await page.close().catch(() => undefined); }
       }
     } finally { await deps.closeOwnPages(); }
+    if (chain) {
+      console.log(chainResults.map(formatChainScene).join('\n\n'));
+      writeFileSync(join(dir, 'chain-tax.json'), JSON.stringify({ tool: 'gfx-ab', mode: 'chain', schema: 1, label: o.label, at: new Date().toISOString(), preset: o.preset, results: chainResults }) + '\n');
+      return run.stopped ? 3 : 0;
+    }
     const text = formatCostReport(run, o);
     console.log(text);
     writeFileSync(join(dir, 'gfx-ab-cost.json'), JSON.stringify({ tool: 'gfx-ab', mode: 'cost', schema: 1, label: o.label, at: new Date().toISOString(), options: { ...o, expectations: o.expectations }, stopped: run.stopped, results: run.results }) + '\n');
@@ -315,8 +332,25 @@ function splitMode(argv: string[]): { mode: 'cost' | 'ab'; rest: string[] } {
   return { mode: v, rest: [...argv.slice(0, i), ...argv.slice(i + 2)] };
 }
 
+/** `--mode chain` (V0): the post chain's fixed cost, paired arms per scene (tools/lib/chain-tax.ts). Own flags: `--arms none,depth[,target,identity]`, `--viewport WxH` (default the standard perf viewport). The rest are the cost mode's (`--scenes --reps --chunk --warm --preset --time --label --runs-dir --budget-min`). */
+function chainFlags(argv: string[]): { rest: string[]; chain: { arms: ChainArm[]; viewport: { width: number; height: number } } } {
+  const rest: string[] = []; let arms: ChainArm[] = [...CHAIN_ARMS]; let viewport = LIVE_VIEWPORT;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--arms') { try { arms = parseArms(argv[++i] ?? ''); } catch (e) { throw new CostUsageError((e as Error).message); } }
+    else if (argv[i] === '--viewport') { const m = /^(\d+)x(\d+)$/.exec(argv[++i] ?? ''); if (!m) throw new CostUsageError('--viewport is WxH'); viewport = { width: Number(m[1]), height: Number(m[2]) }; }
+    else rest.push(argv[i]);
+  }
+  return { rest, chain: { arms, viewport } };
+}
+
 async function main(): Promise<number> {
-  const { mode, rest } = splitMode(process.argv.slice(2));
+  const raw = process.argv.slice(2);
+  const mi = raw.indexOf('--mode');
+  if (mi >= 0 && raw[mi + 1] === 'chain') {
+    const { rest, chain } = chainFlags([...raw.slice(0, mi), ...raw.slice(mi + 2)]);
+    return mainCost(rest, chain);
+  }
+  const { mode, rest } = splitMode(raw);
   return mode === 'ab' ? mainAb(rest) : mainCost(rest);
 }
 

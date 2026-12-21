@@ -119,6 +119,36 @@ describe('PostChain: no stage enabled is no chain', () => {
   });
 });
 
+describe('PostChain: the depth debug mode (the cost arm of a stage that needs the scene depth)', () => {
+  it('with an inlineable HDR stage on: none keeps the grade inline and the chain off; target runs it as a stage on RGBA16F with no depth; depth adds the resolved depth texture', () => {
+    const r = rig({ floatExt: true });
+    const g = stage(r.fake, 'grade', { hdr: true });
+    (g as { inlineable?: boolean }).inlineable = true;
+    r.chain.register(g);
+    expect(r.chain.active()).toBe(false);
+    expect(r.chain.gradeInline()).toBe(true);
+    r.chain.debug = 'target';
+    frame(r);
+    expect(g.seen[g.seen.length - 1].depth).toBeNull();
+    expect(r.chain.gradeInline()).toBe(false);
+    expect(r.chain.info()).toMatchObject({ stages: ['grade'], format: 'rgba16f', depthTexture: false });
+    r.chain.debug = 'depth';
+    frame(r);
+    expect(r.chain.info()).toMatchObject({ stages: ['grade'], format: 'rgba16f', depthTexture: true });
+    expect(g.seen[g.seen.length - 1].depth).not.toBeNull(); // the mode alone resolves the depth and hands it to the stages
+    r.chain.debug = 'none';
+    expect(r.chain.active()).toBe(false);
+  });
+
+  it('with no stage on, depth is target plus the depth texture', () => {
+    const r = rig();
+    r.chain.debug = 'depth';
+    expect(r.chain.active()).toBe(true);
+    r.chain.begin(64, 32, false); r.chain.end();
+    expect(r.chain.info()).toMatchObject({ stages: [], depthTexture: true });
+  });
+});
+
 describe('PostChain: the scene target', () => {
   it('multisampled with the canvas\'s own sample count, colour RGBA8 and DEPTH24_STENCIL8 (the stencil the portal punches use)', () => {
     const r = rig({ canvasSamples: 4 });

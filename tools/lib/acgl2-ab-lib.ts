@@ -68,6 +68,10 @@ export interface ChunkOptions {
   /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
   readonly clockMs?: number;
   readonly dateMs?: number;
+  /** Set `acgl2.knobs.post` (the post chain's diagnostics switch) to this for the whole chunk, then put the old value back. The chain-tax arms (tools/lib/chain-tax.ts). */
+  readonly postKnob?: 'none' | 'target' | 'identity' | 'depth';
+  /** Time every measured frame on the GPU too (EXT_disjoint_timer_query_webgl2, one TIME_ELAPSED query around the game loop's frame) and report `out.gpu` (ms per frame; null = no extension or a disjoint chunk), plus `out.post` (what the post chain actually ran in the last frame). */
+  readonly gpuTimer?: boolean;
 }
 
 /** How far the clock variant shifts the pinned clock (ms): two minutes, enough to move any time-driven shader term by a whole period of the slow ones. */
@@ -80,6 +84,7 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   if (arm !== ACGL2_ARM) throw new Error(`unknown arm '${arm}' (the only arm is '${ACGL2_ARM}')`);
   const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const seqVecs = opts.captureSeq === undefined ? null : JSON.stringify(opts.captureSeq);
+  const postKnob = opts.postKnob === undefined ? null : JSON.stringify(opts.postKnob), gpuTimer = opts.gpuTimer === true;
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   const seqBlock = seqVecs === null ? '' : `
       const seqList = ${seqVecs};
@@ -123,6 +128,11 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
   const kn = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null;
   if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
+  const post0 = kn ? kn.post : undefined;
+  if (${postKnob} !== null) { if (!kn) return { ok: false, why: 'no acgl2 knobs (postKnob needs them)' }; kn.post = ${postKnob}; }
+  const tq = ${gpuTimer} ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
+  if (${gpuTimer} && !tq) return { ok: false, why: 'no EXT_disjoint_timer_query_webgl2' };
+  const queries = [];
   Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
@@ -138,10 +148,13 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     const one = (measure) => {
       reseed();
       window.requestAnimationFrame = () => 0;
+      let q = null;
+      if (tq && measure) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
       const a = realNow();
       if (adv > 0) simNow += adv;
       try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; }
       const b = realNow();
+      if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); queries.push(q); }
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
       const c = realNow();
@@ -169,8 +182,17 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       }
       return out;
     }
+    if (tq) {
+      gl.finish();
+      const disjoint = !!gl.getParameter(tq.GPU_DISJOINT_EXT);
+      out.gpu = disjoint ? null : queries.map((q) => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+      for (const q of queries) gl.deleteQuery(q);
+      const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), pc = inst && inst.post;
+      out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null } : null;
+    }
     if (${timedOnly}) return out;
   } finally {
+    if (${postKnob} !== null && kn) kn.post = post0;
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
