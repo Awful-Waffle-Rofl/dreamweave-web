@@ -8,6 +8,9 @@ import { describe, expect, it } from 'vitest';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { GRASS_COVER_OFFSET, GRASS_COVER_SIDE, GRASS_COVER_VEC4, GRASS_BLOCK_FLOATS, GRASS_WIN_BACK, GRASS_CELL_M } from '../packages/acgl2/src/grass/contract.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
+import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.js';
+import { createGrassRecord } from '@ac/world-geom/records/grass.js';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { PART_SCENERY } from '../packages/acgl2/src/world/World.js';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { addChain, addMesh, blockId, makeRec, rig, type Rig } from './_harness/acgl2WorldRig.ts';
@@ -164,5 +167,36 @@ describe('the field packs the covered masks into the Grass block', () => {
     const oz = Math.floor((3 * 192 + 96) / GRASS_CELL_M) - GRASS_WIN_BACK;
     const rowsIn = Math.min(oz * GRASS_CELL_M + GRASS_COVER_SIDE, 4 * 192) - Math.max(oz * GRASS_CELL_M, 3 * 192); // window metres inside block row 3
     expect(popcount(f)).toBe(inWindowColumns * rowsIn);
+  });
+
+  it('the cover switch (setCover, the knobs.grassCover shot) leaves the masks out and brings them back, and so does turning the ground read off', () => {
+    const src = new FakeSrc();
+    src.put(2, 3, block(() => 1, () => 1 << 2));
+    const full = new Uint8Array(GRASS_COVER_SIDE * GRASS_COVER_SIDE).fill(1);
+    (src as unknown as { grassCoverMask: (x: number, z: number) => Uint8Array | null }).grassCoverMask = (x, z) => (x === 2 && z === 3 ? full : null);
+    const f = new GrassField();
+    const cx = Math.floor((2 * 192 + 96) / GRASS_CELL_M), cz = Math.floor((3 * 192 + 96) / GRASS_CELL_M); // the same camera cell every time: only the switches repack
+    f.updateCell(cx, cz, src);
+    const on = popcount(f);
+    expect(on).toBeGreaterThan(0);
+    f.setCover(false);
+    expect(f.updateCell(cx, cz, src)).toBe(true);
+    expect(popcount(f)).toBe(0);
+    f.setCover(true);
+    f.updateCell(cx, cz, src);
+    expect(popcount(f)).toBe(on);
+    f.setGround(false);
+    f.updateCell(cx, cz, src);
+    expect(popcount(f)).toBe(0); // the ground switch is the whole "placement as it was"
+  });
+});
+
+describe('the host hands the covering switch to the grass input', () => {
+  it('knobs.grassCover = false reaches GrassInput.cover; anything else leaves the shipped placement', () => {
+    const h = new GrassHost({ record: createGrassRecord() });
+    h.frame({ effects: { ...NO_EFFECTS, grass: true } }, 'high');
+    expect(h.input(true, 0, null, null, null, false)!.cover).toBe(false);
+    expect(h.input(true, 0, null, null, null, null)!.cover).toBeUndefined();
+    expect(h.input(true, 0, null, null, null, true)!.cover).toBeUndefined();
   });
 });

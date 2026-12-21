@@ -27,9 +27,14 @@ export class GrassField implements GrassFieldApi {
   private lastSrc: GrassTerrainSource | null = null;
   private ground = true;
   private packedGround = true;
+  private cover = true;
+  private packedCover = true;
 
   /** Whether the window carries the land's block slots (the ground read); a change repacks at the next update. */
   setGround(on: boolean): void { this.ground = on; }
+
+  /** Whether the window carries the covered masks (a static object's flat surface grows no grass); a change repacks at the next update. */
+  setCover(on: boolean): void { this.cover = on; }
 
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
     return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
@@ -38,8 +43,9 @@ export class GrassField implements GrassFieldApi {
   /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
   updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
-    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround) return false;
+    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround && this.cover === this.packedCover) return false;
     this.packedGround = this.ground;
+    this.packedCover = this.cover;
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;
     const ox = cx - GRASS_WIN_BACK, oz = cz - GRASS_WIN_BACK;
     this.originVx = ox; this.originVz = oz;
@@ -58,7 +64,7 @@ export class GrassField implements GrassFieldApi {
   private packCover(src: GrassTerrainSource, ox: number, oz: number): void {
     const cov = this.cov;
     cov.fill(0);
-    if (!this.packedGround || src.grassCoverMask === undefined) return; // ground off = the placement as it was: no covered mask either
+    if (!this.packedGround || !this.packedCover || src.grassCoverMask === undefined) return; // ground off = the placement as it was: no covered mask either
     const T = GRASS_CELL_M / 1; // texels per cell side (GRASS_COVER_M is 1)
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) {

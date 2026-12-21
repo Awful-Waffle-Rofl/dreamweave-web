@@ -119,6 +119,11 @@ export interface GrassInput {
    * densities of the cell (the field packs no block slot and no covered mask, so the program takes its fallback), for the paired cost A/B and a before/after shot (`__ac.acgl2.knobs.grassGround = false`).
    */
   ground?: boolean | undefined;
+  /**
+   * Keep blades off ground a static object's flat surface covers (the covered mask, GRASS_COVER_*). Absent or true: on (shipped). False: the placement by terrain and drawn ground only, for the before / after shot
+   * of the covering rule (`__ac.acgl2.knobs.grassCover = false`).
+   */
+  cover?: boolean | undefined;
 }
 
 /** Blades per square metre at full density of today's blade look (style 0) and the PoC defaults. Halved from 6 on the owner's word that the grass was twice too thick (2026-12-21). */
@@ -289,6 +294,8 @@ export interface GrassFieldApi {
   readonly originVz: number;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
+  /** Pack the covered masks into the window (true, the default) or leave them clear; a change repacks at the next `update`. Optional like `setGround`. */
+  setCover?(on: boolean): void;
   /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
   /** `update` for the camera's cell (`floor(camX / GRASS_CELL_M)`, `floor(camZ / GRASS_CELL_M)`): whole numbers, so calling it every frame boxes nothing. */

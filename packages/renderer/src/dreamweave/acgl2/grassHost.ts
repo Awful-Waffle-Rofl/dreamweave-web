@@ -53,13 +53,14 @@ export class GrassHost {
    * `FrameInput.grass` for this frame: the reused input (density from a numeric knob, `timeSec` the foliage sway's clock), or null. `style` is the DEV look selector (`?acgl2grassstyle`, `knobs.grassStyle`):
    * null (or not a whole number) = the shipped look, GRASS_DEFAULT_STYLE; a number fills the tunables from that style's table entry (`grassInputForStyle`). A numeric grass knob still overrides the density.
    */
-  input(knob: GrassKnob, timeSec: number, style: number | null = null, shadowKnob: boolean | null = null, groundKnob: boolean | null = null): GrassInput | null {
+  input(knob: GrassKnob, timeSec: number, style: number | null = null, shadowKnob: boolean | null = null, groundKnob: boolean | null = null, coverKnob: boolean | null = null): GrassInput | null {
     if (!this.on(knob)) return null;
     const g = this.in;
     grassInputForStyle(style === null || !Number.isInteger(style) ? GRASS_DEFAULT_STYLE : style, g);
     if (typeof knob === 'number') g.density = knob;
     g.timeSec = timeSec;
     g.ground = groundKnob === false ? false : undefined; // `knobs.grassGround = false`: the placement as it was (the cost A/B's old arm); anything else is the shipped placement
+    g.cover = coverKnob === false ? false : undefined; // `knobs.grassCover = false`: no covered mask (the before shot of the covering rule); anything else is the shipped placement
     g.receiveShadow = shadowKnob ?? this.record.shadows; // the sun shadow: on with the `shadows` effect (High), or as the `?acgl2grassshadow` knob forces
     return g;
   }
