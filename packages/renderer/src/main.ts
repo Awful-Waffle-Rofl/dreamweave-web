@@ -1347,6 +1347,8 @@ let patchPlan: PatchBootPlan = patchBootPlan({ resumingEraSwitch: false, streame
  * `?account=`, never has it. `?fastboot=0` turns it off on a test page (paired A/B runs).
  */
 const fastBoot = typeof window !== 'undefined' && fastBootFor(window.location.search, urlOverridesEnabled());
+/** Whether this boot reads the player's own game files from browser storage (the DreamWeave edition's gate, local sources); the ONE place the edition and the fast boot meet. */
+const localGameFiles = (): boolean => useLocalGameFiles(isDreamWeave(), fastBoot);
 /** The quiet boot's progress line (patchPlan.quietProgress). */
 let quietPatch: QuietPatchProgress | null = null;
 let quietPatchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1761,7 +1763,7 @@ async function main() {
   {
     const pending = takeEraSwitch();
     const wanted = resolveBootEra({ search: location.search, pending });
-    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes(), useLocalGameFiles(isDreamWeave(), fastBoot));
+    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes(), localGameFiles());
     if (plan && 'missing' in plan) {
       // The era's hosted files can't be reached right now: boot end of
       // retail; entering that world tries again.
@@ -1780,7 +1782,7 @@ async function main() {
       eraWorldStream = sets;
     } else {
       activeEra = eraProfile(EOR_ERA_ID)!;
-      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes(), useLocalGameFiles(isDreamWeave(), fastBoot)) as EraDatPlan).sources };
+      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes(), localGameFiles()) as EraDatPlan).sources };
     }
     pendingEraLogin = resumableEraSwitch(pending, activeEra);
     // ERA.switch-no-splash — resuming an era-switch ENTER is the second half
@@ -1812,9 +1814,9 @@ async function main() {
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
   // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
   // TEST-ONLY fast boot: no game-files gate (the dats come from the dev server's dat/, as in the plain edition; boot/fastTestBoot.ts useLocalGameFiles).
-  if (useLocalGameFiles(isDreamWeave(), fastBoot)) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
+  if (localGameFiles()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
-  await returnFilesReady();
+  if (!fastBoot) await returnFilesReady(); // a URL login skips the launcher and the stored account: nothing to read (and the stored record is never touched)
   preworldReporter?.bootStage('patch_check'); bootMark('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch

@@ -6343,6 +6343,7 @@ export class GameUI {
     // connecting wait) leaves an open OK dialog alone.
     if (this.uiManager.currentScreen !== 'character-select') this.hideMessageDialog();
     this.connectingMode = false;
+    this.fastEnterFromConnecting = false; // a refused fast enter's character select ends it
     this.connectingStatus = null;
     // CORE.17.k.b.b.a.e.a — gmCharGenMainUI and its gmCG3DView objects go
     // with the chargen screen: the view machine, the animator and its tick.
@@ -6470,6 +6471,7 @@ export class GameUI {
     this.cancelQueuedChargenOpen();
     this.connectingStatus = null;
     this.connectingMode = true;
+    this.fastEnterFromConnecting = false; // a new connect cycle starts clean
     this.selectedAvatarId = undefined;
     this.uiManager.setScreen('character-select');
     this.selectScreen = new CharacterSelectScreen();
