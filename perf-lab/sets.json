@@ -20,7 +20,9 @@
       "grass-holtburg-portal-net",
       "grass-holtburg-portal-spire",
       "grass-eastham-west",
-      "grass-holtburg-saved"
+      "grass-holtburg-saved",
+      "grass-holtburg-owner",
+      "grass-holtburg-owner-n"
     ],
     "grass-shadow": [
       "grass-eastham-shade"

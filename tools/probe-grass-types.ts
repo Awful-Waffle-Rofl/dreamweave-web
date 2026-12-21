@@ -52,6 +52,10 @@ function main(): number {
     console.log(`cell (${cx},${cy}) of 0x${id.toString(16)}: ` + [corner('SW', cx, cy), corner('SE', cx + 1, cy), corner('NE', cx + 1, cy + 1), corner('NW', cx, cy + 1)].join('  '));
     console.log(`land shader: base ${names[plan.baseType[k]!]}(${plan.baseType[k]}) blendMask ${plan.blendMask[k]} roadFull ${plan.roadFull[k]} roadMask ${plan.roadMask[k]}`);
     for (let i = 0; i < 3; i++) if (plan.blendMask[k]! & (1 << i)) console.log(`  overlay ${i}: ${names[plan.blendType[k * 3 + i]!]}(${plan.blendType[k * 3 + i]}) alphaMap 0x${plan.blendAlpha[k * 3 + i]!.toString(16)} rot ${plan.blendRot[k * 3 + i]}`);
+    const hx = (n: number | undefined): string => (n === undefined ? '(none)' : '0x' + n.toString(16));
+    console.log(`  drawn textures: base ${hx(texOf.get(plan.baseType[k]!))}` + [0, 1, 2].filter((i) => plan.blendMask[k]! & (1 << i)).map((i) => `, overlay ${i} ${hx(texOf.get(plan.blendType[k * 3 + i]!))}`).join(''));
+    const roadSlots = [0, 1].filter((i) => plan.roadMask[k]! & (1 << i));
+    console.log(`  road layer: roadFull ${plan.roadFull[k]}, road texture ${hx(plan.roadTex)}, slots ${roadSlots.length ? roadSlots.map((i) => `${i}: alphaMap ${hx(plan.roadAlpha[k * 2 + i])} rot ${plan.roadRot[k * 2 + i]}`).join('; ') : 'none'}; corner road bits SW ${CellLandblock.getRoad(land.terrain[cx * 9 + cy]!)} SE ${CellLandblock.getRoad(land.terrain[(cx + 1) * 9 + cy]!)} NE ${CellLandblock.getRoad(land.terrain[(cx + 1) * 9 + cy + 1]!)} NW ${CellLandblock.getRoad(land.terrain[cx * 9 + cy + 1]!)}`);
     const dens = [cx, cx + 1].flatMap((x) => [cy, cy + 1].map((y) => GRASS_DENSITY_BY_TYPE[CellLandblock.getType(land.terrain[x * 9 + y]!)] ?? 0));
     console.log(`old placement density at the cell centre (bilinear of the corners): ${(dens[0]! + dens[1]! + dens[2]! + dens[3]!) / 4}`);
     return 0;
