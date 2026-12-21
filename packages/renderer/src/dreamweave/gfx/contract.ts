@@ -62,11 +62,13 @@ export interface GfxEffects {
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
   horizon: boolean;
+  /** God rays (High): screen-space light shafts from the sun disc through trees and buildings, a post stage on frames with the sun on or near the screen (acgl2/godRaysHost.ts). */
+  godRays: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, godRays: false,
 });
 
 export interface GfxState {

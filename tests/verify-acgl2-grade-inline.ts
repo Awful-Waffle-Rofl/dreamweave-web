@@ -139,7 +139,7 @@ describe('the chain: the grade alone is inline, any other stage keeps the stage'
     a.post.register(other('bloomish'));
     expect(a.post.active()).toBe(true);
     expect(a.post.gradeInline()).toBe(false);
-    const ids = a.post.stageIds().filter((x) => x !== 'identity');
+    const ids = a.post.stageIds().filter((x) => x !== 'identity' && x !== 'godRays');
     expect(ids).toEqual(['bloomish', 'grade']);
     const b = new Acgl2({ gl: createFakeGl({ canvasSamples: 4, extensions: [] }).gl });
     b.post.grade = true; b.post.inlineAllowed = false;

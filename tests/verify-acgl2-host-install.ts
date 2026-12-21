@@ -20,6 +20,7 @@ import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packa
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { createGlowRecord } from '@ac/world-geom/records/glow.js';
 import { gradeRecord } from '@ac/world-geom/records/grade.js';
+import { godRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
 import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
@@ -345,7 +346,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -373,7 +374,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
     ...(opts.markers ? { markers: opts.markers } : {}),
-    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
+    ...(opts.post ? { post: { get debug() { return opts.post!.debug; }, set debug(v) { opts.post!.debug = v; }, get grade() { return opts.post!.grade as boolean; }, set grade(v) { opts.post!.grade = v; }, get godRays() { return opts.post!.godRays; }, set godRays(v) { opts.post!.godRays = v; }, active: () => { calls.push(`post.active ${opts.post!.debug}`); return opts.post!.on; }, begin: () => { calls.push('post.begin'); return null as never; }, end: () => { calls.push('post.end'); }, release: () => { calls.push('post.release'); opts.post!.releases = (opts.post!.releases ?? 0) + 1; } } } : {}),
     ...(opts.viewports ? { viewports: { create: () => { calls.push('viewport create'); return fakeViewport(calls); } } } : {}),
   };
   return a;
@@ -965,6 +966,20 @@ describe('acgl2 threeOff (M6 step 5): acgl2 draws the world frame alone', () => 
       r.frame();
       expect(post.grade).toBe(false);
     } finally { gradeRecord.on = false; }
+  });
+
+  it('the god rays record reaches the instance\'s chain every frame (post.godRays), and the values the chain reads are the ones the host wrote (W4)', async () => {
+    const post = { debug: 'none' as 'none' | 'target' | 'identity', on: false, godRays: undefined as unknown };
+    const r = rig({ search: '?acgl2=1&acgl2threeoff=1', skyPresent: true, acgl2: fakeAcgl2({ post }) });
+    await r.enable();
+    try {
+      r.frame();
+      expect(post.godRays).toBe(godRaysRecord); // the chain's stage reads this object: it is the shared record, set before post.active()
+      godRaysRecord.strength = 0.6; godRaysRecord.x = 0.7;
+      r.frame();
+      expect((post.godRays as { strength: number; x: number }).strength).toBe(0.6);
+      expect((post.godRays as { strength: number; x: number }).x).toBe(0.7);
+    } finally { godRaysRecord.strength = 0; godRaysRecord.x = 0.5; }
   });
 
   it('switching acgl2 off releases the post chain once (no frames run, so the chain\'s idle release cannot); switching it on again does not', async () => {

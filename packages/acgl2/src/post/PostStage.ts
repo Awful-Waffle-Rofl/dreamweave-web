@@ -20,6 +20,11 @@ export interface PostStageContext {
   /** True when the colour textures are RGBA16F (an enabled stage declared `hdr` and the context can render to float), false for RGBA8. */
   readonly hdr: boolean;
   /**
+   * The framebuffer this stage writes (null = the default framebuffer), already bound with the viewport at `width` x `height` when `render` starts. A stage that draws its own intermediate passes
+   * (the god rays' reduced-size targets) binds it again for its last pass.
+   */
+  readonly target: WebGLFramebuffer | null;
+  /**
    * Draw one fullscreen triangle with the program the stage made current (`gl.useProgram`). The chain has set the state a fullscreen pass wants (no blend, depth, cull, scissor, stencil;
    * colour mask on; texture unit 0 active); the vertex shader of `compilePostProgram` positions it and gives `v_uv`.
    */

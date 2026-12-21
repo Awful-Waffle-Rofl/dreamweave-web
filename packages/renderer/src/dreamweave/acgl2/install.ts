@@ -3,6 +3,7 @@ import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, Post
 import type { WorldReadySource } from './worldReady.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
+import { godRaysRecord as sharedGodRays } from '@ac/world-geom/records/godRays.js';
 import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -688,7 +689,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
-      if (a.post) { a.post.debug = handle.knobs.post; a.post.grade = (deps.sources.grade ?? sharedGrade).on; }
+      if (a.post) { a.post.debug = handle.knobs.post; a.post.grade = (deps.sources.grade ?? sharedGrade).on; a.post.godRays = deps.sources.godRays ?? sharedGodRays; }
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),

@@ -12,6 +12,7 @@ import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/rec
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { gradeRecord as sharedGrade, type GradeRecord } from '@ac/world-geom/records/grade.js';
+import type { GodRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -45,6 +46,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   haze?: HazeRecord;
   /** The grade record (`records/grade`): the HDR light ceiling this frame (gradeHost.ts writes it). Absent: the shared one. */
   grade?: GradeRecord;
+  /** The god rays record (`records/godRays`): where the sun is on the screen and the rays' strength (godRaysHost.ts writes it; the acgl2 install hands it to the post chain, not to the frame input). Absent: the shared one. */
+  godRays?: GodRaysRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
