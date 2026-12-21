@@ -57,6 +57,8 @@ export interface DungeonNavOptions {
    * is loaded and every hook (probe, floor, airStep, flight) runs that way. Use with `statics`.
    */
   surface?: boolean;
+  /** With `surface`: more landblocks whose terrain is loaded too (a walk that starts in the next landblock over). Terrain only: no cells or statics. */
+  neighbours?: number[];
   /**
    * The body's run speed, m/s (default 4): DungeonHost's run and navProbe's sub-step (one 60 Hz frame of it, as main.ts).
    * A tight corner is passed or not by centimetres the run's frames carry the body past a leg's point: the Holtburg
@@ -137,12 +139,14 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     const region = new RegionDesc(new DatReader(portalDb.getFileData(0x13000000)!));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const table = (region as any).landDefs?.landHeightTable ?? (region as any).landHeightTable;
-    const bx = (lb >>> 24) & 0xff, by = (lb >>> 16) & 0xff;
-    const block = CellLandblock.read(new DatReader(cellDb.getFileData((lb | 0xffff) >>> 0)!));
     const t = new TerrainCollision();
-    t.setLandblock(bx, by, { heights: block.heights.map((h: number) => table[h]), blockX: bx, blockY: by });
     const w = new WaterMap();
-    w.setLandblock(bx, by, new LandblockMesh({ heights: block.heights, terrain: block.terrain }).cellCornerTerrainTypes);
+    for (const nb of [lb, ...(opts.neighbours ?? []).map((n) => (n & 0xffff0000) >>> 0)]) {
+      const bx = (nb >>> 24) & 0xff, by = (nb >>> 16) & 0xff;
+      const block = CellLandblock.read(new DatReader(cellDb.getFileData((nb | 0xffff) >>> 0)!));
+      t.setLandblock(bx, by, { heights: block.heights.map((h: number) => table[h]), blockX: bx, blockY: by });
+      w.setLandblock(bx, by, new LandblockMesh({ heights: block.heights, terrain: block.terrain }).cellCornerTerrainTypes);
+    }
     terrain = t as never; water = w;
   }
   const surfaceCellAt = (x: number, z: number, footY: number): number => col.findCellContaining(x, z, footY + col.lowerSphereHeight);

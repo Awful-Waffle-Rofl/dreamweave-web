@@ -101,7 +101,7 @@ function walkablePolys(cell: EnvCell, struct: CellStruct): FloorPoly[] {
  * geometry: the Holtburg archmage's tower climbs to its upper floor on Setup 0x020001B4 (2026-10-10).
  * `ok` is false when a file wasn't readable yet (a streamed set's miss).
  */
-function staticFloors(portalDat: DatDatabase, id: number, at: Frame): { polys: FloorPoly[]; ok: boolean } {
+function staticFloors(portalDat: DatDatabase, id: number, at: Frame, walls?: WallSeg[]): { polys: FloorPoly[]; ok: boolean } {
   const polys: FloorPoly[] = [];
   let ok = true;
   const addGfx = (gid: number, part: Frame | null): void => {
@@ -115,7 +115,11 @@ function staticFloors(portalDat: DatDatabase, id: number, at: Frame): { polys: F
       if (poly.vertexIndices.length < 3) continue;
       const pts = poly.vertexIndices.map((vi) => { const o = verts.get(vi)!.origin; return frameToParent(at, part ? frameToParent(part, o) : o); });
       const n = newell(pts);
-      if (n.z < FLOOR_Z) continue;
+      if (n.z < FLOOR_Z) {
+        const w = walls ? wallSeg(pts, n) : null;
+        if (w) walls!.push(w);
+        continue;
+      }
       polys.push({ pts, n, d: n.x * pts[0].x + n.y * pts[0].y + n.z * pts[0].z });
     }
   };
@@ -186,8 +190,32 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
   return best;
 }
 
+/** A steep polygon's footprint (landblock frame): a wall a body cannot pass, as a segment with its height span. */
+export interface WallSeg { x0: number; y0: number; x1: number; y1: number; zMin: number; zMax: number }
+
+/** A polygon more upright than this (|normal.z|) is not a floor, a roof or a ramp: a wall. */
+export const WALL_MAX_NZ = 0.5;
+
+/** The footprint of `pts` (unit normal `n`) as a wall, or null for a floor, a roof or a polygon with no width. */
+export function wallSeg(pts: Vec3[], n: Vec3): WallSeg | null {
+  const h = Math.hypot(n.x, n.y);
+  if (Math.abs(n.z) >= WALL_MAX_NZ || h < 0.5) return null;
+  const tx = -n.y / h, ty = n.x / h;
+  const cx = pts.reduce((t, q) => t + q.x, 0) / pts.length, cy = pts.reduce((t, q) => t + q.y, 0) / pts.length;
+  const ts = pts.map((q) => (q.x - cx) * tx + (q.y - cy) * ty);
+  const lo = Math.min(...ts), hi = Math.max(...ts);
+  if (hi - lo < 0.05) return null;
+  const zs = pts.map((q) => q.z);
+  return { x0: cx + tx * lo, y0: cy + ty * lo, x1: cx + tx * hi, y1: cy + ty * hi, zMin: Math.min(...zs), zMax: Math.max(...zs) };
+}
+
 export interface CellGraph {
   landblock: number;
+  /**
+   * The landblock's walls (the steep physics polygons of its cells that are no portal, and of its buildings' models): what stands between
+   * the landscape and an outside doorway (outdoorBlocked). Absent when none was read.
+   */
+  walls?: WallSeg[];
   /** Cell id (0xXXYYCCCC) → the doors of that cell. */
   doors: Map<number, CellDoor[]>;
   /** Cell id → the mean of its geometry's vertices (landblock frame): which side of a doorway is inside. */
@@ -203,6 +231,10 @@ export interface CellGraph {
    * it): whether a body standing on the landscape is already up there (CellDoor.grounded).
    */
   exitFloors?: Map<CellDoor, FloorPoly[]>;
+  /** Where those surfaces meet the terrain (their corners within a step of it): the foot of the ramp or stair a body walks up from the landscape. */
+  exitContacts?: Map<CellDoor, Vec3[]>;
+  /** The landblock's terrain heights (9 x 9, TerrainCollision.sampleHeight's input) when the region's height table was given: the walls' height band is measured from the ground. Plain data, so the graph survives a structured clone. */
+  terrain?: { heights: number[]; bx: number; by: number };
   /** Cell id → its walkable polygons (its own and its statics'), landblock frame: which cell a point stands in (floorsAt). */
   floors?: Map<number, FloorPoly[]>;
   /**
@@ -244,6 +276,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
   const doors = new Map<number, CellDoor[]>();
   const centers = new Map<number, Vec3>();
   const floors = new Map<number, FloorPoly[]>();
+  const walls: WallSeg[] = [];
   let complete = true;
   // The landblock's LandblockInfo says how many EnvCells it has (NumCells, numbered from 0x0100; any past them are
   // orphans). Without it, read on until the first gap. A streamed store answers a cell still in flight with null:
@@ -272,6 +305,13 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
         if (!r.ok) complete = false;
       }
       floors.set(id, fl);
+      const portalIds = new Set(cell.cellPortals.map((q) => q.polygonId));
+      for (const [pid, poly] of struct.physicsPolygons) {
+        if (portalIds.has(pid) || poly.vertexIndices.length < 3) continue;
+        const pts = poly.vertexIndices.map((vi) => frameToParent(cell.position, struct.vertexArray.vertices.get(vi)!.origin));
+        const w = wallSeg(pts, newell(pts));
+        if (w) walls.push(w);
+      }
     }
     if (struct) {
       let cx = 0, cy = 0, cz = 0, k = 0;
@@ -349,7 +389,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       for (const e of doors.get(d.b) ?? []) if (e.b === c && samePoint(e.at, d.at)) e.climb = true;
     }
   }
-  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, complete };
+  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, walls, complete };
   if (info && opts.landHeightTable) {
     const r = groundExits(graph, cellDat, portalDat, info, opts.landHeightTable);
     if (!r) graph.complete = false;
@@ -455,18 +495,25 @@ function groundExits(g: CellGraph, cellDat: DatDatabase, portalDat: DatDatabase,
   const heights = land.heights.map((h) => table[h]);
   const bx = (g.landblock >>> 24) & 0xFF, by = (g.landblock >>> 16) & 0xFF;
   const ground = (x: number, y: number): number => TerrainCollision.sampleHeight(heights, x, y, bx, by);
+  g.terrain = { heights, bx, by };
   const polys: FloorPoly[] = [];
   let ok = true;
-  for (const b of info.buildings) { const r = staticFloors(portalDat, b.modelId, b.frame); polys.push(...r.polys); ok &&= r.ok; }
+  g.walls ??= [];
+  for (const b of info.buildings) { const r = staticFloors(portalDat, b.modelId, b.frame, g.walls); polys.push(...r.polys); ok &&= r.ok; }
   for (const o of info.objects) { const r = staticFloors(portalDat, o.id, o.frame); polys.push(...r.polys); ok &&= r.ok; }
   const exitFloors = new Map<CellDoor, FloorPoly[]>();
+  const exitContacts = new Map<CellDoor, Vec3[]>();
   for (const list of g.doors.values()) for (const d of list) {
     const out = outsideSurfaces(d, g.centers?.get(d.a), polys, ground, step);
     if (!out) continue;
     d.grounded = out.grounded;
     exitFloors.set(d, out.floors);
+    const contacts: Vec3[] = [];
+    for (const f of out.floors) for (const q of f.pts) if (Math.abs(q.z - ground(q.x, q.y)) <= step) contacts.push(q);
+    if (contacts.length) exitContacts.set(d, contacts);
   }
   g.exitFloors = exitFloors;
+  g.exitContacts = exitContacts;
   return ok;
 }
 
@@ -559,6 +606,227 @@ function standsOutside(g: CellGraph, d: CellDoor, p: Vec3): boolean {
 }
 
 const dist = (p: Vec3, q: Vec3): number => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
+
+/** The body's span above its feet that a wall must reach into to stop it (m): a low kerb is stepped over, a lintel above head height is walked under. */
+export const WALL_BAND_LO_M = 0.4;
+export const WALL_BAND_HI_M = 1.4;
+/** A crossing this near the end of the line is the end's own wall (the doorway it ends at), not one in the way. */
+const WALL_END_SLACK_M = 0.15;
+
+/** The coarse walk-around check's grid (m), and the expansions it may spend: the planner's 4000 points at its 0.6 m grid are about this many at this one. */
+export const WALK_GRID_M = 2;
+export const WALK_BUDGET = 360;
+/** How far beyond the box of the two ends the coarse search may wander (m): the planner's own margin. */
+export const WALK_MARGIN_M = 12;
+/** The expansions one planning call (routeViaOutside) may spend on all its walk-around checks; past it the route is the old one, with no walls consulted. */
+export const VIA_WALK_BUDGET = 14000;
+/** The most room-to-room legs one chain tries (findRoute calls between two outside doorways); past it the best so far stands. */
+export const CHAIN_LEG_MAX = 160;
+/** A way in through the open doorways this many times longer than the way through those and the ones only the budget closed is not taken (the budget's own mistake). */
+export const DETOUR_RATIO = 3;
+/** The budget the check is repeated with for the doorways the normal one closed, as a multiple of WALK_BUDGET. */
+export const DETOUR_BUDGET_FACTOR = 8;
+/** A route this long over the straight line to the goal (m) is not worth a second look. */
+const DETOUR_FLOOR_M = 20;
+
+/** Counts, for tests and probes: walkFeasible's calls and the expansions it spent (all, and the last call's). */
+export const walkStats = { calls: 0, expanded: 0, last: 0 };
+
+/** A shared allowance a planning call spends its walk-around checks from; `over` says it ran out (the answers after that are not to be trusted or kept). */
+export interface WalkMeter { left: number; over: boolean; /** The kept answers this meter has been charged for already (a question asked twice in one planning call is paid once). */ paid?: Map<CellDoor, Set<string>> }
+export const newWalkMeter = (): WalkMeter => ({ left: VIA_WALK_BUDGET, over: false });
+
+const WALL_BUCKET_M = 8;
+const wallBuckets = new WeakMap<WallSeg[], Map<number, WallSeg[]>>();
+const bucketKey = (bx: number, by: number): number => (bx + 4096) * 8192 + (by + 4096);
+
+/** The walls bucketed on a WALL_BUCKET_M grid by their boxes, built once per walls list. */
+function wallIndex(walls: WallSeg[]): Map<number, WallSeg[]> {
+  let idx = wallBuckets.get(walls);
+  if (idx) return idx;
+  idx = new Map();
+  for (const w of walls) {
+    const x0 = Math.floor(Math.min(w.x0, w.x1) / WALL_BUCKET_M), x1 = Math.floor(Math.max(w.x0, w.x1) / WALL_BUCKET_M);
+    const y0 = Math.floor(Math.min(w.y0, w.y1) / WALL_BUCKET_M), y1 = Math.floor(Math.max(w.y0, w.y1) / WALL_BUCKET_M);
+    for (let bx = x0; bx <= x1; bx++) for (let by = y0; by <= y1; by++) {
+      const k = bucketKey(bx, by);
+      const list = idx.get(k);
+      if (list) list.push(w); else idx.set(k, [w]);
+    }
+  }
+  wallBuckets.set(walls, idx);
+  return idx;
+}
+
+/** Calls `visit` on the walls whose buckets the box touches (a wall may come more than once); stops, and says so, when it returns true. */
+function anyWallIn(walls: WallSeg[], minX: number, minY: number, maxX: number, maxY: number, visit: (w: WallSeg) => boolean): boolean {
+  const idx = wallIndex(walls);
+  const x1 = Math.floor(maxX / WALL_BUCKET_M), y1 = Math.floor(maxY / WALL_BUCKET_M);
+  for (let bx = Math.floor(minX / WALL_BUCKET_M); bx <= x1; bx++) for (let by = Math.floor(minY / WALL_BUCKET_M); by <= y1; by++) {
+    const list = idx.get(bucketKey(bx, by));
+    if (list) for (const w of list) if (visit(w)) return true;
+  }
+  return false;
+}
+
+/**
+ * The height the body's span is measured from at a place on the way from `a` to `b` (feet): the terrain there plus how far above it the lower end
+ * stands (a body on a foundation walks on at that height over a hillside; one on the ground, to a terrace doorstep up the stair, walks the ground:
+ * the raised end does not lift the line). Without terrain in the graph, the lower end's own height.
+ */
+function bandRef(g: CellGraph, a: Vec3, b: Vec3): (x: number, y: number) => number {
+  const t = g.terrain;
+  if (!t) { const z = Math.min(a.z, b.z); return () => z; }
+  const ground = (x: number, y: number): number => TerrainCollision.sampleHeight(t.heights, x, y, t.bx, t.by);
+  // An end off the landblock (a drop in the next block over) would sample the edge's height, not its own: its offset is not read.
+  const inBlock = (p: Vec3): boolean => p.x >= 0 && p.x <= 192 && p.y >= 0 && p.y <= 192;
+  // An end off the block counts as standing on the ground (offset 0): dropping it from the minimum would let a raised doorstep at the other end lift the band over every ground wall.
+  const offs = [a, b].filter(inBlock).map((p) => p.z - ground(p.x, p.y));
+  const off = offs.length < 2 ? Math.min(0, ...offs) : Math.min(...offs);
+  return (x, y) => ground(x, y) + off;
+}
+
+/** Whether a wall's height span reaches into the body's span at that reference height. */
+const inBand = (w: WallSeg, ref: number): boolean => w.zMax > ref + WALL_BAND_LO_M && w.zMin < ref + WALL_BAND_HI_M;
+
+/**
+ * Whether the segment (x0,y0)-(x1,y1), a body's step, crosses a wall whose span reaches into the body's span there. `tMax` ends the part of the
+ * line that counts (1 = all of it).
+ */
+function stepHitsWall(walls: WallSeg[], ref: (x: number, y: number) => number, x0: number, y0: number, x1: number, y1: number, tMax: number): boolean {
+  const dx = x1 - x0, dy = y1 - y0;
+  return anyWallIn(walls, Math.min(x0, x1) - 0.01, Math.min(y0, y1) - 0.01, Math.max(x0, x1) + 0.01, Math.max(y0, y1) + 0.01, (w) => {
+    const ex = w.x1 - w.x0, ey = w.y1 - w.y0;
+    const den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-9) return false;
+    const t = ((w.x0 - x0) * ey - (w.y0 - y0) * ex) / den;
+    const u = ((w.x0 - x0) * dy - (w.y0 - y0) * dx) / den;
+    if (t <= 0 || t >= tMax || u < 0 || u > 1) return false;
+    return inBand(w, ref(x0 + t * dx, y0 + t * dy));
+  });
+}
+
+/**
+ * Whether the planner can find the way over the landscape from `a` to `b` (CellGraph.walls across the way): a coarse A* (WALK_GRID_M, 8 neighbours, the
+ * same Euclidean distance to the goal as the planner's) within `budget` expansions (WALK_BUDGET: the number the planner's own 4000-point cap comes to
+ * on this grid). A wall with a way round its end is found at once; a long wall with one gate in it floods the basin in front of it, as the planner
+ * does (run 10's castle). No wall in the box of the two ends and the planner's margin: yes, without a search. `meter` is spent from, and says when it
+ * ran out (the answer is then "yes", for the caller to discard).
+ */
+export function walkFeasible(g: CellGraph, a: Vec3, b: Vec3, opts: { budget?: number; meter?: WalkMeter } = {}): boolean {
+  walkStats.calls++;
+  walkStats.last = 0;
+  const walls = g.walls;
+  if (!walls?.length) return true;
+  const budget = opts.budget ?? WALK_BUDGET, meter = opts.meter;
+  if (meter?.over) return true;
+  const ref = bandRef(g, a, b);
+  const minX = Math.min(a.x, b.x) - WALK_MARGIN_M, maxX = Math.max(a.x, b.x) + WALK_MARGIN_M, minY = Math.min(a.y, b.y) - WALK_MARGIN_M, maxY = Math.max(a.y, b.y) + WALK_MARGIN_M;
+  if (!anyWallIn(walls, minX, minY, maxX, maxY, (w) => inBand(w, ref((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2)) || inBand(w, ref(w.x0, w.y0)) || inBand(w, ref(w.x1, w.y1)))) return true;
+  const key = (i: number, j: number): number => (i + 4096) * 8192 + (j + 4096);
+  const h = (i: number, j: number): number => Math.hypot(a.x + i * WALK_GRID_M - b.x, a.y + j * WALK_GRID_M - b.y);
+  const best = new Map<number, number>([[key(0, 0), 0]]);
+  const open: Array<{ i: number; j: number; g: number; f: number }> = [{ i: 0, j: 0, g: 0, f: h(0, 0) }];
+  const closed = new Set<number>();
+  let expanded = 0;
+  const done = (answer: boolean): boolean => { walkStats.expanded += expanded; walkStats.last = expanded; if (meter) meter.left -= expanded; return answer; };
+  while (open.length) {
+    let k = 0;
+    for (let n = 1; n < open.length; n++) if (open[n].f < open[k].f) k = n;
+    const c = open.splice(k, 1)[0];
+    const ck = key(c.i, c.j);
+    if (closed.has(ck)) continue;
+    closed.add(ck);
+    const cx = a.x + c.i * WALK_GRID_M, cy = a.y + c.j * WALK_GRID_M;
+    if (h(c.i, c.j) <= WALK_GRID_M * 1.25 && !stepHitsWall(walls, ref, cx, cy, b.x, b.y, 1)) return done(true);
+    if (++expanded > budget) return done(false);
+    if (meter && meter.left - expanded < 0) { meter.over = true; return done(true); }
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      if (!di && !dj) continue;
+      const ni = c.i + di, nj = c.j + dj, x1 = a.x + ni * WALK_GRID_M, y1 = a.y + nj * WALK_GRID_M;
+      if (x1 < minX || x1 > maxX || y1 < minY || y1 > maxY) continue;
+      const nk = key(ni, nj);
+      if (closed.has(nk)) continue;
+      const ng = c.g + Math.hypot(di, dj) * WALK_GRID_M;
+      if (ng >= (best.get(nk) ?? Infinity)) continue;
+      if (stepHitsWall(walls, ref, cx, cy, x1, y1, 1)) continue;
+      best.set(nk, ng);
+      open.push({ i: ni, j: nj, g: ng, f: ng + h(ni, nj) });
+    }
+  }
+  return done(false);
+}
+
+/** The answers doorwayOpenFrom has given, per graph (and walls list) and doorway, by where the start was to the nearest MEMO_START_M. */
+const doorMemo = new WeakMap<CellGraph, { walls: WallSeg[] | undefined; byDoor: Map<CellDoor, Map<string, { open: boolean; cost: number }>>; n: number }>();
+export const MEMO_START_M = 4;
+export const MEMO_MAX = 4096;
+
+/**
+ * Whether a body on the landscape at `from` can walk to outside doorway `e` (walkFeasible): to its doorstep when that is on the terrain, else
+ * (a doorway up a ramp or stair, a terrace) to the nearest few places its surfaces meet the terrain, the foot of the way up. A doorway whose
+ * surfaces are known but meet the terrain nowhere it can reach (a courtyard's stair behind the front wall) is not. Answers are kept per graph
+ * for starts in the same MEMO_START_M square (and 2 m of height), up to MEMO_MAX of them; with a `budget` or `meter` of its own they are not kept.
+ */
+export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { budget?: number; meter?: WalkMeter } = {}): boolean {
+  if (!g.walls?.length) return true;
+  // Not kept with a budget of its own, nor with a tall wall within a square's reach of the start: there the two sides of a wall are one square.
+  const keep = opts.budget === undefined && !wallNear(g.walls, from, MEMO_START_M);
+  let memo = doorMemo.get(g);
+  if (!memo || memo.walls !== g.walls) { memo = { walls: g.walls, byDoor: new Map(), n: 0 }; doorMemo.set(g, memo); }
+  const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}`;
+  if (keep) {
+    const hit = memo.byDoor.get(e)?.get(k);
+    if (hit) {
+      // A kept answer costs the planning call what it cost when it was worked out, so a call that repeats an earlier one meets the same ceiling.
+      const m = opts.meter;
+      if (m && !m.over && !paidFor(m, e, k)) { m.left -= hit.cost; if (m.left < 0) m.over = true; }
+      return hit.open;
+    }
+  }
+  const step = doorstep(g, e);
+  const feet = g.exitFloors?.get(e)?.length ? g.exitContacts?.get(e) : undefined;
+  const o = { budget: opts.budget, meter: opts.meter };
+  const spent = walkStats.expanded;
+  const answer = !feet?.length
+    ? walkFeasible(g, from, step, o)
+    : [...feet].sort((p, q) => Math.hypot(p.x - from.x, p.y - from.y) - Math.hypot(q.x - from.x, q.y - from.y)).slice(0, 3).some((c) => walkFeasible(g, from, c, o));
+  if (keep && !opts.meter?.over) {
+    if (memo.n >= MEMO_MAX) { memo.byDoor.clear(); memo.n = 0; }
+    let per = memo.byDoor.get(e);
+    if (!per) { per = new Map(); memo.byDoor.set(e, per); }
+    per.set(k, { open: answer, cost: walkStats.expanded - spent });
+    memo.n++;
+    if (opts.meter) paidFor(opts.meter, e, k); // worked out in this call: already paid for
+  }
+  return answer;
+}
+
+/** Marks a kept answer as paid for by this meter; true if it already was. */
+function paidFor(m: WalkMeter, e: CellDoor, k: string): boolean {
+  const per = (m.paid ??= new Map()).get(e) ?? new Set<string>();
+  m.paid.set(e, per);
+  if (per.has(k)) return true;
+  per.add(k);
+  return false;
+}
+
+/** Whether a wall that reaches into the body's span at `p` (feet) has its box within `r` of it. */
+function wallNear(walls: WallSeg[], p: Vec3, r: number): boolean {
+  return anyWallIn(walls, p.x - r, p.y - r, p.x + r, p.y + r, (w) =>
+    w.zMax > p.z + WALL_BAND_LO_M && w.zMin < p.z + WALL_BAND_HI_M
+    && Math.max(w.x0, w.x1) >= p.x - r && Math.min(w.x0, w.x1) <= p.x + r && Math.max(w.y0, w.y1) >= p.y - r && Math.min(w.y0, w.y1) <= p.y + r);
+}
+
+/**
+ * Whether the straight line from `a` to `b` (a walk across the landscape) is stopped by one of the landblock's walls (CellGraph.walls): a segment
+ * crossing it whose height span reaches into the body's span (WALL_BAND_LO_M..WALL_BAND_HI_M above the local ground, bandRef).
+ */
+export function outdoorBlocked(g: CellGraph, a: Vec3, b: Vec3): boolean {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < 1e-6 || !g.walls?.length) return false;
+  return stepHitsWall(g.walls, bandRef(g, a, b), a.x, a.y, b.x, b.y, 1 - WALL_END_SLACK_M / len);
+}
 
 /**
  * A route point: a doorway's centroid (`floor` when it is a horizontal portal, |normal.z| > 0.7) or the target.
@@ -1330,15 +1598,16 @@ export function findRouteViaOutside(g: CellGraph, fromCell: number, from: Vec3, 
   // A goal behind a counter (a shopkeeper in his booth): no body walks to it; the route goes to where a player stands
   // to deal with it, across the counter. The route used to climb through the counter as "any opening beats none"
   // and the walk stood at it for 45 s (Renald the Elder, behind Holtburg's street window 0xA9B4014F, 2026-10-12).
-  let r = isInterior(toCell) && !opts.bodyOnly ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }) : null;
+  const meter = newWalkMeter(); // one allowance for all the passes below
+  let r = isInterior(toCell) && !opts.bodyOnly ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }, meter) : null;
   if (!r && isInterior(toCell)) {
     const spot = counterSpot(g, toCell, to);
     if (spot) {
-      const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true });
+      const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true }, meter);
       if (there) r = [...there.slice(0, -1), { ...spot.at, across: true }];
     }
   }
-  r ??= routeViaOutside(g, fromCell, from, toCell, to, opts);
+  r ??= routeViaOutside(g, fromCell, from, toCell, to, opts, meter);
   return r && r.filter((p, i) => i === 0 || !samePoint(p, r![i - 1]));
 }
 
@@ -1437,7 +1706,7 @@ function perchExits(g: CellGraph, p: Vec3, closed: Vec3[] | undefined): CellDoor
  */
 export const PERCH_EXITS_MAX = 2;
 
-function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, opts: RouteOptions): RoutePoint[] | null {
+function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: number, to: Vec3, opts: RouteOptions, meter: WalkMeter = newWalkMeter()): RoutePoint[] | null {
   const fromIn = isInterior(fromCell), toIn = isInterior(toCell);
   // An outdoor end on a balcony (a building's upper outdoor surface, reached only through its upper doorways): the
   // Master Scrivener of War Magic stands on the 0x49B6 scriveners' balcony at z 243, outdoor cell 0x49B60006 (ACE
@@ -1455,13 +1724,13 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
     if (toPerch.length) {
       // To a doorway onto the goal's balcony (from the landscape, a room of any building, or another balcony), and out.
       for (const b of toPerch.slice(0, PERCH_EXITS_MAX)) {
-        const into = routeViaOutside(g, fromCell, from, b.a, withFeet(b, b.at), opts);
+        const into = routeViaOutside(g, fromCell, from, b.a, withFeet(b, b.at), opts, meter);
         if (into) consider([...into, doorstep(g, b), to]);
       }
     } else {
       // Off a balcony: to its doorway's step, in, then on as from that room.
       for (const b of fromPerch.slice(0, PERCH_EXITS_MAX)) {
-        const out = routeViaOutside(g, b.a, b.at, toCell, to, opts);
+        const out = routeViaOutside(g, b.a, b.at, toCell, to, opts, meter);
         if (out) consider([doorstep(g, b), withFeet(b, b.at), ...out]);
       }
     }
@@ -1485,9 +1754,100 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
   const preferred = exits.filter((e) => reachable(e, outdoorEnd));
   // Next, a slightly low opening whose sill is on the ground (LOW_DOOR_MIN_M), before a doorway no walk reaches.
   const low = doors.length ? all.filter((e) => lowDoorway(e) && (e.grounded === true || (outdoorEnd !== null && standsOutside(g, e, outdoorEnd)))) : [];
-  return (preferred.length ? bestViaExits(g, fromCell, from, toCell, to, preferred, opts) : null)
-    ?? (low.length ? bestViaExits(g, fromCell, from, toCell, to, low, opts) : null)
-    ?? (preferred.length < exits.length ? bestViaExits(g, fromCell, from, toCell, to, exits, opts) : null);
+  // The doorways the landscape end walks to in a straight line with no wall across it come first: the shortest way through the building's
+  // doorways, by their distances, picked the one nearest the goal inside a courtyard that the landscape end cannot reach from where it stands
+  // (run 10's castle: a doorway of the baron's room, behind the front wall, over the gate the walk had to go in by).
+  // None of those has an inside way to the goal (the gate house's passage opens on a courtyard, whose stair climbs to the goal's own doorway):
+  // in by an open doorway, through the building to another doorway on the outside, and across the outside to the one the goal's rooms open from.
+  // One allowance for all of this call's walk-around checks: past it the walls are no longer consulted and the route is the old one.
+  const via = (list: CellDoor[]): RoutePoint[] | null => {
+    const open = outdoorEnd ? list.filter((e) => doorwayOpenFrom(g, e, outdoorEnd, { meter })) : list;
+    if (meter.over) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
+    const walled = outdoorEnd !== null && open.length < list.length;
+    const r = (walled && open.length ? bestViaExits(g, fromCell, from, toCell, to, open, opts) : null)
+      ?? (walled && open.length && !fromIn && toIn ? bestViaChain(g, from, toCell, to, open, list, opts, meter) : null);
+    if (!r) return bestViaExits(g, fromCell, from, toCell, to, list, opts);
+    // A way in much longer than one through the doorways the budget alone closed (open on a larger one) is the budget's mistake: take that one.
+    const straight = Math.hypot(to.x - from.x, to.y - from.y);
+    const len = routeLength(from, r);
+    if (len > DETOUR_RATIO * Math.max(straight, DETOUR_FLOOR_M)) {
+      const slow = meter.over ? [] : list.filter((e) => !open.includes(e) && doorwayOpenFrom(g, e, outdoorEnd!, { budget: WALK_BUDGET * DETOUR_BUDGET_FACTOR, meter }));
+      if (slow.length && !meter.over) {
+        const alt = bestViaExits(g, fromCell, from, toCell, to, [...open, ...slow], opts);
+        if (alt && len > DETOUR_RATIO * routeLength(from, alt)) return alt;
+      }
+    }
+    return r;
+  };
+  return (preferred.length ? via(preferred) : null)
+    ?? (low.length ? via(low) : null)
+    ?? (preferred.length < exits.length ? via(exits) : null);
+}
+
+/** The length of the route from `start` through its points. */
+const routeLength = (start: Vec3, pts: RoutePoint[]): number => pts.reduce((t, p, i) => t + dist(i ? pts[i - 1] : start, p), 0);
+
+/** Whether two outside doorways open onto different sides of the building (their doorsteps lie in opposing directions from them): a gate house's two arches, not two doors beside each other. */
+export function doorwaysFaceApart(g: CellGraph, a: CellDoor, b: CellDoor): boolean {
+  const sa = doorstep(g, a), sb = doorstep(g, b);
+  return (sa.x - a.at.x) * (sb.x - b.at.x) + (sa.y - a.at.y) * (sb.y - b.at.y) < 0;
+}
+
+/**
+ * The most outside doorways a route through a building chains (doorways a landscape body can walk to first: the nearest this many).
+ */
+export const CHAIN_FIRST_MAX = 4;
+
+/**
+ * From the landscape into a building whose goal rooms have no inside way from the doorways the landscape reaches: in through an open doorway
+ * `e1` (no wall across the line to its doorstep), through the rooms to another outside doorway `e2` (a courtyard, a roof), across the outside
+ * to a doorway `e3` the goal's rooms open from, and in. The shortest over the combinations; each hop's route points are the same as a single
+ * doorway's (its doorstep, then the doorway's own point with its plane), so the walk passes, opens and draws them alike. Null with no chain.
+ */
+function bestViaChain(g: CellGraph, from: Vec3, toCell: number, to: Vec3, open: CellDoor[], all: CellDoor[], opts: RouteOptions, meter: WalkMeter): RoutePoint[] | null {
+  const length = (start: Vec3, pts: RoutePoint[]): number => pts.reduce((t, p, i) => t + dist(i ? pts[i - 1] : start, p), 0);
+  const enter = new Map<CellDoor, RoutePoint[] | null>();
+  const intoGoal = (e: CellDoor): RoutePoint[] | null => {
+    if (!enter.has(e)) enter.set(e, findRoute(g, e.a, e.at, toCell, to, [], opts));
+    return enter.get(e)!;
+  };
+  const finals = all.filter((e) => intoGoal(e));
+  if (!finals.length) return null;
+  let best: RoutePoint[] | null = null, bestLen = Infinity;
+  const firsts = [...open].sort((a, b) => dist(a.at, from) - dist(b.at, from)).slice(0, CHAIN_FIRST_MAX);
+  let legs = 0;
+  const reach = new Map<CellDoor, Map<CellDoor, boolean>>();
+  for (const e1 of firsts) {
+    const s1 = doorstep(g, e1);
+    for (const e2 of all) {
+      if (e2 === e1) continue; // out by the doorway it came in by is no way on
+      // Out by another doorway of the entry cell is: a gate house of one cell, an archway through it, has one on each side.
+      if (e2.a === e1.a && !doorwaysFaceApart(g, e1, e2)) continue;
+      if (++legs > CHAIN_LEG_MAX) return best;
+      const leg = findRoute(g, e1.a, e1.at, e2.a, withFeet(e2, e2.at), [], opts);
+      if (!leg) continue;
+      const s2 = doorstep(g, e2);
+      for (const e3 of finals) {
+        if (e3 === e1 || e3.a === e2.a) continue;
+        const s3 = doorstep(g, e3);
+        // The outside walk from the one to the other: to the doorstep, or, up a ramp or stair, to where its surfaces meet the terrain. Asked once per pair.
+        if (meter.over) return best;
+        let seen = reach.get(e2);
+        if (!seen) reach.set(e2, seen = new Map());
+        let reached = seen.get(e3);
+        if (reached === undefined) {
+          reached = doorwayOpenFrom(g, e3, s2, { meter });
+          if (meter.over) return best; // the ceiling: the best route so far stands
+          seen.set(e3, reached);
+        }
+        if (!reached) continue;
+        const route = [doorstep(g, e1), withFeet(e1, e1.at), ...leg, s2, s3, withFeet(e3, e3.at), ...intoGoal(e3)!];
+        const len = length(from, route);
+        if (len < bestLen) { bestLen = len; best = route; }
+      }
+    }
+  }
+  return best;
 }
 
 /** The shortest route through one of `exits` (out of one building and into another through two of them). */
