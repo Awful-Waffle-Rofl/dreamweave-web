@@ -171,6 +171,18 @@ describe('loadVectorFaces', () => {
     for (const name of BUNDLED_FACE_FAMILIES) expect(asked.some((s) => s.includes(`'${name}'`))).toBe(true);
   });
 
+  describe('a load that settles at once', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('leaves no pending timeout behind', async () => {
+      vi.useFakeTimers();
+      const doc: Document = (await loadDomWindow()).document;
+      Object.defineProperty(doc, 'fonts', { configurable: true, value: { load: () => Promise.resolve() } });
+      await loadVectorFaces(doc);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   describe('a load that never settles', () => {
     afterEach(() => { vi.useRealTimers(); });
 
