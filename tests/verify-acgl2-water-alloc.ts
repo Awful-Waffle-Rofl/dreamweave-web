@@ -5,7 +5,6 @@
  * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (the V4 probe was misled that way, see
  * tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and warms the path up first.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { Acgl2, type FrameInput } from '../packages/acgl2/src/index.js';
 import { idOf } from '../packages/acgl2/src/water/WaterField.js';
@@ -13,6 +12,7 @@ import { createWaterRecord } from '../packages/world-geom/src/records/water.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
 
@@ -51,16 +51,13 @@ describe('the Enhanced water allocates nothing per frame at steady state', () =>
       expect(r.a.waterStats!.unitsLastFrame).toBe(0);
       expect(r.a.waterStats!.rowsUploadedLastFrame).toBe(0);
 
-      // A scavenge inside the loop makes the delta negative: measure again, up to 6 times.
-      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-      const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; } return d; };
-      const delta = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
-      let keep: unknown = null;
-      const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
-      void keep;
-      expect(delta).toBeGreaterThanOrEqual(0);
-      expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB
-      expect(control).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
+      // allocProbe, not a hand-rolled young-generation delta: it discards any window a GC ran inside (a scavenge in the control window read 25904 B instead of ~1 MB in CI run 50777044378), subtracts
+      // the empty-body noise, and the positive control runs through the same machinery.
+      const steady = allocPerFrame(once, { frames: 2000, warmup: 20_000 });
+      expect(steady.bytesPerFrame, describeAlloc(steady)).toBeGreaterThan(-1);
+      expect(steady.bytesPerFrame, describeAlloc(steady)).toBeLessThan(5); // one 16-byte allocation per frame would read 16
+      const ctl = positiveControl();
+      expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // the probe sees allocation
       expect(r.a.waterDrawing).toBe(true); // still drawing at the end: the loop did not turn the water off
     } finally {
       r.fake.setQuiet(false);
