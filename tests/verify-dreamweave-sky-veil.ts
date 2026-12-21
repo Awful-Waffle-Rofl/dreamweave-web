@@ -13,6 +13,9 @@ import { installEnhancedGraphics, GFX_FEATURES, GFX_DEBUG_TOOLS, type GfxDebugTo
 import { NO_EFFECTS, type GfxController, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
+import { installClearNights } from '../packages/renderer/src/dreamweave/gfx/sky/clearNights.js';
+import { installHorizon } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
+import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 /** The dropped bloom pass's threshold (docs/acgl2-dropped-enhanced.md section 1): the Veil stars stay under it. */

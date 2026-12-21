@@ -33,7 +33,7 @@ import type { MeshArena, MeshGeometryInput, MeshRec, SurfaceBinding } from '../g
 import type { TextureArrays, LayerHandle } from '../gl/TextureArrays.js';
 import { SURFACE_FLAG_ADDITIVE, type SurfaceRecords, type SurfaceRecord } from '../gl/DataTextures.js';
 import { buildPickGeometry, type PickGeometry } from './Pick.js';
-import { MISS_GIVE_UP_MS, datMissEpoch, isPending, missNow, noDatMissSince, readStruct, structuralMisses } from './MissGate.js';
+import { MISS_GIVE_UP_MS, datMissEpoch, isPending, missNow, noDatMissSince, readStruct, residentNow, structuralMisses } from './MissGate.js';
 import { DETAIL_FADE_SLOT_MASK } from './DetailFade.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, alphaPipelineFor } from '../draw/Pipelines.js';
 import { SURF_NO_CAST, hasCutoutTexels, isTranslucentOnlyType, partCasterBits, surfaceCasterClass } from './PartCaster.js';
@@ -154,7 +154,9 @@ export interface ObjectRec {
 /** A surface's slot, with the texture layer it holds a reference on (released when the last mesh using the slot goes). */
 type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; imageId: string; baseImageId: string; degraded: boolean; triedAt: number; surf: Surface | null;
   /** `missNow()` when the texture first read as "not yet" (streaming), or -1: the binding draws its flat colour until the file arrives (`retryOnArrival`). */
-  awaitSince: number };
+  awaitSince: number;
+  /** The layer is the highres level's image (Environment Texture Detail "Very High"): its image id ends in `:h`. */
+  hi: boolean };
 
 /**
  * `acquire` outcome: a layer, REFUSED (the texture decoded but the arrays are full: retry once a layer is freed) or null (undecodable: final). `id` is set
@@ -162,6 +164,9 @@ type Binding = SurfaceBinding & { pipeline: number; key: number; refs: number; i
  */
 type Acquired = { h: LayerHandle; paletted: boolean; cutouts: boolean; id?: string } | typeof REFUSED | null;
 const REFUSED = Symbol('refused');
+/** `tryHiRes` outcome: the surface has a highres level that cannot be held yet. */
+const HI_PENDING = Symbol('hi-pending');
+const HI_NONE = -1, HI_WAIT = -2;
 
 /**
  * Halvings a surface's image may take, one at a time, when the arrays have no room for it at full size (`ModelLib.acquire`'s `shrink`): 512x512 can come down
@@ -178,9 +183,14 @@ export interface OverrideBinding {
   /** `surfaceId * 2 + clamp` of the surface, then `|` and the image id: one binding per (surface, wrap, resolved image). */
   readonly key: string;
   readonly slot: number;
-  readonly bucket: number;
+  /** The layer's bucket. Changes when the binding moves between the portal and the highres level (`ModelLib.stepLevel`): `ModelLib.overrideEpoch` counts such moves and `AppearanceLib.refreshLevels` rewrites the remaps that copied it. */
+  bucket: number;
   /** The image id the layer is held under (what `releaseImage` gives back). */
-  readonly imageId: string;
+  imageId: string;
+  /** The layer is the highres level's image (its id ends in `:h`). */
+  hi: boolean;
+  /** What the binding was decoded from, kept so it can change level: absent for a baked image (the sky's discs). */
+  src?: { s: Surface; textureId: number; paletteId: number | undefined; paletteColors: number[] | undefined; isClip: boolean; clamp: boolean; baseId: string };
   /** The composite palette the layer was decoded with (a private copy; undefined for a palette-file image): a key hit is confirmed against it. */
   readonly palette: number[] | undefined;
   refs: number;
@@ -388,15 +398,20 @@ export class ModelLib {
     let paletted = false;
     let degraded = false;
     let cutouts = true; // unknown or unreadable counts as having cut-out texels (as the host's textureHasCutouts)
+    let hi = false;
+    let hiWant = false;
     let type = s ? s.type : 0;
     if (s) {
       const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
       const hasTexture = (s.type & SurfaceType.Base1Image) !== 0 || isClip;
       if (hasTexture && s.origTextureId) {
         const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
-        const seen = datMissEpoch();
-        const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
-        if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
+        const hr = this.tryHiRes(s, clamp, isClip);
+        hiWant = hr === HI_PENDING;
+        const seen = datMissEpoch(); // after the highres try: its "not yet" read says nothing about the portal level's decode below
+        const r = hr !== null && hr !== HI_PENDING ? null : this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+        if (hr !== null && hr !== HI_PENDING) { layer = hr.r.h; imageId = hr.id; baseImageId = id; paletted = hr.r.paletted; cutouts = hr.r.cutouts; hi = true; } // the highres level (Very High)
+        else if (r === REFUSED) degraded = true; // decoded, but the arrays are full even for a shrunk copy: retried once a layer is freed
         else if (r) { layer = r.h; imageId = r.id ?? id; baseImageId = id; paletted = r.paletted; cutouts = r.cutouts; degraded = r.id !== undefined; } // a shrunk copy is retried at full size too
         else if (!noDatMissSince(seen)) { degraded = true; awaitSince = this.startWaiting(); baseImageId = id; } // not decodable YET (streaming): the flat colour until the file arrives (`retryOnArrival`); a file the dat lacks falls to the colour for good
       }
@@ -425,9 +440,10 @@ export class ModelLib {
     delete this.slotBucket[slot];
     const pipeline = list === 'opaque' ? PIPE_MESH_OPAQUE : list === 'clip' ? PIPE_MESH_CLIP : st.blend ? alphaPipelineFor(st.src, st.dst) : PIPE_MESH_ALPHA;
     this.slotPipeline[slot] = pipeline;
-    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s, awaitSince };
+    const b: Binding = { slot, list, pipeline, key, refs: 0, imageId, baseImageId: baseImageId || imageId, degraded, triedAt: this.textures.layersFreed, surf: s, awaitSince, hi };
     this.surfaceBindings.set(key, b);
     this.bindingBySlot.set(slot, b);
+    if (hiWant) this.hiWanted.add(b);
     return b;
   }
 
@@ -528,6 +544,13 @@ export class ModelLib {
       const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
       // A binding drawing a flat colour may now take a shrunk copy; one already on a shrunk copy only moves when the full image fits (a shrunk-for-shrunk swap would churn layers).
       const flat = b.imageId.startsWith('c:');
+      const hr = this.tryHiRes(s, clamp, isClip); // Very High: the highres level first, the portal level below when it is not here yet or does not fit
+      if (hr !== null && hr !== HI_PENDING) {
+        if (waiting) { b.awaitSince = -1; this.awaiting--; }
+        this.rebind(b, s, hr.r, hr.id, id, true);
+        upgraded++;
+        continue;
+      }
       const seen = datMissEpoch();
       const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, flat, isTranslucentOnlyType(s.type), isClipCutout(s.type));
       if (r === REFUSED) continue; // still full: tried again after the next layer is freed
@@ -536,21 +559,256 @@ export class ModelLib {
         b.degraded = false; if (waiting) { b.awaitSince = -1; this.awaiting--; } continue; // undecodable: final, never retried
       }
       if (waiting) { b.awaitSince = -1; this.awaiting--; }
-      const old = b.imageId;
-      b.imageId = r.id ?? id; b.baseImageId = id; b.degraded = r.id !== undefined;
-      this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
-      this.setSlotCaster(b.slot, s, s.type, r.cutouts);
-      delete this.slotBucket[b.slot];
-      for (const m of this.meshes) {
-        if (m.dead) continue;
-        for (let row = m.batchStart; row < m.batchEnd; row++) if (this.batches.slot[row] === b.slot) this.batches.bucket[row] = r.h.bucket;
-      }
-      this.releaseImage(old);
+      if (hr === HI_PENDING) this.hiWanted.add(b);
+      this.rebind(b, s, r, r.id ?? id, id, false, r.id !== undefined);
       upgraded++;
     }
     this.pressure = keep;
     this.reclaim = keepReclaim;
     return upgraded;
+  }
+
+  /**
+   * Point binding `b` at another image: its surface record and the batch rows that name its slot are rewritten in place (the meshes already name the slot), and the old
+   * image's layer is given back. `base` is the level-free id (`overrideFor` compares against it), `hi` whether the image is the highres level's.
+   */
+  private rebind(b: Binding, s: Surface, r: { h: LayerHandle; paletted: boolean; cutouts: boolean }, imageId: string, base: string, hi: boolean, degraded = false): void {
+    const old = b.imageId;
+    b.imageId = imageId; b.baseImageId = base; b.degraded = degraded; b.hi = hi;
+    if (hi) this.hiWanted.delete(b);
+    this.surfaces.set(b.slot, this.recordFor(s, s.type, r.h, r.paletted));
+    this.setSlotCaster(b.slot, s, s.type, r.cutouts);
+    delete this.slotBucket[b.slot];
+    for (const m of this.meshes) {
+      if (m.dead) continue;
+      for (let row = m.batchStart; row < m.batchEnd; row++) if (this.batches.slot[row] === b.slot) this.batches.bucket[row] = r.h.bucket;
+    }
+    this.releaseImage(old);
+  }
+
+  // ------------------------------------------------------------------------------------------------ the highres level (Very High)
+
+  /** Environment Texture Detail "Very High" with the HiFi dat mounted: a textured surface draws its texture's highres level (client_highres.dat), as the three client at fdf0e334 did. */
+  private hiOn = false;
+  /** Bindings drawing the portal level though the highres level is wanted: its file is not here yet (streaming), or the arrays have no room. Retried on an arrival and when a layer is freed. */
+  private readonly hiWanted = new Set<Binding>();
+  private hiTriedAt = -1;
+  /** Bindings still to be re-levelled after the level changed, drained a few at a time by `stepLevel`. */
+  private levelQueue: Binding[] = [];
+  private levelAt = 0;
+  /** Level-0 leaves already asked of the store (a read queues the fetch; a second ask is never needed: the arrival signal retries). */
+  private readonly hiAsked = new Set<number>();
+  /** Override bindings drawing the portal level though the highres level is wanted (leaf not here yet / no room). */
+  private readonly hiWantedOv = new Set<OverrideBinding>();
+  private ovQueue: OverrideBinding[] = [];
+  private ovAt = 0;
+  private ovEpoch = 0;
+  /** Moves of an override binding between levels so far (never decreases): the remaps that copied its bucket are stale when this changes. */
+  get overrideEpoch(): number { return this.ovEpoch; }
+  private readonly hiToAsk = new Map<number, { getFileData(id: number): ArrayBuffer | null }>();
+  /** Bindings still on the highres layer though the portal level is wanted again (the switch back was refused: no room for the portal layer). Retried when a layer is freed. */
+  private readonly loWanted = new Set<Binding>();
+  private readonly loWantedOv = new Set<OverrideBinding>();
+  /** An override binding's move is due (its leaf arrived, or a layer was freed). Overrides only ever move inside `stepLevel`, which `Acgl2.beginFrame` follows with `AppearanceLib.refreshLevels`: a remap never keeps a bucket its binding has left, for any draw. */
+  private ovRetryDue = false;
+
+  /** Whether the highres level is being drawn. */
+  get highRes(): boolean { return this.hiOn; }
+
+  /**
+   * The Very High switch. `db` is the mounted client_highres.dat while Environment Texture Detail is Very High, else null. A change re-levels every textured surface binding in
+   * place, a few per frame (`stepLevel`): the highres image and the portal image are different layers, so a switch decodes and uploads once. Called each frame by `Acgl2.beginFrame`:
+   * with no change it is one reference compare.
+   */
+  setHighRes(db: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null): void {
+    const on = db !== null;
+    if (db !== null && this.decoder.highRes !== db) this.decoder.setHighResDb(db);
+    if (on === this.hiOn) return;
+    this.hiOn = on;
+    this.levelQueue = [];
+    for (const b of this.bindingBySlot.values()) if (b.surf && !b.imageId.startsWith('c:') && b.imageId !== '') this.levelQueue.push(b);
+    this.levelAt = 0;
+    this.ovQueue = [...this.overrides.values()].filter((o) => o.src !== undefined);
+    this.ovAt = 0;
+    // A dropped ask must be askable again (a leaf asked before a quick off/on would otherwise stay at the portal level for good).
+    this.hiToAsk.clear(); this.hiAsked.clear();
+    this.loWanted.clear(); this.loWantedOv.clear(); this.ovRetryDue = false;
+    if (!on) { this.hiWanted.clear(); this.hiWantedOv.clear(); }
+  }
+
+  /** Surface bindings drawing the highres image now, and ones that hold the portal level but want the highres one (probes: tools/acgl2-hires-ab.ts). */
+  get highResBindings(): number { let n = 0; for (const b of this.bindingBySlot.values()) if (b.hi) n++; return n; }
+  get highResPending(): number { return this.hiWanted.size + this.hiWantedOv.size; }
+
+  /** Bindings still waiting to be re-levelled (the host's frame step and the tests read it). */
+  get levelPending(): number { return this.levelQueue.length - this.levelAt + this.ovQueue.length - this.ovAt; }
+
+  /** Re-level queued bindings until `budgetMs` is spent (at least one). Free when the queue is empty. Returns how many changed their image. */
+  stepLevel(budgetMs = 2): number {
+    if (this.hiToAsk.size > 0) {
+      // A read of a listed, not-resident leaf counts a miss and queues the fetch: the arrival signal then retries the bindings waiting for it (`retryHiWanted`). Not through `readStruct`: the
+      // chain-undo guard counts structural misses, and this is no build's read.
+      const ask = [...this.hiToAsk]; this.hiToAsk.clear();
+      for (const [id, holder] of ask) { try { holder.getFileData(id); } catch { /* an unreadable leaf stays pending */ } }
+    }
+    if (!this.hiOn && (this.loWanted.size > 0 || this.loWantedOv.size > 0)) this.retryHiWanted(false); // a refused switch back: High must not keep a highres layer
+    let changed = 0;
+    if (this.ovRetryDue) {
+      this.ovRetryDue = false;
+      for (const o of [...(this.hiOn ? this.hiWantedOv : this.loWantedOv)]) {
+        if (this.overrides.get(o.key) !== o) { this.hiWantedOv.delete(o); this.loWantedOv.delete(o); continue; }
+        if (this.releveledOverride(o)) changed++;
+      }
+    }
+    if (this.levelAt >= this.levelQueue.length && this.ovAt >= this.ovQueue.length) return changed;
+    const t0 = missNow(); // after the idle return: a frame with nothing queued reads no clock (a boxed number per frame, caught by the cell-frame allocation probe)
+    while (this.levelAt < this.levelQueue.length) {
+      const b = this.levelQueue[this.levelAt++];
+      if (this.bindingBySlot.get(b.slot) === b && this.relevel(b)) changed++;
+      if (missNow() - t0 >= budgetMs) break;
+    }
+    if (this.levelAt >= this.levelQueue.length) { this.levelQueue = []; this.levelAt = 0; }
+    while (this.levelQueue.length === 0 && this.ovAt < this.ovQueue.length && missNow() - t0 < budgetMs) {
+      const o = this.ovQueue[this.ovAt++];
+      if (this.overrides.get(o.key) === o && this.releveledOverride(o)) changed++;
+    }
+    if (this.levelQueue.length === 0 && this.ovAt >= this.ovQueue.length) { this.ovQueue = []; this.ovAt = 0; }
+    return changed;
+  }
+
+  /** Move one override binding to the level now wanted, in place (its slot's surface record, bucket and image id); true when it moved. */
+  private releveledOverride(o: OverrideBinding): boolean {
+    const src = o.src;
+    if (!src || o.imageId.startsWith('c:')) return false;
+    const s = src.s;
+    const alphaTested = isClipCutout(s.type);
+    const keep = this.pressure;
+    try {
+      let r: Acquired = null; let imageId: string; let hi: boolean;
+      if (this.hiOn) {
+        if (o.hi) return false;
+        const leaf = this.hiLeaf(src.textureId);
+        if (leaf === HI_NONE) { this.hiWantedOv.delete(o); return false; }
+        if (leaf === HI_WAIT) { this.hiWantedOv.add(o); return false; }
+        imageId = `${src.baseId}:h`; hi = true;
+        const seen = datMissEpoch();
+        r = this.acquire(imageId, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), src.clamp, false, false, alphaTested);
+        if (!r || r === REFUSED) { if (r === REFUSED || !noDatMissSince(seen)) this.hiWantedOv.add(o); else this.hiWantedOv.delete(o); return false; } // undecodable for good: the portal level is final
+      } else {
+        this.hiWantedOv.delete(o);
+        if (!o.hi) { this.loWantedOv.delete(o); return false; }
+        imageId = src.baseId; hi = false;
+        const decode = (): RgbaImage | null => { try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; } };
+        r = this.acquire(imageId, this.whole(decode), src.clamp, isTranslucentOnlyType(s.type), false, alphaTested);
+        if (!r || r === REFUSED) { this.loWantedOv.add(o); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
+        this.loWantedOv.delete(o);
+      }
+      const old = o.imageId;
+      o.imageId = r.id ?? imageId; o.bucket = r.h.bucket; o.hi = hi;
+      this.surfaces.set(o.slot, this.recordFor(s, s.type, r.h, r.paletted));
+      this.setSlotCaster(o.slot, s, s.type, r.cutouts);
+      delete this.slotBucket[o.slot];
+      this.releaseImage(old);
+      if (hi) this.hiWantedOv.delete(o);
+      this.ovEpoch++;
+      return true;
+    } finally { this.pressure = keep; }
+  }
+
+  private hiDecodeOf(textureId: number, paletteId: number | undefined, paletteColors: number[] | undefined, isClip: boolean): RgbaImage | null {
+    try { return paletteColors ? this.decoder.getRGBAWithPalette(textureId, paletteColors, isClip, 'hires') : this.decoder.getRGBA(textureId, paletteId, isClip, 'hires'); } catch { return null; }
+  }
+
+  /**
+   * A detail surface's image at the level now wanted (`index.ts loadDetail`): the highres level at Very High when the SurfaceTexture has one and its leaf is here; the portal level
+   * otherwise. `wait` = the highres level is wanted but its leaf is on its way (the portal image is returned meanwhile): ask again after an arrival.
+   */
+  detailImage(gid: number): { img: RgbaImage | null; hi: boolean; wait: boolean } {
+    const leaf = this.hiLeaf(gid);
+    if (leaf === 1) {
+      const img = this.whole(() => this.hiDecodeOf(gid, undefined, undefined, false))();
+      if (img) return { img, hi: true, wait: false };
+    }
+    let img: RgbaImage | null = null;
+    try { img = this.decoder.getRGBA(gid); } catch { img = null; }
+    return { img, hi: false, wait: leaf === HI_WAIT }; // a resident leaf that cannot decode is final: the portal image stays and nothing asks again
+  }
+
+  /** Move one in-use binding to the level now wanted. A binding that is degraded (flat colour, shrunk copy) is left to `retryDegraded`, which asks `tryHiRes` too. True when its image changed. */
+  private relevel(b: Binding): boolean {
+    const s = b.surf;
+    if (!s || b.degraded || b.imageId.startsWith('c:')) return false;
+    const isClip = (s.type & SurfaceType.Base1ClipMap) !== 0;
+    if (!(((s.type & SurfaceType.Base1Image) !== 0 || isClip) && s.origTextureId)) return false;
+    const clamp = (b.key & 1) === 1;
+    const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}`;
+    if (this.hiOn) {
+      if (b.hi) return false;
+      const hr = this.tryHiRes(s, clamp, isClip);
+      if (hr === HI_PENDING) { this.hiWanted.add(b); return false; }
+      if (hr === null) { this.hiWanted.delete(b); return false; } // the texture has no highres level: the portal level is final
+      this.rebind(b, s, hr.r, hr.id, id, true);
+      return true;
+    }
+    this.hiWanted.delete(b);
+    if (!b.hi) { this.loWanted.delete(b); return false; }
+    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip); } catch { return null; } }), clamp, true, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+    if (!r || r === REFUSED) { this.loWanted.add(b); return false; } // keeps the highres image until a layer is freed (`retryHiWanted`)
+    this.loWanted.delete(b);
+    this.rebind(b, s, r, r.id ?? id, id, false, r.id !== undefined);
+    return true;
+  }
+
+  /** A streamed file arrived, or a layer was freed: the bindings that hold the portal level but want the highres one try again. Free when none wait. */
+  private retryHiWanted(force: boolean): void {
+    const up = this.hiOn;
+    const bs = up ? this.hiWanted : this.loWanted, os = up ? this.hiWantedOv : this.loWantedOv;
+    if (bs.size === 0 && os.size === 0) return;
+    const stamp = this.textures.layersFreed + this.arrivals;
+    if (!force && stamp === this.hiTriedAt) return;
+    this.hiTriedAt = stamp;
+    for (const b of [...bs]) {
+      if (this.bindingBySlot.get(b.slot) !== b) { bs.delete(b); continue; }
+      this.relevel(b);
+    }
+    if (os.size > 0) this.ovRetryDue = true; // the overrides move in `stepLevel`, before the remaps are refreshed (never from a build)
+  }
+
+  /**
+   * Where a texture's level-0 leaf stands: HI_NONE (the texture has no highres level, or highres is off: the portal level is final), HI_WAIT (it has one that is not resident yet: asked of
+   * the store once by `stepLevel`, the arrival signal retries) or 1 (here: decode it).
+   */
+  private hiLeaf(textureId: number): number {
+    if (!this.hiOn) return HI_NONE;
+    const l0 = this.decoder.resolveLevelTextureId(textureId, 'hires');
+    if (l0 === null) return HI_NONE;
+    const holder = this.src.portal.hasFile(l0) ? this.src.portal : this.decoder.highRes;
+    if (holder !== null && residentNow(holder, l0) === false) { // a peek: no read, no miss counted
+      // Nothing has asked the store for this leaf (the streamer fetched the level-0 files only of the closures it walked while Very High was on): `stepLevel` asks once, outside any build.
+      if (!this.hiAsked.has(l0)) { this.hiAsked.add(l0); this.hiToAsk.set(l0, holder); }
+      return HI_WAIT;
+    }
+    if (this.hiAsked.size > 0) this.hiAsked.delete(l0); // here now: a later eviction of it must be askable again
+    return 1;
+  }
+
+  /**
+   * The highres image of a surface's texture as a layer, or why not: null = this surface has no highres level (or highres is off): the portal level is final; HI_PENDING =
+   * it has one but it cannot be held yet (the file is on its way, or the arrays are full): draw the portal level now and ask again (`retryHiWanted`). The level is its own layer (`<id>:h`):
+   * it is never shrunk (a shrunk highres image is the portal image at a worse filter), and a refusal does not count as pressure (it must not evict idle objects).
+   */
+  private tryHiRes(s: Surface, clamp: boolean, isClip: boolean): { r: { h: LayerHandle; paletted: boolean; cutouts: boolean }; id: string } | typeof HI_PENDING | null {
+    if (!this.hiOn || !s.origTextureId) return null;
+    const id = `t:${s.origTextureId}:${s.origPaletteId}:${isClip ? 1 : 0}:${clamp ? 1 : 0}:h`;
+    const leaf = this.images.has(id) ? 1 : this.hiLeaf(s.origTextureId);
+    if (leaf === HI_NONE) return null;
+    if (leaf === HI_WAIT) return HI_PENDING;
+    const keep = this.pressure;
+    const seen = datMissEpoch();
+    const r = this.acquire(id, this.whole(() => { try { return this.decoder.getRGBA(s.origTextureId, s.origPaletteId || undefined, isClip, 'hires'); } catch { return null; } }), clamp, false, isTranslucentOnlyType(s.type), isClipCutout(s.type));
+    this.pressure = keep;
+    if (r && r !== REFUSED) return { r, id };
+    return r === REFUSED || !noDatMissSince(seen) ? HI_PENDING : null;
   }
 
   /** Bindings drawing a flat colour until a streamed texture arrives (`retryOnArrival` does nothing while this is 0). */
@@ -568,11 +826,14 @@ export class ModelLib {
    * full). Returns how many were upgraded. Free when nothing waits.
    */
   retryOnArrival(poll = false): number {
-    if (this.awaiting === 0 && this.missFirst.size === 0) return 0;
+    const hiPending = this.hiWanted.size + this.hiWantedOv.size + this.loWanted.size + this.loWantedOv.size;
+    if (this.awaiting === 0 && this.missFirst.size === 0 && hiPending === 0) return 0;
     // A refused override is asked again when this changes. A signal changes it only while some wait is within its window; the slow poll always does.
-    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS) this.arrivals++;
+    if (poll || missNow() - this.newestWait <= MISS_GIVE_UP_MS || hiPending > 0) this.arrivals++;
     this.sweepMissFirst();
-    return this.awaiting === 0 ? 0 : this.retryDegraded(true, poll);
+    const upgraded = this.awaiting === 0 ? 0 : this.retryDegraded(true, poll);
+    this.retryHiWanted(true);
+    return upgraded;
   }
 
   /** `layersFreed` plus the arrivals handled: it changes whenever a refused (array full, or texture not here yet) override may now succeed. */
@@ -599,6 +860,7 @@ export class ModelLib {
     const b = this.bindingBySlot.get(slot);
     if (!b || --b.refs > 0) return;
     if (b.awaitSince >= 0) this.awaiting--;
+    this.hiWanted.delete(b); this.loWanted.delete(b);
     this.releaseImage(b.imageId);
     this.surfaceBindings.delete(b.key);
     this.bindingBySlot.delete(slot);
@@ -665,10 +927,23 @@ export class ModelLib {
       try { return src.paletteColors ? this.decoder.getRGBAWithPalette(src.textureId, src.paletteColors, src.isClip) : this.decoder.getRGBA(src.textureId, src.paletteId, src.isClip); } catch { return null; }
     };
     const scan = isTranslucentOnlyType(s.type);
+    const alphaTested = isClipCutout(s.type);
+    // Very High: the highres level when this texture has one and it is here now; a leaf still on its way draws the portal level and the binding is upgraded in place (`stepLevel`).
+    let hiHeld = false;
+    let hiWait = false;
+    let r: Acquired = null;
+    const leaf = this.hiLeaf(src.textureId);
+    if (leaf === HI_WAIT) hiWait = true;
+    else if (leaf !== HI_NONE) {
+      const keep = this.pressure;
+      const seenHi = datMissEpoch();
+      const rh = this.acquire(`${imageId}:h`, this.whole(() => this.hiDecodeOf(src.textureId, src.paletteId, src.paletteColors, src.isClip)), clamp, false, false, alphaTested);
+      this.pressure = keep;
+      if (rh && rh !== REFUSED) { r = rh; hiHeld = true; } else if (rh === REFUSED || !noDatMissSince(seenHi)) hiWait = true; // refused (no room) or not here yet: the portal level now
+    }
     const seen = datMissEpoch();
     const whole = this.whole(decode);
-    const alphaTested = isClipCutout(s.type);
-    let r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
+    if (!hiHeld) r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
     if (r === REFUSED && this.flushGrace() > 0) r = this.acquire(imageId, whole, clamp, scan, false, alphaTested);
     if (r === REFUSED) return OVERRIDE_REFUSED;
     if (!r && !noDatMissSince(seen)) {
@@ -680,7 +955,7 @@ export class ModelLib {
     }
     this.missFirst.delete(imageId);
     let layer: LayerHandle, held: string, paletted = false, ocut = true;
-    if (r) { layer = r.h; held = imageId; paletted = r.paletted; ocut = r.cutouts; } else {
+    if (r) { layer = r.h; held = hiHeld ? `${imageId}:h` : imageId; paletted = r.paletted; ocut = r.cutouts; } else {
       // Undecodable: the surface's solid colour for good, as surfaceBinding falls back.
       const unlit = (s.type & (SurfaceType.Luminous | SurfaceType.Additive)) !== 0;
       const sc = this.solidAcquire(s.colorValue ? s.colorValue & 0xffffff : unlit ? 0xffffff : 0xcccccc) ?? this.missingAcquire();
@@ -691,8 +966,11 @@ export class ModelLib {
     this.surfaces.set(slot, this.recordFor(s, s.type, layer, paletted));
     this.setSlotCaster(slot, s, s.type, ocut);
     delete this.slotBucket[slot];
-    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, palette: src.paletteColors?.slice(), refs: 1 };
+    const palCopy = src.paletteColors?.slice(); // one private copy, shared by the binding and its `src` (neither is mutated)
+    const ob: OverrideBinding = { key, slot, bucket: layer.bucket, imageId: held, hi: hiHeld, palette: palCopy, refs: 1,
+      src: { s, textureId: src.textureId, paletteId: src.paletteId, paletteColors: palCopy, isClip: src.isClip, clamp, baseId: imageId } };
     this.overrides.set(key, ob);
+    if (hiWait && !held.startsWith('c:')) this.hiWantedOv.add(ob);
     return ob;
   }
 
@@ -720,7 +998,7 @@ export class ModelLib {
     const slot = this.takeSlot();
     this.surfaces.set(slot, this.recordFor(s, s.type, r.h, r.paletted));
     delete this.slotBucket[slot];
-    const ob: OverrideBinding = { key, slot, bucket: r.h.bucket, imageId, palette: undefined, refs: 1 };
+    const ob: OverrideBinding = { key, slot, bucket: r.h.bucket, imageId, hi: false, palette: undefined, refs: 1 };
     this.overrides.set(key, ob);
     return ob;
   }
@@ -759,6 +1037,7 @@ export class ModelLib {
       const [key, ob] = this.overrideGrace.entries().next().value as [string, OverrideBinding];
       this.overrideGrace.delete(key);
       this.overrides.delete(key);
+      this.hiWantedOv.delete(ob); this.loWantedOv.delete(ob);
       this.releaseImage(ob.imageId);
       this.freeSlots.push(ob.slot);
       freed++;
@@ -1096,6 +1375,7 @@ export class ModelLib {
     if (p || reclaim) this.flushGrace(); // the arrays refused a layer: the override layers nobody uses are the first room to give back
     this.collect(p ? 0 : IDLE_OBJECT_LIMIT);
     this.retryDegraded();
+    this.retryHiWanted(false);
   }
 
   private evictChain(index: number): void {

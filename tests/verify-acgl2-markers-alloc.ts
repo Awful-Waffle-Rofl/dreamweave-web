@@ -13,6 +13,8 @@ import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.js';
 import { NavStepKind, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { PatrolMarkerOverlay } from '../packages/renderer/src/dreamweave/autoplay/PatrolMarkerOverlay.js';
+import { AgentRouteOverlay } from '../packages/renderer/src/dreamweave/autoplay/AgentRouteOverlay.js';
+import { WalkRouteTracker } from '../packages/renderer/src/agent/walkRoute.js';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { NavLinesOverlay } from '../packages/renderer/src/scene/NavLines.js';
 import { NametagOverlay } from '../packages/renderer/src/scene/Nametags.js';
@@ -162,6 +164,51 @@ describe('the marker pass allocates nothing per frame once uploaded', () => {
     console.log(`Patrol emit + copy: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    const ctl = positiveControl();
+    expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+  });
+  it('Agent route: AgentRouteOverlay.update + emit + the adopter copy loop over a route of legs, a jump, a doorway, a portal and landings, steady: under the probe ceiling', () => {
+    const rec = new MarkerRecord();
+    const overlay = new AgentRouteOverlay(rec);
+    const tracker = new WalkRouteTracker();
+    tracker.setEnabled(true);
+    const token = tracker.begin();
+    const jump = { from: { x: 10, y: 0, z: 5 }, to: { x: 14, y: 0, z: 5 }, dir: { x: 1, y: 0 }, power: 0.8, holdMs: 400, walk: false, flight: 0.8, damage: 0 };
+    const ctx = { inDungeon: false, lbX: 0, lbY: 0, offX: 0, offY: 0, feetY: 5, viewX: 0, viewY: 5, viewZ: 0, groundY: () => 5 };
+    const items: MarkerItemShape[] = [];
+    let n = 0;
+    const target: MarkerTarget = {
+      active: false,
+      defineMesh: () => true, removeMesh: () => true, defineTexture: () => true, removeTexture: () => true,
+      begin: () => { n = 0; },
+      next: () => {
+        if (n === items.length) items.push({ mesh: -1, x: 0, y: 0, z: 0, yaw: 0, sx: 1, sy: 1, sz: 1, r: 1, g: 1, b: 1, a: 1, blend: 0, shade: 0, tex: -1, cull: 0, far: false, depth: 0, offsetFactor: 0, offsetUnits: 0, order: 0, count: 0 });
+        return items[n++];
+      },
+    };
+    const adopter = new MarkerAdopter(rec);
+    let queued = 0;
+    // The tracker's observe runs each walk tick with the arrays it already holds (unchanged: no new snapshot); the overlay re-lays the snapshot a few times a second.
+    const legs = [{ x: 9, y: 0, z: 5 }, { ...jump.to, jump }, { x: 30, y: 4, z: 5 }];
+    const route = [{ x: 5, y: 0, z: 5 }];
+    const portal = { x: 40, y: 0, z: 5 };
+    tracker.observe(token, legs, route, portal, true);
+    tracker.landed(token, 'jump', jump.to, { x: 12, y: 1, z: 5 }, true);
+    const snap = tracker.snapshot();
+    // The per-frame work: the walker's tick feeding the tracker (nothing changed), and the overlay's emit + the adopter's copy.
+    const step = (): void => { tracker.observe(token, legs, route, portal, true); rec.begin(); overlay.emit(); queued = adopter.frame(target); };
+    overlay.update(snap, ctx);
+    for (let i = 0; i < 8; i++) step();
+    expect(queued).toBe(overlay.count);
+    expect(queued).toBeGreaterThan(30);
+    const got = allocPerFrame(step, { frames: 2000, warmup: 20000 });
+    console.log(`Agent route observe + emit + copy: ${describeAlloc(got)}`);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);
+    expect(got.bytesPerFrame, describeAlloc(got)).toBeLessThan(8);
+    // The layout runs a few times a second, not per frame: measured and reported, held to a small bound (a few boxed numbers per call), never to zero.
+    const lay = allocPerFrame(() => overlay.update(snap, ctx), { frames: 2000, warmup: 20000 });
+    console.log(`Agent route update: ${describeAlloc(lay)}`);
+    expect(lay.bytesPerFrame, describeAlloc(lay)).toBeLessThan(1024);
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });

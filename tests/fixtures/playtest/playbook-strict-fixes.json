@@ -1,0 +1,1939 @@
+{
+ "schema": 2,
+ "guidesSha": "28d7404c89dc6781",
+ "guides": {
+  "Mnemosyne": {
+   "version": 1,
+   "id": "Mnemosyne",
+   "title": "Mnemosyne",
+   "tier": "B",
+   "exclusive": false,
+   "level": {
+    "min": 1
+   },
+   "giver": {
+    "wcid": 9309,
+    "name": "Saelar's Apprentice"
+   },
+   "spoilers": "all",
+   "wikiUrl": "https://asheron.fandom.com/wiki/Mnemosyne_Quest",
+   "source": {
+    "kind": "fandom",
+    "page": "Mnemosyne Quest",
+    "url": "https://asheron.fandom.com/wiki/Mnemosyne_Quest",
+    "revid": 475754,
+    "licence": "CC-BY-SA-3.0",
+    "attribution": "Source: Asheron's Call Community Wiki (CC-BY-SA)"
+   },
+   "landblockSets": {
+    "site": [
+     "0x029D"
+    ]
+   },
+   "steps": [
+    {
+     "id": "site",
+     "text": "Take the Mnemosyne Collection Site portal near Samsur at 2.5S, 16.4E.",
+     "done": {
+      "enter": "site"
+     },
+     "bypassable": true
+    },
+    {
+     "id": "give",
+     "text": "Give a mnemosyne to the apprentice of its size (Saelar tiny, Hahnain small 15+, Renselm large 30+), or trade it in the Tufa tent (13.3S, 5.1E).",
+     "done": {
+      "handIn": [
+       9314,
+       9315,
+       9312,
+       9313,
+       9310,
+       9311
+      ],
+      "npc": [
+       9309,
+       9308,
+       9307,
+       9226,
+       9227,
+       9228
+      ]
+     },
+     "npc": 9309
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   }
+  },
+  "StoneTool": {
+   "version": 1,
+   "id": "StoneTool",
+   "title": "Stone Tool",
+   "tier": "B",
+   "exclusive": false,
+   "level": {
+    "min": 1
+   },
+   "giver": {
+    "wcid": 6391,
+    "name": "Artifex Vault Portal"
+   },
+   "repeat": {
+    "cooldownStamp": "stonetool"
+   },
+   "spoilers": "all",
+   "wikiUrl": "https://asheron.fandom.com/wiki/Stone_Tool_Quest",
+   "source": {
+    "kind": "fandom",
+    "page": "Stone Tool Quest",
+    "url": "https://asheron.fandom.com/wiki/Stone_Tool_Quest",
+    "revid": 452404,
+    "licence": "CC-BY-SA-3.0",
+    "attribution": "Source: Asheron's Call Community Wiki (CC-BY-SA)"
+   },
+   "landblockSets": {
+    "vault": [
+     "0x0137"
+    ]
+   },
+   "steps": [
+    {
+     "id": "vault",
+     "text": "Take the Artifex Vault portal at 26.5N, 45.8W into the vault.",
+     "done": {
+      "enter": "vault"
+     }
+    },
+    {
+     "id": "tool",
+     "text": "Work the lever doors, cross the barrel platforms and the misty pit, and pick up the Stone Tool in front of the exit portal.",
+     "done": {
+      "stamp": "stonetool"
+     }
+    }
+   ],
+   "complete": {
+    "allSteps": true
+   }
+  },
+  "GemOfImpulse": {
+   "version": 1,
+   "id": "GemOfImpulse",
+   "title": "Gem of Impulse",
+   "tier": "B",
+   "exclusive": false,
+   "level": {
+    "min": 1,
+    "max": 25
+   },
+   "giver": {
+    "wcid": 8370,
+    "name": "Aino Lunnan-Shin"
+   },
+   "repeat": {
+    "cooldownStamp": "GemImpulse"
+   },
+   "spoilers": "all",
+   "wikiUrl": "https://asheron.fandom.com/wiki/Gem_of_Impulse_Quest",
+   "source": {
+    "kind": "fandom",
+    "page": "Gem of Impulse Quest",
+    "url": "https://asheron.fandom.com/wiki/Gem_of_Impulse_Quest",
+    "revid": 478972,
+    "licence": "CC-BY-SA-3.0",
+    "attribution": "Source: Asheron's Call Community Wiki (CC-BY-SA)"
+   },
+   "landblockSets": {
+    "area": [
+     "0x02D2"
+    ],
+    "tunnels": [
+     "0x02C6"
+    ]
+   },
+   "steps": [
+    {
+     "id": "area",
+     "text": "Go down into Xarabydun's underground sewers and take the Uninhabited Area portal; the locked sewer door on the way needs Lockpick (resistance 82).",
+     "done": {
+      "enter": "area"
+     }
+    },
+    {
+     "id": "key",
+     "text": "Kill the Mite Squire past the fire trap and take its Guard Post Key; it opens the door beside the Wood Golem.",
+     "done": {
+      "hasItem": 8214,
+      "count": 1
+     },
+     "bypassable": true
+    },
+    {
+     "id": "tunnels",
+     "text": "Pull the lever by the stone wall, dash through the doors it opens and take the Lightless Tunnels portal.",
+     "done": {
+      "enter": "tunnels"
+     }
+    },
+    {
+     "id": "nodule",
+     "text": "Take a Crystal Nodule from the crystal room at the end of the tunnels; they keep on a mule until the timer ends.",
+     "done": {
+      "hasItem": 8369,
+      "count": 1
+     }
+    },
+    {
+     "id": "return",
+     "text": "Give a Crystal Nodule to Aino Lunnan-Shin in Xarabydun for a Gem of Impulse.",
+     "done": {
+      "stamp": "GemImpulse"
+     },
+     "npc": 8370
+    }
+   ],
+   "complete": {
+    "stamp": "GemImpulse"
+   }
+  },
+  "TrainingAcademy": {
+   "version": 1,
+   "id": "TrainingAcademy",
+   "title": "Training Academy",
+   "tier": "A",
+   "exclusive": false,
+   "level": {
+    "min": 1,
+    "recommended": 1,
+    "max": 15
+   },
+   "giver": {
+    "wcid": 30991,
+    "name": "Society Greeter"
+   },
+   "repeat": {
+    "resetOn": null,
+    "cooldownStamp": null
+   },
+   "requires": [],
+   "spoilers": "all",
+   "wikiUrl": "https://asheron.fandom.com/wiki/Training_Academy_Quest",
+   "source": {
+    "kind": "curated"
+   },
+   "landblockSets": {
+    "academy": [
+     "0x7202",
+     "0x7203",
+     "0x7204",
+     "0x7302",
+     "0x7303",
+     "0x7F03",
+     "0x7F04",
+     "0x8002",
+     "0x8003",
+     "0x8004",
+     "0x8602",
+     "0x8603",
+     "0x8604",
+     "0x8702",
+     "0x8703",
+     "0x8C04",
+     "0x8D02",
+     "0x8D03",
+     "0x8D04",
+     "0x8E02"
+    ],
+    "holtburg": [
+     "0xA9B4"
+    ],
+    "shoushi": [
+     "0xDA55"
+    ],
+    "yaraq": [
+     "0x7D64"
+    ],
+    "sanamar": [
+     "0x33D9"
+    ]
+   },
+   "rewards": {
+    "mode": "replace",
+    "categories": [
+     "xp",
+     "key",
+     "otherItem",
+     "chest",
+     "arms"
+    ],
+    "lines": [
+     "9,000 XP (+2,000 XP for the optional Wasp Wing task)",
+     "Academy Library Key, Facility Hub Portal Gem",
+     "Academy Coat (one of 10 colors)"
+    ]
+   },
+   "steps": [
+    {
+     "id": "greet",
+     "text": "Give your Calling Stone to the Society Greeter.",
+     "done": {
+      "stamp": "CallingStoneGiven"
+     },
+     "npc": 30991,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01AD",
+      "x": 9.84,
+      "y": -31.73,
+      "z": 0
+     }
+    },
+    {
+     "id": "armor",
+     "text": "Pick up the Leather Cap, Leggings and Gauntlets; wear them.",
+     "done": {
+      "allOf": [
+       {
+        "stamp": "CapAcademyPickup"
+       },
+       {
+        "stamp": "LeggingsAcademyPickUp"
+       },
+       {
+        "stamp": "GauntletsAcademyPickUp"
+       }
+      ]
+     },
+     "npc": 29322,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01B6",
+      "x": 17.79,
+      "y": -41.73,
+      "z": 0
+     }
+    },
+    {
+     "id": "training",
+     "text": "Train on the Golems, give the Token to the Training Master.",
+     "done": {
+      "stamp": "AcademyTokenGiven"
+     },
+     "npc": 29320,
+     "pin": {
+      "set": "academy",
+      "cell": "0x023A",
+      "x": 56.08,
+      "y": -20.12,
+      "z": 0
+     }
+    },
+    {
+     "id": "wasps",
+     "text": "Side task: give a Carpenter Wasp Wing to the Academy Foreman.",
+     "done": {
+      "stamp": "WaspWingDone"
+     },
+     "npc": 30995,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01F4",
+      "x": 36.81,
+      "y": -73.71,
+      "z": 0
+     },
+     "optional": true,
+     "guided": true
+    },
+    {
+     "id": "bellows",
+     "text": "Give Thrungus Bellows to the Blacksmith for the Library Key.",
+     "done": {
+      "stamp": "BellowsNewbieTurnedIn"
+     },
+     "npc": 30996,
+     "pin": {
+      "set": "academy",
+      "cell": "0x01F6",
+      "x": 37.88,
+      "y": -89.23,
+      "z": 0
+     }
+    },
+    {
+     "id": "hive",
+     "text": "Take both portals, kill the Olthoi, get its Protection Orb.",
+     "done": {
+      "hasItem": 29336,
+      "count": 1
+     },
+     "npc": 29331,
+     "pin": {
+      "set": "academy",
+      "cell": "0x0100",
+      "x": 153.41,
+      "y": -234.61,
+      "z": -12
+     }
+    },
+    {
+     "id": "sentry",
+     "text": "Give the Protection Orb to the Sentry.",
+     "done": {
+      "stamp": "SentryTaskComplete"
+     },
+     "pin": {
+      "set": "academy",
+      "cell": "0x02C2",
+      "x": 123.67,
+      "y": -132.95,
+      "z": 0
+     }
+    }
+   ],
+   "complete": {
+    "stamp": "SentryTaskComplete"
+   },
+   "untrackOnLeave": "academy",
+   "next": {
+    "on": "leave",
+    "guides": [
+     {
+      "id": "PathwardenHoltburg",
+      "at": "holtburg"
+     },
+     {
+      "id": "PathwardenShoushi",
+      "at": "shoushi"
+     },
+     {
+      "id": "PathwardenYaraq",
+      "at": "yaraq"
+     },
+     {
+      "id": "PathwardenSanamar",
+      "at": "sanamar"
+     }
+    ]
+   }
+  }
+ },
+ "dropped": [],
+ "writers": {
+  "academytokengiven": [
+   {
+    "wcid": 12724,
+    "trigger": "Give",
+    "itemWcid": 12709,
+    "itemName": "Academy Token"
+   },
+   {
+    "wcid": 29320,
+    "trigger": "Give",
+    "itemWcid": 12709,
+    "itemName": "Academy Token"
+   }
+  ],
+  "bellowsnewbieturnedin": [
+   {
+    "wcid": 30996,
+    "trigger": "Give",
+    "itemWcid": 12710,
+    "itemName": "Bellows"
+   }
+  ],
+  "callingstonegiven": [
+   {
+    "wcid": 12723,
+    "trigger": "Give",
+    "itemWcid": 5084,
+    "itemName": "Calling Stone"
+   },
+   {
+    "wcid": 30991,
+    "trigger": "Give",
+    "itemWcid": 5084,
+    "itemName": "Calling Stone"
+   }
+  ],
+  "capacademypickup": [
+   {
+    "wcid": 13239,
+    "trigger": "PickUp",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "gauntletsacademypickup": [
+   {
+    "wcid": 13240,
+    "trigger": "PickUp",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "gemimpulse": [
+   {
+    "wcid": 8370,
+    "trigger": "Give",
+    "itemWcid": 8369,
+    "itemName": "Crystal Nodule"
+   }
+  ],
+  "leggingsacademypickup": [
+   {
+    "wcid": 13241,
+    "trigger": "PickUp",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "sentrytaskcomplete": [
+   {
+    "wcid": 30990,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30992,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30993,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   },
+   {
+    "wcid": 30994,
+    "trigger": "Give",
+    "itemWcid": 29336,
+    "itemName": "Protection Orb"
+   }
+  ],
+  "stonetool": [
+   {
+    "wcid": 6127,
+    "trigger": "PickUp",
+    "itemWcid": null,
+    "itemName": null
+   }
+  ],
+  "waspwingdone": [
+   {
+    "wcid": 13088,
+    "trigger": "Give",
+    "itemWcid": 13089,
+    "itemName": "Carpenter Wasp Wing"
+   },
+   {
+    "wcid": 30995,
+    "trigger": "Give",
+    "itemWcid": 13089,
+    "itemName": "Carpenter Wasp Wing"
+   }
+  ]
+ },
+ "carriers": {
+  "capacademypickup": [
+   13239
+  ],
+  "gauntletsacademypickup": [
+   13240
+  ],
+  "leggingsacademypickup": [
+   13241
+  ],
+  "stonetool": [
+   6127
+  ]
+ },
+ "items": {
+  "9312": [
+   {
+    "kind": "create",
+    "source": 12230,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 1466,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1630,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 16911,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1762,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 204,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 31361,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 6773,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 6774,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 6775,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 7822,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 9254,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 9255,
+    "destination": 9,
+    "chance": 0.04
+   }
+  ],
+  "13089": [
+   {
+    "kind": "create",
+    "source": 12704,
+    "destination": 9,
+    "chance": 0.3
+   },
+   {
+    "kind": "give",
+    "source": 12719
+   },
+   {
+    "kind": "give",
+    "source": 12727
+   }
+  ],
+  "9313": [
+   {
+    "kind": "recipe",
+    "recipe": 1897
+   }
+  ],
+  "9314": [
+   {
+    "kind": "create",
+    "source": 1000133,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1000134,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 12027,
+    "destination": 9,
+    "chance": 0.45
+   },
+   {
+    "kind": "create",
+    "source": 1759,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1760,
+    "destination": 9,
+    "chance": 0.06
+   },
+   {
+    "kind": "create",
+    "source": 1761,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 1763,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1764,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 19436,
+    "destination": 9,
+    "chance": 0.02
+   },
+   {
+    "kind": "create",
+    "source": 4266,
+    "destination": 9,
+    "chance": 0.02
+   }
+  ],
+  "9315": [
+   {
+    "kind": "recipe",
+    "recipe": 1898
+   }
+  ],
+  "12709": [
+   {
+    "kind": "create",
+    "source": 12698,
+    "destination": 9,
+    "chance": 1
+   }
+  ],
+  "12710": [
+   {
+    "kind": "create",
+    "source": 12703,
+    "destination": 9,
+    "chance": 1
+   },
+   {
+    "kind": "create",
+    "source": 29333,
+    "destination": 9,
+    "chance": 0.3
+   },
+   {
+    "kind": "give",
+    "source": 12727
+   },
+   {
+    "kind": "give",
+    "source": 13088
+   }
+  ],
+  "6127": [
+   {
+    "kind": "placed",
+    "landblock": "0x0137"
+   }
+  ],
+  "8369": [
+   {
+    "kind": "give",
+    "source": 8370
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x02C6"
+   }
+  ],
+  "8214": [
+   {
+    "kind": "create",
+    "source": 8216,
+    "destination": 9,
+    "chance": 1
+   }
+  ],
+  "13239": [
+   {
+    "kind": "create",
+    "source": 30032,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0363"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0364"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0365"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0366"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0367"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0368"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7202"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7203"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7204"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7302"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7303"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8002"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8003"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8004"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8602"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8603"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8604"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8702"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8703"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8C04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D02"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8E02"
+   }
+  ],
+  "29336": [
+   {
+    "kind": "create",
+    "source": 29331,
+    "destination": 9,
+    "chance": 1
+   }
+  ],
+  "13240": [
+   {
+    "kind": "create",
+    "source": 31930,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "create",
+    "source": 35477,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0363"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0364"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0365"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0366"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0367"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0368"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7202"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7203"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7204"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7302"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7303"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8002"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8003"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8004"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8602"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8603"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8604"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8702"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8703"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8C04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D02"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8E02"
+   }
+  ],
+  "13241": [
+   {
+    "kind": "create",
+    "source": 31728,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "create",
+    "source": 31952,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "create",
+    "source": 32512,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "create",
+    "source": 32513,
+    "destination": 2,
+    "chance": 1
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0363"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0364"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0365"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0366"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0367"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x0368"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7202"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7203"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7204"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7302"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7303"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x7F04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8002"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8003"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8004"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8602"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8603"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8604"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8702"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8703"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8C04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D02"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D03"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8D04"
+   },
+   {
+    "kind": "placed",
+    "landblock": "0x8E02"
+   }
+  ],
+  "5084": [],
+  "9310": [
+   {
+    "kind": "create",
+    "source": 12026,
+    "destination": 9,
+    "chance": 0.6
+   },
+   {
+    "kind": "create",
+    "source": 12037,
+    "destination": 9,
+    "chance": 0.3
+   },
+   {
+    "kind": "create",
+    "source": 1404,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 1463,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 19264,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 22904,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 22905,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 24313,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 24314,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 24315,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 24317,
+    "destination": 9,
+    "chance": 0.06
+   },
+   {
+    "kind": "create",
+    "source": 24319,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 24320,
+    "destination": 9,
+    "chance": 0.02
+   },
+   {
+    "kind": "create",
+    "source": 24323,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 24324,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 24325,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 24326,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 25803,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 25804,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 25805,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 25806,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 25807,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 25808,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 25809,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 27799,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 27999,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 31877,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 32954,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 32955,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 32956,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 36855,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 36856,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 36858,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 36859,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 4217,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 46281,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 619,
+    "destination": 9,
+    "chance": 0.03
+   },
+   {
+    "kind": "create",
+    "source": 70038,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 7121,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 7122,
+    "destination": 9,
+    "chance": 0.05
+   },
+   {
+    "kind": "create",
+    "source": 7123,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 7124,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 7178,
+    "destination": 9,
+    "chance": 0.04
+   },
+   {
+    "kind": "create",
+    "source": 7179,
+    "destination": 9,
+    "chance": 0.07
+   },
+   {
+    "kind": "create",
+    "source": 73178,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 73179,
+    "destination": 9,
+    "chance": 0.1
+   },
+   {
+    "kind": "create",
+    "source": 7334,
+    "destination": 9,
+    "chance": 0.02
+   },
+   {
+    "kind": "create",
+    "source": 7780,
+    "destination": 9,
+    "chance": 0.07
+   }
+  ],
+  "9311": [
+   {
+    "kind": "recipe",
+    "recipe": 1896
+   }
+  ]
+ },
+ "weenies": {
+  "32513": {
+   "type": 10,
+   "name": "Underminer Leader"
+  },
+  "24320": {
+   "type": 10,
+   "name": "Great Revenant"
+  },
+  "24323": {
+   "type": 10,
+   "name": "Undead Sailor"
+  },
+  "24324": {
+   "type": 10,
+   "name": "Undead Sailor"
+  },
+  "12037": {
+   "type": 10,
+   "name": "Dark Sorcerer"
+  },
+  "24325": {
+   "type": 10,
+   "name": "Phantasm"
+  },
+  "24326": {
+   "type": 10,
+   "name": "Risen Lord"
+  },
+  "9226": {
+   "type": 10,
+   "name": null
+  },
+  "9227": {
+   "type": 10,
+   "name": null
+  },
+  "9228": {
+   "type": 10,
+   "name": null
+  },
+  "7178": {
+   "type": 10,
+   "name": "Cursed Bones"
+  },
+  "30990": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30991": {
+   "type": 10,
+   "name": "Society Greeter"
+  },
+  "30992": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30993": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30994": {
+   "type": 10,
+   "name": "Sentry"
+  },
+  "30995": {
+   "type": 10,
+   "name": "Academy Foreman"
+  },
+  "30996": {
+   "type": 10,
+   "name": "Academy Blacksmith"
+  },
+  "16911": {
+   "type": 10,
+   "name": "Lich"
+  },
+  "8214": {
+   "type": 22,
+   "name": null
+  },
+  "8216": {
+   "type": 10,
+   "name": "Mite Squire"
+  },
+  "7179": {
+   "type": 10,
+   "name": "Relic Bones"
+  },
+  "13088": {
+   "type": 10,
+   "name": "Academy Foreman"
+  },
+  "13089": {
+   "type": 1,
+   "name": "Carpenter Wasp Wing"
+  },
+  "9254": {
+   "type": 10,
+   "name": "Ancient Mu-miyah"
+  },
+  "9255": {
+   "type": 10,
+   "name": "Dread Mu-miyah"
+  },
+  "19264": {
+   "type": 10,
+   "name": "Relic Bones"
+  },
+  "36855": {
+   "type": 10,
+   "name": "Armored Skeleton"
+  },
+  "9307": {
+   "type": 10,
+   "name": null
+  },
+  "9308": {
+   "type": 10,
+   "name": null
+  },
+  "9309": {
+   "type": 10,
+   "name": "Saelar's Apprentice"
+  },
+  "9310": {
+   "type": 1,
+   "name": null
+  },
+  "9311": {
+   "type": 1,
+   "name": null
+  },
+  "9312": {
+   "type": 1,
+   "name": null
+  },
+  "9313": {
+   "type": 1,
+   "name": null
+  },
+  "9314": {
+   "type": 1,
+   "name": null
+  },
+  "9315": {
+   "type": 1,
+   "name": null
+  },
+  "1630": {
+   "type": 10,
+   "name": "Lich Lord"
+  },
+  "27999": {
+   "type": 10,
+   "name": "Phantasm"
+  },
+  "36858": {
+   "type": 10,
+   "name": "Great Skeleton"
+  },
+  "36859": {
+   "type": 10,
+   "name": "Skeletal Hero"
+  },
+  "7780": {
+   "type": 10,
+   "name": "Ashen Bones"
+  },
+  "619": {
+   "type": 10,
+   "name": "Revenant"
+  },
+  "6773": {
+   "type": 10,
+   "name": "Skeleton Lord"
+  },
+  "6774": {
+   "type": 10,
+   "name": "Skeleton Lord"
+  },
+  "6775": {
+   "type": 10,
+   "name": "Skeleton Lord"
+  },
+  "22904": {
+   "type": 10,
+   "name": "Dark Guardian"
+  },
+  "22905": {
+   "type": 10,
+   "name": "Lich Oppressor"
+  },
+  "4217": {
+   "type": 10,
+   "name": "Dark Revenant"
+  },
+  "1404": {
+   "type": 10,
+   "name": "Guardian of the Lost Light"
+  },
+  "31361": {
+   "type": 10,
+   "name": "Hard-Headed Skeleton"
+  },
+  "31877": {
+   "type": 10,
+   "name": "Undead Minion"
+  },
+  "29320": {
+   "type": 10,
+   "name": "Training Master"
+  },
+  "29322": {
+   "type": 10,
+   "name": null
+  },
+  "7822": {
+   "type": 10,
+   "name": "Skeleton Lord"
+  },
+  "29331": {
+   "type": 10,
+   "name": "Adolescent Olthoi"
+  },
+  "29333": {
+   "type": 10,
+   "name": "Thieving Thrungus"
+  },
+  "35477": {
+   "type": 10,
+   "name": "Oswent the Pale"
+  },
+  "27799": {
+   "type": 10,
+   "name": "Blood Fiend"
+  },
+  "29336": {
+   "type": 1,
+   "name": "Protection Orb"
+  },
+  "70038": {
+   "type": 10,
+   "name": "Eternal Harvester"
+  },
+  "12698": {
+   "type": 10,
+   "name": "Sparring Golem"
+  },
+  "12703": {
+   "type": 10,
+   "name": "Thieving Mosswart"
+  },
+  "12704": {
+   "type": 10,
+   "name": "Carpenter Wasp"
+  },
+  "12709": {
+   "type": 38,
+   "name": "Academy Token"
+  },
+  "12710": {
+   "type": 1,
+   "name": "Bellows"
+  },
+  "7334": {
+   "type": 10,
+   "name": "Skeleton Bone Knight"
+  },
+  "4266": {
+   "type": 10,
+   "name": "Old Bones"
+  },
+  "12719": {
+   "type": 10,
+   "name": "Academy Blacksmith"
+  },
+  "8369": {
+   "type": 1,
+   "name": "Crystal Nodule"
+  },
+  "8370": {
+   "type": 10,
+   "name": "Aino Lunnan-Shin"
+  },
+  "12723": {
+   "type": 10,
+   "name": "Greeter"
+  },
+  "12724": {
+   "type": 10,
+   "name": "Guard"
+  },
+  "13239": {
+   "type": 2,
+   "name": null
+  },
+  "13240": {
+   "type": 2,
+   "name": null
+  },
+  "13241": {
+   "type": 2,
+   "name": null
+  },
+  "1466": {
+   "type": 10,
+   "name": "Wari al Sha'im"
+  },
+  "12727": {
+   "type": 10,
+   "name": "Senior Guard"
+  },
+  "31930": {
+   "type": 10,
+   "name": "Peng-Ya"
+  },
+  "1463": {
+   "type": 10,
+   "name": "Revenant"
+  },
+  "32954": {
+   "type": 10,
+   "name": "Foul Mason"
+  },
+  "32955": {
+   "type": 10,
+   "name": "Wretched Architect"
+  },
+  "32956": {
+   "type": 10,
+   "name": "Heavy Builder"
+  },
+  "1000133": {
+   "type": 10,
+   "name": "Drift-Touched Scavenger"
+  },
+  "12230": {
+   "type": 10,
+   "name": "Falatacot Missionary"
+  },
+  "1000134": {
+   "type": 10,
+   "name": "Drift-Touched Pretender"
+  },
+  "46281": {
+   "type": 10,
+   "name": "Dark Master"
+  },
+  "25803": {
+   "type": 10,
+   "name": "Archfiend"
+  },
+  "204": {
+   "type": 10,
+   "name": "Lich"
+  },
+  "25804": {
+   "type": 10,
+   "name": "Armored Skeleton Lord"
+  },
+  "25805": {
+   "type": 10,
+   "name": "Skeletal Fiend"
+  },
+  "25806": {
+   "type": 10,
+   "name": "Tormenter"
+  },
+  "25807": {
+   "type": 10,
+   "name": "Chimera"
+  },
+  "25808": {
+   "type": 10,
+   "name": "Demilich"
+  },
+  "25809": {
+   "type": 10,
+   "name": "Elite Revenant"
+  },
+  "7121": {
+   "type": 10,
+   "name": "Skeleton Bone Lord"
+  },
+  "7122": {
+   "type": 10,
+   "name": "Great Skeleton"
+  },
+  "7123": {
+   "type": 10,
+   "name": "Dark Leech"
+  },
+  "7124": {
+   "type": 10,
+   "name": "Dark Magus"
+  },
+  "24314": {
+   "type": 10,
+   "name": "Skeletal Champion"
+  },
+  "73178": {
+   "type": 10,
+   "name": "Dark Guardian"
+  },
+  "5084": {
+   "type": 38,
+   "name": "Calling Stone"
+  },
+  "73179": {
+   "type": 10,
+   "name": "Lich Oppressor"
+  },
+  "1759": {
+   "type": 10,
+   "name": "Skeleton"
+  },
+  "1760": {
+   "type": 10,
+   "name": "Skeleton Warrior"
+  },
+  "1761": {
+   "type": 10,
+   "name": "Skeleton Captain"
+  },
+  "1762": {
+   "type": 10,
+   "name": "Skeleton Lord"
+  },
+  "1763": {
+   "type": 10,
+   "name": "Lesser Mu-miyah"
+  },
+  "1764": {
+   "type": 10,
+   "name": "Greater Mu-miyah"
+  },
+  "24315": {
+   "type": 10,
+   "name": "Skeletal Hero"
+  },
+  "19436": {
+   "type": 10,
+   "name": "Old Bones"
+  },
+  "6127": {
+   "type": 44,
+   "name": null
+  },
+  "31728": {
+   "type": 10,
+   "name": "Mancanza the Wanderer"
+  },
+  "6391": {
+   "type": 7,
+   "name": "Artifex Vault Portal"
+  },
+  "36856": {
+   "type": 10,
+   "name": "Skeletal Champion"
+  },
+  "24313": {
+   "type": 10,
+   "name": "Armored Skeleton"
+  },
+  "12026": {
+   "type": 10,
+   "name": "Dark Myrmidon"
+  },
+  "12027": {
+   "type": 10,
+   "name": "Lord of Decay"
+  },
+  "24317": {
+   "type": 10,
+   "name": "Primeval Skeleton"
+  },
+  "24319": {
+   "type": 10,
+   "name": "Dark Master"
+  }
+ },
+ "pickupQuests": {
+  "13089": "CarpWing",
+  "12710": "BellowsNewbiePickedUp",
+  "6127": "stonetool",
+  "13239": "CapAcademyPickup",
+  "29336": "ProtectionOrb",
+  "13240": "GauntletsAcademyPickUp",
+  "13241": "LeggingsAcademyPickUp"
+ },
+ "leverDoors": {}
+}

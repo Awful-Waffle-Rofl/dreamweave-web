@@ -333,6 +333,22 @@ describe('the instance buffer: it grows, and what still does not fit is dropped'
   });
 });
 
+describe('the adopter hands acgl2 each emitter\'s pass cell (the indoor view draws another building\'s emitters with the landscape)', () => {
+  it('setAdoptedDrawn gets the frame source\'s passCell as its fourth argument, and 0 for a source with none', () => {
+    const seen: Array<number | undefined> = [];
+    const spy: WorldParticleManager = {
+      adopt: () => 7, destroy: () => true,
+      setAdoptedDrawn: (_h, _d, _l, ownerCell) => { seen.push(ownerCell); return true; },
+    };
+    const { fx, adopter } = world(spy);
+    const withCell: ParticleFrameSource = { ...movingParent().src, passCell: () => 0xa9b40103 };
+    fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, { frameSource: withCell });
+    fx.spawnParticleEffect(info(), { x: 0, y: 0, z: 0 }, undefined, PLAIN, { frameSource: movingParent().src });
+    fx.update(1 / 60); adopter.frame(spy);
+    expect(seen.sort()).toEqual([0, 0xa9b40103]);
+  });
+});
+
 describe('F2: what acgl2 refused is asked again by a new manager', () => {
   const refusing: WorldParticleManager = { adopt: () => 0, setAdoptedDrawn: () => false, destroy: () => false };
   it('adopt fails on manager 1 and succeeds after a swap (and after a release)', () => {

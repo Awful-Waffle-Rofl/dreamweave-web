@@ -1194,6 +1194,213 @@ const particlesUnreachedUpdateOff: Ablation = {
   },
 };
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Culling rules: the existing acgl2 culls measured one at a time, rule ON in the base arm and OFF in the ablated arm (m0-cull-retime).
+// All four ADD work (the row puts the cull's absence back), so the row's delta is the rule's net saving. No renderer behaviour changes:
+// each row drives a switch that already exists (acDebug.setDoorwayCull / setDoorwayPlanes / setFarInterior, Acgl2.setBackdropClip).
+
+/** The acgl2 World of the page's instance (null when there is none). */
+const ACGL2_WORLD = `(() => { const a = window.__ac && window.__ac.acgl2; const i = a && a.debugInstance ? a.debugInstance() : null; return i && i.world || null; })()`;
+const ACGL2_INSTANCE = `(() => { const a = window.__ac && window.__ac.acgl2; return a && a.debugInstance ? a.debugInstance() : null; })()`;
+
+export const CULL_METER_NAME = 'cull-rules';
+/**
+ * The cull rows' meter. It measures NOTHING inside the timed slice: `install` only remembers the DoorwayCull prototype (a live judge exists only while the rule is on, so the
+ * first base slice records it) and wraps no method, so the frames the recorder times run the shipped code in both arms. All of the work is `read`, which the runner calls AFTER the
+ * frame recorder was read and while the slice's arm is still in force: it runs a short UNTIMED probe (PROBE_FRAMES game frames, the recorder is reset by the next slice) that
+ *   1. wraps the judge's cullSphere / cullBox for PROBE_SAMPLE_FRAMES frames to keep up to 96 argument sets, then unwraps them;
+ *   2. wraps World.cull, DoorwayCull.update and BackdropClip.prepare for the remaining frames and reads the cull counters after every cull;
+ *   3. unwraps everything and replays the kept judge calls in a hot loop to price one cullSphere / cullBox call (a lower bound: the loop is cache-hot).
+ * Reported per World.cull call (a game frame runs one, `cullCallsPerGameFrame` says so): the time inside World.cull, the cull counters, the rule's own time (the doorway update, the
+ * backdrop prepare) and the replayed per-call judge cost. The three per-frame wrappers of step 2 are in both arms, and the timer reads cost well under the clock's 0.1 ms resolution,
+ * so the means over the probe are the numbers, never one frame. Because the probe is not timed, the paired CPU and GPU deltas of the rows carry no meter overhead at all (review F1 of #785).
+ */
+const PROBE_FRAMES = 60;
+const PROBE_SAMPLE_FRAMES = 3;
+export const CULL_METER: PageMeter = {
+  name: CULL_METER_NAME,
+  install: `(() => {
+    const M = (window.__perfMeters ||= {}); if (M[${JSON.stringify(CULL_METER_NAME)}]) throw new Error('cull meter: already installed');
+    const w = ${ACGL2_WORLD}; if (!w) throw new Error('cull meter: no acgl2 world (the page has no acgl2 instance)');
+    const S = (window.__perfCullProto ||= {}); const dw0 = w.doorway; if (dw0) S.dw = Object.getPrototypeOf(dw0);
+    M[${JSON.stringify(CULL_METER_NAME)}] = { t0: performance.now() };
+    return true;
+  })()`,
+  read: `(async () => {
+    const M = window.__perfMeters; const mark = M && M[${JSON.stringify(CULL_METER_NAME)}]; if (!mark) return null;
+    delete M[${JSON.stringify(CULL_METER_NAME)}];
+    const w = ${ACGL2_WORLD}; if (!w) return null;
+    const S = (window.__perfCullProto ||= {}); const dw0 = w.doorway; if (dw0) S.dw = Object.getPrototypeOf(dw0);
+    const wraps = [];
+    const wrap = (proto, name, make) => { if (!proto || typeof proto[name] !== 'function') return null; const own = Object.prototype.hasOwnProperty.call(proto, name); const orig = proto[name]; const fn = make(orig); proto[name] = fn; const e = { proto, name, own, orig, fn }; wraps.push(e); return e; };
+    const unwrap = (e) => { if (!e) return; if (e.proto[e.name] === e.fn) { if (e.own) e.proto[e.name] = e.orig; else delete e.proto[e.name]; } };
+    const frame = () => new Promise((res) => requestAnimationFrame(() => res()));
+    const sph = [], box = [];
+    try {
+      // 1. the judge's arguments, for the first frames only (the wrappers are gone before anything is timed)
+      const ws = wrap(S.dw, 'cullSphere', (orig) => function (bk, cell, scope, b) { if (sph.length < 96) sph.push([bk, cell, scope, [b[0], b[1], b[2], b[3]]]); return orig.apply(this, arguments); });
+      const wb = wrap(S.dw, 'cullBox', (orig) => function (bk, cell, c) { if (box.length < 96) box.push([bk, cell, Array.from(c)]); return orig.apply(this, arguments); });
+      for (let i = 0; i < ${PROBE_SAMPLE_FRAMES}; i++) await frame();
+      unwrap(wb); unwrap(ws);
+      // 2. the per-cull wrappers
+      const rec = { calls: 0, cullMs: 0, partsTested: 0, partsDrawn: 0, records: 0, alphaRecords: 0, blocksDrawn: 0, dwTested: 0, dwCulled: 0, dwFrames: 0, dwUpdates: 0, dwUpdateMs: 0, bdPrepares: 0, bdPrepareMs: 0, bdActive: 0, bdPartsTested: 0, bdPartsCulled: 0, bdBlocksTested: 0, bdBlocksCulled: 0 };
+      wrap(Object.getPrototypeOf(w), 'cull', (orig) => function () {
+        const t = performance.now(); try { return orig.apply(this, arguments); } finally {
+          rec.cullMs += performance.now() - t; rec.calls++;
+          const st = this.stats; rec.partsTested += st.partsTested; rec.partsDrawn += st.partsDrawn; rec.records += st.records; rec.alphaRecords += st.alphaRecords; rec.blocksDrawn += st.blocksDrawn; rec.dwTested += st.doorwayTested; rec.dwCulled += st.doorwayCulled;
+          const b = this.backdrop; if (b && b.active) { rec.bdActive++; rec.bdPartsTested += b.stats.partsTested; rec.bdPartsCulled += b.stats.partsCulled; rec.bdBlocksTested += b.stats.blocksTested; rec.bdBlocksCulled += b.stats.blocksCulled; }
+          if (this.doorway) rec.dwFrames++;
+        }
+      });
+      wrap(S.dw, 'update', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.dwUpdateMs += performance.now() - t; rec.dwUpdates++; } });
+      wrap(Object.getPrototypeOf(w.backdrop), 'prepare', (orig) => function () { const t = performance.now(); try { return orig.apply(this, arguments); } finally { rec.bdPrepareMs += performance.now() - t; rec.bdPrepares++; } });
+      const f0 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : 0;
+      for (let i = 0; i < ${PROBE_FRAMES - PROBE_SAMPLE_FRAMES}; i++) await frame();
+      const f1 = window.__ac && window.__ac.framePhases && typeof window.__ac.framePhases.frames === 'number' ? window.__ac.framePhases.frames : f0;
+      // 3. nothing wrapped any more: price the judge on the kept calls
+      for (const e of wraps.slice().reverse()) unwrap(e);
+      const dw = w.doorway; let sphereNs = 0, boxNs = 0;
+      if (dw && dw.active) {
+        const K = 400;
+        if (sph.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of sph) dw.cullSphere(s[0], s[1], s[2], s[3]); sphereNs = (performance.now() - t) * 1e6 / (K * sph.length); }
+        if (box.length) { const t = performance.now(); for (let k = 0; k < K; k++) for (const s of box) dw.cullBox(s[0], s[1], s[2]); boxNs = (performance.now() - t) * 1e6 / (K * box.length); }
+      }
+      const c = Math.max(1, rec.calls), games = Math.max(1, f1 - f0);
+      return { probeFrames: ${PROBE_FRAMES - PROBE_SAMPLE_FRAMES}, cullCalls: rec.calls, cullCallsPerGameFrame: rec.calls / games,
+        cullMs: rec.cullMs / c, partsTested: rec.partsTested / c, partsDrawn: rec.partsDrawn / c, records: (rec.records + rec.alphaRecords) / c, blocksDrawn: rec.blocksDrawn / c,
+        doorwayFramesFrac: rec.dwFrames / c, doorwayTested: rec.dwTested / c, doorwayCulled: rec.dwCulled / c, doorwayUpdateMs: rec.dwUpdateMs / c,
+        judgeSphereNsPerCall: sphereNs, judgeBoxNsPerCall: boxNs, judgeSamples: sph.length + box.length,
+        backdropActiveFrac: rec.bdActive / c, backdropPrepareMs: rec.bdPrepareMs / c, backdropPartsTested: rec.bdPartsTested / c, backdropPartsCulled: rec.bdPartsCulled / c, backdropBlocksTested: rec.bdBlocksTested / c, backdropBlocksCulled: rec.bdBlocksCulled / c };
+    } finally { for (const e of wraps.slice().reverse()) unwrap(e); }
+  })()`,
+};
+
+/** One cull row: `switchJs` is the page expression that reads the rule's state (an object with `on` and `override`) and `setJs(x)` the one that forces it. */
+function cullRuleOff(spec: { name: string; describe: string; baseParams?: Ablation['baseParams']; getJs: string; setJs: (arg: string) => string; onOf: string; precheckJs: string; quantity: string; observeValueJs: string; expect: ControlExpect }): Ablation {
+  const K = JSON.stringify(spec.name);
+  return {
+    name: spec.name,
+    addsWork: true,
+    describe: spec.describe,
+    ...(spec.baseParams === undefined ? {} : { baseParams: spec.baseParams }),
+    meter: CULL_METER,
+    apply: `(async () => {
+      ${spec.precheckJs}
+      const S = (window.__perfAbl ||= {}); if (S[${K}]) { ${spec.setJs('false')}; return { already: true, touched: [] }; }
+      const cur = (${spec.getJs});
+      // A rule found off is NOT an error: the row still applies, its control reads 0 in the base arm and refuses it as vacuous (data, and the other rows of the session go on).
+      S[${K}] = { was: cur.override === undefined ? null : cur.override };
+      ${spec.setJs('false')};
+      return { was: S[${K}].was, wasOn: !!(${spec.onOf}), touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${K}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      ${spec.setJs('rec.was')};
+      const now = (${spec.getJs});
+      delete S[${K}];
+      return { restored: now.override === rec.was || (now.override === undefined && rec.was === null), replacedByGame: false, gameOwned: [] };
+    })()`,
+    control: {
+      quantity: spec.quantity,
+      observe: `(async () => {
+        ${FRAMES_JS}
+        ${spec.precheckJs}
+        let sum = 0, n = 0;
+        for (let i = 0; i < ${CONTROL_FRAMES}; i++) { await new Promise((res) => requestAnimationFrame(() => res())); sum += (${spec.observeValueJs}); n++; }
+        return n ? sum / n : 0;
+      })()`,
+      expect: spec.expect,
+    },
+  };
+}
+
+const DOORWAY_PRECHECK = `{ const d = window.acDebug; if (!d || typeof d.setDoorwayCull !== 'function' || typeof d.setDoorwayPlanes !== 'function') throw new Error('acDebug.setDoorwayCull / setDoorwayPlanes is missing (renamed, or the page predates the candidate)'); if (!(${ACGL2_WORLD})) throw new Error('no acgl2 world'); }`;
+
+const doorwayCullOff = cullRuleOff({
+  name: 'doorway.cull.off',
+  describe: 'stands the outdoor doorway cull down (acDebug.setDoorwayCull(false); world-geom doorwayCull.ts, ported into acgl2 by #699): no DoorwayCull.update per outdoor frame and no per-part judge in World.cull, so the parts of building cells the shown doorways cannot show are submitted and depth-tested away again; the delta is the rule\'s net saving. The meter reports the update and judge cost directly',
+  getJs: `window.acDebug.setDoorwayCull()`, setJs: (a) => `window.acDebug.setDoorwayCull(${a})`, onOf: `cur.on`, precheckJs: DOORWAY_PRECHECK,
+  quantity: 'doorway-cull parts skipped per frame (World.stats.doorwayCulled)', observeValueJs: `(${ACGL2_WORLD}).stats.doorwayCulled`, expect: { kind: 'zero' },
+});
+
+const doorwayPlanesOff = cullRuleOff({
+  name: 'doorway.planes.off',
+  describe: 'stands the planes stage of the doorway cull down (acDebug.setDoorwayPlanes(false)): the rectangle stages (union, flood) still run, the per-doorway frustum planes (PortalViews.addTriangle and the plane test per part) do not. The planes stage is OFF by default since 2026-12-19, so the row opens the base arm with ?doorwayplanes=1 (the opt-in stage) and the delta is the saving of leaving it off (the shipped state)',
+  baseParams: [['doorwayplanes', '1']],
+  getJs: `window.acDebug.setDoorwayPlanes()`, setJs: (a) => `window.acDebug.setDoorwayPlanes(${a})`, onOf: `cur.on`, precheckJs: DOORWAY_PRECHECK,
+  quantity: 'planes-stage openings held per frame (DoorwayCull.stats.planesOpenings)', observeValueJs: `((${ACGL2_WORLD}).doorway ? (${ACGL2_WORLD}).doorway.stats.planesOpenings : 0)`, expect: { kind: 'zero' },
+});
+
+const BACKDROP_PRECHECK = `{ const i = (${ACGL2_INSTANCE}); if (!i || typeof i.setBackdropClip !== 'function' || !i.world) throw new Error('Acgl2.setBackdropClip is missing (no acgl2 instance)'); }`;
+const backdropClipOff = ((): Ablation => {
+  const K = JSON.stringify('backdrop.clip.off');
+  return {
+    name: 'backdrop.clip.off',
+    addsWork: true,
+    describe: 'draws the landscape whole in an indoor view (Acgl2.setBackdropClip(false) on the page\'s instance: World.backdrop.enabled = false): the clip bounds the openings (BackdropClip.prepare) and skips the parts and terrain blocks wholly outside every opening; off, prepare returns at once and nothing is skipped. The delta is the clip\'s net saving; the meter reports prepare\'s own time and the parts / blocks hidden',
+    meter: CULL_METER,
+    apply: `(() => {
+      ${BACKDROP_PRECHECK}
+      const i = (${ACGL2_INSTANCE}); const S = (window.__perfAbl ||= {}); if (S[${K}]) { i.setBackdropClip(false); return { already: true, touched: [] }; }
+      const was = i.world.backdrop.enabled === true; // found state, restored by revert; found off: the control reads 0 in base and the row is refused as vacuous
+      S[${K}] = { was }; i.setBackdropClip(false);
+      return { was, wasOn: was, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${K}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const i = (${ACGL2_INSTANCE}); if (i) i.setBackdropClip(rec.was); delete S[${K}];
+      return { restored: !!i && i.world.backdrop.enabled === rec.was, replacedByGame: false, gameOwned: [] };
+    })()`,
+    control: {
+      quantity: 'landscape parts and terrain blocks the backdrop clip hid, per frame (World.backdrop.stats, bounded frames only)',
+      observe: `(async () => {
+        ${FRAMES_JS}
+        ${BACKDROP_PRECHECK}
+        let sum = 0, n = 0;
+        for (let k = 0; k < ${CONTROL_FRAMES}; k++) { await new Promise((res) => requestAnimationFrame(() => res())); const b = (${ACGL2_WORLD}).backdrop; sum += b.active ? b.stats.partsCulled + b.stats.blocksCulled : 0; n++; }
+        return n ? sum / n : 0;
+      })()`,
+      expect: { kind: 'zero' },
+    },
+  };
+})();
+
+const interiorsFarOff = cullRuleOff({
+  name: 'interiors.far.off',
+  describe: 'stands the far-interior rule down (acDebug.setFarInterior(false), on by default; the mirror of interiors.far, which opens the page with ?farinterior=0 and turns it on): a building whose current degrade level has no doorway polygon draws its interior from outside again; the delta is the rule\'s net saving',
+  getJs: `window.acDebug.setFarInterior()`, setJs: (a) => `window.acDebug.setFarInterior(${a})`, onOf: `cur.on`,
+  precheckJs: `{ const d = window.acDebug; if (!d || typeof d.setFarInterior !== 'function') throw new Error('acDebug.setFarInterior is missing'); }`,
+  quantity: 'doorway gates the far-interior rule closed per frame (acDebug.setFarInterior().closedGates)', observeValueJs: `(window.acDebug.setFarInterior().closedGates | 0)`, expect: { kind: 'zero' },
+});
+
+/**
+ * doorway.doorclose.off: the closed-door gate rule (dreamweave/world/closedDoorGate.ts, W3): a building doorway whose doors are all closed and opaque opens only its entry cells, so the rooms behind
+ * it are not drawn from outside. ON by default; the row stands it down (acDebug.setClosedDoorGate(false)) and the delta is the rule's net saving. The control reads the surface-cell pass's own count of
+ * cells the rule kept shut (closedDoorStats.droppedCells: beyond the entry cell and reached by no other open gate); a spot with no closed door in view, or whose closed doorways are all backed by an
+ * open one, reads 0 in the base arm and the row is refused as vacuous.
+ */
+const doorwayDoorcloseOff = cullRuleOff({
+  name: 'doorway.doorclose.off',
+  describe: 'stands the closed-door gate rule down (acDebug.setClosedDoorGate(false), on by default): a building doorway whose doors are all closed and opaque draws the rooms behind it from outside again (the doorway punch, the door and the entry cell are drawn either way); the delta is the rule\'s net saving, and it refuses as vacuous when no closed door stands in a doorway in view',
+  getJs: `window.acDebug.setClosedDoorGate()`, setJs: (a) => `window.acDebug.setClosedDoorGate(${a})`, onOf: `cur.on`,
+  precheckJs: `{ const d = window.acDebug; if (!d || typeof d.setClosedDoorGate !== 'function') throw new Error('acDebug.setClosedDoorGate is missing (renamed, or the page predates the candidate)'); }`,
+  quantity: 'interior cells the closed-door rule kept shut per frame (acDebug.setClosedDoorGate().droppedCells: cells beyond the entry that no other open gate reaches)', observeValueJs: `(window.acDebug.setClosedDoorGate().droppedCells | 0)`, expect: { kind: 'zero' },
+});
+
+/**
+ * doorway.query.off: the hidden-doorway rule (world-geom gateQuery.ts, acgl2 DoorwayQueries; dreamweave-web W4). On by default, so the row stands it down (`acDebug.setDoorwayQuery(false)`): no doorway probe is drawn,
+ * no query is issued or read, and no gate is closed for a doorway that drew no samples last frame. The delta (off minus on) is the rule's NET effect: the probe draws and the query reads it costs against the
+ * cells (rooms, furniture, their parts) it saves by closing the gates of doorways nobody can see. Needs a pose with doorways hidden behind terrain or another building, or the control reads zero in the base arm
+ * and the row is refused as vacuous.
+ */
+const doorwayQueryOff = cullRuleOff({
+  name: 'doorway.query.off',
+  describe: 'stands the hidden-doorway rule down (acDebug.setDoorwayQuery(false); world-geom gateQuery.ts + acgl2 DoorwayQueries): no doorway probe is drawn, no occlusion query is issued or read, and the gate of a doorway that drew no samples last frame opens again, so its rooms are drawn; the delta is the rule\'s net saving, probe draws and query reads included. The control needs at least one doorway hidden at the pose',
+  getJs: `window.acDebug.setDoorwayQuery()`, setJs: (a) => `window.acDebug.setDoorwayQuery(${a})`, onOf: `cur.on`,
+  precheckJs: `{ const d = window.acDebug; if (!d || typeof d.setDoorwayQuery !== 'function') throw new Error('acDebug.setDoorwayQuery is missing'); }`,
+  quantity: 'gates the hidden-doorway rule closed per frame (acDebug.setDoorwayQuery().closedGates)', observeValueJs: `(window.acDebug.setDoorwayQuery().closedGates | 0)`, expect: { kind: 'zero' },
+});
+
 /** The v1 catalog, in the plan's order. */
 export const ABLATIONS: readonly Ablation[] = [
   objectsAnim,
@@ -1223,6 +1430,12 @@ export const ABLATIONS: readonly Ablation[] = [
   particlesUnreachedUpdateOff,
   particlesCullOff,
   particlesFreezeOff,
+  doorwayCullOff,
+  doorwayPlanesOff,
+  backdropClipOff,
+  interiorsFarOff,
+  doorwayDoorcloseOff,
+  doorwayQueryOff,
 ];
 
 export const ABLATION_NAMES: readonly string[] = ABLATIONS.map((a) => a.name);
@@ -1260,10 +1473,15 @@ export function fingerprintTask(): string {
       'sceneManager.frameHook': idOf(sm.frameHook),
       'renderer.render': own(sm.renderer, 'render') ? idOf(sm.renderer.render) : 'proto',
       'acDebug.farInterior': dbg && typeof dbg.setFarInterior === 'function' ? String(dbg.setFarInterior().override) : 'none',
+      'acDebug.doorwayQuery': dbg && typeof dbg.setDoorwayQuery === 'function' ? String(dbg.setDoorwayQuery().override) : 'none',
       // The perf-lab candidate switches (lod.fast.off, anim.lod.off). A no-argument call reports the override; it also
       // resets that report's per-frame counter, which each row's control resets itself before it counts.
       'acDebug.unreachedEmitters': dbg && typeof dbg.setUnreachedEmitters === 'function' ? String(dbg.setUnreachedEmitters().override) : 'none',
       'acDebug.dungeonCellFlood': dbg && typeof dbg.setDungeonCellFlood === 'function' ? String(dbg.setDungeonCellFlood().override) : 'none',
+      'acDebug.doorwayCull': dbg && typeof dbg.setDoorwayCull === 'function' ? String(dbg.setDoorwayCull().override) : 'none',
+      'acDebug.closedDoorGate': dbg && typeof dbg.setClosedDoorGate === 'function' ? String(dbg.setClosedDoorGate().override) : 'none',
+      'acDebug.doorwayPlanes': dbg && typeof dbg.setDoorwayPlanes === 'function' ? String(dbg.setDoorwayPlanes().override) : 'none',
+      'acgl2.backdropClip': (() => { const i = ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null; return i && i.world ? String(i.world.backdrop.enabled) : 'none'; })(),
       'acDebug.lodFast': dbg && typeof dbg.setLodFast === 'function' ? String(dbg.setLodFast().override) : 'none',
       'acDebug.animLod': dbg && typeof dbg.setAnimLod === 'function' ? String(dbg.setAnimLod().override) : 'none',
       'acDebug.particleCull': dbg && typeof dbg.setParticleCull === 'function' ? String(dbg.setParticleCull().override) : 'none',

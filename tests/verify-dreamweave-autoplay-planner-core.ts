@@ -406,12 +406,15 @@ describe('plannerCore with a scripted graph loader (runs without dats)', () => {
   });
 });
 
+/** A cold read of the dats can pass vitest's 60 s hook default on a loaded sim machine (it did here). */
+const COLD_DAT_LOAD_MS = 300_000;
+
 describe.skipIf(!HAVE_DATS)('plannerCore over the real dats', () => {
   let cellDb: ReturnType<typeof openDat>, portalDb: ReturnType<typeof openDat>, table: Float32Array;
   beforeAll(() => {
     cellDb = openDat(DAT_PATHS.cell); portalDb = openDat(DAT_PATHS.portal);
     table = new RegionDesc(new DatReader(portalDb.getFileData(0x13000000)!)).landDefs.landHeightTable;
-  });
+  }, COLD_DAT_LOAD_MS);
   const dats = () => ({ cell: (id: number) => cellDb.getFileData(id), portal: (id: number) => portalDb.getFileData(id) });
   const cases = GOLDEN.cases.map((c, i) => [`0x${(c.landblock >>> 16).toString(16)}${c.portals.length ? ` + ${c.portals.length} portals` : ''}${c.withTable ? '' : ' (no table)'}`, i] as const);
 

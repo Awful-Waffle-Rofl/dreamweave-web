@@ -33,6 +33,11 @@ export class BackgroundTicker {
   private lastFrameAt: number;
   /** Smoothed rAF interval, ms (starts at a 60 Hz frame). */
   private intervalMs = 1000 / 60;
+  /** How long the last beat's step ran, and when it ended: a step longer than TICK_MS lets the worker's posts queue up behind it. */
+  private lastStepMs = 0;
+  private lastStepEndAt = -Infinity;
+  /** No draw loop at all (norender): every beat steps, whatever the last frame time says. */
+  private forced = false;
   private worker: { postMessage(ms: number): void; terminate(): void; onmessage: ((e: MessageEvent) => void) | null } | null = null;
 
   constructor(
@@ -59,13 +64,34 @@ export class BackgroundTicker {
   }
 
   /** rAF has been silent long enough that the simulation needs the worker's beat. */
-  get starved(): boolean { return this.now() - this.lastFrameAt > this.starvedAfterMs; }
+  get starved(): boolean { return this.forced || this.now() - this.lastFrameAt > this.starvedAfterMs; }
+
+  /** The page draws no frames (`?norender=1`, dreamweave/perf/noRender.ts): the beat steps every time instead of only when rAF is silent. */
+  forceStepping(on: boolean): void { this.forced = on; }
+
+  /** The worker's beat started (false before start(), after stop(), or where workers are missing). */
+  get hasWorker(): boolean { return this.worker !== null; }
+
+  /**
+   * One beat. The worker posts every TICK_MS whatever the main thread is doing, so after a step that ran longer than TICK_MS the posts
+   * it missed arrive back to back; a step per queued post would run the simulation several times in a row. A beat that arrives within
+   * TICK_MS/2 of the end of an overrunning step is dropped (JS is single-threaded, so an in-flight flag cannot see it: the clock does).
+   * A step of 51-75 ms therefore runs every second post (about 10 Hz); a longer one runs about once per its own length.
+   */
+  private beat(): void {
+    if (!this.starved) return;
+    const t = this.now();
+    if (this.lastStepMs > TICK_MS && t - this.lastStepEndAt < TICK_MS / 2) return;
+    this.step();
+    this.lastStepEndAt = this.now();
+    this.lastStepMs = this.lastStepEndAt - t;
+  }
 
   start(): void {
     if (this.worker) return;
     try {
       this.worker = this.makeWorker();
-      this.worker.onmessage = () => { if (this.starved) this.step(); };
+      this.worker.onmessage = () => this.beat();
       this.worker.postMessage(TICK_MS);
     } catch { this.worker = null; /* no workers here: the page simply pauses when hidden, as before */ }
   }

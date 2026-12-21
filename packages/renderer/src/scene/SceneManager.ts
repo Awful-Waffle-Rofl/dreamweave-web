@@ -307,13 +307,28 @@ export class SceneManager {
    * still holds it (no preserveDrawingBuffer) and the camera, sky and lights are the frame's own: a
    * render of our own between frames drew a half-set-up scene. Null when no frame comes within
    * `timeoutMs` (the world hidden: char select, portal space).
+   *
+   * `worldCovered` is passed ONLY by a norender page (main.ts), where no frame is ever drawn on its own and the wait is long (20 s):
+   * with it, a hidden world canvas (char select, the Disconnected screen: render() skips the draw) or a portal-space tunnel over the
+   * world (main.ts skipWorldDraw) answers null at once instead of holding the caller for `timeoutMs`. Without it (every other page)
+   * the capture waits as it always did: a frame may still come within the default 1500 ms. A capture that times out is taken back
+   * out of the queue in both cases, so a lapsed screenshot never leaves `capturePending` true (every beat would then take the draw path).
    */
-  captureNextFrame(timeoutMs = 1500): Promise<string | null> {
+  captureNextFrame(timeoutMs = 1500, worldCovered?: () => boolean): Promise<string | null> {
+    if (worldCovered && (this.renderer?.domElement?.style?.visibility === 'hidden' || worldCovered())) return Promise.resolve(null);
     return new Promise((resolve) => {
       let done = false;
-      const finish = (v: string | null) => { if (!done) { done = true; resolve(v); } };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (v: string | null) => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        const i = this.pendingCaptures.indexOf(finish);
+        if (i >= 0) this.pendingCaptures.splice(i, 1);
+        resolve(v);
+      };
       this.pendingCaptures.push(finish);
-      setTimeout(() => finish(null), timeoutMs);
+      timer = setTimeout(() => finish(null), timeoutMs);
     });
   }
 

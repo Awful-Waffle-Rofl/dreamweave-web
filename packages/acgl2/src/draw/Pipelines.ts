@@ -145,3 +145,14 @@ export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecP
   }
   return out;
 }
+
+/**
+ * The hidden-doorway rule's proxy (`draw/DoorwayQueries.ts`) from the punch MARK pipeline: the doorway polygon at its real depth, depth test LEQUAL against the WHOLE opaque world
+ * (it runs after the opaque list), colour, depth and stencil all off, wrapped by the host in an occlusion query. Kept out of the standard table (it has no place in a draw list the
+ * planner sorts): `Acgl2` runs it through a one-entry table of its own.
+ */
+export function doorProbeFrom(mark: ExecPipeline): ExecPipeline {
+  const { stencil: _stencil, ...rest } = mark;
+  void _stencil;
+  return { ...rest, depthTest: true, depthWrite: false, colorWrite: false };
+}

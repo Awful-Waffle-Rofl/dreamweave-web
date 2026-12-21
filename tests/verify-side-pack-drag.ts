@@ -101,7 +101,7 @@ describe('GAP.18 — pack tabs accept item drops (behavioral)', () => {
     // sidePackGuids entry, in order.
     const strip = ui.inventoryPanelHandle.elements.get(0x100001ce);
     // CORE.17.k.b.b.a.g — the pack icons carry their DAT tooltip (the pack's name), no native title.
-    return [...strip.children].filter((c: HTMLElement) => c.dataset.acTooltipText) as HTMLElement[];
+    return [...strip.children, ...strip.querySelectorAll('[data-dat-pack-list] > *')].filter((c: HTMLElement) => c.dataset.acTooltipText) as HTMLElement[];
   }
 
   function itemCells(): HTMLElement[] {

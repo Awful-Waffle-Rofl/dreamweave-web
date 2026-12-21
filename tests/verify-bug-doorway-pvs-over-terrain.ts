@@ -79,7 +79,7 @@ describe('floodIndoorView — PView::ConstructView as screen rectangles (synthet
   it('a portal behind the camera, one seen from its closed side, an outside portal and a cell outside the PVS open nothing', () => {
     // Above: 3 is behind the camera, the outside portal and 5 (not in the graph) are ahead. Turned to face +z, 3 opens.
     const c = cam();
-    c.rotation.y = Math.PI;
+    c.quaternion.set(0, 1, 0, 0); // a half turn about +Y (TestNode.rotation is not wired to the quaternion)
     c.updateMatrixWorld();
     expect([...floodIndoorView(1, graph(), c, new Map()).keys()].sort()).toEqual([1, 3]);
     const g = graph();
@@ -104,8 +104,9 @@ describe('floodIndoorView — PView::ConstructView as screen rectangles (synthet
     // Straddling the eye (half behind it): still the forward half's rectangle.
     const straddle = [new Vec3(-1, -1, 1), new Vec3(-1, -1, -3), new Vec3(-1, 1, -3), new Vec3(-1, 1, 1)];
     expect(portalClipRect(straddle, vp, FULL_VIEW, out)).toBe(true);
-    expect(out.x0).toBe(-1);
-    expect(out.x1).toBeLessThan(0);
+    // the fixture's projection carries the CORE.18 mirror, so world x = -1 lands on the RIGHT: the forward half runs from its far corner to the screen edge
+    expect(out.x0).toBeCloseTo(1 / (3 * Math.tan(Math.PI / 6)), 9);
+    expect(out.x1).toBe(1);
     // Wholly off to the side, or wholly behind: nothing.
     expect(portalClipRect(squarePortal(2, -4, 20).verts, vp, FULL_VIEW, out)).toBe(false);
     expect(portalClipRect(squarePortal(2, 4).verts, vp, FULL_VIEW, out)).toBe(false);

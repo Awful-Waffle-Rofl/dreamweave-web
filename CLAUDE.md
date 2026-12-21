@@ -95,6 +95,9 @@ Read `NOTICE.md` for what this fork is and is not.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
   alone before treating it as a regression.
 - A new worktree has no `node_modules`: run `npm ci` in it first.
+- The pre-push hook's `tsc -b` does not need a local install: `bash tools/sim-tsc.sh [<rev>]` (in the background)
+  type-checks the committed tree on the sim queue and records the pass by tree, and the hook then skips its local
+  run for a pushed commit with that exact tree (owner, 2026-12-12). Commit first; a later commit needs a new run.
 - To run tests on another PC through the sim queue, use `tools/sim-vitest.sh`: it finds the dats on whichever machine
   runs it (`$ACJS_DAT_DIR`, then `/mnt/c/Turbine/Asheron's Call`, then `~/ace-dats`; exit 3 if none), runs `npm ci` when
   `node_modules` is missing, sets `ACJS_TEST_LOCK=0`, and prints `VITEST_EXIT=<code>` last (`--tsc` runs
@@ -193,9 +196,18 @@ runs `tools/privacy-scan.mjs` first, on every pushed ref, over what the push ADD
 the net diff; a file git calls binary is scanned as text), the message of every new commit, the path of every file
 added or renamed to, the author and committer identity of every new commit, annotated tag messages and ref names.
 Commits already on `origin/main` are never scanned, and the net diff starts at the merge-base with it, so a branch
-rebased onto (or merged with) a main that carries old matches is judged by its own content. The cost: a leak an
-earlier, overridden push already published is read again by the next push of that branch. A UTF-16 file is scanned
-with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`.
+rebased onto (or merged with) a main that carries old matches is judged by its own content. A UTF-16 file is scanned
+with its NULs stripped as well. Rules live in `tools/privacy-scan-lib.mjs`. Every pushed ref, new or existing, is also not charged for commits the pushed
+remote's branches already have: it scans `git rev-list <head> --not <old tip's merge-base> origin/main <tips>` and
+takes the net diff against the server-side boundary commits (reporting only what every one of them shows), so a
+branch cut from, or a ref fast-forwarded to a merge of, a long-lived remote side branch (`acgl2`, `acgl2-pick`) is
+judged by its own commits, not by that branch's history, which is public already. A leak an earlier, overridden
+push already published is therefore not read again. The tips come from `git ls-remote --heads <remote>` (those
+present locally; one call per push, the existence check is one `cat-file --batch-check`), not from the local
+remote-tracking refs: a branch deleted or force-pushed on the server (a purged leak) would otherwise stay "public"
+in a stale local `origin/<branch>`. The tips go to git on stdin, not on the command line. If ls-remote fails, the
+scan prints one line and falls back to the old-tip merge-base (a new ref: the merge-base with `origin/main`), which
+reads more; under `DREAMWEAVE_PRIVACY_NO_FETCH=1` it uses the local tracking refs.
 
 - **Layer A (committed, generic):** personal home paths (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>` in
   single, double and forward-slash form, plus the Git Bash `/c/Users`, Cygwin and `\\wsl$\...\home\<user>`

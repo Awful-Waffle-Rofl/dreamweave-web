@@ -63,6 +63,10 @@ export function makeRecordEmitterFrameSource(rec: ObjectRecord, offset: Vec3Like
     ownerCell() {
       return flagRec().emitterCell >>> 0;
     },
+    passCell() {
+      const f = flagRec();
+      return (f.emitterCell || f.passCell) >>> 0; // a server object's judged cell, else a cell stab's anchor's cell
+    },
     inLandCell() {
       // The player's own record and its held copies (flagRec is the holder) say false: they were a childless anchor node with no land-cell tag; every other record says "not in a cell".
       const f = flagRec();

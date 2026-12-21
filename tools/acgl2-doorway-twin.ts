@@ -141,7 +141,7 @@ export interface HeadingVerdict { trusted: boolean; differs: boolean; why: strin
 /** Pixels of the same-state repeat (OFF vs OFF2, ON vs ON2) the frame may differ by and still count as still: the live runs show a few foliage-dither pixels (up to 13) even with every clock held. */
 export const DEFAULT_FLOOR_PX = 64;
 /**
- * A heading is trusted when each world draw happened once and both same-state repeats differ by at most `floorPx` pixels. It DIFFERS when ON vs OFF (either pair) exceeds the larger repeat
+ * A heading is trusted when each world draw happened once and both same-state repeats differ by at most `floorPx` pixels. It DIFFERS when ON vs OFF (either pair) or NOPLANES vs OFF (the shipped configuration: cull on, planes stage off since 2026-12-19) exceeds the larger repeat
  * by more than `floorPx`: a false cull removes a part's pixels (hundreds at least), where the foliage dither moves single pixels. The counts are always in the report, so a reader can apply a stricter bar.
  */
 export function judgeHeading(s: DwSample, floorPx = DEFAULT_FLOOR_PX): HeadingVerdict {
@@ -154,7 +154,7 @@ export function judgeHeading(s: DwSample, floorPx = DEFAULT_FLOOR_PX): HeadingVe
   }
   const trusted = why.length === 0;
   const floor = Math.max(s.cmp.offFloor?.n ?? 0, s.cmp.onFloor?.n ?? 0);
-  const differs = Math.max(s.cmp.onVsOff?.n ?? 0, s.cmp.on2VsOff2?.n ?? 0) > floor + floorPx;
+  const differs = Math.max(s.cmp.onVsOff?.n ?? 0, s.cmp.on2VsOff2?.n ?? 0, s.cmp.noPlanesVsOff?.n ?? 0) > floor + floorPx;
   return { trusted, differs, why };
 }
 

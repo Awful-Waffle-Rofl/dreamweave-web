@@ -16,6 +16,13 @@
  *  - `leaving(refusal)`: main.ts is leaving for the launcher; the refusal, if any, becomes the door's banner.
  *  - `holdsScreen()`: the door is up and the engine has no session (late events of the session just closed are dropped).
  *
+ * The engine does not log in again on Play. The door's one connection (a DoorConnection, doorConnection.ts) is attached
+ * (`attachSession`), main.ts takes it (`hookAdoptConnection`) as its own connection, and its connect() adopts the door's live
+ * session: no release wait applies to a live session (`deliver`), and a leave that ends the session (`hookLeaveSession`) hands it
+ * back to the door ended (`hookLeaveEnd`). A logoff leave keeps the session instead (it is back at character select), and the door
+ * lists the account from ACE's post-logoff CharacterList with no re-list and no wait. Anything that is not an adoption (a session that ended, a different account) is the
+ * fresh login of before, after the waits below.
+ *
  * ACE keeps a session for 2 s after its connection ends (Session.Terminate sets TerminationEndTicks to now + 2 s, and
  * NetworkManager.Find still returns it), so a login inside that window is answered "account still logged on". Every
  * ACE session is therefore spaced by `ACE_RELEASE_MS`: the door's idle() waits that long after its own last headless
@@ -26,6 +33,7 @@
  * at no cost to the flag-off bundle.
  */
 import type { CharacterSlot, Session } from './state.js';
+import type { DoorConnection } from './doorConnection.js';
 import type { WorldSession } from '../worldSession.js';
 import { isNeverPlayed } from '../select/summaries.js';
 
@@ -48,9 +56,11 @@ export interface HandoffDoor {
   resume(o: { notice: string | null; engineEnded?: boolean; cause?: NoticeCause }): void;
   /** List the signed-in account again (with summaries). */
   refresh(): Promise<void>;
-  /** Resolves when no headless session of the door is running and the last one is `ACE_RELEASE_MS` behind. */
+  /** Resolves when no door session operation is running and the last one is `ACE_RELEASE_MS` behind. */
   idle(): Promise<void>;
   dispose(): void;
+  /** The door's one connection (null before its first sign-in); attach() hands it to attachSession. Absent: no session to adopt. */
+  connection?(): DoorConnection | null;
 }
 
 export interface HandoffLogin { username: string; password: string; guid: number; name: string }
@@ -124,7 +134,12 @@ export interface HandoffDeps {
   refreshDelayMs?: number;
   /** The gap between two ACE sessions of this account (ACE's termination window plus a margin). */
   releaseMs?: number;
+  /** What a leave does with the engine's session (default hookLeaveSession: a logoff keeps it). Test seam. */
+  leaveSession?: (why: string, h: LeaveSessionAsk) => 'keep' | 'disconnect';
 }
+
+/** What hookLeaveSession asks of the hand-off: a door attached, and the engine's session up (the second is absent on a fake, which counts as not up). */
+export type LeaveSessionAsk = Pick<FrontDoorHandoff, 'inCharge'> & Partial<Pick<FrontDoorHandoff, 'engineSessionLive'>>;
 
 /** ACE's 2 s session termination window plus a margin. */
 export const ACE_RELEASE_MS = 3_000;
@@ -150,6 +165,10 @@ export class FrontDoorHandoff {
   /** The cause of the banner the leave under way carries (leaving's `cause`), handed to the door once. */
   private noticeCause: NoticeCause | null = null;
   private leftAt = Number.NEGATIVE_INFINITY;
+  /** Where the door's one connection comes from (attachSession); null: none to adopt. */
+  private sessionSource: (() => DoorConnection | null) | null = null;
+  /** The leave under way kept the session (hookLeaveSession 'keep'): nothing ended, so no release wait follows it. */
+  private sessionKept = false;
   private enterTimer: unknown = null;
   private refreshTimer: unknown = null;
   private abortFn: ((message: string) => void) | null = null;
@@ -159,6 +178,7 @@ export class FrontDoorHandoff {
   private readonly enterTimeoutMs: number;
   private readonly refreshDelayMs: number;
   private readonly releaseMs: number;
+  private readonly leaveSession: NonNullable<HandoffDeps['leaveSession']>;
   private readonly perfNow: () => number;
   private dollProbe: (() => number | null) | null = null;
   private readonly perfMarks: HandoffMarks = { takeLoginAt: null, playAt: null, releasedAt: null, enterAt: null, worldAt: null, suspendMs: null, dollFramesAtPlay: null, dollFramesAtRelease: null, dollFramesAtWorld: null };
@@ -170,11 +190,49 @@ export class FrontDoorHandoff {
     this.now = deps.now ?? (() => Date.now());
     this.enterTimeoutMs = deps.enterTimeoutMs ?? ENTER_TIMEOUT_MS;
     this.releaseMs = deps.releaseMs ?? ACE_RELEASE_MS;
+    this.leaveSession = deps.leaveSession ?? hookLeaveSession;
     this.refreshDelayMs = Math.max(deps.refreshDelayMs ?? REFRESH_DELAY_MS, this.releaseMs);
   }
 
   /** bootEntry.ts: the door is mounted; from now on it, not the launcher, signs the player in. */
-  attach(door: HandoffDoor): void { this.door = door; this.phase = 'door'; }
+  attach(door: HandoffDoor): void {
+    this.door = door;
+    this.phase = 'door';
+    if (door.connection) this.attachSession(() => door.connection!());
+  }
+  /**
+   * The door's one connection, as a getter (it is built on the door's first sign-in, so there may be none yet). attach() does this
+   * for a door that has a `connection()`; tests and other doors call it directly.
+   */
+  attachSession(source: (() => DoorConnection | null) | DoorConnection | null): void {
+    this.sessionSource = typeof source === 'function' ? source : source ? () => source : null;
+  }
+  /**
+   * main.ts, when it builds its connection: the door's one connection, or null (no door, or the door has none). With a door
+   * attached the engine uses THIS object for the whole page, live session or not: its connect() adopts a live session and
+   * forwards a fresh login otherwise, so the door never builds a second connection and the engine never keeps its own.
+   */
+  takeConnection(): DoorConnection | null {
+    return this.door ? this.sessionSource?.() ?? null : null;
+  }
+  /**
+   * The door's session can be adopted now: live, past login, at character select, held by the door (not the engine), and, when
+   * `login` is given, for that account and password (DoorConnection.canAdopt: the engine's connect() would adopt it).
+   */
+  sessionAdoptable(login?: { username: string; password: string }): boolean {
+    const c = this.takeConnection();
+    if (!c || c.owner !== 'door') return false;
+    const st = c.session;
+    if (!st.live || !st.pastLogin || !st.atCharacterSelect) return false;
+    return login ? c.canAdopt(login.username, login.password) : true;
+  }
+  /** The leave under way (leaving()) keeps the engine's session: hookLeaveSession said 'keep' (a logoff). */
+  leaveKeepsSession(): boolean { return this.sessionKept; }
+  /** The engine holds the door's connection and its session is up and past login (in the world, or at character select): a logoff can keep it. */
+  engineSessionLive(): boolean {
+    const c = this.takeConnection();
+    return !!c && c.owner === 'engine' && c.session.live && c.session.pastLogin;
+  }
   inCharge(): boolean { return this.door !== null; }
   state(): HandoffPhase { return this.phase; }
   /** Play was taken by the engine and the world is not up yet. */
@@ -213,7 +271,16 @@ export class FrontDoorHandoff {
   takeLogin(): Promise<HandoffLogin> | null {
     const door = this.door;
     if (!door) return null;
-    if (this.phase !== 'door' && this.phase !== 'pending') this.backToDoor(this.notice, true);
+    if (this.phase !== 'door' && this.phase !== 'pending') {
+      // A kept session that has already ended (the door held no record of it and closed it at the release, or it dropped) is an
+      // ended one: the normal re-list path, after the release window counted from now.
+      const conn = this.takeConnection();
+      const gone = this.sessionKept && conn !== null && !conn.session.live;
+      const kept = this.sessionKept && !gone;
+      if (gone) this.leftAt = this.now();
+      this.sessionKept = false; // read once: the next leave decides again (a stale 'kept' must not skip a later re-list)
+      this.backToDoor(this.notice, !kept, kept);
+    }
     this.notice = null;
     this.perfMarks.takeLoginAt = this.perfNow();
     return new Promise<HandoffLogin>((resolve) => { this.waiter = resolve; this.deliver(); });
@@ -281,17 +348,19 @@ export class FrontDoorHandoff {
   /**
    * main.ts leaveForLauncher. 'old': no door, the old path. 'door': the door takes over (the refusal, if any, is its
    * banner). 'already': the door is up with no engine session, so this leave has nothing to do (no second runLauncher).
-   * `noRelist`: the door keeps its cached character list and its banner and starts no headless session by itself
+   * `noRelist`: the door keeps its cached character list and its banner and starts no session operation by itself
    * (the re-list would log the SAME account in again behind the player's back, booting another tab that took it and
    * overwriting the banner when the server is down); the player's Play still logs in fresh.
    */
-  leaving(refusal?: string, opts?: LeaveOptions): LeaveDecision {
+  leaving(refusal?: string, opts?: LeaveOptions, why = ''): LeaveDecision {
     if (!this.door) return 'old';
     if (this.holdsScreen()) return 'already';
     if (refusal !== undefined) this.notice = refusal;
     this.noRelist = opts?.noRelist === true;
     this.noticeCause = opts?.cause ?? null;
-    this.leftAt = this.now();
+    // Only a session this leave actually disconnects starts ACE's termination window: a kept one needs no wait after it.
+    this.sessionKept = this.leaveSession(why, this) === 'keep';
+    if (!this.sessionKept) this.leftAt = this.now();
     return 'door';
   }
 
@@ -301,18 +370,26 @@ export class FrontDoorHandoff {
     this.noticeCause = null;
     this.cancelEnterTimer();
     this.cancelRefresh();
+    // The page logs in on its own: a session the door still holds is ended, so that login is the fresh one of before.
+    const conn = this.takeConnection();
     const d = this.door;
     this.door = null;
+    this.sessionSource = null;
     this.pending = null;
     this.firstPlay = false;
     this.waiter = null;
+    if (conn) { try { conn.releaseToDoor({ keep: false }); } catch (e) { console.error('[DreamWeave] ending the door session failed', e); } }
     d?.dispose();
   }
 
   // -- internals ---------------------------------------------------------------------------------------------
 
-  /** `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). */
-  private backToDoor(notice: string | null, engineEnded: boolean): void {
+  /**
+   * `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). `kept`: the
+   * session stayed up (a logoff): the door lists the account from the post-logoff CharacterList (DoorSession.onRelist), so no
+   * re-list is asked for and no wait follows.
+   */
+  private backToDoor(notice: string | null, engineEnded: boolean, kept = false): void {
     const door = this.door!;
     this.cancelEnterTimer();
     this.cancelRefresh();
@@ -327,7 +404,7 @@ export class FrontDoorHandoff {
     // An in-world loss: no automatic re-list (leaving's noRelist). Play still waits out ACE_RELEASE_MS (deliver).
     const noRelist = this.noRelist;
     this.noRelist = false;
-    if (noRelist) return;
+    if (noRelist || kept) return;
     // The account is listed again once the server has let go of the engine's session (ACE_RELEASE_MS).
     const wait = Math.max(this.refreshDelayMs, this.leftAt + this.releaseMs - this.now());
     this.refreshTimer = this.setTimer(() => {
@@ -336,15 +413,21 @@ export class FrontDoorHandoff {
     }, wait);
   }
 
-  /** Hand a pressed Play to a waiting runLauncher: after the door's headless sessions and the engine's last session. */
+  /**
+   * Hand a pressed Play to a waiting runLauncher. A live session the engine can adopt (sessionAdoptable) needs no wait at all: no
+   * login follows, so there is nothing for ACE to release. Otherwise a fresh login follows: after the door's own session operations and
+   * the last session this page ended (the engine's, when its leave disconnected it).
+   */
   private deliver(): void {
     const door = this.door;
     const gen = this.gen;
     if (!door || !this.pending || !this.waiter || this.deliveringGen === gen) return;
     this.deliveringGen = gen;
     const stale = (): boolean => this.door !== door || this.gen !== gen || this.phase !== 'pending';
-    void door.idle().catch(() => undefined).then(async () => {
-      const wait = this.leftAt + this.releaseMs - this.now();
+    const adopt = this.sessionAdoptable(this.pending);
+    const ready = adopt ? Promise.resolve() : door.idle().catch(() => undefined);
+    void ready.then(async () => {
+      const wait = adopt ? 0 : this.leftAt + this.releaseMs - this.now();
       if (wait > 0 && !stale()) await new Promise<void>((r) => { this.setTimer(r, wait); });
       if (stale()) return;
       const login = this.pending;
@@ -385,6 +468,50 @@ export const frontDoorHandoff = new FrontDoorHandoff();
 // returns the value that leaves main.ts on its old path.
 
 type Controller = Pick<FrontDoorHandoff, 'inCharge' | 'preWorld' | 'holdsScreen'>;
+
+/**
+ * main.ts, where it builds its connection: the door's one DoorConnection (the engine adopts the door's session through it), or null
+ * to build its own as before (no door, or the door has no connection). Not conditional on a live session: with a door attached the
+ * page has exactly one connection object, and a session that is no longer adoptable is logged in fresh on that same object.
+ */
+export function hookAdoptConnection(h: Pick<FrontDoorHandoff, 'takeConnection'>): DoorConnection | null {
+  return h.takeConnection();
+}
+
+/**
+ * What a leave does with the session the engine holds: 'disconnect' ends it (CharacterLogOff + Disconnect; the door signs in fresh
+ * after ACE_RELEASE_MS), 'keep' hands it back to the door still up. Only the logoff leave ('exit_logoff': Log Out and Exit Game both
+ * end in ACE's CharacterLogOff, which returns the session to character select) keeps it, and only while the engine's session is up
+ * and past login (engineSessionLive). Every other leave (refused, drop, error, world box, URL login, era reload, abandon) ends it, and
+ * with no door there is nothing to keep: 'disconnect'.
+ */
+export function hookLeaveSession(why: string, h: LeaveSessionAsk): 'keep' | 'disconnect' {
+  return why === 'exit_logoff' && h.inCharge() && h.engineSessionLive?.() === true ? 'keep' : 'disconnect';
+}
+
+/**
+ * leaveForLauncher's session end, after leaving() decided (hookLeaveSession): with the door's connection, hand it back to the door
+ * (releaseToDoor, which ends the session unless the leave keeps it); `disconnect` is the old path (no door, no connection): the
+ * engine's own aceConnection.disconnect().
+ */
+export function hookLeaveEnd(h: Pick<FrontDoorHandoff, 'inCharge' | 'takeConnection' | 'leaveKeepsSession'>, disconnect: () => void): void {
+  const conn = h.inCharge() ? h.takeConnection() : null;
+  if (!conn) { disconnect(); return; }
+  conn.releaseToDoor({ keep: h.leaveKeepsSession() });
+}
+
+/** The delay before the engine's connect after a launcher: 0 when it adopts the door's live session (nothing to wait out), else `defaultMs`. */
+export function hookConnectDelay(conn: Pick<DoorConnection, 'canAdopt'> | null, account: string, password: string, defaultMs: number): number {
+  return hookConnectAdopts(conn, account, password) ? 0 : defaultMs;
+}
+
+/**
+ * Whether the engine's connect(account, password) is an adoption of the door's live session (nothing is sent), asked before the
+ * connect, for the telemetry that must not count it as a login (PreworldReporter.sessionAdopted). False with no door connection.
+ */
+export function hookConnectAdopts(conn: Pick<DoorConnection, 'canAdopt'> | null, account: string, password: string): boolean {
+  return conn !== null && conn.canAdopt(account, password);
+}
 
 /** case 'characterList' / 'serverName': drop an event of the session that just closed (launcher up, or the door up). */
 export function hookDropSessionEvent(launcherActive: boolean, h: Controller): boolean {

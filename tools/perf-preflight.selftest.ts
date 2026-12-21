@@ -88,6 +88,26 @@ async function main(): Promise<void> {
   const ac = await preflight(opts({ ...ok, tasklist: TASKLIST_TWO }));
   check('acclient.exe running skips', !ac.ok && ac.reasons.some((r) => /acclient\.exe is running \(2 processes\)/.test(r)), JSON.stringify(ac.reasons));
 
+  // PERF_IGNORE_ACCLIENT=1 (set by the sim queue for an exclusive job the owner released with the `available` override) skips the acclient check and says so.
+  const lines: string[] = [];
+  const saved = process.env.PERF_IGNORE_ACCLIENT;
+  try {
+    delete process.env.PERF_IGNORE_ACCLIENT;
+    const unset = await preflight(opts({ ...ok, tasklist: TASKLIST_TWO }, { log: (m: string) => lines.push(m) }));
+    check('PERF_IGNORE_ACCLIENT unset: a running acclient.exe still skips, and nothing is logged about skipping', !unset.ok && unset.reasons.some((r) => /acclient\.exe is running/.test(r)) && !lines.some((l) => /acclient\.exe check skipped/.test(l)), JSON.stringify(unset.reasons));
+    process.env.PERF_IGNORE_ACCLIENT = '1';
+    lines.length = 0;
+    const set = await preflight(opts({ ...ok, tasklist: TASKLIST_TWO }, { log: (m: string) => lines.push(m) }));
+    check('PERF_IGNORE_ACCLIENT=1: a running acclient.exe does not skip, the check is reported as skipped, and tasklist is not asked', set.ok && set.facts.acclientProcesses === null && lines.some((l) => /acclient\.exe check skipped \(PERF_IGNORE_ACCLIENT=1\)/.test(l)), JSON.stringify({ reasons: set.reasons, lines }));
+    const other = await preflight(opts({ ...ok, tasklist: TASKLIST_TWO, ss: SS_VITE }, { log: () => undefined }));
+    check('PERF_IGNORE_ACCLIENT=1 lifts only the acclient check: a busy port still skips', !other.ok && other.reasons.some((r) => /3215/.test(r)), JSON.stringify(other.reasons));
+    process.env.PERF_IGNORE_ACCLIENT = '0';
+    const zero = await preflight(opts({ ...ok, tasklist: TASKLIST_TWO }, { log: () => undefined }));
+    check('PERF_IGNORE_ACCLIENT=0 (any value but 1) does not skip the check', !zero.ok && zero.reasons.some((r) => /acclient\.exe is running/.test(r)), JSON.stringify(zero.reasons));
+  } finally {
+    if (saved === undefined) delete process.env.PERF_IGNORE_ACCLIENT; else process.env.PERF_IGNORE_ACCLIENT = saved;
+  }
+
   const busy = await preflight(opts({ ...ok, ss: SS_VITE }));
   check('a busy port skips', !busy.ok && busy.reasons.some((r) => /3215/.test(r)) && JSON.stringify(busy.facts.busyPorts) === '[3215]', JSON.stringify(busy.reasons));
 

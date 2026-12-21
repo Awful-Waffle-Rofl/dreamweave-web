@@ -876,6 +876,8 @@ describe('player sessions: a small working directory, not the repo', () => {
     expect(sys).toMatch(/\.\/ac goal text=/);
     expect(sys).toMatch(/The tools: observe, look, note, .*train_skill\./);
     expect(playerToolNames(TOOLS.map((t) => t.name))).not.toMatch(/\b(start|stop|sessions)\b/);
+    expect(playerToolNames(TOOLS.map((t) => t.name))).not.toMatch(/\btravel\b/); // agent test build only: a stream player never has it
+    expect(TOOLS.map((t) => t.name)).toContain('ac_travel');
   });
   it('the brief leads with good play: the firm readiness rule first, then playing well together, the stream last (Jake 2026-10-14)', () => {
     const sys = systemPrompt(readFileSync(join(__dirname, '..', 'tools', 'stream', 'brief.md'), 'utf8'), cfg.characters[0], 'Claude Bulwark', playerToolNames(TOOLS.map((t) => t.name)));

@@ -18,6 +18,7 @@ import { diffThreshold } from './acgl2-reference-lib.ts';
 import { MEASURE_ARM } from './acgl2-verify-lib.ts';
 import { measureChunk, type BuildPage } from './acgl2-verify-run.ts';
 import { ARM_COMPANIONS, median, percentile } from './gfx-ab-lib.ts';
+import { BufferSizeError, chunkMean, orderPasses, paired, passTable, tCritical975, type GpuRec, type PairedStat, type PassTable } from './gpu-pass-lib.ts';
 
 export const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -55,6 +56,10 @@ export interface CostOptions {
   toleranceMs: number;
   /** Frames run at the page's frozen time (dt = 0: no particle or animation stepping, the default) or at live time (a synthetic 60 fps clock: dt-driven work is measured). */
   liveTime: boolean;
+  /** The drawing buffer to run at (`--viewport WxH`); null = the lab canvas, 1568x775. A run whose page has another drawing buffer stops. */
+  viewport: { width: number; height: number } | null;
+  /** Also time each acgl2 pass on the GPU (`--gpu-passes`): per-pass ms beside CPU / total / sync. Off by default: the timer adds its own queries to every frame. */
+  gpuPasses: boolean;
   budgetMin: number;
   label: string;
   runsDir: string;
@@ -80,6 +85,9 @@ Options:
                             interval does not fit inside the bar (|mean| + 95% half width > x, cpu or total) reads INCONCLUSIVE (a change that size is not ruled out), never "no difference"
   --time <frozen|live>      frozen (default): frames run at dt = 0 as in tools/acgl2-verify-ab.ts, so particle and animation stepping (dt-driven work) is NOT in the cost; live: a
                             synthetic 60 fps clock steps it. Every line prints time=frozen|live. total is serialized CPU + GPU (gl.finish + readPixels), not player frame time
+  --viewport <WxH>          run at this drawing buffer (e.g. 1920x1080; default the 1568x775 lab canvas); the page's real buffer is read back and the run stops when it differs
+  --gpu-passes              also time every acgl2 pass on the GPU (TIME_ELAPSED, tools/lib/gfx-ab-gpu.ts): per-pass median ms and the paired on-minus-off change beside CPU / total / sync
+  --mode gpu                the per-pass GPU baseline of a preset instead (see tools/lib/gfx-ab-gpu.ts GPU_USAGE)
   --expect-diff <k@scene,..>  positive control: the key must read as a difference at that scene (e.g. lights@eastham-square-night,shadows@eastham-square)
   --expect-none <k@scene,..>  negative control: a key nothing consumes yet must read as no difference
   --budget-min <n>          wall-clock ceiling, checked between chunks (default 50)
@@ -108,7 +116,7 @@ export function parseExpectations(list: string, reads: 'diff' | 'none'): Expecta
 
 export function parseCostArgs(argv: readonly string[], nowIso: string = new Date().toISOString()): CostOptions {
   const o: CostOptions = {
-    keys: ['lights', 'shadows'], scenes: [...STANDARD_SCENES], reps: DEFAULT_REPS, chunk: 100, warm: 30, settleMs: 400, preset: 'high', pixelThreshold: 4, toleranceMs: 0.1, liveTime: false,
+    keys: ['lights', 'shadows'], scenes: [...STANDARD_SCENES], reps: DEFAULT_REPS, chunk: 100, warm: 30, settleMs: 400, preset: 'high', pixelThreshold: 4, toleranceMs: 0.1, liveTime: false, viewport: null, gpuPasses: false,
     budgetMin: 50, label: `gfx-ab-cost-${nowIso.replace(/[:.]/g, '-')}`, runsDir: 'runs-acgl2', expectations: [], help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -143,6 +151,8 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
         o.liveTime = t === 'live';
         break;
       }
+      case '--viewport': { const v = val(); const m = /^(\d{3,5})x(\d{3,5})$/.exec(v); if (!m) throw new CostUsageError(`--viewport needs <width>x<height> (e.g. 1920x1080), got '${v}'`); o.viewport = { width: Number(m[1]), height: Number(m[2]) }; break; }
+      case '--gpu-passes': o.gpuPasses = true; break;
       case '--expect-diff': o.expectations.push(...parseExpectations(val(), 'diff')); break;
       case '--expect-none': o.expectations.push(...parseExpectations(val(), 'none')); break;
       case '--budget-min': o.budgetMin = numOpt(a, val(), 1); break;
@@ -296,17 +306,9 @@ export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean)
 // ---- statistics -----------------------------------------------------------------------------------------------------------------------
 
 /** One measured chunk. */
-export interface CostRecord { rep: number; arm: string; cpu: number[]; total: number[]; /** The grade-mode frames this chunk (warm frames included) drew; null on a build without the report. */ frames?: GradeCounts | null }
+export interface CostRecord { rep: number; arm: string; cpu: number[]; total: number[]; /** Per-pass GPU records of the measured frames (`--gpu-passes`). */ gpu?: GpuRec[]; /** The grade-mode frames this chunk (warm frames included) drew; null on a build without the report. */ frames?: GradeCounts | null }
 
-/** Two-sided 95% critical value of Student's t, df 1..30 from the table, then the Cornish-Fisher expansion around the normal quantile 1.96. NaN for df < 1. */
-export function tCritical975(df: number): number {
-  if (!(df >= 1)) return NaN;
-  const T = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042];
-  const d = Math.floor(df);
-  if (d <= 30) return T[d - 1];
-  const z = 1.959963984540054;
-  return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
-}
+export { tCritical975 };
 
 /** Per-frame values of one column of one chunk: cpu, total, or sync = total - cpu (clamped at 0: a frame cannot finish before it returned). */
 export function columnOf(r: CostRecord, c: CostColumn): number[] {
@@ -398,6 +400,8 @@ export interface CostResult {
   time: 'frozen' | 'live';
   /** The tolerance this result was judged against (ms). */
   toleranceMs: number;
+  /** `--gpu-passes`: per-pass GPU ms of the off and on arms (median, p95 over the frames) and the paired change of the chunk means per pass and for the sum of the passes. */
+  gpu?: { off: PassTable; on: PassTable; delta: Record<string, PairedStat> };
   /**
    * The grade key's proof that the timed frames were graded: per arm, the chunks measured and the grade-mode frames they drew (summed); `waitedMs` is how long the first switch on waited for the
    * twins; `pixelTask` the counts of the capture task. Undefined for other keys and for a build without the report.
@@ -555,7 +559,7 @@ export async function waitFxSettled(page: BuildPage, now: () => number = Date.no
 export interface CostRun { results: CostResult[]; stopped: string | null }
 
 /** What runKeyCost needs from the options, besides the page: the run shape, the judging tolerance, the time mode and the page's measured refresh period. */
-export type KeyCostOptions = Pick<CostOptions, 'reps' | 'chunk' | 'warm' | 'settleMs' | 'pixelThreshold' | 'toleranceMs'> & { liveTime?: boolean; refreshMs?: number | null };
+export type KeyCostOptions = Pick<CostOptions, 'reps' | 'chunk' | 'warm' | 'settleMs' | 'pixelThreshold' | 'toleranceMs'> & { gpuPasses?: boolean } & { liveTime?: boolean; refreshMs?: number | null };
 
 /** The vectors of the one-task capture: off, on, then four more off (five off frames: ten pairs behind the per-scene noise floor). */
 export const CAPTURE_PLAN: readonly boolean[] = [false, true, false, false, false, false];
@@ -577,6 +581,25 @@ export async function captureSequence(page: BuildPage, key: keyof GfxEffects, wa
   });
   const frames: Frame[] = r.seq.map((f) => ({ w: f.w, h: f.h, b64: f.b64 }));
   return { offs: frames.filter((_, i) => !CAPTURE_PLAN[i]), on: frames[CAPTURE_PLAN.indexOf(true)] };
+}
+
+/** Per-pass GPU of the off and on arms, and the paired per-rep change (on minus off) of each pass's chunk mean and of the per-frame sum. */
+export function gpuOfRecords(records: readonly CostRecord[]): { off: PassTable; on: PassTable; delta: Record<string, PairedStat> } {
+  const of = (arm: string): GpuRec[] => records.filter((r) => r.arm === arm).flatMap((r) => r.gpu ?? []);
+  const off = passTable(of(ARM_OFF)), on = passTable(of(ARM_ON));
+  const delta: Record<string, PairedStat> = {};
+  for (const name of ['sum', ...orderPasses([...Object.keys(off.passes), ...Object.keys(on.passes)])]) {
+    const reps = [...new Set(records.map((r) => r.rep))].sort((a, b) => a - b);
+    const a: number[] = [], b: number[] = [];
+    for (const rep of reps) {
+      const x = records.find((r) => r.rep === rep && r.arm === ARM_OFF), y = records.find((r) => r.rep === rep && r.arm === ARM_ON);
+      if (!x?.gpu || !y?.gpu) continue;
+      const mx = chunkMean(x.gpu, name), my = chunkMean(y.gpu, name);
+      if (Number.isFinite(mx) && Number.isFinite(my)) { a.push(mx); b.push(my); }
+    }
+    delta[name] = paired(a, b);
+  }
+  return { off, on, delta };
 }
 
 /**
@@ -606,7 +629,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
       if (now() >= deadline) { stopped = `wall-clock budget spent at ${scene} ${key} rep ${rep} ${arm}`; break; }
       await sw(arm === ARM_ON);
       const f0 = isGrade ? await readGradeFrames(page) : null;
-      const m = await measureChunk(page, 'candidate', { chunk: o.chunk, warm: o.warm, liveTime, driver: 'acgl2' });
+      const m = await measureChunk(page, 'candidate', { chunk: o.chunk, warm: o.warm, liveTime, driver: 'acgl2', ...(o.gpuPasses ? { gpuPass: 'passes' as const } : {}) });
       const f1 = isGrade ? await readGradeFrames(page) : null;
       const fd = f0 !== null && f1 !== null ? diffGradeCounts(f0, f1) : null;
       if (fd !== null) {
@@ -618,7 +641,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
         sum.chunks++; gradeSeen = true;
       }
       try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
-      if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: fd }); // rep 0 is the warm rep: not recorded
+      if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: fd, ...(m.gpu ? { gpu: m.gpu } : {}) }); // rep 0 is the warm rep: not recorded
     }
     if (rep > 0 && rep % 6 === 0) log(`[gfx-ab] ${scene} ${key}: rep ${rep}/${o.reps}`);
   }
@@ -650,12 +673,14 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
     }
   }
   await sw(false); // leave the page with the key off
+  if (o.gpuPasses) await page.evaluate(`(() => { const gp = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.gpuPass; if (gp) gp.enable(false); return true; })()`); // the pixel check and later keys run with the timer off
   const columns = Object.fromEntries(COST_COLUMNS.map((c) => [c, columnStat(records, c, o.toleranceMs)])) as Record<CostColumn, ColumnStat>;
   const refreshMs = o.refreshMs ?? null;
   const read = readsOf(columns, pixels, o.toleranceMs);
   const lock = vsyncLock(columns, refreshMs);
   const reads: CostResult['reads'] = lock ? 'locked' : read.reads;
-  return { result: { scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs, ...(isGrade && gradeSeen ? { grade: { on: gradeOn, off: gradeOff, waitedMs, pixelTask, perChunk: records.filter((x) => x.frames).map((x) => ({ rep: x.rep, arm: x.arm === ARM_ON ? 'on' as const : 'off' as const, counts: x.frames as GradeCounts })) } } : {}) }, stopped };
+  const gpuPart = o.gpuPasses ? { gpu: gpuOfRecords(records) } : {};
+  return { result: { ...gpuPart, scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs, ...(isGrade && gradeSeen ? { grade: { on: gradeOn, off: gradeOff, waitedMs, pixelTask, perChunk: records.filter((x) => x.frames).map((x) => ({ rep: x.rep, arm: x.arm === ARM_ON ? 'on' as const : 'off' as const, counts: x.frames as GradeCounts })) } } : {}) }, stopped };
 }
 
 // ---- controls and the report --------------------------------------------------------------------------------------------------------
@@ -678,12 +703,47 @@ const ms = (v: number): string => (Number.isFinite(v) ? v.toFixed(2) : 'n/a');
 const signed = (v: number): string => (Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}` : 'n/a');
 
 /** The PR-body line of one result: CPU, total and sync proxy, off then on, as median (p95), and the paired change with its 95% half width, the bar, the time mode, the refresh period, the pixel floor and the reading. */
+/** `; GPU passes ...`: per-pass median ms off -> on and the paired change, only when the run timed the passes (`--gpu-passes`); the sum row first. Empty otherwise. */
+export function gpuText(r: CostResult): string {
+  const g = r.gpu;
+  if (!g) return '';
+  const part = (name: string, a: { median: number } | undefined, b: { median: number } | undefined): string => {
+    const d = g.delta[name];
+    return `${name} ${a ? ms(a.median) : '-'} -> ${b ? ms(b.median) : '-'} (${d && Number.isFinite(d.mean) ? `${signed(d.mean)} +/- ${ms(d.half)}` : 'n/a'})`;
+  };
+  const names = orderPasses([...Object.keys(g.off.passes), ...Object.keys(g.on.passes)]);
+  return `; GPU passes, median ms off -> on (paired change +/- 95% half width): ${[part('sum', g.off.sum, g.on.sum), ...names.map((n) => part(n, g.off.passes[n], g.on.passes[n]))].join(', ')}`;
+}
+
 export function costLine(r: CostResult): string {
   const col = (name: string, c: ColumnStat): string => `${name} ${ms(c.off.median)} -> ${ms(c.on.median)} ms (${signed(c.delta.mean)} +/- ${ms(c.delta.half)}; p95 ${ms(c.off.p95)} -> ${ms(c.on.p95)})`;
   const px = r.pixels.n === null ? 'pixels not compared' : `${r.pixels.n} px over ${r.pixels.threshold}/255 (${((r.pixels.share ?? 0) * 100).toFixed(2)}%; noise floor ${r.pixels.floor} from ${r.pixels.samples} off frames, limit ${r.pixels.limit === null ? 'n/a' : r.pixels.limit.toFixed(0)})`;
   const verdict = r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : r.reads === 'inconclusive' ? `INCONCLUSIVE (${r.why})` : 'no difference';
   const refresh = r.refreshMs === null ? 'refresh unknown' : `refresh ${ms(r.refreshMs)} ms`;
-  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.grade ? `; twin state: ON ${r.grade.on.chunks} chunks drew ${gradeCountsText(r.grade.on)}, OFF ${r.grade.off.chunks} chunks drew ${gradeCountsText(r.grade.off)}, first wait ${r.grade.waitedMs ?? 'n/a'} ms, pixel task ${r.grade.pixelTask ? gradeCountsText(r.grade.pixelTask) : 'n/a'}` : ''}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
+  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.grade ? `; twin state: ON ${r.grade.on.chunks} chunks drew ${gradeCountsText(r.grade.on)}, OFF ${r.grade.off.chunks} chunks drew ${gradeCountsText(r.grade.off)}, first wait ${r.grade.waitedMs ?? 'n/a'} ms, pixel task ${r.grade.pixelTask ? gradeCountsText(r.grade.pixelTask) : 'n/a'}` : ''}${gpuText(r)}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
+}
+
+/**
+ * The scenes of a cost run: per scene one `openScene`, then every key. A drawing buffer that is not the requested size (`BufferSizeError` from the opener) stops the run with that sentence in `run.stopped`
+ * (exit 3 by `costExitCode`), keeps the results so far, and the caller still writes its JSON: it is never the exit-1 stack of a game that did not boot.
+ */
+export async function runCostScenes(run: CostRun, scenes: readonly string[], keys: readonly (keyof GfxEffects)[], o: KeyCostOptions, openScene: (scene: string) => Promise<{ bp: BuildPage; refreshMs: number | null }>, deadline: number, now: () => number, log: (m: string) => void): Promise<void> {
+  for (const scene of scenes) {
+    if (run.stopped) break;
+    log(`[gfx-ab] scene ${scene}`);
+    let opened: { bp: BuildPage; refreshMs: number | null };
+    try { opened = await openScene(scene); } catch (e) { if (e instanceof BufferSizeError) { log(`[gfx-ab] ${e.message}`); run.stopped = e.message; break; } throw e; }
+    const { bp: page, refreshMs } = opened;
+    try {
+      for (const key of keys) {
+        if (run.stopped) break;
+        const r = await runKeyCost(page, scene, key, { ...o, refreshMs }, deadline, now, log);
+        run.results.push(r.result);
+        run.stopped = r.stopped;
+        log(`[gfx-ab] ${scene} ${key}: ${r.result.reads}`);
+      }
+    } finally { await page.close().catch(() => undefined); }
+  }
 }
 
 export function formatCostReport(run: CostRun, o: Pick<CostOptions, 'label' | 'expectations'>): string {

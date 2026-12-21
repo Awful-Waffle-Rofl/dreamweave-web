@@ -27,7 +27,7 @@ import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
+import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
 import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
@@ -114,7 +114,9 @@ import { setPoseBlend, poseBlendEnabled } from './animation/AnimationPlayer.js';
 import { setAnimQuantum, animQuantumEnabled, setAnimQuantumAll, animQuantumAll, setAnimQuantumBlend, animQuantumBlend } from './animation/AnimatedEntity.js';
 import { StepSmoother, updateLocalStepLag, localStepSequenceDriven, forcedStepLag } from './animation/StepSmoother.js';
 import { FrameClock } from './scene/FrameClock.js';
-import { CharacterAnimController, createLocalPlayerAnimController, jumpChargeSeconds } from './animation/CharacterAnimController.js';
+import { CharacterAnimController, createLocalPlayerAnimController } from './animation/CharacterAnimController.js';
+import { jumpLaunchFor } from './agent/jumpCalc.js';
+import type { JumpLaunchInfo, JumpTouchdownInfo } from './agent/jumpDrive.js';
 import { MotionCommand, MotionStance, isSubstateCommand } from './animation/MotionCommands.js';
 import { eventToCode } from './input/KeybindRegistry.js';
 import { wheelZoomDirections } from './ui/MouseTurningDefaults.js';
@@ -150,6 +152,13 @@ import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamwe
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
 import { DW_DIAG_BUILD } from './dreamweave/diagBuild.js';
 import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
+// Keeps the sharp-text fallback faces in the build graph until the renderer imports faces.ts itself: Vite only emits a font a module
+// in the graph references, and tools/check-built-assets.mjs fails the image build for a source font that is not emitted. Remove when used.
+import './dreamweave/ui/vectorText/faces.js';
+import { makeAgentTravel, traceConsoleLine } from './dreamweave/autoplay/agentTravel.js';
+import { publishRunning as publishAgentTripRunning, tripRunning as agentTripRunning } from './dreamweave/autoplay/agentTripState.js';
+import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
+import { makeAgentAutoplay } from './dreamweave/autoplay/agentAutoplay.js';
 import { localDatPhaseTable, localStreamApplies } from './dreamweave/localDats/config.js';
 import { acgl2SearchFor } from './dreamweave/acgl2/switch.js';
 import type { BootNoticeHandle } from './boot/BootNotice.js';
@@ -169,7 +178,7 @@ import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
@@ -178,7 +187,8 @@ import { wireRemoteCorrection } from './dreamweave/world/remoteCorrection.js';
 import { lightTintSource, wireSpellLightTint } from './dreamweave/gfx/lights/spellLightTint.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
-import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride } from './dreamweave/perf/perfSwitch.js';
+import { blackFrameOn, drainSliceOn, doorwayCullOn, doorwayCullOverrideValue, doorwayPlanesOn, doorwayPlanesOverrideValue, setDoorwayCullOverride, setDoorwayPlanesOverride, doorwayQueryOn, doorwayQueryOverrideValue, setDoorwayQueryOverride } from './dreamweave/perf/perfSwitch.js';
+import { stepDoorwayQuery } from './dreamweave/acgl2/doorwayQueryStep.js';
 import { createBlackFrameControl, type BlackFrameControl, type BlackFrameSceneHost } from './dreamweave/perf/blackFrameInstall.js';
 import { installActivityGate } from './dreamweave/perf/activityGate.js';
 import { animLodOverride, installAnimLodExempt, readAnimLodStats, setAnimLodOverride } from './dreamweave/perf/animLod.js';
@@ -216,7 +226,7 @@ import { UnreachedFlood, createDungeonCameraCell } from './dreamweave/perf/unrea
 import { perfViewChatHandled, readCaptureState } from './dreamweave/perf/scenarioCapture.js';
 import { applyStaffFlagsFromDesc, clearStaffFlags } from './dreamweave/staffFlags.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
-import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
+import { HANDOFF_COPY, frontDoorHandoff, type LeaveOptions, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor, hookLeaveMayReload, hookAdoptConnection, hookLeaveEnd, hookConnectAdopts, hookConnectDelay, makeDoorLossSteps, routeLossToDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
@@ -245,13 +255,14 @@ let agentMeleeSentTap: ((height: string) => void) | null = null;
 let agentWeenieErrorTap: ((code: number) => void) | null = null;
 import { examineText } from './agent/examineText.js';
 import { EMOTE_INPUT_ACTION_MOTIONS, resolvePress, dispatchKeyPress } from './input/KeybindActionLookup.js';
-import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
+import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, graphIsWhole, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
 import { RoutineSync } from './agent/RoutineSync.js';
 import { isAutomationCommand } from './ui/automation/AutomationPanel.js';
 import { bridgeConnectApi } from './launcher/ConnectScreen.js';
 import { TabRelay, relayStateBeat, type RelayCall } from './agent/relayTab.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
+import { captureTimeoutMs, noRenderMode as noRenderModeFor, skipWorldDraw, startFrameLoop } from './dreamweave/perf/noRender.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
 import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
@@ -309,6 +320,7 @@ import { agentYawHost } from './dreamweave/autoplay/agentYawHost.js';
 import { routePointsToRender } from './dreamweave/autoplay/routeRender.js';
 import { PatrolMarkerOverlay, createPatrolScratch } from './dreamweave/autoplay/PatrolMarkerOverlay.js';
 import { RoutePathPlanner } from './dreamweave/autoplay/routePath.js';
+import { AgentRouteOverlay, agentRouteStartsOn, type RouteViewCtx } from './dreamweave/autoplay/AgentRouteOverlay.js';
 import { createApSpans } from './dreamweave/autoplay/apSpans.js';
 import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
@@ -355,8 +367,10 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, interiorLodStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
+  applySurfaceCellVisibility, interiorLodStats, closedDoorStats, objectCellDrawn, surfaceCellDrawn, type SurfaceView} from './world/buildingCells.js';
 import { farInteriorOn } from './dreamweave/world/farBuildingInterior.js';
+import { ClosedDoorGates, closedDoorOn } from './dreamweave/world/closedDoorGate.js';
+import { gfxObjLocalBox } from '@ac/world-geom/figureBounds.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING, resolvedPlacementFrameId } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -403,7 +417,8 @@ import type { ChatSender } from './dreamweave/ui/chatTextLayer.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { reportInventorySaveFailed, noteWeenieErrorForQuickMove } from './dreamweave/input/quickMoveHooks.js';
-import { ACFontRenderer } from './ui/ACFontRenderer.js';
+import type { ACFontRenderer } from './ui/ACFontRenderer.js';
+import { makeFontRenderer } from './dreamweave/ui/vectorText/makeFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
 import { RadarDotFeed, RadarVisibility, selectBlipColor, RADAR_RGBA_DEFAULT, radarIsIndoors, radarRangeFor, radarHeadingRadians, type RadarFeedContext } from './ui/RadarBlips.js';
@@ -509,7 +524,7 @@ import {
   buildChangeStoragePermissionPayload,
   buildAddFriendPayload,
   buildRemoveFriendPayload} from '@ac/network';
-import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
+import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent, NetConnection } from '@ac/network';
 import { ServerMessageHandler } from './network/ServerMessageHandler.js';
 import { applySetStackSize } from './network/applySetStackSize.js';
 import { getObjectSplitSize } from './inventory/dragSplit.js';
@@ -927,7 +942,9 @@ function initDatSplash(texMgr: TextureManager, portalDb?: DatFileSource) {
         const fontData = portalDb.getFileData(did);
         if (fontData) {
           const font = ACFont.read(new DatReader(fontData));
-          const renderer = new ACFontRenderer(font);
+          // Sharp text from the first screen: bitmap until the faces settle, then redrawn in place (the setting applies).
+          // renderPatchText asks a vector font for scale 1 and sizes it by its CSS size.
+          const renderer = makeFontRenderer(font);
           if (font.foregroundSurfaceDataId) {
             const rgba = texMgr.getIconRGBA(font.foregroundSurfaceDataId);
             if (rgba) renderer.initSpritesheet(rgba.width, rgba.height, rgba.data);
@@ -2424,6 +2441,8 @@ async function main() {
   preworldReporter?.bootStage('renderer_init');
   await new Promise(r => setTimeout(r, 50));
 
+  // DreamWeave agent test build only (DW_AGENT_BUILD): `?norender=1` runs the game from the worker beat with no draw loop (dreamweave/perf/noRender.ts).
+  const noRenderMode = noRenderModeFor(window.location.search);
   const sceneManager = new SceneManager({
     clearColor: 0x87ceeb,
     fogColor: 0x87ceeb,
@@ -3060,6 +3079,25 @@ async function main() {
   // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
+  // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
+  // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
+  let closedDoorDebug: boolean | null = null;
+  const closedDoorGates = new ClosedDoorGates({
+    collectDoors: (out, geometryOf) => { if (serverObjectManager) serverObjectManager.collectDoors(out, geometryOf); else out.length = 0; },
+    source: {
+      setupOf: (id) => { try { return setupModelRenderer.loadSetupModel(id); } catch { return null; } },
+      gfxBox: (id, out) => { const g = modelRenderer.getGeometry(id); return g ? gfxObjLocalBox(g, out) : null; },
+      gfxSurfaces: (id) => modelRenderer.loadGfxObj(id)?.surfaces ?? null,
+      surfaceType: (id) => modelRenderer.getSurface(id)?.type ?? null,
+    },
+  });
+  // DreamWeave perf (hidden doorways, world-geom gateQuery.ts + acgl2 DoorwayQueries): a doorway that drew no samples last frame keeps its gate closed. `?doorwayquery=0` or acDebug.setDoorwayQuery.
+  const doorwayQueryPose = new Float64Array(6);
+  let doorwayQueryDry = false;
+  /** Whether the current `frameStep` draws (the background ticker steps with draw = false): the hidden-doorway book advances only on drawn frames, so a background tick cannot age answers. */
+  let doorwayQueryFrameDraws = true;
+  const doorwayQueryView = { size: -1, ratio: -1 };
+  const doorwayQueryHidden = (key: number): boolean => acgl2Handle?.doorwayQuery?.hidden(key) === true;
 
   /**
    * Per-frame surface interior visibility (retail CObjCell::draw_visible).
@@ -3073,7 +3111,7 @@ async function main() {
   function updateSurfaceCellVisibility(acX: number, acY: number, acZ: number): void {
     // The sealed-interior toggle owns global visibility while it is active
     // (landscape hidden) — do not fight its hidden-object bookkeeping.
-    if (!landblockObjects.landscapeVisible) return;
+    if (!landblockObjects.landscapeVisible) { acgl2Handle?.doorwayQuery?.setOn(false); return; } // sealed interior: nothing is probed, and the stale verdicts go
 
     let found = 0;
     if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
@@ -3125,6 +3163,13 @@ async function main() {
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     cameraGateView(sceneManager.cameraRecord, surfaceView);
     surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
+    if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
+    else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
+    const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
+    p[0] = cr.pos[0]; p[1] = cr.pos[1]; p[2] = cr.pos[2];
+    p[3] = -2 * (q[0] * q[2] + q[3] * q[1]); p[4] = -2 * (q[1] * q[2] - q[3] * q[0]); p[5] = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
+    const rend = sceneManager.renderer, el = rend?.domElement;
+    surfaceView.gateHidden = stepDoorwayQuery(acgl2Handle?.doorwayQuery, doorwayQueryOn(), doorwayQueryDry, doorwayQueryFrameDraws, p, el ? el.width * 65536 + el.height : -1, rend?.getPixelRatio() ?? -1, doorwayQueryView) ? doorwayQueryHidden : undefined;
     applySurfaceCellVisibility(surfaceCellRecord.blocks, playerBlockKey, surfacePvs, surfacePortalGatingEnabled ? surfaceView : undefined);
     landblockObjects.syncCellAnchorVisibility(); // C3-cl: the cells' script-anchor groups follow the slots the rule just wrote
   }
@@ -3194,7 +3239,7 @@ async function main() {
     // The indoor view as a record (records/cellVisibility.ts): the one state of it. The cell feed, the shadow gate (`indoorBackdrop`), the emitter gate and the draw-state flags read it.
     if (indoorViewPvs.size > 0) acgl2IndoorViewRecord.set(
       indoorViewCellId >>> 16, indoorViewPvs, indoorViewCellId & 0xffff, indoorViewGraph, indoorViewPortals,
-      indoorViewCellAt,
+      indoorViewCellAt, currentSurfaceCellId,
     );
     else acgl2IndoorViewRecord.clear();
   }
@@ -4306,6 +4351,17 @@ async function main() {
     last: null as null | { peakY: number; airtime: number; launchHeight: number },
   };
   let isPlayerAirborne = false;
+  // AUTO-PLAY.jump-drive: the last launch and the last touchdown, for the agent's jump drive (AgentHost.jumpState). Numbered by one
+  // counter so a record newer than the one the drive started from is told by its seq.
+  let jumpRecordSeq = 0;
+  let jumpLaunchRecord: JumpLaunchInfo | null = null;
+  let jumpTouchdownRecord: JumpTouchdownInfo | null = null;
+  /** The body at a feet height, in the agent's global metres (outdoors the render world's own; in a dungeon its stream-offset frame put back). */
+  const agentBodyPoint = (feetY: number): { x: number; y: number; z: number } => {
+    if (!playerInDungeon) return { x: playerWorldX, y: playerWorldZ, z: feetY };
+    const off = dungeonRenderer.worldToLocal(0, 0);
+    return { x: playerWorldX + off.localX + ((dungeonLandblockId >>> 24) & 0xff) * 192, y: playerWorldZ + off.localY + ((dungeonLandblockId >>> 16) & 0xff) * 192, z: feetY };
+  };
   // GAP.7 — true falling. While airborne the character's feet track
   // airborneBaseY + playerWorldY (an ABSOLUTE height), not
   // groundY + playerWorldY: gluing the jump offset to live terrain
@@ -5490,7 +5546,7 @@ async function main() {
 
   // ── Side pack tracking ──────────────────────────────────────────
   // Side packs are container items owned by the player. Their GUIDs are used as containerId
-  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..7] = side pack GUIDs.
+  // for items inside them. sidePackGuids[0] = playerGuid (main pack), [1..N] = side pack GUIDs (N = ContainersCapacity, 7 by default).
   const sidePackGuids: number[] = []; // index 0 = main pack (player guid), 1+ = side packs in order
   /** PlayerDescription's placement list (GameEventPlayerDescription.cs:401-416): the side packs' order. */
   let packPlacement: number[] = [];
@@ -7713,7 +7769,7 @@ async function main() {
     stopPlayerMoveTo('input');
     animController?.stopCompletely(cameraController);
   };
-  cameraController.onFinishJump = () => animController?.cancelJumpCharge();
+  cameraController.onFinishJump = () => animController?.cancelJumpCharge('lose-control-to-server');
   cameraController.playerIsDead = () => animController?.dead ?? false;
   cameraController.onStopMovingSubstate = () => animController?.setHeldSubstate(MotionCommand.Ready);
   // GAP.world-drag-drop — sr_Drag: a left press on a movable object lets the
@@ -8894,14 +8950,14 @@ async function main() {
   const urlParams = new URLSearchParams(window.location.search);
   // ?noPoseBlend: start with the keyframe pose blend off (acDebug.setPoseBlend is the live A/B).
   if (urlParams.has('noPoseBlend')) setPoseBlend(false);
-  // 30 Hz limb posing (H8, default on): every object but our own character (and what it wields) is recomposed at most once per 1/30 s, like retail's
-  // update_object. ?animquantum=0 turns it off for everyone; ?animquantum=all also quantises our own character (a test knob);
-  // ?animquantum=blend keeps the keyframe blend inside the 30 Hz pose (acDebug.setAnimQuantum / setAnimQuantumAll / setAnimQuantumBlend are the live A/B).
+  // 30 Hz limb posing (H8, default OFF: every object poses every frame): ?animquantum=1 turns it on, so every object but our own character (and what it wields)
+  // is recomposed at most once per 1/30 s, like retail's update_object. ?animquantum=all turns it on and also quantises our own character (a test knob);
+  // ?animquantum=blend turns it on and keeps the keyframe blend inside the 30 Hz pose (acDebug.setAnimQuantum / setAnimQuantumAll / setAnimQuantumBlend are the live A/B).
   {
     const aq = urlParams.get('animquantum');
-    if (aq === '0') setAnimQuantum(false);
-    else if (aq === 'all') setAnimQuantumAll(true);
-    else if (aq === 'blend') setAnimQuantumBlend(true);
+    if (aq === '1') setAnimQuantum(true);
+    else if (aq === 'all') { setAnimQuantum(true); setAnimQuantumAll(true); }
+    else if (aq === 'blend') { setAnimQuantum(true); setAnimQuantumBlend(true); }
   }
   const bridgeUrl = runtimeConfig.bridgeUrl;
   // RELEASE.launcher-screen + .remove-test-defaults — the launcher (world
@@ -8929,6 +8985,8 @@ async function main() {
   let pairingChat: ((line: string) => boolean) | null = null;
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
+  /** AUTO-PLAY.jump-drive: the agent's per-frame step of its jump drive (AgentApi.jumpFrame), called with every frame's own time. */
+  let agentJumpFrame: ((nowMs: number) => void) | null = null;
   /** DreamWeave auto-play: the agent runtime's API and loadout source, once startAutoPlayRuntime (or startAgent) has built it. */
   let autoPlayRuntime: { agent: AgentApi; loadoutGame: LoadoutGame; dungeonPlan: (isStale?: () => boolean) => ReturnType<typeof dungeonPatrolPlanAsync> | null; gear: ReturnType<typeof createAutoGear> } | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
@@ -9213,7 +9271,13 @@ async function main() {
   // so ACKs and the ~3 s keepalive keep flowing through long main-thread
   // tasks (network/NetWorkerClient.ts); ?networker=0 keeps it on the page.
   // RELEASE.preworld-outcomes — the page's trace id rides on the socket URL (the bridge logs it on session_open).
-  const { connection: aceConnection, inWorker: netInWorker } = createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
+  // DreamWeave front door (handoff.ts hookAdoptConnection): the door's ONE connection is the page's; its connect() adopts the door's
+  // live session on Play instead of logging in again. Null with no door: the connection is built here, as before.
+  const doorConnection = hookAdoptConnection(frontDoorHandoff);
+  // The URL this login is for (trace-tagged, as the engine's own connection would be): adoption compares it with the session's world.
+  doorConnection?.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
+  if (doorConnection) doorConnection.loginProfile = loginCase.profile(activeEra.login); // as createNetConnection's own would: a fresh login, or the profile adoption is checked against
+  const { connection: aceConnection, inWorker: netInWorker }: { connection: NetConnection; inWorker: boolean | null } = doorConnection ? { connection: doorConnection, inWorker: null } : createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
     search: window.location.search,
     loginProfile: loginCase.profile(activeEra.login),
     eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
@@ -9228,7 +9292,7 @@ async function main() {
     const w = loginWireCredentials(aceAccount, acePassword, { passwordCase: loginCase.current });
     return { world: connectUrl, account: w.account, password: w.password };
   };
-  console.log(`[AC] network connection: ${netInWorker ? 'worker' : 'page'}`);
+  console.log(`[AC] network connection: ${netInWorker === null ? 'shared with the front door' : netInWorker ? 'worker' : 'page'}`);
   // Every connect attempt (page load, launcher ENTER, relaunch, resume) starts a fresh pre-world session for the
   // reporter: a socket that never opens must not inherit the last session's character list (screen="char-select").
   // UX.chargen-resume — whether THIS session reached its character list, whichever socket carries it (SessionLiveness.ts).
@@ -9242,6 +9306,8 @@ async function main() {
     pageHideClose.connectAttempt();
     // OBS.login-refusal-identity — the attempt's salted world + account tag (never the account itself).
     preworldReporter?.connectAttempt(accountTag(connectUrl, account));
+    // DreamWeave front door: this Play adopts the door's live session (no login follows), so it is not a 0 ms login.
+    if (hookConnectAdopts(doorConnection, account, password)) preworldReporter?.sessionAdopted();
     // OBS.login-after-refusal — the credentials as typed (connect()'s arguments; the connection applies the
     // password's wire case itself), so a case retry (LoginCaseFallback) is not a changed password.
     if (preworldReporter) void loginRefusalMemory.attempt(connectUrl, account, password); // its only reader; none with diagnostics off
@@ -9527,7 +9593,8 @@ async function main() {
   const resumeRunner = new ResumeRunner({
     lifecycle: sessionLifecycle,
     connect: () => {
-      aceConnection.connect(aceAccount, acePassword);
+      // A resume attempt keeps the stale-session login retry budget: the whole resume shares one.
+      aceConnection.connect(aceAccount, acePassword, { keepRetryBudget: true });
     },
     online: windowOnlineSource(window),
     // BUG.sleep-darkwake-resume-loop — a resume after the machine slept waits for the tab to be shown.
@@ -9718,6 +9785,8 @@ async function main() {
   };
   /** Set by Options → Exit Game in the world: the CharacterLogOff ack goes to the launcher. */
   let exitToLauncherAfterLogOff = false;
+  /** leaveForLauncher's runLauncher failed once and was routed back through itself; a second failure stops there. */
+  let leaveRecoveryTried = false;
   /**
    * Leave this world for the launcher (server selection): the char-select
    * World box, the char-select EXIT epilogue and Options → Exit Game (after
@@ -9727,7 +9796,7 @@ async function main() {
     console.log(`[AC] ACE: ${why} — leaving this world for the launcher`);
     // DreamWeave front door: the door is the launcher, and a refusal is its banner (not a dialog under it). Already
     // up with no engine session (a second leave for the same end): nothing to do, never a second runLauncher.
-    const doorLeave = frontDoorHandoff.leaving(refusal, opts);
+    const doorLeave = frontDoorHandoff.leaving(refusal, opts, why);
     if (doorLeave === 'already') return;
     const doorTakesOver = doorLeave === 'door';
     // BUG.resume-silent-launcher — every return to the server select says why (a resume
@@ -9742,7 +9811,8 @@ async function main() {
     // UX.chargen-resume — leaving this world (a logout to the server select): no draft follows.
     chargenDrafts.clear();
     enterRequestTimer.cancel();
-    aceConnection.disconnect();
+    // DreamWeave front door: the session goes back to the door, ended (handoff.ts hookLeaveSession); else the old disconnect.
+    hookLeaveEnd(frontDoorHandoff, () => aceConnection.disconnect());
     pageStorage('session').setItem('aceDisconnectTime', Date.now().toString());
     if (doorTakesOver) {
       // DreamWeave front door: a world that had started to come up (a failed or timed-out enter) is torn down as
@@ -9760,14 +9830,33 @@ async function main() {
     // An in-world loss on the door route reloads nothing here (handoff.ts hookLeaveMayReload).
     if (hookLeaveMayReload(doorTakesOver, opts) && reloadIfUpdatePending()) return;
     void runLauncher().then(() => {
-      aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
-      syncLoginProfile();
-      exposeDebugGlobal('__aceAccount', aceAccount);
-      gameUI.showConnectingScreen();
-      gameUI.setWorldName(launcherWorldName ?? '');
-      setTimeout(() => {
-        aceConnection.connect(aceAccount, acePassword);
-      }, 750);
+      leaveRecoveryTried = false;
+      // The launcher is up: a throw in the rest is logged and shown once, never routed back through leaveForLauncher.
+      try {
+        aceConnection.setUrl(preworldReporter?.tagUrl(connectUrl) ?? connectUrl);
+        syncLoginProfile();
+        exposeDebugGlobal('__aceAccount', aceAccount);
+        gameUI.showConnectingScreen();
+        gameUI.setWorldName(launcherWorldName ?? '');
+        // 750 ms for the bridge to ship its Disconnect packet; none when the door's live session is adopted (nothing is sent).
+        setTimeout(() => {
+          aceConnection.connect(aceAccount, acePassword);
+        }, hookConnectDelay(doorConnection, aceAccount, acePassword, 750));
+      } catch (err) {
+        console.error('[AC] leaving for the launcher: the post-launcher setup threw:', err);
+        gameUI.showRefusalDialog(`Could not reconnect: ${err instanceof Error ? err.message : String(err)}`, relaunchConnectCycle);
+      }
+    }, (err: unknown) => {
+      // Only a runLauncher rejection lands here (it would leave the screen on "Entering Dereth..." forever). Route back
+      // to the door once; a second failure (the route itself throwing) is logged and shown, never recursed into.
+      console.error('[AC] runLauncher failed while leaving for the launcher:', err);
+      const message = `Could not return to the launcher: ${err instanceof Error ? err.message : String(err)}`;
+      if (!leaveRecoveryTried) {
+        leaveRecoveryTried = true;
+        leaveForLauncher('refused', message);
+      } else {
+        gameUI.showRefusalDialog(message);
+      }
     });
     // runLauncher drew the launcher synchronously (LauncherScreen.build → prepareScreen,
     // which closes every dialog): the refusal goes on top of it.
@@ -10002,9 +10091,10 @@ async function main() {
   // Directions for the current quest step (dreamweave/quests/questDirections.ts): local only; rides Nav-to indicator 0, the quest pin.
   const questDirections = new QuestDirections({
     nav: () => navSession?.store.state ?? NAV_NONE,
-    start: () => navSession?.feed.startNav(0) ?? false,
-    stop: () => { navSession?.feed.stopNav(); },
+    start: () => navSession?.feed.startNav(0, 'questDirections') ?? false,
+    stop: () => { navSession?.feed.stopNav('questDirections'); },
     now: () => performance.now(),
+    tripRunning: agentTripRunning,
   });
   const questsPinsPanel = new QuestsPinsPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
@@ -10054,8 +10144,8 @@ async function main() {
     nav: {
       state: () => navSession?.store.state ?? NAV_NONE,
       version: () => navSession?.store.version ?? 0,
-      start: (i) => { navSession?.feed.startNav(i); },
-      stop: () => { navSession?.feed.stopNav(); },
+      start: (i) => { navSession?.feed.startNav(i, 'questsPinsPanel'); },
+      stop: () => { navSession?.feed.stopNav('questsPinsPanel'); },
     },
   });
   // The UI Options checkbox is the Quests & Pins window's open/closed state; a slider move repaints the quest windows' and the Pins window's backgrounds.
@@ -10193,6 +10283,8 @@ async function main() {
       gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
       gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
       status: (lines) => autoPlayHud?.setStatus(lines),
+      // Turn-on phase timings and holds, for the strict playtest's console evidence; a player build prints nothing.
+      ...(DW_AGENT_BUILD ? { trace: (text: string) => console.log(`[AC:Agent] ${text}`) } : {}),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
     // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
@@ -12806,6 +12898,7 @@ async function main() {
         // relogin.
         if (data.key === PropertyInt.ContainersCapacity) {
           playerState.containersCapacity = val;
+          inventoryDirty = true;
         }
         if (data.key === PropertyInt.ItemsCapacity) {
           playerState.itemsCapacity = val;
@@ -15852,7 +15945,7 @@ async function main() {
       inReadyPosition: () => combatController.mode === CombatMode.Melee
         || (combatController.mode === CombatMode.Missile && (animController?.interpretedForwardCommand(cameraController) ?? MotionCommand.Ready) === MotionCommand.Ready),
       forwardHeldByServer: () => combatController.mode === CombatMode.Missile && !!animController?.forwardHeldByServer(cameraController),
-      finishJump: () => animController?.cancelJumpCharge(),
+      finishJump: () => animController?.cancelJumpCharge('attack-request'),
       combatMode: () => combatController.mode === CombatMode.Melee ? 'melee' : combatController.mode === CombatMode.Missile ? 'missile' : null,
       currentStyle: () => (getDualWieldItem() ? DUAL_WIELD_COMBAT_STYLE : 0),
       sliderPower: () => gameUI.getCombatPowerLevel(),
@@ -18049,6 +18142,16 @@ async function main() {
         if (on !== undefined) farInteriorDebug = on === null ? null : !!on;
         return { on: farInteriorDebug ?? farInteriorOn(), override: farInteriorDebug, ...interiorLodStats };
       },
+      /**
+       * DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells (the rooms behind it are not drawn from outside).
+       * ON by default in DreamWeave (`?doorclose=0` turns it off); a boolean overrides the page switch, `null` follows it again. No argument reports only: `narrowedGates` is the open gates the rule
+       * narrowed in the last surface-cell pass and `droppedCells` the cells it kept shut (net of other open gates); `limit` (second argument, -1 = all) lets only the first N blocked gates act (the twin's bisect); `blocked` lists them with their door gap; `doors` / `closedDoors` / `pairedDoors` / `seeThroughDoors` are the tracker's counts.
+       */
+      setClosedDoorGate: (on?: boolean | null, limit?: number) => {
+        if (on !== undefined) closedDoorDebug = on === null ? null : !!on;
+        if (limit !== undefined) closedDoorGates.limit = limit < 0 || !Number.isFinite(limit) ? Infinity : limit;
+        return { on: closedDoorDebug ?? closedDoorOn(), override: closedDoorDebug, limit: closedDoorGates.limit, ...closedDoorStats, ...closedDoorGates.stats, blocked: closedDoorGates.describeBlocked() };
+      },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },
       /**
@@ -18078,7 +18181,7 @@ async function main() {
       },
       /** Animation A/B: blend the pose between keyframes so a planted foot stays planted under the smoothed body (default on; `?noPoseBlend` starts it off). No argument reports the state. */
       setPoseBlend: (on?: boolean) => (on === undefined ? poseBlendEnabled() : setPoseBlend(on)),
-      /** Animation A/B (H8): pose every object but our own character (and what it wields) at most once per 1/30 s (default on; `?animquantum=0` starts it off). No argument reports the state. */
+      /** Animation A/B (H8): pose every object but our own character (and what it wields) at most once per 1/30 s (default off: every object poses every frame; `?animquantum=1` starts it on). No argument reports the state. */
       setAnimQuantum: (on?: boolean) => (on === undefined ? animQuantumEnabled() : setAnimQuantum(on)),
       /** Test knob: our own character and what it wields are quantised too (`?animquantum=all`). No argument reports the state. */
       setAnimQuantumAll: (on?: boolean) => (on === undefined ? animQuantumAll() : setAnimQuantumAll(on)),
@@ -18162,7 +18265,20 @@ async function main() {
         if (on !== undefined) setDoorwayCullOverride(on === null ? null : !!on);
         return { on: doorwayCullOn(), override: doorwayCullOverrideValue() };
       },
-      /** The planes stage of that cull (`?doorwayplanes=0`); the same contract as `setDoorwayCull`. */
+      /**
+       * The hidden-doorway rule (world-geom gateQuery.ts, acgl2 DoorwayQueries; `?doorwayquery=0` is the page switch): a building doorway whose polygon drew no samples last frame keeps its gate closed.
+       * true / false force it, null hands it back to the page switch, no argument reports only. The report carries the manager's counters (queries issued, answers read, doorways hidden, gates closed).
+       */
+      setDoorwayQuery: (on?: boolean | null) => {
+        if (on !== undefined) setDoorwayQueryOverride(on === null ? null : !!on);
+        return { on: doorwayQueryOn(), override: doorwayQueryOverrideValue(), ...(acgl2Handle?.doorwayQuery?.report() ?? { usesGl: false, active: false, issued: 0, reads: 0, hiddenDoorways: 0, closedGates: 0, closedCells: 0 }) };
+      },
+      /** DRY mode of the hidden-doorway rule (the pixel twin's control arm): queries run and verdicts are kept, nothing is closed or skipped. true / false set it, no argument reports. */
+      setDoorwayQueryDry: (on?: boolean) => {
+        if (on !== undefined) { doorwayQueryDry = !!on; acgl2Handle?.doorwayQuery?.setDry(doorwayQueryDry); }
+        return { dry: doorwayQueryDry };
+      },
+      /** The planes stage of that cull (off by default; `?doorwayplanes=1` turns it on); the same contract as `setDoorwayCull`. */
       setDoorwayPlanes: (on?: boolean | null) => {
         if (on !== undefined) setDoorwayPlanesOverride(on === null ? null : !!on);
         return { on: doorwayPlanesOn(), override: doorwayPlanesOverrideValue() };
@@ -19166,6 +19282,8 @@ async function main() {
         cell: live ? live.cell : o.position ? o.position.landblock >>> 0 : null,
         x: live ? live.x : o.position?.x ?? 0, y: live ? live.y : o.position?.y ?? 0, z: live ? live.z : o.position?.z ?? 0,
         level: o.level || undefined, stack: o.stackSize || undefined,
+        // Its weenie class id, from the public description: a playtest plan names its target by it (several objects share a name).
+        wcid: o.weenieClassId || undefined,
         wielderId: o.wielderId || undefined, containerId: (o as { containerId?: number }).containerId || undefined,
         palettes: o.subPalettes?.map((p) => ({ id: p.paletteId >>> 0, offset: p.offset, length: p.length })),
         physicsState: o.physicsState,
@@ -19328,6 +19446,7 @@ async function main() {
           const ids = (f: { attr1: number; attr2: number }): number[] => [f.attr1, f.attr2].filter((a) => a > 0);
           return { health: ids(t.maxHealth), stamina: ids(t.maxStamina), mana: ids(t.maxMana) };
         },
+        petOwner: (guid: number) => serverObjectManager?.getObject(guid)?.petOwner ?? 0,
         lineOfFire: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.lineOfFire(guid) ?? null),
         lineOfFireOpenSpot: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.openLineSpot(guid) ?? null),
         lineOfFireFrom: apSpans.wrap('ap:lof', (guid: number, from: number) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null),
@@ -19688,6 +19807,20 @@ async function main() {
           ({ accept: cb.onAcceptTrade, decline: cb.onDeclineTrade, reset: cb.onResetTrade, close: cb.onCloseTrade })[action]?.();
           return true;
         },
+        cellGraphComplete: (cell) => graphIsWhole(agentCellGraph(cell)),
+        // The whole graphs the walker already holds among the 3x3 landblocks around a cell (the geometry route planner's shadow trace). Cache-only:
+        // it never builds a graph or asks for cells; a landblock not held is absent and the geometry treats it as open terrain.
+        navGraphs: (cell) => {
+          const out: CellGraph[] = [];
+          const bx = (cell >>> 24) & 0xff, by = (cell >>> 16) & 0xff;
+          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+            const x = bx + dx, y = by + dy;
+            if (x < 0 || x > 0xff || y < 0 || y > 0xff) continue;
+            const g = agentCellGraphs.get(((x << 24) | (y << 16)) >>> 0);
+            if (g && graphIsWhole(g)) out.push(g);
+          }
+          return out;
+        },
         route: apSpans.wrap<Parameters<AgentHost['route']>, ReturnType<AgentHost['route']>>('ap:route', (fromCell, from, toCell, to, opts) => findRouteViaOutside(agentCellGraph(fromCell), fromCell, from, toCell, to, opts)),
         // What floorless cell (a rift, a shaft) stands between two rooms no doorway route joins: the walk's answer names it.
         routeBarrier: (fromCell, toCell, opts) => routeBarrier(agentCellGraph(fromCell), fromCell, toCell, opts),
@@ -19799,22 +19932,36 @@ async function main() {
             stepDown: playerStepDownHeight,
           };
         },
-        jumpLaunch: (power, walk) => {
+        jumpLaunch: (power, walk, mode) => {
           // As the jump release does (the frame loop's triggerJump branch): the Jump skill's current
           // value and the load into getJumpVelocity; the held keys' state velocity forward
           // (get_leave_ground_velocity). `walk` is the jump's pace (the agent maps it to the hold-run key
           // through RunAsDefaultMovement: AgentApi.paceShift), so a walking jump is a walk in either setting.
+          // The numbers are agent/jumpCalc.ts's (jumpLaunchFor): its forward mode at the player's own stats.
           const SKILL_ID_JUMP = 22;
-          const jumpSkill = jumpSkillWithStamina(playerSkillTable
-            ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
-            : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)), playerState.stamina.current);
-          const running = !walk;
-          return {
-            forward: running ? RUN_ANIM_SPEED * cameraController.runRate : WALK_ANIM_SPEED,
-            up: getJumpVelocity(getPlayerBurdenRatio(), jumpSkill, power),
-            chargeSeconds: jumpChargeSeconds(animController?.stanceId ?? MotionStance.NonCombat),
-          };
+          return jumpLaunchFor({
+            jumpSkillCurrent: playerSkillTable
+              ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
+              : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)),
+            staminaCurrent: playerState.stamina.current,
+            burden: getPlayerBurdenRatio(),
+            runRate: cameraController.runRate,
+            stanceId: animController?.stanceId ?? MotionStance.NonCombat,
+          }, power, mode ?? walk);
         },
+        // AUTO-PLAY.jump-drive: the controller's own state at THIS frame's time, read by the drive in the frame loop (jumpDrive.ts).
+        jumpState: (nowMs) => ({
+          charging: animController?.jumpCharging ?? false,
+          standing: animController?.standingLongJump ?? false,
+          power: animController?.jumpPowerAt(nowMs / 1000) ?? 0,
+          ...(animController?.jumpChargeStartMs != null ? { chargeStartMs: animController.jumpChargeStartMs } : {}),
+          airborne: isPlayerAirborne,
+          body: agentBodyPoint(currentFeetY()),
+          launch: jumpLaunchRecord,
+          touchdown: jumpTouchdownRecord,
+          chargeEnd: animController?.lastChargeEnd ?? null,
+        }),
+        cancelJumpCharge: () => animController?.cancelJumpCharge('agent'),
         // The string wire names the server family (EraProfiles.string16WireFor): ACE / ClassicACE read
         // UTF-8, GDLE-family servers (the AC1999 server, GDL-Classic, GDLE) Windows-1252; their fall damage differs.
         fallServer: () => (getString16Wire() === 'ace' ? 'ace' : 'gdle'),
@@ -19826,7 +19973,8 @@ async function main() {
         characterList: () => gameUI.characterSelectList(),
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
-        screenshot: () => sceneManager.captureNextFrame(),
+        // Under norender no frame is ever drawn on its own: the capture queues, the next beat draws ONE frame for it (skipWorldDraw).
+        screenshot: () => sceneManager.captureNextFrame(captureTimeoutMs(noRenderMode), noRenderMode ? () => gameUI.worldHiddenByPortalSpace : undefined),
         // The hosted connector's journal: this browser, per bridge + account + character.
         journalLoad: () => {
           try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }
@@ -20145,6 +20293,7 @@ async function main() {
         const err = e as Error | null;
         errorReporter?.report('error', `automation ${part} tick: ${String(err?.message ?? e)}`, { stack: err?.stack ?? null });
       };
+      agentJumpFrame = (nowMs) => agentApi.jumpFrame(nowMs);
       agentFrameTick = (mark, routineParts) => timedAgentTick({ agent: agentApi, ub: ubRuntime, ubOn: gameUI.automationAvailable, mag: magTools }, mark, agentTickFault, routineParts);
       // The routine engine catches its own step's faults (it stops the run and says why in chat); reported the same way.
       agentApi.routine.onFault = (e) => agentTickFault('routine', e);
@@ -20255,7 +20404,49 @@ async function main() {
       // player bundle folds this branch away, and tools/check-built-assets.mjs fails the build if either marker below survives in it.
       if (DW_AGENT_BUILD && exposeApi) {
         document.documentElement.dataset.dwAgentApi = 'exposed';
-        (window as unknown as { __acAgent: unknown }).__acAgent = agentApi.surface();
+        // Auto Play P3 F28: the planned-route overlay is on in the agent test bundle (the playtest runs watched live); `?agentRoute=0` starts it off, `__acAgent.walkRoute.setEnabled(false)` turns it off later.
+        agentApi.walkRoute.setEnabled(agentRouteStartsOn(DW_AGENT_BUILD, window.location.search));
+        document.documentElement.dataset.dwAgentRoute = agentApi.walkRoute.enabled ? 'on' : 'off';
+        const agentSurface = agentApi.surface();
+        // The route follower (dreamweave/autoplay/agentTravel.ts) is part of the TEST surface only; the playtest executor drives it after a `/test navto`.
+        agentSurface.travel = makeAgentTravel({
+          api: agentApi, nav: () => navSession, publishRunning: publishAgentTripRunning, log: (t) => console.log(`[AC:Agent] ${t}`),
+          // The trip's trace (position samples, nav messages, sends with their caller): one JSON line each, which the playtest runner saves as travel-trace.jsonl.
+          trace: (ev) => console.log(traceConsoleLine(ev)),
+        });
+        // The strict playtest's dialog policy (dreamweave/dialogPolicy.ts), also TEST surface only: the runner sets its rules once, the page answers
+        // popups and Yes/No boxes at once on the agent tick, and `dwPopupSweep` is what the runner reads after each action.
+        const dialogPolicy = createDialogPolicy({
+          dialogs: () => gameUI.agentDialogs(),
+          answer: (label, index) => gameUI.agentAnswerDialog(label, index),
+          openWindows: () => gameUI.agentOpenWindows(),
+          closeWindow: (name) => gameUI.agentCloseWindow(name),
+          modal: () => gameUI.openBlockingWindow(),
+          emit: (text) => agentApi.push('dialog', text),
+        }, DW_AGENT_BUILD);
+        // The server's Thread zone as the feed holds it ('unknown' until the arrival's update after every portal): the playtest executor waits for it before a baked walk.
+        agentSurface.dwZoneState = () => threadZoneFeed.state;
+        if (dialogPolicy) {
+          agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
+          agentSurface.dwPopupSweep = () => dialogPolicy.sweep();
+          const prevFrameTick = agentFrameTick;
+          agentFrameTick = (mark, routineParts) => {
+            prevFrameTick?.(mark, routineParts);
+            try { dialogPolicy.tick(); } catch (e) { agentTickFault('dialog policy', e); }
+          };
+        }
+        // Auto Fight through the HUD's own entry (AutoPlayController.setRun), TEST surface only (dreamweave/autoplay/agentAutoplay.ts); null (nothing added) unless the guard allows.
+        const agentAutoplay = guardAgentAutoplay(() => makeAgentAutoplay({
+          controller: () => autoPlay,
+          threadState: () => threadZoneFeed.state,
+          resubscribe: () => threadZoneFeed.resubscribe(),
+          events: agentApi,
+          log: (t) => console.log(`[AC:Agent] ${t}`),
+          trace: (t) => console.log(`[AC:Agent] ${t}`),
+          describe: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? { name: o.name, wcid: o.weenieClassId } : null; },
+        }));
+        if (agentAutoplay) agentSurface.autoplay = agentAutoplay;
+        (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
     }
@@ -21027,6 +21218,7 @@ async function main() {
           // MAX_LOGIN_REJECT_RETRIES). CORE.17.k.b: the wait is carried by the
           // connecting screen's Please Wait dialog, never chat; a wait that can
           // run minutes says what it is waiting for under Please Wait.
+          frontDoorHandoff.progress(); // DreamWeave front door: a login retry is progress (handoff.ts)
           const a = event.reconnectAttempt ?? 0;
           const m = event.reconnectMax ?? 0;
           const s = event.reconnectDelaySec ?? 0;
@@ -21632,7 +21824,7 @@ async function main() {
           && (/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) || active.isContentEditable);
         escapeAction({
           jumpCharging: () => animController?.jumpCharging ?? false,
-          cancelJumpCharge: () => animController?.cancelJumpCharge(),
+          cancelJumpCharge: () => animController?.cancelJumpCharge('escape'),
           hasUiFocus: () => focusedUi,
           relinquishUiFocus: () => active?.blur(),
           isStandingStill: () => animController ? animController.isStandingStill(cameraController) : !cameraController.isMoving,
@@ -22109,6 +22301,36 @@ async function main() {
       feetX: playerWorldX, feetY: playerFeetY, feetZ: playerWorldZ, graph: (cell) => patrolCellGraph?.(cell) ?? null, remote: plannerHolder.get(),
     });
   }
+  // Auto Play P3 F28: the agent walker's planned route (dreamweave/autoplay/AgentRouteOverlay.ts), read from the walker's tracker (agent/walkRoute.ts). The tracker is switched on only in the
+  // agent test bundle (see the DW_AGENT_BUILD branch of startAgentImplCore), so a player bundle draws nothing; laid out at most four times a second, emitted every drawn frame.
+  // Built only in the agent test bundle: DW_AGENT_BUILD is a folded constant, so a player bundle carries neither the overlay nor its per-frame call.
+  const agentRoute = DW_AGENT_BUILD ? new AgentRouteOverlay(markerRecord) : null;
+  let agentRouteAt = -Infinity;
+  const agentRouteCtx: RouteViewCtx = {
+    inDungeon: false, lbX: 0, lbY: 0, offX: 0, offY: 0, feetY: 0, viewX: 0, viewY: 0, viewZ: 0,
+    groundY: (x, z) => (agentRouteCtx.inDungeon ? movementServices.dungeonGroundAt?.(x, z, playerFeetY + 1) ?? null : terrainCollision.getHeightAt(x, z)),
+  };
+  function updateAgentRoute(now: number): void {
+    if (!DW_AGENT_BUILD || !agentRoute) return;
+    const tracker = autoPlayRuntime?.agent.walkRoute;
+    if (!tracker || !tracker.enabled) { if (agentRoute.count) agentRoute.clear(); return; }
+    if (now - agentRouteAt >= 250) {
+      agentRouteAt = now;
+      const snap = tracker.snapshot();
+      if (gameUI.worldHiddenByPortalSpace || teleportBusy.value || (!snap.active && !snap.bench)) agentRoute.clear();
+      else {
+        const c = agentRouteCtx, inDungeon = playerInDungeon;
+        const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : null;
+        c.inDungeon = inDungeon;
+        c.lbX = inDungeon ? ((dungeonLandblockId >>> 24) & 0xff) * 192 : 0; c.lbY = inDungeon ? ((dungeonLandblockId >>> 16) & 0xff) * 192 : 0;
+        c.lbId = inDungeon ? (dungeonLandblockId & 0xffff0000) >>> 0 : 0;
+        c.offX = off ? off.localX : 0; c.offY = off ? off.localY : 0;
+        c.feetY = playerFeetY; c.viewX = playerWorldX; c.viewY = playerFeetY; c.viewZ = playerWorldZ;
+        agentRoute.update(snap, c);
+      }
+    }
+    agentRoute.emit();
+  }
   let questMarkersAt = 0;
   let questMarkersOn = false;
   /** Diagnostics only (`acDebug.markerProbe('quest')`): six quest glyphs (all three statuses, one hinted) in a ring round the player, so a live run can show them without quest data. */
@@ -22203,16 +22425,21 @@ async function main() {
 
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
+    doorwayQueryFrameDraws = draw;
     const workStart = performance.now();
     framePhases.begin(workStart);
     compileTrace?.frameBegin();
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePinMapIcons(); updatePatrolMarkers(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); updatePinBeams(); updatePatrolMarkers(now); if (DW_AGENT_BUILD) updateAgentRoute(now); goArrow?.frame(); }
+    updatePinMapIcons(); // DOM (the radar's pin dots), not a 3D overlay: it runs on a norender or hidden-tab beat too
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    // AUTO-PLAY.jump-drive: EVERY frame (the tick above is 10 Hz), before this frame reads the jump key's release below, so a
+    // release the drive makes is launched by the frame that made it, at the power this frame's own clock gives (jumpPowerAt(now)).
+    agentJumpFrame?.(now);
     autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
     portalUseCheck(now);
     const dt = Math.max(0, now - lastTime) / 1000;
@@ -22541,6 +22768,8 @@ async function main() {
         // jump_is_allowed; a refusal (in the air, a spell / sit / crouch
         // motion, too loaded) raises its line via onJumpRefused and no
         // jump happens.
+        // Whether the charge is a standing long jump, read BEFORE the release clears it (triggerJump ends the charge).
+        const chargeWasStanding = animController.standingLongJump;
         const power = animController.jumpCharging && !cameraController.isJumpHeld
           ? animController.triggerJump(cameraController, now / 1000)
           : null;
@@ -22589,6 +22818,13 @@ async function main() {
           const launch = jumpLaunchVelocity(cameraController, jumpVelocityY);
           jumpVelocityX = launch.world.x;
           jumpVelocityZ = launch.world.z;
+          // AUTO-PLAY.jump-drive: what this launch used, for the agent's per-jump record (the power triggerJump returned, whether
+          // the charge was standing, the local launch velocity and the skill, burden and run rate the numbers came from).
+          jumpLaunchRecord = {
+            seq: ++jumpRecordSeq, t: now, power, standing: chargeWasStanding,
+            local: { ...launch.local }, jumpSkill, burden: jumpBurden, runRate: cameraController.runRate,
+            at: agentBodyPoint(groundY + playerWorldY),
+          };
           // LeaveGround's set_local_velocity replaces whatever velocity was left.
           groundVelocity = null;
           playerWorldY = 0;
@@ -22691,6 +22927,8 @@ async function main() {
         jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
         jumpTelemetry.airtime += air.airtime;
         if (air.landed) {
+          // AUTO-PLAY.jump-drive: the touchdown's frame, place and vertical speed, for the agent's jump record.
+          jumpTouchdownRecord = { seq: ++jumpRecordSeq, t: now, at: agentBodyPoint(airborneBaseY + playerWorldY), impactVz: air.impactVelocityY };
           // RECON.transition-stepup-stepdown-port.a — landing on a terrain
           // face it cannot stand on keeps the body off a walkable: contact
           // without OnWalkable (no HitGround, Falling holds), its velocity
@@ -23410,7 +23648,7 @@ async function main() {
     // The opaque tunnel covers the canvas then, and a frame drawn under it
     // only competed with the portal-space gate's prefetch (the full sky's
     // layers held the warm login gate ~1.5 s on SwiftShader, 2026-10-05).
-    if ((!draw && !sceneManager.capturePending) || gameUI.worldHiddenByPortalSpace) { sceneManager.skipDraw(); }
+    if (skipWorldDraw(draw, sceneManager.capturePending, gameUI.worldHiddenByPortalSpace)) { sceneManager.skipDraw(); }
     else {
       updateIndoorView(); // the indoor view's record and context for this frame, before the world draw
       renderWorldGated();
@@ -23492,7 +23730,7 @@ async function main() {
   }
 
 
-  animate();
+  startFrameLoop({ noRender: noRenderMode, ticker: backgroundTicker, animate });
 
   // DEBT.main-ts-extractions — GameUI's world services, injected (UIHost.ts)
   // instead of read back from window.__ac. Installed at the same point the
@@ -23821,6 +24059,7 @@ async function main() {
       sources: {
         ...acgl2FrameSources({
           degrade: degradeLod, textures: textureSamplerPrefs, detail: detailTexturing, ac1999LightPool,
+          highResDb: () => (sharedPortal ? highResDb : null), // Very High's highres level, as the world's TextureManager gets it
           farLodScheme: () => landblockEvents.farLodScheme, multiPassAlpha: () => gameUI.optionsSettings.multiPassAlpha === true,
         }),
         sky: skyFrameSource(skybox, skyFollowEdition),
@@ -23892,6 +24131,13 @@ async function main() {
       /** `acDebug.markerProbe('quest' | 'patrol' | 'pin' | 'nav')` draws six quest glyphs, Patrol's rings and ribbon, two pin beams or a Nav beam, round the player (null clears them). */
       /** Diagnostics only: the Nav probe counters (`navProbeStats`). */
       dbg.navProbeStats = () => ({ ...navProbeStats });
+      /** `acDebug.agentRoute(true | false)` switches the agent walker's route overlay (no argument: read); it draws only while the agent walks, and only where the agent API runs. */
+      dbg.agentRoute = (on?: boolean) => {
+        const t = DW_AGENT_BUILD ? autoPlayRuntime?.agent.walkRoute : null;
+        if (!t) return null;
+        if (typeof on === 'boolean') t.setEnabled(on);
+        return t.enabled;
+      };
       dbg.markerProbe = (kind: string | null) => {
         const wasQuest = questProbe, wasPatrol = patrolProbe, wasPin = pinProbe;
         questProbe = kind === 'quest'; patrolProbe = kind === 'patrol'; pinProbe = kind === 'pin' || kind === 'nav' ? kind : null;

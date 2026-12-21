@@ -1,0 +1,15 @@
+Manifest for the modified TeX Gyre Pagella file, as the GUST Font License / LPPL 1.3c asks of a modified work.
+LPPL 1.3c: https://www.latex-project.org/lppl/lppl-1-3c/    Licence text beside this file: GUST-TeXGyrePagella.txt
+
+File:           tex-gyre-pagella-latin-400-normal.woff2
+Font name:      DW Pagella (family, full name nameIDs 1 and 4); PostScript name DWPagella-Regular (nameID 6); version string "Version 2.501 DW subset" (nameID 5)
+Original work:  TeX Gyre Pagella Regular 2.501 (texgyrepagella-regular.otf), https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyrepagella-regular.otf
+Modified by:    DreamWeave, 2026-12-20
+What changed:
+  - Reduced to a Latin subset: Basic Latin, Latin-1 Supplement, and common punctuation (U+0020-007E, U+00A0-00FF, U+0131, U+0152-0153, U+02C6, U+02DA, U+02DC,
+    U+2013-2014, U+2018-201A, U+201C-201E, U+2020-2022, U+2026, U+2030, U+2039-203A, U+20AC, U+2122, U+2212).
+  - Layout features other than kern and liga dropped; hinting dropped; CFF subroutines flattened.
+  - Converted to woff2.
+  - Renamed internally and by file name (above) so it is not mistaken for the original. The copyright notice (nameID 0) is kept; nameID 10 records the modification.
+  - No glyph outline was edited.
+The unmodified original is available from the CTAN URL above.

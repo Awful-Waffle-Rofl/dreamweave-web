@@ -52,6 +52,8 @@ export const TEX_UNIT_PART_UV = 14;
 export const TEX_UNIT_WATER = 15;
 /** The std140 `Water` block (water/contract.ts WATER_BLOCK_OFFSET): the field transform, clock, level and sky colours of the `landWater` program. */
 export const UBO_BINDING_WATER = 2;
+/** The std140 `Grass` block (grass/contract.ts GRASS_BLOCK_FLOATS): the passive grass PoC's terrain window, read by the `grass` program only. */
+export const UBO_BINDING_GRASS = 3;
 
 /**
  * The water's sky reflection (E12: `samplerCube`, fragment stage of the `landWater2` program only): the sky probe's cube (`Acgl2.createSkyProbe(SKY_PROBE_WATER)`), bound only on a frame that program draws.

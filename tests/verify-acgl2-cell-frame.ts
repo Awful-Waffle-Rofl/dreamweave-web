@@ -19,6 +19,7 @@ import type { DatFileSource } from '../packages/dat-parser/src/RangedDat.js';
 import { LIGHTS_OFFSET, LIGHT_BYTES, LIGHT_SETS_OFFSET, LIGHT_SET_BYTES, LIGHT_SET_SIZE } from '../packages/acgl2/src/gl/Lights.js';
 import { GLSL_CELL_AMBIENT } from '../packages/acgl2/src/shaders/cell.js';
 import { cellFloodViewInto, type CellCamera } from '../packages/world-geom/src/records/cellVisibility.js';
+import { ParticleEmitterSim } from '../packages/world-geom/src/particleKinematics.js';
 import { DoorwayCull, sphereNdcRect, type NdcRect } from '../packages/world-geom/src/doorwayCull.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -1316,5 +1317,232 @@ describe('BUG.outside-viewer-wall: parts held by two cells, and env-cell particl
     }
     expect(draws).toEqual([null, [159, 179, 322, 122]]);
     expect(r.fake.gl.isEnabled(r.fake.gl.SCISSOR_TEST)).toBe(false);
+  });
+});
+
+describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the viewer\'s own cells after the depth clear; every other building\'s cells draw with the landscape, depth-tested', () => {
+  const BLOCK_KEY = (BX << 8) | BY;
+  /** A cell of ANOTHER landblock (block 0xa9b5): a second building the viewer is not in. C is another building of the viewer's own block. */
+  const CELL_D = 0xa9b50101;
+  const VIEWER_CELLS = new Set([0x101, 0x102]);
+  function world(): Rig {
+    const cells = dungeon();
+    cells.set(CELL_C, cellData({ x: 10, y: 30, z: 0 }, 0xffff, [{ id: 0x02000002, frame: frameAt(11, 31, 1) }])); // another building of the viewer's block, in front of the camera (its emitter is in view)
+    cells.set(CELL_D, cellData({ x: 10, y: 10, z: 0 }, 0xffff, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }]));
+    const r = rig(cells);
+    for (const id of [CELL_A, CELL_B, CELL_C, CELL_D]) expect(r.cl.loadCell(id)).toBe(true);
+    addOutdoorPart(r);
+    return r;
+  }
+  function indoorFrame(withViewerCells: boolean, mode = 1, eyeIn = CELL_A, drawn = [CELL_A, CELL_B, CELL_C, CELL_D], extra: { cells?: Set<number>; playerCell?: number } = {}): CellFrameInput {
+    return {
+      ...cellFrame(mode, true, drawn),
+      indoor: { blockKey: BLOCK_KEY, viewerCell: 0x101, portalGraph: null, outsidePortals: null, cellAt: () => eyeIn, ...(withViewerCells ? { cells: extra.cells ?? VIEWER_CELLS } : {}), ...(extra.playerCell === undefined ? {} : { playerCell: extra.playerCell }) },
+    };
+  }
+  /** The cell program's records on each side of the split, by owning cell. */
+  function sides(r: Rig): { before: Record<string, number>; after: Record<string, number>; split: number; count: number } {
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    const owner = new Map<number, string>();
+    for (const [name, id] of [['A', CELL_A], ['B', CELL_B], ['C', CELL_C], ['D', CELL_D]] as const) for (const p of partsOf(r, id)) owner.set(p, name);
+    const before: Record<string, number> = {}, after: Record<string, number> = {};
+    recs.forEach((x, i) => {
+      const o = owner.get(x.part);
+      if (o === undefined || !CELL_PIPES.has(x.pipeline)) return;
+      const side = i < split ? before : after;
+      side[o] = (side[o] ?? 0) + 1;
+    });
+    return { before, after, split, count: recs.length };
+  }
+
+  it('viewer cells A and B draw after the split; another building\'s cells (C: same block, D: another block) draw before it, with the landscape', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.beginFrame(frameInput(CAM));
+    const s = sides(r);
+    expect(s.split).toBeGreaterThan(0);
+    expect(s.split).toBeLessThan(s.count);
+    expect(Object.keys(s.before).sort()).toEqual(['C', 'D']);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B']);
+  });
+
+  it('the draw order the executor receives: the other buildings\' cell parts are issued before the one depth clear, the viewer\'s after it', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const seq: Array<number | 'clear'> = [];
+    for (const c of r.fake.since(from)) { if (c.name === 'clear') seq.push('clear'); else if (c.name === 'uniform2i') seq.push(c.args[1] as number); }
+    expect(seq.filter((x) => x === 'clear')).toHaveLength(1);
+    const at = seq.indexOf('clear');
+    const drawnBefore = new Set(seq.slice(0, at)), drawnAfter = new Set(seq.slice(at + 1));
+    const mesh = (cell: number): number => r.w.cellOwnedParts(cell).find((i) => r.w.flags[i] & PART_CELL_MESH)!;
+    expect(drawnBefore.has(mesh(CELL_C)) && drawnBefore.has(mesh(CELL_D))).toBe(true);
+    expect(drawnAfter.has(mesh(CELL_A)) && drawnAfter.has(mesh(CELL_B))).toBe(true);
+    expect(drawnAfter.has(mesh(CELL_C)) || drawnAfter.has(mesh(CELL_D))).toBe(false);
+    expect(drawnBefore.has(mesh(CELL_A)) || drawnBefore.has(mesh(CELL_B))).toBe(false);
+  });
+
+  it('an indoor record without the viewer\'s cell set (a hand-built frame) keeps every cell after the split, as before; an outdoor frame never splits', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(false));
+    r.a.beginFrame(frameInput(CAM));
+    const s = sides(r);
+    expect(Object.keys(s.before)).toEqual([]);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B', 'C', 'D']);
+    r.a.setCellFrame(indoorFrame(true, 0));
+    r.a.beginFrame(frameInput(CAM));
+    const o = sides(r);
+    expect(o.split).toBe(o.count); // no depth clear outdoors: nothing is split off
+    expect(Object.keys(o.before).sort()).toEqual(['A', 'B', 'C', 'D']);
+  });
+
+  it('the eye outside every cell (the doorway frame): the cell clip is unchanged, the other buildings\' cells stay clipped to nothing', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true, 1, 0));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellClipOn).toBe(true);
+    const s = sides(r);
+    expect(Object.keys(s.before).sort()).toEqual(['C', 'D']);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B']);
+    // the clip groups the cull gave the parts: group 0 (the empty rectangle) for every part of the other buildings' cells; the viewer's cell A (no flood rectangle here) is not forced to 0 by this change
+    const c = r.w.cellClip;
+    for (const id of [CELL_C, CELL_D]) {
+      const parts = r.w.cellOwnedParts(id);
+      expect(parts.length).toBeGreaterThan(0);
+      for (const i of parts) { expect(c.stamp[i]).toBe(c.now); expect(c.group[i]).toBe(0); }
+    }
+  });
+
+  it('a frame whose drawn cells are all other buildings\': nothing is split off (opaqueSplit === opaqueCount) and the draw issues no depth clear', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true, 1, CELL_A, [CELL_C, CELL_D]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const s = sides(r);
+    expect(Object.keys(s.before).sort()).toEqual(['C', 'D']);
+    expect(Object.keys(s.after)).toEqual([]);
+    expect(r.w.opaqueSplit).toBe(r.w.opaqueCount);
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    expect(r.fake.since(from).some((c) => c.name === 'clear')).toBe(false);
+    expect(r.fake.since(from).some((c) => c.name === 'drawElements')).toBe(true);
+  });
+
+  it('the alpha list splits between the buildings: the other building\'s alpha entry is flushed with the landscape (before alphaSplit), the viewer cell\'s after it', () => {
+    const r = world();
+    // the cube model's surface draws on the blended pipeline: every cell's cube stab (A: viewer, D: another block) and the landscape cube become alpha entries
+    const chain = r.lib.chains[r.lib.objectFor(0x02000002, false)!.parts[0].chain];
+    r.lib.batches.pipeline[r.lib.meshes[chain.levelMesh[0]].batchStart] = PIPE_MESH_ALPHA;
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.beginFrame(frameInput(CAM));
+    const owner = new Map<number, string>();
+    for (const [name, id] of [['A', CELL_A], ['B', CELL_B], ['C', CELL_C], ['D', CELL_D]] as const) for (const p of partsOf(r, id)) owner.set(p, name);
+    const alpha = alphaRecords(r), split = r.w.alphaSplit;
+    const before = alpha.slice(0, split).map((x) => owner.get(x.part)), after = alpha.slice(split).map((x) => owner.get(x.part));
+    expect(before).toContain('D');
+    expect(after).toContain('A');
+    expect(before).not.toContain('A');
+    expect(after).not.toContain('D');
+  });
+
+  it('the player\'s own cell is a viewer cell even when the camera cell\'s PVS does not hold it; without playerCell the same cell draws with the landscape', () => {
+    const only102 = new Set([0x102]); // the camera is in B; A is the player's cell but not in B's PVS
+    const withPlayer = world();
+    withPlayer.a.setCellFrame(indoorFrame(true, 1, CELL_A, [CELL_A, CELL_B, CELL_C], { cells: only102, playerCell: CELL_A }));
+    withPlayer.a.beginFrame(frameInput(CAM));
+    const s = sides(withPlayer);
+    expect(Object.keys(s.after).sort()).toEqual(['A', 'B']);
+    expect(Object.keys(s.before)).toEqual(['C']);
+    const without = world();
+    without.a.setCellFrame(indoorFrame(true, 1, CELL_A, [CELL_A, CELL_B, CELL_C], { cells: only102 }));
+    without.a.beginFrame(frameInput(CAM));
+    const t = sides(without);
+    expect(Object.keys(t.after)).toEqual(['B']);
+    expect(Object.keys(t.before).sort()).toEqual(['A', 'C']);
+  });
+
+  /** An adopted world emitter (the production path: `WorldParticleAdopter` -> `Particles.adopt` + `setAdoptedDrawn`) standing in `owner`, two particles at a world point in front of the camera. */
+  function adoptedEmitter(r: Rig, p: Particles, owner: number, x: number, drawn = true): { h: number; n: number } {
+    const info = {
+      emitterType: 1, particleType: 1, birthrate: 0.01, maxParticles: 2, initialParticles: 2, totalParticles: 0, totalSeconds: 0, lifespan: 100, lifespanRand: 0,
+      offsetDir: { x: 0, y: 0, z: 0 }, minOffset: 0, maxOffset: 0, a: { x: 0, y: 0, z: 0 }, minA: 0, maxA: 0, b: { x: 0, y: 0, z: 0 }, minB: 0, maxB: 0, c: { x: 0, y: 0, z: 0 }, minC: 0, maxC: 0,
+      startScale: 1, finalScale: 1, scaleRand: 0, startTrans: 0, finalTrans: 0, transRand: 0, isParentLocal: 0, hwGfxObjId: 0x02000002, gfxObjId: 0,
+    } as unknown as ParticleEmitterInfo;
+    const sim = new ParticleEmitterSim(info as never, () => 0.5, { x: 0, y: 0, z: 0 });
+    sim.setFrameOrigin(x, 2, OZ - 12);
+    for (let k = 0; k < 6; k++) { sim.advance(0.05); sim.stepActive(); sim.updateOutputs(); }
+    const h = p.adopt(info, sim, false);
+    expect(h).toBeGreaterThan(0);
+    expect(p.setAdoptedDrawn(h, drawn, false, owner)).toBe(true);
+    return { h, n: sim.particles.length };
+  }
+  /** The names of the instanced draws and the depth clear of one `drawOpaque`: `inst@<byte offset of the run>` / `clear`. */
+  function opaqueNames(r: Rig): string[] {
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const names: string[] = [];
+    let off = -1;
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'vertexAttribPointer' && c.args[0] === 4) off = c.args[5] as number;
+      else if (c.name === 'drawElementsInstanced') names.push(`inst@${off}`);
+      else if (c.name === 'clear') names.push('clear');
+    }
+    return names;
+  }
+
+  it('an adopted emitter whose owner cell is another building\'s draws in the landscape pass (before the depth clear); the viewer\'s, and one with no owner cell, draw after the cells', () => {
+    const r = world();
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    const other = adoptedEmitter(r, p, CELL_C, OX + 12), viewer = adoptedEmitter(r, p, CELL_A, OX + 13), none = adoptedEmitter(r, p, 0, OX + 14);
+    expect(other.n).toBeGreaterThan(0);
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    expect(p.recordCount(0)).toBe(3);
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(true);
+    expect(r.w.cellDrawsWithLandscape(CELL_D)).toBe(true);
+    expect(r.w.cellDrawsWithLandscape(CELL_A)).toBe(false); // a viewer cell is never answered true
+    const names = opaqueNames(r), clear = names.indexOf('clear');
+    expect(clear).toBeGreaterThan(-1);
+    expect(names.slice(0, clear)).toEqual(['inst@0']);
+    expect(names.slice(clear + 1)).toEqual([`inst@${other.n * 36}`, `inst@${(other.n + viewer.n) * 36}`]);
+    expect(none.n).toBeGreaterThan(0);
+  });
+
+  it('the owner cell decides, not a part: a stab owned by the viewer\'s cell A and spilled into the other building C keeps its emitter after the clear', () => {
+    const r = world();
+    const rec = r.lib.objectFor(0x02000002, false)!;
+    const m = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 14, 1, OZ + 12, 1]);
+    const spilled = r.w.addCellPart(CELL_A, rec.parts[0].chain, m, OX + 14, 1, OZ + 12, PART_CELL, -1, [CELL_C]);
+    expect(spilled).toBeGreaterThanOrEqual(0);
+    let inC = false;
+    for (let n = r.w.cellListHead(CELL_C); n >= 0; n = r.w.nodeNextAt(n)) if (r.w.nodePartAt(n) === spilled) inC = true;
+    expect(inC).toBe(true); // the part really is in the early cell's list too
+    const p = new Particles(particleHostOf(r.a as never, r.lib), { getFileData: () => null });
+    (r.a as unknown as { particles: Particles | null }).particles = p;
+    adoptedEmitter(r, p, CELL_A, OX + 12);
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const names = opaqueNames(r), clear = names.indexOf('clear');
+    expect(names.slice(0, clear)).toEqual([]);
+    expect(names.slice(clear + 1)).toEqual(['inst@0']);
+  });
+
+  it('a frame without cells answers false for every cell (the stamp does not outlive its frame)', () => {
+    const r = world();
+    r.a.setCellFrame(indoorFrame(true));
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(true);
+    r.a.clearCellFrame();
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
+    r.a.setCellFrame(indoorFrame(true, 0)); // an outdoor frame
+    r.a.beginFrame(frameInput(CAM));
+    expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
   });
 });

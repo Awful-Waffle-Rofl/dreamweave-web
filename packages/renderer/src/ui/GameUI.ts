@@ -62,7 +62,11 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
+import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vectorUiTextAvailable } from '../dreamweave/edition.js';
+import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
+import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
+import { disposeFontRenderer, makeFontRenderer, prepareReadoutCanvas, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -1584,7 +1588,7 @@ interface InventoryGridModel {
 /** A wear slot of the open panel, keyed by its builder's inputs (inventoryEquipSlotKey). */
 interface InventoryLiveEquipSlot extends KeyedEl { def: InventoryEquipSlotDef }
 /** A pack-column cell of the open panel, keyed by its builder's inputs (inventoryPackSlotKey). */
-interface InventoryLivePackSlot extends KeyedEl { packIdx: number; top: number }
+interface InventoryLivePackSlot extends KeyedEl { packIdx: number; top: number; left: number }
 /**
  * PERF.inventory-equip-rebuild - the open inventory panel's cells as the fresh build made them, for
  * updateInventoryPanelInPlace. `structureKey` (inventoryStructureKey) names what only a full build changes.
@@ -2377,7 +2381,7 @@ export class GameUI {
   private paperdollBlink: { mask: number; flipCount: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   /** The decoded PaperDollHitTest click map (CreateClickMap); null = unavailable. */
   private paperdollHitMap: HitTestImage | null | undefined;
-  private selectedPackSlot = 0; // 0 = main pack, 1-7 = side packs
+  private selectedPackSlot = 0; // 0 = main pack, 1..N = side packs
   // CORE.1 — retail titles the inventory panel with the character's name
   // (gmInventoryUI::RecvNotice_PlayerDescReceived) and shows the player
   // object's own icon in the main-pack slot (ItemList_AddItem(player_id) →
@@ -4412,7 +4416,7 @@ export class GameUI {
       if (fontData) {
         const font = ACFont.read(new DatReader(fontData));
         const previous = this.fontRenderer;
-        this.fontRenderer = new ACFontRenderer(font);
+        this.fontRenderer = makeFontRenderer(font);
 
         // Load the font spritesheet texture
         if (this.uiTextureManager && font.foregroundSurfaceDataId) {
@@ -4448,6 +4452,24 @@ export class GameUI {
       for (const log of this.chatLogElements()) this.refontChatLog(log);
     }
     this.watchChatFontHeal(renderer);
+    this.watchReadoutHeal(renderer);
+    // The replaced renderer is no longer used: a vector one stops listening for ratio and setting changes at once.
+    if (previous && previous !== renderer) disposeFontRenderer(previous);
+  }
+
+  private readoutHealWatched = new WeakSet<ACFontRenderer>();
+  /**
+   * DreamWeave: the HUD readouts (the radar coordinate strip) are drawn only when their text changes, so a heal of the UI font
+   * (a text setting or ratio change redrew its text) would leave them as they were. Forget what they show so the next update paints them.
+   */
+  private watchReadoutHeal(renderer: ACFontRenderer): void {
+    if (!vectorUiTextAvailable() || this.readoutHealWatched.has(renderer) || typeof renderer.onHeal !== 'function') return;
+    this.readoutHealWatched.add(renderer);
+    renderer.onHeal(() => {
+      if (this.fontRenderer !== renderer) return;
+      this.lastCoordText = '';
+      this.squareRadar?.invalidateStrip();
+    });
   }
 
   private chatHealWatched = new WeakSet<ACFontRenderer>();
@@ -5906,9 +5928,10 @@ export class GameUI {
     let el: HTMLElement;
     if (fontRenderer?.isReady) {
       const canvas = fontRenderer.renderWrappedRunsToCanvas(colored, maxWidth, 1, outline);
-      canvas.style.imageRendering = 'pixelated';
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      applyTextImageRendering(canvas);
+      const cssSize = textCanvasCssSize(canvas);
+      canvas.style.width = `${cssSize.width}px`;
+      canvas.style.height = `${cssSize.height}px`;
       canvas.style.display = 'block';
       if (outline) {
         const pad = fontRenderer.outlinePadding;
@@ -5992,6 +6015,7 @@ export class GameUI {
     const run = isDreamWeave() && renderer?.isReady && el.tagName === 'CANVAS'
       ? wrapChatRun(el, {
         text, scale, wrapWidth: maxWidth, metrics: renderer, name: nameRange,
+        fontFamily: selectionFontFamily(renderer),
         onName: (name, from) => this.startTellFromLog(name, from),
       })
       : el;
@@ -6027,9 +6051,10 @@ export class GameUI {
           ? fontRenderer.renderWrappedTextToCanvas(text, maxWidth, color ?? AC_COLORS.goldLight, scale, outlineColor, hJustify)
           : fontRenderer.renderTextToCanvas(text, color ?? AC_COLORS.goldLight, scale, outlineColor);
       }
-      canvas.style.imageRendering = 'pixelated';
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      applyTextImageRendering(canvas);
+      const cssSize = textCanvasCssSize(canvas);
+      canvas.style.width = `${cssSize.width}px`;
+      canvas.style.height = `${cssSize.height}px`;
       canvas.style.display = 'block';
       if (outlineColor) {
         const pad = fontRenderer.outlinePadding;
@@ -6184,7 +6209,7 @@ export class GameUI {
       const data = uiDb.getFileData(did);
       if (!data) return null;
       const font = ACFont.read(new DatReader(data));
-      const renderer = new ACFontRenderer(font);
+      const renderer = makeFontRenderer(font);
       if (uiTm && font.foregroundSurfaceDataId) {
         const rgba = uiTm.getIconRGBA(font.foregroundSurfaceDataId);
         if (rgba) renderer.initSpritesheet(rgba.width, rgba.height, rgba.data);
@@ -6256,13 +6281,16 @@ export class GameUI {
   ): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // DreamWeave sharp text: with a vector renderer the canvas gets a dpr-sized backing store (cssSize is the layout size);
+    // otherwise cssSize is the canvas's own size, as it always was.
+    const cssSize = prepareReadoutCanvas(this.fontRenderer, canvas);
+    ctx.clearRect(0, 0, cssSize.width, cssSize.height);
     if (this.fontRenderer?.isReady) {
       const layout = this.fontRenderer.layoutText(text);
       const x = align === 'center'
-        ? Math.max(0, Math.floor((canvas.width - layout.width) / 2))
+        ? Math.max(0, Math.floor((cssSize.width - layout.width) / 2))
         : align === 'right'
-          ? Math.max(0, canvas.width - layout.width)
+          ? Math.max(0, cssSize.width - layout.width)
           : 0;
       this.fontRenderer.renderToCanvas(ctx, text, x, 0, color);
     } else {
@@ -8878,9 +8906,11 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, tooltipWrapWidth());
-      textW = Math.min(m.width, run.width); textH = run.height;
+      const css = textCanvasCssSize(run);
+      textW = Math.min(m.width, css.width); textH = css.height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = run.width; textH = run.height;
+      const css = textCanvasCssSize(run);
+      textW = css.width; textH = css.height;
     } else {
       // No DAT font: measure the fallback span in the frame.
       run.style.display = 'inline-block';
@@ -18642,7 +18672,7 @@ export class GameUI {
     // CORE.1 — rebuilt to the retail backpack strip, layout 0x21000022
     // (gmBackpackUI): "Burden" label (0,7) + % text (0,18) + vertical
     // burden meter (44,8) 11x58, the main-pack slot (6,32) 36x36, and the
-    // 7-slot side-pack column (6,73) 36x252. Each pack slot uses UIItem
+    // side-pack column (6,73) 36x252 (1..N slots, N = ContainersCapacity, default 7). Each pack slot uses UIItem
     // template 0x1000033f: a 36x36 cell with the open-pack arrow
     // (0x06005d9c) as backdrop when that pack is open in the grid, and the
     // pack's icon in a 32x32 inset at (2,2) (empty tile 0x06000f6e when no
@@ -18715,34 +18745,24 @@ export class GameUI {
       this.inventoryBurdenReadout = { text: burdenText, cover };
       this.fillInventoryBurdenReadout();
 
-      // Pack slots: row 0 = main pack at (6,32); rows 1-7 = side-pack
-      // column at (6, 73 + (i-1)*36). All are click-to-open + drop targets.
-      const makePackSlot = (packIdx: number, top: number) => {
-        const key = this.inventoryPackSlotKey(packIdx);
-        const el = this.buildInventoryPackSlot(packIdx, top);
-        rightStripEl.appendChild(el);
-        livePackSlots.push({ packIdx, top, key, el });
-      };
-
-      makePackSlot(0, 32);
-      // Side-pack column: 7 slots (list capacity 7 in layout 0x21000022 el
-      // 0x100001ca — ACE players carry at most 7 side containers).
-      for (let i = 1; i <= 7; i++) makePackSlot(i, 73 + (i - 1) * 36);
-
+      // Pack slots: row 0 = main pack at (6,32); rows 1..N = the side-pack column,
+      // N = the player's _containersCapacity (ACE raises it from 7 with the Pack Slot augmentation).
+      // Side slots live INSIDE the list frame (positions relative to it, frame at (0,73)) so a list
+      // taller than the frame scrolls under the DAT scrollbar. All are click-to-open + drop targets.
+      const sideCount = this.inventorySidePackSlotCount();
+      const packListH = Math.max(36, 252 + invGrowDH);
       // CORE.17.p — pack-column scrollbar, el 0x100001cb at (41,73) 16x252.
       // The DAT derives it from the scrollbar widget 0x10000367@0x2100003e
       // (the gold-chain / blue-thumb bar the character and chat panels
       // already bind), with only p131 (0x83 → SetSmoothMovement) overridden
       // — so p121 hideDisabled keeps the base default TRUE and the whole
       // column hides while the list fits (UIElement_Scrollbar::UpdateLayout
-      // @ 004710d0). The 7-slot list (0x100001ca, capacity 7 = ACE's
-      // side-container cap) always fits its frame, so retail shows no bar
-      // here; the widget is still built against the list frame so it would
-      // appear if the list ever overflowed. CORE.5.c — the frame is
-      // B1-edged (layout 0x21000022) and stretches with the strip. The
-      // previous 37px template 0x100002dc (red-gem diamond thumb) was the
-      // wrong widget family.
-      const packListH = Math.max(36, 252 + invGrowDH);
+      // @ 004710d0). Seven slots (252 px) fit the frame at the default size, so
+      // no bar shows; from eight slots the list overflows and the bar scrolls
+      // it, as retail's list (0x100001ca, capacity = _containersCapacity) does.
+      // CORE.5.c — the frame is B1-edged (layout 0x21000022) and stretches with
+      // the strip. The previous 37px template 0x100002dc (red-gem diamond
+      // thumb) was the wrong widget family.
       const packListFrame = document.createElement('div');
       packListFrame.dataset.datPackList = '1';
       packListFrame.dataset.scrollKey = 'inv-packs';
@@ -18750,6 +18770,15 @@ export class GameUI {
         position: 'absolute', left: '6px', top: '73px', width: '36px', height: `${packListH}px`,
         overflow: 'hidden', pointerEvents: 'none',
       });
+      const makePackSlot = (packIdx: number, top: number, left: number, parent: HTMLElement) => {
+        const key = this.inventoryPackSlotKey(packIdx);
+        const el = this.buildInventoryPackSlot(packIdx, top, left);
+        parent.appendChild(el);
+        livePackSlots.push({ packIdx, top, left, key, el });
+      };
+
+      makePackSlot(0, 32, 6, rightStripEl);
+      for (let i = 1; i <= sideCount; i++) makePackSlot(i, (i - 1) * 36, 0, packListFrame);
       rightStripEl.appendChild(packListFrame);
       const packBar = document.createElement('div');
       packBar.dataset.datScrollbar = '1';
@@ -18911,7 +18940,7 @@ export class GameUI {
     live.equipSlots = live.equipSlots.map((slot) =>
       replaceIfChanged(slot, this.inventoryEquipSlotKey(slot.def, ctx), () => this.buildInventoryEquipSlot(slot.def)).slot);
     live.packSlots = live.packSlots.map((slot) =>
-      replaceIfChanged(slot, this.inventoryPackSlotKey(slot.packIdx, ctx), () => this.buildInventoryPackSlot(slot.packIdx, slot.top)).slot);
+      replaceIfChanged(slot, this.inventoryPackSlotKey(slot.packIdx, ctx), () => this.buildInventoryPackSlot(slot.packIdx, slot.top, slot.left)).slot);
     this.fillInventoryBurdenReadout();
     if (live.grid && grid) {
       live.cells = reconcileKeyedChildren(live.grid, live.cells, this.inventoryGridCellKeys(grid, ctx),
@@ -18941,6 +18970,7 @@ export class GameUI {
       this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     return JSON.stringify([
       this.selectedPackSlot,
+      this.inventorySidePackSlotCount(),
       grid ? [grid.packGuid, grid.slotCount, grid.contentsText] : null,
       shown.bodySlots, shown.body.map((d) => d.label), shown.flank.map((d) => d.label),
       this.paperdollHasBodySlots(),
@@ -18989,6 +19019,11 @@ export class GameUI {
   private inventoryEquipSlotKey(slotDef: InventoryEquipSlotDef, ctx = this.inventoryKeyContext()): string {
     const equipped = this.equippedItems.find(e => (e.slot & slotDef.mask) !== 0);
     return `${slotDef.label}|${equipped ? this.inventoryItemKey(equipped, ctx) : '-'}`;
+  }
+
+  /** The side-pack cells the column shows: the player's _containersCapacity (ACE: 7, 8 with the Pack Slot augmentation), never fewer than the packs held. */
+  private inventorySidePackSlotCount(): number {
+    return Math.max(this.inventoryContainersCapacity, this.sidePackGuids.length - 1, 0);
   }
 
   /** buildInventoryPackSlot's inputs for row `packIdx`. */
@@ -19168,8 +19203,8 @@ export class GameUI {
     return slotEl;
   }
 
-  /** One pack-column cell (row 0 = the main pack, 1-7 = side packs) at `top`, built from the current pack and item state. */
-  private buildInventoryPackSlot(packIdx: number, top: number): HTMLElement {
+  /** One pack-column cell (row 0 = the main pack, 1.. = side packs) at (`left`, `top`) in its parent, built from the current pack and item state. */
+  private buildInventoryPackSlot(packIdx: number, top: number, left: number): HTMLElement {
     const packGuid = this.sidePackGuids[packIdx];
     const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
     const packItem = packIdx > 0 ? this.inventoryItems.find(it => it.id === packGuid) : null;
@@ -19177,7 +19212,7 @@ export class GameUI {
 
     const slot = document.createElement('div');
     Object.assign(slot.style, {
-      position: 'absolute', left: '6px', top: `${top}px`,
+      position: 'absolute', left: `${left}px`, top: `${top}px`,
       width: '36px', height: '36px',
       cursor: hasPack ? 'pointer' : 'default', pointerEvents: 'auto',
     });
@@ -19723,7 +19758,7 @@ export class GameUI {
     return true;
   }
 
-  /** GAP.world-drag-drop — the pack the inventory shows (0 = main pack, 1-7 = side packs): CPlayerSystem::mOpenContainerID for PlaceInBackpack. */
+  /** GAP.world-drag-drop — the pack the inventory shows (0 = main pack, 1..N = side packs, N = ContainersCapacity): CPlayerSystem::mOpenContainerID for PlaceInBackpack. */
   getSelectedPackSlot(): number {
     return this.selectedPackSlot;
   }
@@ -30214,8 +30249,7 @@ export class GameUI {
       const text = this.renderDatText(label, ref, state, look ? { color: state === UI_STATE_DISABLED ? look.disabledColor : look.enabledColor } : {});
       const boxW = parseFloat(btn.style.width) || btn.offsetWidth || (desc?.width ?? 80);
       const boxH = parseFloat(btn.style.height) || btn.offsetHeight || (desc?.height ?? 32);
-      const textW = parseFloat(text.style.width) || (text as HTMLCanvasElement).width || 0;
-      const textH = parseFloat(text.style.height) || (text as HTMLCanvasElement).height || 0;
+      const { width: textW, height: textH } = textElementCssSize(text);
       // An outlined label's canvas is grown by the halo and pulled back by negative margins.
       const m = (v: string): number => parseFloat(v) || 0;
       const laidW = textW + m(text.style.marginLeft) + m(text.style.marginRight);
@@ -32298,6 +32332,9 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
+        // Sharp text (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
+        // themselves and redraw in place.
+        if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));
@@ -40249,9 +40286,11 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, wrapWidth);
-      textW = Math.min(m.width, run.width); textH = run.height;
+      const css = textCanvasCssSize(run);
+      textW = Math.min(m.width, css.width); textH = css.height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = run.width; textH = run.height;
+      const css = textCanvasCssSize(run);
+      textW = css.width; textH = css.height;
     } else {
       // No DAT font: measure the fallback span in the document.
       run.style.display = 'inline-block';
@@ -40363,6 +40402,16 @@ export class GameUI {
    */
   /** AGENT — the open DialogFactory dialogs (renderTemplateDialog), for the agent API's observe / answer. */
   private agentDialogEntries: Array<{ el: HTMLElement; text: string; buttons: Array<{ label: string; onClick: () => void }> }> = [];
+
+  /**
+   * AGENT: list a hand-placed FALLBACK plate (no LayoutRenderer: a DAT-less boot, or a template that did not render) beside the DAT ones that
+   * renderTemplateDialog lists, so the agent API and the playtest dialog policy see the message, confirmation and popup plates whichever way they
+   * were drawn. Entries drop out once the plate leaves the page (agentDialogs filters on isConnected).
+   */
+  private registerAgentDialog(el: HTMLElement, text: string, buttons: Array<{ label: string; onClick: () => void }>): void {
+    this.agentDialogEntries = this.agentDialogEntries.filter((d) => d.el.isConnected);
+    this.agentDialogEntries.push({ el, text, buttons });
+  }
 
   /** AGENT — open dialogs, oldest first: their text and button labels (what a player reads on screen). */
   agentDialogs(): Array<{ text: string; buttons: string[] }> {
@@ -40652,14 +40701,17 @@ export class GameUI {
 
     // DAT template button row: Yes on the left (x=80), No on the right
     // (x=240), both bottom-anchored so text growth pushes them down.
-    const yesBtn = this.buildDialogButton(getString(252760419) ?? 'Yes', () => respond(true));
+    const yesLabel = getString(252760419) ?? 'Yes';
+    const noLabel = getString(183569327) ?? 'No';
+    const yesBtn = this.buildDialogButton(yesLabel, () => respond(true));
     Object.assign(yesBtn.style, { left: '80px', bottom: '15px' });
     dialog.appendChild(yesBtn);
-    const noBtn = this.buildDialogButton(getString(183569327) ?? 'No', () => respond(false));
+    const noBtn = this.buildDialogButton(noLabel, () => respond(false));
     Object.assign(noBtn.style, { left: '240px', bottom: '15px' });
     dialog.appendChild(noBtn);
 
     document.body.appendChild(dialog);
+    this.registerAgentDialog(dialog, text, [{ label: yesLabel, onClick: () => respond(true) }, { label: noLabel, onClick: () => respond(false) }]);
     // Retail grows the plate when the text overflows its base 18px box
     // (Dialog::UpdatePopupSizeAndPosition). Measure after insertion.
     const textH = Number(msg.dataset.acContentHeight) || msg.offsetHeight;
@@ -40707,12 +40759,15 @@ export class GameUI {
       // The frame 0x1000047e centred (L3/R3) in the 400 plate: x 120, +4 inset.
       Object.assign(input.style, { position: 'absolute', left: '124px', top: '47px', width: '152px', height: '16px' });
       dialog.appendChild(input);
-      const done = this.buildDialogButton(getString(249282565) ?? 'Done', () => close(true));
+      const doneLabel = getString(249282565) ?? 'Done';
+      const cancelLabel = getString(194905964) ?? 'Cancel';
+      const done = this.buildDialogButton(doneLabel, () => close(true));
       Object.assign(done.style, { left: '80px', bottom: '15px' });
-      const cancel = this.buildDialogButton(getString(194905964) ?? 'Cancel', () => close(false));
+      const cancel = this.buildDialogButton(cancelLabel, () => close(false));
       Object.assign(cancel.style, { left: '240px', bottom: '15px' });
       dialog.append(done, cancel);
       document.body.appendChild(dialog);
+      this.registerAgentDialog(dialog, text, [{ label: doneLabel, onClick: () => close(true) }, { label: cancelLabel, onClick: () => close(false) }]);
       this.centerDialogOnWholePixels(dialog);
       this.confirmationDialog = dialog;
     }
@@ -41009,12 +41064,14 @@ export class GameUI {
     Object.assign(msg.style, { left: '15px', top: '15px' });
     dialog.appendChild(msg);
 
-    const okBtn = this.buildDialogButton(getString(228229507) ?? 'OK', onOk);
+    const okLabel = getString(228229507) ?? 'OK';
+    const okBtn = this.buildDialogButton(okLabel, onOk);
     okBtn.classList.add('ac-message-dialog-ok');
     Object.assign(okBtn.style, { left: '160px', bottom: '15px' });
     dialog.appendChild(okBtn);
 
     document.body.appendChild(dialog);
+    this.registerAgentDialog(dialog, text, [{ label: okLabel, onClick: onOk }]);
     // Dialog::UpdatePopupSizeAndPosition @ 004769b0 — grow the plate when
     // the text overflows its base 18px box.
     const textH = Number(msg.dataset.acContentHeight) || msg.offsetHeight;

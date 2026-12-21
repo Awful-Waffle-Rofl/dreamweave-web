@@ -251,6 +251,9 @@ export function randomSeqPrefix(bytes: (n: number) => Buffer = randomBytes): str
   return out;
 }
 
+/** What an admin command answered: `ok` when the expected confirmation line came, with that line; otherwise why not (a failure line the server printed, or the silence). */
+export interface AdminResult { ok: boolean; text: string }
+
 export class ShardControl {
   private n = 0;
   private readonly command: string;
@@ -311,6 +314,31 @@ export class ShardControl {
   }
 
   /**
+   * Send one ordinary ACE admin command (`@setproperty PropertyBool.X false`, any Developer command that is not a `/test` verb) and wait for the server's own chat line
+   * about it: `ok` with the first line matching `expect`, or not ok with the first line matching `fail` (the server refused), or not ok when neither came within
+   * `timeoutMs`. Such a command has no `@@T1` reply and no seq, so the answer is read from the chat the command's own output goes to; lines already in the chat before
+   * the send are never an answer.
+   */
+  async admin(line: string, o: { expect: RegExp; fail?: RegExp; timeoutMs?: number; cancelled?: () => boolean }): Promise<AdminResult> {
+    if (!/^@[\x20-\x7e]+$/.test(line)) throw new Error('an admin command must start with @ and be printable ASCII on one line');
+    if (o.cancelled?.()) throw new Error('cancelled');
+    const timeoutMs = o.timeoutMs ?? this.timeoutMs;
+    await this.opts.chat.poll();
+    await this.opts.send(line);
+    const start = this.now();
+    for (;;) {
+      for (const raw of await this.opts.chat.poll()) {
+        const text = raw.replace(LOG_TIME, '');
+        if (o.expect.test(text)) return { ok: true, text };
+        if (o.fail?.test(text)) return { ok: false, text: `the server answered: ${text}` };
+      }
+      if (o.cancelled?.()) throw new Error('cancelled');
+      if (this.now() - start >= timeoutMs) return { ok: false, text: `no confirmation of "${line}" within ${timeoutMs} ms` };
+      await this.sleep(this.pollMs);
+    }
+  }
+
+  /**
    * Repeat `call` until its status is `want` (default PASS) or `timeoutMs` passes (an assert that is still FAIL while the server finishes an
    * emote). Returns the last reply; the caller decides what a non-`want` last reply means.
    */
@@ -324,6 +352,12 @@ export class ShardControl {
       await this.sleep(o.everyMs ?? 1500);
     }
   }
+
+  /**
+   * Poll the chat source once and keep what came (it joins `recentChat`). The source only reads when something polls it, and a long agent action (a travel) makes no
+   * shard call meanwhile, so a failure dump calls this first to have the lines that arrived during it.
+   */
+  async drainChat(): Promise<void> { await this.opts.chat.poll(); }
 
   /** The last chat lines the source saw, for a failure dump. */
   recentChat(count = 30): string[] { return this.opts.chat.recent(count); }

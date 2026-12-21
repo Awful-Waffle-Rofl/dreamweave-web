@@ -1,6 +1,9 @@
+import type { GrassStyleProgram } from '../grass/contract.js';
 import type { ShaderParams } from './common.js';
 import { cellFragment, cellVertex } from './cell.js';
 import { contactFragment, contactVertex } from './contact.js';
+import { grassFragment, grassVertex } from './grass.js';
+import { grassBladeFragment, grassBladeVertex, grassCardFragment, grassCardVertex, grassShellFragment, grassShellVertex } from './grassStyles.js';
 import { horizonFragment, horizonVertex } from './horizon.js';
 import { landFragment, landVertex } from './land.js';
 import { markerFragment, markerVertex } from './marker.js';
@@ -15,7 +18,7 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
 
 export interface ProgramSource {
   name: ProgramName;
@@ -127,4 +130,22 @@ export function waterProgramSources(p: ShaderParams): ProgramSource[] {
 export function waterLevel2ProgramSources(p: ShaderParams): ProgramSource[] {
   const w: ShaderParams = { ...p, multiDraw: false, water: true, waterLevel2: true };
   return [{ name: 'landWater2', vertex: landVertex(w), fragment: landFragment(w) }];
+}
+
+/** Every grass program, in the order they are listed in a set (the GLSL compile check lists all of them). */
+export const GRASS_ALL_PROGRAMS: readonly GrassStyleProgram[] = ['grass', 'grassBlade', 'grassCard', 'grassShell'];
+
+/**
+ * The grass programs (Enhanced passive grass PoC, shaders/grass.ts and shaders/grassStyles.ts): attribute-less, one instanced draw each. One ProgramSet of its own, created only on the first frame whose
+ * `FrameInput.grass` is set and holding only the programs `need` names (default: the `grass` blades), so a link failure costs the grass and not the world, a link failure in a look nobody selected cannot cost
+ * the look that is shipped, and a frame without grass compiles nothing extra. Never part of `programSources`. The set is listed in `GRASS_ALL_PROGRAMS` order whatever order `need` has.
+ */
+export function grassProgramSources(need: Iterable<GrassStyleProgram> = ['grass']): ProgramSource[] {
+  const want = new Set(need);
+  const out: ProgramSource[] = [];
+  if (want.has('grass')) out.push({ name: 'grass', vertex: grassVertex(), fragment: grassFragment() });
+  if (want.has('grassBlade')) out.push({ name: 'grassBlade', vertex: grassBladeVertex(), fragment: grassBladeFragment() });
+  if (want.has('grassCard')) out.push({ name: 'grassCard', vertex: grassCardVertex(), fragment: grassCardFragment() });
+  if (want.has('grassShell')) out.push({ name: 'grassShell', vertex: grassShellVertex(), fragment: grassShellFragment() });
+  return out;
 }

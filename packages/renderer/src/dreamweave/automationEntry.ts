@@ -66,6 +66,16 @@ export function guardStartTestAgent(start: (exposeApi: true) => void, build?: bo
   };
 }
 
+/**
+ * The agent TEST build's Auto Fight bridge (`window.__acAgent.autoplay`, dreamweave/autoplay/agentAutoplay.ts): the run-time `autoplay` function, or null
+ * when it must not exist. It exists only in a DreamWeave bundle built with ACJS_AGENT_TEST_BUILD=1 (`agentTestApiAllowed()`) with auto-play on
+ * (`autoPlayAllowed()`); a player build gets null, so `main.ts` assigns nothing to the surface and the module is dead code its bundler drops (the
+ * `dwAgentAutoplay` marker check, tools/check-built-assets.mjs, proves it). `make` is not called otherwise. `build` is a test seam, as in guardStartTestAgent.
+ */
+export function guardAgentAutoplay<F>(make: () => F, build?: boolean): F | null {
+  return agentTestApiAllowed(build) && autoPlayAllowed() ? make() : null;
+}
+
 /** What the debug run hook drives: the auto-play controller's HUD entry (controller.ts `setRun`). */
 export interface AutoPlayRunDriver { setRun(attack: boolean, nav: boolean): Promise<void> }
 

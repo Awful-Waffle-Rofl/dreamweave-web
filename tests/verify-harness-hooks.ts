@@ -49,6 +49,13 @@ function newRepo(name = 'repo') {
   return repo;
 }
 
+/** An untracked node_modules/.bin/tsc, so the pre-push hook takes the checkout as installed (the fake npx does the run). */
+function fakeLocalTsc(repo: string) {
+  mkdirSync(join(repo, 'node_modules', '.bin'), { recursive: true });
+  writeFileSync(join(repo, 'node_modules', '.bin', 'tsc'), '#!/bin/bash\nexit 0\n');
+  chmodSync(join(repo, 'node_modules', '.bin', 'tsc'), 0o755);
+}
+
 /** Run the PreToolUse hook as Claude Code would: JSON on stdin, cwd = session cwd. */
 function preCommit(command: string, cwd: string) {
   const marker = join(dir, 'build-ran');
@@ -142,6 +149,7 @@ describe.skipIf(!existsSync(PRECOMMIT))('pre-commit-check.sh: which commands it 
 
 describe('githooks/pre-push: TypeScript detection survives big diffs', () => {
   function prePush(repo: string, lines: string) {
+    fakeLocalTsc(repo);
     const bin = join(dir, 'bin');
     mkdirSync(bin, { recursive: true });
     const marker = join(dir, 'tsc-ran');
@@ -177,6 +185,104 @@ describe('githooks/pre-push: TypeScript detection survives big diffs', () => {
     const r = prePush(repo, `refs/heads/main ${head} refs/heads/main ${base}\n`);
     expect(r.code).toBe(0);
     expect(r.tsc).toBe(false);
+  });
+});
+
+describe('githooks/pre-push + tools/sim-tsc.sh: a sim-queue tsc pass stands in for the local run', () => {
+  const SIM_TSC = join(ROOT, 'tools', 'sim-tsc.sh');
+  function tsRepo() {
+    const repo = newRepo();
+    const base = git(repo, 'rev-parse', 'HEAD').trim();
+    write(repo, 'src/a.ts', 'export const a = 1;\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'ts');
+    return { repo, base, head: git(repo, 'rev-parse', 'HEAD').trim() };
+  }
+  /** Runs the hook with a fake npx that records whether the local tsc ran and exits `npxCode`. */
+  function prePush(repo: string, lines: string, npxCode = 0, o: { noModules?: boolean } = {}) {
+    if (!o.noModules) fakeLocalTsc(repo);
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const marker = join(dir, 'tsc-ran');
+    rmSync(marker, { force: true });
+    writeFileSync(join(bin, 'npx'), `#!/bin/bash\ntouch '${marker}'\nexit ${npxCode}\n`);
+    chmodSync(join(bin, 'npx'), 0o755);
+    const env = { ...process.env, ...GIT_ENV, DREAMWEAVE_PRIVACY_NO_FETCH: '1', PATH: `${bin}:${process.env.PATH}` };
+    const r = spawnSync('bash', [PREPUSH], { cwd: repo, input: lines, encoding: 'utf8', env });
+    return { code: r.status, tsc: existsSync(marker), err: r.stderr };
+  }
+  /** Runs tools/sim-tsc.sh (with its own deploy-gate.sh) in `repo`, with a fake `sim` exiting `simCode`. */
+  function simTsc(repo: string, simCode: number, rev?: string) {
+    const args = join(dir, 'sim-args');
+    const sim = join(dir, 'fake-sim');
+    writeFileSync(sim, `#!/bin/bash\nprintf '%s\\n' "$@" > '${args}'\nexit ${simCode}\n`);
+    chmodSync(sim, 0o755);
+    const r = spawnSync('bash', [SIM_TSC, ...(rev ? [rev] : [])], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...GIT_ENV, SIM_TSC_BIN: sim } });
+    return { code: r.status, out: r.stdout + r.stderr, args: existsSync(args) ? execFileSync('cat', [args], { encoding: 'utf8' }) : '' };
+  }
+
+  it('a passing queue job stamps the tree, and the hook then skips the local tsc', () => {
+    const { repo, base, head } = tsRepo();
+    const s = simTsc(repo, 0);
+    expect(s.code).toBe(0);
+    expect(s.args).toContain(`commit:${head}`); // the committed tree, never the working tree
+    expect(s.args).not.toContain('--machine');
+    expect(s.args).toContain('--offload'); // may overflow to sim's GitHub machine (tsc needs no dats)
+    const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 1);
+    expect(r.code).toBe(0);
+    expect(r.tsc).toBe(false);
+    expect(r.err).toContain('sim queue');
+  });
+
+  it('a failing queue job records nothing: the hook runs the local tsc and blocks on its failure', () => {
+    const { repo, base, head } = tsRepo();
+    expect(simTsc(repo, 1).code).toBe(1);
+    const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 1);
+    expect(r.code).toBe(1);
+    expect(r.tsc).toBe(true);
+    expect(r.err).not.toContain('no node_modules');
+  });
+
+  it('no node_modules and no stamp: blocked without running npx, naming sim-tsc.sh with the sha', () => {
+    const { repo, base, head } = tsRepo();
+    const r = prePush(repo, `refs/heads/feature ${head} refs/heads/feature ${base}\n`, 0, { noModules: true });
+    expect(r.code).toBe(1);
+    expect(r.tsc).toBe(false);
+    expect(r.err).toContain(`tools/sim-tsc.sh ${head.slice(0, 12)}`);
+  });
+
+  it('two refs in one push, one stamped and one not: the local tsc runs', () => {
+    const { repo, base, head } = tsRepo();
+    expect(simTsc(repo, 0).code).toBe(0);
+    git(repo, 'checkout', '-q', '-b', 'other', base);
+    write(repo, 'src/c.ts', 'export const c = 3;\n');
+    git(repo, 'add', 'src/c.ts');
+    git(repo, 'commit', '-q', '-m', 'other');
+    const other = git(repo, 'rev-parse', 'HEAD').trim();
+    const lines = `refs/heads/feature ${head} refs/heads/feature ${base}\nrefs/heads/other ${other} refs/heads/other ${base}\n`;
+    const r = prePush(repo, lines, 0);
+    expect(r.tsc).toBe(true);
+    const swapped = `refs/heads/other ${other} refs/heads/other ${base}\nrefs/heads/feature ${head} refs/heads/feature ${base}\n`;
+    expect(prePush(repo, swapped, 0).tsc).toBe(true);
+  });
+
+  it('a bad rev: exit 2 and no queue job', () => {
+    const { repo } = tsRepo();
+    const s = simTsc(repo, 0, 'no-such-rev');
+    expect(s.code).toBe(2);
+    expect(s.args).toBe('');
+  });
+
+  it('a stamp for another tree does not count: a later commit runs the local tsc again', () => {
+    const { repo, base } = tsRepo();
+    expect(simTsc(repo, 0).code).toBe(0);
+    write(repo, 'src/b.ts', 'export const b = 2;\n');
+    git(repo, 'add', 'src/b.ts');
+    git(repo, 'commit', '-q', '-m', 'more');
+    const head2 = git(repo, 'rev-parse', 'HEAD').trim();
+    const r = prePush(repo, `refs/heads/feature ${head2} refs/heads/feature ${base}\n`, 0);
+    expect(r.code).toBe(0);
+    expect(r.tsc).toBe(true);
   });
 });
 

@@ -9,6 +9,8 @@ import { TIER_ROWS } from '../../packages/renderer/src/dreamweave/gfx/qualityTie
 import { EXPECT_TABLES, resolveExpect, type GfxCapture, type GfxExpectation, type GfxExpectRow, type GfxSceneSel } from './gfx-ab-expect/index.ts';
 
 export const ALL_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
+/** The presets the informational / identical rows cover when `--presets` is not given: all four, which share the retail look. */
+export const DEFAULT_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
 
 export interface SceneDef {
   name: string;
@@ -170,7 +172,7 @@ const num = (flag: string, v: string | undefined, min: number, max: number, int 
 export function parseArgs(argv: string[], nowIso: string = new Date().toISOString()): Options {
   const o: Options = {
     label: `gfx-ab-${nowIso.replace(/[:.]/g, '-').replace(/Z$/, 'Z')}`,
-    presets: [...ALL_PRESETS], scenes: SCENES.map((s) => s.name),
+    presets: [...DEFAULT_PRESETS], scenes: SCENES.map((s) => s.name),
     expect: null, png: false, identicalMaxDiff: 2, identicalPct: 99.9,
     viewport: null, settleMs: 8000,
     keepHud: false, gpu: true, ownBrowser: false, help: false,

@@ -34,7 +34,9 @@ import { redactAll } from './lib/acgl2-verify-redact.ts';
 import { driverReadiness } from './lib/acgl2-reference-lib.ts';
 import { HIDE_SKY_PARTICLES_JS, type BuildPage } from './lib/acgl2-verify-run.ts';
 import { CHAIN_ARMS, formatChainScene, parseArms, runChainTax, type ChainArm, type ChainSceneResult } from './lib/chain-tax.ts';
-import { COST_USAGE, CostUsageError, costExitCode, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
+import type { GfxEffects, GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { BufferSizeError, GPU_USAGE, GpuUsageError, DRAWING_BUFFER_JS, bufferProblem, checkOf, formatGpuScene, parseGpuArgs, runGpuScene, runLiveWindows, summarize, variantsOf, type BufferReading, type GpuSceneResult } from './lib/gfx-ab-gpu.ts';
+import { COST_USAGE, CostUsageError, readEffectsJs, costExitCode, runCostScenes, formatCostReport, parseCostArgs, waitFxSettled, preparePresetJs, runKeyCost, measureRefreshPeriod, type CostResult, type CostRun } from './lib/gfx-ab-cost.ts';
 
 // tsx's keepNames wraps named functions in __name(); page code built from function source needs the shim.
 (globalThis as unknown as { __name: (f: unknown) => unknown }).__name = (f) => f;
@@ -230,31 +232,18 @@ async function mainAb(argv: string[]): Promise<number> {
   }
 }
 
-/**
- * Cost mode: per scene, one login (a sim job for each scene keeps a lost job to one scene), the scenario's own pins applied by goto (preset, tier rows, day group, clock,
- * sky emitters, camera), the acgl2 sky particles hidden (they step in real time and would add noise to a frozen frame), then every key in turn through runKeyCost.
- */
-async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { width: number; height: number } } | null = null): Promise<number> {
-  const o = parseCostArgs(argv);
-  if (o.help) { console.log(COST_USAGE); return 0; }
-  const logR = (m: string): void => console.error(redactAll(m));
-  const base = process.env.AC_BASE;
-  if (!base) { logR('[gfx-ab] AC_BASE is not set: run this through tools/acgl2-live-twin.sh (it serves this tree) inside a sim job'); return 2; }
-  const deps = defaultDeps(logR, { argv, attended: false });
-  const scenarios: PerfScenario[] = [];
-  try { for (const n of o.scenes) scenarios.push(deps.loadScenario(n)); } catch (e) { logR(`[gfx-ab] ${(e as Error).message}`); return 2; }
-  if (scenarios.some((sc) => needsLocalOnly(sc))) { logR('[gfx-ab] a scenario that spawns a crowd or runs prep is refused'); return 2; }
-  const startedAt = Date.now();
-  const deadline = startedAt + o.budgetMin * 60_000;
-  const dir = join(o.runsDir, o.label);
-  mkdirSync(dir, { recursive: true });
+/** What a scene needs to open: the argv (the perf-lab session args), the deps, the logger, the drawing buffer to run at (null = the lab canvas) and the preset put in force. */
+interface OpenSceneOptions { argv: string[]; deps: ReturnType<typeof defaultDeps>; logR: (m: string) => void; viewport: { width: number; height: number } | null; preset: GfxPreset; /** Chain mode (V0): the window to open at when it is not the checked drawing buffer (the chain tax reads the buffer back itself, so `viewport` stays null and no size is enforced). */ enterAt?: { width: number; height: number } }
 
-  const openScene = async (scenario: PerfScenario): Promise<{ bp: BuildPage; refreshMs: number | null }> => {
+/** Log in, go to the scene with its pins, wait the login effect out, install the twin, build acgl2, and put the preset in force; the page comes back ready for chunks. Throws (after closing the page) when the drawing buffer is not the requested size. */
+async function openSceneOn(scenario: PerfScenario, oo: OpenSceneOptions): Promise<{ bp: BuildPage; refreshMs: number | null }> {
+  const { argv, deps, logR } = oo;
+  {
     const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.AC_URL;
     const url = await ablateGameUrl(scenario.pins, env, argv);
     const { closeOwnPageWithBrowser, enterWorld, sessionArgs } = await import('./lib/game-session.ts');
-    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'gfx-ab', needsStaff: true, timing: true, viewport: chain ? chain.viewport : LIVE_VIEWPORT, ...sessionArgs() });
+    const { browser, page } = await enterWorld({ url, role: 'perf', cb: 'gfx-ab', needsStaff: true, timing: true, viewport: oo.enterAt ?? oo.viewport ?? LIVE_VIEWPORT, ...sessionArgs() });
     closeOwnPageWithBrowser(browser, page);
     const pp = { evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms) };
     let refreshMs: number | null = null;
@@ -277,22 +266,49 @@ async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { w
       logR(`[gfx-ab] ${scenario.name}: effects ${fx.settled ? 'settled' : 'NOT settled'} after ${(fx.waitedMs / 1000).toFixed(0)} s (${fx.why})`);
       if (!fx.settled) logR(`[gfx-ab] WARNING ${scenario.name}: ${fx.why}`);
       if (await page.evaluate(HIDE_SKY_PARTICLES_JS) !== true) logR(`[gfx-ab] ${scenario.name}: no acgl2 sky particles to hide (indoor scene, or none built)`);
-      const prep = await page.evaluate(preparePresetJs(o.preset)) as { ok: boolean; why?: string };
+      const prep = await page.evaluate(preparePresetJs(oo.preset)) as { ok: boolean; why?: string };
       if (!prep.ok) throw new Error(`${scenario.name}: ${prep.why}`);
+      // The drawing buffer the frames are drawn into, read back from the page: a requested size the game did not follow (a render-scale cap, a window it could not take) would put every number at another resolution.
+      const buf = await page.evaluate(DRAWING_BUFFER_JS) as BufferReading | null;
+      logR(`[gfx-ab] ${scenario.name}: drawing buffer ${buf ? `${buf.w}x${buf.h} (window ${buf.inner.join('x')}, devicePixelRatio ${buf.dpr})` : 'unknown'}`);
+      const bad = bufferProblem(buf, oo.viewport);
+      if (bad !== null) throw new BufferSizeError(`${scenario.name}: ${bad}`);
     } catch (e) { await bp.close(); throw e; }
     return { bp, refreshMs };
-  };
+  }
+}
+
+/**
+ * Cost mode: per scene, one login (a sim job for each scene keeps a lost job to one scene), the scenario's own pins applied by goto (preset, tier rows, day group, clock,
+ * sky emitters, camera), the acgl2 sky particles hidden (they step in real time and would add noise to a frozen frame), then every key in turn through runKeyCost.
+ */
+async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { width: number; height: number } } | null = null): Promise<number> {
+  const o = parseCostArgs(argv);
+  if (o.help) { console.log(COST_USAGE); return 0; }
+  const logR = (m: string): void => console.error(redactAll(m));
+  const base = process.env.AC_BASE;
+  if (!base) { logR('[gfx-ab] AC_BASE is not set: run this through tools/acgl2-live-twin.sh (it serves this tree) inside a sim job'); return 2; }
+  const deps = defaultDeps(logR, { argv, attended: false });
+  const scenarios: PerfScenario[] = [];
+  try { for (const n of o.scenes) scenarios.push(deps.loadScenario(n)); } catch (e) { logR(`[gfx-ab] ${(e as Error).message}`); return 2; }
+  if (scenarios.some((sc) => needsLocalOnly(sc))) { logR('[gfx-ab] a scenario that spawns a crowd or runs prep is refused'); return 2; }
+  const startedAt = Date.now();
+  const deadline = startedAt + o.budgetMin * 60_000;
+  const dir = join(o.runsDir, o.label);
+  mkdirSync(dir, { recursive: true });
+
+  const openScene = (scenario: PerfScenario): Promise<{ bp: BuildPage; refreshMs: number | null }> => openSceneOn(scenario, { argv, deps, logR, viewport: chain ? null : o.viewport, enterAt: chain ? chain.viewport : undefined, preset: o.preset });
 
   return deps.runLive(async () => {
     const run: CostRun = { results: [] as CostResult[], stopped: null };
     const chainResults: ChainSceneResult[] = [];
     try {
-      for (const sc of scenarios) {
-        if (run.stopped) break;
-        logR(`[gfx-ab] scene ${sc.name}`);
-        const { bp: page, refreshMs } = await openScene(sc);
-        try {
-          if (chain) {
+      if (chain) {
+        for (const sc of scenarios) {
+          if (run.stopped) break;
+          logR(`[gfx-ab] scene ${sc.name}`);
+          const { bp: page, refreshMs } = await openScene(sc);
+          try {
             const vp = await page.evaluate('({ w: window.innerWidth, h: window.innerHeight, bw: window.__ac.sceneManager.renderer.getContext().drawingBufferWidth, bh: window.__ac.sceneManager.renderer.getContext().drawingBufferHeight })') as { w: number; h: number; bw: number; bh: number };
             const cr = await runChainTax(page, sc.name, { arms: chain.arms, reps: o.reps, chunk: o.chunk, warm: o.warm, liveTime: o.liveTime }, deadline, Date.now, logR);
             cr.viewport = { w: vp.bw, h: vp.bh };
@@ -300,16 +316,11 @@ async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { w
             writeFileSync(join(dir, `chain-tax-${sc.name}.json`), JSON.stringify({ tool: 'gfx-ab', mode: 'chain', schema: 1, label: o.label, at: new Date().toISOString(), preset: o.preset, results: [cr] }) + '\n'); // one file per scene: a lost job keeps what it finished
             logR(`[gfx-ab] ${sc.name}: chain tax done (drawing buffer ${vp.bw}x${vp.bh}, window ${vp.w}x${vp.h}, refresh ${refreshMs === null ? 'unknown' : refreshMs.toFixed(2)} ms)`);
             if (cr.stopped) run.stopped = cr.stopped;
-            continue;
-          }
-          for (const key of o.keys) {
-            if (run.stopped) break;
-            const r = await runKeyCost(page, sc.name, key, { ...o, refreshMs }, deadline, Date.now, logR);
-            run.results.push(r.result);
-            run.stopped = r.stopped;
-            logR(`[gfx-ab] ${sc.name} ${key}: ${r.result.reads}`);
-          }
-        } finally { await page.close().catch(() => undefined); }
+          } finally { await page.close().catch(() => undefined); }
+        }
+      } else {
+        const byName = new Map(scenarios.map((sc) => [sc.name, sc]));
+        await runCostScenes(run, scenarios.map((sc) => sc.name), o.keys, o, (name) => openScene(byName.get(name)!), deadline, Date.now, logR);
       }
     } finally { await deps.closeOwnPages(); }
     if (chain) {
@@ -324,12 +335,60 @@ async function mainCost(argv: string[], chain: { arms: ChainArm[]; viewport: { w
   });
 }
 
-/** `--mode ab` selects the pixel A/B; anything else (no `--mode`, or `--mode cost`) is the cost mode. */
-function splitMode(argv: string[]): { mode: 'cost' | 'ab'; rest: string[] } {
+/**
+ * Gpu mode: per scene, one login, then the preset as shipped (and with `--check` the validation arms and the live windows) timed per pass on the GPU. Writes
+ * <runs-dir>/<label>/gfx-ab-gpu.json and prints the report. Exit 3 when the run stopped early, the drawing buffer was not the requested size, or a check failed.
+ */
+async function mainGpu(argv: string[]): Promise<number> {
+  const o = parseGpuArgs(argv);
+  if (o.help) { console.log(GPU_USAGE); return 0; }
+  const logR = (m: string): void => console.error(redactAll(m));
+  if (!process.env.AC_BASE) { logR('[gfx-ab] AC_BASE is not set: run this through tools/acgl2-live-twin.sh (it serves this tree) inside a sim job'); return 2; }
+  const deps = defaultDeps(logR, { argv, attended: false });
+  const scenarios: PerfScenario[] = [];
+  try { for (const n of o.scenes) scenarios.push(deps.loadScenario(n)); } catch (e) { logR(`[gfx-ab] ${(e as Error).message}`); return 2; }
+  if (scenarios.some((sc) => needsLocalOnly(sc))) { logR('[gfx-ab] a scenario that spawns a crowd or runs prep is refused'); return 2; }
+  const deadline = Date.now() + o.budgetMin * 60_000;
+  const dir = join(o.runsDir, o.label);
+  mkdirSync(dir, { recursive: true });
+  return deps.runLive(async () => {
+    const results: GpuSceneResult[] = [];
+    let code = 0;
+    let stopped: string | null = null;
+    try {
+      for (const sc of scenarios) {
+        if (Date.now() >= deadline) { code = 3; stopped = `wall-clock budget spent before ${sc.name}`; logR(`[gfx-ab] ${stopped}`); break; }
+        logR(`[gfx-ab] scene ${sc.name}`);
+        let page: BuildPage;
+        try { ({ bp: page } = await openSceneOn(sc, { argv, deps, logR, viewport: o.viewport, preset: o.preset })); }
+        catch (e) { if (e instanceof BufferSizeError) { logR(`[gfx-ab] ${e.message}`); stopped = e.message; code = 3; break; } throw e; }
+        try {
+          const eff = await page.evaluate(readEffectsJs()) as { ok: boolean; why?: string; effects?: GfxEffects };
+          if (!eff.ok || !eff.effects) throw new Error(`${sc.name}: ${eff.why ?? 'the effects in force could not be read'}`);
+          const buf = await page.evaluate(DRAWING_BUFFER_JS) as BufferReading | null;
+          const ren = await page.evaluate(`(() => { try { const gl = window.__ac.sceneManager.renderer.getContext(); const e = gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); } catch (e) { return null; } })()`) as string | null;
+          const ran = await runGpuScene(page, sc.name, o, eff.effects, deadline, { now: Date.now, log: logR });
+          const live = o.check ? await runLiveWindows(page, o.liveSec, logR) : null;
+          const variants = variantsOf(o.check).map((v) => summarize(v.id, ran.chunks, o.chunk));
+          const res: GpuSceneResult = { scene: sc.name, preset: o.preset as GfxPreset, viewport: buf ? { w: buf.w, h: buf.h } : null, time: o.liveTime ? 'live' : 'frozen', reps: o.reps, chunk: o.chunk, variants, check: o.check ? checkOf(ran.chunks, live) : null, stopped: ran.stopped, ...(ren ? { renderer: ren } : {}) };
+          results.push(res);
+          console.log(formatGpuScene(res));
+          if (ran.stopped) { code = 3; stopped = ran.stopped; break; }
+          if (res.check && !(res.check.aaConsistent && res.check.sumBelowFrame && res.check.sumClose)) code = 3;
+        } finally { await page.close().catch(() => undefined); }
+      }
+    } finally { await deps.closeOwnPages(); }
+    writeFileSync(join(dir, 'gfx-ab-gpu.json'), JSON.stringify({ tool: 'gfx-ab', mode: 'gpu', schema: 1, label: o.label, at: new Date().toISOString(), options: o, stopped, results }) + '\n');
+    return code;
+  });
+}
+
+/** `--mode ab` selects the pixel A/B, `--mode gpu` the per-pass GPU baseline; anything else (no `--mode`, or `--mode cost`) is the cost mode. */
+function splitMode(argv: string[]): { mode: 'cost' | 'ab' | 'gpu'; rest: string[] } {
   const i = argv.indexOf('--mode');
   if (i < 0) return { mode: 'cost', rest: argv };
   const v = argv[i + 1];
-  if (v !== 'cost' && v !== 'ab') throw new CostUsageError(`--mode is cost or ab, got '${v ?? ''}'`);
+  if (v !== 'cost' && v !== 'ab' && v !== 'gpu') throw new CostUsageError(`--mode is cost, ab or gpu, got '${v ?? ''}'`);
   return { mode: v, rest: [...argv.slice(0, i), ...argv.slice(i + 2)] };
 }
 
@@ -353,10 +412,11 @@ async function main(): Promise<number> {
     return mainCost(rest, chain);
   }
   const { mode, rest } = splitMode(raw);
-  return mode === 'ab' ? mainAb(rest) : mainCost(rest);
+  return mode === 'ab' ? mainAb(rest) : mode === 'gpu' ? mainGpu(rest) : mainCost(rest);
 }
 
 main().then((code) => process.exit(code), (e) => {
+  if (e instanceof GpuUsageError) { console.error(`gfx-ab: ${e.message}\n\n${GPU_USAGE}`); process.exit(2); }
   if (e instanceof CostUsageError) { console.error(`gfx-ab: ${e.message}\n\n${COST_USAGE}`); process.exit(2); }
   if (e instanceof UsageError) { console.error(`gfx-ab: ${e.message}\n\n${USAGE}`); process.exit(2); }
   console.error(redactAll(e instanceof Error ? e.stack ?? e.message : String(e)));

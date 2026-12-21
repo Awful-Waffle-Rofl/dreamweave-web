@@ -300,6 +300,10 @@ describe('Auto Fight combat on the real engine', () => {
     const heightOf = (x: string): string => x.split(' ')[3];
     const small = () => { (host as unknown as { bodyHeights: () => { target: number; self: number } }).bodyHeights = () => ({ target: 0.3, self: 1.8 }); };
 
+    it('the auto profile sets DreamWeaveAlwaysArcs', () => {
+      expect(buildAutoProfile({ items: [], consumables: [], unexamined: [] }).settings?.DreamWeaveAlwaysArcs).toBe(true);
+    });
+
     it('the auto profile sets DreamWeaveBarHeight', () => {
       expect(buildAutoProfile({ items: [], consumables: [], unexamined: [] }).settings?.DreamWeaveBarHeight).toBe(true);
     });

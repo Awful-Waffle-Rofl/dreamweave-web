@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-holtburg-edge",
+  "teleport": "@teleloc 0xA9B30034 [164.5 84 115.42] 0.7071 0 0 -0.7071",
+  "heading": 90,
+  "pitch": -4,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-16T00:00:00.000Z"
+  },
+  "notes": "Building edge: the lone 0xA9B3 building (model 0x01000827, origin local (180, 84, 116), no rotation, local bounds x -4.8..7.2, y -7.5..6.1, height 12, so its west wall is at x 175.2 and spans y 76.5..90.1). Standing at local (164.5, 84) on Grassland, facing due east (heading 90) at the wall: the camera is about 13.6 m from the wall, the grass of cells x 144..168 lies between, and the building's own outdoor cell (x 168..192, printed B) is where blades must stop. Re-aimed 2026-12-16 after the first screenshot run (the first aim showed a tree trunk / a far strip); boom 2.87 as eastham-square, so the camera stands about 3 m behind the character. Position and aim come from the dat (tools/probe-grass-terrain.ts, LandblockInfo, GfxObj bounds, road bits per vertex; z from tools/lib/perf-terrain.ts groundZAt), framing unverified until a run. Pins: High preset, noon (timeOfDay 0.5, dayGroup 0); tools/acgl2-grass-live.ts overrides the time of day for the dusk shot."
+}

@@ -72,7 +72,20 @@ export interface ChunkOptions {
   readonly postKnob?: 'none' | 'target' | 'identity' | 'depth';
   /** Time every measured frame on the GPU too (EXT_disjoint_timer_query_webgl2, one TIME_ELAPSED query around the game loop's frame) and report `out.gpu` (ms per frame; null = no extension or a disjoint chunk), plus `out.post` (what the post chain actually ran in the last frame). */
   readonly gpuTimer?: boolean;
+  /**
+   * U0b: turn acgl2's per-pass GPU timer on (`__ac.acgl2.gpuPass.enable(true, this)`) before the warm frames and leave it on: the chunk runs in ONE task and WebGL never makes a query result available
+   * inside the task that issued it, so the tool drains the records in a LATER evaluate (`GPU_DRAIN_JS`). `capacity` must cover the warm and the measured frames. The result carries `gpu: { seen0, seen1 }`,
+   * the timer's frame count before the first and after the last measured frame, so the tool keeps exactly the records of the measured frames. Absent: the timer is not touched.
+   */
+  readonly gpuPass?: { readonly mode: 'passes' | 'frame' | 'alternate'; readonly capacity: number };
 }
+
+/** Page expression: every per-pass record that has landed since the last drain (`__ac.acgl2.gpuPass.drain()`), plus the timer's stats. Run it in a task AFTER the chunk's. */
+export const GPU_DRAIN_JS = `(() => {
+  const gp = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.gpuPass;
+  if (!gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing' };
+  return { ok: true, records: gp.drain(), stats: gp.stats() };
+})()`;
 
 /** How far the clock variant shifts the pinned clock (ms): two minutes, enough to move any time-driven shader term by a whole period of the slow ones. */
 export const NOISE_CLOCK_SHIFT_MS = 123_457;
@@ -133,6 +146,13 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
   if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
   if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
+  const gpuOpt = ${JSON.stringify(opts.gpuPass ?? null)};
+  const gp = gpuOpt && ac.acgl2 ? ac.acgl2.gpuPass : null;
+  if (gpuOpt) {
+    if (!gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing (a build without the per-pass GPU timer)' };
+    if (!gp.enable(true, gpuOpt)) return { ok: false, why: 'the per-pass GPU timer is unavailable: ' + gp.stats().why };
+    gp.drain();
+  }
   const post0 = kn ? kn.post : undefined;
   if (${postKnob} !== null) kn.post = ${postKnob};
   const queries = []; let stashed = false;
@@ -167,7 +187,9 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     };
     gl.finish();
     for (let i = 0; i < ${warm}; i++) one(false);
+    const seen0 = gp ? gp.stats().seen : 0;
     for (let i = 0; i < ${n}; i++) one(true);
+    if (gp) out.gpu = { seen0, seen1: gp.stats().seen };
     if (${capturePx}) {
       const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
       const grab = () => { reseed(); window.requestAnimationFrame = () => 0; try { sm.render(); } finally { window.requestAnimationFrame = realRaf; } gl.finish(); const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); return b; };

@@ -129,6 +129,20 @@ describe('the record frame source', () => {
     expect(rec.wantPartFrames).toBe(0);
   });
 
+  it('passCell: a server object answers its judged cell (emitterCell), a cell stab\'s anchor its passCell, a record with neither 0; ownerCell never reads passCell', () => {
+    const obj = new ObjectRecord();
+    obj.emitterCell = 0xa9b40103;
+    expect(makeRecordEmitterFrameSource(obj, { x: 0, y: 0, z: 0 }, NO_PART).passCell!()).toBe(0xa9b40103);
+    const anchor = new ObjectRecord();
+    anchor.passCell = 0xa9b40102;
+    const src = makeRecordEmitterFrameSource(anchor, { x: 0, y: 0, z: 0 }, NO_PART);
+    expect(src.passCell!()).toBe(0xa9b40102);
+    expect(src.ownerCell!()).toBe(0);
+    expect(makeRecordEmitterFrameSource(new ObjectRecord(), { x: 0, y: 0, z: 0 }, NO_PART).passCell!()).toBe(0);
+    anchor.reset();
+    expect(anchor.passCell).toBe(0);
+  });
+
   it('a part emitter claims part frames once and gives the claim back once; the publisher is asked at creation', () => {
     const asked: ObjectRecord[] = [];
     setPartFramePublisher((_root, r) => { asked.push(r); });

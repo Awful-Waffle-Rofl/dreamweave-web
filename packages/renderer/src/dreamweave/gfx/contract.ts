@@ -70,11 +70,16 @@ export interface GfxEffects {
   sunGlare: boolean;
   /** Vivid colour grade (High, W1): the grade runs with a brighter, warmer, more contrasty preset (Warm / Vivid / Golden hour; default Vivid) in place of today's constants. Needs `grade`. */
   vividGrade: boolean;
+  /**
+   * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
+   * whatever this says. Not in any preset yet, so it is an override that defaults off.
+   */
+  grass: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
 });
 
 export interface GfxState {

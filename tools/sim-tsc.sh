@@ -14,7 +14,10 @@
 # committed tree (--source commit:<sha>), so a worktree with no node_modules never installs locally. On a
 # pass it writes acjs-gate/tsc/<root tree> (tools/lib/deploy-gate.sh tsc_stamp); the pre-push hook then
 # skips its local `tsc -b` for any pushed commit with that exact tree. Commit first: uncommitted changes
-# are not checked and do not get a stamp.
+# are not checked and do not get a stamp. --offload lets the queue overflow the job to a GitHub Actions runner
+# (sim's github machine) when that returns sooner. tsc needs no client dats. The commit is pushed to a public
+# refs/sim/* ref only after the local privacy scan passes, so an unpushed commit can become public early; the run
+# log (tsc and npm ci output) is public too.
 #
 # Exit codes: the job's (0 = pass and stamped), 21 = the queue gave no machine within the wait (run
 # `npx tsc -b` locally instead), 2 = usage. SIM_TSC_BIN overrides the `sim` command (tests).
@@ -52,7 +55,7 @@ MEM_GB="${SIM_TSC_MEM_GB:-6}"
 # sha, and a pulled-back file would need a channel into the next job, which sim does not have). Its mtime is set old so tsc -b always
 # re-derives what changed from file hashes instead of trusting timestamps. Measured on the queue: tools/lib/gate-cache.mjs header.
 JOB='NOCACHE='"$NO_CACHE"'; CD="${ACJS_TSC_CACHE_DIR:-$HOME/.cache/acjs-gate/tsc}"; BI=dist/tsconfig.tsbuildinfo; if [ ! -x node_modules/.bin/tsc ]; then log=$(mktemp); npm ci --no-audit --no-fund >"$log" 2>&1 || { tail -20 "$log"; echo NPM_CI_FAILED; exit 4; }; fi; FORCE=; if [ "$NOCACHE" = 1 ]; then FORCE=--force; echo TSC_INCREMENTAL=off; elif [ -f "$CD/tsconfig.tsbuildinfo" ]; then mkdir -p dist && cp "$CD/tsconfig.tsbuildinfo" "$BI" && touch -d 2000-01-01 "$BI" && echo TSC_INCREMENTAL=reused; else echo TSC_INCREMENTAL=cold; fi; node --max-old-space-size='"$HEAP_MB"' node_modules/.bin/tsc -b $FORCE; rc=$?; if [ "$rc" = 0 ] && [ "$NOCACHE" != 1 ] && [ -f "$BI" ]; then mkdir -p "$CD" && cp "$BI" "$CD/.bi.$$" && mv -f "$CD/.bi.$$" "$CD/tsconfig.tsbuildinfo"; fi; echo TSC_EXIT=$rc; exit $rc'
-timeout -k 30 "${SIM_TSC_CEILING:-50m}" "$SIM" run --class work --caps node --mem "$MEM_GB" --budget 20m --max-wait 25m \
+timeout -k 30 "${SIM_TSC_CEILING:-50m}" "$SIM" run --class work --caps node --offload --mem "$MEM_GB" --budget 20m --max-wait 25m \
   --source "commit:$sha" --repo dreamweave-web --label "tsc-${sha:0:9}" -- bash -c "$JOB"
 rc=$?
 case "$rc" in

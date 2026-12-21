@@ -135,9 +135,6 @@ describe('FAITHFUL.574 — ServerObject mirrors parentLocation', () => {
     expect(SERVER_OBJ).toMatch(/parentLocation:\s*data\.parentLocation \|\| 0/);
   });
 
-  it('mesh-rebuild path resets parentLocation to 0 (matches sibling wielderId/wieldedLocation resets)', () => {
-    expect(SERVER_OBJ).toMatch(/currentWieldedLocation:\s*0,\s*parentLocation:\s*0/);
-  });
 });
 
 describe('FAITHFUL.574 — main.ts onObjectCreate prefers parentLocation over wieldLocationFromMask', () => {

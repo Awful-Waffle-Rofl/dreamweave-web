@@ -86,7 +86,7 @@ describe('doors a lever opens', () => {
     host.add({ guid: 0x7014500e, name: 'Pressure Plate', itemType: 0x80, useability: USEABLE_NO, x: 66, y: 40 });
     host.add({ guid: 0x70145099, name: 'Lever', itemType: 0x80, x: 150, y: 40 }); // 74 m off the door: not its lever
     host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
-    host.inv.push({ guid: 0x80000050, name: 'Academy Library Key', where: 'pack' });
+    host.inv.push({ guid: 0x80000050, name: 'Academy Library Key', where: 'pack', itemType: 0x4000 });
     host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, opts?: { closed?: unknown[] }) =>
       (opts?.closed?.length ? null : [{ x: 76.5, y: 40, z: 94 }, to])) as typeof host.route;
     const p = api.walkTo('Skeleton Warrior', { within: 1.5 });
@@ -119,7 +119,7 @@ describe('doors a lever opens', () => {
     const door = host.add({ guid: 0x70145013, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 75.8, y: 40 });
     host.add({ guid: 0x70145012, name: 'Lever', itemType: 0x80, x: 72, y: 32 });
     host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
-    host.inv.push({ guid: 0x80000050, name: 'Academy Library Key', where: 'pack' });
+    host.inv.push({ guid: 0x80000050, name: 'Academy Library Key', where: 'pack', itemType: 0x4000 });
     host.routeTo = [{ x: 76.5, y: 40, z: 94 }];
     const use = host.use;
     host.use = (g: number) => { if (g === door.guid) api.pushChat("You can't open or close this Door that way", 0x1a); return use(g); };
@@ -170,7 +170,8 @@ describe('doors a lever opens', () => {
     const p = api.loot('Chest', null);
     run(api, host, 4000);
     const r = await p;
-    expect(r).toEqual({ ok: false, message: 'Chest won\'t open: The Chest is locked' });
+    // The answer also carries `phases` (F12 loot instrumentation); this test is about the refusal, so ok and message are what it pins.
+    expect(r).toMatchObject({ ok: false, message: 'Chest won\'t open: The Chest is locked' });
     expect(host.sent.filter((x) => x === 'use 80000910')).toHaveLength(1);
   });
 });

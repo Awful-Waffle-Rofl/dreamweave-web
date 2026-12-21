@@ -77,7 +77,7 @@ export class NetWorkerClient implements NetConnection {
   get bridgeUrl(): string { return this.url; }
 
   setUrl(url: string): void { this.url = url; this.post({ t: 'setUrl', url }); }
-  connect(account: string, password: string): void { this.post({ t: 'connect', account, password }); }
+  connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void { this.post(opts?.keepRetryBudget ? { t: 'connect', account, password, keepRetryBudget: true } : { t: 'connect', account, password }); }
 
   disconnect(): void {
     // The page reads isConnected right after (logout, relaunch): false now,

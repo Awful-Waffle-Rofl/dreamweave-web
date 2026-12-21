@@ -24,6 +24,7 @@ import { identityFrame, type SeqV3 } from '../animation/SequenceFrame.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { ObjectRecordStore, RECORD_NONE, type ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { buildAppearanceOverrides } from '@ac/world-geom/appearance.js';
+import type { DoorGeometry, DoorProbe } from '@ac/world-geom/closedDoorGates.js';
 import { createObjectAnimFrame, serverObjectPlacement } from '../models/WieldedItemVisual.js';
 import {
   createMissileBody, advanceMissile, acQuatToThree, sweepCylinders, sweepSpheres, nearestContact,
@@ -780,6 +781,8 @@ export class ServerObjectManager {
   records = new ObjectRecordStore();
   /** AnimatedEntity instances for objects with motion tables (idle animations). */
   private animatedObjects = new Map<number, AnimatedEntity>();
+  /** The guids of the objects with ObjectDescriptionFlag.Door (closed-door gate rule): kept so the per-frame door read never walks every object. */
+  private readonly doorGuids = new Set<number>();
   /** CMotionInterp::server_action_stamp per object (0 on a new object — the ctor's). */
   private serverActionStamps = new Map<number, number>();
   /** The era's action-stamp test: end of retail's wrap window, or the 1999 client's plain compare (main.ts, eraClientRules). */
@@ -1171,6 +1174,36 @@ export class ServerObjectManager {
     return this.objects.size;
   }
 
+  /**
+   * DreamWeave perf (closed-door gate rule, world-geom closedDoorGates.ts): every door in the world (ObjectDescriptionFlag.Door, with drawable geometry) as the raw state the door
+   * tracker classifies: Ethereal (the bit, or a collision check holding it open), whether its motion table is loaded, whether a motion state is still waiting for the animation,
+   * whether a motion is playing or queued or a node is held for a streaming animation, its current substate, and the root's pose (the record's own arrays, no copy). `geometryOf`
+   * answers a Setup's box and see-through flag (null: not resident). `out` is refilled in place; its probes are reused, so nothing is allocated per frame once the pool is warm.
+   */
+  collectDoors(out: DoorProbe[], geometryOf: (setupId: number) => DoorGeometry | null): void {
+    let n = 0;
+    for (const guid of this.doorGuids) {
+      const obj = this.objects.get(guid);
+      const rec = obj?.record;
+      if (!obj || !rec?.geometry || obj.outOfWorld) continue;
+      const mm = this.animatedObjects.get(guid)?.motionManager;
+      let live = rec.liveTranslucency > 0; // NaN (none written) is false
+      for (let i = 0; i < rec.partCount && !live; i++) if (rec.translucencyQ[i] > 0 || rec.partHidden[i] !== 0) live = true;
+      const p = out[n] ?? (out[n] = { guid: 0, ethereal: false, motionKnown: false, pending: false, moving: false, substate: 0, pos: rec.pos, quat: rec.quat, scale: 1, geometry: null, liveSeeThrough: false });
+      n++;
+      p.guid = guid;
+      p.ethereal = (obj.physicsState & PhysicsState.Ethereal) !== 0 || obj.checkEthereal === true;
+      p.motionKnown = !!mm && mm.activeMotionTable !== null;
+      p.pending = this.pendingMotion.has(guid);
+      p.moving = !mm || mm.motionsPending || mm.isHoldingForAnimation || mm.animationMissed;
+      p.substate = mm ? mm.stance & 0xffff : 0;
+      p.pos = rec.pos; p.quat = rec.quat; p.scale = rec.objScale;
+      p.geometry = geometryOf(obj.setupId);
+      p.liveSeeThrough = live;
+    }
+    out.length = n;
+  }
+
   getObject(guid: number): ServerObject | undefined {
     return this.objects.get(guid);
   }
@@ -1534,6 +1567,7 @@ export class ServerObjectManager {
     this.buildObjectParts(obj, data, isMissile);
 
     this.objects.set(data.guid, obj);
+    if ((obj.objectDescFlags & ObjectDescriptionFlag.Door) !== 0) this.doorGuids.add(data.guid);
     this.noteObjectWorldChange(obj.worldX, obj.worldZ);
 
     // BUG.createobject-movement-placement-skipped — apply the object's
@@ -1800,6 +1834,7 @@ export class ServerObjectManager {
     obj.stackSize = data.stackSize || 0;
     obj.maxStackSize = data.maxStackSize || 0;
     obj.objectDescFlags = data.objectDescFlags || 0;
+    if ((obj.objectDescFlags & ObjectDescriptionFlag.Door) !== 0) this.doorGuids.add(obj.guid); else this.doorGuids.delete(obj.guid);
     obj.petOwner = data.petOwner ?? 0;
     obj.uiHidden = ((data.objectDescFlags || 0) & ObjectDescriptionFlag.UiHidden) !== 0;
     obj.itemsCapacity = data.itemsCapacity ?? 0;
@@ -1924,6 +1959,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    this.doorGuids.delete(guid);
     if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;
@@ -1963,6 +1999,7 @@ export class ServerObjectManager {
       }
     }
     this.objects.delete(guid);
+    this.doorGuids.delete(guid);
     if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
     obj.record = undefined;

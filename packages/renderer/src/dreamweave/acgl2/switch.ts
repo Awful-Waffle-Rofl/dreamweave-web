@@ -1,3 +1,5 @@
+import { GRASS_STYLE_COUNT } from '@ac/acgl2/grass/contract.js';
+import type { GpuPassHandle } from './gpuPassHandle.js';
 /**
  * The search string the acgl2 install reads its knobs from. A release build (no diagnostics) keeps nothing: every `?acgl2*` parameter is a debug knob and is dropped, so the
  * page runs on the defaults (acgl2, three off). `diagTools` true (the diagnostics build with its debug tools on) passes the search through.
@@ -137,6 +139,28 @@ export interface Acgl2Handle {
   debugInstance?(): unknown;
   /** Debug (tools/acgl2-feed-reject-probe.ts): the host's object feed (`traceWhy`, `whyOf`, `counts.declined`), null while the host feeds no objects. A debug page only; nothing in the host reads it. */
   objectFeed?(): unknown;
+  /** The hidden-doorway rule's host surface (acgl2 `DoorwayQueries`), set when the instance is built; absent before the first enable. */
+  doorwayQuery?: DoorwayQueryHandle;
+  /** U0b: the per-pass GPU timer (acgl2 `GpuPassTimer`), off until a perf tool enables it. Absent before the first enable and on a core without it. */
+  gpuPass?: GpuPassHandle;
+}
+
+/** What the host's gate pass needs of the hidden-doorway rule (install.ts builds it over the Acgl2 instance). */
+export interface DoorwayQueryHandle {
+  /** Once per frame before the gate rule: the camera pose (position, unit view direction in one space). Reads finished answers and advances the verdicts. */
+  begin(cam: ArrayLike<number>): void;
+  /** The doorway `key` drew no samples last frame (its gate stays closed). */
+  hidden(key: number): boolean;
+  /** Switch the rule on or off (off drops every verdict). */
+  setOn(on: boolean): void;
+  /** The view changed shape (canvas size or pixel ratio): forget every verdict and drop the answers in flight. */
+  reset(): void;
+  /** DRY mode: queries run and verdicts are kept, but no gate is closed and no pass is skipped (the pixel twin's control arm). */
+  setDry(on: boolean): void;
+  /** Whether the manager issues queries (false where a read is dear and the page does not force it). */
+  readonly usesGl: boolean;
+  /** Counters for the live report. */
+  report(): { usesGl: boolean; active: boolean; issued: number; reads: number; results: number; zeroResults: number; hiddenDoorways: number; keys: number; skippedBusy: number; skippedForeign: number; droppedStale: number; droppedMoved: number; droppedGap: number; droppedEpoch: number; reopenedMoved: number; expired: number; fastFrames: number; resets: number; watchdog: boolean; closedGates: number; closedCells: number };
 }
 
 export interface Acgl2Knobs {
@@ -157,6 +181,17 @@ export interface Acgl2Knobs {
    * and with no parameter (`null`) it is ON (the host's `shadows` Enhanced effect, the High tier's, decides whether a shadow is fitted and drawn). Read every frame.
    */
   shadow: boolean | null;
+  /**
+   * Passive grass (grassHost.ts): `?acgl2grass=1` (also `on`, `true`, `yes`) forces it on at the default density, `0` (also `off`, `false`, `no`) forces it off, a positive number forces it on at that
+   * density, and no parameter or anything else (`null`) leaves it to the `grass` Enhanced effect. Medium and High only either way. Read once, at handle creation.
+   */
+  grass: boolean | number | null;
+  /**
+   * Look selector for the passive grass (grassHost.ts, `GRASS_STYLES` in acgl2 grass/contract.ts): `null` (absent, or anything that is not a whole number 0..7) is the shipped look, `GRASS_DEFAULT_STYLE`
+   * (procedural cards); `?acgl2grassstyle=N` (an integer 0..7) selects another look for comparison. Only the programs the selected look draws with are compiled. Read every frame, so the live tool sets
+   * `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
+   */
+  grassStyle: number | null;
 }
 
 /**
@@ -169,6 +204,27 @@ export function acgl2ShadowFromSearch(search: string): boolean | null {
   if (/^(1|true|on|yes)$/i.test(raw.trim())) return true;
   if (/^(0|false|off|no)$/i.test(raw.trim())) return false;
   return null;
+}
+
+/** `?acgl2grass`: `1|on|true|yes` -> true, `0|off|false|no` -> false, a finite number above 0 -> that number (the density), anything else or absent -> null. */
+export function acgl2GrassFromSearch(search: string): boolean | number | null {
+  const raw = new URLSearchParams(search).get('acgl2grass');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (/^(1|true|on|yes)$/i.test(t)) return true;
+  if (/^(0|false|off|no)$/i.test(t)) return false;
+  if (/^[0-9]*\.?[0-9]+(e[+-]?[0-9]+)?$/i.test(t)) { const n = Number(t); if (Number.isFinite(n) && n > 0) return n; }
+  return null;
+}
+
+/** `?acgl2grassstyle`: a whole number from 0 to the last style of GRASS_STYLES, else null (the shipped look, GRASS_DEFAULT_STYLE). */
+export function acgl2GrassStyleFromSearch(search: string): number | null {
+  const raw = new URLSearchParams(search).get('acgl2grassstyle');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (!/^[0-9]{1,2}$/.test(t)) return null;
+  const n = Number(t);
+  return n < GRASS_STYLE_COUNT ? n : null;
 }
 
 /** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
@@ -186,7 +242,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

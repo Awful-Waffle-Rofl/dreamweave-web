@@ -52,6 +52,7 @@ const FAR_SHADING_KEY = 0x40000000;
 export const LOD_BUILDS_PER_FRAME = 2;
 import { farLodBlock, blockLodKey, type BlockLod, type FarLodScheme } from '@ac/world-geom';
 import { Frustum } from './Frustum.js';
+import type { GrassBlockTerrain, GrassTerrainSource } from '../grass/contract.js';
 import { BackdropClip } from './BackdropClip.js';
 import { colLen, mul4 } from './Math4.js';
 import { buildTerrainGeometry, remapLayers, CellLayerTexture, TerrainTextures, type BlockSource } from './Terrain.js';
@@ -90,7 +91,7 @@ const CELL_MESH_SET_UNSET = -2;
 export { PART_BUILDING, PART_SCENERY, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE } from './PartFlags.js';
 
 /** What the world keeps per env cell: its block slot, the parts it OWNS (chained through `nextInBlock`) and every cell list those parts are filed in. */
-interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number; /** The cell mesh part's 8 world bounding-box corners (x, y, z each), null until the part is added or when its mesh has no box: the doorway cull judges the structure by them. */ box: Float64Array | null }
+interface CellEntry { slot: number; head: number; lists: number[]; /** The cell mesh part's bounding-sphere centre (world), for choosing the lights of the cell's objects. */ cx: number; cy: number; cz: number; /** The cell mesh part's 8 world bounding-box corners (x, y, z each), null until the part is added or when its mesh has no box: the doorway cull judges the structure by them. */ box: Float64Array | null; /** `earlyFrames` of the latest cull that drew this cell WITH the landscape (the indoor view's other buildings): see `cellDrawsWithLandscape`. */ earlyAt: number }
 
 export interface WorldOptions {
   /** Part rows reserved for the dynamic band (rows 0..n-1 of the part-matrix texture; static parts start at n). 0 = no dynamic parts (the default here). */
@@ -194,7 +195,7 @@ export function countWaterCells(terrain: ArrayLike<number> | undefined): number 
   return n;
 }
 
-export class World {
+export class World implements GrassTerrainSource {
   // ------------------------------------------------------------------------------------------------------ blocks
   readonly slotByKey = new Int16Array(65536).fill(-1);
   readonly blockKey = new Int32Array(MAX_BLOCKS).fill(-1);
@@ -208,6 +209,9 @@ export class World {
   /** Highest slot in use + 1 (how many texels of the block-offset texture are live). */
   blockCount = 0;
   private readonly freeSlots: number[] = [];
+  /** Passive grass (grass/): per slot, the 64 landcells (index cellX * 8 + cellY) that hold a building, and a counter bumped when terrain attaches or drops or those cells are set. */
+  private readonly grassBuildingCells = new Uint8Array(MAX_BLOCKS * 64);
+  private grassGen = 1;
   private readonly terrain: Array<BlockTerrain | null> = new Array(MAX_BLOCKS).fill(null);
   private readonly blockPartHead = new Int32Array(MAX_BLOCKS).fill(-1);
 
@@ -304,6 +308,30 @@ export class World {
   private punchSides: Array<ArrayLike<number> | null> = [];
   private partPunchPlanes = new Map<number, Float64Array>();
   private punchCount: number[] = [];
+  /** Per punch id: the portal index of each side polygon (parallel to `punchSides`, one byte per polygon), or null when the loader gave none (the polygon has no doorway key). */
+  private punchPortals: Array<Uint8Array | null> = [];
+  /** Per punch id: each doorway polygon's bounding sphere in mesh space (cx, cy, cz, r), parallel to `punchPortals`. */
+  private punchSpheres: Array<Float64Array | null> = [];
+  /** Per keyed part: those spheres placed in the world (the hidden-doorway rule judges a doorway only while its whole sphere is inside the frustum). */
+  private partSpheres = new Map<number, Float64Array>();
+  /** Per part: the doorway key base (`buildingGateKey(block, building, 0)`) of a building part whose punch carries portal indices; the polygon's key is the base plus its portal index. */
+  private partGate = new Map<number, number>();
+  /** The key base the loader sets around a building's `addObject` (-1 none): every part added with a punch carrying portal indices takes it. */
+  gateBase = -1;
+  /**
+   * The hidden-doorway rule's sink (`Acgl2` sets it for a frame it runs the rule): `hidden` says a doorway drew no samples last frame (its punch passes are not pushed), `note`
+   * says the doorway is probed this frame. Null: the rule is off and `pushPunch` is today's, polygon for polygon.
+   */
+  doorwayProbes: { hidden(key: number): boolean; note(key: number): void; drop?(key: number): void } | null = null;
+  /** This frame's doorway probes (outdoor frames only): `probeCount` records in the executor's layout (pipeline 0, part, first index, count), each tagged with its doorway key in `probeKeys`. */
+  probeRecs = new Int32Array(64 * REC_INTS);
+  probeKeys = new Int32Array(64);
+  probeCount = 0;
+  /** Doorway keys a part clipped by the view dropped this frame (a doorway judged from one part must not be judged while another part of it is clipped): their probes are purged by `sortProbes`. */
+  private dropKeys = new Int32Array(16);
+  private dropCount = 0;
+  /** Scratch for `pushPunch`: portal indices of the part whose doorway is not wholly in view (cleared after use). */
+  private readonly clipMark = new Uint8Array(256);
 
   // ------------------------------------------------------------------------------------------------------- frame
   private readonly frustum = new Frustum();
@@ -486,9 +514,34 @@ export class World {
     for (let s = 0; s < this.blockCount; s++) { const t = this.terrain[s]; if (t) fn(t.src.landblockId, t.src.terrain); }
   }
 
+  grassTerrain(bx: number, by: number): GrassBlockTerrain | null {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return null;
+    const slot = this.slotByKey[bx << 8 | by];
+    if (slot < 0) return null;
+    const t = this.terrain[slot];
+    return t ? t.src : null;
+  }
+
+  grassBuildingCell(bx: number, by: number, cellX: number, cellY: number): boolean {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return false;
+    const slot = this.slotByKey[bx << 8 | by];
+    return slot >= 0 && this.grassBuildingCells[slot * 64 + cellX * 8 + cellY] !== 0;
+  }
+
+  grassGeneration(): number { return this.grassGen; }
+
+  /** Record which landcells of a block hold a building (`buildingCellMask`: index cellX * 8 + cellY); replaces the previous set. Called by WorldLoader. */
+  setBuildingCells(slot: number, cells: Iterable<number>): void {
+    const o = slot * 64;
+    this.grassBuildingCells.fill(0, o, o + 64);
+    for (const c of cells) if (c >= 0 && c < 64) this.grassBuildingCells[o + c] = 1;
+    this.grassGen++;
+  }
+
   /** Attach terrain data to a block (building the LOD mesh lazily at first draw). */
   setBlockTerrain(slot: number, src: BlockSource): void {
     this.dropTerrain(slot);
+    this.grassGen++;
     this.terrain[slot] = { src, meshes: new Map(), current: null, curKey: -1 };
     this.waterFeed?.addBlock(src.landblockId, src.terrain);
     this.blockHasTerrain[slot] = 1;
@@ -507,6 +560,7 @@ export class World {
     for (const m of t.meshes.values()) this.arena.remove(m.rec.id);
     this.waterFeed?.removeBlock(t.src.landblockId);
     this.terrain[slot] = null;
+    this.grassGen++;
     this.blockHasTerrain[slot] = 0;
     this.blockWaterCells[slot] = 0;
     this.cellTex?.clearRow(slot);
@@ -580,9 +634,11 @@ export class World {
    * unless the render viewpoint is on the polygon's enterable side (flags bit 0x2 set = portal_side 0 needs POSITIVE, clear = portal_side 1 needs NEGATIVE, from `portal_side = (~flags >> 1) & 1` in `CBldPortal::UnPack @ 0053bc40`; a viewer within 0.0002 of the plane is IN_PLANE, which retail rejects for both sides and `gateOpen` passes: a 0.4 mm band acgl2 shares with the three path). Without
    * `sides` every polygon of the range always draws (an env cell's outside-portal punch, which its cell being drawn already gates).
    */
-  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null): number {
+  addPunchMesh(first: number, count: number, sides?: ArrayLike<number> | null, portals?: ArrayLike<number> | null, spheres?: ArrayLike<number> | null): number {
     this.punchFirst.push(first); this.punchCount.push(count);
     this.punchSides.push(sides ?? null);
+    this.punchPortals.push(portals && Array.prototype.every.call(portals, (v: number) => v >= 0 && v <= 255) ? Uint8Array.from(portals) : null); // a portal index over 255 would wrap onto another doorway's key: such a punch is never keyed
+    this.punchSpheres.push(spheres ? Float64Array.from(spheres) : null);
     return this.punchFirst.length - 1;
   }
 
@@ -707,7 +763,16 @@ export class World {
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
-    if (punch >= 0 && this.punchSides[punch]) this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
+    if (this.partGate.size > 0) this.partGate.delete(i);
+    if (this.partSpheres.size > 0) this.partSpheres.delete(i);
+    if (punch >= 0 && this.punchSides[punch]) {
+      this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
+      if (this.gateBase !== -1 && this.punchPortals[punch]) {
+        this.partGate.set(i, this.gateBase);
+        const sp = this.punchSpheres[punch];
+        if (sp) { const o = new Float64Array(sp.length); const sc = Math.max(sx, sy, sz); for (let q = 0; q + 3 < sp.length; q += 4) { const x = sp[q], y = sp[q + 1], z = sp[q + 2]; o[q] = m[0] * x + m[4] * y + m[8] * z + m[12]; o[q + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]; o[q + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]; o[q + 3] = sp[q + 3] * sc; } this.partSpheres.set(i, o); }
+      }
+    }
     this.nextInBlock[i] = -1;
     this.parts.set(i, m, [this.blockOrigins[slot * 3], this.blockOrigins[slot * 3 + 1], this.blockOrigins[slot * 3 + 2]], slot);
     // A building shell part takes the building detail texture (A4.6; retail `DrawBuilding` @ 0059f2a0). Scenery, statics, creatures and cell stabs do not.
@@ -796,6 +861,7 @@ export class World {
     if (slot < 0) return;
     this.clearObjects(slot);
     this.dropTerrain(slot);
+    this.grassBuildingCells.fill(0, slot * 64, slot * 64 + 64);
     this.freeBlockLists(slot);
     if (this.cellPins[slot] > 0) { this.cellOnly[slot] = 1; this.lodDirty = true; return; }
     this.freeSlot(slot);
@@ -930,7 +996,7 @@ export class World {
   openCell(cellId: number, slot: number): boolean {
     const id = cellId | 0;
     if (this.cellEntries.has(id) || slot < 0 || this.blockKey[slot] < 0) return false;
-    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0, box: null });
+    this.cellEntries.set(id, { slot, head: -1, lists: [], cx: 0, cy: 0, cz: 0, box: null, earlyAt: 0 });
     this.cellPins[slot]++;
     return true;
   }
@@ -1399,10 +1465,12 @@ export class World {
     if (this.billCount > 0 && this.landscapeDraws) this.orientBillboards(camX, camY, camZ, degMul, objDist2dSq, dd);
     // The indoor view's backdrop clip: with the openings bounded, the landscape walks skip what lies wholly outside every opening (BackdropClip.ts).
     const bd = this.cellMode === 1 && this.landscapeDraws && this.backdrop.prepare(f.view, f.proj, f.cameraPos, this.cx, this.cy, this.cz, this.rad) ? this.backdrop : null;
+    this.probeCount = 0; this.dropCount = 0;
     if (this.landscapeDraws) this.cullLandscape(stampNow, bd);
     if (this.landscapeDraws && this.wideN > 0) this.cullWide(stampNow, camX, camZ, bd);
     else { this.wideDrawn = 0; this.wideNoCell = 0; }
     this.cellClipOn = false; // set by cullCells when this frame's cells draw clipped
+    this.earlyFrames++;
     if (cells) this.cullCells(stampNow, f.cameraPos);
     fill.cam[0] = camX; fill.cam[1] = camZ;
     fill.finish(this.store.batches, this.landscapeDraws, this.cellMode === 1);
@@ -1564,7 +1632,7 @@ export class World {
             if (this.reuseStatic && this.reuseGen[i] === this.camGen) { vis = fill.visible(i); if (vis) st.partsDrawn++; this.reuseHits++; } // H12: the camera state this part was last visited under is this one
             else {
               vis = this.visitPart(i, false);
-              if (this.reuseStatic) this.reuseGen[i] = i >= this.dynCap && !(this.fadeOn && this.fadeFrom[i] !== 255) ? this.camGen : 0; // V4: a fading part is visited again next frame whatever the camera does
+              if (this.reuseStatic) this.reuseGen[i] = i >= this.dynCap && !(this.fadeOn && this.fadeFrom[i] !== 255) && !(this.doorwayProbes !== null && this.partGate.size > 0 && this.partGate.has(i)) ? this.camGen : 0; // V4: a fading part is visited again next frame whatever the camera does; a keyed doorway part too (the hidden-doorway rule files its probe and judges its verdict in the visit, and a still camera would skip it for good)
             }
             if (vis) {
               const pun = this.punchOf[i];
@@ -1602,8 +1670,89 @@ export class World {
     const first = this.punchFirst[pun];
     if (planes === undefined) { this.pushPunchPasses(fill, i, first, this.punchCount[pun]); return; }
     const fv = this.fv, cx = fv[FV_CAM_X], cy = fv[FV_CAM_Y], cz = fv[FV_CAM_Z];
+    // The hidden-doorway rule: a building doorway polygon (a part with a key base, outdoors only) is probed this frame; one that drew no samples last frame pushes no pass.
+    const dp = this.doorwayProbes, base = dp !== null && this.cellMode === 0 ? this.partGate.get(i) : undefined;
+    const portals = base === undefined ? null : this.punchPortals[pun];
+    // The verdict is per KEY (one doorway = one query around all its polygons): a doorway is judged only when EVERY side-open polygon of it in this part is wholly in view.
+    // One clipped polygon (zero samples there mean off-screen, not occluded) un-judges the whole doorway, whatever order the polygons come in.
+    let clipped = false;
+    if (portals !== null) {
+      for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
+        if (!punchSideOpen(planes, k, cx, cy, cz)) continue;
+        const pi = k / PUNCH_SIDE_STRIDE;
+        if (!this.polygonInView(i, pi)) { this.clipMark[portals[pi]] = 1; clipped = true; }
+      }
+    }
     for (let k = 0; k + PUNCH_SIDE_STRIDE - 1 < planes.length; k += PUNCH_SIDE_STRIDE) {
-      if (punchSideOpen(planes, k, cx, cy, cz)) this.pushPunchPasses(fill, i, first + planes[k], planes[k + 1]);
+      if (!punchSideOpen(planes, k, cx, cy, cz)) continue;
+      if (portals !== null) {
+        const p = portals[k / PUNCH_SIDE_STRIDE], key = base! + p;
+        if (this.clipMark[p] === 0) {
+          this.addProbe(key, i, first + planes[k], planes[k + 1]);
+          dp!.note(key);
+          if (dp!.hidden(key)) continue;
+        } else { dp!.drop?.(key); this.noteDropped(key); } // clipped by the view (or no sphere): never judged, a stale verdict is dropped (open)
+      }
+      this.pushPunchPasses(fill, i, first + planes[k], planes[k + 1]);
+    }
+    if (clipped) this.clipMark.fill(0);
+  }
+
+  private noteDropped(key: number): void {
+    if (this.dropCount === this.dropKeys.length) { const g = new Int32Array(this.dropCount * 2); g.set(this.dropKeys); this.dropKeys = g; }
+    this.dropKeys[this.dropCount++] = key;
+  }
+
+  /** Remove this frame's probes of every doorway a clipped part dropped (a doorway whose other part is wholly in view must still not be judged this frame). */
+  private purgeDropped(): void {
+    const r = this.probeRecs, k = this.probeKeys, n = this.probeCount;
+    let w = 0;
+    for (let a = 0; a < n; a++) {
+      let dropped = false;
+      for (let d = 0; d < this.dropCount; d++) if (this.dropKeys[d] === k[a]) { dropped = true; break; }
+      if (dropped) continue;
+      if (w !== a) { k[w] = k[a]; r[w * REC_INTS + 2] = r[a * REC_INTS + 2]; r[w * REC_INTS + 4] = r[a * REC_INTS + 4]; r[w * REC_INTS + 5] = r[a * REC_INTS + 5]; }
+      w++;
+    }
+    this.probeCount = w;
+  }
+
+  /** The doorway polygon's whole bounding sphere lies inside all six frustum planes (a polygon at the screen edge draws no samples for want of view, not for occlusion). */
+  private polygonInView(part: number, pi: number): boolean {
+    const sp = this.partSpheres.get(part);
+    if (sp === undefined) return false;
+    const o = pi * 4, p = this.frustum.planes, x = sp[o], y = sp[o + 1], z = sp[o + 2], r = sp[o + 3];
+    for (let a = 0; a < 24; a += 4) if (p[a] * x + p[a + 1] * y + p[a + 2] * z + p[a + 3] < r) return false;
+    return true;
+  }
+
+  private addProbe(key: number, part: number, first: number, count: number): void {
+    if (this.probeCount === this.probeKeys.length) {
+      const n = this.probeCount * 2;
+      const r = new Int32Array(n * REC_INTS); r.set(this.probeRecs); this.probeRecs = r;
+      const kk = new Int32Array(n); kk.set(this.probeKeys); this.probeKeys = kk;
+    }
+    const o = this.probeCount * REC_INTS;
+    this.probeRecs[o] = 0; this.probeRecs[o + 1] = -1; this.probeRecs[o + 2] = part; this.probeRecs[o + 3] = 0; this.probeRecs[o + 4] = first; this.probeRecs[o + 5] = count;
+    this.probeKeys[this.probeCount++] = key;
+  }
+
+  /** Sort this frame's probe records by doorway key (a doorway's polygons may come from several parts), so one query wraps one doorway's draws. A stable insertion sort: a frame holds a few dozen. */
+  sortProbes(): void {
+    if (this.dropCount > 0) this.purgeDropped();
+    const n = this.probeCount, r = this.probeRecs, k = this.probeKeys;
+    for (let a = 1; a < n; a++) {
+      const key = k[a];
+      let b = a - 1;
+      if (k[b] <= key) continue;
+      const t0 = r[a * REC_INTS + 2], t1 = r[a * REC_INTS + 4], t2 = r[a * REC_INTS + 5];
+      while (b >= 0 && k[b] > key) {
+        k[b + 1] = k[b];
+        r[(b + 1) * REC_INTS + 2] = r[b * REC_INTS + 2]; r[(b + 1) * REC_INTS + 4] = r[b * REC_INTS + 4]; r[(b + 1) * REC_INTS + 5] = r[b * REC_INTS + 5];
+        b--;
+      }
+      k[b + 1] = key;
+      r[(b + 1) * REC_INTS + 2] = t0; r[(b + 1) * REC_INTS + 4] = t1; r[(b + 1) * REC_INTS + 5] = t2;
     }
   }
 
@@ -1671,7 +1820,17 @@ export class World {
     const planned = fill.plannedCells;
     st.envCellsDrawn = this.cellDrawN;
     const dj = punchOn ? this.doorway : null;
+    // The indoor view with the landscape: only the viewer's own cells (its cell and PVS) draw after the depth clear. Another building's cell is drawn with the landscape, depth-tested, as an outdoor frame draws it
+    // and as fdf0e334 did (see the cell clip below): its own shell hides it. Drawn after the clear it would paint over that shell (BUG.indoor-view-other-building-cells).
+    const splitOn = this.cellMode === 1 && this.landscapeDraws;
+    const earlyNow = this.earlyFrames; // advanced by every `cull`, so a frame without cells matches no stamp
     for (let k = 0; k < this.cellDrawN; k++) {
+      const early = splitOn && !this.backdrop.isViewerCell(this.cellDraw[k]);
+      if (early) {
+        fill.setIndoorWithLandscape(k);
+        const ce = this.cellEntries.get(this.cellDraw[k]);
+        if (ce !== undefined) ce.earlyAt = earlyNow;
+      }
       const objSet = LIGHT_SET_OBJECT_BASE + this.cellSetOf[k];
       const meshSet = this.drawnCellMeshSet(k); // the cell's mesh part is filed in its own list only, so this is its own cell's set
       // A cell the doorway cull holds to the shown doorways (an outdoor frame): its parts are tested against them below.
@@ -1712,6 +1871,17 @@ export class World {
       }
     }
   }
+
+  /**
+   * Whether the latest cull drew cell `cellId` (a FULL id) WITH the landscape, before the depth clear: one of the indoor view's other buildings' cells. The particle layout asks it for an
+   * emitter's owner cell (`Particles.setAdoptedDrawn`): an emitter in such a cell draws in the landscape pass too, so its building's shell hides it. A cell is the viewer's or not (`isViewerCell`),
+   * never both, so a viewer cell is never answered true. `earlyFrames` advances every `cull`, so a frame without cells matches no cell. Allocation free (a Map read on an integer key).
+   */
+  cellDrawsWithLandscape(cellId: number): boolean {
+    const e = this.cellEntries.get(cellId | 0);
+    return e !== undefined && e.earlyAt === this.earlyFrames;
+  }
+  private earlyFrames = 1;
 
   // ---- the indoor view's cell clip (BUG.outside-viewer-wall) --------------------------------------------------------------------------------------------------
   /**

@@ -11,6 +11,10 @@
  *   - an acgl2-less frame is the clear alone (the whole frame is the fog colour);
  *   - the post chain (F1), on an ANTIALIASED canvas: the identity-stage frame is the canvas frame (same pixels, the MSAA edge included), the markers drawn after the composite stay behind
  *     the world (the scene depth is carried over), an invert stage processes the world but not the overlay hook, and an HDR stage keeps values above 1 between two stages.
+ *   - the per-pass GPU timer (U0b), through the host frame's bracket and the core's own timer: OFF (the default) issues no query and the frame is the canvas frame; ON gives frames that are byte-identical
+ *     to the OFF frame with no GL error, whether or not this context has EXT_disjoint_timer_query_webgl2 (SwiftShader usually does not: then the timer reports unavailable and the frames are still identical,
+ *     and the scenario says which it was); when the extension exists, per-pass records arrive a later task and are plausible (finite, not negative, an opaque and an alpha pass in each PASSES frame);
+ *     OFF again after ON issues no further query.
  * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
@@ -86,6 +90,7 @@ function stampRect(gl: WebGL2RenderingContext, t: { framebuffer: WebGLFramebuffe
   dirty(gl);
 }
 
+const pending: Array<() => Promise<void>> = [];
 const result: { error?: string; renderer?: string; health?: { ok: boolean; reason?: string }; glError?: number; errors?: string[]; results?: Scenario[]; allOk?: boolean } = {};
 try {
   const gl0 = document.createElement('canvas').getContext('webgl2');
@@ -406,11 +411,61 @@ try {
   runPostChain(true);
   runPostChain(false);
 
-  result.results = results;
-  result.errors = errors;
-  result.glError = gl.getError();
-  result.allOk = results.every((r) => r.ok) && errors.length === 0 && result.glError === 0 && core.health.ok;
+  // The per-pass GPU timer, on the host frame's bracket (an async scenario: query results land in a later task, so it runs after this synchronous block).
+  pending.push(async () => {
+    const T = core.gpuTimer;
+    const bracketed: Acgl2FrameApi = {
+      ...stand,
+      gpuFrameBegin: () => core.gpuFrameBegin(),
+      gpuFrameEnd: () => core.gpuFrameEnd(),
+      drawOpaque: (t) => { T.begin('opaque'); try { stand.drawOpaque(t); } finally { T.end(); } },
+      drawAlpha: (t) => { T.begin('alpha'); try { stand.drawAlpha(t); } finally { T.end(); } },
+    };
+    const later = (): Promise<void> => new Promise((r) => setTimeout(r, 30));
+    skyFog.on = true; skyFog.color[0] = 0.2; skyFog.color[1] = 0.4; skyFog.color[2] = 0.6; skyFog.near = 10; skyFog.far = 100;
+    try {
+      dirty(gl); frame(bracketed); err('timer off frame');
+      const off = readCanvas(gl);
+      const s0 = T.stats();
+      results.push({ name: 'timer OFF (the default): the bracketed frame issues no query and is the canvas frame', ok: !s0.enabled && s0.queries === 0 && s0.frames === 0, samples: [] });
+      const on = T.setEnabled(true);
+      const st = T.stats();
+      results.push({ name: 'timer ON: asking for the timer is answered honestly (available only when the context has EXT_disjoint_timer_query_webgl2)', ok: on === st.available && (on || /EXT_disjoint_timer_query_webgl2/.test(st.why)), samples: [], note: on ? 'the extension is available on this context' : `unavailable on this context: ${st.why}` });
+      T.setMode('alternate'); T.setCapacity(16);
+      let identical = true;
+      for (let i = 0; i < 8; i++) {
+        dirty(gl); frame(bracketed); err(`timer on frame ${i}`);
+        if (!same(off, readCanvas(gl))) identical = false;
+        await later();
+      }
+      results.push({ name: 'timer ON: eight frames are byte-identical to the timer-OFF frame and made no GL error', ok: identical, samples: [] });
+      const recs: Array<{ kind: string; ms: Record<string, number>; sumMs: number; frameMs: number | null }> = [];
+      T.drain(recs as never);
+      const s1 = T.stats();
+      if (on) {
+        const passes = recs.filter((r) => r.kind === 'passes'), whole = recs.filter((r) => r.kind === 'frame');
+        const finite = (v: number | null | undefined): boolean => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+        results.push({ name: 'timer ON, extension present: per-pass records arrive (opaque and alpha in each PASSES frame), the whole-frame records carry frameMs, every value finite and not negative', ok: passes.length >= 1 && whole.length >= 1 && passes.every((r) => finite(r.ms.opaque) && finite(r.ms.alpha) && finite(r.sumMs)) && whole.every((r) => finite(r.frameMs)), samples: [], note: `${passes.length} PASSES + ${whole.length} FRAME records; disjoint ${s1.disjoint}, failed ${s1.failed}, dropped ${s1.dropped}; first PASSES frame ${passes[0] ? JSON.stringify(passes[0].ms) : 'none'}` });
+      } else {
+        results.push({ name: 'timer ON, extension absent: no query was ever issued and no record exists', ok: s1.queries === 0 && recs.length === 0, samples: [], note: `queries ${s1.queries}, records ${recs.length}` });
+      }
+      const q1 = T.stats().queries;
+      T.setEnabled(false);
+      dirty(gl); frame(bracketed); err('timer off again');
+      results.push({ name: 'timer OFF again after ON: the frame is the canvas frame and no further query is issued', ok: same(off, readCanvas(gl)) && T.stats().queries === q1, samples: [] });
+    } finally { skyFog.on = false; T.setEnabled(false); }
+  });
+
+  pending.push(async () => {
+    result.results = results;
+    result.errors = errors;
+    result.glError = gl.getError();
+    result.allOk = results.every((r) => r.ok) && errors.length === 0 && result.glError === 0 && core.health.ok;
+  });
 } catch (e) {
   result.error = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e);
 }
-document.getElementById('glsl-check-result')!.textContent = JSON.stringify(result);
+(async () => {
+  try { for (const f of pending) await f(); } catch (e) { result.error = e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e); }
+  document.getElementById('glsl-check-result')!.textContent = JSON.stringify(result);
+})();

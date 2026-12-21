@@ -61,7 +61,7 @@ async function make(expanded: boolean, markStep: (page: number, id: string) => b
   const win = await loadDomWindow();
   const doc: Document = win.document;
   let navState: NavState = { kind: 'none' };
-  const directions = new QuestDirections({ nav: () => navState, start: () => true, stop: () => {}, now: () => 0 });
+  const directions = new QuestDirections({ nav: () => navState, start: () => true, stop: () => {}, now: () => 0, tripRunning: () => false });
   const nav = { state: () => navState, version: () => 0 };
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI, stepsFor: expanded ? QID : '' }), nav, directions, markStep }));
   let tick = 0;
@@ -126,7 +126,7 @@ describe('sub-steps in the Quests & Pins window', () => {
 
   it('a sub-step change ends Directions', () => {
     const nav: NavState = questRoute(0);
-    const d = new QuestDirections({ nav: () => nav, start: () => true, stop: () => {}, now: () => 0 });
+    const d = new QuestDirections({ nav: () => nav, start: () => true, stop: () => {}, now: () => 0, tripRunning: () => false });
     d.toggle(QID, 2, 0);
     d.sync(QID, 2, 0);
     expect(d.active).toBe(true);
