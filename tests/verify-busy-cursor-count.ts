@@ -216,9 +216,10 @@ describe('GameUI teleport animation reports SetTeleportInProgress (happy-dom)', 
     const t0 = performance.now() / 1000;
     ui.teleportTick(t0);
     ui.endPortalSpace();
-    for (const dt of [1.9, 6.0, 7.1, 7.6]) ui.teleportTick(t0 + dt);
+    // release after the 0.3 s floor (0.5), tunnel torn down 1 s later (1.6), world zoom-in under way (2.1)
+    for (const dt of [0.1, 0.5, 1.6, 2.1]) ui.teleportTick(t0 + dt);
     expect(calls).toEqual([true]); // still in progress through the world fade-in
-    ui.teleportTick(t0 + 8.2);
+    ui.teleportTick(t0 + 2.7);
     expect(calls).toEqual([true, false]);
   });
 

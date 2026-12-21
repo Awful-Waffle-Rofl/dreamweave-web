@@ -6912,8 +6912,9 @@ export class GameUI {
    *   tunnel replaces the world at once (SmartBox::Hide), Sound_UI_EnterPortal
    *   plays once.
    * - endPortalSpace() = EndTeleportAnimation @ 004d65a0, when the teleport
-   *   completes: at least 2 s more of tunnel, then the tunnel zooms out
-   *   (view distance → 0.001) over 1 s, is torn down with Sound_UI_ExitPortal,
+   *   completes: the tunnel zooms out (view distance → 0.001) over 1 s as soon
+   *   as the destination is ready (retail waits 2-5 s first; ours leaves after
+   *   a 0.3 s floor, see PortalSpaceModel), is torn down with Sound_UI_ExitPortal,
    *   and the world zooms back in over 1 s.
    * - "In Portal Space - Please Wait..." is a SPEW BOX line (DisplayStringInfo
    *   0x1a), re-posted each time the roll starts a new segment
