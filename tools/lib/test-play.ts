@@ -80,14 +80,15 @@ export function resolveSettings(file: unknown, env: NodeJS.ProcessEnv): TestPlay
 
 /** The page URL that logs in and enters the character. `?ace` selects the ACE bridge, as the probes' URLs do (tools/lib/playthrough.ts). */
 export function playUrl(s: TestPlaySettings, host = '127.0.0.1'): string {
-  const q = [`ace`, `bridge=${encodeURIComponent(s.bridge)}`, `account=${encodeURIComponent(s.account)}`, `password=${encodeURIComponent(s.password)}`];
+  const q = [`ace`, `bridge=${encodeURIComponent(s.bridge)}`, `account=${encodeURIComponent(s.account)}`];
+  if (s.password) q.push(`password=${encodeURIComponent(s.password)}`);
   if (s.character) q.push(`character=${encodeURIComponent(s.character)}`);
   return `http://${host}:${s.port}/?${q.join('&')}`;
 }
 
 /** `playUrl` with the password hidden: the only form the tool prints. */
 export function maskedUrl(s: TestPlaySettings, host = '127.0.0.1'): string {
-  return playUrl({ ...s, password: '***' }, host);
+  return playUrl({ ...s, password: s.password ? '***' : '' }, host);
 }
 
 /** Redact the password from any text before it is printed (a spawned process's output, an error message). */
@@ -102,32 +103,55 @@ export function redactPassword(text: string, s: Pick<TestPlaySettings, 'password
 export interface OpenCommand { cmd: string; args: string[] }
 
 /**
- * How to open `url` in the owner's default browser: `explorer.exe` under WSL and on Windows (it takes the URL as one argument, `&` included), `open` on macOS,
+ * How to open `url` in the owner's default browser: `rundll32.exe url.dll,FileProtocolHandler` under WSL and on Windows (the URL is one argument,
+ * `&` and `?` included; `explorer.exe <url>` with a query string opened a File Explorer window at Documents instead, seen live 2026-12-21), `open` on macOS,
  * `xdg-open` elsewhere. `isWsl` is whether the Linux kernel reports Microsoft (os.release()).
  */
 export function openCommand(url: string, platform: NodeJS.Platform, isWsl: boolean): OpenCommand {
   if (platform === 'darwin') return { cmd: 'open', args: [url] };
-  if (platform === 'win32' || isWsl) return { cmd: 'explorer.exe', args: [url] };
+  if (platform === 'win32' || isWsl) return { cmd: 'rundll32.exe', args: ['url.dll,FileProtocolHandler', url] };
   return { cmd: 'xdg-open', args: [url] };
 }
 
-// This check proves the code (this change's source is being served), not which tree or branch is checked out.
-/** A file only this tree serves, and a token that file contains once this change is in it. */
-export const IDENTITY_PATH = '/packages/renderer/src/launcher/urlLogin.ts';
-export const IDENTITY_MARK = 'matchUrlCharacter';
+/**
+ * The identity check: ask the server for `urlLogin.ts` ROOT-relative with `?raw` (the dev root is packages/renderer, vite.config.ts),
+ * so the answer is that server's own file, and compare it with this tree's copy. Vite answers `?raw` as
+ * `export default <JSON string of the file>`; an unknown path gets the SPA page (200, no match). A `/@fs/<abs path>` probe was
+ * dropped: an ancestor checkout's Vite (a worktree under .claude/worktrees) serves this tree's files through its own fs.allow.
+ * Two trees with an identical file still read as the same; the check proves the code being served, which is what matters here.
+ */
+export const IDENTITY_FILE = 'packages/renderer/src/launcher/urlLogin.ts';
+export const IDENTITY_URL = '/src/launcher/urlLogin.ts?raw';
 
 export type ServerProbe = 'ours' | 'other' | 'down';
+
+/** The listener's pid from `ss -ltnpH 'sport = :<port>'` output (`users:(("node",pid=24573,fd=24))`), or null. */
+export function listenerPid(ssOutput: string): number | null {
+  const m = /pid=(\d+)/.exec(ssOutput);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The content check proves the code, not the tree: once a change merges, every checkout serves the same urlLogin.ts, so main's
+ * Vite would pass for a worktree. Where the listener's working directory can be read (Linux/WSL: ss + /proc), it must be this
+ * tree too. `listenerCwd` null = unknown (other platforms): the content check alone decides.
+ */
+export function treeVerdict(content: ServerProbe, listenerCwd: string | null, repoRoot: string): ServerProbe {
+  if (content !== 'ours' || listenerCwd === null) return content;
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '');
+  return norm(listenerCwd) === norm(repoRoot) ? 'ours' : 'other';
+}
 type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>;
 
 /**
  * Is the listener on `port` THIS tree's dev server? Other worktrees run Vite on 3000 too (tools/check-stack.ts), and a bare
  * 200 would send the browser to a different tree. 'down' = nothing answered; 'other' = something answered without our file.
  */
-export async function probeServer(port: number, fetchFn: FetchLike, host = '127.0.0.1'): Promise<ServerProbe> {
+export async function probeServer(port: number, fetchFn: FetchLike, localSource: string, host = '127.0.0.1'): Promise<ServerProbe> {
   try {
-    const r = await fetchFn(`http://${host}:${port}${IDENTITY_PATH}`);
+    const r = await fetchFn(`http://${host}:${port}${IDENTITY_URL}`);
     if (!r.ok) return 'other';
-    return (await r.text()).includes(IDENTITY_MARK) ? 'ours' : 'other';
+    return (await r.text()).includes(JSON.stringify(localSource)) ? 'ours' : 'other';
   } catch { return 'down'; }
 }
 
@@ -171,3 +195,91 @@ export function planDat(datDir: string | null, probe: DatProbe): DatPlan {
 
 /** Where the dev server's log goes when this tool starts it: outside the tree, nothing tracked. */
 export function viteLogPath(tmp: string, port: number): string { return join(tmp, `test-play-vite-${port}.log`); }
+
+// ── Pool mode: the login comes from a `sim lease` of the shared test-account pool ───────────────────────────────────
+
+export interface CliArgs { print: boolean; pool: boolean; account: string | null; character: string | null }
+
+const ACCOUNT_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** `--print`, `--pool`, `--account <name>`, `--character <name>` (also `--flag=value`). Throws on a missing or odd value. */
+export function parseCliArgs(argv: readonly string[]): CliArgs {
+  const out: CliArgs = { print: false, pool: false, account: null, character: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const eq = a.indexOf('=');
+    const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    const value = (): string => {
+      const v = eq > 0 && a.startsWith('--') ? a.slice(eq + 1) : argv[++i];
+      if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`test-play: ${flag} needs a value`);
+      return v.trim();
+    };
+    if (a === '--print') out.print = true;
+    else if (a === '--pool') out.pool = true;
+    else if (flag === '--account') { out.account = value(); if (!ACCOUNT_NAME.test(out.account)) throw new Error('test-play: --account must be a pool account name such as simb04'); }
+    else if (flag === '--character') out.character = value();
+  }
+  if (out.account) out.pool = true;
+  return out;
+}
+
+export type Mode = 'pool' | 'file';
+
+/** `--pool` always pools; otherwise an existing settings file wins; with no file, pool when `sim` is on PATH. */
+export function chooseMode(a: { pool: boolean; settingsFileExists: boolean; simOnPath: boolean }): Mode {
+  if (a.pool) return 'pool';
+  if (a.settingsFileExists) return 'file';
+  return a.simOnPath ? 'pool' : 'file';
+}
+
+/** Is an executable `name` in one of the PATH directories (`exists` is the file check)? */
+export function onPath(name: string, pathEnv: string | undefined, exists: (p: string) => boolean, sep = ':'): boolean {
+  return (pathEnv ?? '').split(sep).filter(Boolean).some((d) => exists(join(d, name)));
+}
+
+/** The `sim lease` argv for the owner's attended test session (optionally pinning one pool account). */
+export function leaseArgs(account: string | null): string[] {
+  return ['lease', '--class', 'batch', '--budget', '3h', '--source', 'none', '--no-page', '--machine', 'main', '--priority', 'attended', '--label', 'test-play', ...(account ? ['--account', account] : [])];
+}
+
+/** One `export K='V'` line (V single-quoted, an embedded quote written `'\''`), or null for any other line. */
+export function parseExportLine(line: string): [string, string] | null {
+  const m = /^export ([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
+  if (!m) return null;
+  const rest = m[2];
+  let val = '';
+  let i = 0;
+  while (i < rest.length) {
+    if (rest[i] === "'") {
+      const close = rest.indexOf("'", i + 1);
+      if (close < 0) return null;
+      val += rest.slice(i + 1, close);
+      i = close + 1;
+    } else if (rest[i] === '\\' && rest[i + 1] === "'") { val += "'"; i += 2; }
+    else if (rest[i] === '\\' && i + 1 < rest.length) { val += rest[i + 1]; i += 2; }
+    else { val += rest[i]; i++; }
+  }
+  return [m[1], val];
+}
+
+/** The `# sim lease <job> ready` line: the job id, or null. */
+export function leaseReadyJob(line: string): string | null {
+  return /^# sim lease (\S+) ready\b/.exec(line.trim())?.[1] ?? null;
+}
+
+/** The pool account the sim config keeps without a password; its password is the client's dev default (DEV_DEFAULT_PASSWORD). */
+export const PASSWORDLESS_POOL_ACCOUNT = 'testacjs';
+
+/**
+ * Settings from a lease's variables: AC_ACCOUNT, AC_PASSWORD, AC_BRIDGE and AC_DW_FILES_DIR (as `datDir`). The pool has no
+ * character names, so `character` is the caller's (null = the client enters the last-used or first one). Never names a value in an error.
+ * Only PASSWORDLESS_POOL_ACCOUNT may come without a password: the URL then carries no password= and the client uses its default.
+ */
+
+export function settingsFromLease(vars: Readonly<Record<string, string>>, character: string | null, port: number): TestPlaySettings {
+  const account = vars.AC_ACCOUNT?.trim();
+  if (!account) throw new Error('test-play: the lease granted no AC_ACCOUNT');
+  const password = vars.AC_PASSWORD ?? '';
+  if (!password && account !== PASSWORDLESS_POOL_ACCOUNT) throw new Error(`test-play: the lease granted ${account} with no AC_PASSWORD (does the sim config give this account a password?)`);
+  return { account, password, character, bridge: vars.AC_BRIDGE?.trim() || DEFAULT_BRIDGE, datDir: vars.AC_DW_FILES_DIR?.trim() || null, port };
+}
