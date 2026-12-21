@@ -85,16 +85,20 @@ async function main(): Promise<void> {
     const fd = openSync(log, 'a');
     const child = spawn(join(REPO, 'node_modules', '.bin', 'vite'), viteArgs(s.port), { cwd: REPO, env: viteEnv(process.env), detached: true, stdio: ['ignore', fd, fd] });
     let exited = false;
+    let spawnError: string | null = null;
     child.once('exit', () => { exited = true; });
-    child.once('error', () => { exited = true; });
+    child.once('error', (err) => { exited = true; spawnError = err.message; });
     child.unref();
-    console.log(`[test-play] starting the dev server on ${HOST}:${s.port} (pid ${child.pid}, log ${log}); it keeps running after this command ends. Stop it with: kill ${child.pid}`);
+    if (child.pid !== undefined) console.log(`[test-play] starting the dev server on ${HOST}:${s.port} (pid ${child.pid}, log ${log}); it keeps running after this command ends. Stop it with: kill ${child.pid}`);
     const until = Date.now() + 120_000;
     while (Date.now() < until && !exited && !(await anyAnswer(s.port))) await new Promise((r) => setTimeout(r, 500));
     if (exited || !(await anyAnswer(s.port))) {
-      return fail(69, redactPassword(`test-play: the dev server ${exited ? 'exited at once (port taken, or "npm install" never ran?)' : `did not answer within 120 s`}; see ${log}`, s));
+      const why = spawnError !== null ? `could not start: ${spawnError} ("npm install" never ran?)` : exited ? 'exited at once (port taken, or "npm install" never ran?)' : 'did not answer within 120 s';
+      return fail(69, redactPassword(`test-play: the dev server ${why}; see ${log}`, s));
     }
   }
+  // Whatever answered, it must be this tree before the URL (with the password) is printed or opened.
+  if ((await probe(s.port)) !== 'ours') return fail(69, `test-play: port ${s.port} is not serving this tree's dev server; set "port" in ${SETTINGS_FILE} or TEST_PLAY_PORT`);
 
   console.log(`[test-play] ${maskedUrl(s, HOST)}`);
   if (printOnly) { console.log('[test-play] --print: not opening the browser'); return; }

@@ -111,6 +111,7 @@ export function openCommand(url: string, platform: NodeJS.Platform, isWsl: boole
   return { cmd: 'xdg-open', args: [url] };
 }
 
+// This check proves the code (this change's source is being served), not which tree or branch is checked out.
 /** A file only this tree serves, and a token that file contains once this change is in it. */
 export const IDENTITY_PATH = '/packages/renderer/src/launcher/urlLogin.ts';
 export const IDENTITY_MARK = 'matchUrlCharacter';

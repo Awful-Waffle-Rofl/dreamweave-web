@@ -20717,7 +20717,7 @@ async function main() {
           // `?character=<name>` (URL overrides only, urlLogin.character): that character, or character select when it is not on the list.
           const namedSlot = autoEnter && urlLogin.character ? { slot: matchUrlCharacter(characterSlots, urlLogin.character) } : null;
           const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter, namedSlot);
-          if (namedSlot && !autoSlot && !charSelectResume && !sessionLifecycle.resumingAfterDrop) console.log(`[AC] ACE: ?character=${urlLogin.character} matches no enterable character on this account; staying at character select`);
+          if (namedSlot && !namedSlot.slot && !autoSlot && !charSelectResume && !sessionLifecycle.resumingAfterDrop) console.log(`[AC] ACE: ?character=${urlLogin.character} matches no enterable character on this account; staying at character select`);
           // A resume whose character is gone (deleted meanwhile) ends at character select.
           if (!autoSlot && sessionLifecycle.resumingAfterDrop) {
             sessionLifecycle.noteResumeRestored();
