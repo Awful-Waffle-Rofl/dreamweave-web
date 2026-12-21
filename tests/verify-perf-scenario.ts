@@ -113,7 +113,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('sky-sun'), ...loadSet('god-rays'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass'), ...loadSet('grass-shadow'), ...loadSet('shadow-dist')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('sky-sun'), ...loadSet('god-rays'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass'), ...loadSet('grass-shadow'), ...loadSet('shadow-dist'), ...loadSet('forest')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -324,8 +324,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // eighteen sets (thirty-four in all; the shadow-dist set was added after them; the milestone, grass, grass-shadow, door-close, sky-sun and god-rays sets were added last): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, sky-sun, god-rays, water, crowd-presets, owner-bugs, door-close and dungeon-east)
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(34);
+    // eighteen sets (thirty-four in all; the shadow-dist set was added after them; the milestone, grass, grass-shadow, door-close, sky-sun and god-rays sets were added last; the forest set, the Multiple Pass Alpha live views, after them): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, sky-sun, god-rays, water, crowd-presets, owner-bugs, door-close and dungeon-east)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(35);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));
