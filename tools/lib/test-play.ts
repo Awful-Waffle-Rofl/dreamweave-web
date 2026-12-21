@@ -114,15 +114,14 @@ export function openCommand(url: string, platform: NodeJS.Platform, isWsl: boole
 }
 
 /**
- * The identity file, asked for through Vite's `/@fs/<absolute path>` route: the dev server's root is packages/renderer
- * (vite.config.ts), so a root-relative `/packages/...` URL only ever got the SPA fallback page. `/@fs/` with THIS tree's
- * absolute path proves the tree as well as the code: another worktree's Vite refuses a path outside its own fs.allow.
+ * The identity check: ask the server for `urlLogin.ts` ROOT-relative with `?raw` (the dev root is packages/renderer, vite.config.ts),
+ * so the answer is that server's own file, and compare it with this tree's copy. Vite answers `?raw` as
+ * `export default <JSON string of the file>`; an unknown path gets the SPA page (200, no match). A `/@fs/<abs path>` probe was
+ * dropped: an ancestor checkout's Vite (a worktree under .claude/worktrees) serves this tree's files through its own fs.allow.
+ * Two trees with an identical file still read as the same; the check proves the code being served, which is what matters here.
  */
 export const IDENTITY_FILE = 'packages/renderer/src/launcher/urlLogin.ts';
-export const IDENTITY_MARK = 'matchUrlCharacter';
-export function identityPath(repoRoot: string): string {
-  return `/@fs${repoRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${IDENTITY_FILE}`;
-}
+export const IDENTITY_URL = '/src/launcher/urlLogin.ts?raw';
 
 export type ServerProbe = 'ours' | 'other' | 'down';
 type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string> }>;
@@ -131,11 +130,11 @@ type FetchLike = (url: string) => Promise<{ ok: boolean; text(): Promise<string>
  * Is the listener on `port` THIS tree's dev server? Other worktrees run Vite on 3000 too (tools/check-stack.ts), and a bare
  * 200 would send the browser to a different tree. 'down' = nothing answered; 'other' = something answered without our file.
  */
-export async function probeServer(port: number, fetchFn: FetchLike, repoRoot: string, host = '127.0.0.1'): Promise<ServerProbe> {
+export async function probeServer(port: number, fetchFn: FetchLike, localSource: string, host = '127.0.0.1'): Promise<ServerProbe> {
   try {
-    const r = await fetchFn(`http://${host}:${port}${identityPath(repoRoot)}`);
+    const r = await fetchFn(`http://${host}:${port}${IDENTITY_URL}`);
     if (!r.ok) return 'other';
-    return (await r.text()).includes(IDENTITY_MARK) ? 'ours' : 'other';
+    return (await r.text()).includes(JSON.stringify(localSource)) ? 'ours' : 'other';
   } catch { return 'down'; }
 }
 
@@ -255,11 +254,16 @@ export function leaseReadyJob(line: string): string | null {
  * Settings from a lease's variables: AC_ACCOUNT, AC_PASSWORD, AC_BRIDGE and AC_DW_FILES_DIR (as `datDir`). The pool has no
  * character names, so `character` is the caller's (null = the client enters the last-used or first one). Never names a value in an error.
  */
+/** The pool account the sim config keeps without a password; its password is the client's dev default (DEV_DEFAULT_PASSWORD). */
+export const PASSWORDLESS_POOL_ACCOUNT = 'testacjs';
+
 export function settingsFromLease(vars: Readonly<Record<string, string>>, character: string | null, port: number): TestPlaySettings {
   const account = vars.AC_ACCOUNT?.trim();
   // A pool account with no password in the sim config (testacjs) gets none: the URL then carries no password= and the
   // client uses its dev default (DEV_DEFAULT_PASSWORD, launcher/urlLogin.ts), which is that account's password.
-  const password = vars.AC_PASSWORD ?? '';
   if (!account) throw new Error('test-play: the lease granted no AC_ACCOUNT');
+  const password = vars.AC_PASSWORD ?? '';
+  // Only the dev-default account may come without one: any other account's login would fail with the default.
+  if (!password && account.toLowerCase() !== PASSWORDLESS_POOL_ACCOUNT) throw new Error(`test-play: the lease granted ${account} with no AC_PASSWORD (does the sim config give this account a password?)`);
   return { account, password, character, bridge: vars.AC_BRIDGE?.trim() || DEFAULT_BRIDGE, datDir: vars.AC_DW_FILES_DIR?.trim() || null, port };
 }

@@ -28,7 +28,7 @@ import { existsSync, lstatSync, openSync, readFileSync, rmSync, symlinkSync } fr
 import { release, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_PORT, SETTINGS_FILE, chooseMode, leaseArgs, leaseReadyJob, maskedUrl, onPath, parseCliArgs, parseExportLine, probeServer, settingsFromLease, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
+import { DEFAULT_PORT, IDENTITY_FILE, SETTINGS_FILE, chooseMode, leaseArgs, leaseReadyJob, maskedUrl, onPath, parseCliArgs, parseExportLine, probeServer, settingsFromLease, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv, viteLogPath, type DatProbe, type TestPlaySettings } from './lib/test-play.ts';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HOST = '127.0.0.1';
@@ -62,7 +62,8 @@ async function anyAnswer(port: number): Promise<boolean> {
   try { return (await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
 }
 
-const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), REPO);
+const identitySource = readFileSync(join(REPO, IDENTITY_FILE), 'utf8');
+const probe = (port: number) => probeServer(port, (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), identitySource);
 
 interface Lease { child: ChildProcess; job: string; alive: boolean }
 
@@ -187,9 +188,11 @@ async function run(s: TestPlaySettings, printOnly: boolean): Promise<void> {
   if (printOnly) { console.log('[test-play] --print: not opening the browser'); return; }
   const isWsl = process.platform === 'linux' && /microsoft/i.test(release());
   const open = openCommand(playUrl(s, HOST), process.platform, isWsl);
-  // The opener's exit code is not reliable on Windows; only a spawn failure matters.
+  // rundll32's exit code says nothing about the browser; elsewhere a non-zero exit means no handler opened it.
   const r = spawnSync(open.cmd, open.args, { stdio: 'ignore' });
-  if (r.error) console.error(redactPassword(`[test-play] could not run ${open.cmd} (${r.error.message}); open the URL above yourself, with your real password in place of ***`, s));
+  const failed = r.error ? r.error.message : open.cmd !== 'rundll32.exe' && r.status !== 0 ? `exit ${r.status}` : null;
+  const how = s.password ? ', with your real password in place of ***' : '';
+  if (failed) console.error(redactPassword(`[test-play] could not open the browser with ${open.cmd} (${failed}); open the URL above yourself${how}`, s));
   else console.log('[test-play] opened in your default browser');
 }
 

@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
 import { chooseMode, leaseArgs, leaseReadyJob, onPath, parseCliArgs, parseExportLine, settingsFromLease } from '../tools/lib/test-play.ts';
-import { DEFAULT_BRIDGE, identityPath, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
+import { DEFAULT_BRIDGE, IDENTITY_URL, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
 import { resolveUrlLogin } from '@ac/renderer/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '@ac/renderer/config/urlOverrides.js';
 
@@ -134,27 +134,26 @@ describe('the dev server and the browser', () => {
 const PW = 'fixture-pw-1';
 
 describe('probeServer (is the listener this tree?)', () => {
+  const SRC = 'export function matchUrlCharacter() { return "a\\b"; }\n';
+  const raw = (src: string) => `export default ${JSON.stringify(src)}`;
   const reply = (ok: boolean, body: string) => async () => ({ ok, text: async () => body });
 
-  it('ours: serves urlLogin.ts with matchUrlCharacter, asked at the identity path', async () => {
+  it('ours: the server\'s ?raw urlLogin.ts is this tree\'s file, asked root-relative', async () => {
     let asked = '';
-    const f = async (u: string) => { asked = u; return { ok: true, text: async () => 'export function matchUrlCharacter() {}' }; };
-    expect(await probeServer(3000, f, '/home/u/repo')).toBe('ours');
-    expect(asked).toBe('http://127.0.0.1:3000/@fs/home/u/repo/packages/renderer/src/launcher/urlLogin.ts');
+    const f = async (u: string) => { asked = u; return { ok: true, text: async () => raw(SRC) }; };
+    expect(await probeServer(3000, f, SRC)).toBe('ours');
+    expect(asked).toBe(`http://127.0.0.1:3000${IDENTITY_URL}`);
+    expect(IDENTITY_URL).toBe('/src/launcher/urlLogin.ts?raw');
   });
 
-  it('identityPath: /@fs/ plus this tree\'s absolute path (the dev root is packages/renderer), trailing slash dropped', () => {
-    expect(identityPath('/home/u/repo/')).toBe('/@fs/home/u/repo/packages/renderer/src/launcher/urlLogin.ts');
-  });
-
-  it('another tree (file without the token, or a 404, or the SPA fallback): other', async () => {
-    expect(await probeServer(3000, reply(true, 'export function resolveUrlLogin() {}'), '/r')).toBe('other');
-    expect(await probeServer(3000, reply(false, ''), '/r')).toBe('other');
-    expect(await probeServer(3000, reply(true, '<!doctype html>'), '/r')).toBe('other');
+  it('another tree (same token, different file), a 404, or the SPA fallback: other', async () => {
+    expect(await probeServer(3000, reply(true, raw(SRC + '// another tree\n')), SRC)).toBe('other');
+    expect(await probeServer(3000, reply(false, ''), SRC)).toBe('other');
+    expect(await probeServer(3000, reply(true, '<!doctype html>'), SRC)).toBe('other');
   });
 
   it('nothing listening: down', async () => {
-    expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); }, '/r')).toBe('down');
+    expect(await probeServer(3000, async () => { throw new Error('ECONNREFUSED'); }, SRC)).toBe('down');
   });
 });
 
@@ -203,8 +202,9 @@ describe('pool mode: the lease output', () => {
     expect(settingsFromLease(vars, 'Some Char', 3001).character).toBe('Some Char');
   });
 
-  it('a lease without an account is refused', () => {
+  it('a lease without an account is refused; a password-less account other than testacjs is refused, naming AC_PASSWORD', () => {
     expect(() => settingsFromLease({}, null, 3000)).toThrow(/AC_ACCOUNT/);
+    expect(() => settingsFromLease({ AC_ACCOUNT: 'simb04' }, null, 3000)).toThrow(/AC_PASSWORD/);
   });
 
   it('a pool account with no password (testacjs): no password= in the URL, so the client uses its dev default', () => {
