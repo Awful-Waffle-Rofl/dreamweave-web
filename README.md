@@ -95,6 +95,47 @@ npm run dev                                   # http://localhost:3000
 npm test                                      # the test suite
 ```
 
+### Test quick login (local testing only)
+
+One command lands a known character in the world on your own dev server: no game-folder
+picking, login form or character select.
+
+One-time setup:
+
+```bash
+npm install
+cp .test-login.example.json .test-login.json   # gitignored; fill in account, password, character, bridge, datDir
+```
+
+`datDir` is the folder that holds `client_portal.dat` itself (in WSL, for example
+`/mnt/c/Turbine/Asheron's Call`). The tool links it as `dat/` when `dat/` has no
+`client_portal.dat`. The bridge must already be running (`bridge` in the file, default
+`ws://127.0.0.1:9090`; use the address, not `localhost`: Vite in WSL binds IPv4 only and Windows tries `::1` first). Env vars `TEST_PLAY_ACCOUNT`, `_PASSWORD`, `_CHARACTER`, `_BRIDGE`,
+`_DAT_DIR` and `_PORT` override the file.
+
+Every time:
+
+```bash
+npm run test-play              # starts the dev server if it is not up, prints the URL, opens your browser
+npm run test-play -- --print   # same, without opening the browser
+```
+
+It enters the character whose name matches `character` (case-insensitive; an admin `+` prefix on
+either side is ignored). With no match, or no `character` set, see the notes below. The printed URL
+shows `password=***`; the real one goes only to your browser, so `password=` stays in its address bar and history.
+
+- Port 3000 is checked before reuse: if another tree's dev server holds it, the command stops and asks for a different `port`.
+- Where it works: `?account=`, `?password=` and `?character=` are read only where URL overrides are on
+  (`packages/renderer/src/config/urlOverrides.ts`: the Vite dev server, or a `VITE_ACJS_URL_OVERRIDES=1`
+  build). The deployed image never sets that, so on a deployed build the parameters are ignored and
+  the normal launcher or front door shows.
+- No `character` set: the last character entered, else the first one. A `character` that is not on the
+  account: the page stays at character select and logs a console line.
+- The tool starts the plain dev server (no `VITE_ACJS_EDITION`), which reads the dats from `dat/`. It
+  keeps running after the command ends; stop it with `kill <pid>` (the pid the command printed is Vite's own).
+- It uses your own browser, not the agents' browser profile (`AC_BROWSER_PROFILE_DIR`), and port 3000
+  (`port` to change it), so it does not touch the live stack.
+
 ## Server operators
 
 Players reach your world through a shared bridge, so many of them can share

@@ -20,6 +20,11 @@ export interface UrlLogin {
   prefillAccount: string | null;
   /** `?server=<id>` for an auto-login through a multi-mode bridge. */
   server: string | null;
+  /**
+   * `?character=<name>`: the character a URL login enters (matchUrlCharacter). Read only with the credentials,
+   * so only where URL overrides are on, and only together with `?account=`; null otherwise.
+   */
+  character: string | null;
 }
 
 /** The dev-tooling default password when `?account=` comes without `?password=`. */
@@ -31,9 +36,25 @@ export function resolveUrlLogin(search: string, overridesEnabled: boolean): UrlL
   const account = p.get('account')?.trim() || null;
   const server = p.get('server')?.trim() || null;
   if (overridesEnabled && account) {
-    return { autoLogin: { account, password: p.get('password') ?? DEV_DEFAULT_PASSWORD }, prefillAccount: account, server };
+    return { autoLogin: { account, password: p.get('password') ?? DEV_DEFAULT_PASSWORD }, prefillAccount: account, server, character: p.get('character')?.trim() || null };
   }
-  return { autoLogin: null, prefillAccount: account, server: null };
+  return { autoLogin: null, prefillAccount: account, server: null, character: null };
+}
+
+/** A character name for comparison: trimmed, lower-cased, without the admin `+` prefix. */
+function characterKey(name: string): string {
+  return name.trim().replace(/^\+/, '').trim().toLowerCase();
+}
+
+/**
+ * The slot a `?character=<name>` URL login enters: the enterable slot whose name equals `query`, ignoring case
+ * and the admin `+` prefix on either side (ACE shows an admin's name as `+Name`). A slot pending deletion never
+ * matches. null when `query` is empty or nothing matches; the caller then stays at character select.
+ */
+export function matchUrlCharacter<S extends { name: string; deleteTime?: number }>(slots: readonly S[], query: string | null): S | null {
+  const key = query ? characterKey(query) : '';
+  if (!key) return null;
+  return slots.find((s) => (s.deleteTime ?? 0) === 0 && characterKey(s.name) === key) ?? null;
 }
 
 /**

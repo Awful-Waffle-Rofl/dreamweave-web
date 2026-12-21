@@ -15,6 +15,7 @@
   "scripts": {
     "build": "tsc -b",
     "dev": "vite",
+    "test-play": "tsx tools/test-play.ts",
     "test": "vitest run",
     "check-stack": "tsx tools/check-stack.ts",
     "fix-stack": "tsx tools/check-stack.ts --fix",

@@ -520,10 +520,16 @@ export class SessionLifecycle {
    * stay at character select. Resumes the last-entered character when it
    * is present (reconnect), falls back to the first non-pending-deletion
    * slot on a fresh session, and returns null after a deliberate logout.
+   * `named` (a `?character=` URL login, URL overrides only): the slot it
+   * matched, or null for no match. A fresh session then enters that slot and
+   * no other, and stays at character select when there is none; a resume
+   * after a drop, a deliberate logout and the last-entered character still
+   * come first.
    */
   pickAutoEnterSlot<T extends AutoEnterSlotLike>(
     slots: readonly T[],
     autoEnterEnabled: boolean,
+    named?: { slot: T | null } | null,
   ): T | null {
     const enterable = slots.filter(s => (s.deleteTime ?? 0) === 0);
     // A chargen resume reopens chargen, a char-select resume lands on character select: no character is entered.
@@ -537,6 +543,7 @@ export class SessionLifecycle {
       const match = enterable.find(s => parseInt(s.id, 10) === this.lastEnteredGuid);
       if (match) return match;
     }
+    if (named) return named.slot && enterable.includes(named.slot) ? named.slot : null;
     return enterable[0];
   }
 }
