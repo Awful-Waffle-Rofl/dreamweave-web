@@ -606,7 +606,8 @@ describe('code-path arms (the grass shadow receiver): pseudo keys', () => {
     const jsOff = switchEffectJs('grassShadowRecv', false), jsOn = switchEffectJs('grassShadowRecv', true);
     expect(jsOff).toContain('a.knobs.grassShadow = false');
     expect(jsOn).toContain('a.knobs.grassShadow = true');
-    expect(jsOff.replace('false', 'X')).toBe(jsOn.replace('true', 'X').replace(/"grass":true/, '"grass":true'));
+    const strip = (js: string): string => js.replace(/a\.knobs\.grassShadow = (true|false)/, 'a.knobs.grassShadow = H');
+    expect(strip(jsOff)).toBe(strip(jsOn)); // nothing but the hook's value differs between the arms
   });
 
   it('grassShadowRecvNoShadow keeps the sun shadows OFF in both arms; grassUnderShadow flips grass alone with the knob back on the effect', () => {
