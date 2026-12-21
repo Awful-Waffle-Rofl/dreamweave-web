@@ -85,7 +85,7 @@ eq('classic: preset classic, every effect off', [variantSpec('classic').preset, 
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
 eq('low: its ten effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading']]);
 eq('medium: low plus ao, bloom, lights, waterdetail, horizon', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail', 'haze', 'farShading', 'horizon']);
-eq('high: all twenty', on(variantSpec('high').effects).length, 20);
+eq('high: all twenty-one', on(variantSpec('high').effects).length, 21);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw and fx:direct are gone with the shader scaffold (a variant naming one is refused); no plain variant sets a debug switch', [['fx:raw', 'fx:direct'].map((c) => { try { variantSpec(c); return 'accepted'; } catch { return 'refused'; } }), ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], [['refused', 'refused'], [{}, {}, {}, {}]]);
@@ -101,7 +101,7 @@ eq('the harness switches are empty (a key there is set on EVERY capture, and non
 throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
 throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
 throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
-eq('every variant carries all 20 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20]);
+eq('every variant carries all 21 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21]);
 eq('the far table judges the ring alone (fx:horizon vs fx:none differs on far-hill, a floor from a live run); dusk and night report the ring alone', EXPECT_TABLES.far[1].rows.filter((r) => r.scene.startsWith('far-hill') && r.b === 'fx:none').map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver]), [['far-hill', 'fx:horizon', 'fx:none', 'differs', HORIZON_VS_NONE_MIN_PCT], ['far-hill-sunset', 'fx:horizon', 'fx:none', 'any', undefined], ['far-hill-night', 'fx:horizon', 'fx:none', 'any', undefined]]);
 eq('the far table exists: base rows plus the far rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
 eq('far-hill: no haze colour or far shading row is left (the effects were dropped), the ring rows are', EXPECT_TABLES.far[1].rows.filter((r) => /haze-probe|farShading/.test(`${r.a ?? ''} ${r.b}`)).length, 0);
