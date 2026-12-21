@@ -126,7 +126,7 @@ export interface ServerObjectLib {
  * What the layer needs of the band it poses into: `DynamicParts` (the world's band) implements it, and so does a second viewport's band
  * (`Viewport`, A4.8), which reserves rows in the same part texture but writes them for its own camera instead of filing them in the world.
  */
-export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'>;
+export type ServerObjectBand = Pick<DynamicParts, 'cap' | 'addObject' | 'removeObject' | 'isLive' | 'hideObject' | 'setObjectPose' | 'setPartTranslucency' | 'setPartLuminosity' | 'setPartDiffuse' | 'setPartUvVelocity' | 'setObjectNoDegrade' | 'setObjectDoorwayExempt' | 'setObjectCharacter' | 'isFiled'> & { setObjectShadowAnchor?(h: number, holderH: number): boolean };
 
 export interface ServerObjectStats {
   /** Live objects, and how many of them are attached to a holder. */
@@ -505,6 +505,7 @@ export class ServerObjects {
     item.restFrames = placement === undefined || !item.setup ? null : resolveSetupParts(item.setup, placement).map((p) => p.frame);
     holder.held.push(item);
     this.nAttached++;
+    this.dyn.setObjectShadowAnchor?.(item.h, holder.h); // the sun shadow decides the item with its holder (draw/ShadowCoverage.ts)
     this.syncDoorwayExempt(item);
     if (holder.lightsAt) this.poseOrLight(item); else { this.dyn.hideObject(item.h); item.posed = false; }
     item.lightsAt = holder.lightsAt; // in its holder's cell, drawn or not (a Hidden holder keeps its children in the cell)
@@ -525,6 +526,7 @@ export class ServerObjects {
     const k = holder.held.indexOf(item);
     if (k >= 0) holder.held.splice(k, 1);
     item.holder = null; item.hold = null; item.restFrames = null;
+    this.dyn.setObjectShadowAnchor?.(item.h, -1);
     this.nAttached--;
     this.syncDoorwayExempt(item);
   }

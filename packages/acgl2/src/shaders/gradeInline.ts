@@ -15,7 +15,9 @@ import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIV
 const GRADED = new Set<string>([
   'land', 'mesh', 'cell', 'particle', 'sky', 'horizon', 'skygrad', 'veil',
   'meshMulti', 'cellMulti', 'meshFade', 'cellFade', 'meshMultiFade', 'cellMultiFade',
-  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway', 'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell',
+  'meshSway', 'meshMultiSway', 'meshFadeSway', 'meshMultiFadeSway',
+  'meshSoft', 'meshMultiSoft', 'meshSwaySoft', 'meshMultiSwaySoft', 'cellSoft', 'cellMultiSoft', 'particleSoft', // the soft glow variants (shaders/softDepth.ts): fade first, then the grade
+  'landWater', 'landWater2', 'grass', 'grassBlade', 'grassCard', 'grassShell',
 ]);
 
 /** Is `name` a program that has a grade twin. */
@@ -50,7 +52,10 @@ export function gradeTwinVivid(src: { vertex: string; fragment: string }): { ver
   if (flagLines > 1 || (flagLines === 0 && /\bbool\s+additive\s*=/.test(src.fragment))) throw new Error(`gradeTwinVivid: the fragment has ${flagLines} \`${ADDITIVE_LINE}\` lines (the vivid twin needs exactly one to find the additive flag)`);
   const additive = flagLines === 1;
   let base = src.fragment.slice(0, at) + 'void acBaseMain()' + src.fragment.slice(at + 'void main()'.length);
-  if (additive) base = base.replace(ADDITIVE_LINE, `${ADDITIVE_LINE} g_acAdd = max( additive ? 1.0 : 0.0, u_gradeAdd );`).replace('void acBaseMain()', 'float g_acAdd = 0.0;\nuniform float u_gradeAdd;\nvoid acBaseMain()');
+  // The declarations go ahead of the function that holds the additive line: the base main (renamed acBaseMain) for a base program, `acSoftBase` for a soft variant (shaders/softDepth.ts), whose
+  // main is a wrapper that comes after it.
+  const declAt = base.includes('void acSoftBase()') ? 'void acSoftBase()' : 'void acBaseMain()';
+  if (additive) base = base.replace(ADDITIVE_LINE, `${ADDITIVE_LINE} g_acAdd = max( additive ? 1.0 : 0.0, u_gradeAdd );`).replace(declAt, `float g_acAdd = 0.0;\nuniform float u_gradeAdd;\n${declAt}`);
   const frag = base.replace(GLSL_BLOCKS, GLSL_BLOCKS_VIVID);
   const select = `acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( ${GRADE_EXPOSURE.toFixed(1)}, ${GRADE_SATURATION} ) )`;
   const grade = additive

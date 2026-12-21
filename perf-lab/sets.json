@@ -27,6 +27,10 @@
     "grass-shadow": [
       "grass-eastham-shade"
     ],
+    "shadow-dist": [
+      "shadow-dist-holtburg",
+      "shadow-dist-eastham"
+    ],
     "crowd": [
       "crowd-npcs"
     ],

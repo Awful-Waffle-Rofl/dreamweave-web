@@ -8,7 +8,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  NearCascadeFit, quantizeSunDir, readProjLens, SH_AIM_Y_FADE, SH_DEPTH_BIAS_M, SH_NEAR_SPLIT_M, SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_STRENGTH, SH_STRENGTH_FLOOR,
+  NearCascadeFit, quantizeSunDir, readProjLens, SH_AIM_Y_FADE, SH_DEPTH_BIAS_M, SH_LEGACY_FIT, SH_NEAR_SPLIT_M, SH_NORMAL_OFFSET_TEXELS, SH_PULLBACK_M, SH_STRENGTH, SH_STRENGTH_FLOOR,
   SH_SUN_KEY_HYSTERESIS_DEG, SH_SUN_STEP_DEG, SH_SUN_Y_FADE, shadowsActive, shadowStrength, sliceSphere,
 } from '@ac/world-geom/shadowFit.js';
 import { ShadowRecord } from '@ac/world-geom/records/shadow.js';
@@ -80,7 +80,7 @@ describe('near cascade fit: the golden values of the old three code', () => {
   GOLDEN.forEach((g, i) => {
     it(`pose ${i}: sun key, basis-snapped centre, eye, radius, texel and the map matrix equal the old DirectionalLightShadow.matrix`, () => {
       const { view, proj } = matrices(g);
-      const fit = new NearCascadeFit();
+      const fit = new NearCascadeFit(SH_LEGACY_FIT);
       expect(fit.fit(view, proj, g.pos, g.sun)).toBe(true);
       expect(fit.sunKey).toBe(g.key);
       near(fit.sunQ, g.sunQ, 1e-12);
@@ -291,7 +291,7 @@ describe('near cascade fit: gating and strength (truth table)', () => {
 describe('near cascade fit: what the record carries', () => {
   it('publishVolume and publishMap write the record the install and the offscreen net read: the near volume, then the map and the receiver state', () => {
     const rec = new ShadowRecord();
-    const fit = new NearCascadeFit();
+    const fit = new NearCascadeFit(SH_LEGACY_FIT);
     const g = GOLDEN[0];
     const { view, proj } = matrices(g);
     fit.fit(view, proj, g.pos, g.sun);

@@ -267,6 +267,25 @@ describe('server objects: the build', () => {
   });
 });
 
+describe('server objects: the sun shadow decides a held item with its holder (F6)', () => {
+  it('attach points the item rows at the holder\'s first row, detach gives them back their own, and the holder\'s own rows never move', () => {
+    const w = world();
+    w.r.w.addBlock(blockId(0, 0));
+    const h = w.so.create({ setupId: HOLDER_ID }), item = w.so.create({ setupId: ITEM_ID });
+    const moved = (): number[] => { const o: number[] = []; for (let i = 0; i < w.r.w.alive.length; i++) if (w.r.w.alive[i] && w.r.w.objRow[i] !== i) o.push(i); return o; };
+    expect(moved()).toEqual([]);
+    expect(w.so.attach(h, item, 1)).toBe(true);
+    const rows = moved();
+    expect(rows.length).toBeGreaterThan(0);
+    const target = w.r.w.objRow[rows[0]];
+    expect(new Set(rows.map((i) => w.r.w.objRow[i])).size).toBe(1);
+    expect(w.r.w.objRow[target]).toBe(target); // the holder's first row decides for itself
+    expect(rows).not.toContain(target);
+    expect(w.so.detach(item)).toBe(true);
+    expect(moved()).toEqual([]);
+  });
+});
+
 describe('server objects: isFiled (A3.3)', () => {
   it('is true once a pose put a part into a loaded block, false for a dead handle, an unposed object, one posed outside every loaded block and one hidden; an item reads as its holder', () => {
     const w = world();
