@@ -178,6 +178,8 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
 describe('acgl2 owns the near cascade map', () => {
   const creates = (r: Rig, from: number, name: string): number => r.fake.since(from).filter((c) => c.name === name).length;
   const storages = (r: Rig, from: number): number[][] => r.fake.since(from).filter((c) => c.name === 'texStorage2D').map((c) => c.args.slice(3) as number[]);
+  /** The depth maps allocated since `from` (DEPTH_COMPONENT24 storage): the part and surface tables a caster draw flushes are other textures. */
+  const depthMaps = (r: Rig, from: number): number[][] => r.fake.since(from).filter((c) => c.name === 'texStorage2D' && c.args[2] === 0x81a6).map((c) => c.args.slice(3) as number[]);
 
   it('the first caster draw allocates a depth texture of the given size and a depth-only framebuffer; the next frames and a repeat of the same size allocate nothing', () => {
     const r = shadowRig();
@@ -274,7 +276,7 @@ describe('acgl2 owns the near cascade map', () => {
     expect(r.a.shadowMapCap).toBe(0);
     const from = r.fake.log.length;
     expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
-    expect(storages(r, from)).toEqual([[2048, 2048]]);
+    expect(depthMaps(r, from)).toEqual([[2048, 2048]]);
     expect(r.a.shadowMapCap).toBe(2048);
     const again = r.fake.log.length;
     expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
@@ -287,11 +289,11 @@ describe('acgl2 owns the near cascade map', () => {
     r.a.beginFrame(frame([50, 50, -30]));
     const from = r.fake.log.length;
     expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
-    expect(storages(r, from)).toEqual([[4096, 4096], [2048, 2048]]);
+    expect(depthMaps(r, from)).toEqual([[4096, 4096], [2048, 2048]]);
     expect(r.a.shadowMapCap).toBe(2048);
     const again = r.fake.log.length;
     r.a.drawShadowCasters(4096, MAP);
-    expect(storages(r, again)).toEqual([]);
+    expect(depthMaps(r, again)).toEqual([]);
   });
 
   it('a texture handed in with the receiver overrides the map (the GL smoke draws into a map of its own)', () => {

@@ -48,7 +48,8 @@ describe('shadowWholeInMap: known inputs', () => {
 
   it('a low sun makes the shadow long: the same object that fits at a high sun is left out whole at a low one', () => {
     const high = fitFor([0.3, 0.9, 0.1]), low = fitFor([0.97, 0.08, 0.2]);
-    const near = (f: NearCascadeFit): boolean => shadowWholeInMap(f.map, f.center[0], f.center[1], f.center[2], 12);
+    // A 100 m tall object (a tower): its shadow is 113 m long at the high sun and 1275 m at the low one, past even the grown depth range (2 * half + 2 * pullback, about 880 m at the pullback cap).
+    const near = (f: NearCascadeFit): boolean => shadowWholeInMap(f.map, f.center[0], f.center[1], f.center[2], 12, 100);
     expect(near(high)).toBe(true);
     expect(near(low)).toBe(false);
   });
