@@ -109,3 +109,18 @@ describe('the caster pass: a straddling object casts all of itself or none', () 
     expect(counts.some((n) => n > 0 && n < full)).toBe(true);
   });
 });
+
+describe('shadowWholeInMap: the depth end is the ground, not the end sphere', () => {
+  /** An object on the map's centre line (so only the depth can decide) whose shadow tip sits `gap` metres short of the far end of the depth range along the light. */
+  function onCentreLine(fit: NearCascadeFit, R: number, gap: number): boolean {
+    const len = (R + 2) / fit.z[1];
+    const d1 = fit.depthRange - gap, d0 = d1 - len; // distances from the eye along the light, toward the ground
+    const o = [fit.eye[0] - fit.z[0] * d0, fit.eye[1] - fit.z[1] * d0, fit.eye[2] - fit.z[2] * d0];
+    return shadowWholeInMap(fit.map, o[0], o[1], o[2], R);
+  }
+  it('a tip 3 m short of the far end is whole (a full sphere at the tip would stick out past it, but half of it is underground); a tip 1 m short is left out', () => {
+    const fit = fitFor(SUN);
+    expect(onCentreLine(fit, 15, 3)).toBe(true);
+    expect(onCentreLine(fit, 15, 1)).toBe(false);
+  });
+});

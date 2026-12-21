@@ -29,6 +29,7 @@ export function shadowWholeInMap(m: ArrayLike<number>, ox: number, oy: number, o
   const u1 = u0 + du, v1 = v0 + dv, w1 = w0 + dw;
   if (u0 - ru < lo || u0 + ru > hi || u1 - ru < lo || u1 + ru > hi) return false;
   if (v0 - ru < lo || v0 + ru > hi || v1 - ru < lo || v1 + ru > hi) return false;
-  // Depth: w grows away from the sun, so the sphere's sunward side bounds the capsule's start and the far side bounds its end.
-  return Math.min(w0, w1) - rw >= 0 && Math.max(w0, w1) + rw <= 1;
+  // Depth: w grows away from the sun. The sphere's sunward side bounds the capsule's start; its end is where the shadow meets the ground, so the slack stands in for that last stretch (the end sphere's far half is
+  // underground and holds nothing: counting it excluded a 19 m house 35 m away whose shadow sat well inside the map, measured live 2026-12-21).
+  return Math.min(w0, w1) - rw >= 0 && Math.max(w0, w1) + SHADOW_COVER_SLACK_M * kw <= 1;
 }
