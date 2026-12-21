@@ -18,7 +18,7 @@ import { Acgl2 } from '../packages/acgl2/src/index.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
-import { GLSL_SKY_OUT_ALPHA } from '../packages/acgl2/src/shaders/sky.js';
+import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
 import { readFileSync } from 'node:fs';
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
@@ -367,17 +367,8 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
       expect(now.programs[name], name).toEqual(g);
     }
   });
-  /**
-   * THE ONE INTENTIONAL DEVIATION (PR #861, the moon box): the sky fragment's output alpha is `skyOutAlpha` (GLSL_SKY_OUT_ALPHA, keyed on the `u_skyBlendAdd` uniform) in every key state.
-   * The current sky fragment with exactly those three edits undone (the function text, the uniform line, the old `o_color` line) must hash to the pre-W1 fragment and twin, so any OTHER change
-   * to the sky source still fails here.
-   */
-  const preMoonBoxSky = (fragment: string): string => {
-    const cut = (src: string, piece: string, by: string): string => { expect(src.split(piece).length - 1, `exactly one ${JSON.stringify(piece.slice(0, 40))}`).toBe(1); return src.replace(piece, by); };
-    let f = cut(fragment, GLSL_SKY_OUT_ALPHA, '');
-    f = cut(f, 'uniform float u_skyBlendAdd;\n', '');
-    return cut(f, 'o_color = vec4(outc, skyOutAlpha(texel, u_skyBlendAdd, u_skyParams.z, u_skyBase));', 'o_color = vec4(outc, u_skyBase > 0.5 ? 1.0 : texel.a * u_skyParams.z);');
-  };
+  // THE ONE INTENTIONAL DEVIATION (PR #861, the moon box): the current sky fragment with the moon-box edits undone (tests/_harness/preMoonBoxSky.ts) must hash to the pre-W1 fragment and twin,
+  // so any OTHER change to the sky source still fails here.
   const skySrc = programSources({ multiDraw: false } as never).find((x) => x.name === 'sky')!;
   it('sky: the current fragment, the moon-box edits undone, is text for text the pre-W1 fragment and plain twin; its vertex stage is unchanged', () => {
     const g = golden.programs.sky;
