@@ -7,7 +7,7 @@ Read `NOTICE.md` for what this fork is and is not.
 
 ## Folder rules
 
-Before writing, editing by script, reviewing or speccing work in a listed folder without having Read a file there, Read its CLAUDE.md; a subagent spec names the CLAUDE.md of every folder it touches.
+Before writing, editing by script, reviewing or speccing work in a listed folder without having Read a file there, Read its CLAUDE.md; a subagent spec names the CLAUDE.md of every folder it touches. A Read or Write inside the session's cwd loads it by itself; a folder outside the cwd (a sibling worktree) does not.
 
 - `tests/CLAUDE.md`: test authoring (fakes, toolchain-generated test data, the hygiene test, happy-dom and `Event` traps, `self()` models, privacy-scan test).
 - `packages/renderer/CLAUDE.md`: Vite `new URL(...)` assets, "Browser-UX exceptions to retail", moving code out of `main.ts` / `GameUI.ts`, `Math.random` scan, `PreviewFigures` stubs, DOM pointer-events and capture-`blur` traps, `AgentHost.self()`.
@@ -27,14 +27,14 @@ Skills: `dw-live-runs` (live tools against a game server), `privacy-scan` (refus
   mega.nz, or its copy at archive.org when mega fails or is slow), or pick their own files. No dat or game-file
   request before that consent. The archive.org copy is read in full by one GET cancelled at
   `MEGA_ARCHIVE.forbiddenFromOffset`: no byte at or past it may reach any buffer that is written, hashed or
-  kept (`files/archiveStream.ts`).
-- **Owner-approved exception: the character-creation preview set.** DreamWeave hosts, on its own server and
+  kept (`packages/renderer/src/dreamweave/files/archiveStream.ts`).
+- **Owner-approved exception (2026-11-29): the character-creation preview set.** DreamWeave hosts, on its own server and
   outside git, only the portal.dat entries the character creator's paper doll reads (heritage and body setups,
   starter clothing, hair, face and skin palettes and their textures), built by the chargen set tool from the
   pinned portal.dat and fetched on demand. Apart from the world map set below, no world data (cell.dat,
   landblocks, environments, regions, sounds) and no other portal.dat entry is hosted, and the set is never
   committed to this repository.
-- **Owner-approved exception: the world map set.** DreamWeave hosts, on its own server and outside git, one
+- **Owner-approved exception (2026-12-04): the world map set.** DreamWeave hosts, on its own server and outside git, one
   baked picture of the landscape (a 4080 px JPEG and a 1020 px overview), rendered by `npm run world-map` from the
   pinned cell.dat and portal.dat. Pixels only: no landblock, terrain, height, object or texture data a client
   could parse back into world files. Fetched when the Map panel or World Map window opens; never committed
@@ -49,6 +49,7 @@ Skills: `dw-live-runs` (live tools against a game server), `privacy-scan` (refus
   false for DreamWeave. Any new automation entry point must go through a guard in
   `packages/renderer/src/dreamweave/automationEntry.ts` or check its own switch in `edition.ts` - never
   `isDreamWeave()` alone. Switches are code constants, never config values.
+- `tests/verify-no-random-in-gameplay.ts` scans all of `packages/`: `Math.random` in any package, comments included, fails it outside its approved directories (fuller rule in `packages/renderer/CLAUDE.md`).
 - Keep upstream files' diffs minimal: put DreamWeave code under `dreamweave/` and call it from guarded hook
   points (`isDreamWeave()`), so upstream merges stay easy.
 - ASCII hyphens only in code, docs, commits and player-facing text.
