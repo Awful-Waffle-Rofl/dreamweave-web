@@ -17,6 +17,10 @@
       "grass-holtburg-road",
       "grass-open-flat"
     ],
+    "shadow-dist": [
+      "shadow-dist-holtburg",
+      "shadow-dist-eastham"
+    ],
     "crowd": [
       "crowd-npcs"
     ],

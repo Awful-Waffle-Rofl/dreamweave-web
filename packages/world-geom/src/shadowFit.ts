@@ -5,7 +5,7 @@
  * the view and projection of the FrameInput (f64 view with the CORE.18 mirror in it, plain perspective projection: dreamweave/acgl2/frameInput.ts), the camera position and
  * the sun direction. Nothing here knows three.
  *
- * - The cascade bounds a slice of the view frustum (view depth camera.near .. SH_NEAR_SPLIT_M) with a sphere. Its radius depends only on the lens, so the map's world extent never
+ * - The cascade bounds a slice of the view frustum (view depth camera.near .. the reach, SH_REACH_M by default) with a sphere. Its radius depends only on the lens, so the map's world extent never
  *   changes as the camera turns.
  * - The light basis depends only on the QUANTIZED sun direction (SH_SUN_STEP_DEG in azimuth and elevation, with a hysteresis so a sun hovering on a step boundary does not flip
  *   the basis every frame). The sphere centre is projected into it and snapped to whole texels, so a fixed world point keeps its fractional texel position as the camera moves:
@@ -17,14 +17,25 @@
  */
 import type { ShadowRecord } from './records/shadow.js';
 
-/** View depth (m) where the near cascade ends (the far cascade this replaced is gone: acgl2 draws the near one only). */
+/** The view depth (m) the map covered before the shadow-distance change (the near cascade of the three era: its far cascade was dropped in the acgl2 port). Kept as the legacy fit (`SH_LEGACY_FIT`) the goldens and the live A/B pin. */
 export const SH_NEAR_SPLIT_M = 18;
-/** View depth (m) where the old far cascade ended; the near split is capped by the camera's far plane, itself capped here. */
+/** View depth (m) where the old far cascade ended: the cap on any reach (and on the camera's far plane). */
 export const SH_FAR_END_M = 120;
-/** How far (m) the depth range reaches toward the sun beyond the sphere, so tall casters outside the slice still cast. */
+/**
+ * The shadow reach: the view depth (m) out to which the map holds a whole frustum slice (the slice's bounding sphere is the map, so a receiver on the view axis is still covered well past this
+ * depth, and one at the screen corner exactly out to it). A building's shadow is whole wherever the building and the ground it falls on are inside the sphere.
+ */
+export const SH_REACH_M = 64;
+/** The floor of how far (m) the depth range reaches toward the sun beyond the sphere, so tall casters outside the slice still cast. */
 export const SH_PULLBACK_M = 150;
-/** The near map's side in texels. */
-export const SH_NEAR_MAP_SIZE = 2048;
+/** The tallest caster (m) whose shadow must reach the map from beyond the pullback floor: a building at a low sun casts `height / sunY` metres along the light, so the pullback grows as the sun sinks. */
+export const SH_CASTER_HEIGHT_M = 40;
+/** The pullback never exceeds this (m): the depth range stays a few hundred metres, well inside a 24-bit depth map's resolution. */
+export const SH_PULLBACK_MAX_M = 400;
+/** The map's side in texels (the near map's default; the host can change it per page, `shadowMapSize`). */
+export const SH_NEAR_MAP_SIZE = 4096;
+/** Where the shadow starts to fade out toward the map's edge: the shadow's share (0..1 of the half-extent, in the larger of the two map axes). Past it the strength eases to 0 at the edge, so the end of the map is a fade, never a cut. */
+export const SH_EDGE_FADE_START = 0.85;
 /** The shadow basis follows the sun in steps of this many degrees (azimuth and elevation), so edges do not crawl. */
 export const SH_SUN_STEP_DEG = 0.25;
 /** The basis keeps its quantized sun until the sun has moved this far (degrees) from it, so a sun on a step boundary does not flip the basis frame after frame. */
@@ -87,6 +98,41 @@ const smoothstep = (a: number, b: number, x: number): number => {
 };
 
 /**
+ * The receiver's edge fade for the map coordinate (u, v) in [0,1]^2: 1 inside `SH_EDGE_FADE_START` of the half-extent, easing to 0 at the map's edge (the larger of the two axes decides).
+ * The fragment shader (acgl2 shaders/shadow.ts) computes the same expression from the same constant; this is the function the tests run on known inputs.
+ */
+export function shadowEdgeFade(u: number, v: number): number {
+  const e = Math.max(Math.abs(u - 0.5), Math.abs(v - 0.5)) * 2;
+  return 1 - smoothstep(SH_EDGE_FADE_START, 1, e);
+}
+
+/**
+ * How far (m) the depth range reaches toward the sun beyond the sphere at a sun of height `sunY` (the y of its unit direction): the floor `SH_PULLBACK_M`, or the length along the light of
+ * a `casterHeightM` caster's shadow when that is longer (`casterHeightM / sunY`), up to `SH_PULLBACK_MAX_M`. `casterHeightM` 0 is the legacy fixed pullback.
+ */
+export function shadowPullback(sunY: number, casterHeightM: number): number {
+  if (!(casterHeightM > 0)) return SH_PULLBACK_M;
+  const reach = casterHeightM / Math.max(sunY, 0.01);
+  return Math.min(SH_PULLBACK_MAX_M, Math.max(SH_PULLBACK_M, reach));
+}
+
+/** What a fit is made of: the map's side in texels, the reach in view depth (m) and the caster height that sets the pullback. */
+export interface CascadeFitOptions {
+  size: number;
+  reachM: number;
+  casterHeightM: number;
+  halfScale: number;
+  /** Half the map's world extent (m): the slice sphere's radius times `halfScale`. World size of one texel is 2 * half / size. */
+  half = 0;
+  /** The map's half-extent as a multiple of the slice sphere's radius: `1 / SH_EDGE_FADE_START` keeps the whole slice inside the part of the map the edge fade leaves alone; 1 is the legacy fit. */
+  halfScale: number;
+}
+/** The fit before the shadow-distance change: an 18 m slice in a 2048 map, a fixed 150 m pullback. The live A/B's old arm and what the goldens were computed from. */
+export const SH_LEGACY_FIT: Readonly<CascadeFitOptions> = { size: 2048, reachM: SH_NEAR_SPLIT_M, casterHeightM: 0, halfScale: 1 };
+/** The shipped fit. */
+export const SH_DEFAULT_FIT: Readonly<CascadeFitOptions> = { size: SH_NEAR_MAP_SIZE, reachM: SH_REACH_M, casterHeightM: SH_CASTER_HEIGHT_M, halfScale: 1 / SH_EDGE_FADE_START };
+
+/**
  * The shadow strength: SH_STRENGTH, faded in with the sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below SH_STRENGTH_FLOOR
  * (the gate is then off: no caster pass for an invisible shadow).
  */
@@ -136,14 +182,19 @@ export class NearCascadeFit {
   readonly r = new Float64Array(3);
   readonly u = new Float64Array(3);
   readonly z = new Float64Array(3);
-  /** The snapped sphere centre (world) and the shadow camera's position (the centre moved toward the sun by radius + pullback). */
+  /** The snapped sphere centre (world) and the shadow camera's position (the centre moved toward the sun by half-extent + pullback). */
   readonly center = new Float64Array(3);
   readonly eye = new Float64Array(3);
   radius = 0;
   /** World size of one texel (2 * radius / size). */
   texel = 0;
-  /** The shadow camera's depth range (near 0): 2 * radius + pullback. */
+  /** The shadow camera's depth range (near 0): 2 * half-extent + pullback. */
   depthRange = 0;
+  /** How far (m) the depth range reaches toward the sun beyond the sphere in this fit (`shadowPullback` of the quantized sun). */
+  pullback = SH_PULLBACK_M;
+  /** The view depth (m) the map covers and the caster height behind the pullback; both may change between frames (the host's debug values), the map then re-fits at once. */
+  reachM: number;
+  casterHeightM: number;
   /** The slice sphere's view depth. */
   centerDepth = 0;
   /** World -> [0,1]^3 (column-major). */
@@ -152,7 +203,14 @@ export class NearCascadeFit {
   private readonly sphere: SliceSphere = { centerDepth: 0, radius: 0 };
   private readonly fwd = new Float64Array(3);
 
-  constructor(readonly size: number = SH_NEAR_MAP_SIZE) { this.basis(); }
+  /** The map's side in texels; the texel snap follows it. */
+  size: number;
+
+  constructor(opts: Partial<CascadeFitOptions> = {}) {
+    const o = { ...SH_DEFAULT_FIT, ...opts };
+    this.size = o.size; this.reachM = o.reachM; this.casterHeightM = o.casterHeightM; this.halfScale = o.halfScale;
+    this.basis();
+  }
 
   /** The basis of `sunQ`: up is world +Y made perpendicular, or world +Z when the sun is near the zenith. */
   private basis(): void {
@@ -184,7 +242,7 @@ export class NearCascadeFit {
     const lens = this.lens;
     if (!readProjLens(proj, lens)) return false;
     const farEnd = Math.min(SH_FAR_END_M, lens.far);
-    const sp = sliceSphere(lens.k2, lens.near, Math.min(SH_NEAR_SPLIT_M, farEnd), this.sphere);
+    const sp = sliceSphere(lens.k2, lens.near, Math.min(this.reachM, farEnd), this.sphere);
     this.centerDepth = sp.centerDepth;
     // The camera looks down its local -Z: the world forward is minus row 2 of the view (the mirror only negates row 0).
     const f = this.fwd;
@@ -192,17 +250,20 @@ export class NearCascadeFit {
     f[0] = -view[2] / fl; f[1] = -view[6] / fl; f[2] = -view[10] / fl;
     const cx = pos[0] + f[0] * sp.centerDepth, cy = pos[1] + f[1] * sp.centerDepth, cz = pos[2] + f[2] * sp.centerDepth;
     const r = this.r, u = this.u, z = this.z;
-    const texel = (2 * sp.radius) / this.size;
+    const half = sp.radius * this.halfScale;
+    const texel = (2 * half) / this.size;
     const x = Math.round((cx * r[0] + cy * r[1] + cz * r[2]) / texel) * texel;
     const y = Math.round((cx * u[0] + cy * u[1] + cz * u[2]) / texel) * texel;
     const zz = cx * z[0] + cy * z[1] + cz * z[2];
     const c = this.center, e = this.eye;
     c[0] = r[0] * x + u[0] * y + z[0] * zz; c[1] = r[1] * x + u[1] * y + z[1] * zz; c[2] = r[2] * x + u[2] * y + z[2] * zz;
-    const back = sp.radius + SH_PULLBACK_M;
+    const pull = shadowPullback(q[1], this.casterHeightM);
+    this.pullback = pull;
+    const back = half + pull;
     e[0] = c[0] + z[0] * back; e[1] = c[1] + z[1] * back; e[2] = c[2] + z[2] * back;
-    this.radius = sp.radius; this.texel = texel; this.depthRange = 2 * sp.radius + SH_PULLBACK_M;
+    this.radius = sp.radius; this.half = half; this.texel = texel; this.depthRange = 2 * half + pull;
     // map = bias * ortho(-R, R, R, -R, 0, depthRange) * lookAt(eye -> center, up u): u' = 0.5 + (r.(p - eye)) / 2R, v' likewise with u, w' = -(z.(p - eye)) / depthRange.
-    const m = this.map, k = 1 / (2 * sp.radius), kd = 1 / this.depthRange;
+    const m = this.map, k = 1 / (2 * half), kd = 1 / this.depthRange;
     const re = r[0] * e[0] + r[1] * e[1] + r[2] * e[2], ue = u[0] * e[0] + u[1] * e[1] + u[2] * e[2], ze = z[0] * e[0] + z[1] * e[1] + z[2] * e[2];
     m[0] = r[0] * k; m[4] = r[1] * k; m[8] = r[2] * k; m[12] = 0.5 - re * k;
     m[1] = u[0] * k; m[5] = u[1] * k; m[9] = u[2] * k; m[13] = 0.5 - ue * k;
@@ -215,7 +276,7 @@ export class NearCascadeFit {
   publishVolume(rec: ShadowRecord): void {
     rec.cx = this.center[0]; rec.cy = this.center[1]; rec.cz = this.center[2];
     rec.sx = this.z[0]; rec.sy = this.z[1]; rec.sz = this.z[2];
-    rec.radius = this.radius; rec.centerDepth = this.centerDepth; rec.pullback = SH_PULLBACK_M; rec.texel = this.texel;
+    rec.radius = this.radius; rec.centerDepth = this.centerDepth; rec.pullback = this.pullback; rec.texel = this.texel;
     rec.volumeValid = true;
   }
 

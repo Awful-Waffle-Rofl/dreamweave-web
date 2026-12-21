@@ -7,6 +7,7 @@ import { cameraRecordOf, recordOfCamera } from './_harness/cameraRecordOf.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
 import { createSkyLightsRecord, setSunDir, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 import { ShadowRecord, shadowRecord } from '@ac/world-geom/records/shadow.js';
+import { SH_NEAR_MAP_SIZE } from '@ac/world-geom/shadowFit.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Acgl2Dats, Acgl2Health, FrameStats } from '../packages/acgl2/src/index.ts';
 import { ShadowHost } from '../packages/renderer/src/dreamweave/acgl2/shadowHost.ts';
@@ -66,7 +67,7 @@ describe('the near cascade record', () => {
     expect(rec.valid).toBe(false);
     host.frame(ctx());
     expect(rec.valid).toBe(true);
-    expect(rec.size).toBe(2048);
+    expect(rec.size).toBe(SH_NEAR_MAP_SIZE);
     expect(rec.sy).toBeCloseTo(0.8, 2); // the sun's direction as fitted (sun elevation 0.8, azimuth east: x 0.6), not the zenith a failed read would leave
     expect(rec.sx).toBeCloseTo(0.6, 2);
     expect(Math.hypot(rec.sx, rec.sy, rec.sz)).toBeCloseTo(1, 4);
@@ -211,7 +212,7 @@ describe('the install hands the near map to acgl2 only when the knob is on and a
     try {
       r.publish();
       r.frame();
-      expect(calls.filter((c) => c.startsWith('casters'))).toEqual(['casters:2048']);
+      expect(calls.filter((c) => c.startsWith('casters'))).toEqual([`casters:${SH_NEAR_MAP_SIZE}`]);
       expect(calls.filter((c) => c.startsWith('receiver'))).toEqual([]);
       calls.length = 0;
       drawResult.n = 0;

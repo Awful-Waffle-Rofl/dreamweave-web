@@ -61,6 +61,8 @@ export class ShadowPass {
   private mapTex: WebGLTexture | null = null;
   private mapFb: WebGLFramebuffer | null = null;
   private mapSide = 0;
+  /** The GPU's largest texture side (read at the first `ensureMap`; 0 before it). */
+  private maxSide = 0;
   /** Per program: the receiver uniform locations, and the epoch (-1: never) and the on/off state its receiver was last written with. Keyed weakly, so a deleted program's record goes with it. */
   private locs = new WeakMap<WebGLProgram, ProgramLocs>();
   private lightLoc: WebGLUniformLocation | null = null;
@@ -113,6 +115,8 @@ export class ShadowPass {
   ensureMap(size: number): boolean {
     if (!(size >= 1) || !Number.isFinite(size)) return false;
     const side = Math.floor(size);
+    if (this.maxSide === 0) this.maxSide = (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number) | 0;
+    if (side > this.maxSide) return false; // a map this size cannot exist on this GPU: no shadow this frame (the host's size knob is the one to lower)
     if (this.mapTex !== null && this.mapFb !== null && this.mapSide === side) return true;
     this.freeMap();
     const gl = this.gl;
