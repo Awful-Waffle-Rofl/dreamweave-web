@@ -477,6 +477,22 @@ describe('a leg the probe\'s own run reaches is not refused', () => {
   });
 });
 
+describe('a stall on a leg taken on the probe\'s word replans once with the repair', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('the body stands against a fence the probe is blind to: the accept count is spent and the walk plans again, not the wall-by-a-hair dodge into "stuck"', async () => {
+    // The probe sees no fence (a straight line, snagging the stepped walk's short legs at y 40 so the geo tier is asked); the body is stopped by a real one at y 40.
+    const blind = (): NavProbe => snagAt(OY + 40)((from, to) => ({ x: to.x, y: to.y, z: from.z }));
+    const o = await walk({ wall: (x, y) => Math.abs(y - 40) < 0.4 && Math.abs(x - 80) < 30, walls: [], start: { x: 80, y: 20 }, goal: { x: 80, y: 60 }, stub: straightStub(true), probeWrap: blind, maxTicks: 700 });
+    expect(o.lines.filter((l) => /the probe's run stops/.test(l)), o.lines.join('\n')).toHaveLength(1);
+    expect(o.lines.some((l) => /walk: the body stood still on the leg to \(\d+\.\d, \d+\.\d\) that the probe said was open; planning it again with the repair/.test(l)), o.lines.join('\n')).toBe(true);
+    // The replan went to the repair (no disk fits at the goal, so the grid search takes the leg), once: the count was spent.
+    expect(o.lines.some((l) => /too near the goal or the body for a disk there/.test(l)), o.lines.join('\n')).toBe(true);
+    expect(o.lines.filter((l) => /the body stood still on the leg/.test(l))).toHaveLength(1);
+  });
+});
+
 describe('no avoid disk covers the walk\'s goal or its start', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
@@ -586,7 +602,7 @@ describe('a refused geo leg traces what the client holds at the stop point', () 
 
   it('says so when nothing is held there', async () => {
     const o = await walk({ ...TREE, stub: straightStub(true) });
-    expect(o.lines.some((l) => /stops at \(\d+\.\d, \d+\.\d\); no object the client holds within 3 m of it/.test(l)), o.lines.join('\n')).toBe(true);
+    expect(o.lines.some((l) => /stops at \(\d+\.\d, \d+\.\d\); no object the walk can see within 3 m of it/.test(l)), o.lines.join('\n')).toBe(true);
   });
 
   it('a door there is listed as a door with its state', async () => {
@@ -595,5 +611,29 @@ describe('a refused geo leg traces what the client holds at the stop point', () 
       setup: (host) => { host.add({ guid: 0x7860bbbb, name: 'Door', wcid: 5, objectDescFlags: 0x1000, physicsState: 0, useability: USEABLE_NO, x: 80, y: 40 }); },
     });
     expect(o.lines.some((l) => /stops at \(\d+\.\d, \d+\.\d\); 1 object\(s\) within 3 m of it: Door #7860bbbb \(wcid 5, type 0x0, door, door locked \(lever\), \d\.\d m/.test(l)), o.lines.join('\n')).toBe(true);
+  });
+});
+
+describe('the refusal trace reaches the stop point and is written once per leg end', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('lists an object at a stop point 78 m from the body (the scan is round the stop, not the body)', async () => {
+    const o = await walk({
+      wall: (x, y) => Math.hypot(x - 80, y - 100) < 1.5, walls: [], start: { x: 80, y: 20 }, goal: { x: 80, y: 160 }, stub: straightStub(true), maxTicks: 60,
+      setup: (host) => { host.add({ guid: 0x80001236, name: 'Far Stump', wcid: 7, itemType: 0x80, objectDescFlags: 0, x: 80.2, y: 98.7 }); },
+    });
+    const line = o.lines.find((l) => /geo leg of [\d.]+ m to \(\d+\.\d, \d+\.\d\) stops at \(\d+\.\d, \d+\.\d\); /.test(l));
+    expect(line, o.lines.join('\n')).toMatch(/1 object\(s\) within 3 m of it: Far Stump #80001236 \(wcid 7,/);
+    // The stop is more than DOOR_SCAN_M (40 m) from the body.
+    const stop = /stops at \((\d+\.\d), (\d+\.\d)\)/.exec(line!)!;
+    expect(Math.hypot(Number(stop[1]) - (OX + 80), Number(stop[2]) - (OY + 20))).toBeGreaterThan(60);
+  });
+
+  it('is written once for a leg end however often it is refused again', async () => {
+    // A router that ignores the disks: the same leg is refused on the plan and on both re-queries.
+    const o = await walk({ ...TREE, stub: straightStub(false) });
+    expect(o.queries.length).toBeGreaterThanOrEqual(3);
+    expect(o.lines.filter((l) => /walk: geo leg of [\d.]+ m to \(\d+\.\d, \d+\.\d\) stops at/.test(l))).toHaveLength(1);
   });
 });

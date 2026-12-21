@@ -12179,6 +12179,9 @@ export class AgentApi {
     let geoGaveUp: string | null = null;
     // Legs taken as reached on the probe's own word (see the leg repair), by their end (aimKey).
     const geoAccepts = new Map<string, number>();
+    // Leg ends whose refusal trace was written (once each per walk), and the accepted ends a stall already replanned once.
+    const geoRefusalLogged = new Set<string>();
+    const geoStallReplanned = new Set<string>();
     // The point the current leg heads for: the door to open, the next doorway (the floor under a
     // floor opening the route falls through), or the goal.
     const legAim = (): { x: number; y: number; z?: number; zTop?: number; drop?: number } | null => {
@@ -12352,12 +12355,15 @@ export class AgentApi {
     // What the client holds within GEO_REFUSAL_OBJECTS_M of a refused leg's stop point, for the trace: name, wcid, object type, door state, distance and collision reach.
     const objectsAt = (at: { x: number; y: number }): string => {
       const r = AgentApi.GEO_REFUSAL_OBJECTS_M;
-      const near = this.nearby(DOOR_SCAN_M, undefined, undefined, undefined, true)
+      const me0 = this.liveMe();
+      // Scanned round the stop point, however far from the body it is (nearby measures from the body).
+      const scan = Math.max(DOOR_SCAN_M, (me0 ? Math.hypot(at.x - me0.g.x, at.y - me0.g.y) : 0) + r);
+      const near = this.nearby(scan, undefined, undefined, undefined, true)
         .map((o) => ({ o, p: this.objectPoint(o) }))
         .filter((e): e is { o: AgentObject; p: { x: number; y: number; z: number } } => !!e.p && Math.hypot(e.p.x - at.x, e.p.y - at.y) <= r)
         .map((e) => ({ ...e, d: Math.hypot(e.p.x - at.x, e.p.y - at.y) }))
         .sort((a, b) => a.d - b.d);
-      if (!near.length) return `no object the client holds within ${r} m of it`;
+      if (!near.length) return `no object the walk can see within ${r} m of it`;
       const list = near.slice(0, AgentApi.GEO_REFUSAL_OBJECTS_MAX).map(({ o, d }) => {
         const h = this.host.object(o.guid);
         const reach = this.host.objectReach?.(o.guid);
@@ -12459,7 +12465,10 @@ export class AgentApi {
             return;
           }
         }
-        if (stop) this.trace(`walk: geo leg of ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) stops at (${stop.x.toFixed(1)}, ${stop.y.toFixed(1)}); ${objectsAt(stop)}`);
+        if (stop && !geoRefusalLogged.has(key)) {
+          geoRefusalLogged.add(key);
+          this.trace(`walk: geo leg of ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) stops at (${stop.x.toFixed(1)}, ${stop.y.toFixed(1)}); ${objectsAt(stop)}`);
+        }
         // A shut door the probe stops at (a server door the map data does not show, in an arch or a gate): opened as a player does, then the same leg walked on. Not a
         // disk and a new route round a door that opens, and not the grid ladder's minutes of searching for a way round it. A door only a lever opens is not looked for here
         // (runDoorAhead leaves it out): that leg is repaired below, the route asked round it.
@@ -14732,6 +14741,18 @@ export class AgentApi {
           if (again.length) {
             route = again; prev = null; noWay = false; directWide = false; farRoute = []; geoLive = false;
             planLegs(); best = Infinity; bestAt = now; stalls = Math.max(0, stalls - 1);
+            return null;
+          }
+        }
+        // A leg taken on the probe's word (the leg repair's acceptance) and the body stood still: the probe was wrong about this leg. Its accept count is spent
+        // and the walk plans once more, so the repair (a disk, the grid search) has its turn instead of the wall-by-a-hair dodge below ending in "stuck".
+        if (geoLive && geoDrive && !doorDetour && !follow) {
+          const k = aimKey(aim);
+          if ((geoAccepts.get(k) ?? 0) > 0 && !geoStallReplanned.has(k)) {
+            geoStallReplanned.add(k);
+            geoAccepts.set(k, AgentApi.GEO_ACCEPTS_MAX);
+            this.trace(`walk: the body stood still on the leg to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) that the probe said was open; planning it again with the repair`);
+            planLegs(); best = Infinity; bestAt = now;
             return null;
           }
         }
