@@ -18,7 +18,7 @@ import { existsSync } from 'node:fs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type CellGraph, doorstep, findRouteViaOutside, loadCellGraph, walkFeasible, walkStats, VIA_WALK_BUDGET } from '../packages/renderer/src/agent/cellPath.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
-import { PathSearch, planPath } from '../packages/renderer/src/agent/navPlanner.ts';
+import { type NavProbe, PathSearch, planPath } from '../packages/renderer/src/agent/navPlanner.ts';
 import { NO_PROGRESS_MS } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
@@ -71,7 +71,7 @@ describe.skipIf(!haveDats)('the mansion (landblock 0xB687): the way in from the 
   }, 120_000);
 
   describe('C: the two searches of the run, replayed with the doors closed', () => {
-    let probe: (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => { x: number; y: number; z: number } | null;
+    let probe: NavProbe;
     // The three server doors on the way (closed, unknown to the cell graph, present in the live probe): global metres.
     const doors = [[35011.8, 26023.8], [35011.8, 26035.2], [35004.4, 26035.6]];
     beforeAll(async () => {
