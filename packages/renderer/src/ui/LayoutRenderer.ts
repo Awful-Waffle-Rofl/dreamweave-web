@@ -27,7 +27,7 @@ import { applyRetailPaintOrder, applyOwnedObjectLayers } from './LayoutPaintOrde
 import { cursorCSS, setElementCursor } from './GlobalCursor.js';
 import { applyTextImageRendering, textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { vectorUiTextAvailable } from '../dreamweave/edition.js';
-import { artRenderingForUrl } from '../dreamweave/ui/art/artRendering.js';
+import { applyChromeRendering } from '../dreamweave/ui/art/artRendering.js';
 export { retailPaintOrder, applyRetailPaintOrder } from './LayoutPaintOrder.js';
 
 /**
@@ -2120,7 +2120,7 @@ export class LayoutRenderer {
     if (!url) return false;
     el.style.backgroundImage = `url(${url})`;
     el.style.backgroundSize = '100% 100%';
-    el.style.imageRendering = artRenderingForUrl(url);
+    applyChromeRendering(el, url);
     return true;
   }
 
@@ -2142,7 +2142,7 @@ export class LayoutRenderer {
         if (url) {
           el.style.backgroundImage = `url(${url})`;
           applyRetailImageBlit(el);
-          el.style.imageRendering = artRenderingForUrl(url);
+          applyChromeRendering(el, url);
           drewImage = true;
         }
       } else if (m.type === MediaType.Animation && m.frames && m.frames.length > 0) {
@@ -2154,7 +2154,7 @@ export class LayoutRenderer {
             applied = true;
             el.style.backgroundImage = `url(${url})`;
             applyRetailImageBlit(el);
-            el.style.imageRendering = artRenderingForUrl(url);
+            applyChromeRendering(el, url);
             drewImage = true;
           }
         }

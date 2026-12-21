@@ -15,6 +15,8 @@ import {
 } from '../packages/renderer/src/dreamweave/ui/art/artRendering.js';
 import { buildTexBgStyle } from '../packages/renderer/src/ui/GameUI.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { LayoutRenderer } from '../packages/renderer/src/ui/LayoutRenderer.js';
+import { MediaType } from '@ac/dat-parser/file-types/LayoutDesc.js';
 
 const PNG = 'data:image/png;base64,AAA';
 const JPEG = 'data:image/jpeg;base64,AAA';
@@ -103,11 +105,72 @@ describe('the art sites of a real GameUI', () => {
     slot.remove();
   });
 
+  it('the radar coord text canvas stays a literal pixelated with its texture loaded, in both editions', () => {
+    ui.uiTextures.set(0x06004cc0, PNG);
+    for (const e of [DW, { edition: 'webac', features: { automation: true } } as never]) {
+      setEdition(e);
+      ui.buildDiscRadar();
+      expect(ui.coordCanvas.id).toBe('radar-coord');
+      expect(ui.coordCanvas.style.backgroundImage).toContain(PNG);   // the texture really reached it
+      expect(ui.coordCanvas.style.imageRendering).toBe('pixelated');
+    }
+    setEdition(DW);
+  });
+
   it('no element of the whole HUD has a literal pixelated except a bitmap-text canvas', () => {
     for (const e of arts(fx.container)) {
       if (e.style.imageRendering !== 'pixelated') continue;
       expect(e.tagName).toBe('CANVAS');
     }
+  });
+});
+
+describe('LayoutRenderer chrome', () => {
+  const media = [{ type: MediaType.Image, file: 0x06001234 }] as never;
+  const make = (url: string) =>
+    new LayoutRenderer({} as never, { getTextureDataURL: () => url, getTextureDataURLWithAlpha: () => url } as never);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const apply = (lr: any, el: HTMLElement) => lr.applyMediaToElement(el, media, 1);
+
+  it('a chrome element carries ART_CHROME, a JPEG one carries nothing', () => {
+    const a = document.createElement('div');
+    apply(make(PNG), a);
+    expect(a.style.imageRendering).toBe(ART_CHROME);
+    const b = document.createElement('div');
+    apply(make(JPEG), b);
+    expect(b.style.imageRendering).toBe('');
+  });
+
+  it('a stretched scrollbar texture carries ART_CHROME', () => {
+    const el = document.createElement('div');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (make(PNG) as any).applyStretchedTexture(el, 0x06001234);
+    expect(el.style.imageRendering).toBe(ART_CHROME);
+  });
+
+  it('with the variable unset, chrome computes to the parent value (inherit), not auto', () => {
+    const parent = document.createElement('div');
+    parent.style.imageRendering = 'pixelated';
+    const el = document.createElement('div');
+    parent.appendChild(el);
+    document.body.appendChild(parent);
+    try {
+      apply(make(PNG), el);
+      expect(el.style.imageRendering).toContain(', inherit)');
+      expect(el.style.imageRendering).not.toContain('auto');
+      expect(rootVar()).toBe('');
+      expect(getComputedStyle(el).imageRendering).not.toBe('auto');
+    } finally { parent.remove(); }
+  });
+
+  it('a replayed apply does not clobber an element GameUI stamped ART_PIXEL', () => {
+    const lr = make(PNG);
+    const el = document.createElement('div');
+    el.style.imageRendering = ART_PIXEL;
+    apply(lr, el);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (lr as any).applyMediaNow(el, media);   // what replayMissedMedia re-runs
+    expect(el.style.imageRendering).toBe(ART_PIXEL);
   });
 });
 
@@ -126,12 +189,13 @@ describe('the page install', () => {
 
   it('upstream: nothing writes --dw-art-ir, whatever the ratio', () => {
     setEdition({ edition: 'webac', features: { automation: true } } as never);
+    const had = window.devicePixelRatio;
     Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
     try {
       const off = installPageArtPolicy();
       expect(rootVar()).toBe('');
       expect(document.documentElement.getAttribute('style') ?? '').not.toContain(ART_VAR);
       off();
-    } finally { Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true }); }
+    } finally { Object.defineProperty(window, 'devicePixelRatio', { value: had, configurable: true }); }
   });
 });

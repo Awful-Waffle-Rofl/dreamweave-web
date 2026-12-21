@@ -12999,10 +12999,13 @@ export class GameUI {
     this.coordCanvas.height = 18;
     Object.assign(this.coordCanvas.style, {
       position: 'absolute', left: '0px', top: '120px',
-      imageRendering: 'pixelated', width: '120px', height: '18px',
+      width: '120px', height: '18px',
       ...(this.uiTextures.has(0x06004cc0)
         ? this.texBgStyle(0x06004cc0, '')
         : { background: 'rgba(0,0,0,0.41)' }),
+      // After the spread: buildTexBgStyle carries an image-rendering key, and this is a bitmap-text canvas (its
+      // consumer wants a literal `pixelated`, the text setting's data-dw-pix machinery checks for exactly that).
+      imageRendering: 'pixelated',
       backgroundSize: '120px 18px',
     });
     radarContainer.appendChild(this.coordCanvas);
