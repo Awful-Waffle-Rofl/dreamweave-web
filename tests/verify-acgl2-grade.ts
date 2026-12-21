@@ -168,7 +168,7 @@ describe('the grade stage on the instance\'s real post chain', () => {
   it('built in after the identity stage, off by default: the chain is not active and nothing is allocated', () => {
     const { fake, a, base, done } = make();
     try {
-      expect(a.post.stageIds()).toEqual(['identity', GRADE_STAGE_ID]);
+      expect(a.post.stageIds()).toEqual(['identity', 'godRays', GRADE_STAGE_ID]); // W4 registers the god rays (order 900) between them
       expect(a.post.grade).toBe(false);
       expect(a.post.active()).toBe(false);
       expect(fake.created('framebuffer').length).toBe(base.fb);

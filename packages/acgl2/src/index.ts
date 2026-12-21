@@ -38,6 +38,7 @@ import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
 import { PostChain } from './post/PostChain.js';
 import { createGradeStage } from './post/GradeStage.js';
+import { createGodRaysStage } from './post/GodRaysStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { SKY_PROBE_HAZE, SKY_PROBE_WATER, SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
@@ -60,6 +61,7 @@ export * from './post/PostStage.js';
 export * from './post/PostChain.js';
 export * from './post/IdentityStage.js';
 export * from './post/GradeStage.js';
+export * from './post/GodRaysStage.js';
 export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './shaders/grade.js';
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
@@ -592,6 +594,7 @@ export class Acgl2 {
     this.gl = gl;
     this.post = new PostChain(gl);
     this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGodRaysStage(() => this.post.godRays)); // W4: the god rays, on while the host's `post.godRays.strength` is above 0
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);

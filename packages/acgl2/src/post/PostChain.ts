@@ -23,6 +23,7 @@
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { POST_COPY_DEPTH_FRAGMENT, POST_COPY_FRAGMENT, compilePostProgram } from './shaders.js';
 import { createIdentityStage } from './IdentityStage.js';
+import { createGodRaysInput, type GodRaysInput } from './GodRaysStage.js';
 
 /** Frames with no enabled stage before the chain frees its targets (about 2 s at 60 fps). */
 export const POST_IDLE_FRAMES = 120;
@@ -119,7 +120,12 @@ export class PostChain implements PostFrameApi {
   grade = false;
   /** The vivid grade's six parameters (W1, vividGrade) the grade STAGE uploads while it draws (the inline grade gets them from FrameInput.gradeParams); null = the plain grade. The host copies them in every frame with `grade`. */
   gradeParams: ArrayLike<number> | null = null;
-  /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
+  /**
+   * The god rays (W4): where the sun is on the screen and how strongly the shafts show this frame; the host rewrites it before `active()` (dreamweave/acgl2/install.ts hands it the god rays record, packages/world-geom/src/records/godRays.ts).
+   * The `Acgl2` instance registers the built-in god rays stage (GodRaysStage.ts) with `enabled: () => post.godRays.strength > 0`; a bare `PostChain` has no such stage and ignores it.
+   */
+  godRays: Readonly<GodRaysInput> = createGodRaysInput();
+  /** The grade is on and no other enabled stage needs it run on the finished HDR picture, so the programs apply it inline and the grade stage is left out of the chain (set by `active()`; read by the frame). With no other stage the chain stays off; with a non-HDR one (the god rays) the world still draws into the chain's scene target, with the grade twins bound. */
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */
   inlineAllowed = true;
@@ -155,7 +161,7 @@ export class PostChain implements PostFrameApi {
   constructor(private readonly gl: WebGL2RenderingContext, opts: PostChainOptions = {}) {
     this.log = opts.log ?? ((m) => console.warn(m));
     this.idleFrames = opts.idleFrames ?? POST_IDLE_FRAMES;
-    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, depth: null, hdr: false, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
+    this.ctx = { gl, width: 0, height: 0, color: null as unknown as WebGLTexture, depth: null, hdr: false, target: null, drawFullscreen: () => { gl.drawArrays(gl.TRIANGLES, 0, 3); } };
     // The built-in identity stage: on only under the `identity` debug mode (tests, the smoke, the cost measurement).
     this.register(createIdentityStage(() => this.debug === 'identity'));
   }
@@ -197,9 +203,26 @@ export class PostChain implements PostFrameApi {
       if (s.hdr === true) hdr = true;
       if (s.needsDepth === true) depth = true;
     }
-    // The grade alone (no other stage, no diagnostics mode) needs no scene target: every scene program grades its own colour (Frame.grade). The stage stays registered for the frames that also have another stage.
-    this.inlineGrade = n === 1 && en[0].inlineable === true && this.debug === 'none' && this.inlineAllowed;
-    if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
+    // The inline grade (every scene program grades its own colour, Frame.grade) stands in for the grade STAGE whenever nothing else on the chain needs the grade to run on the finished, blended, HDR picture:
+    // the grade is the only inlineable stage enabled, no other enabled stage declares `hdr`, no diagnostics mode is on, and the twins have not failed. Alone it is the whole chain (no scene target, the
+    // canvas frame); with another stage (the god rays, W4) the world still draws into the chain's scene target, but with the twins bound, so the picture the other stages see is byte for byte the inline-graded canvas
+    // frame (grading each fragment and then blending is not the same picture as blending and then grading once: the sky's layers differ by several of 255) and they work on it in display space. A stage that
+    // declares `hdr` wants the raw float picture, so the grade stays a stage of the chain (graded last, on the blended result).
+    this.inlineGrade = false;
+    if (this.debug === 'none' && this.inlineAllowed) {
+      let at = -1, ok = true;
+      for (let i = 0; i < n; i++) {
+        if (en[i].inlineable === true) { if (at >= 0) ok = false; at = i; } else if (en[i].hdr === true) ok = false;
+      }
+      if (at >= 0 && ok) {
+        this.inlineGrade = true;
+        for (let i = at; i < n - 1; i++) en[i] = en[i + 1];
+        en[n - 1] = null as unknown as PostStage;
+        n--;
+        hdr = false; depth = false;
+        for (let i = 0; i < n; i++) { if (en[i].needsDepth === true) depth = true; }
+      }
+    }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
     const on = n > 0 || this.debug === 'target' || this.debug === 'identity' || this.debug === 'depth';
@@ -252,7 +275,9 @@ export class PostChain implements PostFrameApi {
     const withDepth = this.keepDepth && g.depthTex !== null;
     const direct = nEn > 0 && en[nEn - 1].direct === true && !withDepth;
     for (let i = 0; i < nEn; i++) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, direct && i === nEn - 1 ? null : curIsA ? g.fbB : g.fbA);
+      const out = direct && i === nEn - 1 ? null : curIsA ? g.fbB : g.fbA;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, out);
+      c.target = out;
       gl.viewport(0, 0, w, h);
       gl.disable(gl.SCISSOR_TEST); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.colorMask(true, true, true, true); // a stage may leave its own state behind
       c.color = cur;
@@ -283,7 +308,7 @@ export class PostChain implements PostFrameApi {
     if (withDepth) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null); gl.depthFunc(gl.LESS); }
     gl.bindVertexArray(null);
     gl.depthMask(true);
-    c.color = null as unknown as WebGLTexture; c.depth = null;
+    c.color = null as unknown as WebGLTexture; c.depth = null; c.target = null;
     this.frames++;
     this.lastPasses = passes;
   }
