@@ -476,7 +476,7 @@ describe('travel: one path owner', () => {
       const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (eastOpen && host.me.x < 83 ? 'no nearer the goal (host watch)' : null) });
       run(api, host, 30_000);
       const r = await p;
-      expect(log.mock.calls.some((c) => /won't open by hand \(a lever or switch opens it\); routing round it/.test(String(c[0]))), 'the lever door was met and routed round (the path under test ran)').toBe(true);
+      expect(log.mock.calls.some((c) => /walk route: routing round Door #70145013: shut and won't open by hand .* another doorway route exists/.test(String(c[0]))), 'the lever door was left out of the route (the path under test ran)').toBe(true);
       expect(host.sent, 'the walk went through the east doorway').toContain('use 8000004a');
       expect(r.ok).toBe(false);
       expect(r.message, 'the stop was the host\'s giveUp, past the east doorway').toMatch(/^stopped [\d.]+ m short: no nearer the goal \(host watch\)/);
