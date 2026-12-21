@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
+import { chooseMode, leaseArgs, leaseReadyJob, onPath, parseCliArgs, parseExportLine, settingsFromLease } from '../tools/lib/test-play.ts';
 import { DEFAULT_BRIDGE, IDENTITY_PATH, probeServer, DEFAULT_PORT, maskedUrl, openCommand, planDat, playUrl, redactPassword, resolveSettings, viteArgs, viteEnv } from '../tools/lib/test-play.ts';
 import { resolveUrlLogin } from '@ac/renderer/launcher/urlLogin.js';
 import { urlOverridesEnabled } from '@ac/renderer/config/urlOverrides.js';
@@ -166,5 +167,86 @@ describe('settings details', () => {
   it('a relative datDir is resolved before it is linked', () => {
     expect(resolveSettings({ account: 'a', password: PW, datDir: 'rel/ac' }, {}).datDir).toBe(resolve('rel/ac'));
     expect(resolveSettings({ account: 'a', password: PW, datDir: '/abs/ac' }, {}).datDir).toBe('/abs/ac');
+  });
+});
+
+describe('pool mode: the lease output', () => {
+  it('parses export lines, single-quoted, with an embedded quote written as quote-backslash-quote-quote', () => {
+    expect(parseExportLine("export AC_ACCOUNT='simb04'")).toEqual(['AC_ACCOUNT', 'simb04']);
+    expect(parseExportLine("export AC_X='it'\\''s a=b & c'")).toEqual(['AC_X', "it's a=b & c"]);
+    expect(parseExportLine("export AC_EMPTY=''")).toEqual(['AC_EMPTY', '']);
+    expect(parseExportLine("export AC_BRIDGE='ws://127.0.0.1:9090'")).toEqual(['AC_BRIDGE', 'ws://127.0.0.1:9090']);
+  });
+
+  it('other lines are not exports', () => {
+    expect(parseExportLine('# sim lease job1 ready')).toBeNull();
+    expect(parseExportLine('AC_ACCOUNT=x')).toBeNull();
+    expect(parseExportLine("export 1BAD='x'")).toBeNull();
+    expect(parseExportLine("export AC_OPEN='unterminated")).toBeNull();
+    expect(parseExportLine('')).toBeNull();
+  });
+
+  it('finds the ready line and its job id', () => {
+    expect(leaseReadyJob('# sim lease 20261221163105-b6c83c ready')).toBe('20261221163105-b6c83c');
+    expect(leaseReadyJob('# sim lease j ready (renewing)')).toBe('j');
+    expect(leaseReadyJob('# sim lease j queued')).toBeNull();
+    expect(leaseReadyJob("export AC_ACCOUNT='x'")).toBeNull();
+  });
+
+  it('settingsFromLease takes account, password, bridge and the dat folder; no character unless given', () => {
+    const vars = { AC_ACCOUNT: 'simb04', AC_PASSWORD: PW, AC_BRIDGE: 'ws://127.0.0.1:9090', AC_DW_FILES_DIR: '/mnt/c/ACE/Dats', SIM_JOB: 'j' };
+    expect(settingsFromLease(vars, null, 3000)).toEqual({ account: 'simb04', password: PW, character: null, bridge: 'ws://127.0.0.1:9090', datDir: '/mnt/c/ACE/Dats', port: 3000 });
+    expect(settingsFromLease(vars, 'Some Char', 3001).character).toBe('Some Char');
+  });
+
+  it('a lease without an account or password is refused, without echoing a value', () => {
+    let msg = '';
+    try { settingsFromLease({ AC_ACCOUNT: 'simb04' }, null, 3000); } catch (e) { msg = (e as Error).message; }
+    expect(msg).toMatch(/AC_PASSWORD/);
+    expect(() => settingsFromLease({}, null, 3000)).toThrow();
+  });
+
+  it('missing bridge or dat folder fall back (default bridge, no datDir)', () => {
+    const s = settingsFromLease({ AC_ACCOUNT: 'a', AC_PASSWORD: PW }, null, 3000);
+    expect(s.bridge).toBe(DEFAULT_BRIDGE);
+    expect(s.datDir).toBeNull();
+  });
+
+  it('the lease asks for an attended batch lease with no page, labelled test-play, and pins an account only when asked', () => {
+    const a = leaseArgs(null);
+    expect(a.slice(0, 1)).toEqual(['lease']);
+    expect(a).toEqual(expect.arrayContaining(['--class', 'batch', '--source', 'none', '--no-page', '--priority', 'attended', '--label', 'test-play']));
+    expect(a).not.toContain('--account');
+    expect(leaseArgs('simb02').slice(-2)).toEqual(['--account', 'simb02']);
+  });
+});
+
+describe('pool mode: choosing it', () => {
+  it('--pool always pools, even with a settings file', () => {
+    expect(chooseMode({ pool: true, settingsFileExists: true, simOnPath: false })).toBe('pool');
+  });
+  it('an explicit settings file wins over sim on PATH', () => {
+    expect(chooseMode({ pool: false, settingsFileExists: true, simOnPath: true })).toBe('file');
+  });
+  it('no settings file: pool when sim is on PATH, else the file path (which reports the missing settings)', () => {
+    expect(chooseMode({ pool: false, settingsFileExists: false, simOnPath: true })).toBe('pool');
+    expect(chooseMode({ pool: false, settingsFileExists: false, simOnPath: false })).toBe('file');
+  });
+  it('--account implies --pool', () => {
+    expect(parseCliArgs(['--account', 'simb04']).pool).toBe(true);
+    expect(parseCliArgs(['--account=simb04'])).toMatchObject({ account: 'simb04', pool: true });
+  });
+  it('parses the flags, and refuses a missing or odd value', () => {
+    expect(parseCliArgs(['--print', '--pool', '--character', 'Some Char'])).toEqual({ print: true, pool: true, account: null, character: 'Some Char' });
+    expect(parseCliArgs([])).toEqual({ print: false, pool: false, account: null, character: null });
+    expect(() => parseCliArgs(['--account'])).toThrow(/needs a value/);
+    expect(() => parseCliArgs(['--character', '--pool'])).toThrow(/needs a value/);
+    expect(() => parseCliArgs(['--account', 'a b; rm'])).toThrow(/pool account name/);
+  });
+  it('finds sim on PATH', () => {
+    const has = (p: string) => p === '/usr/local/bin/sim';
+    expect(onPath('sim', '/bin:/usr/local/bin', has)).toBe(true);
+    expect(onPath('sim', '/bin', has)).toBe(false);
+    expect(onPath('sim', undefined, has)).toBe(false);
   });
 });

@@ -171,3 +171,85 @@ export function planDat(datDir: string | null, probe: DatProbe): DatPlan {
 
 /** Where the dev server's log goes when this tool starts it: outside the tree, nothing tracked. */
 export function viteLogPath(tmp: string, port: number): string { return join(tmp, `test-play-vite-${port}.log`); }
+
+// ── Pool mode: the login comes from a `sim lease` of the shared test-account pool ───────────────────────────────────
+
+export interface CliArgs { print: boolean; pool: boolean; account: string | null; character: string | null }
+
+const ACCOUNT_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** `--print`, `--pool`, `--account <name>`, `--character <name>` (also `--flag=value`). Throws on a missing or odd value. */
+export function parseCliArgs(argv: readonly string[]): CliArgs {
+  const out: CliArgs = { print: false, pool: false, account: null, character: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const eq = a.indexOf('=');
+    const flag = a.startsWith('--') && eq > 0 ? a.slice(0, eq) : a;
+    const value = (): string => {
+      const v = eq > 0 && a.startsWith('--') ? a.slice(eq + 1) : argv[++i];
+      if (v === undefined || !v.trim() || v.startsWith('--')) throw new Error(`test-play: ${flag} needs a value`);
+      return v.trim();
+    };
+    if (a === '--print') out.print = true;
+    else if (a === '--pool') out.pool = true;
+    else if (flag === '--account') { out.account = value(); if (!ACCOUNT_NAME.test(out.account)) throw new Error('test-play: --account must be a pool account name such as simb04'); }
+    else if (flag === '--character') out.character = value();
+  }
+  if (out.account) out.pool = true;
+  return out;
+}
+
+export type Mode = 'pool' | 'file';
+
+/** `--pool` always pools; otherwise an existing settings file wins; with no file, pool when `sim` is on PATH. */
+export function chooseMode(a: { pool: boolean; settingsFileExists: boolean; simOnPath: boolean }): Mode {
+  if (a.pool) return 'pool';
+  if (a.settingsFileExists) return 'file';
+  return a.simOnPath ? 'pool' : 'file';
+}
+
+/** Is an executable `name` in one of the PATH directories (`exists` is the file check)? */
+export function onPath(name: string, pathEnv: string | undefined, exists: (p: string) => boolean, sep = ':'): boolean {
+  return (pathEnv ?? '').split(sep).filter(Boolean).some((d) => exists(join(d, name)));
+}
+
+/** The `sim lease` argv for the owner's attended test session (optionally pinning one pool account). */
+export function leaseArgs(account: string | null): string[] {
+  return ['lease', '--class', 'batch', '--budget', '3h', '--source', 'none', '--no-page', '--machine', 'main', '--priority', 'attended', '--label', 'test-play', ...(account ? ['--account', account] : [])];
+}
+
+/** One `export K='V'` line (V single-quoted, an embedded quote written `'\''`), or null for any other line. */
+export function parseExportLine(line: string): [string, string] | null {
+  const m = /^export ([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line.trim());
+  if (!m) return null;
+  const rest = m[2];
+  let val = '';
+  let i = 0;
+  while (i < rest.length) {
+    if (rest[i] === "'") {
+      const close = rest.indexOf("'", i + 1);
+      if (close < 0) return null;
+      val += rest.slice(i + 1, close);
+      i = close + 1;
+    } else if (rest[i] === '\\' && rest[i + 1] === "'") { val += "'"; i += 2; }
+    else if (rest[i] === '\\' && i + 1 < rest.length) { val += rest[i + 1]; i += 2; }
+    else { val += rest[i]; i++; }
+  }
+  return [m[1], val];
+}
+
+/** The `# sim lease <job> ready` line: the job id, or null. */
+export function leaseReadyJob(line: string): string | null {
+  return /^# sim lease (\S+) ready\b/.exec(line.trim())?.[1] ?? null;
+}
+
+/**
+ * Settings from a lease's variables: AC_ACCOUNT, AC_PASSWORD, AC_BRIDGE and AC_DW_FILES_DIR (as `datDir`). The pool has no
+ * character names, so `character` is the caller's (null = the client enters the last-used or first one). Never names a value in an error.
+ */
+export function settingsFromLease(vars: Readonly<Record<string, string>>, character: string | null, port: number): TestPlaySettings {
+  const account = vars.AC_ACCOUNT?.trim();
+  const password = vars.AC_PASSWORD;
+  if (!account || !password) throw new Error('test-play: the lease granted no AC_ACCOUNT / AC_PASSWORD (does the sim config give this account a password?)');
+  return { account, password, character, bridge: vars.AC_BRIDGE?.trim() || DEFAULT_BRIDGE, datDir: vars.AC_DW_FILES_DIR?.trim() || null, port };
+}

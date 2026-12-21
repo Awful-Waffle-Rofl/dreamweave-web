@@ -100,10 +100,26 @@ npm test                                      # the test suite
 One command lands a known character in the world on your own dev server: no game-folder
 picking, login form or character select.
 
-One-time setup:
+**Zero setup (the default, where `sim` is on PATH):** no file to edit. The command takes a login
+from the shared test-account pool with a `sim lease`, so it never collides with sim jobs using the
+same account:
 
 ```bash
 npm install
+npm run test-play                                   # leases a pool account, starts the dev server, opens your browser
+npm run test-play -- --pool --account simb04        # pin one pool account
+npm run test-play -- --character "Some Name"        # pool accounts have no character names: without this the client enters the last-used or first character
+```
+
+In pool mode the command stays in the foreground holding the lease (it prints the account and the sim
+job id). Ctrl-C releases the account; if the lease process dies, the command warns that the account
+is no longer held. The account, password, bridge and dat folder all come from the lease. It needs the
+sim manager running (exit 69 otherwise).
+
+**Override: your own login.** `.test-login.json` wins over the pool unless you pass `--pool`
+(an account in `TEST_PLAY_ACCOUNT` counts as the same override):
+
+```bash
 cp .test-login.example.json .test-login.json   # gitignored; fill in account, password, character, bridge, datDir
 ```
 
@@ -116,7 +132,7 @@ cp .test-login.example.json .test-login.json   # gitignored; fill in account, pa
 Every time:
 
 ```bash
-npm run test-play              # starts the dev server if it is not up, prints the URL, opens your browser
+npm run test-play              # pool lease (or your .test-login.json); starts the dev server if it is not up, prints the URL, opens your browser
 npm run test-play -- --print   # same, without opening the browser
 ```
 
