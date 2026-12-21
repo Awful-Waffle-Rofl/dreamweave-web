@@ -27,13 +27,14 @@ export async function main(argv: string[]): Promise<number> {
   const report: Record<string, unknown> = {};
   return deps.runLive(async () => {
     let exit = 0;
+    const save = (): void => { writeFileSync(join(dir, 'shots.json'), JSON.stringify(report, null, 2)); };
     for (const name of scenes) {
       const scenario = { ...deps.loadScenario(name), cameraDistance: boom };
       const session = await deps.openSession(scenario);
       const page = session.page;
       try {
         const went = await deps.goto(page, scenario);
-        if (!went.arrived) { log(`[ring] ${name}: ${gotoFailureText(went)}`); return 3; }
+        if (!went.arrived) { log(`[ring] ${name}: ${gotoFailureText(went)}`); save(); return 3; }
         await page.waitForTimeout(settleMs);
         const row: Record<string, unknown> = {};
         for (const on of [true, false]) {
@@ -51,7 +52,7 @@ export async function main(argv: string[]): Promise<number> {
         try { await session.close(); } finally { await deps.closeOwnPages(); }
       }
     }
-    writeFileSync(join(dir, 'shots.json'), JSON.stringify(report, null, 2));
+    save();
     return exit;
   });
 }

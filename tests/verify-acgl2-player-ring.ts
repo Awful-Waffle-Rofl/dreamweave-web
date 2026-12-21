@@ -14,6 +14,7 @@ import {
 import { BLEND_ADDITIVE, MarkerRecord } from '../packages/world-geom/src/records/markers.ts';
 import { contactHeightFade } from '../packages/world-geom/src/records/contactShadow.ts';
 import { ObjectRecord } from '../packages/world-geom/src/records/objectRecord.ts';
+import { MarkerAdopter, type MarkerItemShape, type MarkerTarget } from '../packages/renderer/src/dreamweave/acgl2/markerAdopter.ts';
 import { createGfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 
@@ -147,6 +148,24 @@ describe('the ground', () => {
   });
 });
 
+describe('a reused lookup on a hill (review F2)', () => {
+  const hill = (x: number, z: number): number => 5 + 0.7 * (x - 10) + 0.25 * (z - 20);
+  it('moved 0.1 m uphill within QUERY_EPS: the lookup is reused and the ring still sits on the terrain under the player, not the old point', () => {
+    const r = rig(); r.state.ground = hill; frameOf(r);
+    expect(r.host.lookups).toBe(1);
+    r.self.pos[0] += 0.1; r.self.pos[1] = hill(r.self.pos[0], r.self.pos[2]); frameOf(r);
+    expect(r.host.lookups).toBe(0); expect(r.host.reused).toBe(1);
+    expect(r.rec.items[1].y).toBeCloseTo(hill(10.1, 20) + GROUND_LIFT, 6); // 5.07 + 0.04; the old ground would give 5.04
+    expect(r.rec.items[0].y).toBeCloseTo(hill(10.1, 20) + GROUND_LIFT, 6);
+  });
+  it('the height fade is measured from the terrain under the player: standing on it is full strength after a reused lookup', () => {
+    const r = rig(); r.state.ground = hill; frameOf(r);
+    r.self.pos[0] += 0.14; r.self.pos[1] = hill(r.self.pos[0], r.self.pos[2]); frameOf(r);
+    expect(r.host.reused).toBe(1);
+    expect(r.rec.items[1].r).toBeCloseTo(RING_TINT[0], 12);
+  });
+});
+
 describe('airborne', () => {
   it('fades with height above the ground, the same fade the contact shadow uses; gone at 2.5 m', () => {
     const r = rig();
@@ -205,5 +224,72 @@ describe('the real env hands the host the host marker record', () => {
     const rec = new MarkerRecord();
     expect(createGfxWorldEnv({ ...(base as object), markerRecord: () => rec } as never).markerRecord?.()).toBe(rec);
     expect(createGfxWorldEnv(base).markerRecord).toBeUndefined();
+  });
+});
+
+// The real caller path: the installed hook, the effect switch, the record cleared by its owner each frame, and the real adopter copying into a target (review F1, F3).
+describe('the installed hook through the real MarkerAdopter', () => {
+  interface Hook { id: string; before: (ctx: unknown) => void; after?: () => void }
+  function fakeTarget(): MarkerTarget & { meshes: Set<number>; removed: number; defines: number; queued: number } {
+    const t = {
+      active: false, meshes: new Set<number>(), removed: 0, defines: 0, queued: 0,
+      defineMesh(id: number): boolean { t.meshes.add(id); t.defines++; return true; },
+      removeMesh(id: number): boolean { t.removed++; return t.meshes.delete(id); },
+      defineTexture(): boolean { return true; }, removeTexture(): boolean { return true; },
+      begin(): void { t.queued = 0; },
+      next(): MarkerItemShape { t.queued++; return {} as MarkerItemShape; },
+    };
+    return t as never;
+  }
+  function setup() {
+    const r = rig();
+    const hooks: Hook[] = [];
+    let info: (() => unknown) | null = null;
+    installPlayerRing({ pipeline: { addFrameHook: (h: Hook) => { hooks.push(h); return () => {}; } }, debugInfo: (_n: string, f: () => unknown) => { info = f; } } as never);
+    expect(hooks).toHaveLength(1); expect(hooks[0].id).toBe('playerRing');
+    const adopter = new MarkerAdopter(r.rec);
+    const target = fakeTarget();
+    const run = (on: boolean): number => {
+      r.rec.begin(); // the frame loop's own clear
+      hooks[0].before({ effects: { ...NO_EFFECTS, playerRing: on }, env: r.env });
+      hooks[0].after?.();
+      return adopter.frame(target);
+    };
+    return { r, run, target, adopter, info: () => info!() as { on: boolean; written: number } };
+  }
+  it('on, off, on: the target gets 2, 0, 2 items, no ground query on the off frame, and a repeated on frame is 2 again (not 4)', () => {
+    const { r, run, target, info } = setup();
+    expect(run(true)).toBe(2); expect(target.queued).toBe(2);
+    expect(info().on).toBe(true); expect(info().written).toBe(2);
+    expect(run(true)).toBe(2); expect(run(true)).toBe(2);
+    const q = r.calls.length;
+    expect(run(false)).toBe(0); expect(target.queued).toBe(0);
+    expect(r.calls.length).toBe(q); // no ground query with the key off
+    expect(info().on).toBe(false); expect(info().written).toBe(0);
+    expect(run(false)).toBe(0);
+    expect(run(true)).toBe(2);
+  });
+  it('the effect the hook reads is playerRing: another key on does nothing', () => {
+    const { r, adopter, target } = setup();
+    const hooks: Hook[] = [];
+    installPlayerRing({ pipeline: { addFrameHook: (h: Hook) => { hooks.push(h); return () => {}; } }, debugInfo: () => {} } as never);
+    r.rec.begin();
+    hooks[0].before({ effects: { ...NO_EFFECTS, shadows: true, hemi: true }, env: r.env });
+    expect(adopter.frame(target)).toBe(0);
+  });
+  it('the meshes are defined once, again only after a slope change, and removed from the target when the key goes off', () => {
+    const { r, run, target } = setup();
+    run(true); run(true); run(true);
+    expect(target.meshes.size).toBe(2);
+    expect(target.defines).toBe(2); // each mesh copied once (the first tilt happened before the first copy)
+    r.state.ground = (x, z) => 5 + 0.5 * (x - 10) + 0.25 * (z - 20); r.self.pos[0] += 1; run(true);
+    expect(target.defines).toBe(4); // a slope change re-copies both
+    run(false);
+    expect(r.rec.meshDefs.length).toBe(0);
+    expect(target.meshes.size).toBe(0);
+    expect(target.removed).toBe(2);
+    run(false); expect(target.removed).toBe(2); // once
+    r.state.ground = () => 5; run(true);
+    expect(target.meshes.size).toBe(2); // and they come back
   });
 });

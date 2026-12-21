@@ -12,14 +12,14 @@
  * vertex heights (the marker item has a yaw, no tilt), only when the slope changed.
  * FADE: with height above the ground (`contactHeightFade`, the same fade the contact shadow uses): a jumper's ring thins out and is gone at the top.
  *
- * Writes nothing when off: no item, no mesh. The items go into the marker record AFTER the frame's other overlays (this runs in the frame hook, which is after `markerRecord.begin()`).
+ * Writes nothing when off: no item, and the meshes are removed from the record on the frame the key goes off (none are defined before it was first on). The items go into the marker record AFTER the frame's other overlays (this runs in the frame hook, which is after `markerRecord.begin()`).
  */
 import type { GfxEffects } from '../gfx/contract.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import type { GfxWorldEnv } from '../gfx/env.js';
 import { BLEND_ADDITIVE, CULL_NONE, SHADE_COLOR, type MarkerRecord } from '@ac/world-geom/records/markers.js';
-import { contactHeightFade } from '@ac/world-geom/records/contactShadow.js';
+import { CONTACT_FADE_HEIGHT_FULL, contactHeightFade } from '@ac/world-geom/records/contactShadow.js';
 import { pinPoolGeometry, pinRingGeometry } from '../pins/PinBeamOverlay.js';
 
 /** Ring radius (metres; the band is its outer 15%) and pool radius. */
@@ -64,8 +64,8 @@ export class PlayerRingHost {
   private record: MarkerRecord | null = null;
   private ringId = 0;
   private poolId = 0;
-  private slopeX = NaN;
-  private slopeZ = NaN;
+  /** The slope the meshes are laid at (x, z gradient; NaN = none yet). Typed storage: a double field would box on every store. */
+  private readonly laid = new Float64Array([NaN, NaN]);
   private readonly g: Ground = { x: 0, y: 0, z: 0, ground: 0, gx: 0, gz: 0, indoor: false, has: false };
   /** What the last frame did (debug): items written, ground lookups made, lookups reused, mesh uploads asked. */
   written = 0;
@@ -80,7 +80,7 @@ export class PlayerRingHost {
   write(on: boolean, env: PlayerRingEnv): void {
     this.written = 0; this.lookups = 0; this.reused = 0; this.touches = 0;
     this.on = on;
-    if (!on) return;
+    if (!on) { this.release(); return; }
     const rec = env.markerRecord?.() ?? null;
     if (!rec) return;
     const self = env.selfShadowSubject?.() ?? null;
@@ -95,11 +95,15 @@ export class PlayerRingHost {
     }
     const g = this.groundAt(env, px, py, pz, r.cellId !== 0);
     if (g === null) return; // outdoors with the terrain not loaded under the player: no ring rather than a floating one
-    const fade = contactHeightFade(py - g.ground);
+    // A cached lookup is the plane at its own x, z: evaluate it at the player's (indoors the slope is 0, so this is the floor).
+    const groundNow = g.ground + g.gx * (px - g.x) + g.gz * (pz - g.z);
+    // On the ground (the usual frame) there is no call: a double passed to a function that is not inlined is boxed, an allocation per frame.
+    const h = py - groundNow;
+    const fade = h > CONTACT_FADE_HEIGHT_FULL ? contactHeightFade(h) : 1;
     if (!(fade > 0)) return;
     this.define(rec);
     this.tilt(rec, g.gx, g.gz);
-    const y = g.ground + GROUND_LIFT;
+    const y = groundNow + GROUND_LIFT;
     const pool = rec.next();
     pool.mesh = this.poolId; pool.x = px; pool.y = y; pool.z = pz;
     pool.sx = pool.sy = pool.sz = POOL_RADIUS_M;
@@ -116,17 +120,23 @@ export class PlayerRingHost {
   }
 
   /** The slope the meshes are laid at now (gradient along x and z; NaN before the first tilt). */
-  slope(): [number, number] { return [this.slopeX, this.slopeZ]; }
+  slope(): [number, number] { return [this.laid[0], this.laid[1]]; }
 
-  /** The frame's end: nothing to release (the items live in the record, which its owner clears). Kept so the hook has the same shape as the others. */
-  endFrame(): void { /* the marker record is cleared by its owner */ }
+  /** The key went off: take the two meshes out of the record (the items live in the record, which its owner clears every frame). */
+  private release(): void {
+    const rec = this.record;
+    if (!rec) return;
+    rec.removeMesh(this.ringId); rec.removeMesh(this.poolId);
+    this.record = null;
+    this.laid[0] = this.laid[1] = NaN;
+  }
 
   /** Define the meshes once per record (and again if the record lost them). */
   private define(rec: MarkerRecord): void {
     if (this.record === rec && rec.hasMesh(this.ringId) && rec.hasMesh(this.poolId)) return;
     this.record = rec;
     this.ringId = rec.allocMeshId(); this.poolId = rec.allocMeshId();
-    this.slopeX = this.slopeZ = NaN; // force the first tilt to write
+    this.laid[0] = this.laid[1] = NaN; // force the first tilt to write
     this.ringPos.set(this.ringBase.positions); this.poolPos.set(this.poolBase.positions);
     rec.defineMesh(this.ringId, this.ringPos, this.ringBase.indices, null, this.ringBase.colors, true);
     rec.defineMesh(this.poolId, this.poolPos, this.poolBase.indices, null, this.poolBase.colors, true);
@@ -134,11 +144,11 @@ export class PlayerRingHost {
 
   /** Lay both meshes in the plane y = gx * x + gz * z (unit coordinates; the item's uniform scale makes it the metre slope). */
   private tilt(rec: MarkerRecord, gx: number, gz: number): void {
-    if (Math.abs(gx - this.slopeX) < SLOPE_EPS && Math.abs(gz - this.slopeZ) < SLOPE_EPS) return;
-    this.slopeX = gx; this.slopeZ = gz;
-    for (const [pos, base] of [[this.ringPos, this.ringBase.positions], [this.poolPos, this.poolBase.positions]] as const) {
-      for (let i = 0; i < pos.length; i += 3) pos[i + 1] = base[i + 1] + gx * base[i] + gz * base[i + 2];
-    }
+    if (Math.abs(gx - this.laid[0]) < SLOPE_EPS && Math.abs(gz - this.laid[1]) < SLOPE_EPS) return;
+    this.laid[0] = gx; this.laid[1] = gz;
+    const rp = this.ringPos, rb = this.ringBase.positions, pp = this.poolPos, pb = this.poolBase.positions;
+    for (let i = 0; i < rp.length; i += 3) rp[i + 1] = rb[i + 1] + gx * rb[i] + gz * rb[i + 2];
+    for (let i = 0; i < pp.length; i += 3) pp[i + 1] = pb[i + 1] + gx * pb[i] + gz * pb[i + 2];
     rec.touchMesh(this.ringId); rec.touchMesh(this.poolId);
     this.touches += 2;
   }
@@ -170,6 +180,6 @@ export class PlayerRingHost {
 export const installPlayerRing: GfxFeatureInstaller = (rt) => {
   const host = new PlayerRingHost();
   // Not `rendersWithThree`: the items are data acgl2 reads.
-  rt.pipeline.addFrameHook({ id: 'playerRing', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
+  rt.pipeline.addFrameHook({ id: 'playerRing', before: (ctx) => host.frame(ctx) });
   rt.debugInfo('playerRing', () => ({ on: host.on, written: host.written, lookups: host.lookups, reused: host.reused, touches: host.touches, slope: host.slope() }));
 };

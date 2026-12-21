@@ -188,7 +188,7 @@ There is no old code for this, so nothing was dropped: a soft dark ellipse under
 
 A thin white ring (0.9 m) and a soft warm additive light pool (1.6 m) on the ground round the local player, High only (`playerRing`), drawn by the marker pass from `acgl2/playerRingHost.ts` (the geometry is `PinBeamOverlay`'s ring and pool). Shown at all times when on, not only in combat.
 
-- Hidden in first person (the camera within 1.5 m of the player's head), with no local player, and with the key off (no item, no mesh).
+- Hidden in first person (the camera within 1.5 m of the player's head), with no local player, and with the key off (no item; the meshes are removed when the key goes off).
 - Ground: terrain outdoors with a 0.5 m slope sample (the meshes are tilted into the hill by rewriting their vertex heights), the dungeon floor indoors; a lookup is reused while the player moves less than 0.15 m. Fade with height above the ground, as the contact shadow does (gone at 2.5 m).
 - The pool is drawn ground light: the retail viewer light is indoors-only and never reaches the landscape, and it does not light the character.
 - Cost: not measured here; see the gfx-ab run in the PR.
