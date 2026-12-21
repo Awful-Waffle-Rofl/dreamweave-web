@@ -697,7 +697,7 @@ interface Acquired {
 }
 
 /** What the GUIDE says about how to get the target item of a step: the creature(s) it names that hold or drop it, or that the pin points at the item lying on the ground. */
-export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | null;
+export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | { kind: 'take'; container: number } | null;
 
 /** The condition leaves of `c`, allOf / anyOf flattened. */
 function conditionLeaves(c: Condition, out: Condition[] = []): Condition[] {
@@ -735,6 +735,9 @@ function groundLandblocks(pb: Playbook, wcid: number): Set<number> {
  * or a writer needs is not named by the step, so its source stays the playbook's call.
  *  - The step names a creature (a `kill` leaf, a creature `pin` wcid, or its `npc`) that the playbook lists as a corpse-drop source of the item: that creature
  *    holds it, so the plan kills it (`kill`, the matching create rows).
+ *  - Else the step's pin names a CONTAINER that holds the item (a `pin` wcid that is a container source of the item in the playbook, a chest that generates
+ *    it): the plan goes to the container, opens it and takes the item out (`take`). A named creature still wins (above); a step that pins a container and names
+ *    no creature takes, even when the item has corpse-drop history.
  *  - Else the step's pin is the item (a `pin` wcid equal to `wcid`), or sits in a landblock where the item lies on the ground: the item is on the ground, so
  *    the plan picks it up (`pickup`), whatever create history the item has.
  *  - Else null: the guide names no source, and `acquire` keeps its historic order.
@@ -760,6 +763,10 @@ export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' 
   const sources = pb.items?.[String(wcid)] ?? [];
   const drops = sources.filter((s) => isCorpseDrop(pb, s) && named.has(s.source as number));
   if (drops.length > 0) return { kind: 'kill', drops };
+  const holders = new Set(sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number'));
+  for (const { step } of steps) {
+    if (step.pin !== undefined && 'wcid' in step.pin && holders.has(step.pin.wcid)) return { kind: 'take', container: step.pin.wcid };
+  }
   const ground = groundLandblocks(pb, wcid);
   const hasGround = sources.some(isGroundSource);
   for (const { step, sets } of steps) {
@@ -842,6 +849,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // up, whatever create rows the playbook also lists (a row whose generator is nowhere in the world is dead content). Only a guide that names no source
   // leaves the choice to the historic order above.
   const guided = stepSource(ctx, wcid);
+  if (guided?.kind === 'take') return strictTakeFrom(ctx, wcid, guided.container, undefined, false);
   const drops = guided?.kind === 'kill' ? guided.drops : guided?.kind === 'pickup' ? [] : historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
@@ -876,7 +884,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   const holders = sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number');
   if (holders.length > 0) {
     const holder = holders.find((w) => (ctx.pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? holders[0];
-    return { actions: strictTakeFrom(ctx, wcid, holder), held: false, gap: null };
+    return strictTakeFrom(ctx, wcid, holder);
   }
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) {
@@ -896,11 +904,39 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   return { actions: [], held: false, gap: `${label}: has sources the strict planner cannot walk (${[...new Set(sources.map((x) => x.kind))].join(', ')}), so it is a gap, not a setup give` };
 }
 
-/** Strict container take: walk to the container (`navto npc`, so the baked spawn walk applies) and take the item out of it; no fallback. */
-function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?: string): Action[] {
+/** `container:key` pairs whose key acquisition is being planned, so a key whose route leads back to the locked container is a gap, not a loop. */
+const takesInProgress = new Set<string>();
+
+/**
+ * Strict container take: walk to the container (`navto npc`, so the baked spawn walk applies) and take the item out of it; no fallback. A locked container that
+ * lists keys needs one in the pack when the take runs (the executor opens with a key already held, or a lockpick), so the plan ACQUIRES a key first, by the same
+ * rules as any item (`acquire`: the guide step, the ground, a container, a drop). The first listed key with a route wins; a key already held plans nothing. When no
+ * listed key has a route the take is a GAP that names the container and every key with its reason: a take that cannot open is never planned. A lockpick is not
+ * planned instead: the planner does not know the character's Lockpick skill, so the key is preferred, and a container with no listed keys keeps the lock as a hint only.
+ * A key the playbook has NO source for is a setup give (see `acquire` rule 5). The guide-pinned take (`stepSource` `take`, `setupKey` false) treats that as no route, so the
+ * gap names the key; the generator-chest path plans the old take with no setup give for the key.
+ */
+function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?: string, setupKey = true): Acquired {
   const lock = ctx.pb.containers?.[String(container)];
   const take: Action = { kind: 'takeFrom', container: target(ctx.pb, container), item: target(ctx.pb, wcid), ...(lock !== undefined ? { lock } : {}), ...(expectStamp !== undefined ? { expectStamp } : {}) };
-  return [...navtoTravel(`npc ${container}`), take];
+  const walk = [...navtoTravel(`npc ${container}`), take];
+  const keys = lock?.locked === true ? lock.keys ?? [] : [];
+  if (keys.length === 0 || keys.some((k) => ctx.held(k) >= 1)) return { actions: walk, held: false, gap: null };
+  const why: string[] = [];
+  for (const k of keys) {
+    // A key that is itself inside this container (or whose own route comes back here) cannot open it.
+    const guard = `${container}:${k}`;
+    if (takesInProgress.has(guard)) { why.push(`key ${k}: its own route comes back to this container`); continue; }
+    takesInProgress.add(guard);
+    let got: Acquired;
+    try { got = acquire(ctx, k); } finally { takesInProgress.delete(guard); }
+    // A key the playbook knows no source for would be a setup give (the shard standing in for the route): no route for a lock, so a gap.
+    // The generator-chest path (`setupKey`): a key with no source stays what it was before keys were planned, a hint on the lock, with no setup give added.
+    if (got.gap === null && got.setup !== undefined && setupKey) return { actions: walk, held: false, gap: null };
+    if (got.gap === null && got.setup === undefined) return { ...got, actions: [...got.actions, ...walk], held: false };
+    why.push(`key ${k}${target(ctx.pb, k).name ? ` "${target(ctx.pb, k).name}"` : ''}: ${got.gap ?? 'the playbook lists no source for it'}`);
+  }
+  return { actions: [], held: false, gap: `takeFrom ${container}${target(ctx.pb, container).name ? ` "${target(ctx.pb, container).name}"` : ''} for item ${wcid}: locked and no listed key has a route (${why.join('; ')})` };
 }
 
 /** Strict pickup: walk to the ground item and pick it up; no fallback. */
