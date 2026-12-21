@@ -12147,13 +12147,17 @@ export class AgentApi {
     // The searches that are rungs of the leg's ladder (startSearch's, and the wide search that goes first for a stair): the ones
     // TIER_SEARCH_WALL_MS cuts indoors. A stretch, fine, door-detour or far search keeps its own wall.
     const ladderSearches = new WeakSet<PathSearch>();
+    // The leg's first search along a doorway route outdoors (LEG_SEARCH_POINTS): the one LEG_SEARCH_WALL_MS cuts.
+    const legCappedSearches = new WeakSet<PathSearch>();
     const startSearch = (from: NavStep, aim: { x: number; y: number; z?: number; drop?: number }, t: number): void => {
       tier = t;
       if (t >= 1 && opts.progress) { tiersStarted.add(`${aimKey(aim)}|${t}`); opts.progress.tierStarts = tiersStarted.size; }
       const jumps = t >= 2 ? jumpSearch() : null;
-      const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: 4000 };
+      const legCap = t === 0 && !directWide && !doorDetour && route.length > 0 && aim === route[0] && aim.drop === undefined && ((this.liveMe()?.s.cell ?? 0) & 0xffff) < 0x100;
+      const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: legCap ? AgentApi.LEG_SEARCH_POINTS : 4000 };
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
       ladderSearches.add(search);
+      if (legCap) legCappedSearches.add(search);
     };
     /**
      * Every search toward a door the walk is going to open (close by, wider, wider with jumps, the other floor's way down): a rung
@@ -13757,13 +13761,14 @@ export class AgentApi {
         // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
         // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
         const rungCapped = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
+        const legCapped = legCappedSearches.has(sr);
         if (sr !== timed) {
           timed = sr; timedAt = now; cutShortUnderAttack = false;
           timedWorld = searchWorld();
           const seen = searchMemo.get(`${sr.signature}|${timedWorld}`);
           // A result cut at a rung's wall says nothing of what the same search would find standing its full wall: on foot with no jump
           // kit the wide-first search and the last resort have the same signature, and the last resort must not be handed the capped "none".
-          if (seen && seen.reach >= sr.reach && (!seen.capped || rungCapped)) {
+          if (seen && seen.reach >= sr.reach && (!seen.capped || rungCapped || legCapped)) {
             r = seen.r;
             tierCapped = !!seen.capped;
             this.trace(`walk: the same search from here found no way ${((now - seen.at) / 1000).toFixed(0)} s ago, and nothing it sees has changed; not standing through it again`);
@@ -13778,12 +13783,12 @@ export class AgentApi {
           cutShortUnderAttack = true;
           this.trace(`walk search stopped after ${((now - timedAt) / 1000).toFixed(1)} s: under attack`);
         }
-        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
+        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : legCapped ? AgentApi.LEG_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
           // Cut short, not run out: the next rung (wider) can still find more than this box did.
-          if (rungCapped && r.status === 'none') { tierCapped = true; r = { ...r, boxed: true }; }
-          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? ' (the most one rung of the ladder stands)' : ''}`);
+          if ((rungCapped || legCapped) && r.status === 'none') { tierCapped = true; r = { ...r, boxed: true }; }
+          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? (legCapped ? ' (the most a leg\'s first search stands)' : ' (the most one rung of the ladder stands)') : ''}`);
         }
         if (!r) return idle('search');
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
@@ -14789,6 +14794,15 @@ export class AgentApi {
    * points each, 46-173 points/s) before the straight wide search found the way in 71 points and 3.3 s (watched run 2026-12-18).
    */
   static readonly TIER_SEARCH_WALL_MS = 6000;
+  /**
+   * The first search of a leg along a doorway route, outdoors (the box search toward the next doorway's doorstep), stands at most this many
+   * points and this long (ms) before the walk tries the route round that doorway. A search that finds its way needs a few hundred points (the
+   * mansion's east entrance: 193-257 of them live); the doomed ones (the north doorstep behind the building's own wall: 3,000-4,600) ran on until
+   * the box's 4,000 and the 20 s no-progress window ended the walk before the next route was tried (2026-12-19/21 runs, landblock 0xB687). With no
+   * other route the ladder goes on as before: the wider searches follow. LEG_SEARCH_WALL_MS stays well under the travel host's no-progress window.
+   */
+  static readonly LEG_SEARCH_POINTS = 700;
+  static readonly LEG_SEARCH_WALL_MS = 4000;
   /** The trace of a doorway the searches found no way into names the avoid disks and doors within this of it (m). */
   static readonly DOORWAY_NEAR_TRACE_M = 4;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
