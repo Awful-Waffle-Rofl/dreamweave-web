@@ -11,8 +11,12 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FRAME_OFFSET, FRAME_FLOATS, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID, GRADE_PARAM_COUNT as ACGL_COUNT, GRADE_PARAM_DEFAULTS } from '../packages/acgl2/src/shaders/gradeMath.js';
-import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
-import { gradeTwinFragment } from '../packages/acgl2/src/shaders/gradeInline.js';
+import { GRADE_FRAGMENT, GRADE_FRAGMENT_VIVID } from '../packages/acgl2/src/shaders/grade.js';
+import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
+import { GLSL_BLOCKS, GLSL_BLOCKS_VIVID } from '../packages/acgl2/src/shaders/common.js';
+import { Acgl2 } from '../packages/acgl2/src/index.js';
+import { goldenHashes } from '../tools/w1-grade-golden.ts';
+import { readFileSync } from 'node:fs';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -215,29 +219,52 @@ describe('the stage path and the inline path draw the same pixel', () => {
     // control: the two branches differ, so the equalities above could not both hold for a dispatch that ignored the flag
     expect(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga1, gb, [1.0, 1.15])).not.toEqual(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga0, gb, [1.0, 1.15]));
   });
-  it('both programs route through that dispatch with their own uniforms: the stage u_vivA/u_vivB/u_grade, the twins u_gradeA/u_gradeB and the plain 1.0, 1.15', () => {
-    expect(GRADE_FRAGMENT).toContain(GLSL_GRADE_SELECT);
-    expect(GRADE_FRAGMENT).toContain('acGradeSelect( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_vivA, u_vivB, u_grade )');
+  it('the vivid programs route through that dispatch with their own uniforms (stage u_vivA/u_vivB/u_grade, twins u_gradeA/u_gradeB and the plain 1.0, 1.15), and only they carry it', () => {
+    expect(GRADE_FRAGMENT_VIVID).toContain(GLSL_GRADE_SELECT);
+    expect(GRADE_FRAGMENT_VIVID).toContain('acGradeSelect( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_vivA, u_vivB, u_grade )');
     const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
-    const twin = gradeTwinFragment(land.fragment);
-    expect(twin).toContain(GLSL_GRADE_SELECT);
-    expect(twin).toContain('acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) )');
+    const twin = gradeTwinVivid(land);
+    expect(twin.fragment).toContain(GLSL_GRADE_SELECT);
+    expect(twin.fragment).toContain('acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) )');
+    // the Frame block is the extended one in BOTH stages of the vivid twin, and the plain twin and the stage keep none of it
+    expect(twin.vertex).toContain(GLSL_BLOCKS_VIVID); expect(twin.fragment).toContain(GLSL_BLOCKS_VIVID);
+    expect(twin.vertex).not.toContain(GLSL_BLOCKS); expect(twin.fragment).not.toContain(GLSL_BLOCKS);
+    for (const text of [GRADE_FRAGMENT, gradeTwinFragment(land.fragment), land.vertex, land.fragment]) for (const tok of ['acGradeVivid', 'acGradeSelect', 'u_gradeA', 'u_gradeB', 'u_vivA', 'u_vivB']) expect(text, tok).not.toContain(tok);
   });
-  it('the stage uploads on change only; turning the vivid grade off sends zeros once; a context loss re-sends', () => {
+  it('the stage links the vivid program only when asked (once, timed), uploads on change only, and goes back to the plain program with no upload', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: [] });
-    let p: ArrayLike<number> | null = GRADE_PRESETS.warm;
+    let p: ArrayLike<number> | null = null;
     const stage = createGradeStage(() => true, () => p);
     const ctx = { gl: fake.gl, width: 64, height: 32, color: fake.gl.createTexture()!, depth: null, hdr: false, drawFullscreen: () => {} };
     stage.prepare!(fake.gl, () => {});
+    const programs = (): number => fake.created('program').length;
+    const base = programs();
+    for (let i = 0; i < 3; i++) stage.render(ctx as never);
+    expect(programs() - base).toBe(0); // key off: only the plain program exists
+    expect(stage.vividLinkMs).toBe(0);
+    p = GRADE_PRESETS.warm;
     for (let i = 0; i < 5; i++) stage.render(ctx as never);
+    expect(programs() - base).toBe(1);
     expect(fake.count('uniform4f')).toBe(2);
     p = GRADE_PRESETS.golden; stage.render(ctx as never); stage.render(ctx as never);
     expect(fake.count('uniform4f')).toBe(4);
     p = null; stage.render(ctx as never); stage.render(ctx as never);
-    const ups = fake.log.filter((c) => c.name === 'uniform4f');
-    expect(ups.length).toBe(6);
-    expect((ups[4].args as unknown as number[]).slice(1)).toEqual([0, 0, 0, 0]);
-    expect((ups[5].args as unknown as number[]).slice(1)).toEqual([0, 0, 0, 0]);
+    expect(fake.count('uniform4f')).toBe(4); // the plain program has no vivid uniform to zero
+    p = GRADE_PRESETS.golden; stage.render(ctx as never);
+    expect(fake.count('uniform4f')).toBe(4); // back on the vivid program, which still holds golden
+    expect(programs() - base).toBe(1);
+  });
+  it('a vivid stage program that fails to link is said once and the stage stays on the plain program', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: [], failLinkContaining: 'u_vivA' });
+    const warns: string[] = []; const w = console.warn; console.warn = (m: unknown) => { warns.push(String(m)); };
+    try {
+      const stage = createGradeStage(() => true, () => GRADE_PRESETS.vivid);
+      const ctx = { gl: fake.gl, width: 64, height: 32, color: fake.gl.createTexture()!, depth: null, hdr: false, drawFullscreen: () => {} };
+      stage.prepare!(fake.gl, () => {});
+      for (let i = 0; i < 4; i++) stage.render(ctx as never);
+      expect(warns.filter((m) => m.includes('vivid colour grade program failed')).length).toBe(1);
+      expect(fake.count('uniform4f')).toBe(0);
+    } finally { console.warn = w; }
   });
 });
 
@@ -303,5 +330,74 @@ describe('the effect key', () => {
     expect(presetEffects('high').vividGrade).toBe(true);
     for (const p of ['classic', 'low', 'medium'] as const) expect(presetEffects(p).vividGrade, p).toBe(false);
     expect(createGradeRecord().vivid).toBe(false);
+  });
+});
+
+describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origin/acgl2 (240b3f963) built', () => {
+  const golden = JSON.parse(readFileSync(new URL('./fixtures/w1-grade-golden-240b3f963.json', import.meta.url), 'utf8')) as ReturnType<typeof goldenHashes>;
+  const now = goldenHashes();
+  it('the fixture is the full program set: some 20 programs with twins, and a vertex, fragment and (when graded) twin hash each', () => {
+    expect(Object.keys(golden.programs).length).toBeGreaterThan(30);
+    expect(Object.values(golden.programs).filter((x) => x.tf !== undefined).length).toBeGreaterThanOrEqual(20);
+  });
+  it('every program\'s vertex and fragment source, every grade twin fragment, the stage fragment and the shared grade maths hash to the pre-W1 value', () => {
+    expect(now.core).toBe(golden.core);
+    expect(now.stage).toBe(golden.stage);
+    expect(Object.keys(now.programs).sort()).toEqual(Object.keys(golden.programs).sort());
+    for (const [name, g] of Object.entries(golden.programs)) expect(now.programs[name], name).toEqual(g);
+  });
+  it('control: a changed source would fail that comparison (the vivid twin hashes differently from the plain one)', () => {
+    const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
+    expect(hasGradeTwin('land')).toBe(true);
+    expect(gradeTwinVivid(land).fragment).not.toBe(gradeTwinFragment(land.fragment));
+    expect(GRADE_FRAGMENT_VIVID).not.toBe(GRADE_FRAGMENT);
+  });
+  /** Every shader source a real Acgl2 hands to the GL (fake context), hashed. */
+  const compiled = (setup: (a: Acgl2) => void): { sources: string[]; a: Acgl2; fake: ReturnType<typeof createFakeGl> } => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
+    const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+    setup(a);
+    for (let i = 0; i < 8 && a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    const sources = fake.log.filter((c) => c.name === 'shaderSource').map((c) => String(c.args[1]));
+    return { sources, a, fake };
+  };
+  const sha = (x: string): string => createHash('sha256').update(x).digest('hex');
+  it('on a real Acgl2 with the inline grade asked and the key off, every grade twin is the plain twin of a base program (the pre-W1 builder), the vertex stages are base vertex stages, and no vivid text exists', () => {
+    const { sources, a } = compiled(() => {});
+    expect(a.gradeInlineState()).toBe('ready');
+    expect(sources.length).toBeGreaterThan(50);
+    for (const x of sources) for (const tok of ['acGradeVivid', 'u_gradeA', 'u_gradeB']) expect(x.includes(tok), tok).toBe(false);
+    const twins = sources.filter((x) => x.includes('void acBaseMain'));
+    const bases = sources.filter((x) => !x.includes('void acBaseMain') && x.includes('void main()') && x.includes('o_color'));
+    expect(twins.length).toBeGreaterThanOrEqual(20);
+    const plainTwinOf = new Set(bases.map((f) => { try { return gradeTwinFragment(f); } catch { return ''; } }));
+    for (const x of twins) expect(plainTwinOf.has(x), 'a twin that is not the pre-W1 twin of any base program').toBe(true);
+  });
+  it('asking for the vivid grade builds the vivid twins (the extended Frame block, acGradeVivid) beside nothing else; turning it off frees them and rebuilds the plain twins', () => {
+    const on = compiled((a) => { (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = GRADE_PRESETS.vivid; });
+    const vividSrc = on.sources.filter((x) => x.includes('acGradeVivid'));
+    expect(vividSrc.length).toBeGreaterThanOrEqual(20);
+    for (const x of vividSrc) expect(x.includes('vec4 u_gradeA;')).toBe(true);
+    expect(on.sources.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBe(0); // no plain twin was built while the key was on
+    expect(on.a.gradeStats.vividLinkMs).toBeGreaterThanOrEqual(0);
+    const before = on.fake.log.filter((c) => c.name === 'shaderSource').length;
+    (on.a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = null;
+    for (let i = 0; i < 8 && on.a.gradeInlineState() !== 'ready'; i++) { /* poll */ }
+    const after = on.fake.log.filter((c) => c.name === 'shaderSource').slice(before).map((c) => String(c.args[1]));
+    expect(after.filter((x) => x.includes('void acBaseMain') && !x.includes('acGradeVivid')).length).toBeGreaterThanOrEqual(20);
+    expect(on.a.gradeInlineState()).toBe('ready');
+  });
+  it('a vivid twin that fails to link turns the vivid grade off with one log line, leaves the plain inline grade working and the instance healthy', () => {
+    const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'], failLinkContaining: 'acGradeVivid' });
+    const warns: string[] = []; const w = console.warn; console.warn = (m: unknown) => { warns.push(String(m)); };
+    try {
+      const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
+      (a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = GRADE_PRESETS.vivid;
+      let st = a.gradeInlineState();
+      for (let i = 0; i < 12 && st !== 'ready'; i++) st = a.gradeInlineState();
+      expect(st).toBe('ready');
+      expect(warns.filter((m) => m.includes('vivid colour grade programs failed')).length).toBe(1);
+      expect(warns.filter((m) => m.includes('inline colour grade programs failed')).length).toBe(0); // the plain grade did not fail
+    } finally { console.warn = w; }
   });
 });

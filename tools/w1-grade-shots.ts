@@ -36,7 +36,8 @@ export const variantJs = (v: GradeVariant): string => `(() => {
   g.setEffects(e, { persist: false });
   if (d.set('gradeReset', true) !== true || d.set('gradePreset', ${v.preset}) !== true) return { ok: false, why: 'gfxDebug refused the grade knob' };
   const s = g.get(), i = d.info();
-  return { ok: true, active: s.active, vividGrade: s.effects.vividGrade, grade: s.effects.grade, report: i.vividGrade || null };
+  let linkMs = null; try { linkMs = window.__ac.acgl2.debugInstance().gradeStats.vividLinkMs; } catch (e) { /* diag only */ }
+  return { ok: true, active: s.active, vividGrade: s.effects.vividGrade, grade: s.effects.grade, report: i.vividGrade || null, vividLinkMs: linkMs };
 })()`;
 
 export function parseArgs(argv: readonly string[]): { out: string } {
@@ -74,7 +75,7 @@ async function main(): Promise<number> {
         for (const v of VARIANTS) {
           const tag = `${scene.id}-${v.id}`;
           try {
-            const r = await page.evaluate(variantJs(v)) as { ok: boolean; why?: string; active?: string; vividGrade?: boolean; grade?: boolean; report?: { preset?: string } };
+            const r = await page.evaluate(variantJs(v)) as { ok: boolean; why?: string; active?: string; vividGrade?: boolean; grade?: boolean; report?: { preset?: string }; vividLinkMs?: number | null };
             if (!r.ok) throw new Error(r.why ?? 'variant switch failed');
             if (r.active !== 'high' || r.grade !== true || r.vividGrade !== v.vivid) throw new Error(`variant ${v.id} is not in force: ${JSON.stringify(r)}`);
             await page.waitForTimeout(1500);

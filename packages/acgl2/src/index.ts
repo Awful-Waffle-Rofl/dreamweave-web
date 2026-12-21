@@ -556,6 +556,10 @@ export class Acgl2 {
   private waterProgs: ProgramSet | null = null;
   /** The inline colour grade's twin programs failed to link: the grade falls back to the post chain's stage for this context (logged once). */
   private gradeFailure: string | null = null;
+  /** The vivid inline twins failed to link (W1, vividGrade): said once; the inline grade then runs the plain twins and the stage path the plain program, the effect off. */
+  private vividFailure: string | null = null;
+  /** The vivid inline twins are what the program sets are building or binding (`post.gradeParams` non-null and no failure). */
+  private gradeVivid = false;
   /** The grade twins are the programs the frame binds right now. */
   private gradeUsing = false;
   /** A frame has asked for the inline grade (since the last failure or context restore): program sets built after that start their twins at once, beside their plain programs. */
@@ -563,7 +567,7 @@ export class Acgl2 {
   /** Bumped by every context restore: the host re-arms the inline grade (a failure latch it keeps) when it changes. */
   gradeEpoch = 0;
   /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
-  readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
+  readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0, vividLinkMs: 0 };
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -585,7 +589,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
-    this.post.register(createGradeStage(() => this.post.grade, () => this.post.gradeParams)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
@@ -718,6 +722,11 @@ export class Acgl2 {
     this.gradeAsked = true;
     const sets = this.gradeSets();
     let pending = false;
+    // W1: the vivid twins exist only while the effect asks for them (the host writes `post.gradeParams` before the frame); a change frees the old variant's twins and starts the other's.
+    this.gradeVivid = this.post.gradeParams !== null && this.vividFailure === null;
+    let retargeted = false;
+    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.setVivid(this.gradeVivid)) retargeted = true; }
+    if (retargeted) { this.gradeApply(false); this.rebuildTable(); this.shadowPass?.invalidate(); }
     for (let i = 0; i < sets.length; i++) {
       const s = sets[i];
       if (s === null) continue;
@@ -726,10 +735,22 @@ export class Acgl2 {
       if (s.twinsLinked()) continue;
       if (!s.twinsReady()) { pending = true; continue; }
       const fail = s.finishTwins();
-      if (fail) { this.gradeFail(fail); return 'failed'; }
+      if (fail) { if (s.vividMode) { this.vividFail(fail); return 'pending'; } this.gradeFail(fail); return 'failed'; }
       if (!s.twinsLinked()) pending = true;
+      else if (s.vividMode && s.vividLinkMs > this.gradeStats.vividLinkMs) this.gradeStats.vividLinkMs = s.vividLinkMs;
     }
     return pending ? 'pending' : 'ready';
+  }
+
+  /** The vivid twins failed: log once, turn the vivid grade off (plain twins from the next frame, the stage on its plain program), the rest of the grade untouched. */
+  private vividFail(fail: string): void {
+    if (this.vividFailure !== null) return;
+    this.vividFailure = fail;
+    console.warn(`[acgl2] the vivid colour grade programs failed to link; the vivid grade is off (${fail})`);
+    this.gradeVivid = false;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(false);
+    this.gradeApply(false); this.rebuildTable(); this.shadowPass?.invalidate();
   }
 
   /** A twin failed: log once, free every twin, bind the plain programs. The renderer stays healthy; only the inline grade is off. */
@@ -766,7 +787,7 @@ export class Acgl2 {
   /** A program set built for a feature that came on late: it starts its grade twins with its plain programs while the inline grade is in play, so its first draw is already graded. */
   private newSet(src: ProgramSource[]): ProgramSet {
     const s = new ProgramSet(this.gl, this.caps, src);
-    if (this.gradeAsked && this.gradeFailure === null) { s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
+    if (this.gradeAsked && this.gradeFailure === null) { s.setVivid(this.gradeVivid); s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
     return s;
   }
 
@@ -779,7 +800,7 @@ export class Acgl2 {
     if (fail) return fail;
     if (s.twinsAsked) {
       const tf = s.finishTwins();
-      if (tf) this.gradeFail(tf);
+      if (tf) { if (s.vividMode) this.vividFail(tf); else this.gradeFail(tf); }
       else s.useGrade(this.gradeUsing);
     }
     return null;

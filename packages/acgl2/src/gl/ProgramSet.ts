@@ -9,7 +9,7 @@
 import type { Capabilities } from './Capabilities.js';
 import { COMPLETION_STATUS_KHR } from './Capabilities.js';
 import type { ProgramSource } from '../shaders/index.js';
-import { gradeTwinFragment, hasGradeTwin } from '../shaders/gradeInline.js';
+import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../shaders/gradeInline.js';
 import { UBO_BINDING_FRAME, UBO_BINDING_LIGHTS, UBO_BINDING_WATER, TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from './Units.js';
 import { TEX_UNIT_MARKER, TEX_UNIT_PART_UV, TEX_UNIT_SKY_VEIL, TEX_UNIT_SKY_NOISE, TEX_UNIT_HAZE, TEX_UNIT_SHADOW, TEX_UNIT_DETAIL_BUILDING, TEX_UNIT_DETAIL_ENV, TEX_UNIT_ALPHA, TEX_UNIT_ARRAY, TEX_UNIT_BLOCKS, TEX_UNIT_CELLS, TEX_UNIT_PARTS, TEX_UNIT_SURFACES, TEX_UNIT_TERRAIN } from './Units.js';
 
@@ -45,6 +45,11 @@ export class ProgramSet {
   private twinPending: Pending[] = [];
   private readonly allSources: ProgramSource[] = [];
   private twinsOn = false;
+  /** The twins are the VIVID variant (W1, vividGrade: `gradeTwinVivid`, the Frame block with two more vec4s); false = the plain twins, whose text is what it was before the effect existed. */
+  private vivid = false;
+  private twinStart = 0;
+  /** Milliseconds from starting the vivid twins to their links resolving (0 until they have); the gallery tool reports it. */
+  vividLinkMs = 0;
   private readonly base = { failure: null as string | null };
   private readonly twin = { failure: null as string | null };
 
@@ -68,9 +73,10 @@ export class ProgramSet {
 
   private compileTwins(sources: ProgramSource[]): void {
     const twins: ProgramSource[] = [];
+    if (this.vivid && this.twinStart === 0) this.twinStart = typeof performance !== 'undefined' ? performance.now() : 0;
     for (const src of sources) {
       if (!hasGradeTwin(src.name)) continue;
-      try { twins.push({ ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
+      try { twins.push(this.vivid ? { ...src, ...gradeTwinVivid(src) } : { ...src, fragment: gradeTwinFragment(src.fragment) }); } catch (e) {
         // A source that cannot be wrapped is a twin failure (the grade falls back to the chain's stage), never a throw out of the frame.
         this.twin.failure = this.twin.failure ?? `program ${src.name}: ${e instanceof Error ? e.message : String(e)}`;
       }
@@ -103,6 +109,22 @@ export class ProgramSet {
   twinsLinked(): boolean { return this.twinsOn && this.twinPending.length === 0 && this.twin.failure === null; }
 
   get twinFailure(): string | null { return this.twin.failure; }
+
+  /** The twins are the vivid variant. */
+  get vividMode(): boolean { return this.vivid; }
+
+  /**
+   * Choose the twin variant (W1): the vivid twins are compiled only while the `vividGrade` effect is on, so with it off no vivid text exists in any program. A change frees the twins and starts the
+   * other variant's (when the twins were asked for); the plain programs are untouched. Returns whether anything changed.
+   */
+  setVivid(on: boolean): boolean {
+    if (on === this.vivid) return false;
+    const was = this.twinsOn;
+    this.disposeTwins();
+    this.vivid = on; this.twin.failure = null; this.twinStart = 0;
+    if (was) this.enableGradeTwins();
+    return true;
+  }
 
   /** Bind the twins (true) or the plain programs (false) from now on. Returns whether that changed what `programs.get` hands out. */
   useGrade(on: boolean): boolean {
@@ -149,7 +171,11 @@ export class ProgramSet {
   finish(): string | null { return this.resolve(false); }
 
   /** Query the grade twins' link results (as `finish`); null on success. */
-  finishTwins(): string | null { return this.resolve(true); }
+  finishTwins(): string | null {
+    const r = this.resolve(true);
+    if (r === null && this.vivid && this.twinStart > 0 && typeof performance !== 'undefined') this.vividLinkMs = performance.now() - this.twinStart;
+    return r;
+  }
 
   private resolve(twin: boolean): string | null {
     const gl = this.gl;
