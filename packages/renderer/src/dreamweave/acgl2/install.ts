@@ -37,7 +37,7 @@ export const SHADOW_IDLE_FRAMES = 300;
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
-  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** W1: the vivid grade parameters the grade stage uploads (null = the plain grade). */ gradeParams?: ArrayLike<number> | null; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
