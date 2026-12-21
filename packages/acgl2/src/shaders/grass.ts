@@ -36,7 +36,7 @@ import {
 } from './common.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
-import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS } from '../grass/contract.js';
+import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_COVER_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
 export const GRASS_VERTS_PER_BLADE = 7;
@@ -140,6 +140,7 @@ export function grassVertex(receive = false): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];
+  uvec4 g_cov[${GRASS_COVER_VEC4}];
 };
 uniform ivec4 u_gI;
 uniform vec4 u_g[4];
@@ -176,7 +177,7 @@ void main() {
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin) { emitNothing(); return; }
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin || grassCovered(wl) || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};

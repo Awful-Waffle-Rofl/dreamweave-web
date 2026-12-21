@@ -36,7 +36,7 @@
  * cell pays the three taps of `u_cells` / `u_blocks` and up to five alpha-map taps, once per vertex of a blade that survived every cheaper gate.
  */
 import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../gl/Capabilities.js';
-import { GRASS_COVER_HI, GRASS_COVER_LO, GRASS_DENSITY_BY_TYPE } from '../grass/contract.js';
+import { GRASS_COVER_HI, GRASS_COVER_LO, GRASS_COVER_SIDE, GRASS_DENSITY_BY_TYPE } from '../grass/contract.js';
 import { GLSL_BLOCK_OFFSETS } from './common.js';
 import { GLSL_LAND_ALPHA_CORNERS, GLSL_LAND_LAYER_DECODE } from './land.js';
 
@@ -155,10 +155,23 @@ const KEEP = `float grassGroundKeep(vec4 vSW, vec4 vSE, vec4 vNW, vec4 vNE, vec4
 `;
 
 /** Everything a grass vertex shader needs to read the ground: the samplers, the land's alpha corner tables, the type tables, the composite, the gate, the cell read and the keep scale. */
+/**
+ * Is the window-local point `wl` (metres from the window's south-west corner) over ground a static object's flat surface covers? One read of the covered mask in the `Grass` block (`g_cov`, grass/contract.ts
+ * GRASS_COVER_*): texel = floor(wl) (1 m), bit i = row * 192 + column of uint i >> 5. A point outside the window is not covered.
+ */
+export const GLSL_GRASS_COVERED = `bool grassCovered(vec2 wl) {
+  ivec2 t = ivec2(floor(wl));
+  if (t.x < 0 || t.y < 0 || t.x >= ${GRASS_COVER_SIDE} || t.y >= ${GRASS_COVER_SIDE}) return false;
+  int i = t.y * ${GRASS_COVER_SIDE} + t.x;
+  uint w = g_cov[i >> 7][(i >> 5) & 3];
+  return ((w >> uint(i & 31)) & 1u) != 0u;
+}
+`;
+
 export const GLSL_GRASS_GROUND = `precision highp usampler2D;
 uniform sampler2DArray u_alpha;
 uniform usampler2D u_cells;
-${GLSL_BLOCK_OFFSETS}${GLSL_LAND_ALPHA_CORNERS}${GLSL_LAND_LAYER_DECODE}${typeTables()}${GLSL_GRASS_BLEND}${GLSL_GRASS_COVER_GATE}${OVERLAY}${GROUND}${KEEP}`;
+${GLSL_BLOCK_OFFSETS}${GLSL_LAND_ALPHA_CORNERS}${GLSL_LAND_LAYER_DECODE}${typeTables()}${GLSL_GRASS_BLEND}${GLSL_GRASS_COVER_GATE}${GLSL_GRASS_COVERED}${OVERLAY}${GROUND}${KEEP}`;
 
 // ---- JS twins (tests, tools) ------------------------------------------------------------------------------------------------------------------------------------------------
 

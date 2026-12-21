@@ -24,7 +24,7 @@
 import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
-import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
+import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_COVER_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
 import { COMP, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
@@ -85,7 +85,8 @@ vec3 colorJitter(vec3 base, uint h, float jit) {
 const headerVs = (receive: boolean, ground = true): string => `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];
-};
+${ground ? `  uvec4 g_cov[${GRASS_COVER_VEC4}];
+` : ''}};
 uniform ivec4 u_gI;
 uniform ivec4 u_gW;
 uniform vec4 u_g[4];
@@ -130,7 +131,7 @@ ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x
 ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
   if (period > 0.0) patchW = smoothstep(${gs(GRASS_S.patchLow)}, ${gs(GRASS_S.patchHigh)}, patchField(wpos, period));` : ''}
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin * patchW || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin * patchW) { emitNothing(); return; }
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin * patchW || grassCovered(wl) || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin * patchW) { emitNothing(); return; }
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
