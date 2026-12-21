@@ -439,11 +439,11 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
       expect(n).toBeGreaterThan(0);
       expect(t.priv.programs.programs.get('mesh')!.handle).toBe(t.priv.programs.programs.vividTwins.get('mesh')!.handle);
       t.r.a.restoreContext(); t.r.a.finishPrograms();
-      // links resolve for the first n queries of each poll only: the plain twins finish, the vivid ones are still running
+      // the first poll sees only the first n completion queries true: the plain twins finish, the vivid ones are still running; later polls see none
       let q = 0; t.r.fake.setOptions({ completion: () => ++q <= n });
       for (let i = 0; i < 3; i++) {
-        q = 0;
         const f = t.frame();
+        if (i === 0) t.r.fake.setOptions({ completion: () => false });
         expect(f.state).toBe('ready');
         expect(f.bound).toBe(t.priv.programs.programs.twins.get('mesh')!.handle);
         expect(t.priv.programs.programs.useVivid).toBe(false);
