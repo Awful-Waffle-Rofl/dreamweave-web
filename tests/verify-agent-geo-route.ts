@@ -77,7 +77,6 @@ async function walk(w: World, o: { geoRoute?: boolean } = {}): Promise<Outcome> 
     let ticks = 0;
     for (; ticks < (w.maxTicks ?? 9000) && !done; ticks++) { w.onTick?.(host, ticks); run(api, host, 100); await Promise.resolve(); }
     const r = await Promise.race([p, Promise.resolve(null)]);
-    if (process.env.GEO_DEBUG) process.stderr.write(`--- walk (geoRoute ${AgentApi.GEO_ROUTE}) ticks ${ticks} ok ${r?.ok}\n${lines.filter((l) => !/^\[AC:Agent\] walk: (hit|keeping)/.test(l)).slice(0, 60).join('\n')}\n`);
     return { r, lines, geo: lines.filter((l) => l.includes('geo route:')), searchPoints: searchPoints(lines), x: host.me.x, y: host.me.y, ticks, queries };
   } finally {
     AgentApi.GEO_ROUTE = before;

@@ -32,6 +32,7 @@
     "FIRSTTICK_CAPTURE",
     "GC_DAT",
     "GC_PROBE",
+    "GEO_ROUTE",
     "JUDDER_REPORT",
     "MVAB_SIM_HZ",
     "MVAB_SM_DELAY",
