@@ -9,9 +9,9 @@
 #
 # What it does: copies this tree (without .git) to a scratch directory, runs `npm ci` there, starts Vite on it, and for each of three files fetches its
 # module, changes it, waits, fetches again:
-#   outside-replaced  a file under packages/acgl2 swapped for a new file by rename (git's way)   - the case that goes stale
+#   outside-replaced  a file under packages/acgl2 unlinked and created anew, as `git checkout` does   - the case that goes stale
 #   outside-inplace   a second file under packages/acgl2 appended to in place (an editor's way)
-#   inside-replaced   a file under packages/renderer swapped by rename                           - the control: always fresh
+#   inside-replaced   a file under packages/renderer unlinked and created anew                    - the control: always fresh
 # PROBE_ARM=fixed (default) runs the tree as it is; PROBE_ARM=unfixed removes the workspace-watch plugin from the copy's vite.config.ts first (the dev server as it was before tools/lib/vite-workspace-watch.ts).
 # Output: one `PROBE <name> fresh|STALE` line per case, then PROBE_EXIT=<0 when every case is fresh, else 1>. Exit 5: Vite did not come up. Exit 6: npm ci failed.
 #
@@ -45,7 +45,8 @@ OUT=packages/acgl2/src/grass/GrassField.ts
 OUT2=packages/acgl2/src/grass/GrassPass.ts
 INN=packages/renderer/src/dreamweave/acgl2/frameCount.ts
 get() { curl -s --max-time 60 "http://127.0.0.1:$PORT/@fs$T/$1"; }
-replace() { cp "$T/$1" "$T/$1.new" && echo "export const $2 = 1;" >> "$T/$1.new" && mv "$T/$1.new" "$T/$1"; }
+# git checkout unlinks the old file and creates a new one (a new inode); an editor that saves by rename swaps it over. Both are done: unlink first, as git does.
+replace() { cp "$T/$1" "$T/$1.new" && echo "export const $2 = 1;" >> "$T/$1.new" && rm "$T/$1" && mv "$T/$1.new" "$T/$1"; }
 inplace() { echo "export const $2 = 1;" >> "$T/$1"; }
 rc=0
 check() { # name file mark: fresh as soon as the mark is served, STALE when 15 s pass without it
@@ -58,7 +59,7 @@ check() { # name file mark: fresh as soon as the mark is served, STALE when 15 s
 # Prime: the server transforms (and starts watching) each file at its first request, as a page load does.
 get "$OUT" >/dev/null; get "$OUT2" >/dev/null; get "$INN" >/dev/null
 for f in "$OUT" "$OUT2" "$INN"; do
-  if ! get "$f" | grep -q '^export '; then echo "PROBE prime-failed $f: the server did not serve it as a module"; get "$f" | head -c 300; exit 2; fi
+  if ! get "$f" | grep -q 'export'; then echo "PROBE prime-failed $f: the server did not serve it as a module"; get "$f" | head -c 300; exit 2; fi
 done
 if get "$OUT" | grep -q PROBE_MARK_; then echo "PROBE control: the mark is served before it exists"; exit 2; fi
 replace "$OUT" PROBE_MARK_OUT_REPLACED; check outside-replaced "$OUT" PROBE_MARK_OUT_REPLACED

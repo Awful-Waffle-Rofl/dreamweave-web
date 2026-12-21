@@ -28,14 +28,14 @@ async function rig(plugins: Plugin[]) {
   mkdirSync(app, { recursive: true }); mkdirSync(pkg, { recursive: true });
   const inFile = join(app, 'in.ts'), outFile = join(pkg, 'out.ts');
   writeFileSync(inFile, 'export const V = "old";\n'); writeFileSync(outFile, 'export const V = "old";\n');
-  server = await createServer({ configFile: false, root: app, logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false }, plugins, optimizeDeps: { noDiscovery: true } });
+  server = await createServer({ configFile: false, root: app, logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false, fs: { allow: [tmp] } }, plugins, optimizeDeps: { noDiscovery: true } });
   const fetchCode = async (file: string): Promise<string> => (await server!.transformRequest(`/@fs${file}`))?.code ?? '';
   expect(await fetchCode(inFile)).toContain('"old"');
   expect(await fetchCode(outFile)).toContain('"old"');
   return { pkg, inFile, outFile, fetchCode };
 }
-/** Replace a file with a new one by rename (a new inode), as `git checkout` does. */
-function replaceFile(file: string, text: string): void { writeFileSync(`${file}.new`, text); renameSync(`${file}.new`, file); }
+/** Replace a file the way `git checkout` does: unlink the old one, create a new one (a new inode). */
+function replaceFile(file: string, text: string): void { writeFileSync(`${file}.new`, text); rmSync(file); renameSync(`${file}.new`, file); }
 /** Fetch until the module shows `needle` or the deadline passes; returns whether it did. A real watcher event is the thing waited for. */
 async function becomes(fetchCode: (f: string) => Promise<string>, file: string, needle: string, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
@@ -65,7 +65,7 @@ describe('the dev server and a package source replaced outside its root', () => 
     mkdirSync(join(root, 'packages', 'renderer', 'src'), { recursive: true });
     writeFileSync(out, 'export const V = "old";\n'); writeFileSync(inn, 'export const V = "old";\n');
     server = await createServer({
-      configFile: false, root: join(root, 'packages', 'renderer'), logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false },
+      configFile: false, root: join(root, 'packages', 'renderer'), logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false, fs: { allow: [tmp] } },
       plugins: [workspaceSourceWatchPlugin(root) as Plugin], optimizeDeps: { noDiscovery: true },
     });
     const fetchCode = async (file: string): Promise<string> => (await server!.transformRequest(`/@fs${file}`))?.code ?? '';
