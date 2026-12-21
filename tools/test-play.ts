@@ -20,7 +20,7 @@
  * profile of AC_BROWSER_PROFILE_DIR). The browser is your own default one. The password reaches the browser as an argument
  * of the opener process and lands in that browser's history; it is never printed or written by this tool.
  *
- * Exit codes: 0 ok; 64 settings problem; 69 the dev server did not come up, or no pool lease (manager down, none ready); 73 dat/ problem.
+ * Exit codes: 0 ok; 64 settings problem; 69 the dev server did not come up, or no pool lease (manager down, none ready); 66 cannot read this tree's urlLogin.ts (the identity check); 73 dat/ problem.
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
