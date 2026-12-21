@@ -1,0 +1,9 @@
+# tools/lib/ rules
+
+Loaded when you Read a file under this folder.
+
+- **Some gfx code budgets its per-frame work by wall time** (the horizon ring builds against a 2 ms budget), so a Node render of the same scene is not deterministic unless the clock is virtual: two draw-census runs differed by 1-2 `dw-horizon-sector` draws until `tools/lib/draw-census-lib.ts` replaced `performance.now` during a run. Any new Node tool that renders and compares counts needs the same clock.
+- **A gfx-ab row comparing Classic with an effect cannot prove the effect draws when turning it on also hides something** (the Veil hides the retail star dome, which alone changes ~74% of the sky frame). Prove it with a probe variant that recolours the effect's own output; the header of `tools/lib/gfx-ab-expect/sky.ts` records the judged-row design (its probe rows are gone with three's draw of the Veil).
+- **After changing a gfx-ab table (`tools/lib/gfx-ab-expect/`), rerun every test file that imports it, not only the selftest:** a moved control row failed `tests/verify-dreamweave-gfx-post.ts` while the selftest and the hygiene test passed.
+- **A tool whose result depends on a FRESH profile** (first-run or import screen, onboarding, chargen, a remembered world, a cold cache) passes `clean: true` (`createRunProfile` in `tools/lib/temp-profile.ts`, or the `openSession` / `enterWorld` options) and always gets a temp profile. When unsure, choose clean: it costs an import, nothing else. Perf reports record `profile: {mode: persistent|temp|attached}` (never a path).
+- **A live tool that does not enter the world through `enterWorld` (`tools/lib/game-session.ts`) owes its two side jobs itself:** launch the browser through `openSession` so the persistent profile and its lock apply, and call `importDreamWeaveFilesIfRequested` after the first page load. Without the import a fresh profile sits on the first-run screen until the tool times out.
