@@ -8,6 +8,8 @@
  * test moves by hand) and a recording 2D context stand in for the browser, as there. The synthetic font makes
  * 'AB' 16 CSS px wide: 'A' advances 9, 'B' 7.
  */
+import * as v8 from 'node:v8';
+import * as vm from 'node:vm';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACFont, type FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.ts';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.ts';
@@ -29,6 +31,7 @@ import {
   parseTextMode,
   vectorWanted,
   type TextMode,
+  type TextModeSource,
 } from '../packages/renderer/src/dreamweave/ui/vectorText/textMode.ts';
 import { addTextModeRow } from '../packages/renderer/src/dreamweave/ui/vectorText/textModeRow.ts';
 import { CALIBRATION_SAMPLE, VectorFontRenderer, releaseWatchers, watcherRegistry } from '../packages/renderer/src/dreamweave/ui/vectorText/VectorFontRenderer.ts';
@@ -102,6 +105,12 @@ function memoryStorage(initial: Record<string, string> = {}): Storage & { data: 
     removeItem: (k: string) => { data.delete(k); },
     setItem: (k: string, v: string) => { data.set(k, v); },
   };
+}
+
+/** A gc function for this process: the runner is not started with --expose-gc, so switch it on at runtime and take it from a fresh context. */
+function gcFn(): () => void {
+  v8.setFlagsFromString('--expose-gc');
+  return vm.runInNewContext('gc') as () => void;
 }
 
 let rec: ReturnType<typeof installRecordingContexts>;
@@ -553,6 +562,43 @@ describe('detached canvases, collected renderers and a Classic switch with no us
     }
   });
 
+  it('renderers nobody holds are really collected, and their dpr, face and setting watchers go with them', async () => {
+    const gc = gcFn();
+    const f = fakeEnv();
+    const store = createTextModeStore(memoryStorage());
+    let modeWatchers = 0;
+    const counted: TextModeSource = {
+      ...store,
+      get: () => store.get(),
+      vectorWanted: (d: number) => store.vectorWanted(d),
+      watch: (cb: () => void) => { modeWatchers++; const off = store.watch(cb); return () => { modeWatchers--; off(); }; },
+    } as TextModeSource;
+    const N = 20;
+    // built in a scope of their own so nothing here still points at them; each also drew a canvas, as a live one does
+    const build = (): Array<WeakRef<VectorFontRenderer>> => {
+      const refs: Array<WeakRef<VectorFontRenderer>> = [];
+      for (let i = 0; i < N; i++) {
+        const r = new VectorFontRenderer(makeFont(PALATINO), f.env, counted);
+        r.renderTextToCanvas('AB', '#fff');
+        refs.push(new WeakRef(r));
+      }
+      return refs;
+    };
+    const refs = build();
+    expect(f.dprWatchers()).toBe(N);
+    expect(f.faceWatchers()).toBe(N);
+    expect(modeWatchers).toBe(N);
+    const alive = (): number => refs.filter((w) => w.deref() !== undefined).length;
+    for (let i = 0; i < 40 && (alive() > 0 || f.dprWatchers() > 0 || f.faceWatchers() > 0 || modeWatchers > 0); i++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      gc();
+    }
+    expect(alive()).toBe(0);
+    expect(f.dprWatchers()).toBe(0);
+    expect(f.faceWatchers()).toBe(0);
+    expect(modeWatchers).toBe(0);
+  });
+
   it('a renderer with no known family registers nothing', () => {
     const f = fakeEnv();
     const registered: unknown[] = [];
@@ -651,6 +697,37 @@ describe('HUD readouts drawn with renderToCanvas', () => {
       radar.invalidateStrip();
       draw('12.3N, 45.6E');
       expect(painted).toEqual(['12.3N, 45.6E', '12.3N, 45.6E']);
+    } finally {
+      radar.dispose();
+    }
+  });
+
+  it('the real SquareRadar leaves a vector strip canvas at the size its painter gave it (no second allocation per text change)', async () => {
+    const { SquareRadar } = await import('../packages/renderer/src/ui/radar/SquareRadar.ts');
+    const host = document.createElement('div');
+    document.body.append(host);
+    let paints = 0;
+    const radar = new SquareRadar(host, {
+      storage: memoryStorage(), loadGeometry: () => ({ x: 10, y: 10, w: 180 }), saveGeometry: () => {},
+      isLocked: () => false, toggleLock: () => {}, onSelect: () => {}, onHover: () => {},
+      screen: () => ({ w: 1280, h: 800 }),
+      renderCoords: (c: HTMLCanvasElement) => { paints++; c.dataset.dwVtext = '1'; c.width = 360; },
+    } as never);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const strip = (radar as any).stripCanvas as HTMLCanvasElement;
+      let widthWrites = 0;
+      let w = strip.width;
+      Object.defineProperty(strip, 'width', { get: () => w, set: (v: number) => { widthWrites++; w = v; }, configurable: true });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const draw = (t: string | null) => (radar as any).drawStrip(t);
+      draw('1N, 1E');                       // first paint: the radar sizes the bitmap-sized canvas, then the painter makes it a vector one
+      const before = widthWrites;
+      draw('2N, 2E');
+      draw('3N, 3E');
+      expect(paints).toBe(3);
+      expect(widthWrites - before).toBe(2); // the painter's own write per paint, none from the radar
+      expect(strip.width).toBe(360);
     } finally {
       radar.dispose();
     }

@@ -841,7 +841,9 @@ export class SquareRadar {
     }
     if (text === null) return;
     if (text === this.lastStripText && this.lastStripW === this.size) return;
-    if (this.stripCanvas.width !== this.size) this.stripCanvas.width = this.size;
+    // A vector (sharp text) canvas is sized to the screen ratio, so it never equals the CSS size: leave it to the painter,
+    // which sizes it for its text, rather than resizing it here (a second allocation per text change).
+    if (!this.stripCanvas.dataset.dwVtext && this.stripCanvas.width !== this.size) this.stripCanvas.width = this.size;
     this.lastStripText = text;
     this.lastStripW = this.size;
     if (this.deps.renderCoords) { this.deps.renderCoords(this.stripCanvas, text); return; }

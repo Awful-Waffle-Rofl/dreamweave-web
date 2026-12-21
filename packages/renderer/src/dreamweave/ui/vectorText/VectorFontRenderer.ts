@@ -159,8 +159,11 @@ export class VectorFontRenderer extends ACFontRenderer {
       offs.push(mode.watch(guard((r) => { watchFacesIfWanted(); redrawIfChanged(r); })));
       watchFacesIfWanted();
       watcherRegistry?.register(this, offs);
-      // A heal of the glyph sheet (or a sheet loading at last) lets a Classic redraw that had to wait go ahead.
-      this.onHeal(() => this.retryBitmapRedraw());
+      // A heal of the glyph sheet (or a sheet loading at last) lets a Classic redraw that had to wait go ahead. The
+      // block keeps `this` out of this constructor's closure context: the guard closures above share that context and
+      // the env holds them, so an arrow that captured `this` here would keep every renderer alive for good. `self` is
+      // the weak reference made above (the listener list is the renderer's own, so it dies with it).
+      this.onHeal(() => self.deref()?.retryBitmapRedraw());
     }
   }
 
