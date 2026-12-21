@@ -8,7 +8,7 @@
  * Cases (`--cases a,b`; default all) are perf-lab scenarios (pose, camera, pins): the forest of landblock 0x34DA facing north, east and west, and the Holtburg views the other scenes already pin.
  * Per case it takes a full-frame PNG in five arms: OFF, ON, OFF2 (High as shipped, the foliage effect on) and RETAIL-OFF, RETAIL-ON (foliage off, so the pair is exactly retail's option off and on);
  * a side-by-side crop OFF | ON | OFF2 (and one for the retail pair) around the densest cluster of STABLE differences, and the share of pixels that differ ON vs OFF and, as the noise control,
- * OFF vs OFF2. `acgl2.multiPassAlphaStats` is cumulative, so each arm records the DELTA of its `lists` (world lists drawn with the blended clip table) and `depthPasses` (the depth-only redraws
+ * OFF vs OFF2. `acgl2.multiPassAlphaStats` is cumulative, so each arm records the DELTA (read once its switch has settled) of its `lists` (world lists drawn with the blended clip table) and `depthPasses` (the depth-only redraws
  * of the clip rows): an OFF arm must show 0 and 0, an ON arm above 0 and above 0, else exit 3. Never reads or logs `location.search`.
  *
  * `--sun-tods 0.78` (comma list; with `--sun-only` it skips the five arms) adds the sun-behind-canopy views: at each time of day the god rays and the sun glare are on, the camera is aimed from the
@@ -135,9 +135,10 @@ async function main(argv: string[]): Promise<number> {
       // list and no depth pass, an ON arm both.
       const delta: Record<string, { lists: number; depthPasses: number }> = {};
       for (const [arm, on, foliage] of [['off', false, true], ['on', true, true], ['off2', false, true], ['retail-off', false, false], ['retail-on', true, false]] as const) {
-        const before = await page.evaluate(STATS_JS);
         inForce[arm] = await page.evaluate(SET_JS(on, foliage));
-        await page.waitForTimeout(2500);
+        await page.waitForTimeout(600); // the switch reaches the frame hook a frame or two later: frames drawn with the PREVIOUS arm's state must not count against this arm
+        const before = await page.evaluate(STATS_JS);
+        await page.waitForTimeout(1900);
         const file = join(out, `${c.name}-${arm}.png`);
         await page.screenshot({ path: file });
         stats[arm] = await page.evaluate(STATS_JS);
