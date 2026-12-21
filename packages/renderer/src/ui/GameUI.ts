@@ -6363,6 +6363,25 @@ export class GameUI {
     this.renderCharacterSelect();
   }
 
+  /**
+   * TEST-ONLY fast boot (boot/fastTestBoot.ts): enter `slot` straight from the connecting screen. The character set is
+   * loaded into the select screen's model (so a later refusal or the next list finds it, as after showCharacterSelect),
+   * but nothing is rendered and no screen changes: the connecting screen's Please Wait stays up until the world replaces it.
+   */
+  enterFromConnectingScreen(characters: CharacterSlot[], slotCount: number | undefined, slot: CharacterSlot): void {
+    const pendingRowText = this.clientRules.world.pendingDeleteRowText;
+    this.lastCharacterSlots = [...characters];
+    this.lastSlotCount = slotCount;
+    const model = new CharacterSelectScreen();
+    model.slotCount = slotCount;
+    for (const c of characters) model.addCharacter(c);
+    model.sortRetailOrder(pendingRowText);
+    const i = model.slots.findIndex((c) => c.id === slot.id);
+    if (i >= 0) model.selectCharacter(i);
+    this.selectScreen = model;
+    this.callbacks.onEnterWorld?.(slot);
+  }
+
   /** 1999 pending deletes: id → the list's deleteTimeout (s) and when it runs out (ms). */
   private pendingDeleteExpiry = new Map<string, { seconds: number; at: number }>();
   private pendingDeleteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -6852,6 +6871,7 @@ export class GameUI {
 
   private *showGameStepsBody(): Generator<void, void, unknown> {
     this.cancelQueuedChargenOpen();
+    this.connectingMode = false; // the fast test boot enters from the connecting screen (enterFromConnectingScreen); a normal enter is already out of it
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';
     // BUG.stale-wait-plate-modal (2026-10-14) — char select's wait dialogs

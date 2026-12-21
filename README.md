@@ -116,6 +116,13 @@ job id). Ctrl-C releases the account; if the lease process dies, the command war
 is no longer held. The account, password, bridge and dat folder all come from the lease. It needs the
 sim manager running (exit 69 otherwise).
 
+**Fast boot.** On this URL-login page (and only there: the Vite dev server or a `VITE_ACJS_URL_OVERRIDES=1` build, with `?account=`),
+the boot skips the 5 s splash wait, uses a complete cached copy of each game file with no server check, and enters the character
+straight from the connecting screen, so character select is never drawn. The first visit on a port still copies the files. A
+resume after a drop, a logout, `?autoenter=false` and a `?character=` that matches nothing still stop at character select;
+`?fastboot=0` boots as a player's page does (`tools/boot-timeline.ts` uses it for a paired A/B). Players' pages are unchanged.
+The boot's own stage times are in the console (`[AC:boot] <stage> <ms> (+<ms>)`) and in `window.__bootTimeline` on these pages.
+
 **Override: your own login.** `.test-login.json` wins over the pool unless you pass `--pool`
 (an account in `TEST_PLAY_ACCOUNT` counts as the same override):
 
