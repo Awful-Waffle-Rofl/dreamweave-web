@@ -55,11 +55,11 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     H.ui.showOptionsConfigPage(false);
     expect(H.ui.optionsPanelPage).toBe('config');
     expect(hasTiers()).toBe(false);
-    expect(H.ui.optionsPanel?.querySelector('[data-dw-text-modes]')).toBeNull();   // the Text row belongs to the DreamWeave layout
+    expect(H.ui.optionsPanel?.querySelector('[data-dw-text-modes]')).toBeNull();   // the Text and art row belongs to the DreamWeave layout
     H.ui.toggleOptionsPanel();
     expect(H.ui.optionsPanelPage).toBeNull();
   });
-  it('gate open: one Text: Sharp / Classic / Auto row sits after the tier rows, lit on Sharp, and a click stores the choice', () => {
+  it('gate open: one Text and art: Sharp / Classic / Auto row sits after the tier rows, lit on Sharp, and a click stores the choice', () => {
     gate.open = true;
     H.ui.showOptionsConfigPage(false);
     const panel = H.ui.optionsPanel!;
@@ -70,6 +70,7 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     expect(before(panel.querySelector('[data-dw-gfx-tiers]')!, group)).toBe(true);
     expect(before(panel.querySelector('[data-option-key="landscapeTextureDetail"]')!, group)).toBe(true);
     expect(group.closest('.dw-text-mode-wrap')?.textContent).toContain(TEXT_MODE_HINT);
+    expect(group.closest('.dw-text-mode-wrap')?.querySelector('.dw-text-mode-label')?.textContent).toBe('Text and art:');
     const btn = (m: string) => group.querySelector(`button[data-text-mode="${m}"]`) as HTMLButtonElement;
     expect(btn('sharp').getAttribute('aria-pressed')).toBe('true');
     try {

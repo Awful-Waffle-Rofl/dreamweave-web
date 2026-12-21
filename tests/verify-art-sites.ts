@@ -15,6 +15,8 @@ import {
 } from '../packages/renderer/src/dreamweave/ui/art/artRendering.js';
 import { buildTexBgStyle } from '../packages/renderer/src/ui/GameUI.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { addTextModeRow } from '../packages/renderer/src/dreamweave/ui/vectorText/textModeRow.js';
+import { textModeStore } from '../packages/renderer/src/dreamweave/ui/vectorText/textMode.js';
 import { LayoutRenderer } from '../packages/renderer/src/ui/LayoutRenderer.js';
 import { MediaType } from '@ac/dat-parser/file-types/LayoutDesc.js';
 
@@ -185,6 +187,32 @@ describe('the page install', () => {
       off();
       expect(rootVar()).toBe('');
     } finally { Object.defineProperty(window, 'devicePixelRatio', { value: had, configurable: true }); }
+  });
+
+  it('a mode change through the Text and art row rewrites the variable (shared store, installPageArtPolicy)', () => {
+    setEdition(DW);
+    const had = window.devicePixelRatio;
+    Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true });
+    const store = textModeStore();
+    const was = store.get();
+    store.set('sharp');
+    const off = installPageArtPolicy();
+    const host = document.createElement('div');
+    const group = addTextModeRow(host, store);
+    const click = (m: string) => (group.querySelector(`button[data-text-mode="${m}"]`) as HTMLButtonElement).click();
+    try {
+      expect(rootVar()).toBe('pixelated');
+      click('classic');
+      expect(rootVar()).toBe('');            // Classic: the variable is gone, every site falls back to today's look
+      click('auto');
+      expect(rootVar()).toBe('pixelated');   // Auto at a whole dpr 2 follows the rule
+      click('sharp');
+      expect(rootVar()).toBe('pixelated');
+    } finally {
+      off();
+      store.set(was);
+      Object.defineProperty(window, 'devicePixelRatio', { value: had, configurable: true });
+    }
   });
 
   it('upstream: nothing writes --dw-art-ir, whatever the ratio', () => {
