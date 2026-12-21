@@ -495,6 +495,8 @@ interface Ctx {
   /** The guide whose landblockSets resolve an `enter` key. */
   setsGuide: Guide;
   step: GuideStep;
+  /** Inside a wrapped step: the wrapper step of the outer guide (`guide` is its guide). Its pin and `done` belong to the sub-step's target too. */
+  wrapper?: GuideStep;
   /** The step id `goto step` names (the wrapper step inside a wrapped step). */
   gotoStepId: string;
   /** True when `goto step` has somewhere to go (own pin/npc/coordinate, or the wrapper's pin for a sub-step). */
@@ -694,8 +696,82 @@ interface Acquired {
   giveOnly?: true;
 }
 
+/** What the GUIDE says about how to get the target item of a step: the creature(s) it names that hold or drop it, or that the pin points at the item lying on the ground. */
+export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | null;
+
+/** The condition leaves of `c`, allOf / anyOf flattened. */
+function conditionLeaves(c: Condition, out: Condition[] = []): Condition[] {
+  if ('allOf' in c) c.allOf.forEach((x) => conditionLeaves(x, out));
+  else if ('anyOf' in c) c.anyOf.forEach((x) => conditionLeaves(x, out));
+  else out.push(c);
+  return out;
+}
+
+/** The landblock ids a step's pin sits in: a set pin reads the owning guide's set (`sets`), a wcid pin has none (a placed object, no coordinates). */
+function pinLandblocks(pin: Pin | undefined, sets: Guide): number[] {
+  if (pin === undefined || !('set' in pin)) return [];
+  return setLandblocks(sets.landblockSets[pin.set] ?? []);
+}
+
+/** The landblock ids where item `wcid` lies on the ground for sure: its placed rows, and the spawn cells of a Generic-typed generator that makes it. */
+function groundLandblocks(pb: Playbook, wcid: number): Set<number> {
+  const out = new Set<number>();
+  for (const s of pb.items?.[String(wcid)] ?? []) {
+    if (s.kind === 'placed' && typeof s.landblock === 'string') out.add(parseLandblockId(s.landblock));
+    else if (s.kind === 'generated' && !isContainerSource(s) && sureGenerator(pb, s.source)) {
+      for (const sp of pb.spawns?.[String(s.source)] ?? []) {
+        const cell = typeof sp.cell === 'string' ? Number.parseInt(sp.cell, 16) : Number.NaN;
+        if (Number.isFinite(cell)) out.add(Math.floor(cell / 0x10000));
+      }
+    }
+  }
+  out.delete(Number.NaN);
+  return out;
+}
+
 /**
- * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
+ * Strict: how the GUIDE says to get item `wcid`, read from the step that wants it: the step itself, the wrapper step it sits in, and the through-step of the
+ * guide a wrapper wraps. It applies only when one of those steps' `done` has a `hasItem` leaf for `wcid` (the guide names the target there); an item a hand-in
+ * or a writer needs is not named by the step, so its source stays the playbook's call.
+ *  - The step names a creature (a `kill` leaf, a creature `pin` wcid, or its `npc`) that the playbook lists as a corpse-drop source of the item: that creature
+ *    holds it, so the plan kills it (`kill`, the matching create rows).
+ *  - Else the step's pin is the item (a `pin` wcid equal to `wcid`), or sits in a landblock where the item lies on the ground: the item is on the ground, so
+ *    the plan picks it up (`pickup`), whatever create history the item has.
+ *  - Else null: the guide names no source, and `acquire` keeps its historic order.
+ */
+export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' | 'wrapper'>, wcid: number): StepSource {
+  const pb = ctx.pb;
+  const steps: Array<{ step: GuideStep; sets: Guide }> = [{ step: ctx.step, sets: ctx.setsGuide }];
+  if (ctx.wrapper !== undefined) steps.push({ step: ctx.wrapper, sets: ctx.guide });
+  for (const w of [ctx.step, ctx.wrapper]) {
+    const link = w?.guide;
+    const inner = link === undefined ? undefined : pb.guides[link.id];
+    const through = inner?.steps.find((x) => x.id === link?.through);
+    if (inner !== undefined && through !== undefined && !steps.some((x) => x.step === through)) steps.push({ step: through, sets: inner });
+  }
+  if (!steps.some((x) => conditionLeaves(x.step.done).some((l) => 'hasItem' in l && l.hasItem === wcid))) return null;
+  const named = new Set<number>();
+  for (const { step } of steps) {
+    for (const l of conditionLeaves(step.done)) if ('kill' in l) (Array.isArray(l.kill) ? l.kill : [l.kill]).forEach((k) => named.add(k));
+    for (const w of [step.pin !== undefined && 'wcid' in step.pin ? step.pin.wcid : undefined, step.npc]) {
+      if (w !== undefined && pb.weenies?.[String(w)]?.type === CREATURE_WEENIE_TYPE) named.add(w);
+    }
+  }
+  const sources = pb.items?.[String(wcid)] ?? [];
+  const drops = sources.filter((s) => isCorpseDrop(pb, s) && named.has(s.source as number));
+  if (drops.length > 0) return { kind: 'kill', drops };
+  const ground = groundLandblocks(pb, wcid);
+  const hasGround = sources.some(isGroundSource);
+  for (const { step, sets } of steps) {
+    if (step.pin !== undefined && 'wcid' in step.pin && step.pin.wcid === wcid && hasGround) return { kind: 'pickup' };
+    if (pinLandblocks(step.pin, sets).some((lb) => ground.has(lb))) return { kind: 'pickup' };
+  }
+  return null;
+}
+
+/**
+ * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. The guide step that wants the item decides first (`stepSource`): a creature it
+ * names that drops the item is killed, an item its pin shows on the ground is picked up, and the create-list history below applies only when the guide names no source. In order:
  *  1. the pack already holds it (the setup or an earlier step): nothing to do;
  *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields, like a rolled Treasure row, only to a SURE ground source: a placed one, or a generated one from a Generic-typed generator): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
  *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
@@ -724,7 +800,11 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // generator is not sure (the item is locked, held inside something, scripted or of unknown kind), so the kill stays the plan.
   const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
   const sureGround = hasSureGround(ctx.pb, wcid);
-  const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
+  // The guide decides first (`stepSource`): a creature the step names that drops the item is the plan, and an item the step's pin shows on the ground is picked
+  // up, whatever create rows the playbook also lists (a row whose generator is nowhere in the world is dead content). Only a guide that names no source
+  // leaves the choice to the historic order above.
+  const guided = stepSource(ctx, wcid);
+  const drops = guided?.kind === 'kill' ? guided.drops : guided?.kind === 'pickup' ? [] : historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
@@ -1150,7 +1230,7 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
       continue;
     }
     // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
-    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true && heldCertain !== undefined ? { heldCertain } : {}), opts };
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, wrapper, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true && heldCertain !== undefined ? { heldCertain } : {}), opts };
     const l = planCondition(ctx, is.done);
     note(l.effects);
     sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done) });
