@@ -68,6 +68,8 @@ export class PageLog implements PageEvidence {
   private readonly lines: Entry[] = [];
   private readonly events: Entry[] = [];
   private readonly clock: () => string;
+  /** Every console message as it arrives, with its ISO time, before any filtering (tools/playtest/walk-trace.ts streams the walker lines from it). Unset = nothing. */
+  tap: ((text: string, atIso: string) => void) | null = null;
 
   constructor(page: ConsolePage, o: { now?: () => Date } = {}) {
     const now = o.now ?? ((): Date => new Date());
@@ -78,6 +80,7 @@ export class PageLog implements PageEvidence {
   /** Feed one console message (the constructor does this for every page message; exported so a test can drive it without a page). */
   add(text: string): void {
     const at = this.clock();
+    if (this.tap) { try { this.tap(text, at); } catch { /* a streaming fault must not cost the kept evidence */ } }
     const t = TRACE_LINE.exec(text);
     if (t) {
       let line: string;

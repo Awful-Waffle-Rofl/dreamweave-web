@@ -7,7 +7,7 @@
  *          [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>]
  *          [--resume <report.json>] [--plan-only] [--allow-unknown-sha] [--label <name>] [--out <dir>]
  *          [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <vite port>] [--chat-source daemon|page] [--run-timeout-s <n>]
- *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-reload-lb] [--help]
+ *          [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb] [--help]
  * Env:   the same as phase0-gate.ts (AC_ACCOUNT / AC_PASSWORD / AC_BRIDGE, AC_BASE, AC_ATTACH, AC_CHARACTER, AC_DW_FILES_DIR, AC_BROWSER_PROFILE_DIR),
  *        and with --sessions N the other sessions' logins: AC_ACCOUNT_2..N, AC_PASSWORD_2..N (default: the account name), AC_CHARACTER_2..N (default: the account's only character).
  *
@@ -41,6 +41,7 @@
  *                    the server does not confirm exits 2.
  *   --no-reload-lb   setup normally sends `reload lb <hex>[,<hex>..]` (strict runs only; the landblocks of what the guide kills, picks up or works and of its enter sets, realm 0 only,
  *                    at most 16 ids per action) so each attempt starts in a fresh world; this leaves it out, for a server without the verb (WaffleACE#2736), which fails setup with ERR otherwise.
+ *   --no-walk-trace  do not stream the walker's console lines (`[walk] ...`) to stdout, no step heartbeat, and no partial console.txt on SIGTERM/SIGINT (default on; tools/playtest/walk-trace.ts).
  *   --no-samples     do not write samples.jsonl (total PSS and CPU of the run's process tree, plus a `browser` block read over DevTools: CPU per process type and per session tab, and Windows memory when the browser is a Windows process; one line a minute, Linux or WSL only).
  *
  * Exit: 0 at least one guide held (pass or wired) and none failed | 1 a guide failed | 2 usage, setup, the /test gate closed, a guides sha mismatch, or the
@@ -70,6 +71,7 @@ import { EXIT, makeDumpFailure, redactSecrets, utcStamp, type AgentPort } from '
 import { loadChainFile, parseGuideList, parseShard, shardSlice, stepReadsDetector, stepStampReader, gateStampReader, guideReadStamps, ChainError } from './run-data.ts';
 import { decideKit, kitOptions, parseSheetLevel, planHasFight } from './fight.ts';
 import { writeAttemptFiles } from './evidence.ts';
+import { AttemptFlush, StepHeartbeat, WalkTrace } from './walk-trace.ts';
 import { loadDialogRules, makePopupPort } from './popups.ts';
 import { applyRunSetup, loadRunSetup, RunSetupError, withRunSetup, type RunSetup, type RunSetupPorts } from './run-setup.ts';
 import { playtestUrlParams, SessionResources } from './session.ts';
@@ -117,6 +119,8 @@ export interface RunArgs {
   /** `--render`: draw the world even with several sessions. false = the default (no-draw with more than one session). */
   render: boolean;
   samples: boolean;
+  /** The walker's console lines streamed to stdout as they arrive, a heartbeat while a step is pending, and a partial console.txt when a signal ends the run. Default on; `--no-walk-trace` turns it off. */
+  walkTrace: boolean;
   /** A strict run's setup reloads the landblocks of what the plan kills, picks up or works and of its enter sets (`reload lb`); `--no-reload-lb` turns it off, for a server without the verb (WaffleACE#2736). Default on; a plain run never sends it. */
   reloadLb: boolean;
   /** `--dialog-rules <file>`: the Yes/No rules of the page's dialog policy (a JSON array of { text: regex, button }); null = none, so every Yes/No is answered No. */
@@ -190,13 +194,13 @@ export const USAGE = [
   'usage: npx tsx tools/playtest/run-guides.ts --character "<Developer-access character>" --playbook <file> (--guide a,b | --list <file> | --all | --tier A|B|C | --chain <file>)',
   '         [--repeat N] [--stop-on-fail] [--optional] [--travel] [--pickups] [--strict] [--shard i/n] [--retries 1] [--guide-timeout-s <n>] [--step-timeout-s <n>] [--resume <report.json>] [--plan-only]',
   '         [--allow-unknown-sha] [--label <name>] [--out <dir>] [--attach <cdp>] [--command @test|/test] [--profile <p>] [--port <n>] [--chat-source daemon|page] [--run-timeout-s <n>]',
-  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-reload-lb]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
+  '         [--sessions N] [--viewport WxH] [--render] [--dist <dir>] [--rebuild] [--no-samples] [--no-walk-trace] [--no-reload-lb]   (N tabs, one account each: AC_ACCOUNT, AC_ACCOUNT_2..N)',
   '         [--dialog-rules <file>]   (JSON array of { "text": "<regex>", "button": "Yes" }: how Yes/No dialogs are answered; none = No)',
   'exit: 0 held, 1 a guide failed, 2 usage / setup / sha mismatch / batch aborted (resumable), 3 wrong build, 4 nothing held (all skipped), 10 preflight skip',
 ].join('\n');
 
 const VALUE_FLAGS = new Set(['character', 'playbook', 'guide', 'list', 'tier', 'chain', 'repeat', 'shard', 'retries', 'guide-timeout-s', 'step-timeout-s', 'resume', 'label', 'out', 'attach', 'command', 'profile', 'port', 'chat-source', 'dialog-rules', 'run-setup', 'run-timeout-s', 'sessions', 'viewport', 'dist']);
-const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-reload-lb', 'no-run-setup', 'help']);
+const BOOL_FLAGS = new Set(['all', 'stop-on-fail', 'optional', 'travel', 'pickups', 'strict', 'plan-only', 'allow-unknown-sha', 'rebuild', 'render', 'no-samples', 'no-walk-trace', 'no-reload-lb', 'no-run-setup', 'help']);
 
 function intFlag(name: string, v: string, min: number, max: number): number {
   const n = Number(v);
@@ -286,6 +290,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     rebuild: bools.has('rebuild'),
     render: bools.has('render'),
     samples: !bools.has('no-samples'),
+    walkTrace: !bools.has('no-walk-trace'),
     reloadLb: !bools.has('no-reload-lb'),
     dialogRules: get('dialog-rules') ?? null,
     runSetup: get('run-setup') ?? null,
@@ -431,6 +436,8 @@ async function main(): Promise<number> {
     // `shared` holds what every session uses (the browser of a parallel run, its static server); each session has its own resources (tab, daemon).
     const shared = new SessionResources();
     const sessionRes = specs.map(() => new SessionResources());
+    // The attempt in flight of each session, for the partial console.txt a signal writes (walk-trace.ts).
+    const flushers: AttemptFlush[] = [];
     const sampler = args.samples ? startSampler({ file: join(runDir, 'samples.jsonl') }) : null;
     // A parallel run's report text fields go through the same mask as the log lines (maskReportText: free text only): session passwords never reach disk. One session: unchanged.
     const write = (r: Report): void => writeReport(runDir, r, undefined, n > 1 ? mask : null);
@@ -503,7 +510,16 @@ async function main(): Promise<number> {
       const resultOf = async (i: number): Promise<BatchResult> => {
         const sp = specs[i];
         const { page, control, agent } = opened[i].session;
+        const walkOut = (l: string): void => console.log(mask(n > 1 ? `${tag(sp.k)} ${l}` : l));
+        const walk = args.walkTrace ? new WalkTrace({ write: walkOut }) : null;
+        if (walk !== null) opened[i].session.pageLog.tap = (text, at) => walk.feed(text, at);
+        const attemptFlush = args.walkTrace ? new AttemptFlush({ evidence: opened[i].session.pageLog, write: (key, files) => { writeAttemptFiles(join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key), files, mask); } }) : null;
+        if (attemptFlush !== null) flushers.push(attemptFlush);
         const ports: ExecPorts = {
+          ...(args.walkTrace ? {
+            stepWatch: new StepHeartbeat({ write: walkOut, ...(agent.bodyAt ? { bodyAt: () => agent.bodyAt!() } : {}), lastLine: () => walk?.lastLine() ?? null }),
+            attemptWatch: attemptFlush!,
+          } : {}),
           control, agent, ...(policySessions.has(i) ? { popups: makePopupPort(page) } : {}), log: (l) => console.log(n > 1 ? `${tag(sp.k)} ${l}` : l),
           dumpFailure: (key, step, detail, chat) => makeDumpFailure(page, join(runDir, ...(n > 1 ? [`s${sp.k}`] : []), key))(mask(step), mask(detail), chat.map(mask)),
           // The attempt evidence (console.txt, records.json, travel-trace.jsonl), written for every attempt into the same directory as a failure's dump.
@@ -562,6 +578,7 @@ async function main(): Promise<number> {
     // Other listeners (the account lock, the preflight's process groups) run too; this one owns the exit.
     const onSignal = (sig: NodeJS.Signals): void => {
       console.error(`[run] ${sig}: shutting down the sessions`);
+      for (const f of flushers) { try { const k = f.flushPartial(`the run was ended by ${sig}`); if (k !== null) console.error(`[run] ${sig}: wrote the partial console of ${k}`); } catch { /* the evidence is best effort */ } }
       void cleanup(SIGNAL_STOP_CAP_MS).catch(() => undefined).finally(() => process.exit(130));
     };
     const onInt = (): void => onSignal('SIGINT');
