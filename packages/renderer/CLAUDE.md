@@ -1,0 +1,25 @@
+# packages/renderer/ rules
+
+Loaded when you Read a file under this folder.
+
+- **Vite only bundles an asset referenced as `new URL(<string or template literal>, import.meta.url)`.** A variable first argument works under `vite dev` and in vitest but is left unrewritten by `vite build`, so the file is never emitted and 404s in production - silently, when `font-display: swap` falls back to another font. `tools/check-built-assets.mjs` runs after the web image's vite build and fails when a source `.woff2` has no hashed copy in the build output.
+- **After moving code out of `main.ts` or `GameUI.ts`,** run `npx vitest run tests/verify-orphan-imports-dropped.ts` locally before pushing: it fails on any import the move left unused, and `tsc --noEmit` does not catch that. It is a vitest file; `npx tsx` on it fails with `__dirname is not defined` (`tests/verify-orphan-imports-dropped.ts:18`).
+- **`tests/verify-no-random-in-gameplay.ts` scans source lines for `Math.random`,** so even a COMMENT containing that token trips it outside the approved directories.
+- **A `PreviewFigures` method (`dreamweave/frontdoor/preview/figure.ts:254`) is called by some tests on a hand-built `this`** (`PreviewFigures.prototype.<method>.call({...}, ...)`). When such a method starts reading a new field or calling a private helper, those stubs throw, and the preview controller turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures` method, grep `tests/` for `PreviewFigures.prototype.` and update every stub.
+- **A capture-phase `blur` listener on `window` also fires for every element's blur** (the chat input losing focus to a click): check `ev.target === window` when you mean the window itself.
+- **happy-dom does no hit-testing,** so a test that calls `dispatchEvent` cannot see a CSS `pointer-events` bug. `LayoutRenderer` sets `pointer-events: none` on its root and on every DAT element (`packages/renderer/src/ui/LayoutRenderer.ts:847`, `:1676`), and the value is inherited: anything built by hand inside a DAT pane must set `pointerEvents: 'auto'` on its own root, as retail's map `contentArea` does. Pin it with a stub pane carrying `none` and assert the nearest ancestor with a non-empty value is `auto` (a world map panel once had every control dead in headless Edge with all tests green).
+- **On the real host `AgentHost.self()` is the last SENT movement frame** (`self:` in `main.ts:19437`, `movementSync.lastSentFrame`), not where the body is: `MovementSync.shouldSendPositionEvent` (`packages/renderer/src/network/MovementSync.ts:224-234`) sends at most once a second within a cell, so `self()` can lag a run by up to about a second (4-11 m). Code that judges distance, arrival or steering must read the live body (`AgentHost.bodyPosition`, `main.ts:19746`; in AgentApi, `liveMe()` at `packages/renderer/src/agent/AgentApi.ts:17792`), never `self()` or `me()` (Patrol ran 4-11 m past every point because `walkTo` judged arrival from `self()`).
+
+## Browser-UX exceptions to retail
+
+Named places where the client deliberately differs from the decompiled retail client, so a parity check does not
+"fix" them back. Add a line here when you add one.
+
+- **Portal space exit (2026-12-21).** Retail holds the tunnel 2-5 s after the destination is in (TELEPORT_ANIM_MIN_CONTINUE_TIME 2 s, then a wait
+  for the 120-frame loop to be 1.1-1.3 s from its end, 5 s cap). An ARRIVAL of ours leaves CONTINUE 0.3 s after the later of `end()` and the pass
+  that first showed the tunnel, or when the arrival's hold drops, whichever is later (`TELEPORT_ANIM_CONTINUE_FLOOR_TIME`,
+  `effects/PortalSpaceModel.ts`). A LOGOFF keeps retail's CONTINUE timing exactly (`session/LogoutFlow.ts` relies on it while ACE's logout runs). `?portalfastexit=0` gives an arrival retail's timing back too, but the hold still wins there, as on origin/main.
+  The 1 s tunnel zoom-out, the 1 s world zoom-in, the roll and the sounds are retail's. The hold (GPU warm and arrival ring) also stays: without
+  it the fade-out's first world draw links every remaining program in one frame (PERF.firefox-cover-compile-stall). Its binding caps are the
+  ring's 4.5 s deadline and the 6 s `WORLD_READY_CAP_MS`; `TELEPORT_ANIM_WARM_HOLD_MAX_TIME` (30 s) is only the absolute backstop.
+  LoginComplete goes out when the animation ends, so ACE keeps the player hidden and unable to act for that much less time too.
