@@ -10,6 +10,8 @@
  *   shard-grass   a glowing pickup on grass (the Obsidian Shard, wcid 9225) next to the character on the Holtburg field: its sparkle emitter is a camera-facing particle sprite on the ground;
  *   ring-road     the player ring on the Holtburg road (High, `playerRing` on): a ground decal;
  *   portal-town   a swirling portal (wcid 14564) in the Holtburg square: an additive dat surface;
+ *   lifestone     a Life Stone (wcid 509) in the square: additive glow geometry standing on the ground;
+ *   leyline       a Ley Line (wcid 34952): a ground glow lying ON the surface (the coplanar exemption: it must not be erased);
  *   torch-night   the square at night, torches and braziers: fire and ember particles crossing the ground.
  * Per case and per grade state (grade on, grade off) it takes a full-frame PNG OFF, ON, OFF2, a side-by-side crop OFF | ON | OFF2 around the densest cluster of STABLE differences (pixels where ON differs from both OFF shots and the two OFF shots agree, so animation is not counted; <case>-<grade>-crop-off-on-off2.png, 2x),
  * and records `acgl2.softGlowStats` (snapshots taken, refused) and the share of pixels that differ ON vs OFF and, as the noise control, OFF vs OFF2. Never reads or logs `location.search`.
@@ -31,10 +33,14 @@ export const CASES: readonly GlowCase[] = [
   { name: 'shard-grass', scene: 'grass-holtburg-field', wcids: [9225, 10803], settleMs: 4000 },
   { name: 'ring-road', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500 },
   { name: 'portal-town', scene: 'eastham-square', wcids: [14564], settleMs: 4000 },
+  { name: 'lifestone', scene: 'eastham-square', wcids: [509], settleMs: 4000 },
+  { name: 'leyline', scene: 'eastham-square', wcids: [34952], settleMs: 4000 },
   { name: 'torch-night', scene: 'eastham-square-night', wcids: [], settleMs: 2500 },
 ];
 
-const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade} }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, playerRing: !!e.playerRing }; })()`;
+const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, playerRing: !!e.playerRing }; })()`;
+/** What the page says about the post chain and the effects that drive it (the ring draws after the chain when it is active: the deferred-marker pass). */
+const POST_JS = `(() => { const i = window.acDebug.acgl2Info(); const o = {}; for (const k of Object.keys(i || {})) if (/post|chain|godray|sun/i.test(k)) o[k] = i[k]; return o; })()`;
 const STATS_JS = `(() => { const a = window.__ac && window.__ac.acgl2; const g = a && typeof a.debugInstance === 'function' ? a.debugInstance() : null; return g && g.softGlowStats ? JSON.parse(JSON.stringify(g.softGlowStats)) : null; })()`;
 
 const chan = (p: PNG, q: PNG, i: number): number => Math.max(Math.abs(p.data[i]! - q.data[i]!), Math.abs(p.data[i + 1]! - q.data[i + 1]!), Math.abs(p.data[i + 2]! - q.data[i + 2]!));
@@ -115,19 +121,20 @@ async function main(argv: string[]): Promise<number> {
       for (const w of c.wcids) { await page.evaluate(`window.acDebug.sendChat(${JSON.stringify(`@create ${w}`)})`); await page.waitForTimeout(1500); }
       await page.waitForTimeout(c.settleMs);
       for (const grade of [true, false]) {
-        const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {};
+        const png: Record<string, PNG> = {}, stats: Record<string, unknown> = {}, inForce: Record<string, unknown> = {}, post: Record<string, unknown> = {};
         for (const [arm, soft] of [['off', false], ['on', true], ['off2', false]] as const) {
           inForce[arm] = await page.evaluate(SET_JS(soft, grade));
           await page.waitForTimeout(2500);
           const file = join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-${arm}.png`);
           await page.screenshot({ path: file });
           stats[arm] = await page.evaluate(STATS_JS);
+          post[arm] = await page.evaluate(POST_JS);
           png[arm] = PNG.sync.read(readFileSync(file));
         }
         const share = differingShare(png.off!, png.on!, 8), control = differingShare(png.off!, png.off2!, 8);
         const box = stableDiff(png.off!, png.on!, png.off2!);
         if (box) writeFileSync(join(out, `${c.name}-${grade ? 'grade' : 'nograde'}-crop-off-on-off2.png`), PNG.sync.write(tripleCrop(png.off!, png.on!, png.off2!, box.x, box.y)));
-        shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, softGlowStats: stats });
+        shots.push({ case: c.name, scene: c.scene, grade, differs: box !== null, differingSharePct: r2(share * 100), controlOffVsOff2Pct: r2(control * 100), box, inForce, post, softGlowStats: stats });
         log(`[softglow] ${c.name} grade=${grade}: ${(share * 100).toFixed(3)}% differ ON vs OFF (control ${(control * 100).toFixed(3)}%), stats on=${JSON.stringify(stats.on)}`);
       }
       await page.evaluate(SET_JS(false, true));
