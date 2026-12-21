@@ -470,7 +470,7 @@ describe('VectorFontRenderer keeps the retail layout (it overrides rasterisation
   it('overrides none of the layout or metric methods', () => {
     const own = Object.getOwnPropertyNames(VectorFontRenderer.prototype).sort();
     expect(own).toEqual([
-      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'isReady', 'plan', 'prewarmTint', 'redrawAll',
+      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'isReady', 'needsRebuild', 'plan', 'prewarmTint', 'redrawAll',
       'renderTextToCanvas', 'renderToCanvas', 'renderWrappedRunsToCanvasWithLayout', 'track', 'trackedCanvasCount',
       'vectorActive', 'vectorFamily',
     ]);
