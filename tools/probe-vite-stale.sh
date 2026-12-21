@@ -45,7 +45,7 @@ OUT=packages/acgl2/src/grass/GrassField.ts
 OUT2=packages/acgl2/src/grass/GrassPass.ts
 INN=packages/renderer/src/dreamweave/acgl2/frameCount.ts
 get() { curl -s --max-time 60 "http://127.0.0.1:$PORT/@fs$T/$1"; }
-# git checkout unlinks the old file and creates a new one (a new inode); an editor that saves by rename swaps it over. Both are done: unlink first, as git does.
+# git checkout unlinks the old file and creates a new one (a new inode); unlink first, as git does (an editor that saves by rename keeps the watch).
 replace() { cp "$T/$1" "$T/$1.new" && echo "export const $2 = 1;" >> "$T/$1.new" && rm "$T/$1" && mv "$T/$1.new" "$T/$1"; }
 inplace() { echo "export const $2 = 1;" >> "$T/$1"; }
 rc=0

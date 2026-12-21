@@ -3,7 +3,8 @@
  *
  * 2026-12-21: a preview moved from one commit to a later one under a running server served the later renderer files (inside the root, directories watched) over the earlier acgl2 files (outside it,
  * watched only by the inode they had when first transformed), so the owner's page ran a mix: the books read a counter the served core never set, and the grass looked as it had before.
- * Drives a real Vite dev server (middleware mode) over a scratch root and a scratch package beside it, as vite.config.ts lays them out.
+ * Drives a real Vite dev server (middleware mode) over a scratch repo laid out as vite.config.ts lays it out. Whether a server WITHOUT the plugin goes stale is a race in the file watcher (one file in the
+ * probe lost its watch, another kept it), so it has no deterministic control here: tools/probe-vite-stale.sh measures it on a real tree.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -21,19 +22,6 @@ afterEach(async () => {
   tmp = '';
 });
 
-/** A root (`app/`) with a module under it and a package (`pkg/src/`, outside the root) with one, a server over them with the plugins given, and each module fetched once as a page load does. */
-async function rig(plugins: Plugin[]) {
-  tmp = mkdtempSync(join(tmpdir(), 'acjs-ws-watch-'));
-  const app = join(tmp, 'app'), pkg = join(tmp, 'pkg', 'src');
-  mkdirSync(app, { recursive: true }); mkdirSync(pkg, { recursive: true });
-  const inFile = join(app, 'in.ts'), outFile = join(pkg, 'out.ts');
-  writeFileSync(inFile, 'export const V = "old";\n'); writeFileSync(outFile, 'export const V = "old";\n');
-  server = await createServer({ configFile: false, root: app, logLevel: 'silent', server: { middlewareMode: true, hmr: false, ws: false, fs: { allow: [tmp] } }, plugins, optimizeDeps: { noDiscovery: true } });
-  const fetchCode = async (file: string): Promise<string> => (await server!.transformRequest(`/@fs${file}`))?.code ?? '';
-  expect(await fetchCode(inFile)).toContain('"old"');
-  expect(await fetchCode(outFile)).toContain('"old"');
-  return { pkg, inFile, outFile, fetchCode };
-}
 /** Replace a file the way `git checkout` does: unlink the old one, create a new one (a new inode). */
 function replaceFile(file: string, text: string): void { writeFileSync(`${file}.new`, text); rmSync(file); renameSync(`${file}.new`, file); }
 /** Fetch until the module shows `needle` or the deadline passes; returns whether it did. A real watcher event is the thing waited for. */
@@ -47,14 +35,6 @@ async function becomes(fetchCode: (f: string) => Promise<string>, file: string, 
 }
 
 describe('the dev server and a package source replaced outside its root', () => {
-  it('positive control: with no workspace watch the replaced file outside the root stays stale and the one inside is fresh (the bug, reproduced)', async () => {
-    const r = await rig([]);
-    replaceFile(r.outFile, 'export const V = "new";\n');
-    replaceFile(r.inFile, 'export const V = "new";\n');
-    expect(await becomes(r.fetchCode, r.inFile, '"new"', 5000)).toBe(true); // the control for the rig: the root's own file is noticed
-    expect(await becomes(r.fetchCode, r.outFile, '"new"', 1500)).toBe(false);
-  }, 20000);
-
   it('with the workspace watch plugin the replaced file outside the root is served fresh', async () => {
     tmp = mkdtempSync(join(tmpdir(), 'acjs-ws-watch-dirs-'));
     // The plugin takes the watched directories from a root that has them: make the same layout under the scratch root, then point it at the scratch package.
