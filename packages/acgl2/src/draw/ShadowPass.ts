@@ -190,28 +190,52 @@ export class ShadowPass {
     this.waterPrograms = l1; this.water2Programs = l2; this.applied = -1;
   }
   /** The program table now hands out different programs (the inline grade's twins, or the plain ones again): the receiver uniforms must be written to whichever ones are bound next. */
-  invalidate(): void { this.applied = -1; }
+  invalidate(): void { this.applied = -1; this.epoch++; }
 
   private enter(on: boolean): void {
     this.bindUnit(on ? this.tex : null);
     const want = on ? 1 : 0;
     if (this.applied === want) return;
     this.applied = want;
-    const gl = this.gl, a = this.recvA;
-    const off = this.offA; // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    this.epoch++; // every program armed so far holds the state of an earlier epoch: `armProgram` writes it again the next time the executor binds that program
+    // Pre-arm the programs this pass knows by name (the frame's own land and mesh variants). Any other program that samples the map (a water land program, a variant made later) is armed
+    // by `armProgram`, whatever set it came from: this list is an optimisation, not the rule.
     for (let k = 0; k < RECEIVER_PROGRAMS.length; k++) {
       const p = this.programs.programs.get(RECEIVER_PROGRAMS[k]) ?? this.fadePrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.swayPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.waterPrograms?.programs.get(RECEIVER_PROGRAMS[k]) ?? this.water2Programs?.programs.get(RECEIVER_PROGRAMS[k]);
       if (!p) continue;
-      const l = this.locsOf(p);
       this.cache.useProgram(p.handle);
-      if (l.a) gl.uniform4fv(l.a, on ? a : off);
-      if (on) {
-        if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
-        if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
-      }
-      this.cache.note(on ? 3 : 1);
+      this.writeReceiver(this.locsOf(p), on);
+      this.armed.set(p.handle, this.epoch);
     }
   }
+
+  /** Write the receiver state (`on`) or the off state to the program that is bound now. A program with no `u_shA` is not a receiver: nothing is written. */
+  private writeReceiver(l: { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null }, on: boolean): void {
+    const gl = this.gl;
+    if (l.a) gl.uniform4fv(l.a, on ? this.recvA : this.offA); // u_shA.x 0: the shaders return the light untouched, the rest is never read
+    if (on) {
+      if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
+      if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
+    }
+    this.cache.note(on ? 3 : 1);
+  }
+
+  /**
+   * THE RULE for receivers: whichever program the executor binds for a draw gets this frame's receiver state before the draw, found by what the program HAS (a `u_shA` uniform), not by a name
+   * list or the set it came from. The executor calls this each time it binds a program (`Executor.programHook`, only when the pipeline or program changes), and the program is current. A program
+   * already written in this epoch (a bump of `enter` or `invalidate`: the mode, the receiver values or the program table changed) costs one Map lookup. A program that swaps into a pipeline slot
+   * later (the water land program, a link that finished mid-session, a twin) can therefore never keep the GL default `u_shA.x = 0` and silently draw unshadowed.
+   */
+  armProgram(p: LinkedProgram): void {
+    if (this.armed.get(p.handle) === this.epoch) return;
+    this.armed.set(p.handle, this.epoch);
+    const l = this.locsOf(p);
+    if (l.a) this.writeReceiver(l, this.applied === 1);
+  }
+
+  /** Programs written in the current epoch, by handle. */
+  private readonly armed = new Map<WebGLProgram, number>();
+  private epoch = 0;
 
   /** The caster program in use changed (V5: the sway set while the foliage switch is on and its variants are linked, null otherwise): `applyLight` targets it, and the receiver uniforms are sent again (a variant linked since has never had them). */
   setSwayPrograms(p: ProgramSet | null): void { this.swayPrograms = p; this.applied = -1; }

@@ -640,6 +640,7 @@ export class Acgl2 {
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
+    this.executor.programHook = (p) => { this.shadowPass?.armProgram(p); }; // the shadow receiver reaches whatever program a draw binds (draw/ShadowPass.ts armProgram)
     try { assertLimitsUsable(this.caps); } catch (e) {
       this.healthState = { ok: false, reason: e instanceof Error ? e.message : String(e) };
       return;

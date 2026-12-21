@@ -165,10 +165,17 @@ export class Executor {
   /** Set a pipeline's program and fixed-function state through the cache (what `execute` does per record), for a caller that draws its own way (the particle pass). */
   applyPipeline(pl: ExecPipeline): void { this.apply(pl, pl.program); }
 
+  /**
+   * Called with every program `apply` binds, right after it is made current and before any draw with it (only when the pipeline or the program changes, never per record). The host of the
+   * executor uses it to put per-frame state on programs it cannot list in advance (the shadow receiver: `ShadowPass.armProgram`). Null: nothing.
+   */
+  programHook: ((prog: LinkedProgram) => void) | null = null;
+
   private apply(pl: ExecPipeline, prog: LinkedProgram): void {
     const c = this.cache;
     const gl = c.gl;
     c.useProgram(prog.handle);
+    if (this.programHook !== null) this.programHook(prog);
     if (pl.blend) {
       c.setBlend(true);
       c.blendFuncSeparate(pl.blend.src, pl.blend.dst, pl.blend.srcA ?? pl.blend.src, pl.blend.dstA ?? pl.blend.dst); // the alpha channel follows the colour's factors unless the pipeline says otherwise (a viewport's image target does)
