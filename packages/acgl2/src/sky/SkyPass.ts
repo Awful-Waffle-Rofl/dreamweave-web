@@ -407,7 +407,7 @@ export class SkyPass {
         const p = kind === BASE ? BASE : (kind === ADD || ADDITIVE_BATCH[lib.batches.pipeline[r]] === true) ? ADD : ALPHA;
         if (p !== curPl) { h.executor.applyPipeline(pl[p]); curPl = p; }
         const addNow = p === ADD ? 1 : 0;
-        if (addNow !== curAdd) { gl.uniform1f(this.uAdd, addNow); curAdd = addNow; }
+        if (this.uAdd !== null && addNow !== curAdd) { gl.uniform1f(this.uAdd, addNow); curAdd = addNow; } // only a vivid twin declares it: with the plain program the GL call sequence is exactly what it was
         const baked = this.detail.active && o.disc !== null && o.disc.ob !== null && o.disc.row === r ? o.disc.ob : null;
         const bucket = baked ? baked.bucket : lib.batches.bucket[r];
         if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures.texture(bucket)); curBucket = bucket; }

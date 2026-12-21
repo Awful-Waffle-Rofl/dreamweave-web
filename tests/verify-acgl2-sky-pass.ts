@@ -360,6 +360,15 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
     expect(p1.blends.map((b) => b !== null && b[1] === 1)).toEqual([true, false]);
   });
 
+  it('with the plain sky program (no u_gradeAdd: only the vivid twin declares it) the pass issues no write for it at all, so the key-off call sequence is what it was', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const from = t.r.fake.log.length;
+    const p0 = observe(t, 0);
+    expect(p0.adds).toEqual([-1, -1, -1]); // never written
+    expect(t.r.fake.since(from).filter((c) => c.name === 'uniform1f' && c.args[0] === null).length).toBe(0);
+  });
+
   it('u_gradeAdd is written again for the next draw call even when the last one ended on 1 (a probe face, a second pass)', () => {
     const t = build();
     withGradeAddLocation(t);
