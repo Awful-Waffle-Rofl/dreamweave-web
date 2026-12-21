@@ -1,0 +1,131 @@
+/**
+ * GeoPlan M1 (W3): the real-map replay of the route planner, on the shipped collision world.
+ *
+ * Five cases from observed runs (and one existing real-dat walk): the Castle of Baron Nuvillus (0xDF60 / 0xDF61) runs 10 and 11,
+ * the Haunted Mansion run 1 (0xB687, three closed doors), an Arwic corner-to-portal crossing (0xC6A9) and a Holtburg crossing
+ * (0xA9B4). Each measures today's grid search (PathSearch, the baseline) and a pluggable candidate planner, and checks every
+ * leg of the candidate's route with the real physics probe (tests/_harness/geoReplay.ts).
+ *
+ *  - The baseline assertions prove the cases are real: castle run 10 and mansion run 1 still flood (more than 3000 points, or none).
+ *  - The candidate is the straight-line stub until the real planner is wired in (replace `candidate` below, and `CANDIDATE_IS_STUB`).
+ *    With the stub, leg failures are reported in the table and the JSON, never failed; the leg verdict test is skipped.
+ *  - Timing is logical: the search's point count at the live walker's 6 ms a point. The real milliseconds are printed for information only.
+ *
+ * The real dats are read; the file skips without them. Output: a console table per case, and verification/geo-replay/latest.json.
+ */
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { DAT_PATHS } from './_harness/dat.js';
+import {
+  buildReplayWorld, isFlood, reportTable, runCase, straightLineCandidate,
+  type CandidatePlanner, type CaseDef, type CaseReport, type DoorState, type ReplayWorld, type V3,
+} from './_harness/geoReplay.js';
+
+const haveDats = existsSync(DAT_PATHS.cell) && existsSync(DAT_PATHS.portal);
+
+/** The planner under test. The real geometry planner is wired in here by a later change; today it is the stub. */
+const candidate: CandidatePlanner = straightLineCandidate;
+const CANDIDATE_IS_STUB = candidate === straightLineCandidate;
+
+/** NaN height: the terrain's height at the point (the case gives only the ground position). */
+const GROUND = Number.NaN;
+const at = (bx: number, by: number, x: number, y: number, z: number): V3 => ({ x: bx * 192 + x, y: by * 192 + y, z });
+
+// The three closed server doors of mansion run 1 (landblock 0xB687, local (67.8, 103.8), (67.8, 115.2), (60.4, 115.6)):
+// each a panel across the walk's way, as tests/verify-mansion-route.ts models them (p3-mansion-route).
+const MANSION_DOORS: ReadonlyMap<number, DoorState> = new Map([[1, 'closed'], [2, 'closed'], [3, 'closed']]);
+const MANSION_CUTS = [[35011.8, 26023.8], [35011.8, 26035.2], [35004.4, 26035.6]].map(([x, y]) => ({ x, y, halfWidth: 1.2 }));
+
+const CASES: CaseDef[] = [
+  {
+    id: 'castle10', title: 'Castle run 10: the portal drop toward the single gate',
+    source: 'watched-castle10 a1-r1: "walk search none after 4001 points", from (42887.2, 18584.8, z 16.7) to the doorway (42903.2, 18642.0)',
+    world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
+    start: { x: 42887.2, y: 18584.8, z: 16.7 }, goal: { x: 42903.2, y: 18642.0, z: 18.0 }, goalZ: 18.0,
+    expectFlood: true,
+  },
+  {
+    id: 'castle11', title: 'Castle run 11: the ramp corner the walker cut',
+    source: 'watched-castle11 a1-r1: from (42903.0, 18646.8, z 18.0) to the doorway (42904.7, 18642.0), 10 m up',
+    world: { blocks: [{ bx: 0xdf, by: 0x60, interiors: true }, { bx: 0xdf, by: 0x61, interiors: true }] },
+    start: { x: 42903.0, y: 18646.8, z: 18.0 }, goal: { x: 42904.7, y: 18642.0, z: 28.0 }, goalZ: 28.0,
+    expectFlood: false,
+  },
+  {
+    id: 'mansion1', title: 'Haunted Mansion run 1: the north doorstep behind three closed doors',
+    source: 'watched-mansion1 a1-r1: from (34992.1, 26004.1, z 77.0) to (35004.5, 26041.5); doors at 0xB687 (67.8, 103.8), (67.8, 115.2), (60.4, 115.6)',
+    world: { blocks: [{ bx: 0xb6, by: 0x87, interiors: true }], cuts: MANSION_CUTS },
+    start: { x: 34992.1, y: 26004.1, z: 77.0 }, goal: { x: 35004.5, y: 26041.5, z: 80.0 }, goalZ: 80.0,
+    doors: MANSION_DOORS,
+    expectFlood: true,
+  },
+  {
+    id: 'arwic', title: 'Arwic 0xC6A9: the wall corner to the Mines portal north of the town wall',
+    source: 'verify-agent-walk-town-wall.ts: corner (94.4, 97.6) to the portal at local (90.56, 140.36); the gate is 80 m west',
+    world: { blocks: [{ bx: 0xc6, by: 0xa9 }] },
+    start: at(0xc6, 0xa9, 94.4, 97.6, GROUND), goal: at(0xc6, 0xa9, 90.56, 140.36, GROUND),
+    expectFlood: false,
+  },
+  {
+    id: 'holtburg', title: 'Holtburg 0xA9B4: one crossing through the town',
+    source: 'the retail-movement lane start (85, 20.5) (a9b4-world.ts) to (130, 45), the town\'s east side',
+    world: { blocks: [{ bx: 0xa9, by: 0xb4, interiors: true }] },
+    start: at(0xa9, 0xb4, 85, 20.5, GROUND), goal: at(0xa9, 0xb4, 130, 45, GROUND),
+    expectFlood: false,
+  },
+];
+
+describe.skipIf(!haveDats)('GeoPlan M1: real-map replay (baseline grid search vs the candidate planner)', () => {
+  const reports = new Map<string, CaseReport>();
+  const worlds = new Map<string, ReplayWorld>();
+
+  beforeAll(async () => {
+    for (const c of CASES) {
+      const rw = await buildReplayWorld(c.world);
+      worlds.set(c.id, rw);
+      const withZ = (v: V3): V3 => (Number.isNaN(v.z) ? { ...v, z: rw.terrainAt(v.x, v.y) ?? 0 } : v);
+      const resolved: CaseDef = { ...c, start: withZ(c.start), goal: withZ(c.goal) };
+      reports.set(c.id, runCase(resolved, rw, candidate, CANDIDATE_IS_STUB));
+    }
+    // One console table per case.
+    for (const r of reports.values()) {
+      console.log(`\n[geo-replay] ${r.id}: ${r.title}\n  ${r.source}\n  start (${r.start.x.toFixed(1)}, ${r.start.y.toFixed(1)}, z ${r.start.z.toFixed(1)}) goal (${r.goal.x.toFixed(1)}, ${r.goal.y.toFixed(1)}, z ${r.goal.z.toFixed(1)}), ${r.straightM.toFixed(1)} m straight`);
+      console.table(reportTable(r));
+      for (const l of r.candidate?.legDetail ?? []) {
+        console.log(`  leg to (${l.to.x.toFixed(1)}, ${l.to.y.toFixed(1)}): ${l.ok ? 'pass' : 'FAIL'}, reached ${l.reachedM.toFixed(1)} of ${l.lengthM.toFixed(1)} m`);
+      }
+    }
+    const dir = resolve(__dirname, '..', 'verification', 'geo-replay');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(resolve(dir, 'latest.json'), JSON.stringify({ candidateIsStub: CANDIDATE_IS_STUB, floodPoints: 3000, cases: [...reports.values()] }, null, 2) + '\n');
+  }, 1_200_000);
+
+  for (const c of CASES) {
+    it(`${c.id}: the baseline ran and recorded its points and result`, () => {
+      const r = reports.get(c.id)!;
+      expect(['found', 'none']).toContain(r.baseline.status);
+      expect(r.baseline.expanded).toBeGreaterThan(0);
+    });
+  }
+
+  for (const c of CASES.filter((x) => x.expectFlood)) {
+    it(`${c.id}: today's search still floods (more than 3000 points, or none)`, () => {
+      const b = reports.get(c.id)!.baseline;
+      expect(isFlood(b), `${c.id}: ${b.status} after ${b.expanded} points`).toBe(true);
+    });
+  }
+
+  for (const c of CASES) {
+    it(`${c.id}: the candidate returned a route (or null) and its legs were checked`, () => {
+      const cand = reports.get(c.id)!.candidate!;
+      expect(cand.legs).toBe(cand.legDetail.length);
+    });
+    // The verdict: every leg of the candidate's route passes the physics probe. Skipped (not failed) while the candidate is the stub.
+    it.skipIf(CANDIDATE_IS_STUB)(`${c.id}: every leg of the candidate's route passes the physics probe`, () => {
+      const cand = reports.get(c.id)!.candidate!;
+      expect(cand.found, `${c.id}: the candidate found no route`).toBe(true);
+      expect(cand.legsPassed, `${c.id}: ${cand.legsPassed}/${cand.legs} legs passed`).toBe(cand.legs);
+    });
+  }
+});

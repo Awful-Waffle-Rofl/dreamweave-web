@@ -61,3 +61,6 @@ prof-*.json
 # acgl2-verify staging (tools/acgl2-verify-stage.sh): the parent tree for a live A/B job, never committed
 ab-parent.tgz
 ab-parent.sha
+
+# tests/verify-geo-route-replay.ts output (latest.json)
+verification/geo-replay/
