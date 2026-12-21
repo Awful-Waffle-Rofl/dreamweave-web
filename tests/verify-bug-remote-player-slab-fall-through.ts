@@ -17,16 +17,17 @@
  * transition world, RemotePhysicsObject's frames (a jump straight up from the slab; a walk across it); the
  * transition and the landing query alone; and, with the DATs, the real Setup at scale 1 and 3.
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { makeSom } from './_harness/somFixture.js';
 import { objectData } from './_harness/doorFixture.js';
 import { makePlane, PhysicsState, ObjectDescriptionFlag, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import {
-  remoteBodyShape, remoteTransition, remoteLandingFloorZ, type RemoteMove, type RemoteTransitionWorld,
+  remoteBodyShape, remoteTransition, remoteLandingFloorZ, REMOTE_FLOOR_RANGE_MARGIN, type RemoteMove, type RemoteTransitionWorld,
 } from '../packages/renderer/src/world/RemoteTransition.js';
 import { floorObjectRegistrar } from '../packages/renderer/src/world/outdoorGround.js';
+import { CREATURE_OBSTACLE_RANGE } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { resolveObjectPhysics, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import type { CreatureBlocker } from '../packages/renderer/src/world/CreatureCollision.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
@@ -43,7 +44,7 @@ function quad(v0: V, v1: V, v2: V, v3: V): PhysicsPolygon {
   return { vertices, plane: makePlane(vertices), numPts: 4 };
 }
 /** A GfxObj-shaped physics source holding `polys` in one leaf (addGfxObjCollision input). */
-function gfx(polys: PhysicsPolygon[]) {
+function gfx(polys: PhysicsPolygon[], radius = 100) {
   const physicsPolygons = new Map<number, unknown>();
   const vertices = new Map<number, unknown>();
   let vi = 0;
@@ -53,7 +54,7 @@ function gfx(polys: PhysicsPolygon[]) {
     physicsPolygons.set(pi, { vertexIndices: ids, numVertices: ids.length, stippling: 0, sidesType: 0, portalIndex: -1, polyId: pi });
   });
   return {
-    physicsBSP: { rootNode: { type: 'LEAF', solid: 0, sphere: { origin: { x: 0, y: 0, z: 0 }, radius: 100 }, inPolys: [...physicsPolygons.keys()] } },
+    physicsBSP: { rootNode: { type: 'LEAF', solid: 0, sphere: { origin: { x: 0, y: 0, z: 0 }, radius }, inPolys: [...physicsPolygons.keys()] } },
     physicsPolygons,
     vertexArray: { vertices },
   } as never;
@@ -67,7 +68,7 @@ const SLAB_STATE = PhysicsState.HasPhysicsBSP | PhysicsState.ReportCollisions | 
 /** The Setup 0x02000DB3 box: x, y -1..1, z 0..0.4 (the top and the bottom are what the ground query reads). */
 const boxModel = (): ObjectPhysicsModel => ({
   parts: [{
-    gfx: gfx([quad([-1, -1, 0.4], [1, -1, 0.4], [1, 1, 0.4], [-1, 1, 0.4]), quad([-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0])]),
+    gfx: gfx([quad([-1, -1, 0.4], [1, -1, 0.4], [1, 1, 0.4], [-1, 1, 0.4]), quad([-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0])], 1.5),
     frame: { origin: { x: 0, y: 0, z: 0 }, orientation: IDENTITY },
   }],
   hasPhysicsBSP: true, cylSpheres: [], spheres: [], sortingSphere: { origin: { x: 0, y: 0, z: 0 }, radius: 0 },
@@ -193,6 +194,40 @@ function slabSuite(physics: (id: number) => ObjectPhysicsModel | null, scale: nu
     for (const z of heights) expect(z).toBeCloseTo(top, 3);
   });
 
+  it('a body that rises THROUGH the slab from the terrain under it (apex above its top) ends on top of it; one whose apex stays under it falls back to the terrain', () => {
+    // The vertical move is not collided, so a rise that clears the top comes down on it. The server's own transition
+    // would have stopped such a jump at the slab's underside: the state needs a client / server mismatch, and the
+    // behaviour is pinned here so a change to it is a conscious one (F2 of the review of 483ac9184).
+    const through = rig(slabOf, { scale });
+    const a = through.spawnMover(0, GROUND);
+    a.physics!.setVelocity({ x: 0, y: 0, z: 11.5 });
+    through.tick(5);
+    expect(a.physics!.pos.z).toBeCloseTo(through.top, 3);
+    const under = rig(slabOf, { scale });
+    const b = under.spawnMover(0, GROUND);
+    b.physics!.setVelocity({ x: 0, y: 0, z: 5 });
+    under.tick(5);
+    expect(b.physics!.pos.z).toBeCloseTo(GROUND, 3);
+  });
+
+  it('the floor objects are registered around the body only: a slab 10 m off is left alone, a wide slab whose centre is far but whose top is under the body is not', () => {
+    const { som, spawnMover } = rig(slabOf, { scale });
+    const obj = spawnMover(0, GROUND);
+    // Another slab of the same kind 10 m east.
+    som.createObject(objectData({
+      guid: SLAB_GUID + 1, name: 'Skyward Platform', weenieClassId: 1007961, itemType: 0x80,
+      position: { landblock: LB, x: SLAB.x + 10, y: SLAB.y, z: SLAB.z, rw: 1, rx: 0, ry: 0, rz: 0 },
+      setupId: SLAB_SETUP, physicsState: SLAB_STATE, objectDescFlags: 0, objScale: scale,
+    }));
+    const range = SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN;
+    // Standing at the first slab's edge (its centre `half` away) with the tight range: the slab counts by its extent.
+    const at = (dx: number) => som.floorBlockersFor(obj, OX + SLAB.x + dx, OY + SLAB.y, range).map((b) => b.guid);
+    expect(at(0.9 * scale)).toEqual([SLAB_GUID]);
+    expect(at(10 - 0.9 * scale)).toEqual([SLAB_GUID + 1]);
+    // Far from both.
+    expect(at(5 + 0 * scale)).toEqual(scale >= 3 ? [SLAB_GUID, SLAB_GUID + 1] : []);
+  });
+
   it('no slab: the same jump, the same walk, come down on the terrain (control)', () => {
     const jump = rig(slabOf, { scale, slabState: SLAB_STATE | PhysicsState.Ethereal });
     const a = jump.spawnMover(0, jump.top);
@@ -312,6 +347,88 @@ describe('BUG.remote-player-slab-fall-through - remoteTransition and remoteLandi
     // And when the registration throws part-way.
     const bad = floorObjectRegistrar(() => [slabBlocker(X0 + 50, Y0 + 50, GROUND + 5)], () => { throw new Error('bad setup'); });
     expect(() => remoteTransition(w, move({ floorObjects: bad }))).toThrow('bad setup');
+    expect(outdoor.hasCells).toBe(false);
+  });
+
+  it('the ground query registers floor objects only near the body: range = its radius + the margin, plus the move (not the local player\'s 15 m)', () => {
+    const w = flatWorld();
+    const ranges: number[] = [];
+    const spy: RemoteMove['floorObjects'] = (_c, _x, _z, range) => { ranges.push(range); return () => {}; };
+    remoteTransition(w, move({ floorObjects: spy, to: { x: X0 + 49.1, y: Y0 + 50 } }));
+    expect(ranges).toHaveLength(1);
+    expect(ranges[0]).toBeGreaterThanOrEqual(SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN);
+    expect(ranges[0]).toBeLessThan(SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN + 0.5);
+    expect(ranges[0]).toBeLessThan(CREATURE_OBSTACLE_RANGE / 2);
+    // The airborne query: the range it is given, defaulting to the local player's.
+    ranges.length = 0;
+    remoteLandingFloorZ(w, CELL, X0 + 50, Y0 + 50, GROUND + 9, spy, SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN);
+    remoteLandingFloorZ(w, CELL, X0 + 50, Y0 + 50, GROUND + 9, spy);
+    expect(ranges).toEqual([SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN, CREATURE_OBSTACLE_RANGE]);
+  });
+
+  it('a walker among 25 slabs on a 4 m grid builds a blocker for the ones near it only (the cost the 15 m range paid for all of them)', () => {
+    const { som, spawnMover } = rig((id) => (id === SLAB_SETUP ? boxModel() : null));
+    for (let i = 0; i < 24; i++) {
+      const gx = (i % 5) - 2, gy = Math.floor(i / 5) - 2;
+      if (gx === 0 && gy === 0) continue;
+      som.createObject(objectData({
+        guid: SLAB_GUID + 10 + i, name: 'Skyward Platform', weenieClassId: 1007961, itemType: 0x80,
+        position: { landblock: LB, x: SLAB.x + gx * 4, y: SLAB.y + gy * 4, z: SLAB.z, rw: 1, rx: 0, ry: 0, rz: 0 },
+        setupId: SLAB_SETUP, physicsState: SLAB_STATE, objectDescFlags: 0,
+      }));
+    }
+    const obj = spawnMover(-0.5, SLAB.z + 0.4, true);
+    const built = vi.spyOn(som as unknown as { blockerOf(o: unknown): unknown }, 'blockerOf');
+    som.updateAnimations(1 / 60);
+    const perFrame = built.mock.calls.length;
+    expect(obj.physics!.pos.z).toBeCloseTo(SLAB.z + 0.4, 3);
+    // Built for the sweep's obstacles and the ground query; the 15 m range alone was every slab (25) a time.
+    expect(perFrame).toBeGreaterThan(0);
+    built.mockClear();
+    const floors = som.floorBlockersFor(obj, OX + SLAB.x, OY + SLAB.y, SHAPE.radius + REMOTE_FLOOR_RANGE_MARGIN);
+    expect(floors.length).toBeLessThanOrEqual(2);
+    expect(built.mock.calls.length).toBe(floors.length);
+    // The airborne landing query is as tight: it registers the slab under the body, not the 25 within 15 m.
+    built.mockClear();
+    expect(obj.physics!.landingFloor!(OX + SLAB.x, OY + SLAB.y, SLAB.z + 1)).toBeCloseTo(SLAB.z + 0.4, 3);
+    expect(built.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('floorBlockersFor: an object whose lowest point is above the query height is no floor, however near (the slabs over a walker\'s head)', () => {
+    const { som, spawnMover } = rig((id) => (id === SLAB_SETUP ? boxModel() : null));
+    const obj = spawnMover(0, GROUND);
+    const near = (aboveY?: number) => som.floorBlockersFor(obj, OX + SLAB.x, OY + SLAB.y, 2, aboveY).map((b) => b.guid);
+    // The slab's origin is 5 m over the terrain and its extent is 1.5 m: it cannot be a floor to a query capped at 12.
+    expect(near()).toEqual([SLAB_GUID]);
+    expect(near(SLAB.z)).toEqual([SLAB_GUID]);
+    expect(near(SLAB.z - 1.4)).toEqual([SLAB_GUID]);
+    expect(near(SLAB.z - 1.6)).toEqual([]);
+    expect(near(GROUND + 3)).toEqual([]);
+  });
+
+  it('a blip placed on the slab (the body still down on the terrain) settles on the slab: the cap is the spot\'s height, not the body\'s', () => {
+    const { som, spawnMover } = rig((id) => (id === SLAB_SETUP ? boxModel() : null));
+    const obj = spawnMover(-6, GROUND);
+    expect(obj.physics!.pos.z).toBeCloseTo(GROUND, 3);
+    const at = { cell: obj.physics!.cell, pos: { x: OX + SLAB.x - 0.5, y: OY + SLAB.y, z: SLAB.z + 0.4 }, orient: obj.physics!.orient };
+    const probe = som.placementProbe(obj, at, 2)!;
+    const settled = probe.settle(OX + SLAB.x + 0.5, OY + SLAB.y);
+    probe.done();
+    expect(settled?.pos.z).toBeCloseTo(SLAB.z + 0.4, 3);
+  });
+
+  it('the airborne landing query leaves nothing registered when the registration throws part-way', () => {
+    const outdoor = new DungeonCollision();
+    const w = flatWorld(outdoor);
+    // Two slabs; the second one's model throws when its collision is built.
+    const blockers = [slabBlocker(X0 + 50, Y0 + 50, GROUND + 5), { ...slabBlocker(X0 + 51, Y0 + 50, GROUND + 5), guid: 2, setupId: 0x02000bad }];
+    const throwing = (id: number): ObjectPhysicsModel | null => {
+      if (id === SLAB_SETUP) return boxModel();
+      const good = boxModel();
+      return { ...good, parts: [good.parts[0], { gfx: { physicsBSP: {}, vertexArray: {}, get physicsPolygons(): never { throw new Error('bad gfx'); } } as never, frame: good.parts[0].frame }] };
+    };
+    const bad = floorObjectRegistrar(() => blockers, throwing);
+    expect(() => remoteLandingFloorZ(w, CELL, X0 + 50, Y0 + 50, GROUND + 9, bad)).toThrow('bad gfx');
     expect(outdoor.hasCells).toBe(false);
   });
 

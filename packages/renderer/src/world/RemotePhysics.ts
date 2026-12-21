@@ -1043,7 +1043,10 @@ export class RemotePhysicsObject implements PositionHost {
         const terrainZ = outdoor ? env.terrainHeight(frame.origin.x, frame.origin.y) : null;
         // BUG.remote-player-slab-fall-through - a fall lands on the highest surface it met: the floor found from
         // where the frame's fall began (it can pass through a slab's thickness in one frame), else the terrain.
-        // A rising body lands on nothing.
+        // A body still rising catches nothing (no landing while velocity.z > 0), and a floor is never taken above
+        // where the frame started or ended. The vertical move is not collided, so a body that rose through a slab
+        // from underneath (an apex above its top) comes down on top of it, not on the terrain: a state the server
+        // never reaches (its own transition stops the jump at the slab's underside), pinned by a test.
         const floorZ = outdoor && this.velocity.z <= 0
           ? this.landingFloor?.(frame.origin.x, frame.origin.y, Math.max(startZ, frame.origin.z)) ?? null
           : null;
