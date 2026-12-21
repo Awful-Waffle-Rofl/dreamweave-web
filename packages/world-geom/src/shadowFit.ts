@@ -121,9 +121,6 @@ export interface CascadeFitOptions {
   size: number;
   reachM: number;
   casterHeightM: number;
-  halfScale: number;
-  /** Half the map's world extent (m): the slice sphere's radius times `halfScale`. World size of one texel is 2 * half / size. */
-  half = 0;
   /** The map's half-extent as a multiple of the slice sphere's radius: `1 / SH_EDGE_FADE_START` keeps the whole slice inside the part of the map the edge fade leaves alone; 1 is the legacy fit. */
   halfScale: number;
 }
@@ -186,7 +183,7 @@ export class NearCascadeFit {
   readonly center = new Float64Array(3);
   readonly eye = new Float64Array(3);
   radius = 0;
-  /** World size of one texel (2 * radius / size). */
+  /** World size of one texel (2 * half / size). */
   texel = 0;
   /** The shadow camera's depth range (near 0): 2 * half-extent + pullback. */
   depthRange = 0;
@@ -195,6 +192,10 @@ export class NearCascadeFit {
   /** The view depth (m) the map covers and the caster height behind the pullback; both may change between frames (the host's debug values), the map then re-fits at once. */
   reachM: number;
   casterHeightM: number;
+  /** The map's half-extent as a multiple of the slice sphere's radius (`CascadeFitOptions.halfScale`). */
+  halfScale: number;
+  /** Half the map's world extent (m): the slice sphere's radius times `halfScale`. World size of one texel is 2 * half / size. */
+  half = 0;
   /** The slice sphere's view depth. */
   centerDepth = 0;
   /** World -> [0,1]^3 (column-major). */

@@ -1546,7 +1546,7 @@ export function fingerprintTask(): string {
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
       // the shadow fit (shadows.fit.*) is module state too: its reach and map side read from the shadows report.
-      'gfxDebug.shadowFit': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? `${ac.gfxDebug.info().shadows.reachM}/${ac.gfxDebug.info().shadows.mapSize}` : 'none',
+      'gfxDebug.shadowFit': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.reachM) + '/' + String(ac.gfxDebug.info().shadows.mapSize) : 'none',
       // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
       'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
     };
