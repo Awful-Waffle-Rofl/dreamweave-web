@@ -64,11 +64,13 @@ export interface GfxEffects {
   horizon: boolean;
   /** Player ring (High): a thin white ring and a soft warm light pool on the ground round the local player (acgl2/playerRingHost.ts). */
   playerRing: boolean;
+  /** Sun glare (High): a soft additive glare around the visible sun disc, drawn as a depth-tested marker (acgl2/sunGlareHost.ts). */
+  sunGlare: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, playerRing: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, sunGlare: false, playerRing: false,
 });
 
 export interface GfxState {

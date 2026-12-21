@@ -24,7 +24,10 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Water: sky reflection, ripples, glints, foam, depth tint (REINSTATED, see section 12) | `waterdetail` | no | yes | yes | 12 |
 | Water: planar mirror (High) | `watermirror` | no | no | yes | 13 |
 | Haze colour tint and sky probe (REINSTATED, see section 14) | `haze` (colour half) | yes | yes | yes | 14 |
+| Sun glare (NEW Enhanced effect, not a retail or pre-acgl2 feature; see its note after the table) | `sunGlare` | no | no | yes | - |
 | Player ring and light pool (NEW, W3, see the section after V3) | `playerRing` | no | no | yes | W3 |
+
+Sun glare (`sunGlare`, High only, W2): not a dropped feature but a new effect, listed here so the key table is complete. `dreamweave/acgl2/sunGlareHost.ts` writes ONE marker item per frame: a camera-facing additive sprite with a procedural radial glare texture (generated in code), at far-plane depth along the sun DISC direction (`skyDiscDirection`, not the lights record's `sunDir`), sized from an angular diameter, so the depth test clips it behind trees, walls and hills. Strength follows sun elevation (0 at the horizon), the tint follows the frame `sunColor` (gamma, converted to linear), and it writes nothing with the key off, with the disc hidden, in a sealed interior or the indoor view. Markers draw after the post chain, so it is not graded. Cost: see the PR.
 
 Cost: no per-effect GPU or CPU number is recorded in this repo. "Per-effect frame cost on acgl2" in `docs/performance-budgets.md` documents the tool that measures them (`tools/gfx-ab.ts`, on versus off per effect key, CPU and sync proxy) but holds no results for these effects. Every section below therefore says "not measured" unless a design budget exists, and a design budget is a cap the plan set, not a measurement.
 
