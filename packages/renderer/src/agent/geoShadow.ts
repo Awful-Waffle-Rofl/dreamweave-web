@@ -27,12 +27,24 @@ export class GeoShadow {
   static readonly WINDOW_FACTOR = 10;
   /** And never sooner than this after the last one. */
   static readonly MIN_GAP_MS = 1000;
-  /** geoRoute's own wall-clock cap is 150 ms (a 'cap' null is expected); a query that overshoots it this far switches the walk's shadow off. */
+  /** geoRoute's own wall-clock cap is 150 ms (a 'cap' null is expected); (graphs, build and query together) a shadow plan that overshoots it this far switches the walk's shadow off. */
   static readonly SLOW_MS = 300;
   /** Two doorway centres this near are the same doorway. */
   static readonly SAME_DOOR_M = 4;
 
+  /** The last few centres' geometry (insertion order is recency): a NavGeom copies the walls of nine landblocks, so the cache is small. */
+  static readonly CACHE_MAX = 4;
   private readonly cache = new Map<number, { graphs: CellGraph[]; geom: NavGeom }>();
+  /** The throttle is the shadow's, across every walk: one query per window however many walks begin. */
+  private lastEnd = -Infinity;
+  private lastMs = 0;
+
+  /** @internal */
+  get cacheSize(): number { return this.cache.size; }
+  /** @internal Whether a query may run now: the window is a multiple of the last query's cost, MIN_GAP_MS at least. */
+  due(t: number): boolean { return t - this.lastEnd >= Math.max(GeoShadow.MIN_GAP_MS, this.lastMs * GeoShadow.WINDOW_FACTOR); }
+  /** @internal */
+  spent(end: number, ms: number): void { this.lastEnd = end; this.lastMs = ms; }
 
   constructor(
     private readonly graphsAround: (cell: number) => CellGraph[],
@@ -42,16 +54,20 @@ export class GeoShadow {
 
   /** The NavGeom around `cell`'s landblock; rebuilt (and its build time traced) when the graphs around it are not the ones it was built from. */
   geomFor(cell: number): NavGeom | null {
+    const t0 = this.deps.now();
     const graphs = this.graphsAround(cell);
     if (!graphs.length) return null;
     const centre = (cell & 0xffff0000) >>> 0;
     const had = this.cache.get(centre);
-    if (had && had.graphs.length === graphs.length && had.graphs.every((g, i) => g === graphs[i])) return had.geom;
-    const t0 = this.deps.now();
+    if (had && had.graphs.length === graphs.length && had.graphs.every((g, i) => g === graphs[i])) {
+      this.cache.delete(centre); this.cache.set(centre, had);
+      return had.geom;
+    }
     const geom = this.deps.build(graphs, { now: this.deps.now });
-    const ms = this.deps.now() - t0;
+    this.cache.delete(centre);
     this.cache.set(centre, { graphs, geom });
-    this.trace(`geo shadow: built NavGeom for ${geom.landblocks.length} landblock(s), ${geom.walls.length} walls, ${geom.doorways.length} doorways in ${ms.toFixed(0)} ms`);
+    while (this.cache.size > GeoShadow.CACHE_MAX) this.cache.delete(this.cache.keys().next().value as number);
+    this.trace(`geo shadow: built NavGeom for ${geom.landblocks.length} landblock(s), ${geom.walls.length} walls, ${geom.doorways.length} doorways in ${(this.deps.now() - t0).toFixed(0)} ms (graphs and build)`);
     return geom;
   }
 
@@ -67,8 +83,6 @@ export class GeoShadow {
 }
 
 export class GeoShadowWalk {
-  private lastEnd = -Infinity;
-  private lastMs = 0;
   private off = false;
   private queries = 0;
   /** The first route the shadow found: its first doorway's centre (global), null when it had no doorway; undefined before any query found one. */
@@ -78,6 +92,9 @@ export class GeoShadowWalk {
   private ended = false;
 
   constructor(private readonly owner: GeoShadow) {}
+
+  /** Switch this walk's shadow off (a failure in the walker's own code around it). */
+  disable(): void { this.off = true; }
 
   /** True once a query ran too long: the rest of the walk is not shadowed. */
   get backedOff(): boolean { return this.off; }
@@ -91,16 +108,15 @@ export class GeoShadowWalk {
     try {
       if (this.off) return;
       const clock = this.owner.clock;
-      const t = clock();
-      if (t - this.lastEnd < Math.max(GeoShadow.MIN_GAP_MS, this.lastMs * GeoShadow.WINDOW_FACTOR)) return;
+      const t0 = clock();
+      if (!this.owner.due(t0)) return;
       const geom = this.owner.geomFor(cell);
       if (!geom) return;
-      const t0 = clock();
       let why = 'unknown';
       const r = this.owner.router(geom, { start, goal, now: clock, onNull: (w) => { why = w; }, ...(doors ? { doors } : {}) });
-      const spent = clock() - t0;
-      this.lastEnd = clock();
-      this.lastMs = spent;
+      const end = clock();
+      const spent = end - t0;
+      this.owner.spent(end, spent);
       this.queries++;
       const g = grid();
       if (this.gridFirst === undefined && g.firstDoor) this.gridFirst = g.firstDoor;

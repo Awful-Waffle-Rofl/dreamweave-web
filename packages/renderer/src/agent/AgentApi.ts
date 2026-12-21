@@ -558,7 +558,7 @@ export interface AgentHost {
    */
   cellGraphComplete?(cell: number): boolean;
   /**
-   * The whole cell graphs of the 3x3 landblocks around `cell`'s (the ones this host can read now; an incomplete graph is left out), for the
+   * The whole cell graphs of the 3x3 landblocks around `cell`'s (only the whole graphs the host already holds: it never builds one or asks for cells), for the
    * geometry route planner's shadow trace (geoShadow.ts). Unset: no shadow.
    */
   navGraphs?(cell: number): CellGraph[];
@@ -10113,6 +10113,9 @@ export class AgentApi {
    * take minutes a few ms a frame: Arcanist stood 4 minutes outside the Holtburg archmage's house, 2026-10-10.
    */
   static readonly SEARCH_WALL_MS = 30_000;
+  /** GeoPlan M1: every outdoor walk plan also computes the geometry route and traces it (geoShadow.ts); nothing it finds reaches the walker. */
+  static GEO_SHADOW = true;
+  private geoShadowOf: GeoShadow | null = null;
   /**
    * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round
    * start and goal. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has its gates 80 m west and
@@ -10120,9 +10123,6 @@ export class AgentApi {
    * 15,000 probes, 6 s of probing in node, tests/verify-agent-walk-town-wall.ts). 2 m still threads a 4 m gate; 3 m
    * can't leave the 2 m alley the walk had wandered into.
    */
-  /** GeoPlan M1: every outdoor walk plan also computes the geometry route and traces it (geoShadow.ts); nothing it finds reaches the walker. */
-  static GEO_SHADOW = true;
-  private geoShadowOf: GeoShadow | null = null;
   static readonly FAR_SPACING_M = 2;
   static readonly FAR_MARGIN_M = 80;
   static FAR_MAX_NODES = 4000;
@@ -12248,18 +12248,23 @@ export class AgentApi {
       ? (this.geoShadowOf ??= new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute })).walk()
       : null;
     let shadowOk = false;
+    // The goal the walker last resolved itself (plan, each tick): the shadow reads this and never calls goal() again.
+    let shadowGoal: { x: number; y: number; z?: number } | null = null;
     const gridChoice = (): GridChoice => {
       const doors = route.length ? `, ${route.length} doorway(s) ahead` : '';
       const state = legs.length ? `legs ${legs.length} pts` : stretch ? 'stretch' : search || farSearch ? 'searching' : farRoute.length ? `far route ${farRoute.length} pts` : noWay ? 'none' : 'direct';
       return { text: state + doors, firstDoor: route.length ? { x: route[0].x, y: route[0].y } : null };
     };
+    // Never re-resolves the goal (goal()/goalLocal() write walker state): the one the walker last resolved (shadowGoal) is used. Doors are not passed:
+    // the walk's door objects carry no doorway ids, so every door is open in the shadow.
     const shadowPlan = (): void => {
-      const me = this.liveMe(), gl = goal();
-      if (!shadowWalk || !me || !gl || (me.s.cell & 0xffff) >= 0x100) return;
-      const gc = goalLocal()?.cell;
-      if (gc && (gc & 0xffff) >= 0x100) return;
-      if (Math.hypot(gl.x - me.g.x, gl.y - me.g.y) <= within) return;
-      shadowWalk.plan(me.s.cell, { x: me.g.x, y: me.g.y, z: me.s.z }, { x: gl.x, y: gl.y, z: gl.z ?? me.s.z }, gridChoice);
+      if (!shadowWalk) return;
+      try {
+        const me = this.liveMe(), gl = shadowGoal;
+        if (!me || !gl || (me.s.cell & 0xffff) >= 0x100) return;
+        if (Math.hypot(gl.x - me.g.x, gl.y - me.g.y) <= within) return;
+        shadowWalk.plan(me.s.cell, { x: me.g.x, y: me.g.y, z: me.s.z }, { x: gl.x, y: gl.y, z: gl.z ?? me.s.z }, gridChoice);
+      } catch { shadowWalk.disable(); }
     };
     const planLegs = (): void => { planLegsInner(); shadowPlan(); };
     const planLegsInner = (): void => {
@@ -12423,6 +12428,7 @@ export class AgentApi {
     const me0z = this.liveMe()?.s.z ?? null;
     const plan = (): void => {
       const gl = goal();
+      shadowGoal = gl;
       route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
       if (tracks) {
         const lo = goalLocal();
@@ -12784,6 +12790,7 @@ export class AgentApi {
       }
       const gl = goal();
       tickGoal = gl;
+      shadowGoal = gl;
       if (!me || !gl) {
         release();
         // A fellow out of the client's world on the way (a dungeon keeps only the rooms in sight of yours): on to where

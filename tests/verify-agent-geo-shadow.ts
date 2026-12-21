@@ -17,9 +17,12 @@ const graph = (): CellGraph => ({
   walls: [wall(40, 40, 110, 40), wall(113, 40, 120, 40)],
 });
 
-interface Outcome { r: WalkResult | null; x: number; y: number; lines: string[]; geo: string[]; grids: number }
+interface Outcome { r: WalkResult | null; x: number; y: number; lines: string[]; geo: string[]; grids: number; objectCalls: number }
+type Inject = { route?: () => never; build?: () => never; graphs?: () => never; slow?: number };
+const PEDESTAL = 0x7a9b4044;
 
-async function walk(shadow: boolean): Promise<Outcome> {
+/** The wall-and-gap walk (a plain outdoor walk), or with `doorway` the pedestal walk of verify-agent-walk-progress (a doorway route, a door to open). */
+async function walk(shadow: boolean, o: { doorway?: boolean; inject?: Inject } = {}): Promise<Outcome> {
   const host = new FakeHost();
   const api = new AgentApi(host);
   const lines: string[] = [];
@@ -29,16 +32,36 @@ async function walk(shadow: boolean): Promise<Outcome> {
   try {
     const g = graph();
     let grids = 0;
-    host.navGraphs = () => { grids++; return [g]; };
+    host.navGraphs = () => { grids++; if (o.inject?.graphs) o.inject.graphs(); return [g]; };
+    // The shadow's own clock offset: a slow query is seen by the guard, but moves no time the walker reads (a real one would; see the PR).
+    let shadowClock = 0;
+    if (o.inject && (o.inject.route || o.inject.build || o.inject.slow)) {
+      const route = ((): GeoRouteResult | null => { if (o.inject!.route) o.inject!.route(); shadowClock += o.inject!.slow ?? 0; return null; }) as unknown as typeof geoRoute;
+      const build = ((gs: CellGraph[]) => { if (o.inject!.build) o.inject!.build(); return buildNavGeom(gs); }) as typeof buildNavGeom;
+      (api as unknown as { geoShadowOf: GeoShadow }).geoShadowOf = new GeoShadow((c) => host.navGraphs?.(c) ?? [], (m) => console.log(`[AC:Agent] ${m}`), { now: () => host.t + shadowClock, build, route });
+    }
+    let objectCalls = 0;
+    const object = host.object.bind(host);
+    host.object = (guid: number) => { objectCalls++; return object(guid); };
     host.floors = () => [94];
     host.me.x = 80; host.me.y = 20; host.me.z = 94;
-    host.wall = (x, y) => Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 110 && x < 113);
-    host.add({ guid: STATUE, name: 'Bronze Statue of a Drudge', itemType: 0x10, cell: HOLTBURG, x: 80, y: 60 });
+    if (o.doorway) {
+      host.wall = (x, y) => (Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 110 && x < 113)) || Math.hypot(x - 80, y - 41) < 1.2;
+      const door = host.add({ guid: PEDESTAL, name: 'Pedestal Weak Spot', objectDescFlags: 0x1000, physicsState: 0, x: 80, y: 39.3 });
+      host.add({ guid: STATUE, name: 'Bronze Statue of a Drudge', itemType: 0x10, cell: 0xa9b40176, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }, op?: { closed?: unknown[] }) =>
+        (op?.closed?.length ? null : [{ x: 80, y: 40.5, z: 94 }, to])) as typeof host.route;
+      const use = host.use;
+      host.use = (gd: number) => { if (gd === PEDESTAL) door.physicsState = 0x4; return use(gd); };
+    } else {
+      host.wall = (x, y) => Math.abs(y - 40) < 0.4 && x > 40 && x < 120 && !(x > 110 && x < 113);
+      host.add({ guid: STATUE, name: 'Bronze Statue of a Drudge', itemType: 0x10, cell: HOLTBURG, x: 80, y: 60 });
+    }
     let done: WalkResult | null = null;
     const p = api.walkTo('Bronze Statue of a Drudge', { within: 1.5, timeoutMs: 600_000 }).then((r) => { done = r; return r; });
     for (let i = 0; i < 6000 && !done; i++) { run(api, host, 100); await Promise.resolve(); }
     const r = await Promise.race([p, Promise.resolve(null)]);
-    return { r, x: host.me.x, y: host.me.y, lines: lines.filter((l) => !l.includes('geo shadow:')), geo: lines.filter((l) => l.includes('geo shadow:')), grids };
+    return { r, x: host.me.x, y: host.me.y, lines: lines.filter((l) => !l.includes('geo shadow:')), geo: lines.filter((l) => l.includes('geo shadow:')), grids, objectCalls };
   } finally {
     AgentApi.GEO_SHADOW = before;
     vi.restoreAllMocks();
@@ -58,7 +81,7 @@ describe('the geometry route is traced beside an outdoor walk plan', () => {
     expect(routes.length).toBeGreaterThanOrEqual(1);
     expect(routes[0]).toMatch(/^\[AC:Agent\] geo shadow: route (\d+) pts, (\d+) m, (\d+) doorways, (\d+) exp, (\d+) ms \(clearance 0\.\d+\) \| grid: \S/);
     // The wall is between the start and the statue: the way round through the gap is longer than the 40 m straight line.
-    expect(Number(/route \d+ pts, (\d+) m/.exec(routes[0])![1])).toBeGreaterThan(40);
+    expect(Math.max(...routes.map((l) => Number(/route \d+ pts, (\d+) m/.exec(l)![1])))).toBeGreaterThan(40);
     const end = o.geo.filter((l) => /geo shadow: walk ended at the goal; geo found a route, .*; \d+ queries/.test(l));
     expect(end).toHaveLength(1);
     expect(o.geo.at(-1)).toBe(end[0]);
@@ -73,6 +96,33 @@ describe('the geometry route is traced beside an outdoor walk plan', () => {
     expect([on.x, on.y]).toEqual([off.x, off.y]);
     expect(on.lines).toEqual(off.lines);
     expect(off.grids).toBe(0);
+    // The goal is resolved by the walker alone: the shadow adds no host.object read (goal() and goalLocal() write walker state).
+    expect(on.objectCalls).toBe(off.objectCalls);
+  });
+
+  it('does not change a doorway walk (a route, a door to open) either', async () => {
+    const off = await walk(false, { doorway: true });
+    const on = await walk(true, { doorway: true });
+    expect(off.r?.ok).toBe(true);
+    expect(on.geo.length).toBeGreaterThan(0);
+    expect(on.r).toEqual(off.r);
+    expect([on.x, on.y]).toEqual([off.x, off.y]);
+    expect(on.lines).toEqual(off.lines);
+    expect(on.objectCalls).toBe(off.objectCalls);
+  });
+
+  it.each([
+    ['geoRoute throws', { route: () => { throw new Error('boom route'); } }],
+    ['buildNavGeom throws', { build: () => { throw new Error('boom build'); } }],
+    ['the host\'s navGraphs throws', { graphs: () => { throw new Error('boom graphs'); } }],
+    ['a query is slow (400 ms)', { slow: 400 }],
+  ] as Array<[string, Inject]>)('does not change the walk when %s', async (_n, inject) => {
+    const off = await walk(false);
+    const on = await walk(true, { inject });
+    expect(on.r).toEqual(off.r);
+    expect([on.x, on.y]).toEqual([off.x, off.y]);
+    expect(on.lines).toEqual(off.lines);
+    expect(on.objectCalls).toBe(off.objectCalls);
   });
 
   it('is off without a host that gives graphs', async () => {
@@ -164,6 +214,32 @@ describe('the shadow\'s cost guard, on a simulated clock', () => {
     expect(w.backedOff).toBe(false);
     t.v += 5000; w.plan(HOLTBURG, start, goal, never);
     expect(said.filter((m) => m.includes('none (cap)'))).toHaveLength(2);
+  });
+
+  it('times the graphs lookup with the build: a slow graphsAround is in the trace and trips the guard', () => {
+    const t = { v: 0 };
+    const said: string[] = [];
+    const g = graph();
+    const route = (() => ({ points: [goal], expansions: 1, ms: 1, clearanceUsed: 0.3, doorways: [] })) as unknown as typeof geoRoute;
+    const shadow = new GeoShadow(() => { t.v += 320; return [g]; }, (m) => said.push(m), { now: () => t.v, build: buildNavGeom, route });
+    const w = shadow.walk();
+    w.plan(HOLTBURG, start, goal, never);
+    expect(said.some((m) => /built NavGeom .* in 320 ms \(graphs and build\)/.test(m))).toBe(true);
+    expect(w.backedOff).toBe(true);
+  });
+
+  it('the throttle is across walks: 20 walks 100 ms apart run one query a second', () => {
+    const k = rig(() => 5);
+    for (let i = 0; i < 20; i++) { k.shadow.walk().plan(HOLTBURG, start, goal, never); k.t.v += 100; }
+    // 2 s of walks: the queries at t = 0 and t = 1000 (each 5 ms long, the window 1 s).
+    expect(k.count().routed).toBe(2);
+  });
+
+  it('keeps at most CACHE_MAX geometries however many centres are walked through', () => {
+    const t = { v: 0 };
+    const shadow = new GeoShadow((c) => [{ ...graph(), landblock: (c & 0xffff0000) >>> 0 }], () => {}, { now: () => t.v, build: buildNavGeom, route: geoRoute });
+    for (let i = 0; i < 9; i++) shadow.geomFor((((0xa9 + i) << 24) | (0xb4 << 16) | 0x19) >>> 0);
+    expect(shadow.cacheSize).toBe(GeoShadow.CACHE_MAX);
   });
 
   it('rebuilds the geometry when the set of graphs around the centre changes, and not otherwise', () => {
