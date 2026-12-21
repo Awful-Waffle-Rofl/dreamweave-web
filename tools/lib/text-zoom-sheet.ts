@@ -21,7 +21,7 @@ export function parseInitialMode(raw: unknown): StoredMode | null {
   return raw === 'sharp' || raw === 'classic' || raw === 'auto' ? raw : null;
 }
 
-export interface SurfaceDef { id: string; label: string }
+export interface SurfaceDef { id: string; label: string; /** DAT panel art (icons, frames, scrollbars): it does not follow the Text setting, so the mode check skips it. */ art?: boolean }
 /** The surfaces captured, in sheet order. */
 export const SURFACES: readonly SurfaceDef[] = [
   { id: 'chat', label: 'Chat window' },
@@ -29,7 +29,28 @@ export const SURFACES: readonly SurfaceDef[] = [
   { id: 'tooltip', label: 'Hover tooltip' },
   { id: 'appraisal', label: 'Item appraisal' },
   { id: 'textfield', label: 'Focused text field' },
+  { id: 'invgrid', label: 'Art: inventory grid (item icons)', art: true },
+  { id: 'corner', label: 'Art: window frame corner', art: true },
+  { id: 'spellbar', label: 'Art: spell bar', art: true },
+  { id: 'radar', label: 'Art: disc radar', art: true },
+  { id: 'scrollbar', label: 'Art: scrollbar (inventory)', art: true },
+  { id: 'listbox', label: 'Art: tiled list box (stat rows)', art: true },
 ];
+
+/** The art zoom grid: the text grid plus 0.9 and 1.75. */
+export const ART_DPRS: readonly number[] = [0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+export type SurfaceSet = 'text' | 'art' | 'all';
+export const isArtSurface = (id: string): boolean => SURFACES.some((s) => s.id === id && s.art === true);
+
+/** The default ratios, looks and surfaces of a set (`--set`); explicit --dprs / --modes / --surfaces override them. Art is shot in Sharp only: it does not follow the setting. */
+export function setDefaults(set: SurfaceSet): { dprs: number[]; modes: SheetMode[]; surfaces: string[] } {
+  const text = SURFACES.filter((s) => !s.art).map((s) => s.id);
+  const art = SURFACES.filter((s) => s.art).map((s) => s.id);
+  if (set === 'text') return { dprs: [...DPRS], modes: [...MODES], surfaces: text };
+  if (set === 'art') return { dprs: [...ART_DPRS], modes: ['sharp'], surfaces: art };
+  return { dprs: [...ART_DPRS], modes: [...MODES], surfaces: [...text, ...art] };
+}
 
 /** One captured image and what the page said about the text in it. */
 export interface ShotRecord {
@@ -81,8 +102,8 @@ export interface Args {
 
 const DEFAULT_AA = { surface: 'attributes', dpr: 1.5 };
 
-const KNOWN_FLAGS = ['--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--world', '--noon', '--teleloc', '--attended', '--compose-only'];
-const VALUE_FLAGS = ['--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--teleloc', '--compose-only'];
+const KNOWN_FLAGS = ['--set', '--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--world', '--noon', '--teleloc', '--attended', '--compose-only'];
+const VALUE_FLAGS = ['--set', '--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--teleloc', '--compose-only'];
 const uniq = <T>(a: T[]): T[] => [...new Set(a)];
 const dprOk = (d: number): boolean => Number.isFinite(d) && d >= 0.5 && d <= 4;
 
@@ -99,13 +120,16 @@ export function parseArgs(argv: readonly string[]): Args {
   const label = get('--label') ?? 'run';
   if (!/^[\w.-]+$/.test(label)) throw new Error('--label: letters, digits, . _ - only');
   const dprsRaw = get('--dprs');
-  const dprs = uniq(dprsRaw === undefined ? [...DPRS] : dprsRaw.split(',').map(Number));
+  const setRaw = get('--set') ?? 'text';
+  if (setRaw !== 'text' && setRaw !== 'art' && setRaw !== 'all') throw new Error('--set: text, art or all');
+  const def = setDefaults(setRaw);
+  const dprs = uniq(dprsRaw === undefined ? def.dprs : dprsRaw.split(',').map(Number));
   if (dprs.length === 0 || dprs.some((d) => !dprOk(d))) throw new Error('--dprs: comma-separated ratios between 0.5 and 4');
   const modesRaw = get('--modes');
-  const modes = uniq((modesRaw === undefined ? [...MODES] : modesRaw.split(',')) as SheetMode[]);
+  const modes = uniq((modesRaw === undefined ? def.modes : modesRaw.split(',')) as SheetMode[]);
   if (modes.length === 0 || modes.some((m) => !(MODES as readonly string[]).includes(m))) throw new Error(`--modes: any of ${MODES.join(', ')}`);
   const surfRaw = get('--surfaces');
-  const surfaces = uniq(surfRaw === undefined ? SURFACES.map((s) => s.id) : surfRaw.split(','));
+  const surfaces = uniq(surfRaw === undefined ? def.surfaces : surfRaw.split(','));
   const known = SURFACES.map((s) => s.id);
   if (surfaces.length === 0 || surfaces.some((s) => !known.includes(s))) throw new Error(`--surfaces: any of ${known.join(', ')}`);
   let aa: Args['aa'] = DEFAULT_AA;
@@ -279,7 +303,7 @@ export interface Manifest {
 export function modeMismatches(shots: readonly ShotRecord[]): string[] {
   const out: string[] = [];
   for (const s of shots) {
-    if (s.file === '' || s.canvases === 0) continue;
+    if (s.file === '' || s.canvases === 0 || isArtSurface(s.surface)) continue;
     const bad = s.mode === 'sharp' ? s.bitmap > 0 : s.vector > 0;
     if (bad) out.push(`${s.surface}/${s.mode}/${dprText(s.dpr)} (vector ${s.vector}, bitmap ${s.bitmap})`);
   }

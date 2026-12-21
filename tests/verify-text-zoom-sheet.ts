@@ -5,7 +5,7 @@ import { describe, it, expect } from 'vitest';
 import { PNG } from 'pngjs';
 import {
   DPRS, SHEET_LABEL_W, SHEET_MIN_CELL, SHEET_PAD, SHEET_HEAD_H, buildManifest, layoutSheet, modeMismatches, parseArgs, pixelDiff, pngSize,
-  describeFatal, exitCodeOf, failedShot, parseInitialMode, shotProblem,
+  ART_DPRS, SURFACES, isArtSurface, setDefaults, describeFatal, exitCodeOf, failedShot, parseInitialMode, shotProblem,
   sheetHtml, sheetRows, sheetSizeProblem, shotFileName, type ShotRecord,
 } from '../tools/lib/text-zoom-sheet.ts';
 
@@ -187,5 +187,30 @@ describe('text zoom sheet', () => {
     expect(text).toContain('password=***');
     expect(text).not.toContain(secret);
     expect(describeFatal('plain', redact)).toBe('plain');
+  });
+
+  it('--set picks the surfaces, ratios and looks: text is the default and unchanged, art adds 0.9 and 1.75 and is Sharp only, all joins them', () => {
+    const t = parseArgs([]);
+    expect(t.surfaces.some(isArtSurface)).toBe(false);
+    expect(parseArgs(['--set', 'text'])).toMatchObject({ dprs: [1, 1.1, 1.25, 1.5, 2], modes: ['sharp', 'classic'], surfaces: t.surfaces });
+    const a = parseArgs(['--set', 'art']);
+    expect(a.dprs).toEqual([0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]);
+    expect(a.dprs).toEqual([...ART_DPRS]);
+    expect(a.modes).toEqual(['sharp']);
+    expect(a.surfaces).toEqual(['invgrid', 'corner', 'spellbar', 'radar', 'scrollbar', 'listbox']);
+    expect(a.aa).toEqual({ surface: 'attributes', dpr: 1.5 }); // not an art surface: the A/A is skipped by the tool
+    const all = parseArgs(['--set', 'all']);
+    expect(all.surfaces.length).toBe(SURFACES.length);
+    expect(all.modes).toEqual(['sharp', 'classic']);
+    expect(parseArgs(['--set', 'art', '--dprs', '1,2', '--modes', 'sharp,classic', '--surfaces', 'radar']))
+      .toMatchObject({ dprs: [1, 2], modes: ['sharp', 'classic'], surfaces: ['radar'] });
+    expect(() => parseArgs(['--set', 'icons'])).toThrow(/--set/);
+    expect(setDefaults('art').dprs).toContain(1.75);
+  });
+
+  it('does not report art surfaces in the mode mismatch list: their canvases ignore the Text setting', () => {
+    const art = shot('radar', 'sharp', 1, 10, 10, { canvases: 1, vector: 0, bitmap: 1 });
+    expect(modeMismatches([art, shot('chat', 'sharp', 1, 10, 10, { canvases: 1, vector: 0, bitmap: 1 })])).toEqual(['chat/sharp/1 (vector 0, bitmap 1)']);
+    expect(sheetRows(['radar', 'chat'], ['sharp']).map((r) => r.surface)).toEqual(['chat', 'radar']);
   });
 });

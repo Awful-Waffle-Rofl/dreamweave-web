@@ -7,6 +7,7 @@
  * it), the attributes panel, a hovered tooltip, an item appraisal and a focused text field. The 3D world canvas is hidden for the shots (a still, deterministic
  * backdrop; `--world` keeps it) and the profile's text mode is put back at the end.
  *
+ * `--set art` shoots DAT panel art instead of text (inventory grid, window frame corner, spell bar, disc radar, a scrollbar, the stat-row list) at 0.9, 1, 1.1, 1.25, 1.5, 1.75 and 2, Sharp only (art does not follow the Text setting); `--set all` does both.
  * Output (<out>/<label>/): <surface>__<mode>__<dpr>.png per shot, contact-sheet.png (rows = surface x mode, columns = ratio, every shot at native size),
  * sheet-<surface>.png (the same, one surface each), manifest.json (per shot: size, the ratio the page reported, how many text canvases were vector or bitmap;
  * the A/A result) and aa/ (the A/A shots).
@@ -20,7 +21,7 @@
  *     --pull verification/text-zoom -- bash tools/acgl2-live-twin.sh npx tsx tools/text-zoom-shots.ts --label run1
  * A direct run outside the queue is refused (the live-stack lock and the account come from the queue); `--attended` overrides that for an owner at the keyboard.
  *
- *   npx tsx tools/text-zoom-shots.ts [--out dir] [--label L] [--dprs 1,1.25,2] [--modes sharp,classic] [--surfaces chat,attributes,...] [--aa <surface>@<dpr>|off] [--world] [--noon] [--teleloc "@teleloc ..."]
+ *   npx tsx tools/text-zoom-shots.ts [--out dir] [--label L] [--dprs 1,1.25,2] [--modes sharp,classic] [--set text|art|all] [--surfaces chat,attributes,...] [--aa <surface>@<dpr>|off] [--world] [--noon] [--teleloc "@teleloc ..."]
  *   npx tsx tools/text-zoom-shots.ts --compose-only <folder>      (rebuild the sheets from the PNGs and manifest.json already in <folder>; uses a local Chromium)
  *
  * Exit codes: 0 done; 1 a capture or the run threw (the manifest and sheets are still written); 2 usage (or a preflight that could not run, from runLive); 3 a shot is missing, shows the
@@ -65,6 +66,11 @@ const boxJs = (expr: string): string => `(() => {
   for (const c of cs) if (c.dataset && c.dataset.dwVtext === '1') vector++;
   return { x: r.left, y: r.top, w: r.width, h: r.height, canvases: cs.length, vector, bitmap: cs.length - vector, dpr: window.devicePixelRatio };
 })()`;
+
+/** Page-side: a stand-in element with this box (boxJs reads only its rect, tag and canvases). */
+const rectJs = (l: string, t: string, w: string, h: string): string => `({ tagName: 'DIV', getBoundingClientRect: () => ({ left: ${l}, top: ${t}, width: ${w}, height: ${h} }), querySelectorAll: () => [] })`;
+/** Page-side: a stand-in element covering the union of the elements `listExpr` evaluates to (null when none is visible). */
+const unionJs = (listExpr: string): string => `(() => { const els = (${listExpr}).map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0 && r.height > 0); if (!els.length) return null; const l = Math.min(...els.map((r) => r.left)), t = Math.min(...els.map((r) => r.top)), rr = Math.max(...els.map((r) => r.right)), b = Math.max(...els.map((r) => r.bottom)); return ${rectJs('l', 't', 'rr - l', 'b - t')}; })()`;
 
 interface Box { x: number; y: number; w: number; h: number; canvases: number; vector: number; bitmap: number; dpr: number }
 
@@ -211,6 +217,34 @@ class Session {
         await p.evaluate(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
         return r;
       }
+      case 'invgrid':
+      case 'scrollbar': {
+        await this.closePanels();
+        await p.evaluate(`(() => { const u = ${UI}; if (!u.inventoryVisible) u.toggleInventory(); })()`);
+        await p.waitForTimeout(1500);
+        const expr = surface === 'invgrid'
+          ? unionJs(`Array.from(document.querySelectorAll('[data-ac-item-surface="pack"]')).slice(0, 24)`)
+          : `(() => { const u = ${UI}; const cols = Array.from(u.datScrollbarBindings.keys()).filter((c) => { const r = c.getBoundingClientRect(); return c.isConnected && r.width > 0 && r.height > 20; }); return cols.find((c) => u.inventoryPanel && u.inventoryPanel.contains(c)) || cols[0] || null; })()`;
+        const r = await rec(this.shoot(surface, mode, dpr, expr, dir, name, 6));
+        await this.closePanels();
+        return r;
+      }
+      case 'corner':
+      case 'listbox': {
+        await this.closePanels();
+        await p.evaluate(`(() => { const u = ${UI}; u.charPanelTab = 'attributes'; if (!u.charPanelVisible) u.toggleCharPanel(); else u.renderCharPanel(); })()`);
+        await p.waitForTimeout(1200);
+        const expr = surface === 'corner'
+          ? `(() => { const el = ${UI}.charPanel; if (!el) return null; const r = el.getBoundingClientRect(); return ${rectJs('r.left', 'r.top', '80', '80')}; })()`
+          : unionJs(`Array.from(document.querySelectorAll('[data-stat-row]'))`);
+        const r = await rec(this.shoot(surface, mode, dpr, expr, dir, name, 6));
+        await this.closePanels();
+        return r;
+      }
+      case 'spellbar':
+        return rec(this.shoot(surface, mode, dpr, `${UI}.spellBarPanelEl`, dir, name));
+      case 'radar':
+        return rec(this.shoot(surface, mode, dpr, `document.getElementById('hud-radar')`, dir, name));
       default:
         throw new Error(`unknown surface ${surface}`);
     }
