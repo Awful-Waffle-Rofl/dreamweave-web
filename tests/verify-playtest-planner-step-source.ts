@@ -17,6 +17,9 @@ const DEAD_DROPPER = 1486;
 const BOSS = 1600;
 const OTHER = 1601;
 const NPC = 600;
+const CHEST = 43031;
+const OTHER_CHEST = 43032;
+const KEY = 35504;
 const PIN = { set: 'dungeon', cell: '0x0113', x: 156.642, y: 137.126, z: 223.205 };
 const ELSEWHERE = { set: 'far', cell: '0x0101', x: 1, y: 2, z: 3 };
 
@@ -31,6 +34,8 @@ function pbOf(guides: Guide[], items: Record<string, ItemSource[]>): Playbook {
     [String(BOSS)]: { type: 10, name: 'Boss' },
     [String(OTHER)]: { type: 10, name: 'Other' },
     [String(NPC)]: { type: 10, name: 'Npc' },
+    [String(CHEST)]: { type: 20, name: 'Engraved Chest' },
+    [String(OTHER_CHEST)]: { type: 20, name: 'Other Chest' },
   };
   return { schema: 2, guidesSha: '0123456789abcdef', guides: Object.fromEntries(guides.map((g) => [g.id, g])), dropped: [], writers: {}, weenies, carriers: {}, items };
 }
@@ -147,5 +152,51 @@ describe('a guide that names no source leaves the choice to the playbook history
     const s = planStep(pbOf([g], suntikItems()), 'give');
     expect(kills(s)).toEqual([{ creature: DEAD_DROPPER, item: AXE }]);
     expect(pickups(s)).toEqual([]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------- the pin names a container that holds the item
+
+describe('a step pinned on a container that holds the item takes from it', () => {
+  // LordMhoire `key`: the key has many corpse-drop rows and is generated INSIDE the chest (where 8); the guide pins the chest.
+  const keyItems = (): Record<string, ItemSource[]> => ({ [String(KEY)]: [create(BOSS, 9), create(OTHER, 9), { kind: 'generated', source: CHEST, where: 8 }] });
+  const takes = (s: PlannedStep): Array<{ container: number; item: number }> => s.actions.flatMap((a) => (a.kind === 'takeFrom' ? [{ container: a.container.wcid, item: a.item.wcid }] : []));
+  const withChest = (g: Guide[], items = keyItems()): Playbook => ({ ...pbOf(g, items), containers: { [String(CHEST)]: { locked: true, resistLockpick: 9999, keys: [43033] } } });
+
+  it('a container pin plus corpse-drop history: take from the container, no kill', () => {
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: CHEST } })]);
+    const s = planStep(withChest([g]), 'item');
+    expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+    expect(kills(s)).toEqual([]);
+    const a = s.actions.find((x) => x.kind === 'takeFrom');
+    expect(a !== undefined && a.kind === 'takeFrom' ? a.lock?.keys : null).toEqual([43033]);
+  });
+
+  it('the container pin sits on a wrapped through-step: still a take', () => {
+    const inner = guideOf('Key', [step('key', { manual: true }, { pin: { wcid: CHEST } })]);
+    const outer = guideOf('G', [step('item', { hasItem: KEY }, { guide: { id: 'Key', through: 'key' } })]);
+    const s = planStep(withChest([outer, inner]), 'item');
+    expect(takes(s)).toEqual([{ container: CHEST, item: KEY }]);
+    expect(kills(s)).toEqual([]);
+  });
+
+  it('a pinned wcid that is not a holder of the item does not take: the history stays', () => {
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { pin: { wcid: OTHER_CHEST } })]);
+    const s = planStep(withChest([g]), 'item');
+    expect(takes(s)).toEqual([]);
+    expect(kills(s).length).toBe(1);
+  });
+
+  it('a step that names a creature that drops the item still kills it, even with a container pin in the step set (documented choice: the creature wins)', () => {
+    const g = guideOf('G', [step('item', { hasItem: KEY }, { npc: OTHER, pin: { wcid: CHEST } })]);
+    const s = planStep(withChest([g]), 'item');
+    expect(kills(s)).toEqual([{ creature: OTHER, item: KEY }]);
+    expect(takes(s)).toEqual([]);
+  });
+
+  it('a container pin on a step whose hasItem is another item names no source for this one', () => {
+    const g = guideOf('G', [step('item', { hasItem: AXE }, { pin: { wcid: CHEST } })]);
+    const s = planStep(withChest([g], { ...keyItems(), ...suntikItems() }), 'item');
+    expect(takes(s)).toEqual([]);
   });
 });

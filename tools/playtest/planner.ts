@@ -697,7 +697,7 @@ interface Acquired {
 }
 
 /** What the GUIDE says about how to get the target item of a step: the creature(s) it names that hold or drop it, or that the pin points at the item lying on the ground. */
-export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | null;
+export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | { kind: 'take'; container: number } | null;
 
 /** The condition leaves of `c`, allOf / anyOf flattened. */
 function conditionLeaves(c: Condition, out: Condition[] = []): Condition[] {
@@ -735,6 +735,9 @@ function groundLandblocks(pb: Playbook, wcid: number): Set<number> {
  * or a writer needs is not named by the step, so its source stays the playbook's call.
  *  - The step names a creature (a `kill` leaf, a creature `pin` wcid, or its `npc`) that the playbook lists as a corpse-drop source of the item: that creature
  *    holds it, so the plan kills it (`kill`, the matching create rows).
+ *  - Else the step's pin names a CONTAINER that holds the item (a `pin` wcid that is a container source of the item in the playbook, a chest that generates
+ *    it): the plan goes to the container, opens it and takes the item out (`take`). A named creature still wins (above); a step that pins a container and names
+ *    no creature takes, even when the item has corpse-drop history.
  *  - Else the step's pin is the item (a `pin` wcid equal to `wcid`), or sits in a landblock where the item lies on the ground: the item is on the ground, so
  *    the plan picks it up (`pickup`), whatever create history the item has.
  *  - Else null: the guide names no source, and `acquire` keeps its historic order.
@@ -760,6 +763,10 @@ export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' 
   const sources = pb.items?.[String(wcid)] ?? [];
   const drops = sources.filter((s) => isCorpseDrop(pb, s) && named.has(s.source as number));
   if (drops.length > 0) return { kind: 'kill', drops };
+  const holders = new Set(sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number'));
+  for (const { step } of steps) {
+    if (step.pin !== undefined && 'wcid' in step.pin && holders.has(step.pin.wcid)) return { kind: 'take', container: step.pin.wcid };
+  }
   const ground = groundLandblocks(pb, wcid);
   const hasGround = sources.some(isGroundSource);
   for (const { step, sets } of steps) {
@@ -804,6 +811,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // up, whatever create rows the playbook also lists (a row whose generator is nowhere in the world is dead content). Only a guide that names no source
   // leaves the choice to the historic order above.
   const guided = stepSource(ctx, wcid);
+  if (guided?.kind === 'take') return { actions: strictTakeFrom(ctx, wcid, guided.container), held: false, gap: null };
   const drops = guided?.kind === 'kill' ? guided.drops : guided?.kind === 'pickup' ? [] : historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
