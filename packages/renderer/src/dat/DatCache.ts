@@ -16,6 +16,7 @@
  * correctness dependency.
  */
 import { type CacheHedgePolicy, DEFAULT_CACHE_HEDGE } from './CacheHedge.js';
+import { isCompleteWarmCopy } from '../boot/fastTestBoot.js';
 
 export interface DatCacheMeta {
   /** Byte length of the resource. */
@@ -62,11 +63,33 @@ export interface DatBlobStore {
   readonly available: boolean;
   getMeta(key: string): Promise<DatCacheMeta | null>;
   getData(key: string): Promise<ArrayBuffer | null>;
+  /**
+   * The stored file's real byte length, without reading it; null when it is missing or this backend cannot tell.
+   * Only the test-only trusted warm copy (TrustWarmCopy) asks for it.
+   */
+  getDataSize?(key: string): Promise<number | null>;
   put(key: string, data: ArrayBuffer, meta: DatCacheMeta): Promise<void>;
   /** Remove a single entry (data + meta). */
   remove(key: string): Promise<void>;
   /** Drop every cached DAT (data + manifest). */
   clear(): Promise<void>;
+}
+
+/**
+ * TEST-ONLY (boot/fastTestBoot.ts): the DATs never change under the test tooling, so a cached copy that is complete (a manifest
+ * entry whose stored file has exactly the entry's size) is used as it is, with no HEAD and no revalidation. Anything else (no entry, a
+ * missing or short file, a store that cannot report sizes) is not trusted and takes the normal path, which includes the copy
+ * step for a cold cache.
+ */
+export interface TrustWarmCopy {
+  trustWarmCopy?: boolean;
+}
+
+async function warmCopyTrusted(store: DatBlobStore, key: string, cachedMeta: DatCacheMeta): Promise<boolean> {
+  if (!store.getDataSize) return false;
+  let storedSize: number | null = null;
+  try { storedSize = await store.getDataSize(key); } catch { /* a store that throws or rejects is not trusted */ }
+  return isCompleteWarmCopy({ manifestSize: cachedMeta.size, storedSize });
 }
 
 /** Stable, filesystem-safe cache key for a DAT URL. */
@@ -83,7 +106,7 @@ export function cacheKeyForUrl(url: string, namespace?: string): string {
   return namespace ? `${namespace.replace(/[^A-Za-z0-9._-]/g, '_')}__${base}` : base;
 }
 
-export interface LoadDatOptions {
+export interface LoadDatOptions extends TrustWarmCopy {
   store: DatBlobStore;
   /** Fetch resource metadata cheaply (HEAD). May reject/return null. */
   headMeta: (url: string) => Promise<DatCacheMeta | null>;
@@ -124,7 +147,9 @@ export async function loadDatWithCache(
     try {
       const cachedMeta = await opts.store.getMeta(key);
       if (cachedMeta) {
-        const remoteMeta = await opts.headMeta(url).catch(() => null);
+        // A trusted complete copy needs no HEAD: no remote meta is the "keep the cache" verdict of isCacheValid.
+        const trusted = opts.trustWarmCopy === true && await warmCopyTrusted(opts.store, key, cachedMeta);
+        const remoteMeta = trusted ? null : await opts.headMeta(url).catch(() => null);
         if (isCacheValid(cachedMeta, remoteMeta)) {
           const hedge = opts.hedge === undefined ? DEFAULT_CACHE_HEDGE : opts.hedge;
           const got = hedge
@@ -216,7 +241,7 @@ export async function hedgedCacheRead(
   return { buffer: await safeRead, fromCache: true };
 }
 
-export interface InterrogateDatOptions {
+export interface InterrogateDatOptions extends TrustWarmCopy {
   store: DatBlobStore;
   headMeta: (url: string) => Promise<DatCacheMeta | null>;
   /** Skip the cache entirely (e.g. ?nocache escape hatch). */
@@ -245,8 +270,10 @@ export async function interrogateDat(url: string, opts: InterrogateDatOptions): 
   let remoteMeta: DatCacheMeta | null | undefined;
   if (useStore) {
     try {
-      const cachedMeta = await opts.store.getMeta(cacheKeyForUrl(url, opts.cacheNamespace));
+      const key = cacheKeyForUrl(url, opts.cacheNamespace);
+      const cachedMeta = await opts.store.getMeta(key);
       if (cachedMeta) {
+        if (opts.trustWarmCopy === true && await warmCopyTrusted(opts.store, key, cachedMeta)) return { source: 'cache', size: 0 };
         remoteMeta = await opts.headMeta(url).catch(() => null);
         if (isCacheValid(cachedMeta, remoteMeta)) return { source: 'cache', size: 0 };
       }
@@ -342,6 +369,17 @@ export class OpfsDatBlobStore implements DatBlobStore {
       const fh = await dir.getFileHandle(key + OpfsDatBlobStore.DATA_SUFFIX);
       const file = await fh.getFile();
       return await file.arrayBuffer();
+    } catch {
+      return null;
+    }
+  }
+
+  async getDataSize(key: string): Promise<number | null> {
+    if (!this.available) return null;
+    try {
+      const dir = await this.getDir();
+      const fh = await dir.getFileHandle(key + OpfsDatBlobStore.DATA_SUFFIX);
+      return (await fh.getFile()).size;
     } catch {
       return null;
     }

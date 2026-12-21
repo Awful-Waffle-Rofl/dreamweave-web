@@ -116,10 +116,11 @@ describe('the dev server and the browser', () => {
     expect(viteArgs(3010)).toEqual(['--host', '127.0.0.1', '--port', '3010', '--strictPort']);
   });
 
-  it('drops the edition define so the DreamWeave boot gate (game-folder step) is off', () => {
-    const env = viteEnv({ VITE_ACJS_EDITION: 'dreamweave', PATH: '/bin' });
-    expect(env.VITE_ACJS_EDITION).toBeUndefined();
-    expect(env.PATH).toBe('/bin');
+  it('starts the DreamWeave edition whatever the caller had (unset, the upstream value, or already dreamweave)', () => {
+    expect(viteEnv({ PATH: '/bin' }).VITE_ACJS_EDITION).toBe('dreamweave');
+    expect(viteEnv({ VITE_ACJS_EDITION: 'webac', PATH: '/bin' }).VITE_ACJS_EDITION).toBe('dreamweave');
+    expect(viteEnv({ VITE_ACJS_EDITION: 'dreamweave', PATH: '/bin' }).VITE_ACJS_EDITION).toBe('dreamweave');
+    expect(viteEnv({ PATH: '/bin' }).PATH).toBe('/bin');
   });
 
   it('opens with rundll32 url.dll,FileProtocolHandler under WSL and Windows, open on macOS, xdg-open elsewhere', () => {

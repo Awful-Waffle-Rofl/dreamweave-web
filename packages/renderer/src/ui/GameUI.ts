@@ -6344,6 +6344,7 @@ export class GameUI {
     // connecting wait) leaves an open OK dialog alone.
     if (this.uiManager.currentScreen !== 'character-select') this.hideMessageDialog();
     this.connectingMode = false;
+    this.fastEnterFromConnecting = false; // a refused fast enter's character select ends it
     this.connectingStatus = null;
     // CORE.17.k.b.b.a.e.a — gmCharGenMainUI and its gmCG3DView objects go
     // with the chargen screen: the view machine, the animator and its tick.
@@ -6363,6 +6364,30 @@ export class GameUI {
     this.selectScreen.selectDefault(previousId, pendingRowText === null);
     this.renderCharacterSelect();
   }
+
+  /**
+   * TEST-ONLY fast boot (boot/fastTestBoot.ts): enter `slot` straight from the connecting screen. The character set is
+   * loaded into the select screen's model (so a later refusal or the next list finds it, as after showCharacterSelect),
+   * but nothing is rendered and no screen changes: the connecting screen's Please Wait stays up until the world replaces it.
+   */
+  enterFromConnectingScreen(characters: CharacterSlot[], slotCount: number | undefined, slot: CharacterSlot): void {
+    const pendingRowText = this.clientRules.world.pendingDeleteRowText;
+    this.lastCharacterSlots = [...characters];
+    this.lastSlotCount = slotCount;
+    const model = new CharacterSelectScreen();
+    model.slotCount = slotCount;
+    for (const c of characters) model.addCharacter(c);
+    model.sortRetailOrder(pendingRowText);
+    const i = model.slots.findIndex((c) => c.id === slot.id);
+    if (i >= 0) model.selectCharacter(i);
+    this.selectScreen = model;
+    this.connectingStatus = null; // a stale "server still releasing the session" line must not outlive this attempt
+    this.fastEnterFromConnecting = true;
+    this.callbacks.onEnterWorld?.(slot);
+  }
+
+  /** The fast test boot entered from the connecting screen: the world (showGame) takes connectingMode down. */
+  private fastEnterFromConnecting = false;
 
   /** 1999 pending deletes: id → the list's deleteTimeout (s) and when it runs out (ms). */
   private pendingDeleteExpiry = new Map<string, { seconds: number; at: number }>();
@@ -6447,6 +6472,7 @@ export class GameUI {
     this.cancelQueuedChargenOpen();
     this.connectingStatus = null;
     this.connectingMode = true;
+    this.fastEnterFromConnecting = false; // a new connect cycle starts clean
     this.selectedAvatarId = undefined;
     this.uiManager.setScreen('character-select');
     this.selectScreen = new CharacterSelectScreen();
@@ -6853,6 +6879,7 @@ export class GameUI {
 
   private *showGameStepsBody(): Generator<void, void, unknown> {
     this.cancelQueuedChargenOpen();
+    if (this.fastEnterFromConnecting) { this.connectingMode = false; this.fastEnterFromConnecting = false; } // only after enterFromConnectingScreen; a normal enter is already out of the connecting mode
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';
     // BUG.stale-wait-plate-modal (2026-10-14) — char select's wait dialogs

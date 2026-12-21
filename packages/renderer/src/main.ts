@@ -356,6 +356,7 @@ import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
 import { QUEST_MARKER_RANGE, addHintMarkers, chooseQuestMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextRaster, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
+import { BootTimeline, FastEnterState, bootSettleMs, charListFactsFor, enterAtOnce, fastBootFor, useLocalGameFiles, withFastSplashPlan } from './boot/fastTestBoot.js';
 import { matchUrlCharacter, resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, connectUrlFor, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
@@ -1106,6 +1107,18 @@ let reportScreen: () => string = () => 'boot';
 /** RELEASE.preworld-outcomes — pre-world outcome events to the bridge (telemetry/PreworldReporter.ts); set at boot. */
 let preworldReporter: PreworldReporter | null = null;
 /**
+ * The boot's timeline (boot/fastTestBoot.ts BootTimeline): named marks in page ms. Printed as `[AC:boot] <name> <ms> (+<delta>)`
+ * and kept on `window.__bootTimeline` only where URL overrides are on (the test tooling); a player's page keeps it in memory only.
+ */
+const bootTimeline = new BootTimeline(() => performance.now());
+function bootMark(name: string): void {
+  const ms = bootTimeline.mark(name);
+  if (!urlOverridesEnabled()) return;
+  const last = bootTimeline.list().at(-1)!;
+  console.log(`[AC:boot] ${name} ${ms} (+${last.deltaMs})`);
+  (window as unknown as { __bootTimeline?: unknown }).__bootTimeline = bootTimeline.list();
+}
+/**
  * OBS.login-after-refusal — salted digests of each connect attempt's account and typed password (memory only),
  * so char_list can say whether a login that got in after a refusal used the same ones (session/LoginRefusalMemory.ts).
  */
@@ -1329,6 +1342,13 @@ let patchScreenActive = true;
  * resolved; until then nothing draws either way (the overlay starts black).
  */
 let patchPlan: PatchBootPlan = patchBootPlan({ resumingEraSwitch: false, streamedInterface: false });
+/**
+ * TEST-ONLY fast boot (boot/fastTestBoot.ts): URL overrides on AND a URL login. A player's page, and a test page without
+ * `?account=`, never has it. `?fastboot=0` turns it off on a test page (paired A/B runs).
+ */
+const fastBoot = typeof window !== 'undefined' && fastBootFor(window.location.search, urlOverridesEnabled());
+/** Whether this boot reads the player's own game files from browser storage (the DreamWeave edition's gate, local sources); the ONE place the edition and the fast boot meet. */
+const localGameFiles = (): boolean => useLocalGameFiles(isDreamWeave(), fastBoot);
 /** The quiet boot's progress line (patchPlan.quietProgress). */
 let quietPatch: QuietPatchProgress | null = null;
 let quietPatchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1440,6 +1460,7 @@ async function fetchDat(
     },
     bypass: datCacheBypass,
     cacheNamespace,
+    trustWarmCopy: fastBoot, // TEST-ONLY fast boot: a complete cached copy is used with no HEAD (dat/DatCache.ts TrustWarmCopy)
     onSource: (src) => {
       if (src === 'cache') {
         console.log(`[AC:DatCache] ${label}: served from OPFS cache (no re-download)`);
@@ -1699,7 +1720,7 @@ async function main() {
   // RELEASE.preworld-boot-stage — each await below names its boot stage on the reporter.
   // BUG.webgl-crash-block-wait — after a graphics crash the screen waits out Chromium's 2-minute
   // block quietly and the boot goes on by itself (boot/Capability.ts runCapabilityGate).
-  preworldReporter?.bootStage('capability');
+  preworldReporter?.bootStage('capability'); bootMark('capability');
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
   let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
@@ -1736,13 +1757,13 @@ async function main() {
       capReporter?.webglWait(r.recovered ? 'recovered' : 'gave_up', r.waitedMs);
     },
   });
-  preworldReporter?.bootStage('era');
+  preworldReporter?.bootStage('era'); bootMark('era');
 
   // ── Era: which DAT set this page load uses (era/EraBoot.ts) ──
   {
     const pending = takeEraSwitch();
     const wanted = resolveBootEra({ search: location.search, pending });
-    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes());
+    let plan = wanted.id === EOR_ERA_ID ? null : await planEraDats(wanted, runtimeConfig, eraDatProbes(), localGameFiles());
     if (plan && 'missing' in plan) {
       // The era's hosted files can't be reached right now: boot end of
       // retail; entering that world tries again.
@@ -1761,12 +1782,12 @@ async function main() {
       eraWorldStream = sets;
     } else {
       activeEra = eraProfile(EOR_ERA_ID)!;
-      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes()) as EraDatPlan).sources };
+      eraDatPlan = { era: activeEra, sources: (await planEraDats(activeEra, runtimeConfig, eraDatProbes(), localGameFiles()) as EraDatPlan).sources };
     }
     pendingEraLogin = resumableEraSwitch(pending, activeEra);
     // ERA.switch-no-splash — resuming an era-switch ENTER is the second half
     // of that ENTER, not a new launch: no patch splash (PatchScreen.patchBootPlan).
-    patchPlan = patchBootPlan({ resumingEraSwitch: !!pendingEraLogin, streamedInterface: !!runtimeConfig.datSet });
+    patchPlan = withFastSplashPlan(patchBootPlan({ resumingEraSwitch: !!pendingEraLogin, streamedInterface: !!runtimeConfig.datSet }), fastBoot);
     if (patchPlan.quietProgress) {
       quietPatch = new QuietPatchProgress(performance.now());
       // A download whose progress events are sparse still gets its line once the reveal delay passes.
@@ -1792,10 +1813,11 @@ async function main() {
 
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
   // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
-  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
+  // TEST-ONLY fast boot: no game-files gate (the dats come from the dev server's dat/, as in the plain edition; boot/fastTestBoot.ts useLocalGameFiles).
+  if (localGameFiles()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
-  await returnFilesReady();
-  preworldReporter?.bootStage('patch_check');
+  if (!fastBoot) await returnFilesReady(); // a URL login skips the launcher and the stored account: nothing to read (and the stored record is never touched)
+  preworldReporter?.bootStage('patch_check'); bootMark('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
   // text is its own p23 "Update progress" until the first DDD event.
@@ -1875,7 +1897,7 @@ async function main() {
   const patchSources = wholeRoles
     .map((r) => eraDatPlan.sources[r as keyof EraDatPlan['sources']]).filter((src): src is Extract<DatSource, { kind: 'url' }> => src?.kind === 'url');
   const patchDatUrls = patchSources.map((src) => src.url);
-  const interrogate = () => Promise.all(patchSources.map((src) => interrogateDat(src.url, { store: datCacheStore, headMeta: fetchHeadMeta, bypass: datCacheBypass, cacheNamespace: src.cacheNamespace })));
+  const interrogate = () => Promise.all(patchSources.map((src) => interrogateDat(src.url, { store: datCacheStore, headMeta: fetchHeadMeta, bypass: datCacheBypass, cacheNamespace: src.cacheNamespace, trustWarmCopy: fastBoot })));
   let interrogations: Awaited<ReturnType<typeof interrogate>>;
   let streamed: StreamingDats | null = null;
   let worldBoot: Promise<StreamingDats> | null = null;
@@ -1883,7 +1905,7 @@ async function main() {
     onPatchEvent({ kind: 'interrogation' });
     interrogations = await interrogate();
     noteWholeCache(interrogations);
-    preworldReporter?.bootStage('patch_download');
+    preworldReporter?.bootStage('patch_download'); bootMark('patch_download');
     const wholeBytes = interrogations.reduce((sum, i) => sum + (i.source === 'network' ? Math.max(i.size, 0) : 0), 0);
     // An era's own world set (AC1999) boots beside the interface set, not after it:
     // its boot packs are small, and waiting in line cost ~30 s on a cold edge (2026-10-06).
@@ -1897,11 +1919,13 @@ async function main() {
     exposeDebugGlobal('__datStream', streamed);
   } else {
     if (patchPlan.waitForRangedSplash) await Promise.race([rangedSplash, new Promise((r) => setTimeout(r, RANGED_SPLASH_WAIT_MS))]);
+    bootMark('splash_wait_done');
     if (patchCancelled) throw patchAbortError();
     onPatchEvent({ kind: 'interrogation' });
     interrogations = await interrogate();
+    bootMark('interrogation_done');
     noteWholeCache(interrogations);
-    preworldReporter?.bootStage('patch_download');
+    preworldReporter?.bootStage('patch_download'); bootMark('patch_download');
   }
   // DreamWeave local dat streaming (dreamweave/localDats; on by default, LOCAL_DAT_STREAM_DEFAULT): the player's own
   // portal, cell and highres files are read from disk on demand instead of whole (phase 2). Everything below sees an ordinary streaming set.
@@ -1949,9 +1973,10 @@ async function main() {
     + `${worldSet && worldStreamingDats ? `; the world streams from set ${worldStreamingDats.store.pointer.set}` : ''}`);
 
   const portalBuf = streamed ? null : await loadEraDat(eraDatPlan.sources.portal, 'portal.dat');
+  bootMark('portal_loaded');
 
   // Parse portal.dat immediately so we can extract the logo texture
-  await new Promise(r => setTimeout(r, 30));
+  await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 30)));
   // docs/ac1999-support-scope.md Phase 1.3 — the interface portal (layouts'
   // fonts, mappers, UI art, the splash). The world portal (terrain, models,
   // game tables) is the same DAT unless the era owns a separate one (AC1999,
@@ -2003,10 +2028,12 @@ async function main() {
   const worldPortalSrc = eraDatPlan.sources.worldPortal;
   const worldPortalBuf = !worldStreamingDats && worldPortalSrc ? await loadEraDat(worldPortalSrc, 'portal.dat (world)') : null;
   const cellBuf = worldStreamingDats ? null : await loadEraDat(eraDatPlan.sources.cell, 'cell.dat');
+  bootMark('cell_loaded');
 
   let langBuf: ArrayBuffer | null = null;
   try {
     if (!streamed) langBuf = await loadEraDat(eraDatPlan.sources.local, 'language.dat');
+    bootMark('lang_loaded');
   } catch (e) {
     // DreamWeave fork: a local language DAT that cannot be read is a boot failure, not a missing optional file.
     if (eraDatPlan.sources.local.kind === 'local') throw e;
@@ -2023,8 +2050,8 @@ async function main() {
   // has no text of its own (retail sits on this line until UseTime queues
   // the character screen).
   onPatchEvent({ kind: 'end' });
-  preworldReporter?.bootStage('side_tables');
-  await new Promise(r => setTimeout(r, 50));
+  preworldReporter?.bootStage('side_tables'); bootMark('side_tables');
+  await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 50)));
 
   // The era's missing features (era/EraFeatures.ts): fixed for the page load.
   const eraUnsupported = unsupportedFeatures(activeEra);
@@ -2058,7 +2085,7 @@ async function main() {
   const weenieAttackTypes = weenieSideTables.attackTypes;
   const weenieWeaponTimes = weenieSideTables.weaponTimes;
 
-  preworldReporter?.bootStage('dat_parse');
+  preworldReporter?.bootStage('dat_parse'); bootMark('dat_parse');
   const cellDb = worldStreamingDats ? worldStreamingDats.cell : new DatDatabase(cellBuf!);
   const langDb = streamed ? streamed.local : langBuf ? new DatDatabase(langBuf) : null;
   const worldPortalDb = worldPortalBuf ? new DatDatabase(worldPortalBuf)
@@ -2357,7 +2384,7 @@ async function main() {
   }
 
   // ── Parse Region (0x13000000) for terrain data ──────────────────
-  await new Promise(r => setTimeout(r, 50));
+  await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 50)));
 
   let regionDesc: RegionDesc | null = null;
   const regionData = worldPortalDb.getFileData(0x13000000);
@@ -2440,8 +2467,8 @@ async function main() {
   }
 
   // ── Scene setup ─────────────────────────────────────────────────
-  preworldReporter?.bootStage('renderer_init');
-  await new Promise(r => setTimeout(r, 50));
+  preworldReporter?.bootStage('renderer_init'); bootMark('renderer_init');
+  await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 50)));
 
   // DreamWeave agent test build only (DW_AGENT_BUILD): `?norender=1` runs the game from the worker beat with no draw loop (dreamweave/perf/noRender.ts).
   const noRenderMode = noRenderModeFor(window.location.search);
@@ -2708,7 +2735,7 @@ async function main() {
   // character select; they build once it is resident (streamedWorldReady,
   // awaited before chargen and before entering the world). Whole DATs: now.
   const deferredWorldInit: Array<{ label: string; run: () => void }> = [];
-  preworldReporter?.bootStage('world_init');
+  preworldReporter?.bootStage('world_init'); bootMark('world_init');
   // A warm profile had the world packs locally and boot loaded them: build now (+ the sky's closure first).
   const worldInline = !worldStreamingDats || worldStreamingDats.worldPacksResident();
   if (worldStreamingDats && worldInline) {
@@ -2721,7 +2748,7 @@ async function main() {
 
   // Build terrain materials from Region data
   if (regionDesc?.terrainInfo.landSurfaces.texMerge) {
-    if (worldInline) await new Promise(r => setTimeout(r, 50));
+    if (worldInline) await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 50)));
     const texMerge = regionDesc.terrainInfo.landSurfaces.texMerge;
     worldInit('terrain materials', () => {
       // CORE.17.h.g.c.b — LScape::SetDetailTexturing @ 00506b40: the region's
@@ -2917,7 +2944,7 @@ async function main() {
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // Skybox
-  await new Promise(r => setTimeout(r, 50));
+  await new Promise(r => setTimeout(r, bootSettleMs(fastBoot, 50)));
   const skybox = new SkyboxRenderer(regionDesc?.skyInfo, regionDesc?.gameTime);
   /** Where the client-rendered options' effects land (ui/LocalOptionEffects.ts). */
   const localOptionSinks: LocalOptionSinks = {
@@ -6179,9 +6206,9 @@ async function main() {
   // gmDataPatchUI::UseTime queues the character screen only once BOTH levels
   // are 1.0: the patch is done above, the connect probe settles here (its
   // 3 s timeout bounds a dead bridge).
-  preworldReporter?.bootStage('bridge_probe');
+  preworldReporter?.bootStage('bridge_probe'); bootMark('bridge_probe');
   await connectProbe;
-  preworldReporter?.bootStage('ui_init');
+  preworldReporter?.bootStage('ui_init'); bootMark('ui_init');
   if (patchCancelled) throw patchAbortError();
   patchScreenActive = false;
   if (quietPatchTimer !== null) { clearTimeout(quietPatchTimer); quietPatchTimer = null; }
@@ -6536,6 +6563,7 @@ async function main() {
     if (isDreamWeave()) tipsNotify({ type: 'worldEntered' });
     returnHideBanner(); // DreamWeave F5: the claim banner is for the launcher and character select
     preworldReporter?.enteredWorld();
+    bootMark('in_world');
     // SWEEP1999.commands (HC-11) — the 1999 client prints its version string as the first chat
     // line on entering the world (ClientMode_RunTransition @ 0x4d08a0); end of retail prints none.
     if (eraRules.worldEntryVersionLine) gameUI.addSystemMessage(eraRules.worldEntryVersionLine, chatColorFor(ChatMessageType.Broadcast), ChatMessageType.Broadcast);
@@ -8967,6 +8995,8 @@ async function main() {
   // credentials; only dev builds may log in from the URL (the probe
   // tooling's ?account=&password=), see launcher/urlLogin.ts.
   const urlLogin = resolveUrlLogin(window.location.search, urlOverridesEnabled());
+  /** The fast test boot entered a character from the connecting screen: a refusal then builds character select first (see the CharacterError case). */
+  const fastEnter = new FastEnterState();
   // ?world=<id or name>: preselects a launcher world, credential-free, so it
   // works on deployed builds. Consumed once (stripped from the URL): a later
   // launcher or an era reload keeps the player's own choice.
@@ -9249,6 +9279,7 @@ async function main() {
   // matching the retail connecting-phase refs. Replaced by the populated
   // character select when the char list arrives.
   gameUI.showConnectingScreen();
+  bootMark('connecting_screen');
   if (launcherWorldName) gameUI.setWorldName(launcherWorldName);
 
   // Prevent duplicate connections from Vite HMR / page reloads
@@ -9562,6 +9593,7 @@ async function main() {
     if (!urlLogin.autoLogin && reloadIfUpdatePending()) return;
     cancelProvenLoginRetry();
     serverDiedShown = false;
+    fastEnter.clear();
     sessionLifecycle.noteDisconnected();
     // TELEMETRY.account-taken-endcause — our own deliberate disconnect (a world still up here ends
     // by our hand, not a drop); a no-op when the session already ended.
@@ -9749,6 +9781,7 @@ async function main() {
     accountTabGuard.release();
     sessionLifecycle.noteDisconnected();
     enterRequestTimer.cancel();
+    fastEnter.clear();
     aceConnection.disconnect();
     pageStorage('session').setItem('aceDisconnectTime', Date.now().toString());
   };
@@ -16200,6 +16233,7 @@ async function main() {
       console.log(`[AC] ACE: Entering world with character ${slot.name} (GUID: 0x${aceCharGuid.toString(16)})...`);
 
       // Step 1: Send CharacterEnterWorldRequest
+      bootMark('enter_sent');
       sendEnterWorldRequest();
     };
 
@@ -20538,6 +20572,7 @@ async function main() {
         case 'connected':
           console.log('[AC] ACE: WebSocket connected to bridge');
           preworldReporter?.loginStarted();
+          bootMark('ws_connected');
           // FAITHFUL.260 — light the 'connection' status-bar indicator so the
           // player can see at a glance that the WS-to-bridge link is up.
           gameUI.setIndicatorActive('connection', true);
@@ -20594,6 +20629,7 @@ async function main() {
           }
           aceServerAccount = aceCharList.accountName || null;
           preworldReporter?.characterList(aceCharList.characters.length);
+          bootMark('char_list');
           // BUG.gdle-transient-login-failed — this world + account + password got in: proven for this page.
           // BUG.login-credential-case — remembered in the form that got in (lowercased, or as typed
           // after the case retry), which resumes and reconnects keep using.
@@ -20657,7 +20693,25 @@ async function main() {
           if (draftAction.kind === 'created') gameUI.noteSelectedAvatar(draftAction.slotId);
           // A list after the connecting screen starts from the default pick; the resumes keep theirs.
           const keepSelectedId = draftAction.kind === 'created' ? draftAction.slotId : charSelectResumeSelection;
+          // Auto-enter is the URL-login tooling's convenience; a launcher login lands on character select, as retail's did.
+          const autoEnter = urlLogin.autoLogin !== null && urlParams.get('autoenter') !== 'false';
+          // UX.charselect-resume — the player was at character select: never auto-enter from its resume.
+          // `?character=<name>` (URL overrides only, urlLogin.character): that character, or character select when it is not on the list.
+          const namedSlot = autoEnter && urlLogin.character ? { slot: matchUrlCharacter(characterSlots, urlLogin.character) } : null;
+          const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter, namedSlot);
+          // TEST-ONLY fast boot (boot/fastTestBoot.ts enterAtOnce): a plain first list with a character to enter goes
+          // straight to EnterWorld from the connecting screen; character select is never built and no timer runs.
+          if (autoSlot && enterAtOnce(charListFactsFor({
+            fast: fastBoot, autoSlot, listRole, doorResuming, charSelectResume, chargenResume, draftKind: draftAction.kind, autoEnter,
+          }))) {
+            console.log(`[AC] ACE: fast test boot: entering with ${autoSlot.name} straight from the connecting screen (character select is skipped)`);
+            fastEnter.entered();
+            gameUI.enterFromConnectingScreen(characterSlots, aceCharList.slotCount, autoSlot);
+            break;
+          }
+          fastEnter.clear(); // a list that is not entered at once (character select is built below)
           gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
+          bootMark('charselect_shown');
           console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
           if (charSelectResume) {
             preworldReporter?.resumeEnded('charselect_restored');
@@ -20712,11 +20766,7 @@ async function main() {
           // auto-entering would defeat the logout).
           // Auto-enter is the URL-login tooling's convenience; a launcher
           // login lands on character select, as retail's did.
-          const autoEnter = urlLogin.autoLogin !== null && urlParams.get('autoenter') !== 'false';
-          // UX.charselect-resume — the player was at character select: never auto-enter from its resume.
-          // `?character=<name>` (URL overrides only, urlLogin.character): that character, or character select when it is not on the list.
-          const namedSlot = autoEnter && urlLogin.character ? { slot: matchUrlCharacter(characterSlots, urlLogin.character) } : null;
-          const autoSlot = charSelectResume ? null : sessionLifecycle.pickAutoEnterSlot(characterSlots, autoEnter, namedSlot);
+          // (autoEnter, namedSlot and autoSlot are decided above, before character select is built: the fast test boot may skip it.)
           if (namedSlot && !namedSlot.slot && !autoSlot && !charSelectResume && !sessionLifecycle.resumingAfterDrop) console.log(`[AC] ACE: ?character=${urlLogin.character} matches no enterable character on this account; staying at character select`);
           // A resume whose character is gone (deleted meanwhile) ends at character select.
           if (!autoSlot && sessionLifecycle.resumingAfterDrop) {
@@ -20892,6 +20942,7 @@ async function main() {
           frontDoorHandoff.progress(); // DreamWeave front door: the world is loading (handoff.ts no-progress timeout)
           inWorldWait.end();
           enterRequestTimer.cancel();
+          fastEnter.clear(); // the world answered the fast enter
 
           // Initialize side pack tracking: index 0 = main pack (player GUID)
           sidePackGuids.length = 0;
@@ -21281,7 +21332,7 @@ async function main() {
             // The enter is over (a refusal the player can answer by trying again).
             if (!sessionLifecycle.inWorld) { sessionLifecycle.noteEnterRefused(); enterRequestTimer.cancel(); }
             const inWorldNow = gameStarted || sessionLifecycle.inWorld;
-            const charError = characterErrorRoute(code, { inWorld: inWorldNow, connecting: gameUI.connectingScreenShown });
+            const charError = characterErrorRoute(code, { inWorld: inWorldNow, connecting: fastEnter.connectingFor(gameUI.connectingScreenShown) });
             const notice = charError.notice;
             if (!gameStarted) preworldReporter?.connectionError(event, notice.token || null);
             if (charError.route === 'account') {
@@ -21296,6 +21347,11 @@ async function main() {
               if (hookPreWorldFailureToDoor(frontDoorHandoff)) { leaveForLauncher('refused', charSelectText); break; }
               // QueueUIModeWithError(0x1000000a): a fresh character select
               // (the wait dialogs go with the old one), then the OK dialog.
+              if (fastEnter.isPending) {
+                // The fast test boot skipped character select: a refusal needs it under the dialog, as ever.
+                fastEnter.clear();
+                gameUI.showCharacterSelect(aceCharList?.characters.map(c => ({ id: c.id.toString(), name: c.name, deleteTime: c.deleteTime } as CharacterSlot)) ?? [], aceCharList?.slotCount);
+              }
               gameUI.showCharacterErrorDialog(charSelectText, aceCharList?.characters.map(c => ({
                 id: c.id.toString(),
                 name: c.name,
