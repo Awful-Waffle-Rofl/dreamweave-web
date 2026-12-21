@@ -285,7 +285,7 @@ describe('acgl2 owns the near cascade map', () => {
 
   it('F5: a 4096 framebuffer the driver calls incomplete falls back to 2048 once and latches it', () => {
     let armed = false, calls = 0; // the rig's own set-up checks framebuffers too: only the map's allocations count
-    const r = shadowRig({ framebufferStatus: () => (armed && ++calls === 1 ? 0 : 0x8cd5) });
+    const r = shadowRig({ limits: { maxTextureSize: 16384 }, framebufferStatus: () => (armed && ++calls === 1 ? 0 : 0x8cd5) }); // a GPU that CAN make 4096, so the fallback is the framebuffer's, not the limit's
     armed = true;
     r.a.beginFrame(frame([50, 50, -30]));
     const from = r.fake.log.length;
