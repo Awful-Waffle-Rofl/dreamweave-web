@@ -80,14 +80,15 @@ export function resolveSettings(file: unknown, env: NodeJS.ProcessEnv): TestPlay
 
 /** The page URL that logs in and enters the character. `?ace` selects the ACE bridge, as the probes' URLs do (tools/lib/playthrough.ts). */
 export function playUrl(s: TestPlaySettings, host = '127.0.0.1'): string {
-  const q = [`ace`, `bridge=${encodeURIComponent(s.bridge)}`, `account=${encodeURIComponent(s.account)}`, `password=${encodeURIComponent(s.password)}`];
+  const q = [`ace`, `bridge=${encodeURIComponent(s.bridge)}`, `account=${encodeURIComponent(s.account)}`];
+  if (s.password) q.push(`password=${encodeURIComponent(s.password)}`);
   if (s.character) q.push(`character=${encodeURIComponent(s.character)}`);
   return `http://${host}:${s.port}/?${q.join('&')}`;
 }
 
 /** `playUrl` with the password hidden: the only form the tool prints. */
 export function maskedUrl(s: TestPlaySettings, host = '127.0.0.1'): string {
-  return playUrl({ ...s, password: '***' }, host);
+  return playUrl({ ...s, password: s.password ? '***' : '' }, host);
 }
 
 /** Redact the password from any text before it is printed (a spawned process's output, an error message). */
@@ -256,7 +257,9 @@ export function leaseReadyJob(line: string): string | null {
  */
 export function settingsFromLease(vars: Readonly<Record<string, string>>, character: string | null, port: number): TestPlaySettings {
   const account = vars.AC_ACCOUNT?.trim();
-  const password = vars.AC_PASSWORD;
-  if (!account || !password) throw new Error('test-play: the lease granted no AC_ACCOUNT / AC_PASSWORD (does the sim config give this account a password?)');
+  // A pool account with no password in the sim config (testacjs) gets none: the URL then carries no password= and the
+  // client uses its dev default (DEV_DEFAULT_PASSWORD, launcher/urlLogin.ts), which is that account's password.
+  const password = vars.AC_PASSWORD ?? '';
+  if (!account) throw new Error('test-play: the lease granted no AC_ACCOUNT');
   return { account, password, character, bridge: vars.AC_BRIDGE?.trim() || DEFAULT_BRIDGE, datDir: vars.AC_DW_FILES_DIR?.trim() || null, port };
 }

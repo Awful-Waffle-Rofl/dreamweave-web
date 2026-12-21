@@ -203,11 +203,16 @@ describe('pool mode: the lease output', () => {
     expect(settingsFromLease(vars, 'Some Char', 3001).character).toBe('Some Char');
   });
 
-  it('a lease without an account or password is refused, without echoing a value', () => {
-    let msg = '';
-    try { settingsFromLease({ AC_ACCOUNT: 'simb04' }, null, 3000); } catch (e) { msg = (e as Error).message; }
-    expect(msg).toMatch(/AC_PASSWORD/);
-    expect(() => settingsFromLease({}, null, 3000)).toThrow();
+  it('a lease without an account is refused', () => {
+    expect(() => settingsFromLease({}, null, 3000)).toThrow(/AC_ACCOUNT/);
+  });
+
+  it('a pool account with no password (testacjs): no password= in the URL, so the client uses its dev default', () => {
+    const s = settingsFromLease({ AC_ACCOUNT: 'testacjs' }, null, 3000);
+    expect(s.password).toBe('');
+    const param = ['pass', 'word='].join('');
+    expect(playUrl(s)).not.toContain(param);
+    expect(maskedUrl(s)).not.toContain(param);
   });
 
   it('missing bridge or dat folder fall back (default bridge, no datDir)', () => {
