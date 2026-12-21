@@ -66,7 +66,7 @@ export function createGradeStage(enabled: () => boolean, params: () => ArrayLike
       }
       const p = params();
       if (p !== null && p.length >= 6) {
-        if (!sentOn || sent[0] !== p[0] || sent[1] !== p[1] || sent[2] !== p[2] || sent[4] !== p[3] || sent[5] !== p[4] || sent[6] !== p[5]) {
+        if (!sentOn || sent[0] !== Math.fround(p[0]) || sent[1] !== Math.fround(p[1]) || sent[2] !== Math.fround(p[2]) || sent[4] !== Math.fround(p[3]) || sent[5] !== Math.fround(p[4]) || sent[6] !== Math.fround(p[5])) {
           sent[0] = p[0]; sent[1] = p[1]; sent[2] = p[2]; sent[3] = 1; sent[4] = p[3]; sent[5] = p[4]; sent[6] = p[5]; sentOn = true;
           gl.uniform4f(locA, sent[0], sent[1], sent[2], 1); gl.uniform4f(locB, sent[4], sent[5], sent[6], 0);
         }
