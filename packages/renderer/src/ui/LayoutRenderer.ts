@@ -25,6 +25,7 @@ import { calcJustification } from './UIElementTextLayout.js';
 import { ZLayer, zLayer } from './ZIndexRegistry.js';
 import { applyRetailPaintOrder, applyOwnedObjectLayers } from './LayoutPaintOrder.js';
 import { cursorCSS, setElementCursor } from './GlobalCursor.js';
+import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 export { retailPaintOrder, applyRetailPaintOrder } from './LayoutPaintOrder.js';
 
 /**
@@ -1931,8 +1932,9 @@ export class LayoutRenderer {
       if (text !== fullText) canvas.dataset.acFullText = fullText;
       canvas.dataset.acFont = drawnFont.toString(16);
       canvas.style.imageRendering = 'pixelated';
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      const cssSize = textCanvasCssSize(canvas);
+      canvas.style.width = `${cssSize.width}px`;
+      canvas.style.height = `${cssSize.height}px`;
       canvas.style.flexShrink = '0';
       if (outlineColor) {
         // The halo reaches the DRAWN font's own border pixels outside the glyphs.
@@ -1992,8 +1994,9 @@ export class LayoutRenderer {
       const n = v?.valueInt ?? v?.valueEnum;
       return typeof n === 'number' ? n : undefined;
     };
-    const textW = canvas.width - 2 * pad.x;
-    const textH = canvas.height - 2 * pad.y;
+    const cssSize = textCanvasCssSize(canvas);
+    const textW = cssSize.width - 2 * pad.x;
+    const textH = cssSize.height - 2 * pad.y;
     const x = calcJustification(textW, W, 0, num(20) ?? 1, num(35) ?? 0, num(36) ?? 0);
     const y = calcJustification(textH, H, 0, num(21) ?? 1, num(37) ?? 0, num(38) ?? 0);
     Object.assign(wrapper.style, { display: 'block', padding: '0' });

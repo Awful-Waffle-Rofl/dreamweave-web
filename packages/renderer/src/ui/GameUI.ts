@@ -63,6 +63,7 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave } from '../dreamweave/edition.js';
+import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -5907,8 +5908,9 @@ export class GameUI {
     if (fontRenderer?.isReady) {
       const canvas = fontRenderer.renderWrappedRunsToCanvas(colored, maxWidth, 1, outline);
       canvas.style.imageRendering = 'pixelated';
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      const cssSize = textCanvasCssSize(canvas);
+      canvas.style.width = `${cssSize.width}px`;
+      canvas.style.height = `${cssSize.height}px`;
       canvas.style.display = 'block';
       if (outline) {
         const pad = fontRenderer.outlinePadding;
@@ -6028,8 +6030,9 @@ export class GameUI {
           : fontRenderer.renderTextToCanvas(text, color ?? AC_COLORS.goldLight, scale, outlineColor);
       }
       canvas.style.imageRendering = 'pixelated';
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      const cssSize = textCanvasCssSize(canvas);
+      canvas.style.width = `${cssSize.width}px`;
+      canvas.style.height = `${cssSize.height}px`;
       canvas.style.display = 'block';
       if (outlineColor) {
         const pad = fontRenderer.outlinePadding;
@@ -8878,9 +8881,9 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, tooltipWrapWidth());
-      textW = Math.min(m.width, run.width); textH = run.height;
+      textW = Math.min(m.width, textCanvasCssSize(run).width); textH = textCanvasCssSize(run).height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = run.width; textH = run.height;
+      textW = textCanvasCssSize(run).width; textH = textCanvasCssSize(run).height;
     } else {
       // No DAT font: measure the fallback span in the frame.
       run.style.display = 'inline-block';
@@ -40249,9 +40252,9 @@ export class GameUI {
       // InqSizewMargins → GlyphList::Recalculate: the box hugs the widest
       // line, not the wrap width (the canvas is padded out to it).
       const m = renderer.measureWrappedText(text, wrapWidth);
-      textW = Math.min(m.width, run.width); textH = run.height;
+      textW = Math.min(m.width, textCanvasCssSize(run).width); textH = textCanvasCssSize(run).height;
     } else if (run instanceof HTMLCanvasElement) {
-      textW = run.width; textH = run.height;
+      textW = textCanvasCssSize(run).width; textH = textCanvasCssSize(run).height;
     } else {
       // No DAT font: measure the fallback span in the document.
       run.style.display = 'inline-block';
