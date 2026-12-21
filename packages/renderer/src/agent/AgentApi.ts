@@ -33,8 +33,8 @@ import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDi
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import type { CellGraph, RouteCutOff, RouteGap } from './cellPath.js';
-import { GeoShadow, type GridChoice } from './geoShadow.js';
-import { buildNavGeom, geoRoute } from './navGeom.js';
+import { GeoDriveWalk, GeoShadow, type GridChoice } from './geoShadow.js';
+import { buildNavGeom, geoRoute, type DoorState, type NavGeom } from './navGeom.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
 import { USEABLE_NO, isUseable, isUseableTargeted } from '../input/UseObject.js';
@@ -10115,7 +10115,23 @@ export class AgentApi {
   static readonly SEARCH_WALL_MS = 30_000;
   /** GeoPlan M1: every outdoor walk plan also computes the geometry route and traces it (geoShadow.ts); nothing it finds reaches the walker. */
   static GEO_SHADOW = true;
+  /**
+   * GeoPlan M2: the geometry route is the FIRST tier of an outdoor walk (and of an outdoor walk to a building's doorway): when the straight way is refused, one
+   * query over the map's obstacle geometry fills the walk's far route, each leg is probe-checked before it is walked, a refused leg is asked again with a disk
+   * kept out of the route at the probe's stop point, and a null (any reason) or a leg refused twice leaves the walk to today's grid ladder. False: the walk is
+   * byte-for-byte what it was before (GEO_SHADOW then still applies). The walk-test setup reads GEO_ROUTE=0 from the environment (tests/_harness/geo-route-env.ts).
+   */
+  static GEO_ROUTE = true;
+  /**
+   * A point of the geometry route is reached within this (m), not within FAR_WAYPOINT_M: its corners are the walls' own inflated by the body's radius and 0.3 m, so a
+   * body 1 m short of one can still be inside a wall's reach, and its next leg refused for it (a gate's jamb, in the fake world of tests/verify-agent-geo-route.ts).
+   */
+  static readonly GEO_WAYPOINT_M = 0.35;
   private geoShadowOf: GeoShadow | null = null;
+  /** The geometry (cache) the shadow and the geo-route tier share: one per api, built on first use from the host's cache-only graphs. */
+  private geoOwner(): GeoShadow {
+    return (this.geoShadowOf ??= new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute }));
+  }
   /**
    * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round
    * start and goal. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has its gates 80 m west and
@@ -12145,10 +12161,19 @@ export class AgentApi {
     // leg planned again from where the body is when it stalls on a corner (a gate post), so a stall never throws the
     // way round away for a stretch straight back at the wall.
     let farRoute: NavPoint[] = [];
+    // GeoPlan M2 (GEO_ROUTE): `geoLive` is true while `farRoute` (and the tail to the goal or the first doorway) is the geometry route's; `geoPending` asks the
+    // next planLegs to query it (a plan, a body moved off the route, a door of the route changed); `geoStrikes` counts the queries a refused leg has used
+    // (reset when the body gets past a route point), `geoRequeries` the walk's whole count.
+    let geoLive = false;
+    let geoPending = false;
+    let geoStrikes = 0;
+    let geoRequeries = 0;
+    let geoGaveUp: string | null = null;
     // The point the current leg heads for: the door to open, the next doorway (the floor under a
     // floor opening the route falls through), or the goal.
     const legAim = (): { x: number; y: number; z?: number; zTop?: number; drop?: number } | null => {
       if (doorDetour) return { x: doorDetour.x, y: doorDetour.y };
+      if (geoLive && farRoute[0]) return farRoute[0];
       const r = route[0];
       if (r) return r.drop !== undefined ? { x: r.x, y: r.y, z: r.landing, drop: r.drop } : r;
       if (farRoute[0]) return farRoute[0];
@@ -12159,7 +12184,7 @@ export class AgentApi {
       if (partial) return { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) };
       return goal();
     };
-    const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
+    const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : geoLive && farRoute.length ? AgentApi.GEO_WAYPOINT_M : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
     // The searches that are rungs of the leg's ladder (startSearch's, and the wide search that goes first for a stair): the ones
     // TIER_SEARCH_WALL_MS cuts indoors. A stretch, fine, door-detour or far search keeps its own wall.
     const ladderSearches = new WeakSet<PathSearch>();
@@ -12190,7 +12215,7 @@ export class AgentApi {
       if (!probe || !gl || directWide) return false;
       directWide = true;
       if (opts.progress) { tiersStarted.add('wide'); opts.progress.tierStarts = tiersStarted.size; }
-      route = []; legs = []; doorDetour = null; tier = 0; farRoute = [];
+      route = []; legs = []; doorDetour = null; tier = 0; farRoute = []; geoLive = false;
       // `noJumps`: the wide search that goes first for a stair is on foot; the jump rung after it still carries the jumps and drops.
       const jumps = noJumps ? null : jumpSearch();
       this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : noJumps ? ' on foot' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
@@ -12244,9 +12269,10 @@ export class AgentApi {
       return hit;
     };
     // GeoPlan M1 shadow: the geometry route beside each outdoor plan, traced and never read back (geoShadow.ts).
-    const shadowWalk = AgentApi.GEO_SHADOW && this.host.navGraphs
-      ? (this.geoShadowOf ??= new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute })).walk()
-      : null;
+    // GeoPlan M2: with GEO_ROUTE on the same geometry drives the walk's first tier (geoDrive, below) and the shadow line becomes the `geo route:` trace.
+    // Not for a walk that follows or tracks a mover (its goal moves), and not without a host that gives graphs.
+    const geoDrive = AgentApi.GEO_ROUTE && this.host.navGraphs && !tracks ? this.geoOwner().drive() : null;
+    const shadowWalk = AgentApi.GEO_SHADOW && !geoDrive && this.host.navGraphs ? this.geoOwner().walk() : null;
     let shadowOk = false;
     // The goal the walker last resolved itself (plan, each tick): the shadow reads this and never calls goal() again.
     let shadowGoal: { x: number; y: number; z?: number } | null = null;
@@ -12266,6 +12292,52 @@ export class AgentApi {
         shadowWalk.plan(me.s.cell, { x: me.g.x, y: me.g.y, z: me.s.z }, { x: gl.x, y: gl.y, z: gl.z ?? me.s.z }, gridChoice);
       } catch { shadowWalk.disable(); }
     };
+    // Door objects near the route, as the geometry's doorway states: a door within DOOR_MATCH_M of a doorway's centre is that doorway's (open, shut, or locked
+    // when only a lever opens it). Doors the map data has no doorway for are the probe's business.
+    const geoDoorStates = (geom: NavGeom): ReadonlyMap<number, DoorState> | undefined => {
+      if (!geom.doorways.length) return undefined;
+      const m = new Map<number, DoorState>();
+      for (const o of this.nearby(GeoDriveWalk.DOOR_SCAN_M, undefined, undefined, 'door', true)) {
+        if (o.kind !== 'door') continue;
+        const p = doorPos(o);
+        if (!Number.isFinite(p.x)) continue;
+        let near: { id: number; d: number } | null = null;
+        for (const dw of geom.doorways) {
+          const d = Math.hypot(geom.originX + dw.cx - p.x, geom.originY + dw.cy - p.y);
+          if (d <= GeoDriveWalk.DOOR_MATCH_M && (!near || d < near.d)) near = { id: dw.id, d };
+        }
+        if (near) m.set(near.id, o.open || isOpenNow(o.guid) ? 'open' : o.notByHand ? 'locked' : 'closed');
+      }
+      return m;
+    };
+    /**
+     * The geometry route as the walk's first tier (GeoPlan M2): from where the body stands to the goal (or, with a doorway route, to its first doorway), the way
+     * round everything the map data holds. Fills `farRoute` with its points (the goal itself ends the walk) and says so; false, with the walk left as it was, on a
+     * null for any reason. The goal is never resolved here (goal() writes walker state): the one the walker last resolved (shadowGoal) is used.
+     */
+    const geoQuery = (why: string, precheck: boolean): boolean => {
+      if (!geoDrive || !probe) return false;
+      const me = this.liveMe(), gl = shadowGoal;
+      if (!me || !gl || (me.s.cell & 0xffff) >= 0x100) return false;
+      const r0 = route[0];
+      const toDoorway = !!r0 && r0.drop === undefined && r0.leap === undefined && !r0.across && !!r0.plane;
+      const to = r0 && toDoorway ? { x: r0.x, y: r0.y, z: r0.z ?? me.s.z } : r0 ? null : { x: gl.x, y: gl.y, z: gl.z ?? me.s.z };
+      if (!to) return false;
+      // A clear straight way is the route (the probe sees the trees the map data lacks): no query, the walk is as it was. The goal's own reach short of its middle.
+      if (precheck) {
+        const f = { x: me.g.x, y: me.g.y, z: me.s.z };
+        const dist = Math.hypot(to.x - f.x, to.y - f.y);
+        const k = !toDoorway && within > 1 && dist > within ? (dist - (within - AgentApi.GOAL_REACH_SLACK_M)) / dist : 1;
+        if (straightWalk(probe, f, { x: f.x + (to.x - f.x) * k, y: f.y + (to.y - f.y) * k, z: to.z })) return false;
+      }
+      const got = geoDrive.route(me.s.cell, { x: me.g.x, y: me.g.y, z: me.s.z }, to, geoDoorStates, why);
+      if (!got) { geoLive = false; return false; }
+      farRoute = got.points.slice(0, -1).map((q) => ({ x: q.x, y: q.y, z: q.z }));
+      geoLive = true;
+      // A way round far longer than the straight distance: time for it, unless one was given (as the far search's).
+      if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (this.host.now() - start - credit) + (got.lengthM / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
+      return true;
+    };
     const planLegs = (): void => { planLegsInner(); shadowPlan(); };
     const planLegsInner = (): void => {
       refreshTargetReach();
@@ -12273,6 +12345,8 @@ export class AgentApi {
       search = null;
       tier = 0;
       const me = this.liveMe();
+      // Inside a building the geometry route's points (outdoor ones) are behind the body.
+      if (geoLive && me && (me.s.cell & 0xffff) >= 0x100) { geoLive = false; farRoute = []; geoPending = false; }
       // Never aim a leg at a doorway the body already stands past (its far side, inside its width, on its storey): it is passed.
       // A point with no plane the last step went by counts the same way (the geometry only: no walk-memo).
       if (me) while (route.length && (route[0].plane ? doorwayLevel(route[0], me.s.z) && doorwayBeyond(route[0].plane, me.g, route[1] ?? goal() ?? null)
@@ -12288,7 +12362,15 @@ export class AgentApi {
       // way round was ever searched and the body pushed into the shelves for 12 s, three times (2026-10-12).
       const reach = route.length || doorDetour || farRoute.length ? legWithin(aim) : within;
       if (far <= reach && aim.drop === undefined && !otherFloor) return;
-      if (far > 60 && !farRoute.length) {
+      // GeoPlan M2, the first tier: one query over the map's obstacle geometry when the straight way is refused. Asked once per plan (geoPending), for the
+      // outdoors only; a null (any reason) leaves everything below as it was.
+      if (geoPending) {
+        geoPending = false;
+        // Only what the geo tier owns is cleared: a far route the grid ladder found (a null geo answer, a stall replan) is the ladder's, and kept.
+        if (geoLive) { farRoute = []; geoLive = false; }
+        if (geoDrive && !doorDetour && !directWide && !partial && aim.drop === undefined && !otherFloor && (me.s.cell & 0xffff) < 0x100 && geoQuery(geoRequeries ? `re-query ${geoRequeries}` : 'plan', true)) { planLegs(); return; }
+      }
+      if (far > 60 && !farRoute.length && !geoLive) {
         // A far goal: plan the next 35 m toward it (legs end there; the next stretch is planned on arrival).
         // Straight on first, always; then the side the last detour took (round a lake, keep to its shore).
         stretchTurns = [...new Set([0, lastTurn, ...STRETCH_TURNS])];
@@ -12331,6 +12413,23 @@ export class AgentApi {
             route = [];
             return;
           }
+        }
+      }
+      // GeoPlan M2, leg repair: the leg the geometry route chose is refused by the probe (a tree, a prop the map data lacks). The route is asked again from here
+      // with a disk kept out of it at the probe's stop point, for the rest of the walk; a leg refused after GeoDriveWalk.LEG_REQUERIES such asks (or a null) goes to
+      // the grid search, boxed to this leg, and then to the ladder as before. A doorway with a shut door in it is the door logic's below, not a refusal.
+      if (geoLive && geoDrive && !doorDetour && !directWide && aim.drop === undefined && !otherFloor && !(aim === route[0] && shutDoorAhead(aim, from))) {
+        if (geoStrikes < GeoDriveWalk.LEG_REQUERIES && geoRequeries < GeoDriveWalk.MAX_REQUERIES) {
+          const stop = probe(from, aim);
+          if (stop) {
+            geoStrikes++; geoRequeries++;
+            geoDrive.avoid(stop.x, stop.y);
+            this.trace(`walk: geo leg of ${far.toFixed(1)} m to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) refused, the probe stops at (${stop.x.toFixed(1)}, ${stop.y.toFixed(1)}); asking the route again round it (${geoStrikes} of ${GeoDriveWalk.LEG_REQUERIES})`);
+            if (geoQuery(`leg refused, re-query ${geoStrikes}`, false)) { planLegs(); return; }
+          }
+        } else if (!geoGaveUp || geoGaveUp !== aimKey(aim)) {
+          geoGaveUp = aimKey(aim);
+          this.trace(`walk: geo leg to (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) still refused after ${geoStrikes} re-queries; the grid search takes this leg`);
         }
       }
       // Back at a leg whose every search already found no way (after a door detour or a replan): not again.
@@ -12461,6 +12560,7 @@ export class AgentApi {
         for (const q of route) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
         timeoutMs = Math.min(Math.max(timeoutMs, (this.host.now() - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
       }
+      geoPending = !!geoDrive;
       planLegs();
     };
     // Following, indoors: how far the leader is (m, floors and all) from where they stood when the way to them was last
@@ -13862,7 +13962,7 @@ export class AgentApi {
             // A way round far longer than the straight distance (out by a gate and back): time for it, unless one was given.
             if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (now - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
             // Its points are waypoints (the last one is beside the goal: the goal itself ends the walk).
-            farRoute = r.path.slice(0, -1).map((q) => ({ x: q.x, y: q.y, z: q.z }));
+            farRoute = r.path.slice(0, -1).map((q) => ({ x: q.x, y: q.y, z: q.z })); geoLive = false;
             legs = [];
             tier = 0;
             planLegs();
@@ -14187,7 +14287,7 @@ export class AgentApi {
             // search over a far bigger area, before jumps: walking round by the gate beats any jump.
             if (tier === 1 && r.status === 'none' && r.boxed && (me.s.cell & 0xffff) < 0x100 && !route.length && !farTried.has(aimKey(gl))) {
               farTried.add(aimKey(gl));
-              farRoute = [];
+              farRoute = []; geoLive = false;
               this.trace(`walk: no way within ${wideOpts.margin} m; searching ${farOpts.margin} m round on a ${farOpts.spacing} m grid (a gate or a wall's end farther off)`);
               farSearch = search = new PathSearch(probe, here, gl, { within: Math.max(within - 0.2, farOpts.spacing), ...farOpts });
               return null;
@@ -14392,7 +14492,17 @@ export class AgentApi {
         route.splice(0, k + 1); best = Infinity; advanced = true;
         break;
       }
-      while (!legs.length && !route.length && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? gl, AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; }
+      while (!legs.length && (!route.length || geoLive) && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? (geoLive ? route[0] : undefined) ?? gl, geoLive ? AgentApi.GEO_WAYPOINT_M : AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; if (geoLive) geoStrikes = 0; }
+      // GeoPlan M2: a body something else moved off the route (a fight pushed it or drew it away), or a door of the route that opened or shut: the route is asked
+      // again from where the body stands, at most once in GeoDriveWalk.REQUERY_GAP_MS.
+      if (geoDrive && geoLive && !advanced && !search && !legs.length && !doorDetour && !geoDrive.backedOff && geoRequeries < GeoDriveWalk.MAX_REQUERIES && geoDrive.gapPassed()) {
+        const off = geoDrive.offRoute(me.g.x, me.g.y);
+        const doorsMoved = geoDrive.doorChanged(geoDoorStates);
+        if (off > GeoDriveWalk.OFF_ROUTE_M || doorsMoved) {
+          this.trace(`walk: ${doorsMoved ? 'a door of the geo route changed' : `the body is ${off.toFixed(0)} m off the geo route`}; asking it again from here`);
+          geoPending = true; geoStrikes = 0; geoRequeries++; advanced = true; best = Infinity; bestAt = now;
+        }
+      }
       if (advanced) { planLegs(); if (search) return null; }
       // A shut door on the run ahead (the leg now under way and the doorways within about a second of it), not only in the
       // doorway the aim is at: the body at 12 m/s was on a door 10 m past the aim before the aim got there (run 8, 2026-12-20).
@@ -14408,7 +14518,7 @@ export class AgentApi {
         }
       }
       const takeoff = legs[0]?.jump ? legs[0].jump.from : null;
-      const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
+      const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? (geoLive ? farRoute[0] : undefined) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
       const da = Math.hypot(aim.x - me.g.x, aim.y - me.g.y);
       chordGuard(me, aim, moved);
       // Steered at the client's turn rate when the run asks for it (steerTurns); a big turn is made standing (needsStandTurn:
@@ -14561,7 +14671,7 @@ export class AgentApi {
           const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
           this.trace(`walk: at the doorway (${back.x.toFixed(1)}, ${back.y.toFixed(1)}) left out as blocked (something stood in it); you stand in it now, so ${again.length ? `routing through it again, ${again.length} doorway(s)` : 'it goes back in (no doorway route through it either)'}`);
           if (again.length) {
-            route = again; prev = null; noWay = false; directWide = false; farRoute = [];
+            route = again; prev = null; noWay = false; directWide = false; farRoute = []; geoLive = false;
             planLegs(); best = Infinity; bestAt = now; stalls = Math.max(0, stalls - 1);
             return null;
           }

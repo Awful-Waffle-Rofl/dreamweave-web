@@ -5,7 +5,7 @@
  * runs at most once per budget window (a multiple of the last query's time), and one over SLOW_MS switches the walk's shadow off.
  */
 import type { CellGraph } from './cellPath.js';
-import { DEFAULT_MAX_EXPANSIONS, buildNavGeom, geoRoute, type NavGeom, type V3 } from './navGeom.js';
+import { DEFAULT_MAX_EXPANSIONS, buildNavGeom, geoRoute, type DoorState, type GeoRouteQuery, type GeoRouteResult, type NavGeom, type V3 } from './navGeom.js';
 
 export interface GeoShadowDeps {
   /** Milliseconds, any origin (the host clock in the game; a simulated one in tests). */
@@ -73,6 +73,9 @@ export class GeoShadow {
 
   /** The shadow of one walk. */
   walk(): GeoShadowWalk { return new GeoShadowWalk(this); }
+
+  /** GeoPlan M2: the driver of one walk (the same geometry cache, promoted from shadow to the walker's first tier). */
+  drive(): GeoDriveWalk { return new GeoDriveWalk(this); }
 
   /** @internal */
   get clock(): () => number { return this.deps.now; }
@@ -154,5 +157,129 @@ export class GeoShadowWalk {
       else door = Math.hypot(this.geoFirst.x - first.x, this.geoFirst.y - first.y) <= GeoShadow.SAME_DOOR_M ? 'same first doorway' : 'different first doorway';
       this.owner.say(`geo shadow: walk ended ${reachedGoal ? 'at the goal' : 'short of the goal'}; geo ${this.geoReachesGoal ? 'found a route' : 'found none'}, ${door}; ${this.queries} queries${this.off ? ', backed off' : ''}`);
     } catch { /* the shadow never touches the walk */ }
+  }
+}
+
+
+/** The geo route the walker takes as its first tier (GeoPlan M2): the route, its length, and the geometry it was planned on. */
+export interface GeoDriven { points: V3[]; doorways: number[]; lengthM: number; expansions: number; ms: number; clearanceUsed: number; geom: NavGeom }
+
+/** A disk the route must keep out of: where a leg's straight probe stopped (a tree or prop the map data does not hold). */
+export interface GeoAvoidDisk { x: number; y: number; r: number }
+
+/**
+ * One walk's use of the geometry route as the walker's FIRST tier (GeoPlan M2). Unlike GeoShadowWalk it is read back: `route` answers the points the walker
+ * walks, or null for any reason (the walker then goes on with today's grid ladder). It holds the avoid disks of the walk (a refused leg's stop point, kept
+ * for the rest of the walk) and writes one `geo route:` line per query. Never throws.
+ */
+export class GeoDriveWalk {
+  /** The radius (m) of the disk kept out of the route round a refused leg's stop point. */
+  static readonly AVOID_R_M = 0.8;
+  /** Re-queries one refused leg gets before the grid search takes that leg. */
+  static readonly LEG_REQUERIES = 2;
+  /** Re-queries one walk may make for refused legs, however far it got (a bound on a loop). */
+  static readonly MAX_REQUERIES = 12;
+  /** A body farther than this from every segment of the route has been moved by something else (a fight): the route is asked again from where it stands. */
+  static readonly OFF_ROUTE_M = 6;
+  /** At least this long between two re-queries the walker asks for itself (off the route, a door changed). */
+  static readonly REQUERY_GAP_MS = 2000;
+  /** How often the doors of the route are looked at. */
+  static readonly DOOR_WATCH_MS = 500;
+  /** A door object this near (m) to a doorway's centre is that doorway's door. */
+  static readonly DOOR_MATCH_M = 3;
+  /** Door objects within this many metres of the body are matched to the route's doorways. */
+  static readonly DOOR_SCAN_M = 60;
+
+  private readonly avoids: GeoAvoidDisk[] = [];
+  private last: { geom: NavGeom; doorways: number[]; path: V3[] } | null = null;
+  private off = false;
+  private lastAt = -Infinity;
+  private doorAt = -Infinity;
+  private doorSigAt = '';
+
+  constructor(private readonly owner: GeoShadow) {}
+
+  get avoidDisks(): ReadonlyArray<GeoAvoidDisk> { return this.avoids; }
+  /** True once a query ran over GeoShadow.SLOW_MS: the walk asks no more (the grid ladder takes over). */
+  get backedOff(): boolean { return this.off; }
+  /** The route last answered, start included (global): what OFF_ROUTE_M is measured against. */
+  get path(): ReadonlyArray<V3> { return this.last?.path ?? []; }
+
+  /** Keep a disk of radius `r` at (x, y) out of every route this walk asks for from now on. */
+  avoid(x: number, y: number, r: number = GeoDriveWalk.AVOID_R_M): void { this.avoids.push({ x, y, r }); }
+
+  /** True once the walker may ask again for itself (REQUERY_GAP_MS since the last query). */
+  gapPassed(): boolean { return this.owner.clock() - this.lastAt >= GeoDriveWalk.REQUERY_GAP_MS; }
+
+  /** The shortest distance (m, plan view) from (x, y) to the last route's segments; Infinity with no route. */
+  offRoute(x: number, y: number): number {
+    const p = this.last?.path;
+    if (!p || p.length < 2) return Infinity;
+    let best = Infinity;
+    for (let i = 1; i < p.length; i++) {
+      const a = p[i - 1], b = p[i];
+      const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2)) : 0;
+      best = Math.min(best, Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy)));
+    }
+    return best;
+  }
+
+  /**
+   * Whether a door of the last route has opened or shut since it was planned (or since the last true): the state `doors` gives each of its doorways, compared
+   * with the one the route was planned on. Rate-limited (DOOR_WATCH_MS): between looks it answers false, and false when the route holds no doorway.
+   */
+  doorChanged(doors: (geom: NavGeom) => ReadonlyMap<number, DoorState> | undefined): boolean {
+    try {
+      const l = this.last;
+      if (!l || !l.doorways.length) return false;
+      const t = this.owner.clock();
+      if (t - this.doorAt < GeoDriveWalk.DOOR_WATCH_MS) return false;
+      this.doorAt = t;
+      const m = doors(l.geom);
+      const sig = GeoDriveWalk.sig(l.doorways, m);
+      const changed = sig !== this.doorSigAt;
+      this.doorSigAt = sig;
+      return changed;
+    } catch { return false; }
+  }
+
+  private static sig(ids: ReadonlyArray<number>, m: ReadonlyMap<number, DoorState> | undefined): string { return ids.map((id) => `${id}:${m?.get(id) ?? 'open'}`).join(','); }
+
+  /** The route from `start` to `goal` (global), or null (with the walker to go on by its own ladder). `why` is said in the trace line. */
+  route(cell: number, start: V3, goal: V3, doors: (geom: NavGeom) => ReadonlyMap<number, DoorState> | undefined, why: string): GeoDriven | null {
+    if (this.off) return null;
+    const clock = this.owner.clock;
+    const t0 = clock();
+    try {
+      const geom = this.owner.geomFor(cell);
+      if (!geom) { this.owner.say(`geo route: none (no map data held for this area) [${why}]`); return null; }
+      let reason = 'unknown';
+      const dm = doors(geom);
+      const q: GeoRouteQuery & { avoid?: ReadonlyArray<GeoAvoidDisk> } = { start, goal, now: clock, onNull: (w) => { reason = w; }, ...(dm ? { doors: dm } : {}), ...(this.avoids.length ? { avoid: this.avoids.map((d) => ({ ...d })) } : {}) };
+      const r: GeoRouteResult | null = this.owner.router(geom, q);
+      const end = clock();
+      this.lastAt = end;
+      if (end - t0 > GeoShadow.SLOW_MS) {
+        this.off = true;
+        this.owner.say(`geo route: query took ${(end - t0).toFixed(0)} ms (over ${GeoShadow.SLOW_MS}); no more geo queries for the rest of this walk`);
+      }
+      if (!r) {
+        this.last = null;
+        this.owner.say(`geo route: none (${reason}) after ${(end - t0).toFixed(0)} ms${reason === 'budget' ? ` (up to ${DEFAULT_MAX_EXPANSIONS} exp)` : ''} [${why}]; the grid ladder takes it`);
+        return null;
+      }
+      let len = 0, p: V3 = start;
+      for (const pt of r.points) { len += Math.hypot(pt.x - p.x, pt.y - p.y); p = pt; }
+      this.last = { geom, doorways: r.doorways, path: [start, ...r.points] };
+      this.doorSigAt = GeoDriveWalk.sig(r.doorways, dm);
+      this.doorAt = end;
+      this.owner.say(`geo route: ${r.points.length} pts, ${len.toFixed(0)} m, ${r.doorways.length} doorways, ${r.expansions} exp, ${r.ms.toFixed(0)} ms (clearance ${r.clearanceUsed})${this.avoids.length ? `, ${this.avoids.length} avoid disk(s)` : ''} [${why}]`);
+      return { points: r.points, doorways: r.doorways, lengthM: len, expansions: r.expansions, ms: r.ms, clearanceUsed: r.clearanceUsed, geom };
+    } catch (e) {
+      this.last = null;
+      this.owner.say(`geo route: failed (${e instanceof Error ? e.message : String(e)}); the grid ladder takes it`);
+      return null;
+    }
   }
 }

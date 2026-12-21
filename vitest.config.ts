@@ -47,6 +47,8 @@ export default defineConfig({
     // --shard=i/N splits by measured duration (tests/_harness/shard-timings.json), not by file count.
     sequence: { sequencer: ShardTimingSequencer },
     globalSetup: ['tests/_harness/suite-guard.ts'],
+    // GEO_ROUTE=0 runs every test file with AgentApi.GEO_ROUTE off (the walker's geometry-route tier, GeoPlan M2); unset, the setup does nothing.
+    setupFiles: ['tests/_harness/geo-route-env.ts'],
     maxWorkers: WORKERS,
     execArgv: ['--max-old-space-size=1536'],
   },
