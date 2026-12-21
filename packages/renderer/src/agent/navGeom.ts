@@ -68,6 +68,12 @@ export interface GeoRouteQuery {
   maxMs?: number;
   /** Called when the answer is null, with why: 'unreachable' (no route at either clearance), 'budget' (maxExpansions or its edge-test allowance spent), 'cap' (maxMs spent). */
   onNull?: (reason: GeoNullReason) => void;
+  /**
+   * Per-query circular obstacles in global metres, in every height band: a spot the physics probe refused a leg at (a server door the dats do not show, a prop). Each is inflated
+   * like any obstacle (the body's radius plus the clearance) and is never written into the geometry: the next query without it sees the same NavGeom as before.
+   * A query that has them builds its own nodes, edge cache and bucket index, so it is dearer than one without: it is for the re-plan after a refusal.
+   */
+  avoid?: ReadonlyArray<{ x: number; y: number; r: number }>;
 }
 export type GeoNullReason = 'unreachable' | 'budget' | 'cap';
 export interface GeoRouteResult { points: V3[]; expansions: number; ms: number; clearanceUsed: number; doorways: number[];
@@ -325,6 +331,27 @@ export function nodeSetFor(geom: NavGeom, clearance: number): NavNodeSet {
     geom.stats.nodes[String(clearance)] = s.xs.length;
   }
   return s;
+}
+
+/**
+ * The nodes and bucket index a query that has avoid disks reads: the geometry's own, plus the corners and sides of each disk (a tangent polygon, every band). Nothing of the
+ * geometry is touched: the node arrays are copied and only the buckets the disks reach are copied before the polygon's sides are added.
+ */
+function withAvoid(geom: NavGeom, base: NavNodeSet, avoid: ReadonlyArray<{ x: number; y: number; r: number }>): { ns: NavNodeSet; idx: Map<number, WallSeg[]> } | null {
+  const extra: WallSeg[] = [];
+  for (const a of avoid) {
+    if (!(Number.isFinite(a.x) && Number.isFinite(a.y) && a.r > 0)) continue;
+    for (const w of circleWalls({ x: a.x - geom.originX, y: a.y - geom.originY, r: a.r, zMin: -TERRAIN_Z, zMax: TERRAIN_Z })) extra.push(w);
+  }
+  if (!extra.length) return null;
+  const more = cornerNodes(extra, [], base.radius);
+  const ns: NavNodeSet = {
+    clearance: base.clearance, radius: base.radius,
+    xs: base.xs.concat(more.xs), ys: base.ys.concat(more.ys), door: base.door.concat(more.door), zLo: base.zLo.concat(more.zLo), zHi: base.zHi.concat(more.zHi),
+  };
+  const idx = new Map(wallIndex(geom.walls));
+  for (const [k, list] of wallIndex(extra)) idx.set(k, idx.get(k)?.concat(list) ?? list);
+  return { ns, idx };
 }
 
 /** Everything one query reads. */
@@ -704,13 +731,17 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const first = q.clearance ?? geom.clearance;
   const tries = first > MIN_CLEARANCE_M ? [first, MIN_CLEARANCE_M] : [first];
   for (const c of tries) {
-    const ns = nodeSetFor(geom, c);
+    let ns = nodeSetFor(geom, c);
     const cacheKey = `${c}|${bandKey}`;
     let cache = geom.edgeCache.get(cacheKey);
     if (!cache) geom.edgeCache.set(cacheKey, cache = new Map());
     let ok = geom.nodeOk.get(cacheKey);
     if (!ok) geom.nodeOk.set(cacheKey, ok = new Uint8Array(ns.xs.length));
-    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx: wallIndex(geom.walls), ok };
+    let idx = wallIndex(geom.walls);
+    // Avoid disks change which nodes stand clear and which edges are blocked: this query's caches and nodes are its own and are never kept.
+    const av = q.avoid?.length ? withAvoid(geom, ns, q.avoid) : null;
+    if (av) { ns = av.ns; idx = av.idx; cache = new Map(); ok = new Uint8Array(ns.xs.length); }
+    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx, ok };
     const ends = [sealed(ctx, ns, sx, sy, gx, gy, spent)];
     if (ends[0] === 'cap') return fail('cap');
     if (ends[0] === 'open') ends.push(sealed(ctx, ns, gx, gy, sx, sy, spent));

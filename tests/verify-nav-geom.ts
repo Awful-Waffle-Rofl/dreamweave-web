@@ -451,3 +451,94 @@ describe('the obstacle set', () => {
     expect(geoRoute(copy, q)).toEqual(geoRoute(geom, q));
   });
 });
+
+describe('avoid disks', () => {
+  // A wall from the block's west edge (open country beyond it, but 60 m off) to x 187 with a 4 m gate at x 58..62, walked straight through at y 96; a second 4 m gate at x 70..74 is the way round when the first is refused.
+  const walls = [wall(0, 96, 58, 96), wall(62, 96, 70, 96), wall(74, 96, 187, 96)];
+  const geom = buildNavGeom([graph(LB, { walls })]);
+  const q = { start: v(OX + 60, OY + 80), goal: v(OX + 60, OY + 112) };
+  const crossX = (pts: V3[]): number[] => {
+    const line = [q.start, ...pts], out: number[] = [];
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1], b = line[i];
+      if ((a.y - (OY + 96)) * (b.y - (OY + 96)) < 0) out.push(a.x + ((b.x - a.x) * (OY + 96 - a.y)) / (b.y - a.y) - OX);
+    }
+    return out;
+  };
+
+  it('without a disk the route goes straight through the near gate', () => {
+    const r = geoRoute(geom, { ...q, now: fakeClock() })!;
+    expect(r.points).toEqual([q.goal]);
+    expect(crossX(r.points)).toHaveLength(1);
+  });
+
+  it('a disk in the gap sends the route round, through the other gate, and clear of the disk by the body radius plus the clearance', () => {
+    const avoid = [{ x: OX + 60, y: OY + 96, r: 1.5 }];
+    const r = geoRoute(geom, { ...q, avoid, now: fakeClock() })!;
+    expect(r).not.toBeNull();
+    const xs = crossX(r.points);
+    expect(xs).toHaveLength(1);
+    expect(xs[0]).toBeGreaterThan(70);
+    expect(xs[0]).toBeLessThan(74);
+    expect(polylineClearance([q.start, ...r.points], [{ x0: 60, y0: 96, x1: 60, y1: 96, zMin: 0, zMax: 1 }], OX, OY)).toBeGreaterThanOrEqual(1.5 + R + r.clearanceUsed - 0.1);
+  });
+
+  it('a disk that only fills part of the gap leaves the gap: the route threads past it', () => {
+    // A gate 8 m wide (x 56..64) with a disk of 0.3 on the straight line: the lane beside it is wide enough, so the route bends round the disk inside the gate.
+    const wide = buildNavGeom([graph(LB, { walls: gatedWall(8) })]);
+    const wq = { start: v(OX + 60, OY + 80), goal: v(OX + 60, OY + 112), now: fakeClock() };
+    expect(geoRoute(wide, wq)!.points).toEqual([wq.goal]);
+    const r = geoRoute(wide, { ...wq, avoid: [{ x: OX + 60, y: OY + 96, r: 0.3 }] })!;
+    expect(r).not.toBeNull();
+    expect(r.points.length).toBeGreaterThan(1);
+    const xs = crossX(r.points);
+    expect(xs).toHaveLength(1);
+    expect(xs[0]).toBeGreaterThan(56);
+    expect(xs[0]).toBeLessThan(64);
+    expect(polylineClearance([wq.start, ...r.points], [{ x0: 60, y0: 96, x1: 60, y1: 96, zMin: 0, zMax: 1 }], OX, OY)).toBeGreaterThanOrEqual(0.3 + R + r.clearanceUsed - 0.1);
+  });
+
+  it('with no other gate, a disk that closes the only one is no route', () => {
+    const shut = buildNavGeom([graph(LB, { walls: pen(4) })]);
+    const start = v(OX + 60, OY + 80), goal = v(OX + 60, OY + 112);
+    expect(geoRoute(shut, { start, goal, now: fakeClock() })).not.toBeNull();
+    const why: string[] = [];
+    expect(geoRoute(shut, { start, goal, avoid: [{ x: OX + 60, y: OY + 96, r: 2.5 }], now: fakeClock(), onNull: (w) => why.push(w) })).toBeNull();
+    expect(why).toEqual(['unreachable']);
+  });
+
+  it('is per query: the next query without the disk sees the same geometry, caches and answer as before', () => {
+    const fresh = buildNavGeom([graph(LB, { walls })]);
+    const wallsBefore = JSON.stringify(fresh.walls), nodesBefore = fresh.nodeSets.get(DEFAULT_CLEARANCE_M)!.xs.length;
+    expect(geoRoute(fresh, { ...q, avoid: [{ x: OX + 60, y: OY + 96, r: 1.5 }], now: fakeClock() })).not.toBeNull();
+    expect(JSON.stringify(fresh.walls)).toBe(wallsBefore);
+    expect(fresh.nodeSets.get(DEFAULT_CLEARANCE_M)!.xs.length).toBe(nodesBefore);
+    const after = geoRoute(fresh, { ...q, now: fakeClock() })!;
+    expect(after.points).toEqual([q.goal]);
+  });
+
+  it('a disk that blocks an edge between two corners does not leave that edge blocked for the queries after it', () => {
+    // Two walls offset in a Z: the way from the north-west to the south-east turns at the east end of the upper one and the west end of the lower one, one node-to-node edge between them.
+    const z = [wall(0, 96, 90, 96), wall(80, 104, 187, 104)];
+    const zq = { start: v(OX + 60, OY + 80), goal: v(OX + 150, OY + 120) };
+    const clean = geoRoute(buildNavGeom([graph(LB, { walls: z })]), { ...zq, now: fakeClock() })!;
+    expect(clean.points.length).toBeGreaterThanOrEqual(3);
+    const geom2 = buildNavGeom([graph(LB, { walls: z })]);
+    const mid = { x: OX + 85, y: OY + 100, r: 1.5 };
+    const detour = geoRoute(geom2, { ...zq, avoid: [mid], now: fakeClock() });
+    expect(detour === null || detour.points.length !== clean.points.length || detour.points.some((p, i) => p.x !== clean.points[i].x || p.y !== clean.points[i].y)).toBe(true);
+    expect(geoRoute(geom2, { ...zq, now: fakeClock() })!.points).toEqual(clean.points);
+  });
+
+  it('a disk standing on the start does not seal it: the walker re-plans from the spot it was refused at', () => {
+    const avoid = [{ x: OX + 60, y: OY + 82, r: 1.0 }];
+    const r = geoRoute(geom, { ...q, avoid, now: fakeClock() })!;
+    expect(r).not.toBeNull();
+    expect(r.points[r.points.length - 1]).toEqual(q.goal);
+  });
+
+  it('non-finite or empty disks are ignored', () => {
+    const r = geoRoute(geom, { ...q, avoid: [{ x: NaN, y: 0, r: 1 }, { x: OX + 60, y: OY + 96, r: 0 }], now: fakeClock() })!;
+    expect(r.points).toEqual([q.goal]);
+  });
+});
