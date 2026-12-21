@@ -19,7 +19,7 @@ import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
 import { readFileSync } from 'node:fs';
-import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { rig } from './_harness/acgl2WorldRig.ts';
@@ -234,6 +234,19 @@ describe('the stage path and the inline path draw the same pixel', () => {
     expect(twin.vertex).toContain(GLSL_BLOCKS_VIVID); expect(twin.fragment).toContain(GLSL_BLOCKS_VIVID);
     expect(twin.vertex).not.toContain(GLSL_BLOCKS); expect(twin.fragment).not.toContain(GLSL_BLOCKS);
     for (const text of [GRADE_FRAGMENT, gradeTwinFragment(land.fragment), land.vertex, land.fragment]) for (const tok of ['acGradeVivid', 'acGradeSelect', 'u_gradeA', 'u_gradeB', 'u_vivA', 'u_vivB']) expect(text, tok).not.toContain(tok);
+  });
+  it('every grass program builds a vivid twin that declares the extended Frame block and carries the vivid uniforms in BOTH stages', () => {
+    const grass = grassProgramSources(GRASS_ALL_PROGRAMS);
+    expect(grass.map((g) => g.name)).toEqual([...GRASS_ALL_PROGRAMS]);
+    for (const g of grass) {
+      const twin = gradeTwinVivid(g);
+      expect(twin.vertex, `${g.name} vertex`).toContain('u_gradeA');
+      expect(twin.fragment, `${g.name} fragment`).toContain('u_gradeA');
+      expect(twin.vertex, `${g.name} vertex block`).toContain(GLSL_BLOCKS_VIVID);
+      expect(twin.fragment, `${g.name} fragment block`).toContain(GLSL_BLOCKS_VIVID);
+      expect(twin.fragment, `${g.name} dispatch`).toContain('acGradeSelect(');
+      expect(g.fragment, `${g.name} plain source`).not.toContain('u_gradeA'); // the twin adds it, the source never had it
+    }
   });
   it('the stage links the vivid program only when asked (once, timed), uploads on change only, and goes back to the plain program with no upload', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: [] });
