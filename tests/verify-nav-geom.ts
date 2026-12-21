@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { TerrainCollision } from '@ac/shared';
-import type { CellDoor, CellGraph, WallSeg } from '../packages/renderer/src/agent/cellPath.ts';
+import { floorDropEdges, type CellDoor, type CellGraph, type FloorPoly, type WallSeg } from '../packages/renderer/src/agent/cellPath.ts';
 import { DOOR_OPEN_S } from '../packages/renderer/src/agent/navCost.ts';
 import { BODY_RADIUS_M } from '../packages/renderer/src/agent/portalAvoid.ts';
 import { DEFAULT_CLEARANCE_M, MIN_CLEARANCE_M, buildNavGeom, doorwayId, geoRoute, type DoorState, type V3 } from '../packages/renderer/src/agent/navGeom.ts';
@@ -17,6 +17,8 @@ const v = (x: number, y: number, z = 0): V3 => ({ x, y, z });
 const fakeClock = (): (() => number) => { let t = 1000; return () => (t += 3); };
 const OX = 5 * 192, OY = 5 * 192;
 const R = BODY_RADIUS_M;
+/** Measured 164 with the walls remembered per corner, 1489 without. */
+const EDGE_TESTS_MAX = 600;
 
 /** The nearest distance from (px, py) to segment (x0, y0)-(x1, y1). */
 function toSeg(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
@@ -91,6 +93,27 @@ describe('a wall with one gate', () => {
   it('walks a straight line when nothing is in the way', () => {
     const r = geoRoute(geom, { start: v(OX + 35, OY + 60), goal: v(OX + 80, OY + 60), now: fakeClock() })!;
     expect(r.points).toEqual([v(OX + 80, OY + 60)]);
+  });
+});
+
+describe('a long way round', () => {
+  // A walled yard full of pillars whose only gate is on the far side: every outside corner is first tried against the yard's closed corners (all behind the wall),
+  // so the search does as many failed edge tests as it has pairs unless a wall that stopped one edge into a corner is tried first for the next.
+  const pillars: WallSeg[] = [];
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) {
+    const x = 40 + i * 8, y = 66 + j * 6;
+    pillars.push(wall(x, y, x + 1, y), wall(x + 1, y, x + 1, y + 1), wall(x + 1, y + 1, x, y + 1), wall(x, y + 1, x, y));
+  }
+  const outside: WallSeg[] = [];
+  for (let i = 0; i < 6; i++) for (let j = 0; j < 4; j++) {
+    const x = 40 + i * 8, y = 104 + j * 6;
+    outside.push(wall(x, y, x + 1, y), wall(x + 1, y, x + 1, y + 1), wall(x + 1, y + 1, x, y + 1), wall(x, y + 1, x, y));
+  }
+  const geom = buildNavGeom([graph(LB, { walls: [...pen(4), ...pillars, ...outside] })]);
+  it('is found within a few thousand edge tests', () => {
+    const r = geoRoute(geom, { start: v(OX + 34, OY + 62), goal: v(OX + 20, OY + 135), now: fakeClock() })!;
+    expect(r).not.toBeNull();
+    expect(r.edgeTests).toBeLessThan(EDGE_TESTS_MAX);
   });
 });
 
@@ -254,6 +277,34 @@ describe('the obstacle set', () => {
     const geom = buildNavGeom([graph(LB, { statics: { walls: [], circles: [], drops: [wall(60, 80, 60, 112, -1, 3)] } })]);
     expect(geom.stats.wallsBySource.drops).toBe(1);
     expect(geoRoute(geom, { start: v(OX + 50, OY + 96), goal: v(OX + 70, OY + 96), now: fakeClock() })!.points.length).toBeGreaterThan(1);
+  });
+
+  // A gate's lintel overlaps the jambs' own height span but is above the body: the jambs' corner nodes stay, so the way through the gate is found.
+  it('a lintel over the gate does not take the jambs\' corner nodes: the gate is threaded, not walled', () => {
+    const walls = [...pen(2), wall(59, 96, 61, 96, 3, 6)];
+    const geom = buildNavGeom([graph(LB, { walls })]);
+    const r = geoRoute(geom, { start: v(OX + 52, OY + 86), goal: v(OX + 52, OY + 106), now: fakeClock() })!;
+    expect(r).not.toBeNull();
+    expect(r.clearanceUsed).toBe(DEFAULT_CLEARANCE_M);
+    const line = [v(OX + 52, OY + 86), ...r.points];
+    const at = line.flatMap((a, i) => (i && (line[i - 1].y - (OY + 96)) * (a.y - (OY + 96)) < 0 ? [line[i - 1].x + ((a.x - line[i - 1].x) * (OY + 96 - line[i - 1].y)) / (a.y - line[i - 1].y) - OX] : []));
+    expect(at).toHaveLength(1);
+    expect(at[0]).toBeGreaterThan(59);
+    expect(at[0]).toBeLessThan(61);
+  });
+
+  // A floor higher than a body leaves room to walk under it (a gate under a wall-walk): only a floor within a body's height of the ground is a foundation.
+  it('a raised floor edge is a foundation only where the floor is within a body\'s height of the ground', () => {
+    const flat = (z: number): FloorPoly => ({ pts: [{ x: 10, y: 10, z }, { x: 20, y: 10, z }, { x: 20, y: 20, z }, { x: 10, y: 20, z }], n: { x: 0, y: 0, z: 1 }, d: z });
+    const ground = (): number => 0;
+    expect(floorDropEdges([flat(1.2)], ground, 0.4)).toHaveLength(4);
+    expect(floorDropEdges([flat(5)], ground, 0.4)).toHaveLength(0);
+    // A floor that rises along an edge (a stair's flank over a wall-walk): the edge's lower stretch is a foundation, the stretch over a body's height is not.
+    const rise: FloorPoly = { pts: [{ x: 10, y: 10, z: 0.8 }, { x: 20, y: 10, z: 5 }, { x: 20, y: 20, z: 5 }, { x: 10, y: 20, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
+    const cut = floorDropEdges([rise], ground, 0.4).filter((w) => w.y0 === 10 && w.y1 === 10);
+    expect(cut).toHaveLength(1);
+    expect(Math.max(cut[0].x0, cut[0].x1)).toBeLessThan(13);
+    expect(cut[0].zMax).toBeLessThanOrEqual(2.05);
   });
 
   it('is plain data: it survives a structured clone and routes the same', () => {

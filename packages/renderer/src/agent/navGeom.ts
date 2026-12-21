@@ -26,7 +26,7 @@
 import { RUN_ANIM_SPEED, TerrainCollision, computeCellSplitDir } from '@ac/shared';
 import { DOOR_OPEN_S } from './navCost.js';
 import { BODY_RADIUS_M } from './portalAvoid.js';
-import { anyWallIn, bandRefFrom, inBand, lowDoorway, walkableExit, type CellGraph, type StaticCircle, type WallSeg } from './cellPath.js';
+import { WALL_BAND_HI_M, WALL_BAND_LO_M, WALL_BUCKET_M, bandRefFrom, bucketKey, inBand, lowDoorway, walkableExit, wallIndex, type CellGraph, type StaticCircle, type WallSeg } from './cellPath.js';
 
 export type V3 = { x: number; y: number; z: number };
 export type DoorState = 'open' | 'closed' | 'locked';
@@ -41,6 +41,10 @@ export const DEFAULT_MAX_EXPANSIONS = 4000;
 const NODE_KEEP_FACTOR = 1.001;
 /** Edge visibility tests a query may spend per expansion it is allowed (the budget's second cap: a goal walled in tests every node against every other). */
 const TESTS_PER_EXPANSION = 25;
+/** How many blocking walls a node remembers (the walls that stopped the last edges into it). */
+const WITNESSES_PER_NODE = 6;
+/** Edges one clearance-and-band cache holds before it starts over. */
+const EDGE_CACHE_MAX = 1_500_000;
 /** An edge may graze an inflated obstacle by this much before it counts as inside it (m): float noise on a boundary. */
 const EDGE_EPS = 1e-7;
 /** How far either side of a doorway's plane its two nodes stand (m). */
@@ -76,7 +80,11 @@ export interface NavDoorway {
 }
 
 /** The corner nodes of the obstacles inflated by `radius`: parallel arrays, `door[i]` the NavGeom.doorways index a node stands at (-1: a corner). */
-export interface NavNodeSet { clearance: number; radius: number; xs: number[]; ys: number[]; door: number[] }
+export interface NavNodeSet {
+  clearance: number; radius: number; xs: number[]; ys: number[]; door: number[];
+  /** The height span of the wall each node is a corner of (a doorway node: the opening's): a node is a turn only where that wall is in the body's band. */
+  zLo: number[]; zHi: number[];
+}
 
 export interface NavGeomStats {
   landblocks: number;
@@ -106,6 +114,13 @@ export interface NavGeom {
   /** The clearance a query uses when it gives none. */
   clearance: number;
   nodeSets: Map<number, NavNodeSet>;
+  /**
+   * Edge visibility between nodes, kept across queries: per clearance and band (the ground offset of the query's ends, in quarter metres) a map from a node pair
+   * to whether a wall blocks it. Only a node-to-node edge is kept (a query's own ends vary). Safe to drop: `edgeCache.clear()` before posting the geom.
+   */
+  edgeCache: Map<string, Map<number, boolean>>;
+  /** Per clearance and band, whether each node stands clear of the obstacles in that band (0 not yet read, 1 yes, 2 no): the same cache rule as `edgeCache`. */
+  nodeOk: Map<string, Uint8Array>;
   stats: NavGeomStats;
 }
 
@@ -197,24 +212,14 @@ function circleWalls(c: StaticCircle): WallSeg[] {
   return out;
 }
 
-/** The corner nodes of `walls` inflated by `r`: each end of a wall gives the two corners of its square cap, kept when no other obstacle (vertically overlapping it) is within `r` of them. */
+/**
+ * The corner nodes of `walls` inflated by `r`: each end of a wall gives the two corners of its square cap, one node per position (the corners every wall that meets
+ * there gives are one; its height span is theirs together). Which of them stand clear of the other obstacles depends on the height the body walks at (a gate's lintel
+ * is no obstacle to the jambs under it), so that is decided when a query reads them (`usable`), not here.
+ */
 function cornerNodes(walls: WallSeg[], doorways: NavDoorway[], r: number): NavNodeSet {
-  const xs: number[] = [], ys: number[] = [], door: number[] = [];
-  const seen = new Set<number>();
-  const keep = (x: number, y: number, zMin: number, zMax: number, factor: number): boolean => {
-    const lim = r * factor;
-    return !anyWallIn(walls, x - lim, y - lim, x + lim, y + lim, (o) => {
-      if (o.zMax < zMin || o.zMin > zMax) return false;
-      return ptSegD2(x, y, o.x0, o.y0, o.x1, o.y1) < lim * lim;
-    });
-  };
-  /** Whether (x, y) is a position not yet tried (to the centimetre): the same corner comes from every wall that meets there. */
-  const fresh = (x: number, y: number): boolean => {
-    const k = Math.round(x * 100) * 4194304 + Math.round(y * 100);
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  };
+  const xs: number[] = [], ys: number[] = [], door: number[] = [], zLo: number[] = [], zHi: number[] = [];
+  const at = new Map<number, number>();
   for (const w of walls) {
     const dx = w.x1 - w.x0, dy = w.y1 - w.y0, len = Math.hypot(dx, dy);
     if (len < MIN_WALL_M) continue;
@@ -222,17 +227,20 @@ function cornerNodes(walls: WallSeg[], doorways: NavDoorway[], r: number): NavNo
     for (const [px, py, sgn] of [[w.x1, w.y1, 1], [w.x0, w.y0, -1]] as const) {
       for (const side of [1, -1]) {
         const x = px + r * (ux * sgn + nx * side), y = py + r * (uy * sgn + ny * side);
-        if (fresh(x, y) && keep(x, y, w.zMin, w.zMax, NODE_KEEP_FACTOR)) { xs.push(x); ys.push(y); door.push(-1); }
+        const k = Math.round(x * 100) * 4194304 + Math.round(y * 100);
+        const have = at.get(k);
+        if (have === undefined) { at.set(k, xs.length); xs.push(x); ys.push(y); door.push(-1); zLo.push(w.zMin); zHi.push(w.zMax); }
+        else { zLo[have] = Math.min(zLo[have], w.zMin); zHi[have] = Math.max(zHi[have], w.zMax); }
       }
     }
   }
   doorways.forEach((d, i) => {
     for (const side of [1, -1]) {
-      const x = d.cx + d.nx * DOOR_NODE_OFFSET_M * side, y = d.cy + d.ny * DOOR_NODE_OFFSET_M * side;
-      if (keep(x, y, d.zBottom, d.zTop, 1)) { xs.push(x); ys.push(y); door.push(i); }
+      xs.push(d.cx + d.nx * DOOR_NODE_OFFSET_M * side); ys.push(d.cy + d.ny * DOOR_NODE_OFFSET_M * side);
+      door.push(i); zLo.push(d.zBottom); zHi.push(d.zTop);
     }
   });
-  return { clearance: r - BODY_RADIUS_M, radius: r, xs, ys, door };
+  return { clearance: r - BODY_RADIUS_M, radius: r, xs, ys, door, zLo, zHi };
 }
 
 /**
@@ -285,7 +293,7 @@ export function buildNavGeom(graphs: readonly CellGraph[], opts: { clearance?: n
   // Terrain keys above are relative to the origin block; the walls' frame is the same.
   for (const w of terrainEdges(terrain)) { walls.push(w); by.terrain++; }
   const geom: NavGeom = {
-    originX, originY, landblocks: blocks.map((b) => g32(b.g.landblock)), walls, circles, doorways, terrain, clearance, nodeSets: new Map(),
+    originX, originY, landblocks: blocks.map((b) => g32(b.g.landblock)), walls, circles, doorways, terrain, clearance, nodeSets: new Map(), edgeCache: new Map(), nodeOk: new Map(),
     stats: { landblocks: blocks.length, walls: walls.length, wallsBySource: by, circles: circles.length, doorways: doorways.length, nodes: {}, buildMs: {} },
   };
   let tPrev = t0;
@@ -318,6 +326,12 @@ interface QueryCtx {
   doors: ReadonlyMap<number, DoorState> | undefined;
   /** Metres a closed door costs. */
   doorM: number;
+  /** The edge cache for this clearance and band. */
+  cache: Map<number, boolean>;
+  /** The walls' buckets. */
+  idx: Map<number, WallSeg[]>;
+  /** Per node of the clearance's set: whether it is usable in this band (NavGeom.nodeOk). */
+  ok: Uint8Array;
 }
 
 /**
@@ -349,28 +363,103 @@ function doorPrice(q: QueryCtx, ax: number, ay: number, bx: number, by: number, 
   return cost;
 }
 
+/** The buckets a walk along a segment has visited (scratch). */
+const walked = new Set<number>();
+/** The wall that made the last `blocked` call say yes (scratch): a later test of a nearby segment tries this one first. */
+let witness: WallSeg | null = null;
+
+/**
+ * Whether wall `w` stops the segment (ax,ay)-(bx,by) at radius `r` in the body's band: the segment comes within r of it (a free end may stand nearer than r, and
+ * then the line may not get nearer than that end already is) at a place where the wall's span reaches into the body's span.
+ */
+function wallStops(q: QueryCtx, w: WallSeg, ax: number, ay: number, bx: number, by: number, freeA: boolean, freeB: boolean): boolean {
+  const r = q.r, r2 = (r - EDGE_EPS) * (r - EDGE_EPS);
+  const d2 = segSegD2(ax, ay, bx, by, w.x0, w.y0, w.x1, w.y1);
+  if (d2 >= r2) return false;
+  const t = hitT;
+  let need2 = r * r;
+  if (freeA) need2 = Math.min(need2, ptSegD2(ax, ay, w.x0, w.y0, w.x1, w.y1));
+  if (freeB) need2 = Math.min(need2, ptSegD2(bx, by, w.x0, w.y0, w.x1, w.y1));
+  need2 = Math.max(need2, 1e-6);
+  const nn = Math.max(0, Math.sqrt(need2) - EDGE_EPS);
+  if (d2 >= nn * nn) return false;
+  return inBand(w, q.ref(ax + t * (bx - ax), ay + t * (by - ay)));
+}
+
 /**
  * Whether the segment (ax,ay)-(bx,by) comes within the inflation radius of an obstacle whose height span reaches into the body's span there.
  * `freeA` / `freeB`: that end is a query point, not a node: it may stand nearer a wall than the radius (a goal against a wall, a start in a
- * doorway), and then the line must not get nearer that wall than the end already is.
+ * doorway), and then the line must not get nearer that wall than the end already is. A yes leaves the wall that stopped it in `witness`.
+ *
+ * The walls are looked up in the buckets the segment's capsule passes through (a walk from (ax, ay) on, not the segment's whole box: a long edge touches a thin
+ * line of buckets, and the wall that blocks it is usually near an end, so the walk ends early).
  */
 function blocked(q: QueryCtx, ax: number, ay: number, bx: number, by: number, freeA: boolean, freeB: boolean): boolean {
-  const r = q.r, r2 = (r - EDGE_EPS) * (r - EDGE_EPS);
+  const r = q.r, idx = q.idx;
+  const dxs = bx - ax, dys = by - ay;
+  const len = Math.sqrt(dxs * dxs + dys * dys);
+  const steps = Math.max(1, Math.ceil(len / (WALL_BUCKET_M / 2)));
+  const reach = len / steps / 2 + r + 1e-6;
   const loX = Math.min(ax, bx) - r, hiX = Math.max(ax, bx) + r, loY = Math.min(ay, by) - r, hiY = Math.max(ay, by) + r;
-  return anyWallIn(q.geom.walls, loX, loY, hiX, hiY, (w) => {
-    // The wall's own box against the segment's, grown by r.
-    if ((w.x0 < loX && w.x1 < loX) || (w.x0 > hiX && w.x1 > hiX) || (w.y0 < loY && w.y1 < loY) || (w.y0 > hiY && w.y1 > hiY)) return false;
-    const d2 = segSegD2(ax, ay, bx, by, w.x0, w.y0, w.x1, w.y1);
-    if (d2 >= r2) return false;
-    const t = hitT;
-    let need2 = r * r;
-    if (freeA) need2 = Math.min(need2, ptSegD2(ax, ay, w.x0, w.y0, w.x1, w.y1));
-    if (freeB) need2 = Math.min(need2, ptSegD2(bx, by, w.x0, w.y0, w.x1, w.y1));
-    need2 = Math.max(need2, 1e-6);
-    const n = Math.max(0, Math.sqrt(need2) - EDGE_EPS);
-    if (d2 >= n * n) return false;
-    return inBand(w, q.ref(ax + t * (bx - ax), ay + t * (by - ay)));
-  });
+  walked.clear();
+  for (let s = 0; s <= steps; s++) {
+    const x = ax + (dxs * s) / steps, y = ay + (dys * s) / steps;
+    const x1 = Math.floor((x + reach) / WALL_BUCKET_M), y1 = Math.floor((y + reach) / WALL_BUCKET_M);
+    for (let i = Math.floor((x - reach) / WALL_BUCKET_M); i <= x1; i++) for (let j = Math.floor((y - reach) / WALL_BUCKET_M); j <= y1; j++) {
+      const k = bucketKey(i, j);
+      if (walked.has(k)) continue;
+      walked.add(k);
+      const list = idx.get(k);
+      if (!list) continue;
+      for (let wi = 0; wi < list.length; wi++) {
+        const w = list[wi];
+        // The wall's own box against the segment's, grown by r.
+        if ((w.x0 < loX && w.x1 < loX) || (w.x0 > hiX && w.x1 > hiX) || (w.y0 < loY && w.y1 < loY) || (w.y0 > hiY && w.y1 > hiY)) continue;
+        if (wallStops(q, w, ax, ay, bx, by, freeA, freeB)) { witness = w; return true; }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether node `i` is a corner a body walking in the query's band can turn at: the wall it is a corner of reaches into the body's span there, and no other wall that
+ * does is within the inflation radius of it (a node on the boundary of a neighbour, as the joint of two collinear walls is, counts as inside it: NODE_KEEP_FACTOR).
+ * Read once per node and band.
+ */
+function usable(q: QueryCtx, ns: NavNodeSet, i: number): boolean {
+  const v = q.ok[i];
+  if (v) return v === 1;
+  const x = ns.xs[i], y = ns.ys[i], h = q.ref(x, y);
+  let good = ns.zHi[i] > h + WALL_BAND_LO_M && ns.zLo[i] < h + WALL_BAND_HI_M;
+  if (good) {
+    const lim = q.r * (ns.door[i] >= 0 ? 1 : NODE_KEEP_FACTOR), lim2 = lim * lim;
+    const x1 = Math.floor((x + lim) / WALL_BUCKET_M), y1 = Math.floor((y + lim) / WALL_BUCKET_M);
+    scan: for (let bx = Math.floor((x - lim) / WALL_BUCKET_M); bx <= x1; bx++) for (let by = Math.floor((y - lim) / WALL_BUCKET_M); by <= y1; by++) {
+      const list = q.idx.get(bucketKey(bx, by));
+      if (list) for (const w of list) if (inBand(w, h) && ptSegD2(x, y, w.x0, w.y0, w.x1, w.y1) < lim2) { good = false; break scan; }
+    }
+  }
+  q.ok[i] = good ? 1 : 2;
+  return good;
+}
+
+/**
+ * Whether the point (ex, ey) is walled in at this clearance: it sees neither the other end (ox, oy) nor a single node, so no route leaves it. Looks at the nearest
+ * nodes first (an open point sees one at once); a point inside an obstacle's inflation tests them all, which is the price of answering null without a search.
+ */
+function sealed(q: QueryCtx, ns: NavNodeSet, ex: number, ey: number, ox: number, oy: number, spent: Spent): boolean {
+  spent.tests++;
+  if (!blocked(q, ex, ey, ox, oy, true, true)) return false;
+  const d2 = (i: number): number => (ns.xs[i] - ex) * (ns.xs[i] - ex) + (ns.ys[i] - ey) * (ns.ys[i] - ey);
+  const order: number[] = [];
+  for (let i = 0; i < ns.xs.length; i++) if (usable(q, ns, i)) order.push(i);
+  order.sort((a, b) => d2(a) - d2(b));
+  for (const i of order) {
+    spent.tests++;
+    if (!blocked(q, ex, ey, ns.xs[i], ns.ys[i], true, false)) return false;
+  }
+  return true;
 }
 
 /** A binary min-heap on `f`. */
@@ -421,10 +510,11 @@ interface Spent { n: number; tests: number }
  * parents that could still be best. A node's cost is final when its tested entry is the cheapest on the queue (the straight distance is a consistent estimate).
  */
 function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number, gy: number, limit: number, maxExp: number, maxTests: number, spent: Spent): SearchOut {
-  const px = [sx, gx], py = [sy, gy], doorOf = [-1, -1];
+  const px = [sx, gx], py = [sy, gy], doorOf = [-1, -1], gid = [-1, -1];
   for (let i = 0; i < ns.xs.length; i++) {
     if (Math.hypot(ns.xs[i] - sx, ns.ys[i] - sy) + Math.hypot(ns.xs[i] - gx, ns.ys[i] - gy) > limit) continue;
-    px.push(ns.xs[i]); py.push(ns.ys[i]); doorOf.push(ns.door[i]);
+    if (!usable(q, ns, i)) continue;
+    px.push(ns.xs[i]); py.push(ns.ys[i]); doorOf.push(ns.door[i]); gid.push(i);
   }
   const n = px.length;
   const dist = (a: number, b: number): number => { const dx = px[a] - px[b], dy = py[a] - py[b]; return Math.sqrt(dx * dx + dy * dy); };
@@ -432,23 +522,71 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
   const closed = new Uint8Array(n), tested = new Uint8Array(n);
   const gOf = new Float64Array(n), bestG = new Float64Array(n).fill(Infinity);
   const bestFrom = new Int32Array(n).fill(-1), ver = new Int32Array(n), parent = new Int32Array(n).fill(-1);
-  const failed = new Set<number>();
+  /** Per node, the closed nodes whose edge into it was found blocked (struck off its parent list). */
+  const failedFrom: number[][] = [];
+  /** Per node, the wall that last stopped an edge into it: the next edge into it is tried against that wall first (a wall that stopped one parent usually stops its neighbours). */
+  const wit: Array<WallSeg[] | undefined> = new Array(n);
+  const stamp = new Int32Array(n);
+  let stampN = 0;
   const closedList: number[] = [];
   const heap = new Heap();
   const offer = (m: number, g: number, from: number, isTested: boolean): void => {
     bestG[m] = g; bestFrom[m] = from; tested[m] = isTested ? 1 : 0; ver[m]++;
     if (g + h(m) <= limit) heap.push({ f: g + h(m), node: m, ver: ver[m] });
   };
-  // A node's entry was blocked: the next-best closed parent that has not failed for it.
-  const repair = (m: number): void => {
-    let g = Infinity, from = -1;
-    for (const v of closedList) {
-      if (failed.has(m * n + v)) continue;
-      const c = gOf[v] + dist(v, m);
-      if (c < g) { g = c; from = v; }
+  /**
+   * A node's entry was blocked: the next-best closed parent that has not failed for it. The closed nodes are put in a min-heap by their optimistic cost into the node once
+   * (a snapshot; its top is the next parent to try, struck off when it fails); nodes closed since are read from the tail of the closed list, so the work of a failure does
+   * not grow with the closed set.
+   */
+  const snapV: Array<Int32Array | undefined> = new Array(n), snapC: Array<Float64Array | undefined> = new Array(n), snapN = new Int32Array(n), snapLen = new Int32Array(n);
+  const snapPop = (m: number): void => {
+    const vs = snapV[m]!, cs = snapC[m]!;
+    const last = --snapN[m];
+    if (last <= 0) return;
+    const v = vs[last], c = cs[last];
+    let i = 0;
+    for (;;) {
+      let k = 2 * i + 1;
+      if (k >= last) break;
+      if (k + 1 < last && cs[k + 1] < cs[k]) k++;
+      if (cs[k] >= c) break;
+      vs[i] = vs[k]; cs[i] = cs[k]; i = k;
     }
-    if (from < 0) { bestG[m] = Infinity; bestFrom[m] = -1; ver[m]++; return; }
-    offer(m, g, from, false);
+    vs[i] = v; cs[i] = c;
+  };
+  const siftUp = (vs: Int32Array, cs: Float64Array, from: number): void => {
+    const v = vs[from], c = cs[from];
+    let i = from;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (cs[p] <= c) break;
+      vs[i] = vs[p]; cs[i] = cs[p]; i = p;
+    }
+    vs[i] = v; cs[i] = c;
+  };
+  const repair = (m: number): void => {
+    stampN++;
+    const bad = failedFrom[m];
+    if (bad) for (const v of bad) stamp[v] = stampN;
+    let vs = snapV[m], cs = snapC[m];
+    if (!vs || !cs) { vs = snapV[m] = new Int32Array(n); cs = snapC[m] = new Float64Array(n); }
+    // Absorb the nodes closed since the last look (the ones that already failed for m stay out).
+    for (let i = snapLen[m]; i < closedList.length; i++) {
+      const v = closedList[i];
+      if (stamp[v] === stampN) continue;
+      const at = snapN[m]++;
+      vs[at] = v; cs[at] = gOf[v] + dist(v, m);
+      siftUp(vs, cs, at);
+    }
+    snapLen[m] = closedList.length;
+    if (snapN[m] === 0) { bestG[m] = Infinity; bestFrom[m] = -1; ver[m]++; return; }
+    offer(m, cs[0], vs[0], false);
+  };
+  /** Node m's entry from v was blocked: strike v off m's parents (the snapshot's top is popped, any other goes on the failed list). */
+  const strike = (m: number, v: number): void => {
+    if (snapV[m] && snapN[m] > 0 && snapV[m]![0] === v) snapPop(m);
+    else (failedFrom[m] ??= []).push(v);
   };
   offer(0, 0, -1, true);
   while (heap.size) {
@@ -456,10 +594,21 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
     if (closed[m] || e.ver !== ver[m]) continue;
     if (!tested[m]) {
       const v = bestFrom[m];
-      if (++spent.tests > maxTests) return { kind: 'budget' };
-      if (blocked(q, px[v], py[v], px[m], py[m], v <= 1, m <= 1)) { failed.add(m * n + v); repair(m); continue; }
+      const key = v > 1 && m > 1 ? (gid[v] < gid[m] ? gid[v] * 65536 + gid[m] : gid[m] * 65536 + gid[v]) : -1;
+      let isBlocked = key >= 0 ? q.cache.get(key) : undefined;
+      if (isBlocked === undefined) {
+        const ws = wit[m];
+        if (ws) for (const w of ws) if (wallStops(q, w, px[v], py[v], px[m], py[m], v <= 1, m <= 1)) { isBlocked = true; break; }
+        if (isBlocked === undefined) {
+          if (++spent.tests > maxTests) return { kind: 'budget' };
+          isBlocked = blocked(q, px[v], py[v], px[m], py[m], v <= 1, m <= 1);
+          if (isBlocked && witness) { const l = wit[m] ??= []; if (l.length >= WITNESSES_PER_NODE) l.shift(); l.push(witness); }
+        }
+        if (key >= 0) { if (q.cache.size > EDGE_CACHE_MAX) q.cache.clear(); q.cache.set(key, isBlocked); }
+      }
+      if (isBlocked) { strike(m, v); repair(m); continue; }
       const dp = doorPrice(q, px[v], py[v], px[m], py[m]);
-      if (!Number.isFinite(dp)) { failed.add(m * n + v); repair(m); continue; }
+      if (!Number.isFinite(dp)) { strike(m, v); repair(m); continue; }
       if (dp > 0) { offer(m, bestG[m] + dp, v, true); continue; }
     }
     closed[m] = 1; gOf[m] = bestG[m]; parent[m] = bestFrom[m];
@@ -473,10 +622,33 @@ function search(q: QueryCtx, ns: NavNodeSet, sx: number, sy: number, gx: number,
     for (let k = 1; k < n; k++) {
       if (closed[k]) continue;
       const c = gOf[m] + dist(m, k);
-      if (c < bestG[k] && !failed.has(k * n + m)) offer(k, c, m, false);
+      if (c < bestG[k]) offer(k, c, m, false);
     }
   }
   return { kind: 'none' };
+}
+
+/** The frame coordinates of a query's ends, and the height band its walls are read in: the terrain under the walk plus the ends' offset from it (bandRefFrom), cached per `bandKey`. */
+function queryBand(geom: NavGeom, start: V3, goal: V3): { sx: number; sy: number; gx: number; gy: number; ref: (x: number, y: number) => number; bandKey: number } {
+  const sx = start.x - geom.originX, sy = start.y - geom.originY, gx = goal.x - geom.originX, gy = goal.y - geom.originY;
+  const ground = geom.terrain.size
+    ? (x: number, y: number): number => {
+      const bx = Math.floor(x / 192), by = Math.floor(y / 192), t = geom.terrain.get(bx * 256 + by);
+      return t ? TerrainCollision.sampleHeight(t.heights, x - bx * 192, y - by * 192, t.bx, t.by) : NaN;
+    }
+    : null;
+  const lowZ = Math.min(start.z, goal.z);
+  const base = bandRefFrom(ground, (p) => Number.isFinite(ground ? ground(p.x, p.y) : NaN), { x: sx, y: sy, z: start.z }, { x: gx, y: gy, z: goal.z });
+  // No terrain under a point (a missing neighbour): the lower end's own height.
+  const ref = (x: number, y: number): number => { const v = base(x, y); return Number.isFinite(v) ? v : lowZ; };
+  // The band's ground offset (the walkers' ends above the terrain), to a quarter metre: edges are cached per band.
+  let bandKey = Math.round(lowZ * 4);
+  if (ground) {
+    const g0 = ground(sx, sy), g1 = ground(gx, gy);
+    const off = Number.isFinite(g0) ? base(sx, sy) - g0 : Number.isFinite(g1) ? base(gx, gy) - g1 : NaN;
+    if (Number.isFinite(off)) bandKey = Math.round(off * 4) + 1_000_000;
+  }
+  return { sx, sy, gx, gy, ref, bandKey };
 }
 
 /**
@@ -490,18 +662,7 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const now = q.now ?? defaultNow;
   const t0 = now();
   const maxExp = q.maxExpansions ?? DEFAULT_MAX_EXPANSIONS;
-  const sx = q.start.x - geom.originX, sy = q.start.y - geom.originY, gx = q.goal.x - geom.originX, gy = q.goal.y - geom.originY;
-  const ground = geom.terrain.size
-    ? (x: number, y: number): number => {
-      const bx = Math.floor(x / 192), by = Math.floor(y / 192), t = geom.terrain.get(bx * 256 + by);
-      return t ? TerrainCollision.sampleHeight(t.heights, x - bx * 192, y - by * 192, t.bx, t.by) : NaN;
-    }
-    : null;
-  const lowZ = Math.min(q.start.z, q.goal.z);
-  const base = bandRefFrom(ground, (p) => Number.isFinite(ground ? ground(p.x, p.y) : NaN),
-    { x: sx, y: sy, z: q.start.z }, { x: gx, y: gy, z: q.goal.z });
-  // No terrain under a point (a missing neighbour): the lower end's own height.
-  const ref = (x: number, y: number): number => { const v = base(x, y); return Number.isFinite(v) ? v : lowZ; };
+  const { sx, sy, gx, gy, ref, bandKey } = queryBand(geom, q.start, q.goal);
   const doorM = DOOR_OPEN_S * (q.runSpeed ?? RUN_ANIM_SPEED);
   const spent: Spent = { n: 0, tests: 0 };
   const maxTests = maxExp * TESTS_PER_EXPANSION;
@@ -510,9 +671,15 @@ export function geoRoute(geom: NavGeom, q: GeoRouteQuery): GeoRouteResult | null
   const tries = first > MIN_CLEARANCE_M ? [first, MIN_CLEARANCE_M] : [first];
   for (const c of tries) {
     const ns = nodeSetFor(geom, c);
-    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM };
+    const cacheKey = `${c}|${bandKey}`;
+    let cache = geom.edgeCache.get(cacheKey);
+    if (!cache) geom.edgeCache.set(cacheKey, cache = new Map());
+    let ok = geom.nodeOk.get(cacheKey);
+    if (!ok) geom.nodeOk.set(cacheKey, ok = new Uint8Array(ns.xs.length));
+    const ctx: QueryCtx = { geom, r: BODY_RADIUS_M + c, ref, doors: q.doors, doorM, cache, idx: wallIndex(geom.walls), ok };
+    if (sealed(ctx, ns, sx, sy, gx, gy, spent) || sealed(ctx, ns, gx, gy, sx, sy, spent)) continue;
     // A near ellipse first (most routes are a short detour), then the whole set.
-    for (const limit of [direct * 1.2 + 12, direct * 2 + 40, Infinity]) {
+    for (const limit of [direct * 1.2 + 12, Infinity]) {
       const r = search(ctx, ns, sx, sy, gx, gy, limit, maxExp, maxTests, spent);
       if (r.kind === 'budget') return null;
       if (r.kind === 'none') continue;

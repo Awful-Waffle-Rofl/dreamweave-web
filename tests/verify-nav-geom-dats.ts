@@ -90,6 +90,24 @@ describe.skipIf(!have)('navGeom on the real map', () => {
     });
   }
 
+  // The observed walks whose first plan was null (GeoPlan W3's replay): each now routes inside the default budget. Heights are the cases' own (the terrain's there).
+  // The castle's ramp walk (start under the ramp at z 18, goal on the landing at z 28) is not one of them: it changes level, which a single height band cannot plan.
+  const OBSERVED = [
+    { name: 'castle run 10 (the way to the gate; its wall faces carry a lintel)', lb: 0xdf61, a: [42887.2, 18584.8, 16.7], b: [42903.2, 18642.0, 18.0] },
+    { name: 'mansion run 1 (to the north doorstep)', lb: 0xb687, a: [34992.1, 26004.1, 77.0], b: [35004.5, 26041.5, 80.0] },
+    { name: 'Arwic corner to the Mines portal (the town gate is 80 m west)', lb: 0xc6a9, a: [38110.4, 32545.6, 42.0], b: [38106.6, 32588.4, 42.0] },
+    { name: 'Arwic arrival to Jacob Durstan (watched-skelfort1)', lb: 0xc6a9, a: [38062.8, 32452.2, 42.0], b: [38104.29, 32534.72, 42.01] },
+  ];
+  for (const o of OBSERVED) {
+    it(`routes the observed walk: ${o.name}`, () => {
+      const geom = geoms.get(o.lb) ?? buildNavGeom(around(o.lb));
+      const r = geoRoute(geom, { start: { x: o.a[0], y: o.a[1], z: o.a[2] }, goal: { x: o.b[0], y: o.b[1], z: o.b[2] } });
+      expect(r, `${o.name}: no route`).not.toBeNull();
+      expect(r!.expansions).toBeLessThanOrEqual(4000);
+      expect(r!.points[r!.points.length - 1]).toEqual({ x: o.b[0], y: o.b[1], z: o.b[2] });
+    });
+  }
+
   it('routes between outdoor doorway fronts: every route found keeps the clearance it says it used, and none costs more than the budget', () => {
     let found = 0, tried = 0;
     for (const t of TARGETS) {
