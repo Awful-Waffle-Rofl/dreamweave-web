@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "name": "eastham-square-sun",
-  "teleport": "@teleloc 0xCE940030 [132 180 20] 1 0 0 0",
+  "teleport": "@teleloc 0xCE940030 [132 180 20] 0.7071 0 0 -0.7071",
   "heading": 90,
   "pitch": 0,
   "cameraDistance": 2.87,
