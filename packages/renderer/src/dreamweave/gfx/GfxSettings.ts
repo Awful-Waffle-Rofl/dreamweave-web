@@ -28,7 +28,7 @@ const RETIRED_EFFECT_KEYS: readonly string[] = ['linearLight', 'pixelLight', 'bu
 
 // `grass` is in none of these lists: it stays off until the owner approves the look. Approval adds it to MEDIUM (High inherits it), and verify-dreamweave-gfx-settings.ts then pins it.
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
-const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon', 'softGlow'];
+const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon', 'softGlow', 'multiPassAlpha'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare', 'godRays', 'vividGrade'];
 
 /** The effects a preset turns on before any override. */

@@ -29,6 +29,7 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Player ring and light pool (NEW, W3, see the section after V3) | `playerRing` | no | no | yes | W3 |
 | Soft glow edges (NEW, glows fade where they meet terrain and walls; see the acgl2 README) | `softGlow` | no | yes | yes | - |
 | Vivid colour grade (NEW, Pyreal-inspired, see section 3a) | `vividGrade` | no | no | yes | 3a |
+| Multiple Pass Alpha (retail's graphics option; see section 16) | `multiPassAlpha` | no | yes | yes | 16 |
 
 Sun glare (`sunGlare`, High only, W2): not a dropped feature but a new effect, listed here so the key table is complete. `dreamweave/acgl2/sunGlareHost.ts` writes ONE marker item per frame: a camera-facing additive sprite with a procedural radial glare texture (generated in code), at far-plane depth along the sun DISC direction (`skyDiscDirection`, not the lights record's `sunDir`), sized from an angular diameter, so the depth test clips it behind trees, walls and hills. Strength follows sun elevation (0 at the horizon), the tint follows the frame `sunColor` (gamma, converted to linear), and it writes nothing with the key off, with the disc hidden, in a sealed interior or the indoor view. Markers draw after the post chain, so it is not graded. Cost: see the PR.
 
@@ -216,6 +217,14 @@ A thin white ring (0.9 m) and a soft warm additive light pool (1.6 m) on the gro
 - Ground: terrain outdoors with a 0.5 m slope sample (the meshes are tilted into the hill by rewriting their vertex heights), the dungeon floor indoors; a lookup is reused while the player moves less than 0.15 m. Fade with height above the ground, as the contact shadow does (gone at 2.5 m).
 - The pool is drawn ground light: the retail viewer light is indoors-only and never reaches the landscape, and it does not light the character.
 - Cost: not measured here; see the gfx-ab run in the PR.
+
+## 16. Multiple Pass Alpha (retail's option, on in Medium and High)
+
+- **What retail does** (`D3DPolyRender::DrawMesh @ 0059d4a0`, `AddMeshToAlphaList @ 0059c230`, `FlushAlphaList @ 0059d2e0`, `SetSurface @ 0059c4d0`): clip-map (alpha-tested) subsets are always delayed to a clip list (`s_AlphaDelayMask` defaults to 14). With the option off they are flushed with the alpha test on (reference 100 for a paletted texture, 200 for a DDS one), blend ONE / INVSRCALPHA and the depth write on. With it on, `DrawMesh` adds them with the "blend, no alpha test" flag, and `SetSurface` draws them SRCALPHA / INVSRCALPHA with the test OFF and the depth write OFF (depth test LESS kept). One draw per subset, flushed once at the end of the world draw, clip list first, in the order the subsets were added (no sort). Needles and leaves therefore blend by their texture alpha instead of cutting out: canopies look fuller and softer.
+- **Default:** off (`Render::m_RenderPrefs`). `Render::SetOverallGraphicsQuality @ 0054b020` sets it off for its presets 1 to 3 and ON for 4 and 5, so retail's own top two quality presets use it.
+- **acgl2:** `FrameInput.multiPassAlpha` swaps the two clip pipelines (mesh and cell) for the alpha-list state (`makeMultiPassAlphaPipelines`: u_pass 2, SRC_ALPHA / ONE_MINUS_SRC_ALPHA, depth test kept, depth write off). No shader text changes. It wins over the foliage effect's alpha-to-coverage clip and turns the coverage alpha mips off (retail's plain box mips). Particles keep their own clip pipeline.
+- **Switches:** the effect key `multiPassAlpha` (Medium and High) OR the retail Options row "Multiple Pass Alpha" (any tier, default off).
+- Cost: see the paired gfx-ab run in the PR.
 
 ## Visual extras (not ports)
 

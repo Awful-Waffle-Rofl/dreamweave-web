@@ -14,7 +14,7 @@
 import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';
-import { PASS_CLIP_A2C } from '../shaders/common.js';
+import { PASS_ALPHA, PASS_CLIP_A2C } from '../shaders/common.js';
 
 export const PIPE_MESH_OPAQUE = 0;
 export const PIPE_MESH_CLIP = 1;
@@ -163,6 +163,30 @@ export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecP
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
     out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+  }
+  return out;
+}
+
+/**
+ * The `multiPassAlpha` effect's table (retail's `Render.MultiPassAlpha` option): the standard table with the two CLIP pipelines (mesh and cell) drawn the way retail draws a clip-map subset
+ * with the option on. Every other entry is the same object.
+ *
+ * Retail (decomp, `D3DPolyRender::DrawMesh @ 0059d4a0`): with the option on, a clip-map subset (mask bit 8) goes to the delayed clip list through `AddMeshToAlphaList @ 0059c230` with its last
+ * two flags true; `FlushAlphaList @ 0059d2e0` (once, at the end of the world draw, clip list then alpha list, each in the order the subsets were added) hands the entry's flag to
+ * `RenderMeshSubset @ 0059ca10` -> `SetSurface @ 0059c4d0` as its fourth argument, and with that set SetSurface (a) takes the blend SRCALPHA / INVSRCALPHA (ONE as the destination for an
+ * additive surface), (b) skips the `type & 4` branch that turns the alpha test on, and (c) because the blend is on and the test is off, passes `local_8 = false` to `SetDepthBufferMode`: the
+ * depth TEST stays (`zfuncVal`, LESS), the depth WRITE goes off. One draw per subset; "multiple pass" is the extra, delayed pass the clip subsets take, not several draws of one.
+ *
+ * The result is the state of acgl2's alpha pipeline (`PIPE_MESH_ALPHA`: u_pass 2 = texture alpha times the surface and part translucency, no test; blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA; depth test,
+ * no depth write), applied to the clip rows, so nothing is added to a shader: the same programs, `u_pass` 2 instead of 1, and the table's order is unchanged (a clip row still sorts after every
+ * opaque row and before every alpha row, as retail's flush runs the clip list first). Deviation: the destination ALPHA channel is kept (ZERO / ONE), as `makeA2cPipelines` keeps it, because the
+ * canvas is premultiplied and retail's back buffer has no alpha to disturb; the colour factors are retail's. The detail pass is skipped on these rows (`u_pass` 2 draws none), as retail's flush
+ * passes `false` for the detail flag of every delayed entry.
+ */
+export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
+  const out = std.slice();
+  for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE } };
   }
   return out;
 }

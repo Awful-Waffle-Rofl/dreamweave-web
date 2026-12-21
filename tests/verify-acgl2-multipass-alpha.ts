@@ -1,0 +1,337 @@
+/**
+ * acgl2 Multiple Pass Alpha (Enhanced effect `multiPassAlpha`, retail's `Render.MultiPassAlpha` option): clip-map (alpha-tested) surfaces draw blended instead of cut out.
+ *
+ * The retail rule, from the decomp (ACE docs: packages/acgl2/README.md, the Multiple Pass Alpha row): with the option on, `D3DPolyRender::DrawMesh @ 0059d4a0` delays a clip subset with the
+ * "blend, no alpha test" flag, and `SetSurface @ 0059c4d0` then draws it SRCALPHA / INVSRCALPHA with the alpha test off and the depth write off (depth test kept). The pins:
+ *   1. the pipeline table (`makeMultiPassAlphaPipelines`): exactly the two clip pipelines change, to the state of the alpha list; the source table and every other entry are untouched;
+ *   2. the Executor: what a clip record puts on the GL (blend factors, depth mask, `u_pass`) with the effect on and off, and the order of the list;
+ *   3. the REAL frame path (`Acgl2.beginFrame` / `drawOpaque` on the fake GL): off = today's frame, on = the blended clip draw, on with foliage = the blend wins and no coverage mips;
+ *   4. the host: the record, the frame input (the retail Options row OR the effect), the installer;
+ *   5. the presets: Classic and Low off, Medium and High on.
+ * Every GL assertion is made on the state in force AT the clip record's drawElements, not on a call somewhere in the frame.
+ */
+import { describe, expect, it } from 'vitest';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
+import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines, makeMultiPassAlphaPipelines, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
+import { createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
+import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
+import { MultiPassAlphaHost, installMultiPassAlpha } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
+import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
+import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.js';
+import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
+import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { createFakeGl, type FakeCall } from './_harness/acgl2FakeGl.ts';
+import { addChain, addMesh, blockId, frame, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
+
+const prog = (_gl: WebGL2RenderingContext, name: string) => ({ name, handle: { name } as unknown as WebGLProgram, uDraw: { n: `${name}.u_draw` } as unknown as WebGLUniformLocation, uMultiPart: { n: `${name}.m` } as unknown as WebGLUniformLocation, uPass: { n: `${name}.u_pass`, name: 'u_pass' } as unknown as WebGLUniformLocation });
+
+/** One drawElements of a recorded GL log with the pass, blend and depth mask in force at that call. */
+interface DrawState { pass: number | null; blend: boolean | null; blendFn: number[] | null; depthMask: boolean | null; depthFunc: number | null; alphaToCoverage: boolean }
+function drawStates(log: readonly FakeCall[], gl: WebGL2RenderingContext): DrawState[] {
+  const A2C = 0x809e;
+  let pass: number | null = null, blend: boolean | null = null, blendFn: number[] | null = null, depthMask: boolean | null = null, depthFunc: number | null = null, a2c = false;
+  const out: DrawState[] = [];
+  for (const c of log) {
+    if (c.name === 'uniform1i' && (c.args[0] as { name?: string })?.name === 'u_pass') pass = c.args[1] as number;
+    else if (c.name === 'enable' || c.name === 'disable') { if (c.args[0] === gl.BLEND) blend = c.name === 'enable'; else if (c.args[0] === A2C) a2c = c.name === 'enable'; }
+    else if (c.name === 'blendFuncSeparate') blendFn = c.args.slice(0, 4) as number[];
+    else if (c.name === 'blendFunc') blendFn = [c.args[0] as number, c.args[1] as number, c.args[0] as number, c.args[1] as number];
+    else if (c.name === 'depthMask') depthMask = c.args[0] as boolean;
+    else if (c.name === 'depthFunc') depthFunc = c.args[0] as number;
+    else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced') out.push({ pass, blend, blendFn: blendFn ? [...blendFn] : null, depthMask, depthFunc, alphaToCoverage: a2c });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 1. the pipeline table
+
+describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s delayed clip list with the option on', () => {
+  const fake = createFakeGl();
+  const gl = fake.gl;
+  const std = makeStandardPipelines(gl, { get: (n: string) => prog(gl, n), programs: new Map() } as never);
+
+  it('control: the standard clip pipeline is today\'s alpha test (u_pass 1), ONE / ONE_MINUS_SRC_ALPHA, depth write on', () => {
+    expect(std[PIPE_MESH_CLIP].pass).toBe(1);
+    expect(std[PIPE_MESH_CLIP].blend).toEqual({ src: gl.ONE, dst: gl.ONE_MINUS_SRC_ALPHA });
+    expect(std[PIPE_MESH_CLIP].depthWrite).toBe(true);
+    expect(std[PIPE_CELL_CLIP].depthWrite).toBe(true);
+  });
+
+  it('swaps exactly the mesh and cell clip pipelines; same program and gl_DrawID variant; every other entry is the same object; the source table is untouched', () => {
+    const mpa = makeMultiPassAlphaPipelines(gl, std);
+    expect(mpa.length).toBe(std.length);
+    expect(mpa.length).toBe(PIPELINE_COUNT);
+    for (let i = 0; i < std.length; i++) {
+      if (i === PIPE_MESH_CLIP || i === PIPE_CELL_CLIP) {
+        expect(mpa[i]).not.toBe(std[i]);
+        expect(mpa[i].program).toBe(std[i].program);
+        expect(mpa[i].programMulti).toBe(std[i].programMulti);
+        expect(mpa[i].programFade).toBe(std[i].programFade);
+      } else expect(mpa[i], `entry ${i}`).toBe(std[i]);
+    }
+    expect(std[PIPE_MESH_CLIP].pass).toBe(1); // the source is not mutated
+    expect(std[PIPE_MESH_CLIP].depthWrite).toBe(true);
+  });
+
+  it('the swapped state is SetSurface\'s with the clip flag: SRC_ALPHA / ONE_MINUS_SRC_ALPHA colour, no alpha test (u_pass 2), depth test LESS kept, depth write off, back faces culled', () => {
+    const mpa = makeMultiPassAlphaPipelines(gl, std);
+    for (const i of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+      expect(mpa[i].blend, `entry ${i}`).toEqual({ src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE });
+      expect(mpa[i].pass).toBe(2);
+      expect(mpa[i].depthTest).toBe(true);
+      expect(mpa[i].depthFunc).toBe(gl.LESS);
+      expect(mpa[i].depthWrite).toBe(false);
+      expect(mpa[i].cullBack).toBe(true);
+      expect(mpa[i].colorWrite).toBe(true);
+      expect(mpa[i].alphaToCoverage).toBeFalsy();
+    }
+  });
+
+  it('a clip row now takes the alpha list\'s colour state (pass, blend factors, depth write and test), which is retail\'s: both go through SetSurface\'s blend-without-test branch', () => {
+    const mpa = makeMultiPassAlphaPipelines(gl, std);
+    const a = mpa[PIPE_MESH_ALPHA];
+    for (const i of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+      expect(mpa[i].pass).toBe(a.pass);
+      expect(mpa[i].depthWrite).toBe(a.depthWrite);
+      expect(mpa[i].depthTest).toBe(a.depthTest);
+      expect(mpa[i].depthFunc).toBe(a.depthFunc);
+      expect([mpa[i].blend!.src, mpa[i].blend!.dst]).toEqual([a.blend!.src, a.blend!.dst]);
+    }
+  });
+
+  it('it also replaces the foliage effect\'s A2C clip pipelines when handed that table (a table of either kind in, the blended clip pipelines out)', () => {
+    const a2c = makeA2cPipelines(gl, std);
+    expect(a2c[PIPE_MESH_CLIP].alphaToCoverage).toBe(true);
+    const mpa = makeMultiPassAlphaPipelines(gl, a2c);
+    expect(mpa[PIPE_MESH_CLIP].alphaToCoverage).toBeFalsy();
+    expect(mpa[PIPE_MESH_CLIP].pass).toBe(2);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 2. the executor
+
+describe('the executor: what a clip record puts on the GL', () => {
+  const list = (rows: number[][]): Int32Array => { const o = new Int32Array(rows.length * REC_INTS); rows.forEach((r, i) => o.set(r, i * REC_INTS)); return o; };
+  function run(useMpa: boolean) {
+    const f = createFakeGl();
+    const gl = f.gl;
+    const std = makeStandardPipelines(gl, { get: (n: string) => prog(gl, n), programs: new Map() } as never);
+    const table = useMpa ? makeMultiPassAlphaPipelines(gl, std) : std;
+    const cache = new GlStateCache(gl);
+    const exec = new Executor(cache, null, {});
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const ebo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 1 << 16, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    const ctx: ExecContext = { vao, pipelines: table, bucketTexture: () => ({}) as WebGLTexture };
+    f.log.length = 0;
+    exec.execute(list([[PIPE_MESH_OPAQUE, 0, 0, 0, 0, 3], [PIPE_MESH_CLIP, 0, 1, 1, 0, 3], [PIPE_MESH_ALPHA, 0, 2, 2, 0, 3]]), 3, ctx);
+    return { gl, states: drawStates(f.log, gl) };
+  }
+
+  it('off: the clip draw is u_pass 1 with ONE / ONE_MINUS_SRC_ALPHA and the depth mask on (control: the test below fails when only the table differs)', () => {
+    const { gl, states } = run(false);
+    expect(states.length).toBe(3);
+    expect(states[1].pass).toBe(1);
+    expect(states[1].blendFn).toEqual([gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA]);
+    expect(states[1].depthMask).toBe(true);
+  });
+
+  it('on: the clip draw is u_pass 2 with SRC_ALPHA / ONE_MINUS_SRC_ALPHA (alpha channel kept) and the depth mask OFF at the draw; the opaque draw before it kept its mask and pass', () => {
+    const { gl, states } = run(true);
+    expect(states.length).toBe(3);
+    expect(states[0].pass).toBe(0);
+    expect(states[0].depthMask).toBe(true);
+    expect(states[0].blend).toBe(false);
+    expect(states[1].pass).toBe(2);
+    expect(states[1].blend).toBe(true);
+    expect(states[1].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
+    expect(states[1].depthMask).toBe(false);
+    expect(states[1].depthFunc).toBe(gl.LESS);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 3. the real frame path
+
+describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the fake GL)', () => {
+  const TARGET = { framebuffer: null, width: 64, height: 64 };
+
+  /** One frame of a world with one part carrying an opaque, a clip and an alpha batch; returns the draw states in the order the GL saw them. */
+  function drawFrame(input: Record<string, unknown>, target: { framebuffer: null; width: number; height: number; samples?: number } = TARGET) {
+    const r = worldRig({});
+    r.fake.setOptions({ framebufferSamples: 4 });
+    const s0 = r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP, PIPE_MESH_ALPHA], { radius: 2 })]);
+    const m = matrix(96, 2, 96);
+    r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+    r.a.beginFrame({ ...frame([96, 30, -250]), ...input });
+    const from = r.fake.log.length;
+    r.a.drawOpaque(target);
+    r.a.drawAlpha(target);
+    const log = r.fake.since(from);
+    const ctx = (r.a as unknown as { execCtx: ExecContext }).execCtx;
+    return { r, log, ctx, states: drawStates(log, r.fake.gl), samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length };
+  }
+  const clipRecords = (r: ReturnType<typeof worldRig>): number => { let n = 0; for (let k = 0; k < r.w.opaqueCount; k++) if (r.w.opaqueList[k * REC_INTS] === PIPE_MESH_CLIP) n++; return n; };
+
+  it('the world has a clip record to draw (so the checks below look at something)', () => {
+    expect(clipRecords(drawFrame({}).r)).toBeGreaterThan(0);
+  });
+
+  it('off (omitted or false): the standard table, the clip draw is pass 1 with the depth mask on, and the two off spellings issue the same GL calls', () => {
+    const omitted = drawFrame({}), falsy = drawFrame({ multiPassAlpha: false });
+    for (const o of [omitted, falsy]) {
+      expect(o.ctx.pipelines).toBe(o.r.a.standardPipelines());
+      expect(o.states.map((s) => s.pass)).toContain(1);
+      expect(o.states.find((s) => s.pass === 1)!.depthMask).toBe(true);
+      expect(o.r.a.multiPassAlphaStats.lists).toBe(0);
+    }
+    const shape = (o: typeof omitted): string[] => o.log.map((c) => `${c.name}:${JSON.stringify(c.args.map((x) => (typeof x === 'object' ? '[obj]' : x)))}`);
+    expect(shape(falsy)).toEqual(shape(omitted));
+  });
+
+  it('on: the clip record draws as pass 2, blended SRC_ALPHA / ONE_MINUS_SRC_ALPHA, depth mask off, AFTER the opaque record; no draw is pass 1', () => {
+    const o = drawFrame({ multiPassAlpha: true });
+    const gl = o.r.fake.gl;
+    expect(o.ctx.pipelines).not.toBe(o.r.a.standardPipelines());
+    expect(o.states.map((s) => s.pass)).not.toContain(1);
+    const opaque = o.states.findIndex((s) => s.pass === 0), clip = o.states.findIndex((s) => s.pass === 2 && s.depthMask === false && s.blendFn !== null && s.blendFn[0] === gl.SRC_ALPHA);
+    expect(opaque).toBeGreaterThanOrEqual(0);
+    expect(clip).toBeGreaterThan(opaque);
+    expect(o.states[clip].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
+    expect(o.states[clip].blend).toBe(true);
+    expect(o.states[clip].depthFunc).toBe(gl.LESS);
+    expect(o.r.a.multiPassAlphaStats.lists).toBeGreaterThan(0);
+    expect(o.r.a.options.multiPassAlpha).toBe(true);
+  });
+
+  it('on with the foliage effect on, into a multisampled target: the blend wins (no alpha-to-coverage enable, no SAMPLES query, no pass 3) and the coverage alpha mips are off', () => {
+    const o = drawFrame({ multiPassAlpha: true, foliageA2c: true }, { ...TARGET, samples: 4 });
+    expect(o.states.map((s) => s.pass)).not.toContain(3);
+    expect(o.states.every((s) => !s.alphaToCoverage)).toBe(true);
+    expect(o.samplesQueries).toBe(0);
+    expect(o.r.a.foliage.a2cLists).toBe(0);
+    expect(o.r.a.textures!.coverageMips).toBe(false);
+  });
+
+  it('control: foliage alone into the same target still draws the A2C clip (pass 3, A2C on) with the coverage mips on, so the case above changed because of the blend and nothing else', () => {
+    const o = drawFrame({ foliageA2c: true }, { ...TARGET, samples: 4 });
+    expect(o.states.map((s) => s.pass)).toContain(3);
+    expect(o.states.some((s) => s.alphaToCoverage)).toBe(true);
+    expect(o.r.a.textures!.coverageMips).toBe(true);
+  });
+
+  it('on into ONE sample (no MSAA): the blend still draws (it needs no multisampled target)', () => {
+    const r = worldRig({});
+    r.fake.setOptions({ framebufferSamples: 0 });
+    const s0 = r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 2 })]);
+    const m = matrix(96, 2, 96);
+    r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+    r.a.beginFrame({ ...frame([96, 30, -250]), multiPassAlpha: true });
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const st = drawStates(r.fake.since(from), r.fake.gl);
+    expect(st.some((s) => s.pass === 2 && s.depthMask === false)).toBe(true);
+    expect(st.map((s) => s.pass)).not.toContain(1);
+  });
+
+  it('switching the effect off again goes back to today\'s frame, and the blended table is reused frame to frame and rebuilt with the standard table', () => {
+    const r = worldRig({});
+    r.w.addBlock(blockId(0, 0));
+    const run = (mpa: boolean): readonly ExecPipeline[] => { r.a.beginFrame({ ...frame([96, 30, -250]), multiPassAlpha: mpa }); r.a.drawOpaque(TARGET); return (r.a as unknown as { execCtx: ExecContext }).execCtx.pipelines; };
+    const a = run(true), b = run(true);
+    expect(b).toBe(a);
+    expect(run(false)).toBe(r.a.standardPipelines());
+    expect(run(true)).toBe(a); // cached while the standard table is the same one
+    (r.a as unknown as { rebuildTable(): void }).rebuildTable();
+    const c = run(true);
+    expect(c).not.toBe(a); // a rebuilt standard table gets a rebuilt blended one (it holds the program handles)
+    expect(c[PIPE_MESH_CLIP].program).toBe(r.a.standardPipelines()![PIPE_MESH_CLIP].program);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 4. the host
+
+describe('the host: the record, the frame input and the installer', () => {
+  const ctx = (on: boolean) => ({ effects: { ...NO_EFFECTS, multiPassAlpha: on } });
+  const src = (extra: Record<string, unknown> = {}) => ({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, ...extra });
+
+  it('MultiPassAlphaHost writes the record from the `multiPassAlpha` effect and clears it after the frame', () => {
+    const record = createMultiPassAlphaRecord();
+    const h = new MultiPassAlphaHost({ record });
+    expect(h.on).toBe(false);
+    h.frame(ctx(true));
+    expect(record.on).toBe(true);
+    expect(h.on).toBe(true);
+    h.endFrame();
+    expect(record.on).toBe(false);
+    h.frame(ctx(false));
+    expect(record.on).toBe(false);
+  });
+
+  it('the frame input joins the effect with the retail Options row: either one is FrameInput.multiPassAlpha, neither is false, and the row alone is read from the source each frame', () => {
+    const record = createMultiPassAlphaRecord();
+    let row = false;
+    const b = new FrameInputBuilder(src({ multiPassAlphaEffect: record, multiPassAlpha: () => row }));
+    expect(b.build(true).multiPassAlpha).toBe(false);
+    record.on = true;
+    expect(b.build(true).multiPassAlpha).toBe(true);
+    record.on = false; row = true;
+    expect(b.build(true).multiPassAlpha).toBe(true);
+    record.on = true;
+    expect(b.build(true).multiPassAlpha).toBe(true);
+    record.on = false; row = false;
+    expect(b.build(true).multiPassAlpha).toBe(false);
+  });
+
+  it('a source with no Options row: the effect alone decides, and with the effect off the field is false (the old default)', () => {
+    const record = createMultiPassAlphaRecord();
+    const b = new FrameInputBuilder(src({ multiPassAlphaEffect: record }));
+    expect(b.build(true).multiPassAlpha).toBe(false);
+    record.on = true;
+    expect(b.build(true).multiPassAlpha).toBe(true);
+  });
+
+  it('the shared record: the host\'s default write reaches the frame input\'s default read, with no injection on either side', () => {
+    const host = new MultiPassAlphaHost();
+    const b = new FrameInputBuilder(src());
+    expect(b.build(true).multiPassAlpha).toBe(false);
+    host.frame(ctx(true));
+    expect(b.build(true).multiPassAlpha).toBe(true);
+    host.endFrame();
+    expect(b.build(true).multiPassAlpha).toBe(false);
+  });
+
+  it('installMultiPassAlpha is a shipped feature (GFX_FEATURES) and registers a frame hook that writes the record', () => {
+    expect(GFX_FEATURES).toContain(installMultiPassAlpha);
+    const hooks: Array<{ id: string; before?: (c: never) => void; after?: () => void }> = [];
+    const infos: string[] = [];
+    installMultiPassAlpha({ pipeline: { addFrameHook: (h: never) => { hooks.push(h); return () => {}; } }, debugInfo: (n: string) => { infos.push(n); return () => {}; } } as never);
+    expect(hooks.map((h) => h.id)).toEqual(['multiPassAlpha']);
+    expect(infos).toEqual(['multiPassAlpha']);
+    const b = new FrameInputBuilder(src());
+    hooks[0].before!(ctx(true));
+    expect(b.build(true).multiPassAlpha).toBe(true);
+    hooks[0].after!();
+    expect(b.build(true).multiPassAlpha).toBe(false);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 5. the presets
+
+describe('the presets', () => {
+  it('multiPassAlpha is off in Classic and Low (retail\'s default and its three lower presets) and on in Medium and High', () => {
+    expect(NO_EFFECTS.multiPassAlpha).toBe(false);
+    for (const p of ['classic', 'low'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(false);
+    for (const p of ['medium', 'high'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(true);
+  });
+});
