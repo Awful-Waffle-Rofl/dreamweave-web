@@ -230,4 +230,26 @@ describe('text zoom sheet', () => {
     expect(L.cells.length).toBe(3);
     expect(layoutSheet(shots, sheetRows(['chat', 'radar'], ['sharp']), [1, 1.75]).missing).toEqual([{ row: 0, col: 1 }]);
   });
+
+  it('still reports a shot that is absent at a ratio the surface IS shot at: missing in the manifest, exit 3, and a flagged cell in the layout', () => {
+    const surfaceDprs = { chat: [1], radar: [1, 1.75] };
+    const args = { dprs: [1, 1.75], modes: ['sharp' as const], surfaces: ['chat', 'radar'], world: false, surfaceDprs };
+    const applies = (s: string, d: number): boolean => surfaceDprs[s as 'chat' | 'radar'].includes(d);
+    const rows = sheetRows(['chat', 'radar'], ['sharp']);
+    // radar at 1.75 was never captured.
+    const absentRadar = [shot('chat', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1, 10, 10)];
+    const m1 = buildManifest({ args, viewport: { width: 1, height: 1 }, initialMode: null, shots: absentRadar, aa: null });
+    expect(m1.missing).toEqual(['radar/sharp/1.75']);
+    expect(exitCodeOf(m1, ['contact-sheet.png'])).toBe(3);
+    expect(layoutSheet(absentRadar, rows, [1, 1.75], applies).missing).toEqual([{ row: 1, col: 1 }]);
+    // chat at 1 was never captured (chat has no other ratio, so the surface is absent everywhere).
+    const absentChat = [shot('radar', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1.75, 18, 18)];
+    const m2 = buildManifest({ args, viewport: { width: 1, height: 1 }, initialMode: null, shots: absentChat, aa: null });
+    expect(m2.missing).toEqual(['chat/sharp/1']);
+    expect(exitCodeOf(m2, ['contact-sheet.png'])).toBe(3);
+    expect(layoutSheet(absentChat, rows, [1, 1.75], applies).missing).toEqual([{ row: 0, col: 0 }]);
+    // a surface at a ratio it is not shot at is not flagged (chat at 1.75), and exit is 0 when nothing else is wrong.
+    const complete = [shot('chat', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1.75, 18, 18)];
+    expect(exitCodeOf(buildManifest({ args, viewport: { width: 1, height: 1 }, initialMode: null, shots: complete, aa: null }), ['contact-sheet.png'])).toBe(0);
+  });
 });
