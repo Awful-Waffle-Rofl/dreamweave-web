@@ -737,14 +737,15 @@ describe('HUD readouts drawn with renderToCanvas', () => {
 describe('the Options row', () => {
   const buttons = (g: HTMLElement) => [...g.querySelectorAll('button')] as HTMLButtonElement[];
 
-  it('shows Text: Sharp / Classic / Auto with the hint, lit on the current choice', () => {
+  it('shows Text and art: Sharp / Classic / Auto with the hint, lit on the current choice', () => {
     const host = document.createElement('div');
     const store = createTextModeStore(memoryStorage());
     const group = addTextModeRow(host, store);
-    expect(host.querySelector('.dw-text-mode-label')?.textContent).toBe('Text:');
+    expect(host.querySelector('.dw-text-mode-label')?.textContent).toBe('Text and art:');
     expect(buttons(group).map((b) => b.textContent)).toEqual(['Sharp', 'Classic', 'Auto']);
     expect(host.querySelector('.dw-text-mode-hint')?.textContent).toBe(TEXT_MODE_HINT);
-    expect(TEXT_MODE_HINT).toBe('Sharp stays crisp at any zoom');
+    expect(TEXT_MODE_HINT).toBe('Sharp and Auto keep text and panel art crisp at any zoom; Classic is the original look');
+    expect(host.querySelector('.dw-text-mode-wrap')?.getAttribute('title')).toBe(TEXT_MODE_HINT);
     expect(buttons(group).map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
   });
 

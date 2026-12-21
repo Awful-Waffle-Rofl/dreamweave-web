@@ -118,7 +118,7 @@ class Session {
     const p = this.page;
     await p.evaluate(`(() => { const u = ${UI}; if (u.optionsPanelPage !== 'config') u.toggleOptionsPage('config'); })()`);
     const found = await until(p, `!!document.querySelector('[data-dw-text-modes] button[data-text-mode="${mode}"]')`, 5000);
-    if (!found) { console.error('[text-zoom] the Text row was not found in Options > Configuration'); return false; }
+    if (!found) { console.error('[text-zoom] the Text and art row was not found in Options > Configuration'); return false; }
     await p.evaluate(`document.querySelector('[data-dw-text-modes] button[data-text-mode="${mode}"]').click()`);
     await p.waitForTimeout(300);
     // The store writes nothing when the mode is already the current one (the default Sharp), so the lit button is the check, not the stored value.

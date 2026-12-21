@@ -17,8 +17,9 @@ export const DEFAULT_TEXT_MODE: TextMode = 'sharp';
 export const TEXT_MODE_STORAGE_KEY = 'dw.text.v1';
 
 export const TEXT_MODE_LABELS: Readonly<Record<TextMode, string>> = { sharp: 'Sharp', classic: 'Classic', auto: 'Auto' };
-export const TEXT_MODE_ROW_LABEL = 'Text';
-export const TEXT_MODE_HINT = 'Sharp stays crisp at any zoom';
+/** The one row governs both the text and the dat's panel art (dreamweave/ui/art/), hence the label. */
+export const TEXT_MODE_ROW_LABEL = 'Text and art';
+export const TEXT_MODE_HINT = 'Sharp and Auto keep text and panel art crisp at any zoom; Classic is the original look';
 
 export function isTextMode(v: unknown): v is TextMode {
   return typeof v === 'string' && (TEXT_MODES as readonly string[]).includes(v);

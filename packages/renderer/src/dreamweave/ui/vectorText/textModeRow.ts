@@ -1,6 +1,6 @@
 /**
- * Sharp text, part 4: the Options row that picks how text is drawn, "Text: Sharp / Classic / Auto" with a one-line
- * hint. Three buttons in the style of the graphics tier buttons (gfx/tierButtons.ts); the lit one is the store's
+ * Sharp text, part 4: the Options row that picks how text is drawn, "Text and art: Sharp / Classic / Auto" with a
+ * one-line hint (the setting also governs the dat's panel art). Three buttons in the style of the graphics tier buttons (gfx/tierButtons.ts); the lit one is the store's
  * current choice. A click stores the choice, which VectorFontRenderer picks up on its own (text redraws in place,
  * no reload). DreamWeave only: GameUI adds the row from the same guarded branch as the tier buttons.
  */
@@ -27,6 +27,7 @@ export function addTextModeRow(container: HTMLElement, store: TextModeStore): HT
   const doc = container.ownerDocument;
   const wrap = doc.createElement('div');
   wrap.className = 'dw-text-mode-wrap';
+  wrap.title = TEXT_MODE_HINT;
   Object.assign(wrap.style, { width: '100%', flexShrink: '0', boxSizing: 'border-box', padding: '2px 4px' });
 
   const line = doc.createElement('div');

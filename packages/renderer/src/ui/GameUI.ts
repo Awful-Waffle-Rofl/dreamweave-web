@@ -32337,7 +32337,7 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
-        // Sharp text (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
+        // Text and art (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
         // themselves and redraw in place.
         if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
       } else {
