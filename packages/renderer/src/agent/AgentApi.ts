@@ -12214,7 +12214,9 @@ export class AgentApi {
       if (!doorScan || t - doorScan.at >= DOOR_SCAN_REFRESH_MS || t < doorScan.at) {
         doorScan = { at: t, doors: this.nearby(DOOR_SCAN_M, undefined, undefined, 'door', true).filter((o) => o.kind === 'door' && !o.notByHand).map((o) => ({ o, ...doorPos(o) })) };
       }
-      const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(t - (lookRejected.get(d.o.guid) ?? -Infinity) < DOOR_REJECT_RETRY_MS));
+      // A door the walk would clear the next tick (behind the run's first point), or on another floor than the body, is no candidate: see lookAheadDoorWanted.
+      const cands = doorScan.doors.filter((d) => !d.o.open && !isOpenNow(d.o.guid) && (!doorsTried.has(d.o.guid) || canReopen(d.o.guid)) && !(t - (lookRejected.get(d.o.guid) ?? -Infinity) < DOOR_REJECT_RETRY_MS)
+        && AgentApi.lookAheadDoorWanted(at, path[0], d));
       const hit = cands.length ? doorAlongRun(at, path, cands, reach, (dd, z) => onStorey(dd.o, z)) : undefined;
       if (!hit) return undefined;
       const stop = probe(at, hit);
@@ -15839,6 +15841,17 @@ export class AgentApi {
     return ((door.x - from.x) * dx + (door.y - from.y) * dy) / len < -AgentApi.DOOR_BEHIND_M;
   }
   static readonly DOOR_BEHIND_M = 0.3;
+
+  /**
+   * Whether a shut door may be set as a look-ahead detour from the body `at` with the run's first point `first`: not one the gone-by clear
+   * (doorBehind against that first point) would drop the next tick, so the look-ahead cannot set what the walk clears (a flip each tick), and
+   * only one on the body's own storey (the run's z at the door is interpolated, and reads a floor-below door at the foot of the stair the run goes
+   * down as level). Drops lead time on a drop of more than DOOR_STOREY_M to a door at its foot: the aim-door logic takes over there.
+   */
+  static lookAheadDoorWanted(at: { x: number; y: number; z: number }, first: { x: number; y: number } | undefined, door: { x: number; y: number; z: number }): boolean {
+    if (first && AgentApi.doorBehind(at, first, door)) return false;
+    return Math.abs(at.z - door.z) < AgentApi.DOOR_STOREY_M;
+  }
 
   /** A body on the straight way this far ahead (m) sends the walk to plan round it. */
   static readonly NPC_AHEAD_M = 7;
