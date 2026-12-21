@@ -9,7 +9,7 @@ import { loadScenario, SETS_FILE, validateScenario } from '../tools/lib/perf-sce
 import { groundZAt } from '../tools/lib/perf-terrain.ts';
 import { DEFAULT_SCENES, DUSK, MIN_DIFF_PCT, parseKnob, parseTimes, shotVerdict } from '../tools/acgl2-grass-live.ts';
 
-const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat', 'grass-holtburg-rock', 'grass-holtburg-portal-net', 'grass-holtburg-portal-spire', 'grass-eastham-west'];
+const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat', 'grass-holtburg-rock', 'grass-holtburg-portal-net', 'grass-holtburg-portal-spire', 'grass-eastham-west', 'grass-holtburg-saved'];
 
 function parts(teleport: string): { lb: number; cell: number; x: number; y: number; z: number } {
   const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(teleport);
