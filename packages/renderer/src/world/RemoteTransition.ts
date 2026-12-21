@@ -25,13 +25,22 @@
  */
 import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import {
-  stepPlayerMovement, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
+  stepPlayerMovement, CREATURE_OBSTACLE_RANGE, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
 } from '../player/OutdoorMovement.js';
 import type { CollisionBodyShape, DungeonCollision } from './DungeonCollision.js';
-import { interiorGroundY, outdoorGroundY, standsOnTerrain, traceGroundAlongPath, type OutdoorGroundSources } from './outdoorGround.js';
+import {
+  interiorGroundY, outdoorGroundY, standsOnTerrain, traceGroundAlongPath, withObjectsNearMove, type OutdoorGroundSources,
+} from './outdoorGround.js';
 
 /** `MAX_PHYSICS_DISTANCE` (m): past this from the player an object is inactive (update_object). */
 export const REMOTE_TRANSITION_RANGE = 96;
+
+/**
+ * BUG.remote-player-slab-fall-through - how far past a remote body's own radius (m) its ground query registers
+ * floor objects (plus the move, and each object's own extent: ServerObjectManager.floorBlockersFor). The trace
+ * reads points within about a sphere radius of the path; the margin is slack.
+ */
+export const REMOTE_FLOOR_RANGE_MARGIN = 1;
 
 /** A moving object's shape, × its scale (Setup radius / height / step heights / first two spheres). */
 export type RemoteBodyShape = Omit<CollisionBodyShape, 'cell'> & { stepDownHeight: number };
@@ -132,6 +141,13 @@ export interface RemoteMove {
   obstacles: MovementCreatureObstacles | null;
   /** Also find the ground under the result (a grounded body walking on its own motion). */
   wantGround: boolean;
+  /**
+   * BUG.remote-player-slab-fall-through - the server objects that can supply a floor for the mover (those with
+   * HasPhysicsBSP that stop it: floorObjectRegistrar over ServerObjectManager.floorBlockersFor), registered in the
+   * collider for the ground query only. `obstacles` are registered for the movement step's sweep alone, so
+   * without these a remote standing on a slab found the terrain under it. Absent / null = none known.
+   */
+  floorObjects?: MovementCreatureObstacles | null;
 }
 
 export interface RemoteMoveResult {
@@ -173,9 +189,13 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
     const cellAt = (x: number, z: number, footY: number): number => outdoor.findCellContaining(x, z, footY + outdoor.lowerSphereHeight, move.cell);
     const groundSources: OutdoorGroundSources = {
       terrainHeight: (x, z) => world.terrain.getHeightAt(x, z),
-      floorHeight: outdoor.hasCells
-        ? (x, z, fromY, maxDrop, bodyFeetY) => outdoor.getBodyFloorHeight(x, z, fromY, shape.stepDownHeight, maxDrop, bodyFeetY)
-        : null,
+      // A getter, read per query: the floor objects the ground query registers (withObjectsNearMove) make a bare
+      // outdoor collider hold cells for the query's length.
+      get floorHeight() {
+        return outdoor.hasCells
+          ? (x: number, z: number, fromY: number, maxDrop?: number, bodyFeetY?: number) => outdoor.getBodyFloorHeight(x, z, fromY, shape.stepDownHeight, maxDrop, bodyFeetY)
+          : null;
+      },
       cellAt,
       landReachable,
     };
@@ -203,21 +223,25 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
     if (move.wantGround && !move.airborne) {
       // The floor search starts at the last ground plus the move's step up (floorSearchFromY).
       const fromY = feet + collider.lastStepUp;
+      const floorRange = shape.radius + REMOTE_FLOOR_RANGE_MARGIN;
+      // BUG.remote-player-slab-fall-through - the floor objects near the move are registered for the ground query
+      // (withObjectsNearMove, as the local player's floor follow does): a slab, a plate, a closed door's top.
       if (inDungeon) {
-        groundZ = collider.hasCells
-          ? interiorGroundY(
-            {
-              floorHeight: (x, z, y, maxDrop) => collider.getBodyFloorHeight(x, z, y, shape.stepDownHeight, maxDrop),
-              cellAt: (x, z, footY) => collider.findCellContaining(x, z, footY + collider.lowerSphereHeight, move.cell),
-            },
-            fx, fz, step.x, step.z, fromY, collider.transitionSphereRadius, feet,
-          )
-          : null;
+        groundZ = withObjectsNearMove(move.floorObjects ?? null, collider, fx, fz, step.x, step.z, collider.transitionSphereRadius, () => (
+          collider.hasCells
+            ? interiorGroundY(
+              {
+                floorHeight: (x, z, y, maxDrop) => collider.getBodyFloorHeight(x, z, y, shape.stepDownHeight, maxDrop),
+                cellAt: (x, z, footY) => collider.findCellContaining(x, z, footY + collider.lowerSphereHeight, move.cell),
+              },
+              fx, fz, step.x, step.z, fromY, collider.transitionSphereRadius, feet,
+            )
+            : null), floorRange);
       } else {
-        groundZ = traceGroundAlongPath(
+        groundZ = withObjectsNearMove(move.floorObjects ?? null, outdoor, fx, fz, step.x, step.z, outdoor.transitionSphereRadius, () => traceGroundAlongPath(
           (x, z, y) => outdoorGroundY(groundSources, x, z, y, { fallbackY: feet }),
           fx, fz, step.x, step.z, fromY, outdoor.transitionSphereRadius,
-        );
+        ), floorRange);
         // GAP.6 — on the terrain a body wades: its contact plane is the water depth under the surface.
         if (groundZ !== null && standsOnTerrain(groundSources, step.x, step.z, groundZ)) {
           onTerrain = true;
@@ -227,4 +251,27 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
     }
     return { x: step.x, y: step.z, groundZ, onTerrain, blocked };
   });
+}
+
+/**
+ * BUG.remote-player-slab-fall-through - where an AIRBORNE remote body outdoors comes down at (x, y) (AC axes)
+ * having been at `fromZ` (the highest the fall started this frame): the highest walkable surface at or below
+ * `fromZ` under it (DungeonCollision.floorBelow: a building's floor, a static's top, and the tops of the server
+ * objects that can supply a floor - `floorObjects`, registered for the query only) or null when none lies
+ * there; the caller keeps the terrain when that is higher. A remote that jumped onto the Test Your Might Jump
+ * course's floating slabs (Setup 0x02000DB3) fell through them to the terrain, as our own character did
+ * (BUG.skyward-summit-fall-through) before its floor follow registered them. Retail lands the body inside the
+ * fall's own transition (CTransition::step_down through CheckOtherCells), where an object's part BSP is a floor as
+ * a cell's is; the terrain compare alone is the stand-in RemotePhysics documents. Null in a dungeon (the dungeon
+ * keeps the floor the body left) and for a cell no world holds.
+ */
+export function remoteLandingFloorZ(
+  world: RemoteTransitionWorld, cell: number, x: number, y: number, fromZ: number, floorObjects: MovementCreatureObstacles | null,
+  /** The floor objects' registration range around (x, y) (m): the body's radius plus REMOTE_FLOOR_RANGE_MARGIN. */
+  range: number = CREATURE_OBSTACLE_RANGE,
+): number | null {
+  const where = remoteCollider(world, cell);
+  if (!where || where.inDungeon) return null;
+  const outdoor = world.outdoor;
+  return withObjectsNearMove(floorObjects, outdoor, x, y, x, y, outdoor.transitionSphereRadius, () => outdoor.floorBelow(x, y, fromZ), range);
 }

@@ -48,8 +48,10 @@
  * stairs and ramps on the ground the step down finds. Without one (no
  * spheres, beyond 96 m, a world we hold no collision for) an object on the
  * ground outdoors follows the terrain height under it, and an airborne one
- * lands on the terrain (outdoors) or back at the height it last stood at
- * (indoors) — the stand-in for `transition()`'s contact test. The one
+ * lands on the terrain (outdoors; or on a higher walkable the `landingFloor`
+ * hook finds under it: a slab, a building's floor - BUG.remote-player-slab-fall-through)
+ * or back at the height it last stood at (indoors) - the stand-in for
+ * `transition()`'s contact test. The one
  * exception is a non-Static Gravity object entering the world over a
  * surface (BUG.gravity-item-placed-midair, `enterWorld`): it falls onto
  * the collision world's surface beneath it (env.landingZ).
@@ -595,6 +597,14 @@ export class RemotePhysicsObject implements PositionHost {
   transition: ((to: { x: number; y: number }, opts: { airborne: boolean; wantGround: boolean }) => RemoteTransitionResult | null) | null = null;
 
   /**
+   * BUG.remote-player-slab-fall-through - the highest walkable surface under AC (x, y) at or below `fromZ`
+   * outdoors that an airborne body can land on besides the terrain: a floor-capable server object's top (the
+   * Test Your Might Jump course's slabs), a building's floor (ServerObjectManager wires
+   * world/RemoteTransition.ts remoteLandingFloorZ); null = none, or no hook (the terrain alone, as before).
+   */
+  landingFloor: ((x: number, y: number, fromZ: number) => number | null) | null = null;
+
+  /**
    * The edition's retail correction rules (DreamWeave: dreamweave/world/remoteCorrection.ts), null = none
    * (an interpolated step is not collided, a blip lands on the server's spot). Set: an interpolated step goes
    * through `transition` like any other offset (UpdateObjectInternal @ 005156b0), and a blip's sliding
@@ -1026,9 +1036,22 @@ export class RemotePhysicsObject implements PositionHost {
     } else {
       // A settling object (enterWorld) lands where its placement found its
       // spheres come to rest (env.landingZ: the desk top, the floor).
-      const ground = this.settle
-        ? this.settle.landZ
-        : (outdoor ? env.terrainHeight(frame.origin.x, frame.origin.y) : null) ?? this.groundZ;
+      let ground: number;
+      if (this.settle) {
+        ground = this.settle.landZ;
+      } else {
+        const terrainZ = outdoor ? env.terrainHeight(frame.origin.x, frame.origin.y) : null;
+        // BUG.remote-player-slab-fall-through - a fall lands on the highest surface it met: the floor found from
+        // where the frame's fall began (it can pass through a slab's thickness in one frame), else the terrain.
+        // A body still rising catches nothing (no landing while velocity.z > 0), and a floor is never taken above
+        // where the frame started or ended. The vertical move is not collided, so a body that rose through a slab
+        // from underneath (an apex above its top) comes down on top of it, not on the terrain: a state the server
+        // never reaches (its own transition stops the jump at the slab's underside), pinned by a test.
+        const floorZ = outdoor && this.velocity.z <= 0
+          ? this.landingFloor?.(frame.origin.x, frame.origin.y, Math.max(startZ, frame.origin.z)) ?? null
+          : null;
+        ground = (terrainZ !== null && floorZ !== null ? Math.max(terrainZ, floorZ) : terrainZ ?? floorZ) ?? this.groundZ;
+      }
       if (frame.origin.z <= ground && this.velocity.z <= 0) {
         settled = this.settle !== null;
         this.settle = null;

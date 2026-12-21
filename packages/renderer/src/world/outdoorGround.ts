@@ -278,16 +278,23 @@ export function interiorGroundY(
  * move is covered. A move the trace does not follow (more than
  * MAX_GROUND_TRACE_STEPS steps of `sphereRadius`: a snap or teleport) is one
  * query at the destination, so the move adds nothing to the range.
+ *
+ * BUG.remote-player-slab-fall-through - `range` (default CREATURE_OBSTACLE_RANGE, the local player's, which
+ * queries once a frame) is the registration range around the destination before the move is added. A remote
+ * body queries once per moving remote per frame, and the trace reads only points within about a body radius of
+ * its path, so a remote passes a tight one (REMOTE_FLOOR_RANGE_MARGIN over its own radius): registering every
+ * slab within 15 m cost about 0.3 ms per walking remote on the Jump course.
  */
 export function withObjectsNearMove<T>(
   objects: MovementCreatureObstacles | null, collider: MovementCollider,
   fromX: number, fromZ: number, toX: number, toZ: number, sphereRadius: number, query: () => T,
+  range: number = CREATURE_OBSTACLE_RANGE,
 ): T {
   if (!objects) return query();
   const dx = toX - fromX;
   const dz = toZ - fromZ;
   const traced = transitionNumSteps(dx, dz, sphereRadius) <= MAX_GROUND_TRACE_STEPS;
-  const undo = objects(collider, toX, toZ, CREATURE_OBSTACLE_RANGE + (traced ? Math.hypot(dx, dz) : 0));
+  const undo = objects(collider, toX, toZ, range + (traced ? Math.hypot(dx, dz) : 0));
   try {
     return query();
   } finally {
