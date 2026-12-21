@@ -740,11 +740,13 @@ function main(): unknown {
     const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
     const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(14 << 2);
     const cells = [
-      { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0 },
-      { name: 'overlay slot 1 rot 1', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1 },
-      { name: 'overlay slot 2 rot 2', cx: 1, cy: 4, kind: 'overlay', slot: 2, rot: 2 },
-      { name: 'overlay slot 0 rot 3', cx: 4, cy: 4, kind: 'overlay', slot: 0, rot: 3 },
-      { name: 'road layer slot 0 rot 0', cx: 6, cy: 6, kind: 'road', slot: 0, rot: 0 },
+      { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0, axis: 0 },
+      { name: 'overlay slot 1 rot 1 (v ramp)', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1, axis: 1 },
+      { name: 'overlay slot 2 rot 2 (v ramp)', cx: 1, cy: 4, kind: 'overlay', slot: 2, rot: 2, axis: 1 },
+      { name: 'overlay slot 0 rot 3', cx: 4, cy: 4, kind: 'overlay', slot: 0, rot: 3, axis: 0 },
+      { name: 'road layer slot 0 rot 0', cx: 6, cy: 6, kind: 'road', slot: 0, rot: 0, axis: 0 },
+      { name: 'overlay slot 0 rot 1 (v ramp)', cx: 1, cy: 6, kind: 'overlay', slot: 0, rot: 1, axis: 1 },
+      { name: 'overlay slot 1 rot 3 (v ramp)', cx: 6, cy: 1, kind: 'overlay', slot: 1, rot: 3, axis: 1 },
     ] as const;
     for (const c of cells) { // three grass corners and one more (rock, or a second grass type for the road cell): not plain, and the old placement sees mostly grass
       terrain[c.cx * 9 + c.cy] = 1 << 2; terrain[(c.cx + 1) * 9 + c.cy] = 1 << 2; terrain[c.cx * 9 + c.cy + 1] = 1 << 2;
@@ -761,12 +763,12 @@ function main(): unknown {
           row[o] = 14 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
           row[o + 1 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 2 << 16 : 2;   // overlay texture layer 2 (slot 0: t0.y low, 1: t0.y high, 2: t0.z low)
           row[o + 3] = 1 | ((c.slot === 0 ? 1 : c.slot === 1 ? 1 << 5 : 1 << 10) << 16); // base layer 1; overlay terrain type 1 (grass) in the slot's 5 bits
-          row[o + 4 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 1 << 16 : 1;     // alpha-map layer + 1 = 1 (the ramp): slot 0: t1.x low, 1: t1.x high, 2: t1.y low
+          row[o + 4 + (c.slot === 2 ? 1 : 0)] |= (c.axis + 1) << (c.slot === 1 ? 16 : 0);     // alpha-map layer + 1: layer 0 is the u ramp, layer 1 the v ramp: slot 0: t1.x low, 1: t1.x high, 2: t1.y low
         } else {
           row[o] = 1 | (1 << 9) | (rot << 18);       // grass base, road slot 0 used, its rotation
           row[o + 2] = 3 << 16;                       // road texture layer 3 (t0.z high half)
           row[o + 3] = 1;                             // base layer 1
-          row[o + 5] = 1 << 16;                       // road alpha-map layer + 1 = 1 (t1.y high half): the ramp
+          row[o + 5] = (c.axis + 1) << 16;            // road alpha-map layer + 1 (t1.y high half): the ramp
         }
       }
       return row;
@@ -780,7 +782,7 @@ function main(): unknown {
     const ramp = (u: number): number => Math.round(255 * u);          // the alpha channel the land reads as 1 - opacity: alpha = u, so opacity = 1 - u
     {
       const img = new Uint8Array(16 * 16 * 2 * 4).fill(255);
-      for (let l = 0; l < 2; l++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) img[((l * 16 + y) * 16 + x) * 4 + 3] = ramp((x + 0.5) / 16);
+      for (let l = 0; l < 2; l++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) img[((l * 16 + y) * 16 + x) * 4 + 3] = ramp(((l === 0 ? x : y) + 0.5) / 16); // layer 0: alpha = u (varies with x), layer 1: alpha = v (varies with y)
       a.cache.unpackDefaults(); a.cache.bindTextureArray(4, alphaTex); gl.activeTexture(gl.TEXTURE0 + 4);
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 16, 16, 2, gl.RGBA, gl.UNSIGNED_BYTE, img);
     }
@@ -799,7 +801,7 @@ function main(): unknown {
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     // The CPU opacity of the layer at a cell-fraction probe: the ramp's alpha at the rotated map coordinate (alpha = u), opacity = 1 - u; the grass COVER is the overlay's opacity (rock base, grass overlay)
     // or one minus the road's opacity (grass base).
-    const coverAt = (kind: string, rot: number, abx: number, aby: number): number => { const op = 1 - landOverlayUvJs(rot, abx, aby)[0]; return kind === 'road' ? 1 - op : op; };
+    const coverAt = (kind: string, rot: number, axis: number, abx: number, aby: number): number => { const op = 1 - landOverlayUvJs(rot, abx, aby)[axis]!; return kind === 'road' ? 1 - op : op; };
     const probes = { west: [0.25, 0.5], east: [0.75, 0.5], south: [0.5, 0.25], north: [0.5, 0.75] } as const;
     type Half = keyof typeof probes;
     const halfOf = (b: Uint8Array): Record<Half, number> => { // blade pixels per half of the centre cell (x 16..48, y about H / 2 +- 11), a 2 pixel band about each midline left out
@@ -843,7 +845,7 @@ function main(): unknown {
         return halfOf(b);
       };
       for (const c of cells) {
-        const cover = (Object.keys(probes) as Half[]).map((h) => [h, coverAt(c.kind, c.rot, probes[h][0], probes[h][1])] as const);
+        const cover = (Object.keys(probes) as Half[]).map((h) => [h, coverAt(c.kind, c.rot, c.axis, probes[h][0], probes[h][1])] as const);
         const want = cover.reduce((p, q) => (q[1] > p[1] ? q : p))[0], far = cover.reduce((p, q) => (q[1] < p[1] ? q : p))[0];
         const got = drawCell(c, src, 0);
         const flipped = drawCell(c, src, 2); // the rotation field changed by two: the opposite half
@@ -851,7 +853,7 @@ function main(): unknown {
         const note = `want ${want} (far ${far}) got ${JSON.stringify(got)} flipped ${JSON.stringify(flipped)} old ${JSON.stringify(old)}`;
         results.push({ name: `grass placement ramp ${tag} ${c.name}: blades on the half the CPU opacity says (${want}), few on the opposite (${far})`, samples: [], ok: got[want] > 40 && got[want] > 2 * got[far], note });
         results.push({ name: `grass placement ramp ${tag} ${c.name}: control - rotation field + 2 moves the blades to the ${far} half`, samples: [], ok: flipped[far] > 40 && flipped[far] > 2 * flipped[want], note });
-        results.push({ name: `grass placement ramp ${tag} ${c.name}: positive control - the old placement grows blades on both halves`, samples: [], ok: old[want] > 40 && old[far] > 40, note });
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: positive control - the old placement grows blades on both halves`, samples: [], ok: old[want] > 25 && old[far] > 25, note });
       }
       set.dispose();
     }

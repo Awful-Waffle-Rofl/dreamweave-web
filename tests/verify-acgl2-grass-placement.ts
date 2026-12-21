@@ -272,7 +272,7 @@ describe('the programs that read the ground', () => {
 });
 
 describe('one GLSL source for the land composite: the grass and the land read a cell the same way', () => {
-  const nums = (text: string): number[] => (text.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+  const nums = (text: string): number[] => (text.replace(/vec2/g, '').match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
   const table = (name: string): number[] => nums(new RegExp(`${name}\\[4\\] = (?:vec2|int)\\[4\\]\\((.*)\\);`).exec(GLSL_LAND_ALPHA_CORNERS)![1]!);
   it('the JS twin of the alpha-map corner tables equals the GLSL text the land fragment and the grass both include', () => {
     expect(table('LAND_UV')).toEqual(LAND_UV_JS.flat());
