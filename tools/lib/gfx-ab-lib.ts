@@ -276,6 +276,9 @@ export const DEBUG_DEFAULTS: Readonly<Record<string, boolean | number>> = Object
 export const HARNESS_DEBUG: Readonly<Record<string, boolean>> = Object.freeze({});
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
+/** Effects a key needs in force to do anything at all, kept ON in both arms: the cost of `vividGrade` is its difference from the plain `grade` (the key does nothing without it). */
+export const ARM_COMPANIONS: Readonly<Partial<Record<keyof GfxEffects, ReadonlyArray<keyof GfxEffects>>>> = { vividGrade: ['grade'] };
+
 /**
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
  * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; and the debug variants, each on
@@ -310,8 +313,10 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
-    // A key that only acts on top of another carries it (vividGrade rides on grade; the cost tool's ARM_COMPANIONS says the same).
-    return { preset: 'high', effects: { ...NO_EFFECTS, ...(e === 'vividGrade' ? { grade: true } : {}), [e]: true }, debug: {} };
+    // A key that only acts on top of another carries it (ARM_COMPANIONS, the one table the cost tool reads too).
+    const companions: Partial<GfxEffects> = {};
+    for (const k of ARM_COMPANIONS[e] ?? []) companions[k] = true;
+    return { preset: 'high', effects: { ...NO_EFFECTS, ...companions, [e]: true }, debug: {} };
   }
   throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:high-shed or classic@end)`);
 }

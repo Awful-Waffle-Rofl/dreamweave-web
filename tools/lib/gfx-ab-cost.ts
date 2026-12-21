@@ -17,7 +17,7 @@ import { armOrder, chunkTaskJs } from './acgl2-ab-lib.ts';
 import { diffThreshold } from './acgl2-reference-lib.ts';
 import { MEASURE_ARM } from './acgl2-verify-lib.ts';
 import { measureChunk, type BuildPage } from './acgl2-verify-run.ts';
-import { median, percentile } from './gfx-ab-lib.ts';
+import { ARM_COMPANIONS, median, percentile } from './gfx-ab-lib.ts';
 
 export const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
@@ -174,8 +174,7 @@ export function armEffects(key: keyof GfxEffects, on: boolean): GfxEffects {
   return { ...base, [key]: on };
 }
 
-/** Effects a key needs in force to do anything at all, kept ON in both arms: the cost of `vividGrade` is its difference from the plain `grade` (the key does nothing without it). */
-export const ARM_COMPANIONS: Readonly<Partial<Record<keyof GfxEffects, ReadonlyArray<keyof GfxEffects>>>> = { vividGrade: ['grade'] };
+export { ARM_COMPANIONS };
 
 /** The page expression that puts the preset in force with its overrides cleared (once per scene), so a later key switch starts from a known state. */
 export const preparePresetJs = (preset: GfxPreset): string => `(() => {

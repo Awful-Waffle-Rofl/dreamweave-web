@@ -22,6 +22,7 @@ import { readFileSync } from 'node:fs';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { rig } from './_harness/acgl2WorldRig.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { GRADE_PARAM_COUNT, GRADE_PARAM_NAMES, GRADE_PRESETS, GRADE_PRESET_ORDER, createGradeRecord, gradeRecord } from '../packages/world-geom/src/records/grade.js';
@@ -421,6 +422,67 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
       const g = t.frame();
       expect([g.state, g.bound]).toEqual(['ready', t.plain]);
       expect(t.fake.log.filter((c) => c.name === 'shaderSource').length).toBe(before);
+    });
+    type Live = { programs: ProgramSet; swaySet: ProgramSet | null; gradeApply(on: boolean): void; swayProgramsReady(fade: boolean): boolean };
+    const live = (extra: Record<string, unknown> = {}) => {
+      const r = rig({}, { canvasSamples: 4, extensions: ['EXT_color_buffer_float', 'KHR_parallel_shader_compile'], ...extra });
+      const priv = r.a as unknown as Live;
+      const setParams = (v: ArrayLike<number> | null): void => { (r.a.post as { gradeParams: ArrayLike<number> | null }).gradeParams = v; };
+      const frame = (): { state: string; bound: unknown } => { const state = r.a.gradeInlineState(); priv.gradeApply(state === 'ready'); return { state, bound: priv.programs.programs.get('mesh')!.handle }; };
+      return { r, priv, setParams, frame };
+    };
+    it('after restoreContext with the effect on, the plain twin grades until every set reports vividLinked, then the vivid twin binds', () => {
+      const t = live();
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) t.frame();
+      const n = t.priv.programs.programs.twins.size;
+      expect(n).toBeGreaterThan(0);
+      expect(t.priv.programs.programs.get('mesh')!.handle).toBe(t.priv.programs.programs.vividTwins.get('mesh')!.handle);
+      t.r.a.restoreContext(); t.r.a.finishPrograms();
+      // links resolve for the first n queries of each poll only: the plain twins finish, the vivid ones are still running
+      let q = 0; t.r.fake.setOptions({ completion: () => ++q <= n });
+      for (let i = 0; i < 3; i++) {
+        q = 0;
+        const f = t.frame();
+        expect(f.state).toBe('ready');
+        expect(f.bound).toBe(t.priv.programs.programs.twins.get('mesh')!.handle);
+        expect(t.priv.programs.programs.useVivid).toBe(false);
+      }
+      t.r.fake.setOptions({ completion: () => true });
+      const f = t.frame();
+      expect([f.state, f.bound]).toEqual(['ready', t.priv.programs.programs.vividTwins.get('mesh')!.handle]);
+    });
+    it('a vivid failure latched before restoreContext is cleared by it: the vivid twins are tried again on the new context', () => {
+      const warn = console.warn; const warns: string[] = []; console.warn = (m: unknown) => { warns.push(String(m)); };
+      try {
+        const t = live({ failLinkContaining: 'acGradeVivid' });
+        t.setParams(GRADE_PRESETS.vivid);
+        for (let i = 0; i < 6; i++) t.frame();
+        expect(warns.filter((m) => m.includes('vivid colour grade programs failed')).length).toBe(1);
+        expect(t.priv.programs.programs.useVivid).toBe(false);
+        t.r.fake.setOptions({ failLinkContaining: 'no-such-text' });
+        t.r.a.restoreContext(); t.r.a.finishPrograms();
+        let f = t.frame();
+        for (let i = 0; i < 4; i++) f = t.frame();
+        expect([f.state, f.bound]).toEqual(['ready', t.priv.programs.programs.vividTwins.get('mesh')!.handle]);
+        expect(warns.filter((m) => m.includes('vivid colour grade programs failed')).length).toBe(1);
+      } finally { console.warn = warn; }
+    });
+    it('a sway set made after the vivid grade went active is held back until its own vivid twins link, then joins them (no set draws plain beside vivid ones)', () => {
+      const t = live();
+      t.setParams(GRADE_PRESETS.vivid);
+      for (let i = 0; i < 4; i++) t.frame();
+      expect(t.priv.programs.programs.useVivid).toBe(true);
+      t.r.fake.setOptions({ completion: () => false });
+      expect(t.priv.swayProgramsReady(false)).toBe(false); // the sway set is made, every link running
+      for (let i = 0; i < 3; i++) { t.frame(); expect(t.priv.swayProgramsReady(false)).toBe(false); }
+      t.r.fake.setOptions({ completion: () => true });
+      let guard = 0;
+      while (!t.priv.swayProgramsReady(false) && guard++ < 6) t.frame();
+      const sway = t.priv.swaySet!;
+      expect(sway.programs.useVivid).toBe(true);
+      expect(sway.programs.get('meshSway')!.handle).toBe(sway.programs.vividTwins.get('meshSway')!.handle);
+      expect(t.priv.programs.programs.useVivid).toBe(true);
     });
     it('the pipeline table is rebuilt over the vivid twin when it binds and over the plain twin when it goes off (the table holds program handles)', () => {
       const t = make();
