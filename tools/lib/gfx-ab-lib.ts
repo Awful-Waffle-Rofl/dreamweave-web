@@ -310,7 +310,8 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
-    return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
+    // A key that only acts on top of another carries it (vividGrade rides on grade; the cost tool's ARM_COMPANIONS says the same).
+    return { preset: 'high', effects: { ...NO_EFFECTS, ...(e === 'vividGrade' ? { grade: true } : {}), [e]: true }, debug: {} };
   }
   throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:high-shed or classic@end)`);
 }

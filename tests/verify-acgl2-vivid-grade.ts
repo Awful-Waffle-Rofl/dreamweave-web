@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FRAME_OFFSET, FRAME_FLOATS, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
-import { GLSL_GRADE_CORE, GLSL_GRADE_VIVID, GRADE_PARAM_COUNT as ACGL_COUNT, GRADE_PARAM_DEFAULTS } from '../packages/acgl2/src/shaders/gradeMath.js';
+import { GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID, GRADE_PARAM_COUNT as ACGL_COUNT, GRADE_PARAM_DEFAULTS } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
 import { gradeTwinFragment } from '../packages/acgl2/src/shaders/gradeInline.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
@@ -201,13 +201,27 @@ describe('the stage path and the inline path draw the same pixel', () => {
     expect([...inl.pa, ...inl.pb]).toEqual(Array.from(new Float32Array(p)));
     for (const { s, fc } of PIXELS) expect(shippedVivid(s, fc, SIZE, inl.pa, inl.pb)).toEqual(shippedVivid(s, fc, SIZE, stg.pa, stg.pb));
   });
-  it('both programs call acGradeVivid when their flag is up and acGradeCore (the old call) otherwise', () => {
-    expect(GRADE_FRAGMENT).toContain('if ( u_vivA.w > 0.5 ) c = acGradeVivid(');
-    expect(GRADE_FRAGMENT).toContain('else c = acGradeCore(');
-    const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((s) => s.name === 'land')!;
+  it('the dispatch both programs share, EXECUTED: flag 0 gives the old grade, flag 1 the vivid grade, on every sample pixel', () => {
+    const select = glslFunction(GLSL_GRADE_SELECT, {
+      fns: { acGradeVivid: (c, fc, size, pa, pb) => shippedVivid(c, fc, size, pa, pb), acGradeCore: (c, fc, size, e, sat) => oldGrade(c as V3, fc as [number, number], size as [number, number], e as number, sat as number) },
+    });
+    const p = GRADE_PRESETS.golden;
+    const ga1 = [p[0], p[1], p[2], 1], gb = [p[3], p[4], p[5], 0], ga0 = [p[0], p[1], p[2], 0];
+    for (const { s, fc } of PIXELS) {
+      expect(select(s, fc, SIZE, ga0, gb, [1.0, 1.15]), `flag 0 ${s}`).toEqual(oldGrade(s, fc, SIZE, 1.0, 1.15));
+      expect(select(s, fc, SIZE, ga1, gb, [1.0, 1.15]), `flag 1 ${s}`).toEqual(runVivid(s, fc, SIZE, p));
+      expect(select(s, fc, SIZE, [0, 0, 0, 0], [0, 0, 0, 0], [1.0, 1.15]), `all-zero Frame slots ${s}`).toEqual(oldGrade(s, fc, SIZE, 1.0, 1.15)); // what a frame with the effect off hands the twin
+    }
+    // control: the two branches differ, so the equalities above could not both hold for a dispatch that ignored the flag
+    expect(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga1, gb, [1.0, 1.15])).not.toEqual(select(PIXELS[3].s, PIXELS[3].fc, SIZE, ga0, gb, [1.0, 1.15]));
+  });
+  it('both programs route through that dispatch with their own uniforms: the stage u_vivA/u_vivB/u_grade, the twins u_gradeA/u_gradeB and the plain 1.0, 1.15', () => {
+    expect(GRADE_FRAGMENT).toContain(GLSL_GRADE_SELECT);
+    expect(GRADE_FRAGMENT).toContain('acGradeSelect( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_vivA, u_vivB, u_grade )');
+    const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
     const twin = gradeTwinFragment(land.fragment);
-    expect(twin).toContain('u_gradeA.w > 0.5 && u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeVivid(');
-    expect(twin).toContain('else if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, 1.0, 1.15 )');
+    expect(twin).toContain(GLSL_GRADE_SELECT);
+    expect(twin).toContain('acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) )');
   });
   it('the stage uploads on change only; turning the vivid grade off sends zeros once; a context loss re-sends', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: [] });

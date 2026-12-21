@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { GLSL_GRADE_CORE, GLSL_GRADE_VIVID } from '../packages/acgl2/src/shaders/gradeMath.js';
+import { GLSL_GRADE_CORE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
 import { Acgl2, PostChain, ProgramSet, type PostStage } from '../packages/acgl2/src/index.js';
 import { PIPE_LAND, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
@@ -52,10 +52,14 @@ describe('the twins', () => {
     for (const s of graded) {
       const t = gradeTwinFragment(s.fragment);
       expect(t, s.name).toContain('void acBaseMain()');
-      expect(t, s.name).toContain('acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw,');
+      expect(t, s.name).toContain('acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw,');
       expect(t, s.name).toContain('u_fogParams.z > 0.5');
       // The exact transform: the original source with only its main renamed, then the shared core and the wrapper main (graded only where the Frame block carries a picture size).
-      expect(t, s.name).toBe(`${s.fragment.replace('void main()', 'void acBaseMain()')}\n${GLSL_GRADE_CORE}${GLSL_GRADE_VIVID}void main() {\n  acBaseMain();\n  if ( u_gradeA.w > 0.5 && u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeVivid( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA.xyz, u_gradeB.xyz );\n  else if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, 1.0, 1.15 );\n}\n`);
+      expect(t, s.name).toBe(`${s.fragment.replace('void main()', 'void acBaseMain()')}\n${GLSL_GRADE_CORE}${GLSL_GRADE_VIVID}${GLSL_GRADE_SELECT}void main() {
+  acBaseMain();
+  if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) );
+}
+`);
       expect(s.fragment, `${s.name} declares what the wrapper reads`).toContain('u_detailTiling');
       expect(s.fragment, `${s.name} declares o_color`).toContain('o_color');
     }
@@ -200,7 +204,7 @@ describe('F1: a pass that has no picture size is never graded (viewports and sky
     for (const s of allSources().filter((x) => hasGradeTwin(x.name))) {
       const t = gradeTwinFragment(s.fragment);
       expect(t, s.name).toContain('u_detailTiling.z >= 1.0');
-      expect(t, s.name).toMatch(/if \( u_fogParams\.z > 0\.5 && u_detailTiling\.z >= 1\.0 \) o_color\.rgb = acGradeCore/);
+      expect(t, s.name).toMatch(/if \( u_fogParams\.z > 0\.5 && u_detailTiling\.z >= 1\.0 \) o_color\.rgb = acGradeSelect/);
     }
   });
   it('a viewport or probe-face frame input (its own Frame block, sRGB, no inline grade) packs a size of 0, which the guard refuses; only the main picture packs one', () => {

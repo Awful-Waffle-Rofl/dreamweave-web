@@ -19,6 +19,7 @@
  *   --pixel-threshold 16      pixels: a pixel differs when its largest channel delta (of 255) exceeds this; per view the share over it, their box and a gallery (index.html, parent/candidate/diff PNGs) are written
  *   --max-share F             pixels, same renderer on both sides: a trusted view with a larger share than F fails (exit 4, checked before untrusted views, which give 3). No default: the default share gate is OFF until the sky is pinned (C4 owns that), so without this flag the pixel step is report-only (gallery and shares). A cross-renderer pair is gallery only and ignores it
  *   --repeat-share 0.0005     pixels: the determinism control (two renders of one frozen state) may differ over the threshold in at most this share of the frame, or the view is untrusted
+ *   --page-prep vivid-off,stage   pixels: named page preparations run in every page (PAGE_PREPS in lib/acgl2-verify-run.ts): `vivid-off` forces the W1 vividGrade key off, `stage` forces the post chain so the grade is a stage
  *   --time-of-day 0.9533      pixels: pin this time of day (0..1) instead of noon (0.5); --day-group <name|index> pins the sky's day group (default Sunny). A night look compares the Veil and clear nights; --absolute-day N pins the game day (the night number clear nights hash) in both builds; the calibrated share does not apply to a pinned look
  *   --probe-parent|--probe-candidate gradient|objects|veil|veilonly|veildump|skystate|skyemitters   pixels, a debugging aid: that build's page reports the named sky layer hidden (SKY_PROBES in lib/acgl2-verify-run.ts), for a with-and-without night view
  *   --pin-clock               pixels: pin the frozen clock and Date.now to constants instead of the page reading at the capture (the noise probe says whether that helps), and hide the sky particles on BOTH
@@ -46,6 +47,7 @@ import type { Host } from './lib/acgl2-verify-lib.ts';
 
 export interface VerifyArgs {
   look: WorldLook | null;
+  pagePrep: string[];
   probes: Partial<Record<Build, string>>;
   mode: 'perf' | 'pixels' | 'both' | 'noise'; parentDriver: Driver; candidateDriver: Driver; pixelThreshold: number; keepThreeSkyEmitters: boolean; maxShare: number | null; maxShareSource: 'explicit' | 'calibrated' | 'none'; maxShareNote: string | null; pinClock: boolean; repeatShare: number; gapS: number; settleS: number; scenario: string; scenarios: string[]; reps: number; chunk: number; warm: number; rounds: number; time: 'frozen' | 'live';
   toleranceMs: Partial<Record<Column, number>>; views: number; sweepDeg: number; holdMs: number; budgetMin: number; label: string; runsDir: string;
@@ -71,7 +73,7 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
   for (const c of ['cpu', 'total', 'gpu'] as const) if (argv.includes(`--tolerance-${c}-ms`)) toleranceMs[c] = num(`tolerance-${c}-ms`, tol, 0);
   const label = get('label', `verify-${scenario}`);
   if (!/^[A-Za-z0-9._-]+$/.test(label)) throw new Error('--label may hold letters, digits, dot, underscore and hyphen only');
-  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), keepThreeSkyEmitters = argv.includes('--keep-three-sky-emitters'), probeParent = get('probe-parent', ''), probeCandidate = get('probe-candidate', ''), look = parseWorldLook(get('time-of-day', ''), get('day-group', ''), get('absolute-day', '')), settleS = num('settle-s', 30, 0);
+  const pixelThreshold = num('pixel-threshold', DEFAULT_PIXEL_THRESHOLD, 0), pinClock = argv.includes('--pin-clock'), keepThreeSkyEmitters = argv.includes('--keep-three-sky-emitters'), probeParent = get('probe-parent', ''), probeCandidate = get('probe-candidate', ''), look = parseWorldLook(get('time-of-day', ''), get('day-group', ''), get('absolute-day', '')), settleS = num('settle-s', 30, 0), pagePrep = get('page-prep', '').split(',').map((s) => s.trim()).filter(Boolean);
   for (const p of [probeParent, probeCandidate]) if (p !== '' && !Object.hasOwn(SKY_PROBES, p)) throw new Error(`unknown sky probe ${p} (${Object.keys(SKY_PROBES).join(', ')})`);
   const scenarios = get('scenarios', scenario).split(',').map((s) => s.trim()).filter(Boolean);
   // Same renderer on both sides: the explicit share, else the calibrated one but ONLY inside the conditions it was measured under (CALIBRATION_SCOPE). Different renderers: no share gate, the gallery is for a
@@ -86,7 +88,7 @@ export function parseVerifyArgs(argv: readonly string[], opts: { defaultShareGat
     else maxShareNote = `the calibrated share does not apply (${out.join('; ')}): gallery only unless --max-share is given`;
   }
   return {
-    mode, parentDriver, candidateDriver, pixelThreshold, maxShare, maxShareSource, maxShareNote, pinClock, keepThreeSkyEmitters, look, probes: { ...(probeParent ? { parent: probeParent } : {}), ...(probeCandidate ? { candidate: probeCandidate } : {}) }, repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS, scenario, scenarios, reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
+    mode, pagePrep, parentDriver, candidateDriver, pixelThreshold, maxShare, maxShareSource, maxShareNote, pinClock, keepThreeSkyEmitters, look, probes: { ...(probeParent ? { parent: probeParent } : {}), ...(probeCandidate ? { candidate: probeCandidate } : {}) }, repeatShare: num('repeat-share', 0.0005, 0), gapS: num('gap-s', 5, 0), settleS, scenario, scenarios, reps: num('reps', DEFAULT_REPS, 2), chunk: num('chunk', 100, 1), warm: num('warm', 20, 0), rounds, time,
     toleranceMs, views: num('views', 6, 1), sweepDeg: num('sweep-deg', 360, 0), holdMs: num('hold-ms', 2500, 0), budgetMin: num('budget-min', 50, 1), label, runsDir: resolve(get('runs-dir', 'runs-acgl2')),
   };
 }
@@ -172,7 +174,7 @@ async function main(): Promise<number> {
       }
       if ((args.mode === 'pixels' || args.mode === 'both') && Date.now() - startedAt < budgetMs) {
         const byName = new Map(pixelScenarios.map((s) => [s.name, s] as const));
-        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, drivers, look: args.look ?? undefined, probes: args.probes, keepThreeSkyEmitters: args.keepThreeSkyEmitters, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
+        const res = await runPixels((build, scene) => openBuild(byName.get(scene)!, build, 'A'), { pagePrep: args.pagePrep, settleMs: args.settleS * 1000, preloadMs: 2000, pixelThreshold: args.pixelThreshold, repeatThreshold: args.pixelThreshold, drivers, look: args.look ?? undefined, probes: args.probes, keepThreeSkyEmitters: args.keepThreeSkyEmitters, clockMs: args.pinClock ? NOISE_PIN_CLOCK_MS : undefined, dateMs: args.pinClock ? NOISE_PIN_DATE_MS : undefined, scenes: args.scenarios, views: args.views, warm: args.warm, holdMs: args.holdMs, sweepRad: (args.sweepDeg * Math.PI) / 180, maxDifferingPixels: 0 }, log);
         // The per-pixel channel-delta threshold replaces byte equality: share of pixels over it, their box, a gallery of every view.
         const thr = args.pixelThreshold;
         const views: GalleryView[] = [], images = new Map<string, { ref: Uint8Array; cand: Uint8Array; w: number; h: number }>();

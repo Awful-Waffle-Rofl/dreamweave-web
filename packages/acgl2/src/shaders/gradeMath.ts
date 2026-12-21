@@ -71,3 +71,14 @@ export const GLSL_GRADE_VIVID = `vec3 acGradeVivid( vec3 s0, vec2 fc, vec2 size,
   return mix( c5, min( s0, vec3( 1.0 ) ), wSrc );
 }
 `;
+
+/**
+ * GLSL: `acGradeSelect(colour, fragCoord, size, ga, gb, es)`: the ONE place the vivid flag chooses the grade, shared by the stage's main and the twins' main. `ga`/`gb` are the Frame block's
+ * u_gradeA / u_gradeB (or the stage's u_vivA / u_vivB): `ga.w` above 0.5 = the vivid grade, else the plain `acGradeCore` with `es` = (exposure, saturation). Straight-line with early returns so a
+ * test can execute it with the flag at 0 and at 1.
+ */
+export const GLSL_GRADE_SELECT = `vec3 acGradeSelect( vec3 c, vec2 fc, vec2 size, vec4 ga, vec4 gb, vec2 es ) {
+  if ( ga.w > 0.5 ) return acGradeVivid( c, fc, size, ga.xyz, gb.xyz );
+  return acGradeCore( c, fc, size, es.x, es.y );
+}
+`;
