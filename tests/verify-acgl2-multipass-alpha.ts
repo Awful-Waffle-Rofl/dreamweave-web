@@ -285,22 +285,31 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     }
   });
 
-  it('a faded part\'s clip row draws with the alpha pipeline, so it is in no run and is not redrawn: the redraws are exactly the clip records of the part that is not faded', () => {
+  it('a faded part\'s clip row draws with the alpha pipeline, so it is in no run and is not redrawn, and the touching clip records share one run', () => {
     const r = worldRig({});
     const s0 = r.w.addBlock(blockId(0, 0));
     const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 2 })]);
-    const m1 = matrix(96, 2, 96), m2 = matrix(100, 2, 96);
-    r.w.addPart(s0, chain, m1, m1[12], m1[13], m1[14]);
-    r.w.addPart(s0, chain, m2, m2[12], m2[13], m2[14], PART_FADED);
+    const at = (x: number, fl = 0): void => { const m = matrix(x, 2, 96); r.w.addPart(s0, chain, m, m[12], m[13], m[14], fl); };
+    at(96); at(98, PART_FADED); at(100); at(102); // clip, faded (alpha pipeline), clip, clip: two runs, the second two records long
     r.a.beginFrame({ ...frame([96, 30, -250]), multiPassAlpha: true });
     const from = r.fake.log.length;
     r.a.drawOpaque(TARGET);
     const st = drawStates(r.fake.since(from), r.fake.gl);
-    let clips = 0, alphaOfFaded = 0;
-    for (let k = 0; k < r.w.opaqueCount; k++) { const pl = r.w.opaqueList[k * REC_INTS]; if (pl === PIPE_MESH_CLIP) clips++; else if (pl !== PIPE_MESH_OPAQUE) alphaOfFaded++; }
-    expect(clips).toBe(1);
-    expect(alphaOfFaded).toBeGreaterThan(0); // control: the faded part's clip row IS in the list, with a non-clip pipeline, so the count below could have been wrong
-    expect(st.filter((s) => !s.colorWrite).length).toBe(clips);
+    const w = r.w;
+    let clips = 0, other = 0;
+    for (let k = 0; k < w.opaqueCount; k++) { const pl = w.opaqueList[k * REC_INTS]; if (pl === PIPE_MESH_CLIP) clips++; else if (pl !== PIPE_MESH_OPAQUE) other++; }
+    expect(clips).toBe(3);
+    expect(other).toBe(1); // control: the faded part's clip row IS in the list, on a non-clip pipeline
+    const want: number[] = []; // the maximal stretches of clip records, scanned from the list itself
+    for (let k = 0; k < w.opaqueCount; k++) {
+      if (w.opaqueList[k * REC_INTS] !== PIPE_MESH_CLIP) continue;
+      if (want.length > 0 && want[want.length - 1] === k) want[want.length - 1] = k + 1; else want.push(k, k + 1);
+    }
+    expect(want.length).toBe(2); // control: the three plain clip records touch, so they are ONE stretch of three; the faded row is not part of it
+    expect(want[1] - want[0]).toBe(3);
+    expect(Array.from(w.clipRanges.slice(0, 2 * w.clipRangeCount))).toEqual(want);
+    expect(st.filter((x) => !x.colorWrite).length).toBe(clips); // one depth-only redraw per clip record
+    expect(st.length).toBe(w.opaqueCount + clips); // and nothing else is drawn twice (the faded row is not redrawn in colour)
   });
 
   it('a throw inside the depth pass puts the blended table back and leaves the colour mask on (the pass cleans up in a finally)', () => {
