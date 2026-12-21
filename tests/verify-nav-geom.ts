@@ -10,7 +10,6 @@ import { BODY_RADIUS_M } from '../packages/renderer/src/agent/portalAvoid.ts';
 import { DEFAULT_CLEARANCE_M, MIN_CLEARANCE_M, buildNavGeom, doorwayId, geoRoute, type DoorState, type V3 } from '../packages/renderer/src/agent/navGeom.ts';
 
 const LB = 0x05050000;
-const inBandOn = inBand;
 const wall = (x0: number, y0: number, x1: number, y1: number, zMin = 0, zMax = 4): WallSeg => ({ x0, y0, x1, y1, zMin, zMax });
 const graph = (landblock: number, p: Partial<CellGraph> = {}): CellGraph => ({ landblock, doors: new Map(), complete: true, ...p });
 const v = (x: number, y: number, z = 0): V3 => ({ x, y, z });
@@ -376,12 +375,12 @@ describe('the obstacle set', () => {
     // Over a body's height: the four floor walls and no foundation.
     const high = floorDropEdges([flat(5)], ground, 0.4);
     expect(high).toHaveLength(4);
-    for (const w of high) { expect(w.zMin).toBeGreaterThan(5); expect(w.refMin).toBeLessThan(5); expect(w.refMin).toBeGreaterThan(4); }
+    for (const w of high) { expect(w.zMin).toBeGreaterThan(5); expect(w.offMin).toBeCloseTo(2.5, 9); }
     // A floor that rises along an edge (a stair's flank over a wall-walk): the edge's lower stretch has a foundation, the stretch over a body's height has none, and the floor wall runs the whole edge.
     const rise: FloorPoly = { pts: [{ x: 10, y: 10, z: 0.8 }, { x: 20, y: 10, z: 5 }, { x: 20, y: 20, z: 5 }, { x: 10, y: 20, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0 };
     const all = floorDropEdges([rise], ground, 0.4);
     // The foundation stands on the edge (y 10), the floor wall one body radius out past it (y 10 - 0.48).
-    const foundations = all.filter((w) => w.y0 === 10 && w.y1 === 10), floorWalls = all.filter((w) => w.refMin !== undefined && Math.abs(w.y0 - (10 - BODY_RADIUS_M)) < 1e-6 && Math.abs(w.y1 - (10 - BODY_RADIUS_M)) < 1e-6);
+    const foundations = all.filter((w) => w.y0 === 10 && w.y1 === 10), floorWalls = all.filter((w) => w.offMin !== undefined && Math.abs(w.y0 - (10 - BODY_RADIUS_M)) < 1e-6 && Math.abs(w.y1 - (10 - BODY_RADIUS_M)) < 1e-6);
     // The rising edge is cut into stretches (a wall's floor rises little along it); the foundations are all in its lower part.
     expect(foundations.length).toBeGreaterThan(1);
     for (const w of foundations) { expect(Math.max(w.x0, w.x1)).toBeLessThan(13); expect(w.zMax).toBeLessThanOrEqual(2.05 + 0.5); }
@@ -417,20 +416,75 @@ describe('the obstacle set', () => {
     });
   }
 
-  // On real terrain the floor walls carry refRel (refMin less the ground at their middle), and a query skips the ones whose floor stands over 2 m above its own reference.
-  it('floor walls over a terrain carry refRel, and a wall-walk still binds the body on it while the ground stays open under it', () => {
-    const zf = 3;
-    const quad = (x0: number, y0: number, x1: number, y1: number): FloorPoly => ({ pts: [{ x: x0, y: y0, z: zf }, { x: x1, y: y0, z: zf }, { x: x1, y: y1, z: zf }, { x: x0, y: y1, z: zf }], n: { x: 0, y: 0, z: 1 }, d: zf });
+  // A floor wall binds by the query's ground offset (the feet over the terrain), one number for the whole walk: on sloping ground the answer does not change from one side of the wall to the other.
+  // Terrace with a hole, the floor flat at `zf` over the terrain at x 100, on a terrain that falls in x by `slope` per metre.
+  const holeTerrace = (slope: number, zf: number) => {
+    const heights: number[] = [];
+    for (let c = 0; c < 9; c++) for (let r = 0; r < 9; r++) heights.push(slope * c * 24);
+    const Z = zf + slope * 100;
+    const quad = (x0: number, y0: number, x1: number, y1: number): FloorPoly => ({ pts: [{ x: x0, y: y0, z: Z }, { x: x1, y: y0, z: Z }, { x: x1, y: y1, z: Z }, { x: x0, y: y1, z: Z }], n: { x: 0, y: 0, z: 1 }, d: Z });
     const polys = [quad(20, 60, 100, 90), quad(20, 110, 100, 140), quad(20, 90, 50, 110), quad(70, 90, 100, 110)];
-    const drops = floorDropEdges(polys, () => 0, 0.4);
-    const geom = buildNavGeom([graph(LB, { terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 }, statics: { walls: [], circles: [], drops } })]);
-    const floorWalls = geom.walls.filter((w) => w.refMin !== undefined);
-    expect(floorWalls.length).toBeGreaterThan(0);
-    for (const w of floorWalls) expect(w.refRel).toBeCloseTo(w.refMin! - 0, 9);
-    const a = v(OX + 30, OY + 100, zf);
-    const r = geoRoute(geom, { start: a, goal: v(OX + 90, OY + 100, zf), now: fakeClock() })!;
-    expect(r.points.length).toBeGreaterThan(1);
-    expect(geoRoute(geom, { start: v(OX + 10, OY + 100, 0), goal: v(OX + 30, OY + 100, 0), now: fakeClock() })!.points).toHaveLength(1);
+    const drops = floorDropEdges(polys, (x) => slope * x, 0.4);
+    return { geom: buildNavGeom([graph(LB, { terrain: { heights, bx: 5, by: 5 }, statics: { walls: [], circles: [], drops } })]), Z };
+  };
+  for (const zf of [1.5, 3]) for (const slope of [0, 0.002, 0.004, 0.01]) {
+    it(`a terrace at ${zf} m over terrain sloping ${slope}: the walk across it goes round the hole, as it did before the floor wall had an offset`, () => {
+      const { geom, Z } = holeTerrace(slope, zf);
+      const a = v(OX + 30, OY + 100, Z);
+      const r = geoRoute(geom, { start: a, goal: v(OX + 90, OY + 100, Z), now: fakeClock() });
+      expect(r).not.toBeNull();
+      expect(r!.points.length).toBeGreaterThan(1);
+      const line = [a, ...r!.points];
+      for (let i = 1; i < line.length; i++) for (let k = 0; k <= 200; k++) {
+        const x = line[i - 1].x + ((line[i].x - line[i - 1].x) * k) / 200 - OX, y = line[i - 1].y + ((line[i].y - line[i - 1].y) * k) / 200 - OY;
+        expect(x > 50 && x < 70 && y > 90 && y < 110, `sample ${x.toFixed(1)}, ${y.toFixed(1)}`).toBe(false);
+      }
+    });
+  }
+  it('a wall-walk (no foundation) leaves the ground open under it on a slope too', () => {
+    const { geom } = holeTerrace(0.01, 3);
+    expect(geoRoute(geom, { start: v(OX + 10, OY + 100, 0.1), goal: v(OX + 30, OY + 100, 0.3), now: fakeClock() })!.points).toHaveLength(1);
+  });
+
+  // Every offset from under the ground to just over the floor is bound by some wall of a floor within the foundation's reach: the foundation to the end of its band, the floor wall from there.
+  for (const Z of [0.8, 1.5]) for (const step of [0.4, 0.6]) {
+    it(`a floor ${Z} m over flat ground (step ${step}): no reference height from -1 to the floor's top is left unbound`, () => {
+      const flat: FloorPoly = { pts: [{ x: 10, y: 10, z: Z }, { x: 20, y: 10, z: Z }, { x: 20, y: 20, z: Z }, { x: 10, y: 20, z: Z }], n: { x: 0, y: 0, z: 1 }, d: Z };
+      const walls = floorDropEdges([flat], () => 0, step);
+      const unbound: number[] = [];
+      for (let ref = -1; ref <= Z + 0.04; ref += 0.01) if (!walls.some((w) => inBand(w, ref) && ref >= (w.offMin ?? -Infinity))) unbound.push(Number(ref.toFixed(2)));
+      expect(unbound).toEqual([]);
+      // And a body on the ground (offset nothing) is bound by the foundation alone.
+      expect(walls.filter((w) => inBand(w, 0) && 0 >= (w.offMin ?? -Infinity)).every((w) => w.offMin === undefined)).toBe(true);
+    });
+  }
+
+  // The nodes of a floor's wall are turns only for a query that the wall binds: the node cache says so per band.
+  it('a floor wall\'s corner nodes are read as unusable for a ground query and usable for one on the floor', () => {
+    const porch: FloorPoly = { pts: [{ x: 20, y: 60, z: 0.8 }, { x: 100, y: 60, z: 0.8 }, { x: 100, y: 90, z: 0.8 }, { x: 20, y: 90, z: 0.8 }], n: { x: 0, y: 0, z: 1 }, d: 0.8 };
+    const build = () => buildNavGeom([graph(LB, { terrain: { heights: new Array(81).fill(0), bx: 0, by: 0 }, statics: { walls: [], circles: [], drops: floorDropEdges([porch], () => 0, 0.4) } })]);
+    const floorNodeStates = (geom: ReturnType<typeof buildNavGeom>): number[] => {
+      const ns = geom.nodeSets.get(DEFAULT_CLEARANCE_M)!;
+      const [ok] = [...geom.nodeOk.values()];
+      return ns.offLo.map((o, i) => (o > -Infinity ? ok[i] : -1)).filter((x) => x >= 0);
+    };
+    const onGround = build();
+    expect(geoRoute(onGround, { start: v(OX + 12, OY + 95, 0), goal: v(OX + 104, OY + 95, 0), now: fakeClock() })).not.toBeNull();
+    const g = floorNodeStates(onGround).filter((x) => x !== 0);
+    expect(g.length).toBeGreaterThan(0);
+    expect(g.every((x) => x === 2)).toBe(true);
+    const onPorch = build();
+    expect(geoRoute(onPorch, { start: v(OX + 25, OY + 65, 0.8), goal: v(OX + 95, OY + 85, 0.8), now: fakeClock() })).not.toBeNull();
+    expect(floorNodeStates(onPorch).some((x) => x === 1)).toBe(true);
+  });
+
+  // The query-level offset gate in the edge test: a wall with an offMin out of reach is not tested at all, one within reach binds.
+  it('a wall whose offMin is over the query\'s ground offset is not in the way, and one within it is', () => {
+    const gate = (offMin: number): CellGraph => graph(LB, { walls: [{ ...wall(60, 60, 60, 132, 0, 4), offMin }] });
+    const ask = (g: CellGraph, z: number) => geoRoute(buildNavGeom([g]), { start: v(OX + 50, OY + 96, z), goal: v(OX + 70, OY + 96, z), now: fakeClock() })!;
+    expect(ask(gate(1.75), 0.5).points).toHaveLength(1);
+    expect(ask(gate(1.75), 1.75).points.length).toBeGreaterThan(1);
+    expect(ask(gate(2), 1.75).points).toHaveLength(1);
   });
 
   // The wall past a floor's edge is for a body standing on that floor: a body on the ground beside a low porch is kept off the porch by its foundation alone.
@@ -453,18 +507,20 @@ describe('the obstacle set', () => {
     });
   });
 
-  /** A centre this near the lower floor's span is held by it as much as by the terrace: the body's radius (0.48) reaches well onto it. */
-  const SEAM_NEAR_M = 0.3;
-  // The pulled-back ends of a floor wall at a seam (where the floor edge meets a floor a step lower) leave no gap a body on the terrace could be centred past the edge through.
-  for (const step of [0.4, 0.6]) for (const r of [BODY_RADIUS_M + DEFAULT_CLEARANCE_M, BODY_RADIUS_M + MIN_CLEARANCE_M]) {
-    it(`seam ends: no centre of radius ${r.toFixed(2)} stands past a terrace's edge beside a lower floor (step ${step})`, () => {
+  // The pulled-back ends of a floor wall at a seam (where the floor edge meets a floor a step lower) leave no gap a body on the terrace could be centred past the edge through,
+  // except what the end cap's geometry leaves: the wall stands one body radius out and ends one radius short of the seam, so a centre of radius r can stand past the edge by
+  // B - sqrt(r^2 - B^2) (B the body radius) right at the seam, falling to nothing that far from it. That is the allowance, and 0 where r is wide enough to close it.
+  for (const r of [BODY_RADIUS_M + DEFAULT_CLEARANCE_M, BODY_RADIUS_M + MIN_CLEARANCE_M]) {
+    it(`seam ends: no centre of radius ${r.toFixed(2)} stands past a terrace's edge beside a lower floor, but the end cap's own reach`, () => {
+      const allowance = Math.max(0, BODY_RADIUS_M - Math.sqrt(Math.max(0, r * r - BODY_RADIUS_M * BODY_RADIUS_M)));
+      const SAMPLE_M = 0.05, near = allowance + SAMPLE_M;
       const terrace: FloorPoly = { pts: [{ x: 0, y: 0, z: 1.5 }, { x: 20, y: 0, z: 1.5 }, { x: 20, y: 20, z: 1.5 }, { x: 0, y: 20, z: 1.5 }], n: { x: 0, y: 0, z: 1 }, d: 1.5 };
       const lower: FloorPoly = { pts: [{ x: 20, y: 8, z: 1.2 }, { x: 30, y: 8, z: 1.2 }, { x: 30, y: 12, z: 1.2 }, { x: 20, y: 12, z: 1.2 }], n: { x: 0, y: 0, z: 1 }, d: 1.2 };
-      const walls = floorDropEdges([terrace, lower], () => 0, step).filter((w) => w.refMin !== undefined && inBandOn(w, 1.5));
+      const walls = floorDropEdges([terrace, lower], () => 0, 0.4).filter((w) => w.offMin !== undefined && 1.5 >= w.offMin && inBand(w, 1.5));
       expect(walls.length).toBeGreaterThan(0);
       // Overhang: how far past the edge (x 20) a centre of this radius can stand clear of every wall that binds a body on the terrace, by how far it stands from the lower floor's span (y 8..12, the seam).
       let free = 0, farDeepest = -Infinity, nearDeepest = -Infinity, at = '';
-      for (let y = 0; y <= 20; y += 0.05) {
+      for (let y = 0; y <= 20; y += SAMPLE_M) {
         // The lower floor's own span (its boundary lines included: a centre there is over it, and supported).
         if (y > 8 - 1e-9 && y < 12 + 1e-9) continue;
         const seamDist = Math.min(Math.abs(y - 8), Math.abs(y - 12));
@@ -472,13 +528,13 @@ describe('the obstacle set', () => {
           const x = 20 + d;
           if (walls.some((w) => toSeg(x, y, w.x0, w.y0, w.x1, w.y1) < r - 1e-6)) continue;
           free++;
-          if (seamDist > SEAM_NEAR_M) { if (d > farDeepest) { farDeepest = d; at = `y ${y.toFixed(2)}`; } } else nearDeepest = Math.max(nearDeepest, d);
+          if (seamDist > near) { if (d > farDeepest) { farDeepest = d; at = `y ${y.toFixed(2)}`; } } else nearDeepest = Math.max(nearDeepest, d);
         }
       }
-      // Free space exists inside the terrace (so the sampling is not vacuous); none of it is past the edge but within 0.3 m of the seam, and there the end cap leaves under 0.2 m.
+      // Free space exists inside the terrace (so the sampling is not vacuous); none of it is past the edge but within the end cap's reach of the seam, and there it is the allowance.
       expect(free).toBeGreaterThan(1000);
       expect(farDeepest, at).toBeLessThanOrEqual(1e-6);
-      expect(nearDeepest).toBeLessThanOrEqual(0.2);
+      expect(nearDeepest).toBeLessThanOrEqual(allowance + 0.01);
     });
   }
 
@@ -611,6 +667,19 @@ describe('avoid disks', () => {
     const detour = geoRoute(geom2, { ...zq, avoid: [mid], now: fakeClock() });
     expect(detour === null || detour.points.length !== clean.points.length || detour.points.some((p, i) => p.x !== clean.points[i].x || p.y !== clean.points[i].y)).toBe(true);
     expect(geoRoute(geom2, { ...zq, now: fakeClock() })!.points).toEqual(clean.points);
+  });
+
+  it('a geometry already warmed by queries answers an avoid query as a fresh one does (the node reads near a disk are made again)', () => {
+    const warm = buildNavGeom([graph(LB, { walls })]);
+    expect(geoRoute(warm, { ...q, now: fakeClock() })).not.toBeNull();
+    expect(geoRoute(warm, { start: v(OX + 60, OY + 90), goal: v(OX + 60, OY + 112), now: fakeClock() })).not.toBeNull();
+    for (const avoid of [[{ x: OX + 60, y: OY + 96, r: 3 }], [{ x: OX + 60, y: OY + 92, r: 3 }], [{ x: OX + 60, y: OY + 96, r: 1.5 }]]) {
+      const cold = buildNavGeom([graph(LB, { walls })]);
+      for (const start of [v(OX + 60, OY + 80), v(OX + 60, OY + 92)]) {
+        const a = geoRoute(warm, { start, goal: q.goal, avoid, now: fakeClock() }), b = geoRoute(cold, { start, goal: q.goal, avoid, now: fakeClock() });
+        expect(a?.points ?? null).toEqual(b?.points ?? null);
+      }
+    }
   });
 
   it('a disk standing on the start does not seal it: the walker re-plans from the spot it was refused at', () => {
