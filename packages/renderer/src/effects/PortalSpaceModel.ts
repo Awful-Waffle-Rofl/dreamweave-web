@@ -261,10 +261,13 @@ export class TeleportAnimation {
    * TELEPORT_ANIM_CONTINUE_FLOOR_TIME after the later of end() and the pass
    * that showed the tunnel.
    *
-   * `retailContinue` (a logoff): retail's CONTINUE exactly - at least
-   * TELEPORT_ANIM_MIN_CONTINUE_TIME, then the loop's 1.1-1.3 s-from-the-end
-   * window (`animFrame`, the tunnel loop's frame) or TELEPORT_ANIM_MAX_CONTINUE_TIME.
-   * `holdContinue` is ignored there (a logoff has no world to warm).
+   * `retailContinue` (a logoff, or an arrival with `?portalfastexit=0`): retail's
+   * CONTINUE timing - at least TELEPORT_ANIM_MIN_CONTINUE_TIME, then the loop's
+   * 1.1-1.3 s-from-the-end window (`animFrame`, the tunnel loop's frame) or
+   * TELEPORT_ANIM_MAX_CONTINUE_TIME. `holdContinue` still wins there, exactly as in
+   * origin/main (CONTINUE stays until the hold drops, 30 s at most, and then the
+   * retail rule applies): the kill switch must not bring back the first-world-draw
+   * stall. A logoff never holds (GameUI passes false for it), so its path is unchanged.
    *
    * Two browser-UX exceptions to retail (listed in CLAUDE.md), both for arrivals. The hold: retail had
    * no shader links to wait for, and without it the fade-out's first world draw
@@ -307,13 +310,15 @@ export class TeleportAnimation {
     if (this.state === S.TunnelContinue) {
       const elapsed = now - this.transitionStart;
       let release: boolean;
-      if (retailContinue) {
+      if (holdContinue) {
+        // The hold wins on both branches, as origin/main's did: an arrival with `?portalfastexit=0` keeps the first-world-draw stall guard.
+        // (A logoff never holds: GameUI passes holdContinue false for it.)
+        release = elapsed >= TELEPORT_ANIM_WARM_HOLD_MAX_TIME;
+      } else if (retailContinue) {
         const remaining = (TELEPORT_ANIM_FRAMES - animFrame) / TELEPORT_ANIM_FPS;
         release = elapsed >= TELEPORT_ANIM_MIN_CONTINUE_TIME
           && (elapsed >= TELEPORT_ANIM_MAX_CONTINUE_TIME
             || (TELEPORT_ANIM_FADE_TIME + 0.1 < remaining && remaining < TELEPORT_ANIM_FADE_TIME + 0.3));
-      } else if (holdContinue) {
-        release = elapsed >= TELEPORT_ANIM_WARM_HOLD_MAX_TIME;
       } else {
         // 1e-9: `now - from` of two nearby seconds values can read a hair under the floor (5.3 - 5 = 0.2999999999999998).
         release = now - Math.max(this.transitionStart, this.tunnelShownAt) >= TELEPORT_ANIM_CONTINUE_FLOOR_TIME - 1e-9;

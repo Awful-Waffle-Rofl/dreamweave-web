@@ -125,7 +125,8 @@ export const doorwayPlanesOn: () => boolean = () => doorwayPlanesOverride ?? doo
 /**
  * `?portalfastexit=`: an ARRIVAL's portal-space exit leaves TunnelContinue as soon as the destination is ready instead of after retail's 2-5 s of padding
  * (effects/PortalSpaceModel.ts, PR #853). On in EVERY edition (the default is true whatever isDreamWeave() says, unlike the switches above); `=0` is the
- * kill switch and the A/B tools' retail arm, honoured on every build like the other off values. A logoff never reads it: it keeps retail's timing.
+ * kill switch and the A/B tools' retail arm (retail's CONTINUE timing, with the warm/ring hold still honoured as on origin/main), honoured on every build
+ * like the other off values. A logoff never reads it: it keeps retail's timing.
  */
 export const PORTAL_FAST_EXIT_DEFAULT = true;
 

@@ -169,7 +169,7 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     expect(a.update(5 + TELEPORT_ANIM_CONTINUE_FLOOR_TIME, 0, false).state).toBe(TeleportAnimState.TunnelFadeOut);
   });
 
-  it('a logoff keeps retail\'s CONTINUE: at least 2 s, then the loop window or the 5 s cap (retailContinue), and the hold is ignored', () => {
+  it('retailContinue (a logoff, or an arrival with ?portalfastexit=0): at least 2 s, then the loop window or the 5 s cap', () => {
     const mk = (): TeleportAnimation => {
       const a = new TeleportAnimation(() => 0.5);
       a.begin(TeleportAnimState.Tunnel, 0);
@@ -186,10 +186,28 @@ describe('TeleportAnimation — gmSmartBoxUI::UseTime', () => {
     const b = mk();
     expect(b.update(5.9, 0, false, true).state).toBe(TeleportAnimState.TunnelContinue); // 4.9 s in, 3 s left
     expect(b.update(6.0, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut); // the 5 s cap
-    // The hold flag changes nothing on a logoff.
+  });
+
+  it('retailContinue does NOT drop the warm hold (as origin/main did for an arrival): held CONTINUE stays up past the 5 s cap and the loop window, to the 30 s hold cap', () => {
+    const mk = (): TeleportAnimation => {
+      const a = new TeleportAnimation(() => 0.5);
+      a.begin(TeleportAnimState.Tunnel, 0);
+      a.update(0, 0, false, true);
+      a.end(1);
+      return a;
+    };
+    const a = mk();
+    for (const t of [2.0, 3.0, 6.0, 12.0, 30.9]) expect(a.update(t, 72, true, true).state).toBe(TeleportAnimState.TunnelContinue); // 72: a frame inside retail's window
+    expect(a.update(31.0, 72, true, true).state).toBe(TeleportAnimState.TunnelFadeOut); // 30 s after end(1): the backstop
+    // The hold dropping at 6 s hands over to retail's rule: past the 5 s cap, so it leaves at once.
+    const b = mk();
+    expect(b.update(6.0, 0, true, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(b.update(6.1, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut);
+    // The hold dropping at 2.5 s with the loop outside its window: retail's rule still waits for the 5 s cap.
     const c = mk();
-    expect(c.update(2.0, 0, true, true).state).toBe(TeleportAnimState.TunnelContinue);
-    expect(c.update(6.0, 0, true, true).state).toBe(TeleportAnimState.TunnelFadeOut);
+    expect(c.update(2.5, 0, true, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(c.update(2.6, 0, false, true).state).toBe(TeleportAnimState.TunnelContinue);
+    expect(c.update(6.0, 0, false, true).state).toBe(TeleportAnimState.TunnelFadeOut);
   });
 
   it('begin() during CONTINUE (a back-to-back teleport) goes back into the tunnel; the next end() starts a fresh CONTINUE with its own floor', () => {
@@ -519,6 +537,29 @@ describe('GameUI drives it (happy-dom)', () => {
       ui.teleportTick(t0 + 6.0); // the 5 s cap
       expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
     } finally {
+      ui.portalFastExitOverride = null;
+      ui.hidePortalSpace();
+    }
+  });
+
+  it('?portalfastexit=0 keeps the warm hold: an arrival with portalFastExitOverride = false and warmHold = true is still in CONTINUE at t0+6, and leaves after the hold drops', () => {
+    const ui = H.ui;
+    ui.portalFastExitOverride = false;
+    warmHold = true;
+    try {
+      ui.showPortalSpace();
+      const t0 = performance.now() / 1000;
+      ui.teleportTick(t0);
+      ui.endPortalSpace();
+      for (const dt of [0.5, 2.5, 6.0]) {
+        ui.teleportTick(t0 + dt);
+        expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelContinue); // past retail's 5 s cap, held
+      }
+      warmHold = false;
+      ui.teleportTick(t0 + 6.1);
+      expect(ui.portalSpaceState).toBe(TeleportAnimState.TunnelFadeOut);
+    } finally {
+      warmHold = false;
       ui.portalFastExitOverride = null;
       ui.hidePortalSpace();
     }
