@@ -228,7 +228,8 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     const log = r.fake.since(from);
     const ctx = (r.a as unknown as { execCtx: ExecContext }).execCtx;
     const opaqueStates = drawStates(r.fake.log.slice(from, mid), r.fake.gl), alphaStates = drawStates(r.fake.log.slice(mid), r.fake.gl);
-    return { r, log, ctx, opaqueStates, alphaStates, states: drawStates(log, r.fake.gl), samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length };
+    const opaqueLog = r.fake.log.slice(from, mid);
+    return { r, log, opaqueLog, ctx, opaqueStates, alphaStates, states: drawStates(log, r.fake.gl), samplesQueries: log.filter((c) => c.name === 'getParameter' && c.args[0] === 0x80a9).length };
   }
   const clipRecords = (r: ReturnType<typeof worldRig>): number => { let n = 0; for (let k = 0; k < r.w.opaqueCount; k++) if (r.w.opaqueList[k * REC_INTS] === PIPE_MESH_CLIP) n++; return n; };
 
@@ -286,8 +287,9 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(o.r.a.multiPassAlphaStats.depthPasses).toBeGreaterThan(0);
     expect(o.ctx.only ?? null).toBeNull(); // the mask is put back after the span
     expect(o.ctx.pipelines).toBe((o.r.a as unknown as { mpaTable: { table: readonly ExecPipeline[] } }).mpaTable.table); // and so is the blended table
-    const masks = o.log.filter((c) => c.name === 'colorMask');
-    expect(masks[masks.length - 1].args).toEqual([true, true, true, true]); // the colour mask is not left off for what draws next
+    const masks = o.opaqueLog.filter((c) => c.name === 'colorMask');
+    expect(masks.some((m) => m.args[0] === false)).toBe(true); // control: the depth pass did turn it off, so the line below looks at something
+    expect(masks[masks.length - 1].args).toEqual([true, true, true, true]); // and drawOpaque ends with the colour mask on, for what draws next (the host's own passes)
   });
 
   it('off: no draw of the frame is colour-masked (control: the depth redraw above exists only with the effect on)', () => {
