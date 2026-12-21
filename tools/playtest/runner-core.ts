@@ -84,6 +84,12 @@ export interface AgentPort {
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;
+  /**
+   * Tell the page which doors the playbook's data names an opener for (its `dataOpenerDoors`, AgentApi.setDataOpenerDoors): with the set the walker never plans through a shut
+   * door that won't open by hand and is not in it (a wall), and ends lever-only at one that is. A null list clears it. Optional: absent (an older page), the walker keeps its
+   * normal-play behaviour.
+   */
+  dataOpenerDoors?(guids: number[] | null): Promise<void>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**

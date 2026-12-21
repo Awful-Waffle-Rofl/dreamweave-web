@@ -99,6 +99,20 @@ export function resolveDoor(map: LeverDoorMap, guid: number): { guid: number; en
 /** The finding's sentence: the fault is in the guide step's instructions, not the walker. */
 export const DOOR_UNOPENABLE_TEXT = 'the playbook\'s lever-door data (lever, plate and door links) names nothing that opens this door; the guide step needs instructions that reach an opener the data has, or the data needs the opener';
 
+/**
+ * The doors the playbook's data names an opener for: every door with at least one opener (a trap is not one), and the second leaf of a double door whose parent has one
+ * (resolveDoor's rule). The executor tells the page (AgentApi.setDataOpenerDoors): a shut not-by-hand door NOT in this list has nothing in the data that opens it.
+ */
+export function openerDoorGuids(map: LeverDoorMap): number[] {
+  const out: number[] = [];
+  for (const key of Object.keys(map)) {
+    const guid = Number(key);
+    const found = resolveDoor(map, guid);
+    if (found !== null && found.entry.openers.length > 0) out.push(guid);
+  }
+  return out;
+}
+
 const stuck = (reason: LeverStuck, door: DoorRef, detail: string): LeverResult => ({ ok: false, reason, door, detail });
 
 /**

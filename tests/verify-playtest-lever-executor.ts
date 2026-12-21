@@ -6,6 +6,7 @@
  * a skip (the guide is `pass`, not `wired`). A run without the map, a plain run, and a stop that is not lever-only behave exactly as before.
  */
 import { describe, expect, it } from 'vitest';
+import { openerDoorGuids } from '../tools/playtest/lever-doors.ts';
 import { exitFor, runBatch, runChain, runPlan, type ChainSpec, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
@@ -359,5 +360,39 @@ describe('a data-gap guide is neither a pass nor a failure', () => {
     expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
     expect(rec.failure?.reason).toMatch(/^stuck:opener-beyond-door: "Iron Door"/);
     expect(rec.failure?.reason).toContain('door-unopenable');
+  });
+});
+
+describe('the page is told which doors the data has an opener for (AgentApi.setDataOpenerDoors)', () => {
+  const LEAF = 0x70000002, TRAPS = 0x70000003;
+  const MAP2: LeverDoorMap = { ...MAP, [LEAF]: { leafOf: G }, [TRAPS]: { wcid: 5, reset: 30, openers: [], skipped: 2 } };
+
+  it('openerDoorGuids: a door with an opener, and the second leaf of a double door whose parent has one; not a door with only traps, not a leaf of a door the map lacks', () => {
+    expect(openerDoorGuids(MAP2)).toEqual([G, LEAF]);
+    expect(openerDoorGuids({ [LEAF]: { leafOf: 0x70009999 } })).toEqual([]);
+    expect(openerDoorGuids({})).toEqual([]);
+  });
+
+  it('a strict run with the map tells the page the set before its first walk', async () => {
+    const { shard, world, ports } = rig();
+    shard.required = ['s0'];
+    const told: Array<{ guids: number[] | null; walksBefore: number }> = [];
+    (ports.agent as unknown as Record<string, unknown>).dataOpenerDoors = async (guids: number[] | null) => { told.push({ guids, walksBefore: world.acts.length }); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('pass');
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.every((t) => JSON.stringify(t.guids) === JSON.stringify([G, LEAF]))).toBe(true);
+    expect(told[0].walksBefore, 'told before any walk').toBe(0);
+  });
+
+  it('a run that is not strict, or has no map, tells the page nothing (the walker is as in normal play)', async () => {
+    for (const o of [{ strict: false, leverDoors: MAP2 }, { strict: true }] as Array<{ strict: boolean; leverDoors?: LeverDoorMap }>) {
+      const { shard, ports } = rig();
+      shard.required = ['s0'];
+      const told: unknown[] = [];
+      (ports.agent as unknown as Record<string, unknown>).dataOpenerDoors = async (g: unknown) => { told.push(g); };
+      await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { retries: 0, ...o });
+      expect(told).toEqual([]);
+    }
   });
 });

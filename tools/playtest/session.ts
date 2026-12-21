@@ -210,6 +210,12 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!d) return null;
       return doorOpenIn(await new AgentClient(d).call<{ nearby?: Array<{ guid: number; open?: boolean }> }>('observe', [{ radius: DOOR_RADIUS_M, max: DOOR_MAX_OBJECTS, filter: 'door' }]), guid);
     },
+    // The doors the playbook's data has an opener for, told to the page (AgentApi.setDataOpenerDoors). A page without the call (an older build) or no daemon: nothing is set, and the walker behaves as in normal play.
+    dataOpenerDoors: async (guids) => {
+      const d = findDaemon(profile);
+      if (!d) return;
+      try { await new AgentClient(d).call('dataOpenerDoors', [guids]); } catch { /* an older page */ }
+    },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
     autoplay: async (opts) => {

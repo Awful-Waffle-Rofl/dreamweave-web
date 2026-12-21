@@ -1659,6 +1659,12 @@ export function doorOnTheWay(p: { x: number; y: number }, me: { x: number; y: nu
 }
 
 
+/**
+ * What one walk keeps of the shut doors that won't open by hand (AgentApi.leverNote): `round` the ones planRoute went round, `said` the last route line it
+ * traced, `wall` the doors a plan found no way past that the data has no opener for (null: none), read by the walk right after its own plan.
+ */
+export interface LeverNote { round: Set<number>; said: string; wall: number[] | null }
+
 export class AgentApi {
   readonly version = 1;
   private seqN = 0;
@@ -4765,7 +4771,19 @@ export class AgentApi {
    * `round` the doors planRoute went round (the walk's answer says "went round ..."), `said` the last route line it traced (a plan runs
    * many times a walk and the answer rarely changes), so the next walk, with its own value, traces again.
    */
-  static leverNote(): { round: Set<number>; said: string } { return { round: new Set<number>(), said: '' }; }
+  static leverNote(): LeverNote { return { round: new Set<number>(), said: '', wall: null }; }
+  /**
+   * The doors a strict playtest's data names an opener for (the playbook's leverDoors, as the executor reads it): null outside a playtest, and then a shut door that
+   * won't open by hand is only ever a door to go round while another way exists (#874). With the set, a shut not-by-hand door NOT in it has nothing in the data that
+   * opens it (a "wall": never planned through, the walk ends naming it, which the executor reports as the guide's data-gap), and one IN it is the soft tier: gone round
+   * while a way avoids it and every wall, and the only way through otherwise, so the walk ends lever-only at it for the executor's lever step.
+   */
+  private dataOpenerDoors: ReadonlySet<number> | null = null;
+  /** The playtest tells the page which doors its data has an opener for (null or nothing: no data, the walker as it is in normal play). Returns how many doors the set holds. */
+  setDataOpenerDoors(guids: ReadonlyArray<number> | null | undefined): number {
+    this.dataOpenerDoors = guids ? new Set(guids.map((g) => g >>> 0)) : null;
+    return this.dataOpenerDoors?.size ?? 0;
+  }
   /** How often (ms) the tick looks for a door found locked that stands open now. */
   static readonly LOCKED_DOOR_WATCH_MS = 1000;
   private lockedWatchAt = -Infinity;
@@ -11860,6 +11878,9 @@ export class AgentApi {
     let detourKept: RouteStep[] | null = null;
     // The doors found locked that the doorway route's only way goes through (planRoute's lastLockedOnly): the walk ends.
     let lockedOnly: number[] | null = null;
+    // The lever-only doors the walk ends at once for, with the playtest's data (dataOpenerDoors): a wall the plan found no way past (nothing in the data opens it), or a
+    // door the data names an opener for, met on the way (the executor's lever step pulls it). The walk's answer is `reason: lever-only` naming them.
+    let leverEnd: number[] | null = null;
     // No doorway route, no gap a jump or drop crosses, and the openings overhead out of the rooms you can walk are past
     // your jump (cutOffNote): the walk ends at once saying so and which way the parts are joined, instead of searching
     // for minutes to "walls all round" (Arcanist, Mountain Keep's −6 halls, 2026-10-17 04:24–04:45Z).
@@ -12555,10 +12576,15 @@ export class AgentApi {
           const h = this.host.object(shut.o.guid);
           if (h && h.cell) doorsShut.push({ ...toGlobal(h.cell, h.x, h.y), z: h.z, guid: shut.o.guid });
           const g2 = goal();
-          route = g2 ? this.planRoute(g2, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote) : [];
+          // With the playtest's data and an opener for this door: the walk ends here for the executor's lever step instead of going round. A way round is planned without
+          // sight of the doors beyond (a sealed dungeon keeps only the cells in view loaded), and may lead onto a door nothing opens.
+          const opener = this.dataOpenerDoors;
+          const stopHere = !!opener && opener.has(shut.o.guid >>> 0);
+          route = g2 && !stopHere ? this.planRoute(g2, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote) : [];
           lockedOnly = route.length ? null : this.lastLockedOnly;
           if (!route.length) leverBlocking.add(shut.o.guid);
-          this.trace(`walk: the doorway ahead has ${shut.o.name} #${shut.o.guid.toString(16)} shut, and it won't open by hand (a lever or switch opens it); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
+          leverEnd = route.length || !opener ? null : stopHere ? [shut.o.guid >>> 0] : (leverNote.wall ?? [shut.o.guid >>> 0]);
+          this.trace(`walk: the doorway ahead has ${shut.o.name} #${shut.o.guid.toString(16)} shut, and it won't open by hand (a lever or switch opens it); ${stopHere ? 'the data names an opener for it: ending here for it, not going round (a way round may lead onto a door nothing opens)' : route.length ? `routing round it, ${route.length} doorway(s)` : opener ? 'no other doorway route, and nothing in the data opens it: a wall' : 'no other doorway route'}`);
           if (!route.length) directWide = true;
           planLegs();
           return;
@@ -12644,6 +12670,7 @@ export class AgentApi {
         }
       }
       lockedOnly = route.length || !gl || directWide ? null : this.lastLockedOnly;
+      leverEnd = route.length || !gl || directWide ? null : leverNote.wall;
       cutOff = route.length || !gl || directWide || follow || lockedOnly || this.barrierNote(goalLocal()?.cell ?? undefined) ? null : this.cutOffNote();
       // A doorway route far longer than the straight distance (round by a rift and down the ramps of the doll dungeon,
       // ~300 m for a goal 40 m off): time for it, unless a time was given. Following, the duration is the limit.
@@ -12891,6 +12918,17 @@ export class AgentApi {
       // Not when you already stand within reach of it on its floor: walk_to Claude Bulwark within=2 was refused "stopped
       // 0.3 m short: the only doorway route there goes through Door #701d2056" with him beside her (Arcanist, Mountain
       // Keep 0x01D2029E, 2026-10-17 21:34:15Z): his cell was another than hers, and the route to it ran through the door.
+      // With the playtest's data (dataOpenerDoors): the way there is shut by a lever-only door the plan will not go through, or one the data has an opener for is met
+      // on it. Ends at once as `lever-only`: the executor pulls the opener, or, for a door nothing in the data opens, reports the guide's data-gap naming it.
+      if (leverEnd && !route.length && !reachedAlready()) {
+        release();
+        const gl1 = goal(), me1 = this.liveMe();
+        const d1 = gl1 && me1 ? Math.hypot(gl1.x - me1.g.x, gl1.y - me1.g.y) : 0;
+        const opener = this.dataOpenerDoors;
+        const doorsEnd = leverEnd.map((g) => ({ guid: g, name: this.nameOf(g) }));
+        const says = doorsEnd.map((d) => `${d.name} #${d.guid.toString(16)} (${opener?.has(d.guid >>> 0) ? 'the data names an opener for it' : 'no opener in the data: a wall'})`).join(', ');
+        return { ok: false, reason: { kind: 'lever-only', doors: doorsEnd } satisfies WalkStopReason, message: `stopped ${d1.toFixed(1)} m short: the only doorway route there goes through ${says}, shut and won't open by hand` };
+      }
       if (lockedOnly && !route.length && lockedOnly.every((g) => lockedAtStart.has(g)) && !reachedAlready()) {
         release();
         const gl0 = goal(), me0 = this.liveMe();
@@ -15521,7 +15559,7 @@ export class AgentApi {
    * only falls the player's health takes are routed (with no jump physics to
    * plan the drop, none).
    */
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = [], leverNote?: { round: Set<number>; said: string }): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = [], leverNote?: LeverNote): RouteStep[] {
     const s = (this.liveMe()?.s ?? null);
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -15570,6 +15608,7 @@ export class AgentApi {
     const jumpAcross = kit && !never ? Math.max(0, AgentApi.jumpReach(kit) - AgentApi.LEAP_MARGIN_M) : 0;
     // Doors a Use did not open, in this landblock's frame, and the doors found locked this session (lockedDoors).
     this.lastLockedOnly = null;
+    if (leverNote && !quiet) leverNote.wall = null;
     const locked = this.lockedClosed(toGlobal(s.cell, s.x, s.y)).filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
     const isLocked = (c: { x: number; y: number; z: number }): boolean => locked.some((l) => Math.hypot(l.x - c.x, l.y - c.y) < 1 && Math.abs(l.z - c.z) < 1.5);
     const base = closed.filter((c) => !isLocked(c));
@@ -15598,13 +15637,28 @@ export class AgentApi {
     const onLever = pts && lever.length ? onWay(pts) : [];
     if (pts && onLever.length) {
       const round = planWith(shut);
+      const opener = this.dataOpenerDoors;
       if (round) {
         pts = round;
         if (!quiet) for (const l of onLever) leverNote?.round.add(l.guid);
         say(`routing round ${doorsText(onLever)}: shut and won't open by hand (a lever, switch or pressure plate opens it); another doorway route exists`);
-      } else {
+      } else if (!opener) {
         // No way round them: they are the only way, so the route goes through (the walk's lever-door handling takes it from there).
         say(`only way through: ${doorsText(onLever)} shut and won't open by hand (a lever, switch or pressure plate opens it); no other doorway route, planning through it`);
+      } else {
+        // With the playtest's data: a door nothing in it opens is a wall, a door it names an opener for is the way through (the executor's lever step pulls it).
+        const walls = lever.filter((l) => !opener.has(l.guid));
+        const wallsOn = onLever.filter((l) => !opener.has(l.guid));
+        const soft = wallsOn.length ? planWith([...shutNoLever, ...walls.map(local)]) : pts;
+        if (soft) {
+          pts = soft;
+          const through = onWay(soft);
+          say(`only way through: ${doorsText(through)} shut and won't open by hand, and the data names an opener for ${through.length > 1 ? 'them' : 'it'}; no other doorway route${wallsOn.length ? `, and ${doorsText(wallsOn)} left out: wall, no opener in the data` : ''}, planning through it`);
+        } else {
+          pts = null;
+          if (!quiet && leverNote) leverNote.wall = wallsOn.map((l) => l.guid);
+          say(`wall: ${doorsText(wallsOn)} shut and won't open by hand, and no opener in the data; no doorway route without it, so none is planned`);
+        }
       }
     }
     // No way round a door found locked: is the locked door the only way? Then the walk says so rather than search.
@@ -18405,6 +18459,8 @@ export class AgentApi {
       routeLengths: (points: Array<{ cell: number; x: number; y: number; z: number }>) => this.routeLengths(points),
       engageVerdicts: (guids: number[]) => this.engageVerdicts(guids),
       approachState: () => this.approachState(),
+      // The strict playtest tells the page which doors its data names an opener for (setDataOpenerDoors): nothing is sent in normal play.
+      dataOpenerDoors: (guids: number[] | null) => this.setDataOpenerDoors(guids),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),
