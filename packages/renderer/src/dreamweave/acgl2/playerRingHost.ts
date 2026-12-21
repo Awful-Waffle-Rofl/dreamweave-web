@@ -54,8 +54,6 @@ export type PlayerRingEnv = Pick<GfxWorldEnv, 'cameraRecord' | 'selfShadowSubjec
 
 interface Ground { x: number; y: number; z: number; ground: number; gx: number; gz: number; indoor: boolean; has: boolean }
 
-const clampSlope = (g: number): number => (g > SLOPE_MAX ? SLOPE_MAX : g < -SLOPE_MAX ? -SLOPE_MAX : g);
-
 export class PlayerRingHost {
   private readonly ringBase = pinRingGeometry();
   private readonly poolBase = pinPoolGeometry();
@@ -170,8 +168,9 @@ export class PlayerRingHost {
       if (g0 === null) { e.has = false; return null; }
       e.ground = g0;
       const gx = gh!(x + SLOPE_STEP, z, y, false), gz = gh!(x, z + SLOPE_STEP, y, false);
-      if (gx !== null) e.gx = clampSlope((gx - g0) / SLOPE_STEP);
-      if (gz !== null) e.gz = clampSlope((gz - g0) / SLOPE_STEP);
+      // The clamp is written out, not a helper: a double passed to a call that is not inlined is boxed.
+      if (gx !== null) { const k = (gx - g0) / SLOPE_STEP; e.gx = k > SLOPE_MAX ? SLOPE_MAX : k < -SLOPE_MAX ? -SLOPE_MAX : k; }
+      if (gz !== null) { const k = (gz - g0) / SLOPE_STEP; e.gz = k > SLOPE_MAX ? SLOPE_MAX : k < -SLOPE_MAX ? -SLOPE_MAX : k; }
       if (gx === null || gz === null) e.has = false; // a neighbour block is not loaded yet: flat this frame, ask again next
       return e;
     }
