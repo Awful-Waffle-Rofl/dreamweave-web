@@ -66,6 +66,7 @@ import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vec
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
+import { ART_PIXEL, artRenderingForUrl } from '../dreamweave/ui/art/artRendering.js';
 import { disposeFontRenderer, makeFontRenderer, prepareReadoutCanvas, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
@@ -747,6 +748,7 @@ export function buildTexBgStyle(url: string | null, fallback: string): Record<st
       backgroundImage: `url(${url})`,
       backgroundSize: '100% 100%',
       backgroundRepeat: 'no-repeat',
+      imageRendering: artRenderingForUrl(url),
     };
     if (fallback && !fallback.includes(':')) {
       style.backgroundColor = fallback;
@@ -5259,7 +5261,7 @@ export class GameUI {
       Object.assign(el.style, {
         width: `${size}px`, height: `${size}px`,
         backgroundImage: `url(${rendered})`, backgroundSize: `${size}px ${size}px`,
-        backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
       });
       return el;
     }
@@ -5274,7 +5276,7 @@ export class GameUI {
       Object.assign(plain.style, {
         width: `${size}px`, height: `${size}px`,
         backgroundImage: `url(${iconUrl})`, backgroundSize: `${size}px ${size}px`,
-        backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
       });
       return plain;
     }
@@ -5286,7 +5288,7 @@ export class GameUI {
       Object.assign(el.style, {
         position: 'absolute', inset: '0',
         backgroundImage: `url(${url})`, backgroundSize: `${size}px ${size}px`,
-        backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
       });
       return el;
     };
@@ -5318,7 +5320,7 @@ export class GameUI {
       position: 'absolute', inset: '0', pointerEvents: 'none',
       width: `${size}px`, height: `${size}px`,
       backgroundImage: `url(${texUrl})`, backgroundSize: `${size}px ${size}px`,
-      backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     this.ensureCooldownMeterTicker();
     return overlay;
@@ -5405,7 +5407,7 @@ export class GameUI {
       width: `${barW}px`, height: `${barH}px`,
       pointerEvents: 'none',
       backgroundImage: `url(${bgUrl})`, backgroundSize: `${barW}px ${barH}px`,
-      backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     // Bottom-anchored clip window over the fill texture: direction-4 meters
     // draw only the bottom `fraction` of the fill child's box, in place —
@@ -5417,7 +5419,7 @@ export class GameUI {
       overflow: 'hidden', pointerEvents: 'none',
       backgroundImage: `url(${fillUrl})`, backgroundSize: `${barW}px ${barH}px`,
       backgroundRepeat: 'no-repeat', backgroundPosition: 'left bottom',
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     bar.appendChild(fill);
     return bar;
@@ -9106,7 +9108,7 @@ export class GameUI {
         <div class="heritage-btn" data-heritage="${h.key}" ${this.datTooltipAttrs(descRef(0x21000046, h.elementId))} style="
           position:absolute;left:21px;top:${y}px;width:305px;height:32px;cursor:pointer;
         ">
-          ${radioImg ? `<img draggable="false" src="${radioImg}" style="position:absolute;left:0;top:0;width:32px;height:32px;image-rendering:pixelated;">` :
+          ${radioImg ? `<img draggable="false" src="${radioImg}" style="position:absolute;left:0;top:0;width:32px;height:32px;image-rendering:${ART_PIXEL};">` :
             `<div style="position:absolute;left:9px;top:9px;width:14px;height:14px;border:2px solid ${selected ? AC_COLORS.goldLight : AC_COLORS.textDim};
               border-radius:50%;${selected ? `background:${AC_COLORS.goldLight};` : ''}"></div>`}
           <div style="position:absolute;left:${labelX}px;top:0;height:32px;display:flex;align-items:center;">
@@ -10879,7 +10881,7 @@ export class GameUI {
              around the Dereth art 0x100001ec (5,5) 471x471 -->
         ${datFrameHtml(texUrl, { x: 288, y: 10, w: 481, h: 481 }, `
           ${mapTex
-            ? `<img draggable="false" src="${mapTex}" style="position:absolute;left:5px;top:5px;width:471px;height:471px;image-rendering:pixelated;">`
+            ? `<img draggable="false" src="${mapTex}" style="position:absolute;left:5px;top:5px;width:471px;height:471px;image-rendering:${ART_PIXEL};">`
             : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;">
                 <span data-ac-text="Map of Dereth" data-ac-color="${AC_COLORS.textDim}"></span>
               </div>`}
@@ -12497,7 +12499,7 @@ export class GameUI {
       el.style.backgroundSize = 'auto 100%';
       el.style.backgroundRepeat = 'repeat-x';
       el.style.backgroundPosition = '0 0';
-      el.style.imageRendering = 'pixelated';
+      el.style.imageRendering = ART_PIXEL;
     }
   }
 
@@ -12944,7 +12946,7 @@ export class GameUI {
       backgroundSize: `${radarSize}px ${radarSize}px`,   // disc art fills the top 120x120; the strip below is its own element
       backgroundRepeat: 'no-repeat',
       backgroundPosition: '0px 0px',
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     // Radar canvas — the dynamic disc (dots, selection ring), centered on
     // the dial center (60,60) → exactly the 120x120 disc art region.
@@ -12957,7 +12959,7 @@ export class GameUI {
       position: 'absolute', left: '0px', top: '0px',
       // CORE.17.d — blips are single surface pixels (gmRadarUI::DrawBlip);
       // keep them crisp when the HUD is upscaled.
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     // CORE.17.d — blip hover tooltip (gmRadarUI::DrawObjects hit-test).
     radarCanvas.addEventListener('mousemove', (e: MouseEvent) => {
@@ -13018,7 +13020,7 @@ export class GameUI {
     Object.assign(this.radarLockButton.style, {
       position: 'absolute', left: '6px', top: '6px',
       width: '27px', height: '27px', cursor: 'pointer',
-      imageRendering: 'pixelated', zIndex: '12',
+      imageRendering: ART_PIXEL, zIndex: '12',
     });
     this.radarLockButton.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -13034,7 +13036,7 @@ export class GameUI {
     Object.assign(this.radarDragButton.style, {
       position: 'absolute', left: '87px', top: '6px',
       width: '27px', height: '27px', cursor: 'move',
-      imageRendering: 'pixelated', zIndex: '12', pointerEvents: 'auto',
+      imageRendering: ART_PIXEL, zIndex: '12', pointerEvents: 'auto',
       ...(dragTexUrl ? { backgroundImage: `url(${dragTexUrl})`, backgroundSize: '100% 100%' } : {}),
     });
     // CORE.5.b.c — dragging the drag button moves the radar window;
@@ -13098,7 +13100,7 @@ export class GameUI {
       Object.assign(tok.style, {
         position: 'absolute', left: `${t.x}px`, top: `${t.y}px`,
         width: `${t.w}px`, height: `${t.h}px`,
-        imageRendering: 'pixelated', pointerEvents: 'none', zIndex: '12',
+        imageRendering: ART_PIXEL, pointerEvents: 'none', zIndex: '12',
         ...(tokUrl ? { backgroundImage: `url(${tokUrl})`, backgroundSize: '100% 100%' } : {}),
       });
       radarContainer.appendChild(tok);
@@ -13827,7 +13829,7 @@ export class GameUI {
         width: `${row.filler.w}px`, height: '27px', zIndex: '0', pointerEvents: 'none',
         ...this.texBgStyle(tile.texNormal, 'rgba(30,24,16,0.8)'),
         backgroundSize: `${tile.w * row.filler.w}px 27px`, backgroundPosition: '0 0',
-        imageRendering: 'pixelated',
+        imageRendering: ART_PIXEL,
       });
       bottomBar.appendChild(filler);
     }
@@ -13907,7 +13909,7 @@ export class GameUI {
     Object.assign(invDragOverlay.style, {
       position: 'absolute', left: '31px', top: '0', width: '32px', height: '32px',
       pointerEvents: 'none', backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat',
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     rightBtn.appendChild(invDragOverlay);
     const setInvDragOverlay = (state: number): void => {
@@ -14603,7 +14605,7 @@ export class GameUI {
     Object.assign(overlay.style, {
       position: 'absolute', left: `${at.x}px`, top: `${at.y}px`, width: '32px', height: '32px',
       pointerEvents: 'none', backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat',
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     btn.appendChild(overlay);
     const setState = (state: number): void => {
@@ -16177,7 +16179,7 @@ export class GameUI {
         el.style.backgroundImage = `url(${tile})`;
         el.style.backgroundSize = '32px 32px';
         el.style.backgroundRepeat = 'no-repeat';
-        el.style.imageRendering = 'pixelated';
+        el.style.imageRendering = ART_PIXEL;
       } else {
         // Fallback ≈ 0x06004d20's near-black recessed tone.
         el.style.backgroundColor = 'rgba(12,12,14,0.85)';
@@ -16194,7 +16196,7 @@ export class GameUI {
       if (overlayTex) {
         Object.assign(overlay.style, {
           backgroundImage: `url(${overlayTex})`, backgroundSize: '32px 32px',
-          backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+          backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         });
       } else {
         // Texture-less fallback keeps the state legible.
@@ -16298,7 +16300,7 @@ export class GameUI {
         backgroundImage: `url(${trackUrl})`,
         backgroundRepeat: 'repeat-y',
         backgroundSize: `${W}px auto`,
-        imageRendering: 'pixelated',
+        imageRendering: ART_PIXEL,
       } as Partial<CSSStyleDeclaration>);
     }
 
@@ -16308,7 +16310,7 @@ export class GameUI {
         position: 'absolute', left: '0', width: `${W}px`, height: `${BTN}px`,
         ...(atBottom ? { bottom: '0' } : { top: '0' }),
         backgroundSize: `${W}px ${BTN}px`, backgroundRepeat: 'no-repeat',
-        imageRendering: 'pixelated', cursor: 'pointer',
+        imageRendering: ART_PIXEL, cursor: 'pointer',
       } as Partial<CSSStyleDeclaration>);
       const setTex = (id: number) => { const u = this.getTexURL(id); if (u) b.style.backgroundImage = `url(${u})`; };
       setTex(normal);
@@ -16336,7 +16338,7 @@ export class GameUI {
       const u = this.getTexURL(id);
       Object.assign(s.style, {
         position: 'absolute', left: '0', top: `${top}px`, width: `${W}px`, height: `${h}px`,
-        backgroundSize: `${W}px 100%`, backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundSize: `${W}px 100%`, backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         ...(u ? { backgroundImage: `url(${u})` } : {}),
       } as Partial<CSSStyleDeclaration>);
       return s;
@@ -18139,7 +18141,7 @@ export class GameUI {
       position: 'absolute', left: '0', top: '0', width: '32px', height: '32px',
       pointerEvents: 'none', zIndex: '3',
       ...this.texBgStyle(media, 'transparent'),
-      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     cell.appendChild(tag);
   }
@@ -18170,7 +18172,7 @@ export class GameUI {
       position: 'absolute', left: '0', top: '0', width: '32px', height: '32px',
       pointerEvents: 'none', zIndex: '3',
       ...this.texBgStyle(ITEM_WAITING_GHOST_MEDIA, 'transparent'),
-      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     cell.appendChild(ghost);
     // A drop on it lands on the cell it took (the list under the mouse).
@@ -18201,7 +18203,7 @@ export class GameUI {
       position: 'absolute', left: '0', top: '0', width: '32px', height: '32px',
       pointerEvents: 'none', zIndex: '3',
       ...this.texBgStyle(ITEM_WAITING_GHOST_MEDIA, 'transparent'),
-      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     // Under the ants 0x10000342, the shortcut tag 0x1000034a, the sell-state
     // 0x10000437 and the trade badge 0x10000438 that follow it in read order:
@@ -18229,7 +18231,7 @@ export class GameUI {
     Object.assign(badge.style, {
       position: 'absolute', left: '0', top: '0', width: '32px', height: '32px', pointerEvents: 'none', zIndex: '3',
       ...this.texBgStyle(ITEM_SELL_STATE_MEDIA, 'transparent'),
-      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     cell.appendChild(badge);
   }
@@ -18571,7 +18573,7 @@ export class GameUI {
         Object.assign(bandOverlay.style, {
           position: 'absolute', left: `${figureArt.x}px`, top: `${figureArt.y}px`, width: '32px', height: '32px',
           pointerEvents: 'none', backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat',
-          imageRendering: 'pixelated',
+          imageRendering: ART_PIXEL,
         });
         dragBand.appendChild(bandOverlay);
         const setBandOverlay = (state: number): void => {
@@ -18723,7 +18725,7 @@ export class GameUI {
       if (gradUrl) {
         Object.assign(meter.style, {
           backgroundImage: `url(${gradUrl})`, backgroundSize: '11px 58px',
-          backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+          backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         });
       } else {
         meter.style.backgroundColor = 'rgba(30,60,20,0.9)';
@@ -18735,7 +18737,7 @@ export class GameUI {
       if (coverUrl) {
         Object.assign(cover.style, {
           backgroundImage: `url(${coverUrl})`, backgroundSize: '11px 58px',
-          backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+          backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         });
       } else {
         cover.style.backgroundColor = 'rgba(8,10,8,0.92)';
@@ -20134,7 +20136,7 @@ export class GameUI {
     Object.assign(arrow.style, {
       position: 'absolute', left: '0', top: '0', width: `${size}px`, height: `${size}px`,
       backgroundImage: `url(${url})`, backgroundSize: `${size}px ${size}px`,
-      backgroundRepeat: 'no-repeat', imageRendering: 'pixelated', pointerEvents: 'none', zIndex: '4',
+      backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL, pointerEvents: 'none', zIndex: '4',
     });
     return arrow;
   }
@@ -21158,7 +21160,7 @@ export class GameUI {
     const emptyTileTex = index < 9 ? 0x060010fa + index : 0x060074cf;
     const bgTex = iconEl ? 0x06001a97 : emptyTileTex;
     Object.assign(slot.style, this.texBgStyle(bgTex, 'rgba(8,12,34,0.85)'), {
-      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     slot.dataset.uiItemOverlays = '';
     if (iconEl) {
@@ -21184,7 +21186,7 @@ export class GameUI {
           position: 'absolute', left: '0', top: '0', width: '32px', height: '32px',
           pointerEvents: 'none', zIndex: '2',
           ...this.texBgStyle((ghosted ? 0x06001acc : 0x060019ed) + index, 'transparent'),
-          backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+          backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         });
         slot.appendChild(num);
       }
@@ -21200,7 +21202,7 @@ export class GameUI {
         position: 'absolute', left: '0', top: '0', width: '32px', height: '32px',
         pointerEvents: 'none', zIndex: '3',
         ...this.texBgStyle(0x06004d21, 'transparent'),
-        backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundSize: '32px 32px', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
       });
       slot.appendChild(sel);
     }
@@ -21585,7 +21587,7 @@ export class GameUI {
     if (underlay) {
       const url = spellIcon ? this.getSpellIconURL(this.endowmentSpellId, spellIcon) : null;
       Object.assign(underlay.style, url
-        ? { backgroundImage: `url(${url})`, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated' }
+        ? { backgroundImage: `url(${url})`, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL }
         : { backgroundImage: '' });
       underlay.dataset.spellIcon = spellIcon ? spellIcon.toString(16) : '';
     }
@@ -21602,7 +21604,7 @@ export class GameUI {
     const selected = handle.elements.get(SPELLBAR_ENDOWMENT_SELECTED);
     if (selected) {
       const on = this.spellBarEndowmentSelected[tab] ?? false;
-      Object.assign(selected.style, { display: on ? '' : 'none', ...this.texBgStyle(SPELLBAR_ENDOWMENT_SELECTED_MEDIA, 'transparent'), backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated' });
+      Object.assign(selected.style, { display: on ? '' : 'none', ...this.texBgStyle(SPELLBAR_ENDOWMENT_SELECTED_MEDIA, 'transparent'), backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL });
       selected.dataset.endowmentSelected = on ? '1' : '0';
     }
     icon.dataset.endowmentItem = item.id.toString(16);
@@ -21821,7 +21823,7 @@ export class GameUI {
       const recess = this.getUiIconURL(SPELL_SHORTCUT_SLOT_MEDIA);
       if (recess) slot.style.background = [slot.style.background, `url(${recess}) center/100% 100% no-repeat`].filter(Boolean).join(', ');
     }
-    slot.style.imageRendering = 'pixelated';
+    slot.style.imageRendering = ART_PIXEL;
     // UpdateEmptySlots' width padding is plain recesses — only the shortcuts
     // and the one trailing drop target carry numbers (UpdateShortcutOverlays).
     const numeral = padding ? null : shortcutNumMedia(shortcutNumForIndex(slotIdx), { empty: !spell });
@@ -21833,7 +21835,7 @@ export class GameUI {
         position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', display: '',
         pointerEvents: 'none', zIndex: '2',
         ...this.texBgStyle(numeral, 'transparent'),
-        backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+        backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
       });
     }
     if (spell) {
@@ -21849,7 +21851,7 @@ export class GameUI {
           position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', display: '',
           pointerEvents: 'none', zIndex: '3',
           ...this.texBgStyle(SPELL_SHORTCUT_SELECTED_MEDIA, 'transparent'),
-          backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+          backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
         });
       }
     } else {
@@ -25028,7 +25030,7 @@ export class GameUI {
     Object.assign(gem.style, {
       position: 'absolute', left: '0', top: '1px', width: '13px', height: '13px',
       backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat',
-      imageRendering: 'pixelated',
+      imageRendering: ART_PIXEL,
     });
     const paintGem = (hover: boolean): void => {
       const url = this.getTexURL(slotsCheckboxGemTexture(slotsSelected, hover));
@@ -25287,7 +25289,7 @@ export class GameUI {
     Object.assign(icon.style, {
       width: '20px', height: '20px', flexShrink: '0',
       ...(url
-        ? { backgroundImage: `url(${url})`, backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', imageRendering: 'pixelated' }
+        ? { backgroundImage: `url(${url})`, backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', imageRendering: ART_PIXEL }
         : { background: fallbackColor, borderRadius: '2px' }),
     });
     return icon;
@@ -25474,7 +25476,7 @@ export class GameUI {
         Object.assign(iconBox.style, { width: '20px', height: '20px', flexShrink: '0' });
         if (skillIcon) {
           const url = this.getItemIconURL(skillIcon);
-          if (url) Object.assign(iconBox.style, { backgroundImage: `url(${url})`, backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', imageRendering: 'pixelated' });
+          if (url) Object.assign(iconBox.style, { backgroundImage: `url(${url})`, backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center', imageRendering: ART_PIXEL });
         }
 
         const valEl = document.createElement('div');
@@ -26057,7 +26059,7 @@ export class GameUI {
       img.dataset.tex = `0x${media.toString(16).padStart(8, '0')}`;
       Object.assign(img.style, {
         position: 'absolute', width: `${size.width}px`, height: `${size.height}px`, zIndex: '2',
-        pointerEvents: 'none', imageRendering: 'pixelated', display: 'none',
+        pointerEvents: 'none', imageRendering: ART_PIXEL, display: 'none',
       });
       return img;
     };
@@ -29763,7 +29765,7 @@ export class GameUI {
     const iconUrl = this.getSpellIconURL(row.spellId, row.icon);
     Object.assign(icon.style, {
       position: 'absolute', left: `${R.icon.x}px`, top: '0', width: `${R.icon.w}px`, height: `${R.height}px`,
-      ...(iconUrl ? { backgroundImage: `url(${iconUrl})`, backgroundSize: '100% 100%', imageRendering: 'pixelated' } : {}),
+      ...(iconUrl ? { backgroundImage: `url(${iconUrl})`, backgroundSize: '100% 100%', imageRendering: ART_PIXEL } : {}),
     });
     el.appendChild(icon);
 
@@ -36548,7 +36550,7 @@ export class GameUI {
     Object.assign(overlay.style, {
       position: 'absolute', left: '0', top: '0', width: `${size}px`, height: `${size}px`,
       pointerEvents: 'none', zIndex: '4', backgroundSize: `${size}px ${size}px`,
-      backgroundRepeat: 'no-repeat', imageRendering: 'pixelated',
+      backgroundRepeat: 'no-repeat', imageRendering: ART_PIXEL,
     });
     cell.appendChild(overlay);
     return overlay;

@@ -12,8 +12,8 @@
  * variable unset draws as before. This module only computes and publishes the variable; no art site reads it yet.
  */
 import type { TextMode, TextModeStore } from '../vectorText/textMode.js';
-import { AUTO_UNITY_TOLERANCE } from '../vectorText/textMode.js';
-import type { VectorTextEnv } from '../vectorText/env.js';
+import { AUTO_UNITY_TOLERANCE, textModeStore } from '../vectorText/textMode.js';
+import { browserVectorTextEnv, type VectorTextEnv } from '../vectorText/env.js';
 import { uiArtPolicyAvailable } from '../../edition.js';
 
 export type ArtRendering = 'pixelated' | 'auto';
@@ -24,6 +24,15 @@ export const ART_VAR = '--dw-art-ir';
 export const ART_PIXEL = 'var(--dw-art-ir, pixelated)';
 /** For a site that is `auto` today (window chrome): the variable when set, else auto. */
 export const ART_CHROME = 'var(--dw-art-ir, auto)';
+
+/**
+ * `image-rendering` for a piece of window chrome drawn from the data URL `url`: the rule's ART_CHROME, except for a
+ * JPEG, which is a photographic backdrop and stays smooth (an empty string, so the element keeps the browser default
+ * and any value an earlier state set is cleared).
+ */
+export function artRenderingForUrl(url: string | null | undefined): string {
+  return typeof url === 'string' && url.startsWith('data:image/jpeg') ? '' : ART_CHROME;
+}
 
 /** The answer for `mode` at `dpr`, or null for "leave the sites as they are today". */
 export function artRenderingFor(mode: TextMode, dpr: number): ArtRendering | null {
@@ -60,4 +69,14 @@ export function installArtPolicy(
     offMode();
     root.style.removeProperty(ART_VAR);
   };
+}
+
+/**
+ * The page's one install: the shared text setting and the shared browser env, on `document`. Called once at boot
+ * from the DreamWeave hook point; a no-op returning a no-op outside the DreamWeave edition. The page keeps the
+ * policy for its whole life, so the returned function is only for tests.
+ */
+export function installPageArtPolicy(): () => void {
+  if (!uiArtPolicyAvailable()) return () => {};
+  return installArtPolicy(document, textModeStore(), browserVectorTextEnv());
 }
