@@ -40,7 +40,7 @@ function receivers(uShA: number[], sun: readonly number[]) {
   return {
     gCoord, gVis, gLight,
     /** The land's whole chain at one vertex: the vertex stage's `v_sh` and `v_sunShare`, then the fragment stage's `shadedLight`. */
-    land: (rel: number[], n: number[], light: number[]): number[] => {
+    land: (rel: number[], n: readonly number[], light: number[]): number[] => {
       const v_sh = lCoord(rel, n), v_sunShare = lShare(n, 1);
       const shaded = glslFunction(fnText(GLSL_SHADOW_FRAGMENT, 'shadedLight'), { names: { ...names, v_sh, v_sunShare }, fns: { texture } });
       return shaded(light) as number[];

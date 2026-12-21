@@ -183,15 +183,18 @@ describe('what the renderer hands the GL', () => {
     const g = grass({ receiveShadow: true });
     let swappedAt = -1;
     for (let i = 0; i < 12 && swappedAt < 0; i++) {
+      const deleted = count(r, 'deleteProgram');
       const log = one(r, g, true);
       expect(grassDrawAt(log), `frame ${i} after the flip still draws grass`).toBeGreaterThanOrEqual(0);
       if (handleOf(r) !== old) {
+        expect(count(r, 'deleteProgram'), 'the old set is disposed on the swap frame').toBeGreaterThan(deleted);
         swappedAt = i;
         const w = shAWrites(log, handleOf(r), grassDrawAt(log));
         expect(w.length, 'the swap frame arms the new programs').toBeGreaterThan(0);
         expect(w[w.length - 1][0]).toBe(1);
       } else {
         expect(recvOf(r), 'the old set is still the receiver-less one').toBe(false);
+        expect(count(r, 'deleteProgram'), 'the old set is kept until the swap').toBe(deleted);
         expect(shAWrites(log, old, log.length), 'nothing of the receiver is written to the old set').toHaveLength(0);
       }
     }
@@ -199,7 +202,6 @@ describe('what the renderer hands the GL', () => {
     expect(nextOf(r)).toBeNull();
     expect(recvOf(r)).toBe(true);
     expect(r.fake.shaderSources().some((t) => t.includes('g_vtx') && t.includes('u_shMap'))).toBe(true);
-    expect(count(r, 'deleteProgram'), 'the old set was disposed at the swap').toBeGreaterThan(0);
     const log = one(r, g, true);
     expect(grassDrawAt(log)).toBeGreaterThanOrEqual(0);
   });
