@@ -198,10 +198,17 @@ describe('text zoom sheet', () => {
     expect(a.dprs).toEqual([...ART_DPRS]);
     expect(a.modes).toEqual(['sharp']);
     expect(a.surfaces).toEqual(['invgrid', 'corner', 'spellbar', 'radar', 'scrollbar', 'listbox']);
-    expect(a.aa).toEqual({ surface: 'attributes', dpr: 1.5 }); // not an art surface: the A/A is skipped by the tool
+    expect(a.aa).toEqual({ surface: 'invgrid', dpr: 1.5 }); // the A/A runs on the inventory icons, not skipped
+    expect(parseArgs(['--set', 'art', '--aa', 'off']).aa).toBeNull();
+    expect(parseArgs(['--set', 'art', '--aa', 'radar@2']).aa).toEqual({ surface: 'radar', dpr: 2 });
     const all = parseArgs(['--set', 'all']);
     expect(all.surfaces.length).toBe(SURFACES.length);
     expect(all.modes).toEqual(['sharp', 'classic']);
+    expect(all.dprs).toEqual([0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]);
+    expect(all.surfaceDprs.chat).toEqual([1, 1.1, 1.25, 1.5, 2]); // text stays on the text grid
+    expect(all.surfaceDprs.radar).toEqual([0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]); // art on the art grid
+    expect(all.aa).toEqual({ surface: 'attributes', dpr: 1.5 });
+    expect(parseArgs(['--set', 'all', '--dprs', '1,2']).surfaceDprs).toMatchObject({ chat: [1, 2], radar: [1, 2] });
     expect(parseArgs(['--set', 'art', '--dprs', '1,2', '--modes', 'sharp,classic', '--surfaces', 'radar']))
       .toMatchObject({ dprs: [1, 2], modes: ['sharp', 'classic'], surfaces: ['radar'] });
     expect(() => parseArgs(['--set', 'icons'])).toThrow(/--set/);
@@ -212,5 +219,15 @@ describe('text zoom sheet', () => {
     const art = shot('radar', 'sharp', 1, 10, 10, { canvases: 1, vector: 0, bitmap: 1 });
     expect(modeMismatches([art, shot('chat', 'sharp', 1, 10, 10, { canvases: 1, vector: 0, bitmap: 1 })])).toEqual(['chat/sharp/1 (vector 0, bitmap 1)']);
     expect(sheetRows(['radar', 'chat'], ['sharp']).map((r) => r.surface)).toEqual(['chat', 'radar']);
+  });
+
+  it('does not call a ratio a surface is not shot at a missing shot: the manifest and the sheet use each surface\'s own grid', () => {
+    const args = { dprs: [1, 1.75], modes: ['sharp' as const], surfaces: ['chat', 'radar'], world: false, surfaceDprs: { chat: [1], radar: [1, 1.75] } };
+    const shots = [shot('chat', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1, 10, 10), shot('radar', 'sharp', 1.75, 18, 18)];
+    expect(buildManifest({ args, viewport: { width: 1, height: 1 }, initialMode: null, shots, aa: null }).missing).toEqual([]);
+    const L = layoutSheet(shots, sheetRows(['chat', 'radar'], ['sharp']), [1, 1.75], (s, d) => args.surfaceDprs[s as 'chat' | 'radar'].includes(d));
+    expect(L.missing).toEqual([]);
+    expect(L.cells.length).toBe(3);
+    expect(layoutSheet(shots, sheetRows(['chat', 'radar'], ['sharp']), [1, 1.75]).missing).toEqual([{ row: 0, col: 1 }]);
   });
 });

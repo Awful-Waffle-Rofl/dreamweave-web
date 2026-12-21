@@ -244,10 +244,12 @@ class Session {
       case 'spellbar': {
         // The bar is built but shown only in Magic combat mode: show it for the shot (a display change, not a combat-mode change) and hide it again.
         await p.evaluate(`(() => { const el = ${UI}.spellBarPanelEl; if (el) { el.dataset.tzsDisplay = el.style.display; el.style.display = 'block'; } })()`);
-        await p.waitForTimeout(500);
-        const r = await rec(this.shoot(surface, mode, dpr, `${UI}.spellBarPanelEl`, dir, name));
-        await p.evaluate(`(() => { const el = ${UI}.spellBarPanelEl; if (el && el.dataset.tzsDisplay !== undefined) { el.style.display = el.dataset.tzsDisplay; delete el.dataset.tzsDisplay; } })()`);
-        return r;
+        try {
+          await p.waitForTimeout(500);
+          return await rec(this.shoot(surface, mode, dpr, `${UI}.spellBarPanelEl`, dir, name));
+        } finally {
+          await p.evaluate(`(() => { const el = ${UI}.spellBarPanelEl; if (el && el.dataset.tzsDisplay !== undefined) { el.style.display = el.dataset.tzsDisplay; delete el.dataset.tzsDisplay; } })()`).catch(() => undefined);
+        }
       }
       case 'radar':
         return rec(this.shoot(surface, mode, dpr, `document.getElementById('hud-radar')`, dir, name));
@@ -291,7 +293,7 @@ function readPng(path: string): { width: number; height: number; data: Uint8Arra
 }
 
 /** Builds contact-sheet.png and sheet-<surface>.png in `dir` from `shots`, in a fresh page of `browser`. */
-export async function composeSheets(browser: Browser, dir: string, shots: ShotRecord[], args: Pick<Args, 'dprs' | 'modes' | 'surfaces'>, title: string): Promise<string[]> {
+export async function composeSheets(browser: Browser, dir: string, shots: ShotRecord[], args: Pick<Args, 'dprs' | 'modes' | 'surfaces'> & { surfaceDprs?: Record<string, number[]> }, title: string): Promise<string[]> {
   const written: string[] = [];
   const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: 1 });
   try {
@@ -299,7 +301,7 @@ export async function composeSheets(browser: Browser, dir: string, shots: ShotRe
     const uri = (file: string): string => `data:image/png;base64,${readFileSync(join(dir, file)).toString('base64')}`;
     const jobs: Array<{ out: string; surfaces: string[] }> = [{ out: 'contact-sheet.png', surfaces: args.surfaces }, ...args.surfaces.map((s) => ({ out: `sheet-${s}.png`, surfaces: [s] }))];
     for (const job of jobs) {
-      const layout = layoutSheet(shots, sheetRows(job.surfaces, args.modes), args.dprs);
+      const layout = layoutSheet(shots, sheetRows(job.surfaces, args.modes), args.dprs, (surface, d) => (args.surfaceDprs?.[surface] ?? args.dprs).includes(d));
       const bad = sheetSizeProblem(layout);
       if (bad) { console.error(`[text-zoom] ${job.out}: ${bad}`); continue; }
       await page.setViewportSize({ width: layout.width, height: layout.height });
@@ -372,7 +374,7 @@ async function run(args: Args): Promise<number> {
       if (!(await s.setMode(mode))) { modeFailures.push(mode); console.error(`[text-zoom] could not set the text mode to ${mode}`); }
       for (const dpr of args.dprs) {
         await s.setDpr(dpr);
-        for (const surface of args.surfaces) {
+        for (const surface of args.surfaces.filter((x) => (args.surfaceDprs[x] ?? args.dprs).includes(dpr))) {
           const r = await capture(surface, mode, dpr);
           shots.push(r);
           console.log(`[text-zoom] ${surface}/${mode}/${dprText(dpr)}: ${r.file ? `${r.width}x${r.height} px, canvases ${r.canvases} (vector ${r.vector}, bitmap ${r.bitmap}), page dpr ${r.reportedDpr}${r.problem ? ` PROBLEM ${r.problem}` : ''}` : `MISSING (${r.note})`}`);

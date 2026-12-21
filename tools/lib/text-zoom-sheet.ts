@@ -44,12 +44,15 @@ export type SurfaceSet = 'text' | 'art' | 'all';
 export const isArtSurface = (id: string): boolean => SURFACES.some((s) => s.id === id && s.art === true);
 
 /** The default ratios, looks and surfaces of a set (`--set`); explicit --dprs / --modes / --surfaces override them. Art is shot in Sharp only: it does not follow the setting. */
-export function setDefaults(set: SurfaceSet): { dprs: number[]; modes: SheetMode[]; surfaces: string[] } {
+export function setDefaults(set: SurfaceSet): { dprs: number[]; modes: SheetMode[]; surfaces: string[]; /** Each surface's own ratio grid: text on the text grid, art on the art grid. */ surfaceDprs: Record<string, number[]> } {
   const text = SURFACES.filter((s) => !s.art).map((s) => s.id);
   const art = SURFACES.filter((s) => s.art).map((s) => s.id);
-  if (set === 'text') return { dprs: [...DPRS], modes: [...MODES], surfaces: text };
-  if (set === 'art') return { dprs: [...ART_DPRS], modes: ['sharp'], surfaces: art };
-  return { dprs: [...ART_DPRS], modes: [...MODES], surfaces: [...text, ...art] };
+  const per = (ids: string[]): Record<string, number[]> => Object.fromEntries(ids.map((id) => [id, isArtSurface(id) ? [...ART_DPRS] : [...DPRS]]));
+  const union = (ids: string[]): number[] => [...new Set(ids.flatMap((id) => (isArtSurface(id) ? ART_DPRS : DPRS)))].sort((a, b) => a - b);
+  const pick = (surfaces: string[], modes: SheetMode[]) => ({ dprs: union(surfaces), modes, surfaces, surfaceDprs: per(surfaces) });
+  if (set === 'text') return pick(text, [...MODES]);
+  if (set === 'art') return pick(art, ['sharp']);
+  return pick([...text, ...art], [...MODES]);
 }
 
 /** One captured image and what the page said about the text in it. */
@@ -86,7 +89,10 @@ export function dprText(dpr: number): string {
 
 export interface Args {
   out: string;
+  /** Every ratio any surface is shot at (the sheet's columns). */
   dprs: number[];
+  /** The ratios of each surface: all of `dprs` when --dprs is given, else the surface's own grid (text vs art). */
+  surfaceDprs: Record<string, number[]>;
   modes: SheetMode[];
   surfaces: string[];
   /** `surface@dpr` of the A/A pair, or null for none. */
@@ -101,6 +107,8 @@ export interface Args {
 }
 
 const DEFAULT_AA = { surface: 'attributes', dpr: 1.5 };
+/** Under --set art the A/A runs on the inventory icons. */
+const ART_AA = { surface: 'invgrid', dpr: 1.5 };
 
 const KNOWN_FLAGS = ['--set', '--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--world', '--noon', '--teleloc', '--attended', '--compose-only'];
 const VALUE_FLAGS = ['--set', '--out', '--label', '--dprs', '--modes', '--surfaces', '--aa', '--teleloc', '--compose-only'];
@@ -132,7 +140,9 @@ export function parseArgs(argv: readonly string[]): Args {
   const surfaces = uniq(surfRaw === undefined ? def.surfaces : surfRaw.split(','));
   const known = SURFACES.map((s) => s.id);
   if (surfaces.length === 0 || surfaces.some((s) => !known.includes(s))) throw new Error(`--surfaces: any of ${known.join(', ')}`);
-  let aa: Args['aa'] = DEFAULT_AA;
+  const surfaceDprs: Record<string, number[]> = Object.fromEntries(surfaces.map((id) => [id, dprsRaw === undefined ? def.surfaceDprs[id] ?? [...DPRS] : dprs]));
+  const allDprs = dprsRaw === undefined ? [...new Set(surfaces.flatMap((id) => surfaceDprs[id]))].sort((a, b) => a - b) : dprs;
+  let aa: Args['aa'] = setRaw === 'art' ? ART_AA : DEFAULT_AA;
   const aaRaw = get('--aa');
   if (aaRaw === 'off') aa = null;
   else if (aaRaw !== undefined) {
@@ -142,7 +152,7 @@ export function parseArgs(argv: readonly string[]): Args {
   }
   const teleloc = get('--teleloc') ?? null;
   if (teleloc !== null && !TELEPORT_RE.test(teleloc)) throw new Error('--teleloc: one `@teleloc 0xCELLID [x y z] qw qx qy qz` line (the form the perf scenarios use)');
-  return { out, dprs, modes, surfaces, aa, world: argv.includes('--world'), noon: argv.includes('--noon'), teleloc, label };
+  return { out, dprs: allDprs, surfaceDprs, modes, surfaces, aa, world: argv.includes('--world'), noon: argv.includes('--noon'), teleloc, label };
 }
 
 /** What is wrong with a shot, or null: the page must have run at the requested ratio, and the image must be the clip's CSS size times the ratio (+-1 px). */
@@ -219,7 +229,7 @@ export function sheetRows(surfaces: readonly string[], modes: readonly SheetMode
 }
 
 /** Lays the shots out: a column per ratio of `dprs`, a row per entry of `rows`, every shot at native size, top-left of its cell. */
-export function layoutSheet(shots: readonly ShotRecord[], rows: readonly SheetRow[], dprs: readonly number[]): SheetLayout {
+export function layoutSheet(shots: readonly ShotRecord[], rows: readonly SheetRow[], dprs: readonly number[], applies: (surface: string, dpr: number) => boolean = () => true): SheetLayout {
   const find = (r: SheetRow, d: number): ShotRecord | undefined => shots.find((s) => s.surface === r.surface && s.mode === r.mode && s.dpr === d && s.file !== '');
   const colW = dprs.map((d) => Math.max(SHEET_MIN_CELL, ...rows.map((r) => find(r, d)?.width ?? 0)));
   const rowH = rows.map((r) => Math.max(SHEET_MIN_CELL, ...dprs.map((d) => find(r, d)?.height ?? 0)));
@@ -235,6 +245,7 @@ export function layoutSheet(shots: readonly ShotRecord[], rows: readonly SheetRo
   const missing: Array<{ row: number; col: number }> = [];
   rows.forEach((r, ri) => dprs.forEach((d, ci) => {
     const s = find(r, d);
+    if (!applies(r.surface, d)) return; // this surface is not shot at this ratio: an empty cell, not a missing shot
     if (s) cells.push({ x: colX[ci], y: rowY[ri], w: s.width, h: s.height, file: s.file, row: ri, col: ci });
     else missing.push({ row: ri, col: ci });
   }));
@@ -281,6 +292,7 @@ export interface Manifest {
   tool: 'text-zoom-shots';
   version: 1;
   dprs: number[];
+  surfaceDprs?: Record<string, number[]>;
   modes: SheetMode[];
   surfaces: string[];
   worldHidden: boolean;
@@ -311,7 +323,7 @@ export function modeMismatches(shots: readonly ShotRecord[]): string[] {
 }
 
 export function buildManifest(a: {
-  args: Pick<Args, 'dprs' | 'modes' | 'surfaces' | 'world'>;
+  args: Pick<Args, 'dprs' | 'modes' | 'surfaces' | 'world'> & { surfaceDprs?: Record<string, number[]> };
   viewport: { width: number; height: number };
   initialMode: string | null;
   shots: ShotRecord[];
@@ -319,12 +331,12 @@ export function buildManifest(a: {
   modeFailures?: string[];
 }): Manifest {
   const missing: string[] = [];
-  for (const s of a.args.surfaces) for (const m of a.args.modes) for (const d of a.args.dprs) {
+  for (const s of a.args.surfaces) for (const m of a.args.modes) for (const d of a.args.surfaceDprs?.[s] ?? a.args.dprs) {
     if (!a.shots.some((x) => x.surface === s && x.mode === m && x.dpr === d && x.file !== '')) missing.push(`${s}/${m}/${dprText(d)}`);
   }
   return {
     tool: 'text-zoom-shots', version: 1,
-    dprs: [...a.args.dprs], modes: [...a.args.modes], surfaces: [...a.args.surfaces],
+    dprs: [...a.args.dprs], surfaceDprs: a.args.surfaceDprs, modes: [...a.args.modes], surfaces: [...a.args.surfaces],
     worldHidden: !a.args.world, viewport: a.viewport, initialMode: a.initialMode,
     shots: a.shots, missing, modeMismatches: modeMismatches(a.shots), aa: a.aa,
     modeFailures: a.modeFailures ?? [],
