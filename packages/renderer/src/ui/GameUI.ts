@@ -66,7 +66,7 @@ import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vec
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
-import { disposeFontRenderer, makeFontRenderer, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
+import { disposeFontRenderer, makeFontRenderer, prepareReadoutCanvas, selectionFontFamily } from '../dreamweave/ui/vectorText/makeFontRenderer.js';
 import { clearPinMapIcons, mapPixelToPinCoords, pinMapMarkers, renderPinMapIcons, type PinsMapHost } from '../dreamweave/pins/pinMapChat.js';
 import { addTierButtons, gfxDefaultsStep, gfxResetStep, gfxSwitchSchedulerFor, runTierChange, updateTierButtons, type TierButtonsHost } from '../dreamweave/gfx/tierButtons.js';
 import { visibleTierRows } from '../dreamweave/gfx/qualityTiers.js';
@@ -4452,8 +4452,24 @@ export class GameUI {
       for (const log of this.chatLogElements()) this.refontChatLog(log);
     }
     this.watchChatFontHeal(renderer);
+    this.watchReadoutHeal(renderer);
     // The replaced renderer is no longer used: a vector one stops listening for ratio and setting changes at once.
     if (previous && previous !== renderer) disposeFontRenderer(previous);
+  }
+
+  private readoutHealWatched = new WeakSet<ACFontRenderer>();
+  /**
+   * DreamWeave: the HUD readouts (the radar coordinate strip) are drawn only when their text changes, so a heal of the UI font
+   * (a text setting or ratio change redrew its text) would leave them as they were. Forget what they show so the next update paints them.
+   */
+  private watchReadoutHeal(renderer: ACFontRenderer): void {
+    if (!vectorUiTextAvailable() || this.readoutHealWatched.has(renderer) || typeof renderer.onHeal !== 'function') return;
+    this.readoutHealWatched.add(renderer);
+    renderer.onHeal(() => {
+      if (this.fontRenderer !== renderer) return;
+      this.lastCoordText = '';
+      this.squareRadar?.invalidateStrip();
+    });
   }
 
   private chatHealWatched = new WeakSet<ACFontRenderer>();
@@ -6265,13 +6281,16 @@ export class GameUI {
   ): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // DreamWeave sharp text: with a vector renderer the canvas gets a dpr-sized backing store (cssSize is the layout size);
+    // otherwise cssSize is the canvas's own size, as it always was.
+    const cssSize = prepareReadoutCanvas(this.fontRenderer, canvas);
+    ctx.clearRect(0, 0, cssSize.width, cssSize.height);
     if (this.fontRenderer?.isReady) {
       const layout = this.fontRenderer.layoutText(text);
       const x = align === 'center'
-        ? Math.max(0, Math.floor((canvas.width - layout.width) / 2))
+        ? Math.max(0, Math.floor((cssSize.width - layout.width) / 2))
         : align === 'right'
-          ? Math.max(0, canvas.width - layout.width)
+          ? Math.max(0, cssSize.width - layout.width)
           : 0;
       this.fontRenderer.renderToCanvas(ctx, text, x, 0, color);
     } else {

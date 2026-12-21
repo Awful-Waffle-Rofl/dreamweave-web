@@ -289,7 +289,7 @@ describe('VectorFontRenderer canvases', () => {
 });
 
 describe('VectorFontRenderer redraw', () => {
-  it('a dpr change redraws a connected canvas in place and drops a detached one, then fires onHeal', () => {
+  it('a dpr change redraws a connected canvas in place and leaves a detached one alone (still remembered), then fires onHeal', () => {
     const f = fakeEnv({ dpr: 1 });
     const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
     const attached = r.renderTextToCanvas('AAA', '#ff0000');
@@ -322,19 +322,29 @@ describe('VectorFontRenderer redraw', () => {
       ['A', 0, 1, '#ff0000'], ['A', 9, 1, '#ff0000'], ['A', 18, 1, '#ff0000'],      // first draw, dpr 1
       ['A', 0, 2, '#ff0000'], ['A', 9, 2, '#ff0000'], ['A', 18, 2, '#ff0000'],      // redraw, dpr 2
     ]);
-    // detached and removed canvases are left alone and forgotten
+    // detached and removed canvases are not drawn (nothing shows them) but stay remembered while they live
     expect(detached.width).toBe(27);
     expect(removed.width).toBe(27);
     expect(ctxOf(detached).of('fillText')).toHaveLength(3);
-    expect(r.trackedCanvasCount).toBe(1);
+    expect(r.trackedCanvasCount).toBe(3);
     expect(heals).toBe(1);
 
-    // a canvas that leaves the page is dropped by the next change
+    // a canvas that leaves the page is left as it was by the next change, and drawn at the first change after it is back
     attached.remove();
     f.setDpr(3);
     expect(attached.width).toBe(54);
-    expect(r.trackedCanvasCount).toBe(0);
+    expect(r.trackedCanvasCount).toBe(3);
     expect(heals).toBe(2);
+    document.body.append(removed);                         // a cached panel put back on the page
+    expect(removed.width).toBe(27);                        // still the dpr 1 picture until the next change
+    f.setDpr(4);
+    expect([removed.width, removed.height]).toEqual([108, 64]);
+    expect(removed.dataset.dwVtext).toBe('1');
+    expect(ctxOf(removed).of('fillText').slice(-3).map((o) => [o.args[0], o.args[1], o.matrix.a, o.fillStyle])).toEqual([
+      ['A', 0, 4, '#0000ff'], ['A', 9, 4, '#0000ff'], ['A', 18, 4, '#0000ff'],
+    ]);
+    expect(ctxOf(detached).of('fillText')).toHaveLength(3); // never attached: never drawn again
+    expect(heals).toBe(3);
   });
 
   it('redraws a wrapped, multi-run canvas in place with the layout it was first made from', () => {
@@ -472,9 +482,9 @@ describe('VectorFontRenderer keeps the retail layout (it overrides rasterisation
   it('overrides none of the layout or metric methods', () => {
     const own = Object.getOwnPropertyNames(VectorFontRenderer.prototype).sort();
     expect(own).toEqual([
-      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'isReady', 'needsRebuild', 'plan', 'prewarmTint', 'redrawAll',
-      'renderTextToCanvas', 'renderToCanvas', 'renderWrappedRunsToCanvasWithLayout', 'track', 'trackedCanvasCount',
-      'vectorActive', 'vectorFamily',
+      'constructor', 'createTextCanvas', 'dispose', 'drawOutline', 'initSpritesheet', 'isReady', 'needsRebuild', 'plan', 'prepareCanvas',
+      'prewarmTint', 'redrawAll', 'renderTextToCanvas', 'renderToCanvas', 'renderWrappedRunsToCanvasWithLayout', 'retryBitmapRedraw',
+      'sizeForVector', 'track', 'trackedCanvasCount', 'vectorActive', 'vectorFamily',
     ]);
     for (const layoutMethod of ['layoutText', 'measureText', 'wrapText', 'wrapLines', 'layoutWrappedRuns', 'measureWrappedText', 'getChar',
       'lineHeight', 'outlinePadding', 'outlineGlyphRects', 'renderWrappedTextToCanvas', 'renderWrappedRunsToCanvas']) {
@@ -856,7 +866,7 @@ describe('VectorFontRenderer: redraw bookkeeping', () => {
     const attached = held.filter((c) => c.isConnected);
     expect(attached).toHaveLength(67);
     expect(attached.every((c) => c.width === 32)).toBe(true);
-    expect(r.trackedCanvasCount).toBe(67);   // the detached ones are dropped by the redraw, not by the sweep
+    expect(r.trackedCanvasCount).toBe(200);  // the detached ones are not drawn but not dropped either
   });
 
   it('a wrapped canvas at a caller scale other than 1 replays with the same layout and a transform that composes', () => {

@@ -422,7 +422,7 @@ export class StreamedPatchFeed {
 
 /** The part of ACFontRenderer the splash draws with (a fake stands in under test). */
 export type PatchFont = Pick<ACFontRenderer, 'isReady' | 'renderTextToCanvas' | 'outlinePadding'> & {
-  /** Set by a VectorFontRenderer: true while it draws with real fonts (the splash itself builds plain ACFontRenderers). */
+  /** Present on a VectorFontRenderer (true while it draws with real fonts); a plain ACFontRenderer has none. */
   readonly vectorActive?: boolean;
 };
 
@@ -441,9 +441,10 @@ export function renderPatchText(
   const outline = outlineArgb !== undefined ? cssOf(outlineArgb) : undefined;
   let el: HTMLElement;
   if (font?.isReady) {
-    // A vector renderer sizes its own backing store to devicePixelRatio, so it is asked for scale 1 (a dpr scale
-    // would count the ratio twice) and read through its CSS size; a bitmap renderer is scaled and shown at logical size.
-    const vector = font.vectorActive === true;
+    // A vector renderer (one that has `vectorActive`, whether or not its faces are ready yet) sizes its own backing store
+    // to devicePixelRatio, and redraws the canvas in place when its faces load, so it is asked for scale 1 (a dpr scale
+    // would count the ratio twice, in the redraw) and read through its CSS size; a bitmap renderer is scaled and shown at logical size.
+    const vector = 'vectorActive' in font;
     const canvas = font.renderTextToCanvas(text, color, vector ? 1 : dpr, outline);
     const css = vector ? textCanvasCssSize(canvas) : { width: canvas.width / dpr, height: canvas.height / dpr };
     Object.assign(canvas.style, {

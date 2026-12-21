@@ -24,15 +24,18 @@ export function isTextMode(v: unknown): v is TextMode {
   return typeof v === 'string' && (TEXT_MODES as readonly string[]).includes(v);
 }
 
+/** How far from 1 a ratio may be and still count as 1 (browsers report 0.9999 or 1.0004 at an unscaled 100%). */
+export const AUTO_UNITY_TOLERANCE = 1e-3;
+
 /**
  * Whether text should be drawn with the vector faces at this device pixel ratio. Auto is the only mode that
- * looks at the ratio: bitmap at exactly 1 (one backing pixel per CSS pixel, so the bitmap is as sharp as it gets),
- * vector at any other ratio (a zoomed or scaled display, where the bitmap blurs).
+ * looks at the ratio: bitmap at 1 (to within AUTO_UNITY_TOLERANCE: one backing pixel per CSS pixel, so the bitmap is
+ * as sharp as it gets), vector at any other ratio (a zoomed or scaled display, where the bitmap blurs).
  */
 export function vectorWanted(mode: TextMode, dpr: number): boolean {
   if (mode === 'sharp') return true;
   if (mode === 'classic') return false;
-  return dpr !== 1;
+  return Math.abs(dpr - 1) >= AUTO_UNITY_TOLERANCE;
 }
 
 /** What VectorFontRenderer asks of the choice: whether to draw vector now, and to be told when that may have changed. */

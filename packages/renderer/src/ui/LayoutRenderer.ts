@@ -26,6 +26,7 @@ import { ZLayer, zLayer } from './ZIndexRegistry.js';
 import { applyRetailPaintOrder, applyOwnedObjectLayers } from './LayoutPaintOrder.js';
 import { cursorCSS, setElementCursor } from './GlobalCursor.js';
 import { applyTextImageRendering, textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
+import { vectorUiTextAvailable } from '../dreamweave/edition.js';
 export { retailPaintOrder, applyRetailPaintOrder } from './LayoutPaintOrder.js';
 
 /**
@@ -496,6 +497,9 @@ export class LayoutRenderer {
    * (A label repaint draws with each renderer as it is now, so one repaint after the last heal covers all of them.)
    */
   private queueHealRepaint(): void {
+    // Upstream keeps the synchronous repaint it always had: only the DreamWeave edition, where one ratio or setting
+    // event heals every renderer at once, defers.
+    if (!vectorUiTextAvailable()) { this.repaintAllLabels(); return; }
     if (this.healRepaintQueued) return;
     this.healRepaintQueued = true;
     const run = (): void => { this.healRepaintQueued = false; this.repaintAllLabels(); };

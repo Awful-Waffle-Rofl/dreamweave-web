@@ -17,6 +17,7 @@ import { FAMILY_CSS_STACK } from '../packages/renderer/src/dreamweave/ui/vectorT
 import {
   disposeFontRenderer,
   makeFontRenderer,
+  prepareReadoutCanvas,
   selectionFontFamily,
 } from '../packages/renderer/src/dreamweave/ui/vectorText/makeFontRenderer.ts';
 import {
@@ -30,7 +31,7 @@ import {
   type TextMode,
 } from '../packages/renderer/src/dreamweave/ui/vectorText/textMode.ts';
 import { addTextModeRow } from '../packages/renderer/src/dreamweave/ui/vectorText/textModeRow.ts';
-import { CALIBRATION_SAMPLE, VectorFontRenderer } from '../packages/renderer/src/dreamweave/ui/vectorText/VectorFontRenderer.ts';
+import { CALIBRATION_SAMPLE, VectorFontRenderer, releaseWatchers, watcherRegistry } from '../packages/renderer/src/dreamweave/ui/vectorText/VectorFontRenderer.ts';
 import { nativeWidth, wrapChatRun } from '../packages/renderer/src/dreamweave/ui/chatTextLayer.ts';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
 import { renderPatchText } from '../packages/renderer/src/ui/PatchScreen.ts';
@@ -104,7 +105,11 @@ function memoryStorage(initial: Record<string, string> = {}): Storage & { data: 
 }
 
 let rec: ReturnType<typeof installRecordingContexts>;
-beforeEach(() => { rec = installRecordingContexts(); document.body.innerHTML = ''; });
+beforeEach(() => {
+  rec = installRecordingContexts();
+  document.body.innerHTML = '';
+  setEdition({ edition: 'dreamweave', features: { automation: false } });   // the renderer and its consumers are DreamWeave code
+});
 afterEach(() => { rec.undo(); resetEdition(); });
 
 const fillTexts = (c: HTMLCanvasElement) => rec.ctxOf(c).of('fillText').length;
@@ -170,12 +175,15 @@ describe('the text setting: Sharp (default) / Classic / Auto', () => {
     expect(n).toBe(1);
   });
 
-  it('Auto is bitmap at exactly ratio 1 and vector at any other ratio; Sharp always and Classic never', () => {
-    for (const dpr of [0.75, 1, 1.0000001, 1.25, 1.5, 2, 3]) {
+  it('Auto is bitmap at ratio 1 (to within a thousandth) and vector at any other ratio; Sharp always and Classic never', () => {
+    for (const dpr of [0.75, 0.9, 0.9989, 0.9999, 1, 1.0004, 1.0009, 1.0011, 1.25, 1.5, 2, 3]) {
       expect(vectorWanted('sharp', dpr), `sharp ${dpr}`).toBe(true);
       expect(vectorWanted('classic', dpr), `classic ${dpr}`).toBe(false);
-      expect(vectorWanted('auto', dpr), `auto ${dpr}`).toBe(dpr !== 1);
+      expect(vectorWanted('auto', dpr), `auto ${dpr}`).toBe(Math.abs(dpr - 1) >= 1e-3);
     }
+    // a browser that reports 0.9999 or 1.0004 at an unscaled 100% stays on the bitmap; a real zoom step does not
+    expect([0.9999, 1.0004].map((d) => vectorWanted('auto', d))).toEqual([false, false]);
+    expect([0.9, 1.1, 1.25].map((d) => vectorWanted('auto', d))).toEqual([true, true, true]);
     expect(createTextModeStore(memoryStorage({ [TEXT_MODE_STORAGE_KEY]: 'auto' })).vectorWanted(1)).toBe(false);
     expect(createTextModeStore(memoryStorage({ [TEXT_MODE_STORAGE_KEY]: 'auto' })).vectorWanted(1.25)).toBe(true);
   });
@@ -335,6 +343,15 @@ describe('image-rendering on text canvases', () => {
     expect(vector.dataset.dwPix).toBe('1');
   });
 
+  it('outside DreamWeave the canvas gets no data-dw-pix stamp (upstream DOM is unchanged), and still its image-rendering', () => {
+    setEdition({ edition: 'webac', features: { automation: true } });
+    const bitmap = document.createElement('canvas');
+    applyTextImageRendering(bitmap);
+    expect(bitmap.style.imageRendering).toBe('pixelated');
+    expect(bitmap.dataset.dwPix).toBeUndefined();
+    expect(Object.keys(bitmap.dataset)).toEqual([]);
+  });
+
   it('LayoutRenderer labels: pixelated for the bitmap, auto for a vector canvas', async () => {
     const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.ts');
     for (const [mode, expected] of [['classic', 'pixelated'], ['sharp', 'auto']] as const) {
@@ -356,6 +373,17 @@ describe('image-rendering on text canvases', () => {
 });
 
 describe('one label repaint per event, not one per renderer', () => {
+  it('outside DreamWeave a heal repaints the labels at once, as upstream always did', async () => {
+    const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.ts');
+    setEdition({ edition: 'webac', features: { automation: true } });
+    const f = fakeEnv({ dpr: 1 });
+    const { r } = make(f, 'sharp');
+    const lr = new LayoutRenderer({} as never, {} as never, r);
+    const spy = vi.spyOn(lr, 'repaintAllLabels');
+    f.setDpr(2);
+    expect(spy).toHaveBeenCalledTimes(1);             // no deferral to the end of the task
+  });
+
   it('three renderers on one env healing in one ratio change repaint the labels once', async () => {
     const { LayoutRenderer } = await import('../packages/renderer/src/ui/LayoutRenderer.ts');
     const f = fakeEnv({ dpr: 1 });
@@ -421,12 +449,28 @@ describe('the splash does not count the ratio twice', () => {
     expect(el.style.width).toBe('16px');
   });
 
-  it('a vector font that is not active (Classic) takes the bitmap sizing path', () => {
+  it('a vector font that is not active yet (faces loading) is asked for scale 1 as well, so its in-place redraw keeps the layout width', () => {
+    const f = fakeEnv({ dpr: 2, faces: false });
+    const { r } = make(f, 'sharp');
+    expect(r.vectorActive).toBe(false);
+    const el = renderPatchText(r, 'AB', 0xffffff, 2) as HTMLCanvasElement;
+    document.body.append(el);
+    expect(el.dataset.dwVtext).toBeUndefined();
+    expect(el.width).toBe(16);                        // bitmap until the faces settle, never a dpr-scaled one
+    expect(el.style.width).toBe('16px');
+    f.loadFaces();                                    // the faces arrive: the same canvas is drawn again, sharp
+    expect(el.dataset.dwVtext).toBe('1');
+    expect(el.width).toBe(32);
+    expect(el.style.width).toBe('16px');
+    expect(textCanvasCssSize(el).width).toBe(16);
+  });
+
+  it('a vector font on Classic draws the bitmap at its layout size', () => {
     const f = fakeEnv({ dpr: 2 });
     const { r } = make(f, 'classic');
     const el = renderPatchText(r, 'AB', 0xffffff, 2) as HTMLCanvasElement;
     expect(el.dataset.dwVtext).toBeUndefined();
-    expect(el.width).toBe(32);
+    expect(el.width).toBe(16);
     expect(el.style.width).toBe('16px');
   });
 });
@@ -466,6 +510,148 @@ describe('the chat selection layer takes the vector family', () => {
     expect(rec.created[rec.created.length - 1].font).toBe(`12px ${stack}`);
     nativeWidth(document.implementation.createHTMLDocument('b'), 'AB', 12);
     expect(rec.created[rec.created.length - 1].font).toBe('12px Arial, Helvetica, sans-serif');
+  });
+});
+
+describe('detached canvases, collected renderers and a Classic switch with no usable sheet', () => {
+  it('a canvas detached at the event keeps its place and is drawn at the first event after it is back', () => {
+    const f = fakeEnv({ dpr: 1 });
+    const { r } = make(f, 'sharp');
+    const c = r.renderTextToCanvas('AB', '#fff');
+    expect(r.trackedCanvasCount).toBe(1);               // never attached
+    f.setDpr(2);
+    expect(c.width).toBe(16);                           // not drawn: nothing shows it
+    expect(r.trackedCanvasCount).toBe(1);               // but not forgotten
+    document.body.append(c);
+    f.setDpr(3);
+    expect(c.width).toBe(48);
+    expect(fillTexts(c)).toBe(4);
+  });
+
+  it('a renderer that is collected without dispose() unhooks its listeners: the registry holds the unsubscribe list', () => {
+    const f = fakeEnv();
+    const registered: Array<{ target: object; held: Array<() => void> }> = [];
+    const spy = vi.spyOn(watcherRegistry!, 'register').mockImplementation((target, held) => { registered.push({ target, held }); });
+    try {
+      const { r } = make(f, 'sharp');
+      expect(registered).toHaveLength(1);
+      expect(registered[0].target).toBe(r);
+      expect(f.dprWatchers()).toBe(1);
+      expect(f.faceWatchers()).toBe(1);
+      // what the registry's cleanup runs when the renderer is collected
+      releaseWatchers(registered[0].held);
+      expect(f.dprWatchers()).toBe(0);
+      expect(f.faceWatchers()).toBe(0);
+      expect(registered[0].held).toHaveLength(0);
+      releaseWatchers(registered[0].held);              // twice is harmless
+      // the held list does not point back at the renderer (it would keep it alive for ever)
+      expect(registered[0].held.includes(r as never)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('a renderer with no known family registers nothing', () => {
+    const f = fakeEnv();
+    const registered: unknown[] = [];
+    const spy = vi.spyOn(watcherRegistry!, 'register').mockImplementation((t) => { registered.push(t); });
+    try {
+      new VectorFontRenderer(makeFont(0x40000099), f.env, createTextModeStore(memoryStorage()));
+      expect(registered).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('Classic with a glyph sheet that is not usable keeps the vector pixels, then draws the bitmap when the sheet arrives', () => {
+    const f = fakeEnv({ dpr: 2 });
+    const store = createTextModeStore(memoryStorage());
+    const r = new VectorFontRenderer(makeFont(PALATINO), f.env, store);   // no initSpritesheet: the bitmap has no sheet
+    const c = r.renderTextToCanvas('AB', '#fff');
+    document.body.append(c);
+    expect(c.dataset.dwVtext).toBe('1');
+    const opsBefore = rec.ctxOf(c).ops.length;
+    let heals = 0;
+    r.onHeal(() => { heals++; });
+
+    store.set('classic');
+    expect(c.dataset.dwVtext).toBe('1');                 // untouched: not cleared, not resized
+    expect([c.width, c.height]).toEqual([32, 32]);
+    expect(rec.ctxOf(c).ops.length).toBe(opsBefore);
+    expect(heals).toBe(0);
+
+    r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));  // the sheet arrives: the held-back redraw goes ahead
+    expect(c.dataset.dwVtext).toBeUndefined();
+    expect([c.width, c.height]).toEqual([16, 16]);
+    expect(drawImages(c)).toBeGreaterThan(0);
+    expect(heals).toBe(1);
+  });
+});
+
+describe('HUD readouts drawn with renderToCanvas', () => {
+  const readout = (w = 120, h = 18) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    Object.assign(c.style, { width: `${w}px`, height: `${h}px`, imageRendering: 'pixelated' });
+    return c;
+  };
+
+  it('prepareReadoutCanvas: dpr-sized backing under Sharp, css px again under Classic, pixelated restored', () => {
+    const f = fakeEnv({ dpr: 2 });
+    const { r, store } = make(f, 'sharp');
+    const c = readout();
+    expect(prepareReadoutCanvas(r, c)).toEqual({ width: 120, height: 18 });
+    expect([c.width, c.height]).toEqual([240, 36]);
+    expect(c.dataset.dwVtext).toBe('1');
+    expect(c.dataset.dwCssW).toBe('120');
+    expect(c.style.imageRendering).toBe('auto');
+    expect(c.style.width).toBe('120px');
+    expect(rec.ctxOf(c).setTransformCalls.map((m) => [m.a, m.d])).toEqual([[2, 2]]);
+    // drawn again at the same size: cleared, not resized (an FPS line is redrawn every update)
+    prepareReadoutCanvas(r, c);
+    expect([c.width, c.height]).toEqual([240, 36]);
+    expect(rec.ctxOf(c).of('clearRect')).toHaveLength(1);
+    expect(rec.ctxOf(c).setTransformCalls.map((m) => m.a)).toEqual([2, 1, 2]);
+    store.set('classic');
+    expect(prepareReadoutCanvas(r, c)).toEqual({ width: 120, height: 18 });
+    expect([c.width, c.height]).toEqual([120, 18]);
+    expect(c.dataset.dwVtext).toBeUndefined();
+    expect(c.style.imageRendering).toBe('pixelated');
+  });
+
+  it('prepareReadoutCanvas leaves a canvas drawn by a plain renderer alone', () => {
+    const c = readout(220, 18);
+    expect(prepareReadoutCanvas(new ACFontRenderer(makeFont(PALATINO)), c)).toEqual({ width: 220, height: 18 });
+    expect(prepareReadoutCanvas(null, c)).toEqual({ width: 220, height: 18 });
+    expect([c.width, c.height]).toEqual([220, 18]);
+    expect(c.dataset.dwVtext).toBeUndefined();
+    expect(c.style.imageRendering).toBe('pixelated');
+  });
+
+  it('the real SquareRadar paints its strip again after invalidateStrip even when text and width are unchanged', async () => {
+    const { SquareRadar } = await import('../packages/renderer/src/ui/radar/SquareRadar.ts');
+    const painted: string[] = [];
+    const host = document.createElement('div');
+    document.body.append(host);
+    const radar = new SquareRadar(host, {
+      storage: memoryStorage(), loadGeometry: () => ({ x: 10, y: 10, w: 180 }), saveGeometry: () => {},
+      isLocked: () => false, toggleLock: () => {}, onSelect: () => {}, onHover: () => {},
+      screen: () => ({ w: 1280, h: 800 }),
+      renderCoords: (_c, text) => { painted.push(text); },
+    } as never);
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const draw = (t: string | null) => (radar as any).drawStrip(t);
+      draw('12.3N, 45.6E');
+      draw('12.3N, 45.6E');
+      expect(painted).toEqual(['12.3N, 45.6E']);
+      radar.invalidateStrip();
+      draw('12.3N, 45.6E');
+      expect(painted).toEqual(['12.3N, 45.6E', '12.3N, 45.6E']);
+    } finally {
+      radar.dispose();
+    }
   });
 });
 
@@ -554,6 +740,74 @@ describe('GameUI wiring', () => {
         ui['fontRenderer'] = saved;
       }
     }
+  });
+
+  it('renderACTextToCanvas draws a readout sharp under Sharp (centred in its CSS width) and as bitmap under Classic', () => {
+    const f = fakeEnv({ dpr: 2 });
+    const { r, store } = make(f, 'sharp');
+    const saved = ui['fontRenderer'];
+    ui['fontRenderer'] = r;
+    try {
+      const c = document.createElement('canvas');
+      c.width = 120; c.height = 18;
+      Object.assign(c.style, { width: '120px', height: '18px', imageRendering: 'pixelated' });
+      ui['renderACTextToCanvas'](c, 'AB', '#fff', 'center');
+      expect([c.width, c.height]).toEqual([240, 36]);
+      // 'AB' is 16 wide: centred in 120 css px the first pen is at floor((120 - 16) / 2) = 52
+      expect(rec.ctxOf(c).of('fillText').map((o) => [o.args[0], o.args[1], o.matrix.a])).toEqual([['A', 52, 2], ['B', 61, 2]]);
+      expect(c.style.imageRendering).toBe('auto');
+      store.set('classic');
+      r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));
+      ui['renderACTextToCanvas'](c, 'AB', '#fff', 'center');
+      expect([c.width, c.height]).toEqual([120, 18]);
+      expect(c.style.imageRendering).toBe('pixelated');
+      expect(drawImages(c)).toBeGreaterThan(0);
+    } finally {
+      ui['fontRenderer'] = saved;
+    }
+  });
+
+  it('a Classic switch repaints the radar coordinate strip although its text is unchanged', () => {
+    const f = fakeEnv({ dpr: 2 });
+    const { r, store } = make(f, 'sharp');
+    const saved = ui['fontRenderer'];
+    ui['fontRenderer'] = r;
+    ui['adoptUiFontRenderer'](null, r);
+    ui['buildSquareRadar']();
+    const radar = ui['squareRadar'];
+    expect(radar).not.toBeNull();
+    try {
+      const strip = radar.stripCanvas as HTMLCanvasElement;
+      const draw = () => radar['drawStrip']('12.3N, 45.6E');
+      draw();
+      expect(strip.dataset.dwVtext).toBe('1');
+      expect(strip.width).toBeGreaterThan(Number(strip.dataset.dwCssW) - 1);   // dpr sized
+      const fills = rec.ctxOf(strip).of('fillText').length;
+      expect(fills).toBeGreaterThan(0);
+      draw();                                                  // same text, same width: nothing repaints
+      expect(rec.ctxOf(strip).of('fillText')).toHaveLength(fills);
+
+      store.set('classic');
+      r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));      // so the bitmap path has glyphs to blit
+      draw();                                                  // the readout's text has NOT changed
+      expect(strip.dataset.dwVtext).toBeUndefined();
+      expect(drawImages(strip)).toBeGreaterThan(0);
+    } finally {
+      radar.dispose();
+      ui['squareRadar'] = null;
+      ui['fontRenderer'] = saved;
+    }
+  });
+
+  it('the readout heal watch belongs to the DreamWeave edition only', () => {
+    setEdition({ edition: 'webac', features: { automation: true } });
+    const f = fakeEnv({ dpr: 2 });
+    const { r, store } = make(f, 'sharp');
+    ui['lastCoordText'] = 'kept';
+    ui['adoptUiFontRenderer'](null, r);
+    r.renderTextToCanvas('AB');
+    store.set('classic');
+    expect(ui['lastCoordText']).toBe('kept');
   });
 
   it('a chat run drawn with a vector renderer carries its family on the selection spans', () => {
