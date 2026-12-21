@@ -18,7 +18,7 @@ tex-gyre-pagella-latin-400-normal.woff2  TeX Gyre Pagella, renamed "DW Pagella" 
   The GUST Font License is the LaTeX Project Public License 1.3c applied to the TeX Gyre fonts: https://www.latex-project.org/lppl/lppl-1-3c/
   A subset is a modified file, so it carries a different file name and a different internal name, and says so: see MANIFEST-DWPagella.txt.
 uncial-antiqua-latin-400-normal.woff2    Uncial Antiqua (stands in for Stonehenge). SIL OFL 1.1, OFL-UncialAntiqua.txt (copy of tools/site/fonts/OFL-UncialAntiqua.txt).
-  PENDING: the copy omits the author e-mail address from the copyright line because the push scan refuses it; it should be a byte copy (owner decision).
+  The copy is verbatim except for a privacy-scan allow marker at the end of the copyright line, which lets the push scan accept the author e-mail address (owner decision 2026-12-21).
   Source: tools/site/fonts/uncial-antiqua-400.woff2 in this repo (byte copy, not modified here); upstream https://github.com/google/fonts/tree/main/ofl/uncialantiqua
 
 Gulim has no bundled face: no open-licence font covers its Hangul and Hanja set at a size worth shipping. It stays system-only.
