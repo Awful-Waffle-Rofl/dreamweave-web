@@ -241,8 +241,14 @@ class Session {
         await this.closePanels();
         return r;
       }
-      case 'spellbar':
-        return rec(this.shoot(surface, mode, dpr, `${UI}.spellBarPanelEl`, dir, name));
+      case 'spellbar': {
+        // The bar is built but shown only in Magic combat mode: show it for the shot (a display change, not a combat-mode change) and hide it again.
+        await p.evaluate(`(() => { const el = ${UI}.spellBarPanelEl; if (el) { el.dataset.tzsDisplay = el.style.display; el.style.display = 'block'; } })()`);
+        await p.waitForTimeout(500);
+        const r = await rec(this.shoot(surface, mode, dpr, `${UI}.spellBarPanelEl`, dir, name));
+        await p.evaluate(`(() => { const el = ${UI}.spellBarPanelEl; if (el && el.dataset.tzsDisplay !== undefined) { el.style.display = el.dataset.tzsDisplay; delete el.dataset.tzsDisplay; } })()`);
+        return r;
+      }
       case 'radar':
         return rec(this.shoot(surface, mode, dpr, `document.getElementById('hud-radar')`, dir, name));
       default:
@@ -257,13 +263,22 @@ class Session {
       for (const l of CHAT_LINES) await p.evaluate(`${UI}.addSystemMessage(${JSON.stringify(l.text)}, ${JSON.stringify(l.color)})`);
       await p.waitForTimeout(800);
     }
-    if (surfaces.includes('appraisal')) {
+    if (surfaces.includes('appraisal') || surfaces.includes('invgrid')) {
       await p.evaluate(`(() => { const u = ${UI}; if (!u.inventoryVisible) u.toggleInventory(); })()`);
       await p.waitForTimeout(1200);
       if (!(await centerOf(p, '[data-ac-item-surface="pack"]'))) {
         console.log(`[text-zoom] empty pack: @create ${FALLBACK_ITEM_WCID}`);
         await adminCommand(p, `@create ${FALLBACK_ITEM_WCID}`);
         await p.waitForTimeout(5000);
+      }
+      if (surfaces.includes('invgrid')) {
+        // A grid with a few icons in it, not one.
+        for (let i = 0; i < 5; i++) {
+          const n = await p.evaluate(`document.querySelectorAll('[data-ac-item-surface="pack"]').length`) as number;
+          if (n >= 6) break;
+          await adminCommand(p, `@create ${FALLBACK_ITEM_WCID}`);
+          await p.waitForTimeout(2000);
+        }
       }
       await this.closePanels();
     }
