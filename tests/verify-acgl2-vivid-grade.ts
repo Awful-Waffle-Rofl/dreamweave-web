@@ -228,7 +228,8 @@ describe('the stage path and the inline path draw the same pixel', () => {
     const land = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((x) => x.name === 'land')!;
     const twin = gradeTwinVivid(land);
     expect(twin.fragment).toContain(GLSL_GRADE_SELECT);
-    expect(twin.fragment).toContain('acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) )');
+    // the twin hands the dispatch the Frame block's own flag slots and the plain grade's 1.0, 1.15 (what it computes is executed above; the pixels on a real driver are in tools/lib/acgl2-smoke-page.ts)
+    expect(twin.fragment).toMatch(/o_color\.rgb = acGrade(?:Select|Additive)\( o_color\.rgb, gl_FragCoord\.xy, u_detailTiling\.zw, u_gradeA, u_gradeB, vec2\( 1\.0, 1\.15 \)/);
     // the Frame block is the extended one in BOTH stages of the vivid twin, and the plain twin and the stage keep none of it
     expect(twin.vertex).toContain(GLSL_BLOCKS_VIVID); expect(twin.fragment).toContain(GLSL_BLOCKS_VIVID);
     expect(twin.vertex).not.toContain(GLSL_BLOCKS); expect(twin.fragment).not.toContain(GLSL_BLOCKS);

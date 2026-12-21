@@ -1,12 +1,15 @@
 /**
- * acgl2-moon-box-view: the live look at the moon discs and the square a moon quad can leave around them (debug build). At night, with the High preset, it aims the camera at each shown moon and takes the
- * same view with the effect keys toggled one at a time, in ONE page task per shot (nothing moves between the frames). Per shot it reports:
+ * acgl2-moon-box-view: the live look at the moon discs and the square a moon quad can leave around them (debug build). At night, with the High preset, it aims the camera at each shown moon and,
+ * for every shot, in ONE page task per step (nothing moves between the frames):
  *
- *   - the sky pass's own state for the moon (`sky.objs`: whether the object has an edge-fade row per batch, its scale, its disc batch), so a missing fade is visible as data;
- *   - the luminance along eight rays from the moon's centre out to the frame edge (the four diagonals run through the quad's corners, where a box shows as a step), for the baseline frame;
- *   - per variant (a key off, or every key off): how many pixels differ from the baseline and the largest channel difference.
+ *   1. the key toggles (skipped with --halo-only): the same view with each effect key off in turn and with every key off, as how many pixels differ from the baseline. A coarse look: the frames
+ *      also move (clouds, stars), so a toggle shows WHICH key changes the picture, not a quad edge;
+ *   2. the halo experiment (the evidence for the moon box, PR #849): for a moon whose sky object has an edge-faded halo batch, the frame with the halo batch hidden is subtracted from the frame with it,
+ *      with the vivid grade on and off, x10 amplified (`halo-vividOn-diff10x.png`, `halo-vividOff-diff10x.png`). A square in the "on" difference and none in the "off" one is the vivid-grade box.
+ *      `<shot>-halo.json` holds the luminance of that difference along eight rays and the grade-mode frame counters (`gradeFrames`: the inline path must be the one in use).
+ *   Also per shot: the sky pass's own state for the moon (`sky.objs`: edge-fade rows, scale, disc batch) and the luminance along eight rays of the baseline frame.
  *
- *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-moon-box-view.ts --scenarios eastham-square-night --label moon-box --runs-dir runs-acgl2
+ *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-moon-box-view.ts --halo-only --times 0.04,0.09,0.2 --scenarios eastham-square-night --label moon-box --runs-dir runs-acgl2
  *
  * Output: `<runs-dir>/<label>/<scenario>/<shot>-base.png`, `<shot>-<variant>.png` for the saved variants, and `views.json`. Exit 0 when every shot ran, 3 when the page did not load, has no acgl2 or no moon
  * was shown at any clock value tried. Never reads `location.search`.

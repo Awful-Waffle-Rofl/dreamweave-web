@@ -9,12 +9,14 @@
  * Pinned here, by running the shipped GLSL text:
  *   1. `acGradeAdditive` with the flag set returns exactly black for a black fragment, at every preset and every picture position (the lift cannot reach it), and `grade(c) - grade(0)` for a lit one;
  *   2. CONTROL: with the flag clear the same black fragment comes out lifted (so (1) is not vacuous: it is the flag that removes the box);
- *   3. the generated vivid twin of the sky program routes through it with the surface's own additive bit, and no other program's twin changed.
+ *   3. the rule over every graded program (not a name list): a vivid twin grades additively exactly when its program reads the surface's additive bit, takes the flag from the line the program
+ *      already writes (no copied slot expression), and refuses a program it cannot vouch for;
+ *   4. the draw's own blend (`u_gradeAdd`, set by SkyPass where the pipeline is additive) is pinned in verify-acgl2-sky-pass.ts, and the pixels on a real driver in tools/lib/acgl2-smoke-page.ts.
  */
 import { describe, expect, it } from 'vitest';
-import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID, GLSL_GRADE_CORE } from '../packages/acgl2/src/shaders/gradeMath.js';
-import { gradeTwinFragment, gradeTwinVivid } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { GLSL_GRADE_ADDITIVE, GLSL_GRADE_SELECT, GLSL_GRADE_VIVID } from '../packages/acgl2/src/shaders/gradeMath.js';
+import { ADDITIVE_LINE, gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
+import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { GRADE_PRESETS, GRADE_PRESET_ORDER } from '../packages/world-geom/src/records/grade.js';
 import { glslFunction } from './_harness/glslEval.ts';
 
@@ -72,26 +74,41 @@ describe('an additive fragment keeps black black under the vivid grade', () => {
   });
 });
 
-describe('the generated vivid twins', () => {
-  const sources = programSources({ partsPerRow: 256, surfacesPerRow: 512 });
-  const sky = sources.find((x) => x.name === 'sky')!;
-  const land = sources.find((x) => x.name === 'land')!;
-  it('the sky twin grades its fragment through acGradeAdditive with the surface\'s own additive bit', () => {
-    const t = gradeTwinVivid(sky).fragment;
-    expect(t).toContain(GLSL_GRADE_ADDITIVE);
-    expect(t).toMatch(/o_color\.rgb = acGradeAdditive\( o_color\.rgb, gl_FragCoord\.xy, u_detailTiling\.zw, u_gradeA, u_gradeB, vec2\( 1\.0, 1\.15 \), mod\( texelFetch\( u_surfaces, surfaceTexel\( v_slot \) \+ ivec2\( 1, 0 \), 0 \)\.w, 2\.0 \) >= 1\.0 \? 1\.0 : 0\.0 \);/);
-    // the flag it reads is the one the sky fragment itself reads for an additive DAT surface
-    expect(sky.fragment).toContain('bool additive = mod(s1.w, 2.0) >= 1.0;');
+describe('the vivid twin of every program keeps black black wherever the program blends additively', () => {
+  const PARAMS = { partsPerRow: 256, surfacesPerRow: 512, multiDraw: false } as never;
+  const all = [
+    ...programSources(PARAMS), ...multiProgramSources(PARAMS), ...fadeProgramSources(PARAMS, true, true),
+    ...swayProgramSources(PARAMS, { single: true, multi: true, fadeSingle: true, fadeMulti: true }), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS),
+  ].filter((x) => hasGradeTwin(x.name));
+  const byName = (n: string) => all.find((x) => x.name === n)!;
+  const additiveOf = (src: { fragment: string }): boolean => src.fragment.includes(ADDITIVE_LINE);
+  const carries = (twin: string): boolean => twin.includes('acGradeAdditive( o_color.rgb');
+  const count = (text: string, tok: string): number => text.split(tok).length - 1;
+
+  it('every graded program has a vivid twin that builds (a program the twin cannot vouch for throws, and ProgramSet then records a twin failure)', () => {
+    expect(all.length).toBeGreaterThanOrEqual(20);
+    for (const src of all) expect(() => gradeTwinVivid(src), src.name).not.toThrow();
   });
-  it('every other vivid twin is what it was (acGradeSelect directly, no additive helper), the plain sky twin has none either', () => {
-    for (const s of sources) {
-      if (s.name === 'sky') continue;
-      let t: string;
-      try { t = gradeTwinVivid(s).fragment; } catch { continue; } // a program with no twin
-      expect(t, s.name).not.toContain('acGradeAdditive');
+  it('the rule: a twin grades additively exactly when its program reads the surface\'s additive bit, and the families that blend additively all do', () => {
+    for (const src of all) expect(carries(gradeTwinVivid(src).fragment), src.name).toBe(additiveOf(src));
+    for (const n of ['sky', 'particle', 'mesh', 'meshMulti', 'meshFade', 'meshMultiFade', 'meshSway', 'meshFadeSway', 'cell', 'cellMulti', 'cellFade', 'cellMultiFade']) {
+      if (all.some((x) => x.name === n)) expect(carries(gradeTwinVivid(byName(n)).fragment), n).toBe(true);
     }
-    expect(gradeTwinVivid(land).fragment).toContain('o_color.rgb = acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( 1.0, 1.15 ) );');
-    expect(gradeTwinFragment(sky.fragment)).not.toContain('acGradeAdditive'); // the plain grade needs none: 0 stays 0 under it
-    expect(GLSL_GRADE_CORE).not.toContain('acGradeAdditive');
+    for (const n of ['land', 'horizon', 'skygrad', 'veil']) if (all.some((x) => x.name === n)) expect(carries(gradeTwinVivid(byName(n)).fragment), n).toBe(false);
+  });
+  it('the flag is taken from the line the program already writes: a twin fetches no more surface data than its program (a fade variant\'s slot expression is never copied), and the plain twin is untouched', () => {
+    for (const src of all) {
+      const t = gradeTwinVivid(src).fragment;
+      expect(count(t, 'texelFetch'), src.name).toBe(count(src.fragment, 'texelFetch'));
+      expect(count(t, 'g_acAdd = max( additive ? 1.0 : 0.0, u_gradeAdd );'), src.name).toBe(additiveOf(src) ? 1 : 0); // captured once, from the program's own flag, OR'd with the draw's blend
+      expect(gradeTwinFragment(src.fragment), src.name).not.toContain('g_acAdd');
+    }
+    expect(all.some((x) => /v_slot & 16777215/.test(x.fragment) || /v_slot & 16777215/.test(x.vertex)), 'the fade variants exist in this list').toBe(true);
+  });
+  it('a program with the additive line twice, or a differently written `bool additive`, is refused rather than graded wrongly', () => {
+    const sky = byName('sky');
+    expect(() => gradeTwinVivid({ ...sky, fragment: sky.fragment.replace(ADDITIVE_LINE, `${ADDITIVE_LINE}\n  ${ADDITIVE_LINE}`) })).toThrow(/needs exactly one/);
+    expect(() => gradeTwinVivid({ ...sky, fragment: sky.fragment.replace(ADDITIVE_LINE, 'bool additive = (s1.w > 0.5);') })).toThrow(/needs exactly one/);
+    expect(() => gradeTwinVivid({ ...sky, fragment: sky.fragment.replace(ADDITIVE_LINE, '') })).not.toThrow(); // no flag at all: the program blends nothing additively
   });
 });

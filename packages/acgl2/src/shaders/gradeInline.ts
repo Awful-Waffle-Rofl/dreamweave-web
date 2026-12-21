@@ -38,16 +38,23 @@ ${GLSL_GRADE_CORE}void main() {
  * The VIVID twin (W1): the plain twin's wrapper with the grade chosen by Frame.gradeA.w between `acGradeVivid` and `acGradeCore` (shaders/gradeMath.ts `acGradeSelect`). The Frame block of BOTH stages is
  * GLSL_BLOCKS_VIVID (two more vec4s). Built only while the `vividGrade` effect is on; with it off the plain twin above is what links, its text unchanged from before the effect existed.
  */
-export function gradeTwinVivid(src: { name?: string; vertex: string; fragment: string }): { vertex: string; fragment: string } {
+export function gradeTwinVivid(src: { vertex: string; fragment: string }): { vertex: string; fragment: string } {
   const at = src.fragment.indexOf('void main()');
   if (at < 0 || src.fragment.indexOf('void main()', at + 1) >= 0) throw new Error('gradeTwinVivid: the fragment has no single void main()');
   if (!src.fragment.includes(GLSL_BLOCKS)) throw new Error('gradeTwinVivid: the fragment does not declare the Frame block');
-  const frag = (src.fragment.slice(0, at) + 'void acBaseMain()' + src.fragment.slice(at + 'void main()'.length)).replace(GLSL_BLOCKS, GLSL_BLOCKS_VIVID);
+  // An additive draw (a program that reads the surface's additive bit into `bool additive`) must keep black black: GLSL_GRADE_ADDITIVE. The rule is carried by the program's own text, not by its
+  // name: the flag is captured from the line the base main already writes (so a faded program's slot expression is never copied), OR'd with `u_gradeAdd`, the draw's blend when the host forces an
+  // additive blend whatever the surface says (the sky draws every arc object additively). A program with no such line draws nothing additively and keeps the plain dispatch. More or less than one
+  // such line is a program the twin cannot vouch for: it throws, so `ProgramSet` records a twin failure instead of grading an additive draw wrongly.
+  const flagLines = src.fragment.split(ADDITIVE_LINE).length - 1;
+  if (flagLines > 1 || (flagLines === 0 && /\bbool\s+additive\s*=/.test(src.fragment))) throw new Error(`gradeTwinVivid: the fragment has ${flagLines} \`${ADDITIVE_LINE}\` lines (the vivid twin needs exactly one to find the additive flag)`);
+  const additive = flagLines === 1;
+  let base = src.fragment.slice(0, at) + 'void acBaseMain()' + src.fragment.slice(at + 'void main()'.length);
+  if (additive) base = base.replace(ADDITIVE_LINE, `${ADDITIVE_LINE} g_acAdd = max( additive ? 1.0 : 0.0, u_gradeAdd );`).replace('void acBaseMain()', 'float g_acAdd = 0.0;\nuniform float u_gradeAdd;\nvoid acBaseMain()');
+  const frag = base.replace(GLSL_BLOCKS, GLSL_BLOCKS_VIVID);
   const select = `acGradeSelect( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( ${GRADE_EXPOSURE.toFixed(1)}, ${GRADE_SATURATION} ) )`;
-  // The sky program draws additive quads (the Moon B halo, the sun): their black must stay black (GLSL_GRADE_ADDITIVE). The flag is the surface's own additive bit, the one the sky fragment reads.
-  const additive = src.name !== undefined && ADDITIVE_QUADS.has(src.name);
   const grade = additive
-    ? `acGradeAdditive( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( ${GRADE_EXPOSURE.toFixed(1)}, ${GRADE_SATURATION} ), mod( texelFetch( u_surfaces, surfaceTexel( v_slot ) + ivec2( 1, 0 ), 0 ).w, 2.0 ) >= 1.0 ? 1.0 : 0.0 )`
+    ? `acGradeAdditive( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA, u_gradeB, vec2( ${GRADE_EXPOSURE.toFixed(1)}, ${GRADE_SATURATION} ), g_acAdd )`
     : select;
   return {
     vertex: src.vertex.replace(GLSL_BLOCKS, GLSL_BLOCKS_VIVID),
@@ -60,5 +67,5 @@ ${GLSL_GRADE_CORE}${GLSL_GRADE_VIVID}${GLSL_GRADE_SELECT}${additive ? GLSL_GRADE
   };
 }
 
-/** The graded programs whose draws include ADDITIVE blending of a quad with a black border, so the vivid twin keeps black black there (see GLSL_GRADE_ADDITIVE). */
-const ADDITIVE_QUADS = new Set<string>(['sky']);
+/** The line every program that blends additively writes once (sky, particle, mesh and its fade variants, cell and its fade variants): the surface's additive bit. */
+export const ADDITIVE_LINE = 'bool additive = mod(s1.w, 2.0) >= 1.0;';
