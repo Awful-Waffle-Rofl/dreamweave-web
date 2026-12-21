@@ -19,11 +19,14 @@ import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
-/** `<name> <vertex hash> <fragment hash> <vertex length>` of every grass program of origin/acgl2 c421728b2 (before the receiver existed), from `grassProgramSources(GRASS_ALL_PROGRAMS)`. */
+/**
+ * `<name> <vertex hash> <fragment hash>` of every receiver-less grass program, from `grassProgramSources(GRASS_ALL_PROGRAMS)`. The shell program and every fragment stage are still the text of origin/acgl2 c421728b2 (before
+ * the receiver existed); the three blade-family vertex stages were re-pinned 2026-12-21 when they began reading the drawn ground (shaders/grassGround.ts), the only change to their text.
+ */
 const GOLDEN_BEFORE: Readonly<Record<string, readonly [string, string]>> = {
-  grass: ['47d5b75836e0afb6', '29bcd48893e14ec6'],
-  grassBlade: ['0d6dc5f21541e0bc', 'c231285b7d2d0006'],
-  grassCard: ['68f9f18c3565c506', 'f511c4f05c2afa5a'],
+  grass: ['7b4605c7dd350e58', '29bcd48893e14ec6'],
+  grassBlade: ['547cbd35c4eb37e8', 'c231285b7d2d0006'],
+  grassCard: ['e5c16166953512ee', 'f511c4f05c2afa5a'],
   grassShell: ['17e84e3dc7b88f73', '519b9ba339ecaa8d'],
 };
 

@@ -25,6 +25,17 @@ import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
+/**
+ * CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation: the alpha-map corner tables of the layer composite. Shared by the `land` fragment (here) and the passive grass's ground read
+ * (shaders/grassGround.ts), which evaluates the same overlay opacities, so the two cannot drift apart. Ends with a newline, like the lines it replaced.
+ */
+export const GLSL_LAND_ALPHA_CORNERS = `// CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
+const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
+const int SW_C[4] = int[4](0, 3, 2, 1);
+const int SE_C[4] = int[4](1, 0, 3, 2);
+const int NW_C[4] = int[4](3, 2, 1, 0);
+`;
+
 export function landVertex(_p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
@@ -96,12 +107,7 @@ flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}
-// CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
-const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
-const int SW_C[4] = int[4](0, 3, 2, 1);
-const int SE_C[4] = int[4](1, 0, 3, 2);
-const int NW_C[4] = int[4](3, 2, 1, 0);
-
+${GLSL_LAND_ALPHA_CORNERS}
 // The sampler LOD bias (Frame.sunColor.w) on a textureGrad sample: scaling both gradients by 2^bias moves the LOD by bias. Retail sets it on all 16 sampler
 // stages (RenderDeviceD3D::BeginScene @ 0059fc80), the terrain's alpha-map stage included.
 float lodScale() { return exp2(u_sunColor.w); }

@@ -23,6 +23,11 @@ export class GrassField implements GrassFieldApi {
   private cz = NaN;
   private gen = NaN;
   private lastSrc: GrassTerrainSource | null = null;
+  private ground = true;
+  private packedGround = true;
+
+  /** Whether the window carries the land's block slots (the ground read); a change repacks at the next update. */
+  setGround(on: boolean): void { this.ground = on; }
 
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
     return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
@@ -31,7 +36,8 @@ export class GrassField implements GrassFieldApi {
   /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
   updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
-    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc) return false;
+    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround) return false;
+    this.packedGround = this.ground;
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;
     const ox = cx - GRASS_WIN_BACK, oz = cz - GRASS_WIN_BACK;
     this.originVx = ox; this.originVz = oz;
@@ -85,6 +91,9 @@ export class GrassField implements GrassFieldApi {
     const loaded = inRange && src.grassTerrain(bx, bz) !== null;
     d[o] = inRange && computeCellSplitDir(bx, bz, cellX, cellY) ? 1 : 0;
     d[o + 1] = !loaded || src.grassBuildingCell(bx, bz, cellX, cellY) ? 1 : 0;
-    d[o + 2] = 0; d[o + 3] = 0;
+    // The land's slot for this block (+ 1; 0 = none) and the cell's index in it: the grass program reads the land's own cell layers by them (shaders/grassGround.ts).
+    const slot = loaded && this.packedGround && src.grassBlockSlot ? src.grassBlockSlot(bx, bz) : -1;
+    d[o + 2] = slot >= 0 ? slot + 1 : 0;
+    d[o + 3] = slot >= 0 ? cellX + cellY * BV : 0;
   }
 }

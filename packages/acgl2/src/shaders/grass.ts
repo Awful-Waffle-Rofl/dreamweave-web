@@ -20,7 +20,7 @@
  *
  * ---- What a point does -----------------------------------------------------------------------------------------------------------------------------
  * jitter inside its tile; reject when outside the radius circle or the 8 x 8 cell window; reject on a building landcell (g_cell.y) or a high road weight (bilinear g_vtx.z); keep with probability
- * `bilinear density (g_vtx.y) * linear thinning from 1 at the camera to farDensity at the radius`. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
+ * `ground keep (shaders/grassGround.ts: the density of the ground the land shader draws at this point, gated by its grass share) * linear thinning from 1 at the camera to farDensity at the radius`. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
  * Ground height is the exact terrain triangle (`grassTerrainHeight`: the four corner heights and the split bit, LandblockMesh.buildGeometry's two triangles), so a blade stands on the drawn surface.
  *
  * Wind: V5's `swayCore` with a per-blade hash phase and the frame clock, times GRASS_SWAY_SCALE and the `wind` gain (swayCore's tip travel is 4.5 percent of the height, which is a few
@@ -35,6 +35,7 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
+import { GLSL_GRASS_GROUND } from './grassGround.js';
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS } from '../grass/contract.js';
 
 /** Vertices of one blade (TRIANGLE_STRIP: three left/right pairs and the tip). */
@@ -142,7 +143,7 @@ export function grassVertex(receive = false): string {
 };
 uniform ivec4 u_gI;
 uniform vec4 u_g[4];
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}out vec3 v_col;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}${GLSL_GRASS_GROUND}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -172,10 +173,11 @@ void main() {
   if (cell.y > 0.5) { emitNothing(); return; }
   int vi = cc.x + cc.y * ${GRASS_WIN_VERTS};
   vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
-  float dens = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || u01(gHash(h0 ^ 0xa511e9b3u)) >= dens * thin) { emitNothing(); return; }
+  float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
+  // Gates, cheapest first: the road weight; the best corner density (the drawn ground never has more: its types are the corners' types); then the ground the land shader draws at this point (grassGroundKeep).
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin) { emitNothing(); return; }
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};

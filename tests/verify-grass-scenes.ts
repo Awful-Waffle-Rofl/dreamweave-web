@@ -9,7 +9,7 @@ import { loadScenario, SETS_FILE, validateScenario } from '../tools/lib/perf-sce
 import { groundZAt } from '../tools/lib/perf-terrain.ts';
 import { DEFAULT_SCENES, DUSK, MIN_DIFF_PCT, parseKnob, parseTimes, shotVerdict } from '../tools/acgl2-grass-live.ts';
 
-const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
+const SCENES = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat', 'grass-holtburg-rock'];
 
 function parts(teleport: string): { lb: number; cell: number; x: number; y: number; z: number } {
   const m = /^@teleloc 0x([0-9A-F]{4})([0-9A-F]{4}) \[(\S+) (\S+) (\S+)\]/.exec(teleport);
@@ -42,7 +42,7 @@ describe('grass scenarios', () => {
       expect(Math.abs(p.z - groundZAt(p.lb, p.x, p.y))).toBeLessThan(0.5);
     }
   });
-  it('the grass set lists exactly the four scenes, and the screenshot tool defaults to the three Holtburg ones', () => {
+  it('the grass set lists exactly the five scenes, and the screenshot tool defaults to the three 0xA9B3 Holtburg ones', () => {
     const sets = JSON.parse(readFileSync(SETS_FILE, 'utf8')).sets as Record<string, string[]>;
     expect(sets.grass).toEqual(SCENES);
     expect(DEFAULT_SCENES).toEqual(SCENES.slice(0, 3));
@@ -50,9 +50,10 @@ describe('grass scenarios', () => {
 });
 
 describe('acgl2-grass-live arguments', () => {
-  it('parseTimes takes noon and dusk and nothing else', () => {
+  it('parseTimes takes noon, dusk and night and nothing else', () => {
     expect(parseTimes('noon,dusk')).toEqual(['noon', 'dusk']);
     expect(parseTimes(' dusk ')).toEqual(['dusk']);
+    expect(parseTimes('noon,night')).toEqual(['noon', 'night']);
     expect(() => parseTimes('midnight')).toThrow();
     expect(() => parseTimes('')).toThrow();
   });

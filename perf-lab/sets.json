@@ -15,7 +15,8 @@
       "grass-holtburg-field",
       "grass-holtburg-edge",
       "grass-holtburg-road",
-      "grass-open-flat"
+      "grass-open-flat",
+      "grass-holtburg-rock"
     ],
     "grass-shadow": [
       "grass-eastham-shade"

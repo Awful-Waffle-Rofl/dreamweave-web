@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-holtburg-rock",
+  "teleport": "@teleloc 0xA9B40007 [16 148 62.5] 1 0 0 0",
+  "heading": 0,
+  "pitch": -6,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-21T00:00:00.000Z"
+  },
+  "notes": "Grass on rock: the owner's 2026-12-21 report (grass blades drawn over a blue-grey rocky patch next to a tree). The west edge of 0xA9B4 and the east edge of 0xA8B4 (tools/probe-grass-types.ts --cell): 0xA9B4 cell (0,6) has corners LushGrass, LushGrass, PatchyGrassland and SemiBarrenRock, 0xA9B4 cell (0,7) three SemiBarrenRock corners and one PatchyGrassland, 0xA8B4 cells (7,6) and (7,7) a SemiBarrenRock base with grass overlays: the old placement (bilinear of the four corner densities) grew grass across each of them (density 0.15 to 0.65 at the cell centre) where the land shader draws mostly rock. Standing at local (16, 148) in 0xA9B4 (landcell 0x07 = 1 + 0 * 8 + 6, ground about 62 m from the dat height table), facing due north (heading 0) at cells (0,6) and (0,7) and the seam to 0xA8B4. The first run (28 m east of here, facing west) showed no rock in frame; framing unverified until a run (tools/acgl2-grass-live.ts --placement). Pins: High preset, noon; the live tool overrides the time of day for the dusk and night shots."
+}
