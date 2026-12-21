@@ -20,9 +20,9 @@ export const GODRAYS_DECAY = 0.95;
 /** How much of the way to the sun a ray reaches (1 = to the sun itself). */
 export const GODRAYS_DENSITY = 0.92;
 /** The radial window around the sun in SCREEN HEIGHTS: the mask falls from 1 at the sun to 0 at this distance (squared falloff). */
-export const GODRAYS_WINDOW = 1.2;
+export const GODRAYS_WINDOW = 0.9;
 /** The colour added where the rays are 1 and the strength is 1, per channel before the tint. Subtle by default: a lit trunk gains about 0.1..0.2. */
-export const GODRAYS_GAIN = 0.55;
+export const GODRAYS_GAIN = 0.4;
 /** The share of the rays kept over the sky itself (the rest is the shafts over the world). */
 export const GODRAYS_SKY_SHARE = 0.3;
 /** A scene depth at or above this is "nothing was drawn there": the depth texture is cleared to exactly 1 and the sky writes none (24 bits hold 1 exactly; a surface at the 4 km far plane reads 0.999975). */

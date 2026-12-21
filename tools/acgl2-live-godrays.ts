@@ -113,8 +113,8 @@ export function meanGain(on: PNG, off: PNG, mask: Uint8Array): number {
   return n === 0 ? 0 : +(s / (3 * n)).toFixed(3);
 }
 
-/** The thresholds: a rays view must change at least this share of the stable pixels over PIXEL_TOL/255; a no-rays view may change at most 0.1% of the picture (the pixels a cloud or a wave moved between the first and the last shot, the stage being absent from its chain). */
-export const PIXEL_TOL = 2, RAYS_FLOOR_PCT = 1, NO_RAYS_MAX_SHARE = 0.001;
+/** The thresholds: a rays view must change at least this share of the stable pixels over PIXEL_TOL/255; a no-rays view may change at most 0.1% of the picture, or a fifth of what the noise control found moving, whichever is more (the pixels a cloud or a wave moved between the first and the last shot, the stage being absent from its chain). */
+export const PIXEL_TOL = 2, RAYS_FLOOR_PCT = 1, NO_RAYS_MAX_SHARE = 0.001, NOISE_SHARE = 0.2;
 
 interface Shot { tag: string; view: string; tod: number; sun: unknown; rays: unknown; post: unknown; pct: number; maxD: number; px: number; gain: number; chainGain: number; chainPct: number; unstablePct: number; expectRays: boolean; ok: boolean; note: string }
 
@@ -155,7 +155,8 @@ export async function main(argv: string[]): Promise<number> {
           writeFileSync(join(dir, `${tag}-off.png`), off1); writeFileSync(join(dir, `${tag}-on.png`), on);
           const pOff1 = PNG.sync.read(off1), pOn = PNG.sync.read(on), pOff2 = PNG.sync.read(off2);
           const mask = stableMask(pOff1, pOff2, PIXEL_TOL);
-          const unstablePct = +(100 * (1 - mask.reduce((n, m) => n + m, 0) / mask.length)).toFixed(2);
+          const unstablePx = mask.length - mask.reduce((n, m) => n + m, 0);
+          const unstablePct = +(100 * unstablePx / mask.length).toFixed(2);
           // The rays alone are ON against the identity-chain control (the same chain path, no rays); without a control, against OFF.
           const pCtl = r.ctl ? PNG.sync.read(decode(r.ctl)) : null;
           if (r.ctl) writeFileSync(join(dir, `${tag}-chain.png`), decode(r.ctl));
@@ -166,15 +167,15 @@ export async function main(argv: string[]): Promise<number> {
           const offPx = diffShare(pOn, pOff1, PIXEL_TOL, mask).n;
           const staged = (r.post?.stages ?? []).includes('godRays');
           const strength = r.rays?.strength ?? 0;
-          const expectRays = !none && v.rays && sun !== null && sun.shown;
+          const expectRays = !none && v.rays && sun !== null && sun.shown && sun.alt > 0.5; // a sun under the horizon is a drawn disc the strength ease has already taken to 0
           let ok: boolean, note: string;
           if (expectRays) {
             // A rays view must have the stage in the chain, a strength above 0 and a visible difference; the sun-low view (the sun just inside the top edge) may be anywhere within the ease.
             ok = staged && strength > 0 && d.pct >= RAYS_FLOOR_PCT && unstablePct < 60;
             note = `stage ${staged}, strength ${strength}, ${d.pct}% over ${PIXEL_TOL}/255 (floor ${RAYS_FLOOR_PCT}%), noise control moved ${unstablePct}%`;
           } else {
-            ok = !staged && strength === 0 && offPx <= NO_RAYS_MAX_SHARE * pOn.width * pOn.height && unstablePct < 60;
-            note = `stage ${staged} (want false), strength ${strength} (want 0), ${offPx} px differ over ${PIXEL_TOL}/255 (allowed ${Math.round(NO_RAYS_MAX_SHARE * pOn.width * pOn.height)}), noise control moved ${unstablePct}%`;
+            ok = !staged && strength === 0 && offPx <= Math.max(NO_RAYS_MAX_SHARE * pOn.width * pOn.height, NOISE_SHARE * unstablePx) && unstablePct < 60;
+            note = `stage ${staged} (want false), strength ${strength} (want 0), ${offPx} px differ over ${PIXEL_TOL}/255 (allowed ${Math.round(Math.max(NO_RAYS_MAX_SHARE * pOn.width * pOn.height, NOISE_SHARE * unstablePx))}), noise control moved ${unstablePct}%`;
           }
           if (!ok) exit = 4;
           shots.push({ tag, view: v.name, tod, sun, rays: r.rays, post: r.post, pct: d.pct, maxD: d.maxD, px: d.n, gain, chainGain, chainPct, unstablePct, expectRays, ok, note });

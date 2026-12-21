@@ -21,6 +21,9 @@ import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLig
 import { GodRaysHost } from '../packages/renderer/src/dreamweave/acgl2/godRaysHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { loadScenario } from '../tools/lib/perf-scenario.ts';
+import { viewsFor, stableMask, diffShare, SUN_LOW_FROM_TOP, VERT_HALF_DEG } from '../tools/acgl2-live-godrays.ts';
+import { PNG } from 'pngjs';
 import type { GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.ts';
 
 const near = (a: number, b: number, eps = 1e-5): void => { expect(Math.abs(a - b), `${a} vs ${b}`).toBeLessThan(eps); };
@@ -569,5 +572,44 @@ describe('GodRaysStage: nothing is looked up or allocated per frame', () => {
     expect(r.fake.count('getUniformLocation')).toBe(look);
     expect(r.fake.count('uniform1i')).toBe(i1);
     expect([r.fake.created('texture').length, r.fake.created('framebuffer').length, r.fake.created('program').length]).toEqual(made);
+  });
+});
+
+describe('the cost scene and the live tool (what the live run is judged by)', () => {
+  it('eastham-square-sun loads (the loader checks the quaternion faces the heading), stands where eastham-square stands, and pins a sun that is up', () => {
+    const s = loadScenario('eastham-square-sun');
+    const base = loadScenario('eastham-square');
+    expect(s.heading).toBe(270);
+    expect(s.pins.dayGroup).toBe('Clear');
+    expect(s.pins.timeOfDay).toBeGreaterThan(0.6);
+    expect(s.pins.timeOfDay).toBeLessThan(0.85);
+    expect(s.teleport.split(' ').slice(0, 5).join(' ')).toBe(base.teleport.split(' ').slice(0, 5).join(' '));
+    expect(s.preset).toBe('high');
+    expect(s.pitch).toBeGreaterThan(0);
+  });
+
+  it('the views: the sun-low view puts the sun SUN_LOW_FROM_TOP degrees under the top edge; a low sun adds the horizon view; the away view faces the other way and expects nothing', () => {
+    const v = viewsFor(270, 22, true);
+    expect(v.map((x) => x.name)).toEqual(['sun', 'sun-low', 'horizon', 'away']);
+    expect(v[0]!.look.alt).toBe(22);
+    expect(22 - v[1]!.look.alt).toBeCloseTo(VERT_HALF_DEG - SUN_LOW_FROM_TOP, 6);
+    expect(v[2]!.look.alt).toBeCloseTo(18, 6);
+    expect(Math.abs(((v[3]!.look.az - 270 + 540) % 360) - 180)).toBeCloseTo(0, 6);
+    expect(v[3]!.rays).toBe(false);
+    expect(viewsFor(270, 75, true).map((x) => x.name)).toEqual(['sun', 'sun-low', 'away']); // an overhead sun has no tree line to stand behind
+    expect(viewsFor(0, 10, false).every((x) => !x.rays)).toBe(true);
+  });
+
+  it('the diff maths: only pixels that held still between the two OFF shots are counted, and a changed pixel over the tolerance is counted once', () => {
+    const mk = (px: number[][]): PNG => { const p = new PNG({ width: 2, height: 2 }); px.forEach((c, i) => { p.data[i * 4] = c[0]!; p.data[i * 4 + 1] = c[1]!; p.data[i * 4 + 2] = c[2]!; p.data[i * 4 + 3] = 255; }); return p; };
+    const off1 = mk([[10, 10, 10], [10, 10, 10], [10, 10, 10], [10, 10, 10]]);
+    const off2 = mk([[10, 10, 10], [10, 10, 10], [10, 10, 10], [90, 10, 10]]); // the 4th pixel moved on its own: not stable
+    const on = mk([[10, 10, 10], [40, 10, 10], [11, 10, 10], [200, 10, 10]]);
+    const mask = stableMask(off1, off2, 2);
+    expect(Array.from(mask)).toEqual([1, 1, 1, 0]);
+    const d = diffShare(on, off1, 2, mask);
+    expect(d.n).toBe(1); // the 2nd pixel (+30); the 3rd is within the tolerance, the 4th is masked out
+    expect(d.maxD).toBe(30);
+    expect(d.pct).toBeCloseTo(100 / 3, 2);
   });
 });
