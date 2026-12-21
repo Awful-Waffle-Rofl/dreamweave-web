@@ -12,6 +12,7 @@ import type { ServerObject } from '../../world/ServerObjectManager.js';
 import type { GfxLandHeights } from './horizon/landHeights.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import type { MarkerRecord } from '@ac/world-geom/records/markers.js';
 
 export type { GfxLandHeights } from './horizon/landHeights.js';
 
@@ -116,6 +117,8 @@ export interface GfxWorldEnv {
    * env cells the host's collision holds (a dungeon's). Optional: absent, the contact shadows sit at the object's own feet height.
    */
   groundHeight?(x: number, z: number, fromY: number, indoor: boolean): number | null;
+  /** The marker record the overlays write each frame (acgl2's marker pass draws it), or null. Optional: an env without one draws no host markers. */
+  markers?(): MarkerRecord | null;
 }
 
 const EMPTY_BLOCKS: ReadonlyMap<number, GfxTerrainBlock> = new Map();
@@ -189,6 +192,8 @@ export interface GfxWorldEnvSources {
   selfShadowSubject?: () => { readonly record: ObjectRecord; readonly setupId: number } | null;
   /** The ground under a point (see GfxWorldEnv.groundHeight). Absent: none. */
   groundHeight?: (x: number, z: number, fromY: number, indoor: boolean) => number | null;
+  /** The marker record (see GfxWorldEnv.markers). Absent: none. */
+  markers?: () => MarkerRecord;
   /** The last applied (adapted) draw distance in landblocks. */
   effectiveDrawDistance?: () => number;
   /** The loaded-and-drawn draw distance in landblocks. Absent: Infinity (no lag known). */
@@ -235,6 +240,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     terrainLoadRadius: () => src.terrain?.()?.getLoadRadius() ?? 0,
     landHeights: () => src.landHeights?.() ?? null,
     ...(src.selfShadowSubject ? { selfShadowSubject: () => src.selfShadowSubject!() } : {}),
+    ...(src.markers ? { markers: () => src.markers!() } : {}),
     ...(src.groundHeight ? { groundHeight: (x: number, z: number, fromY: number, indoor: boolean) => src.groundHeight!(x, z, fromY, indoor) } : {}),
     terrainCentre: () => {
       // Read every frame by the horizon ring: hand back the same object while the centre is unchanged.

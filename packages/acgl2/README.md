@@ -490,6 +490,8 @@ Differences from three's draw: the markers draw after the alpha pass (an opaque 
 in gamma space (three's SRGB8_ALPHA8 filters in linear light); no tone mapping; an indoor view draws the markers once after both passes (the landscape's depth is already cleared). `tools/acgl2-markers-gl-smoke.ts`
 is the real-GL smoke (every kind drawn and repeatable against a cleared frame, a depth-test case, a plain three frame unchanged after).
 
+The High effect `sunGlare` (W2) is one more writer of the same record: `dreamweave/acgl2/sunGlareHost.ts` adds a single sprite item (additive, `far` set, a procedural glare texture) along the sun disc each frame. `far` puts it at far-plane depth, so every scene surface clips it by the depth test and the sky, which writes no depth, shows it.
+
 ### Scene viewports: a free camera and the viewport's own markers (C11)
 
 A `Viewport` can draw something that is not a creature: `viewport.setLookAt(eye, target, fovDeg, near, far)` replaces the AC creature camera with a free look-at camera in the RENDERER frame (`setCamera` takes the creature camera back), and

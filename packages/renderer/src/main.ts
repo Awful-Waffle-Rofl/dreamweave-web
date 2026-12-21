@@ -23727,6 +23727,7 @@ async function main() {
       sceneManager, effectiveDrawDistance: () => lastAppliedDrawDistance,
       loadedDrawDistance: () => terrainManager.getLoadedRadius(),
       landHeights: () => horizonLand,
+      markers: () => markerRecord,
       // V3 contact shadows: the local player has no ServerObject (one reused subject, rewritten in place), and the ground under a point is the terrain outdoors or the dungeon collision's floor indoors.
       selfShadowSubject: (() => {
         const subject = { record: objectRecords.self, setupId: 0 };
