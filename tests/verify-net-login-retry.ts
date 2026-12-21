@@ -45,7 +45,20 @@ class RecordingWebSocket {
     RecordingWebSocket.instances.push(this);
   }
   send(): void { /* recorded elsewhere if needed */ }
-  close(): void { this.closed = true; }
+  /** Browser behaviour [rec WHATWG]: close() of a CONNECTING socket fails the connection - error, then close, on a LATER task. */
+  close(): void {
+    this.closed = true;
+    if (this.readyState === 0) {
+      this.readyState = 2;
+      const onerror = this.onerror;
+      const onclose = this.onclose;
+      setTimeout(() => {
+        this.readyState = 3;
+        onerror?.();
+        onclose?.();
+      }, 0);
+    }
+  }
 }
 
 beforeAll(() => {
@@ -180,29 +193,39 @@ describe('ClientConnection — stale-session login retry', () => {
     expect(events.filter(e => e.type === 'loginRetry')).toHaveLength(0);
   });
 
-  it('retry budget is capped', () => {
+  it('retry budget is capped: exactly MAX retries, then the scheduler refuses', () => {
     vi.useFakeTimers();
     const { conn, events } = makeConn();
-    const anyConn = conn as unknown as {
-      handlePacket(p: Uint8Array): void;
-      loginRejectRetryAttempts: number;
-    };
+    const anyConn = conn as unknown as { scheduleLoginRetryAfterReject(): boolean; loginRejectRetryAttempts: number };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      // Each rejection schedules one retry; sequence numbers must advance
-      // past the dedup gate, so reset the connection state between feeds.
-      for (let i = 0; i < 44; i++) {
-        anyConn.handlePacket(buildOpcodePacket(i + 2, CHARACTER_ERROR, i, ERR_LOGON));
+      const max = ClientConnection.MAX_LOGIN_REJECT_RETRIES;
+      for (let i = 0; i < max; i++) {
+        expect(anyConn.scheduleLoginRetryAfterReject()).toBe(true);
         vi.advanceTimersByTime(ClientConnection.LOGIN_REJECT_RETRY_MS);
       }
-      expect(anyConn.loginRejectRetryAttempts).toBeLessThanOrEqual(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
-      const retries = events.filter(e => e.type === 'loginRetry');
-      expect(retries.length).toBeLessThanOrEqual(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+      expect(events.filter(e => e.type === 'loginRetry')).toHaveLength(max);
+      expect(anyConn.scheduleLoginRetryAfterReject()).toBe(false);
+      expect(events.filter(e => e.type === 'loginRetry')).toHaveLength(max);
+      expect(anyConn.loginRejectRetryAttempts).toBe(max);
       // The budget is still about two minutes of retries.
-      expect(ClientConnection.MAX_LOGIN_REJECT_RETRIES * ClientConnection.LOGIN_REJECT_RETRY_MS).toBeGreaterThanOrEqual(115_000);
+      expect(max * ClientConnection.LOGIN_REJECT_RETRY_MS).toBeGreaterThanOrEqual(115_000);
     } finally {
       warn.mockRestore();
+      log.mockRestore();
     }
+  });
+
+  it('a resume-driven connect (keepRetryBudget) keeps the spent budget; a page-initiated one resets it', () => {
+    vi.useFakeTimers();
+    const { conn } = makeConn();
+    const anyConn = conn as unknown as { loginRejectRetryAttempts: number };
+    anyConn.loginRejectRetryAttempts = 17;
+    conn.connect('acct', 'pw', { keepRetryBudget: true });
+    expect(anyConn.loginRejectRetryAttempts).toBe(17);
+    conn.connect('acct', 'pw');
+    expect(anyConn.loginRejectRetryAttempts).toBe(0);
   });
 
   it('doConnect detaches and closes a previous socket instead of leaking it', () => {
@@ -224,5 +247,113 @@ describe('ClientConnection — stale-session login retry', () => {
     expect(first.onclose).toBeNull();
     expect(RecordingWebSocket.instances.length).toBe(2);
     expect(anyConn.ws).toBe(RecordingWebSocket.instances[1]);
+  });
+
+  it('an explicit connect() after the retry budget is spent gets a fresh full budget; the timer reconnects still stop at the cap', () => {
+    vi.useFakeTimers();
+    const { conn, events } = makeConn();
+    const anyConn = conn as unknown as {
+      handlePacket(p: Uint8Array): void;
+      loginRejectRetryAttempts: number;
+      loginRejectRetryTimer: unknown;
+      scheduleLoginRetryAfterReject(): boolean;
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // The CharacterError.Logon refusal's retry scheduling, driven directly (a packet feed hits the dedup gate after the first doConnect).
+      const refuse = (): void => { anyConn.scheduleLoginRetryAfterReject(); };
+      for (let i = 0; i < ClientConnection.MAX_LOGIN_REJECT_RETRIES + 4; i++) {
+        refuse();
+        vi.advanceTimersByTime(ClientConnection.LOGIN_REJECT_RETRY_MS);
+      }
+      expect(anyConn.loginRejectRetryAttempts).toBe(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+      const spent = events.filter(e => e.type === 'loginRetry').length;
+      expect(spent).toBe(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+
+      // A pending timer plus an explicit connect(): the new attempt owns the budget.
+      anyConn.loginRejectRetryTimer = setTimeout(() => {}, 1_000_000);
+      conn.connect('acct', 'pw');
+      expect(anyConn.loginRejectRetryAttempts).toBe(0);
+      expect(anyConn.loginRejectRetryTimer).toBeNull();
+
+      refuse();
+      expect(events.filter(e => e.type === 'loginRetry').length).toBe(spent + 1);
+      expect(anyConn.loginRejectRetryAttempts).toBe(1);
+
+      // The retry timer's own reconnects (doConnect) do not reset it: the cap still ends the loop.
+      for (let i = 0; i < ClientConnection.MAX_LOGIN_REJECT_RETRIES + 4; i++) {
+        vi.advanceTimersByTime(ClientConnection.LOGIN_REJECT_RETRY_MS);
+        refuse();
+      }
+      expect(anyConn.loginRejectRetryAttempts).toBe(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+      expect(events.filter(e => e.type === 'loginRetry').length).toBe(spent + ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+    } finally {
+      warn.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('a stale socket (replaced by a newer connect) firing onerror emits no CantSocket error', () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { conn, events } = makeConn();
+      conn.connect('acct', 'pw');
+      const first = RecordingWebSocket.instances[0];
+      first.readyState = 0;
+      const staleOnError = first.onerror!;
+      conn.connect('acct', 'pw');
+      expect(RecordingWebSocket.instances.length).toBe(2);
+      staleOnError();
+      vi.advanceTimersByTime(0);
+      expect(events.filter(e => e.type === 'error')).toHaveLength(0);
+      // The current socket still reports its own failure.
+      RecordingWebSocket.instances[1].readyState = 0;
+      RecordingWebSocket.instances[1].onerror!();
+      expect(events.filter(e => e.type === 'error' && e.netErrorId === 'ID_NetError_CantSocket')).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('disconnect() while the socket is CONNECTING: the close that errors emits no CantSocket error', () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { conn, events } = makeConn();
+      conn.connect('acct', 'pw');
+      const sock = RecordingWebSocket.instances[0];
+      sock.readyState = 0;
+      conn.disconnect();
+      expect(sock.closed).toBe(true);
+      vi.advanceTimersByTime(0);
+      expect(JSON.stringify(events.filter(e => e.type === 'error'))).toBe('[]');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('disconnect() on a CONNECTING socket then an immediate connect(): the old socket\'s deferred error and close leave the new attempt alone', () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { conn, events } = makeConn();
+      conn.connect('acct', 'pw');
+      const old = RecordingWebSocket.instances[0];
+      old.readyState = 0;
+      conn.disconnect();
+      conn.connect('acct', 'pw');
+      const fresh = RecordingWebSocket.instances[1];
+      expect(fresh).toBeTruthy();
+      const before = events.length;
+      vi.advanceTimersByTime(0); // the browser's deferred error + close of the old socket
+      expect(events.slice(before).filter(e => e.type === 'error')).toHaveLength(0);
+      expect(events.slice(before).filter(e => e.type === 'disconnected')).toHaveLength(0);
+      expect((conn as unknown as { ws: unknown }).ws).toBe(fresh);
+      expect(fresh.closed).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

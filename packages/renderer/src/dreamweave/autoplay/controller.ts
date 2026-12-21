@@ -43,6 +43,12 @@ import type { ThreadZoneState } from './threadZone.js';
 
 export type AutoStopReason = 'player' | 'takeover' | 'thread' | 'teleport' | 'died' | 'logout' | 'fault' | 'no-weapon';
 
+/**
+ * Agent TEST build only (agentAutoplay.ts): which monsters a run may fight beyond the engage rule, by guid. The controller ANDs it with
+ * the engage rule for the run (and with the engine's own picks: the one targetFilter) and drops it when the run stops.
+ */
+export type QuestTargetMatch = (guid: number) => boolean;
+
 export interface AutoPlayDeps {
   /** Task 2's startAutoPlayRuntime: builds the headless agent runtime once. */
   startRuntime(): void;
@@ -86,6 +92,8 @@ export interface AutoPlayDeps {
   gearNow?(): AutoGear;
   /** The status lines of the run going (AutoPlayHud setStatus); `[]` when auto-play is off. */
   status?(lines: string[]): void;
+  /** One trace line per turn-on phase (runtime, loadout and gear gather, weapon pick, engine start) and for a hold: how long each took. Agent test build only (main.ts); unset: none. */
+  trace?(text: string): void;
 }
 
 /** A Patrol route point for the ground markers: agent global metres (x east, z north); y is the height in metres, NaN when the ground's is wanted. */
@@ -101,6 +109,12 @@ export const ROUTE_POLL_MS = 250;
  * that; past it (no update came) the portal line is said.
  */
 export const PORTAL_LINE_WAIT_MS = 35_000;
+
+/**
+ * The longest a hold (pause) may last (ms). The strict runner holds for one loot, a few seconds, up to about 3 minutes with a failed loot asked again (182 s measured in a probe); a hold nobody resumes (the runner died, a call was lost) would leave the
+ * character standing in a fight with the HUD showing Auto Fight on, so the controller stops the run itself, saying why in the trace.
+ */
+export const HOLD_MAX_MS = 240_000;
 
 /** How often the engine's skipped monster is read for the status line. */
 export const SKIP_POLL_MS = 1000;
@@ -153,6 +167,14 @@ export class AutoPlayController {
   private statusBase: string[] = [];
   private skipLine: string | null = null;
   private skipPolledAt = -Infinity;
+  /** The run going is held (pause): the engine is paused, and the run, its weapon pick and its quest rule are kept for `resume`. */
+  private held = false;
+  /** When the hold began (the controller's clock), for HOLD_MAX_MS. */
+  private heldAt = 0;
+  /** The agent test build's quest-target rule (QuestTargetMatch): ANDed into the engage filter while set; cleared by every stop. Null: the engage rule alone. */
+  private questMatch: QuestTargetMatch | null = null;
+  /** Why the last run stopped (null: none yet, or a run has been asked for since); read by the agent test build's autoplay answer. */
+  private lastStop: AutoStopReason | null = null;
 
   onChange: ((s: { fight: boolean; patrol: boolean }) => void) | null = null;
   /**
@@ -168,6 +190,52 @@ export class AutoPlayController {
   constructor(private readonly deps: AutoPlayDeps) {}
 
   get state(): { fight: boolean; patrol: boolean } { return { fight: this.fight, patrol: this.patrol }; }
+
+  /** Why the last run stopped, including a stop the engine caused (`died`) or a start refused (`no-weapon`, `thread`); null until a stop, and again once a new run is asked for. */
+  get lastStopReason(): AutoStopReason | null { return this.lastStop; }
+
+  /** The run going is held. */
+  get isHeld(): boolean { return this.held; }
+
+  /**
+   * Holds the run going: the engine pauses (nothing new starts, the attack order is dropped), and the run keeps its loadout, weapon pick, quest rule and
+   * kill reports, so `resume` carries on with no new start. Agent test build (the strict fightLoot's loot): a stop and start gathered the loadout and the
+   * gear again and took about 6 s a kill. False when no run of ours is going. Anything that stops the run (any stop, a new start) ends the hold.
+   */
+  pause(): boolean {
+    const routine = this.deps.routine();
+    if (!this.running || !routine) return false;
+    if (this.held) return true;
+    // A start or a switch is being handled (its gather awaited): it replaces the run when it lands, and a hold now would be dropped by it.
+    if (this.inFlight > 0) return false;
+    let ok = false;
+    try { ok = routine.pause().ok; } catch { ok = false; }
+    if (!ok) return false;
+    // The pause cancelled the attack order (stopMoving): the resume orders it again, not waiting out the old one.
+    try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
+    this.held = true;
+    this.heldAt = this.clock();
+    this.trace('hold: paused');
+    return true;
+  }
+
+  /** Carries on from `pause`. True when the run is going and not held after it (a run not held needs nothing); false when no run of ours is going. */
+  resume(): boolean {
+    const routine = this.deps.routine();
+    if (!this.running || !routine) return false;
+    if (!this.held) return true;
+    let ok = false;
+    try { ok = routine.resume().ok; } catch { ok = false; }
+    if (!ok) return false;
+    this.held = false;
+    this.trace('hold: resumed');
+    return true;
+  }
+
+  private trace(text: string): void { try { this.deps.trace?.(`[dwAutoplay] ${text}`); } catch { /* a listener never breaks the switch */ } }
+
+  /** Whether a quest-target rule is set (agent test build); false once any stop has cleared it. */
+  get hasQuestTarget(): boolean { return this.questMatch !== null; }
 
   async setFight(on: boolean): Promise<void> {
     this.inFlight++;
@@ -185,22 +253,33 @@ export class AutoPlayController {
    * Nav: Patrol (with Fight); Nav only: the patrol route walked with combat off; neither: stop. A run going is restarted
    * quietly with the new set. Nothing here touches the HUD's stored Attack/Nav preferences.
    */
-  async setRun(attack: boolean, nav: boolean): Promise<void> {
+  async setRun(attack: boolean, nav: boolean, questTarget?: QuestTargetMatch | null): Promise<void> {
     this.inFlight++;
+    // The agent test build's rule (undefined: the HUD's call, which leaves it alone). Set before the run starts, and again after
+    // a stop of this method's own (switching between Nav only and Fight stops the old run, which clears the rule).
+    const quest = (): void => { if (questTarget !== undefined) this.questMatch = questTarget; };
     try {
       if (!attack && !nav) { this.stop('player'); return; }
+      // A start asked for while the run is held means run: the hold ends here (an Attack-only call on a run going would otherwise return untouched, leaving it paused).
+      if (this.held) this.resume();
+      this.lastStop = null;
+      quest();
       const navOnlyNow = this.patrol && !this.fight;
       if (attack && nav) {
-        if (navOnlyNow) this.stop('player');
+        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
         await this.patrolTo(true);
       } else if (attack) {
-        if (navOnlyNow) this.stop('player');
+        if (navOnlyNow) { this.stop('player'); this.lastStop = null; quest(); }
         if (this.patrol) await this.patrolTo(false); else await this.fightTo(true);
       } else {
-        if (this.fight) this.stop('player');
+        if (this.fight) { this.stop('player'); this.lastStop = null; quest(); }
         await this.navOnlyTo();
       }
-    } finally { this.inFlight--; }
+    } finally {
+      this.inFlight--;
+      // A start that was refused (a Thread zone, no patrol plan) never reached stop(): the rule belongs to a run, so nothing running means none.
+      if (!this.fight && !this.patrol && !this.running) this.questMatch = null;
+    }
   }
 
   /** Nav only: Patrol on with Fight off; the run walks the route and attacks nothing. */
@@ -240,6 +319,7 @@ export class AutoPlayController {
   /** Starts the Nav-only run: the plan's route, no weapon (only the consumables, for vitals), combat module off, no hold (nothing is fought). */
   private beginNav(routine: RoutineEngine, plan: PatrolPlan, consumables: string[]): void {
     this.halt(routine);
+    this.held = false;
     this.wire(routine);
     this.reported.clear();
     this.pendingReports = [];
@@ -338,10 +418,15 @@ export class AutoPlayController {
     }
     let input: LoadoutInput;
     let gear: AutoGear | null;
+    const t0 = this.clock();
+    let tRuntime = t0;
     try {
       this.deps.startRuntime();
+      tRuntime = this.clock();
+      this.trace(`turn-on phase runtime: ${Math.round(tRuntime - t0)} ms`);
       const gearFor = this.deps.gear;
       [input, gear] = await Promise.all([this.deps.loadout(), gearFor ? gearFor.call(this.deps) : Promise.resolve(null)]);
+      this.trace(`turn-on phase gather (loadout${gearFor ? ' and gear' : ''}): ${Math.round(this.clock() - tRuntime)} ms`);
     } catch {
       if (gen === this.gen) this.stop('fault');
       return;
@@ -354,13 +439,17 @@ export class AutoPlayController {
       else { this.stop('player'); this.deps.say(AUTO_COPY.zoneUnknown); }
       return;
     }
+    const tPick = this.clock();
     const generated = generateLoadout(input);
     const choice = gear ? chooseWeapons(gear, input.skills) : null;
+    this.trace(`turn-on phase weapon pick: ${Math.round(this.clock() - tPick)} ms`);
     if (choice ? !choice.fightWith : !generated.items.length) { this.stop('no-weapon'); return; }
     const loadout = choice?.fightWith ? pinnedLoadout(generated, choice.fightWith) : generated;
     const routine = this.deps.routine();
     if (!routine) { this.stop('fault'); return; }
+    const tBegin = this.clock();
     this.begin(routine, { plan, input, loadout, choice, gear });
+    this.trace(`turn-on phase engine start: ${Math.round(this.clock() - tBegin)} ms; turn-on total ${Math.round(this.clock() - t0)} ms`);
   }
 
   private emitStatus(lines: string[]): void {
@@ -372,14 +461,18 @@ export class AutoPlayController {
   /** The engine's tools for this run: the engage rule, why it refused, the weapon's range. Set at a run's start, cleared at its end. */
   private installTargeting(routine: RoutineEngine, withRange: boolean): void {
     const engage = this.deps.engage;
-    routine.targetFilter = engage;
-    routine.targetWhy = engage.why ? (g) => engage.why!(g) : null;
+    // The engage rule AND the quest-target rule, read at each call so a rule set (or cleared) while a run goes counts at once.
+    const filter = (o: { guid: number; dist: number }): boolean => engage(o) && (this.questMatch === null || this.questMatch(o.guid));
+    routine.targetFilter = filter;
+    routine.targetWhy = (g) => engage.why?.(g) ?? (this.questMatch !== null && !this.questMatch(g) ? 'not the quest target' : null);
+    routine.engageWhy = (o) => (engage(o) ? null : engage.why?.(o.guid) ?? 'not a target');
     routine.monsterRange = withRange ? () => this.deps.engageRangeM() : null;
   }
 
   private clearTargeting(routine: RoutineEngine): void {
     routine.targetFilter = null;
     routine.targetWhy = null;
+    routine.engageWhy = null;
     routine.monsterRange = null;
   }
 
@@ -529,6 +622,7 @@ export class AutoPlayController {
   private halt(routine: RoutineEngine): void {
     if (!this.running) return;
     this.running = false;
+    this.held = false;
     this.run = null;
     this.clearRoute();
     this.stopping = true;
@@ -539,7 +633,10 @@ export class AutoPlayController {
 
   /** Both toggles off and the routine stopped; one chat line for every reason but 'player' and 'logout'. */
   stop(reason: AutoStopReason): void {
+    // Every stop, even one with nothing running, drops the agent test build's quest-target rule: it belongs to one run.
+    this.questMatch = null;
     if (!this.fight && !this.patrol && !this.running) return;
+    this.lastStop = reason;
     this.gen++;
     const routine = this.deps.routine();
     if (this.running && routine) {
@@ -548,6 +645,7 @@ export class AutoPlayController {
       try { routine.forgetMacroAttack(); } catch { /* never throws into the caller */ }
     }
     this.running = false;
+    this.held = false;
     this.run = null;
     this.switchWanted = false;
     this.clearRoute();
@@ -605,7 +703,11 @@ export class AutoPlayController {
     this.wasTeleporting = frame.teleporting;
     this.pollRoute();
     this.pollSkip();
-    if (this.running && !rising) this.watchAmmo();
+    if (this.held && this.clock() - this.heldAt > HOLD_MAX_MS) {
+      this.trace(`hold: held for ${Math.round((this.clock() - this.heldAt) / 1000)} s with no resume (limit ${HOLD_MAX_MS / 1000} s); stopping the run`);
+      this.stop('fault');
+    }
+    if (this.running && !this.held && !rising) this.watchAmmo();
     if (rising) { try { this.deps.teleported?.(); } catch { /* a listener never breaks the switch */ } }
     if (rising && (this.fight || this.patrol)) this.stop('teleport');
     if (this.portalLineSince !== null && this.clock() - this.portalLineSince >= PORTAL_LINE_WAIT_MS) this.flushPortalLine();

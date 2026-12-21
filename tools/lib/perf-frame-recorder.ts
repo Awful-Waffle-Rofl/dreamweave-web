@@ -34,16 +34,15 @@
  *
  * Auto-play Phase 0 (EXTRA_COST_KEYS below): a frame also carries `routine.<part>` (the routine tick's split, from framePhases.routineMs) and `ap:<span>` (the span sums
  * from `__ac.apSpans`, which exists only on a `?diag=1` page), each only when the page has its source. The ap sums are read AND reset at every frame cut.
- * `gpuSplit` (a frame field beside cost and context; ms; absent when unmeasured, never 0): where the GPU time of one frame went, from EXT_disjoint_timer_query TIMESTAMP queries (queryCounterEXT) stamped
- * on the GPU timeline alongside the whole-frame TIME_ELAPSED query, which is unchanged. Stamps: T0 at `sceneManager.render` entry; S0 at the first and S1 at the last real `shadowMap.render` call (one with
- * a non-empty light list while shadowMap.enabled; three's own empty or disabled calls inside renderer.render are ignored); F at the first `renderer.renderBufferDirect` outside the shadow window after S1
- * (or the first one at all when the frame has no shadow call); E at `sceneManager.render` exit. pre = S0 - T0, shadow = S1 - S0, gap = F - S1 (T0 when no shadow call), main = E - F, so pre + shadow +
- * gap + main = E - T0. Each stamp is taken when the GPU REACHES that command, so a span includes time the GPU waited for the CPU to submit the next command: `gap` is the idle stretch while the CPU
- * does the world render's scene walk (projectObject, sort) between the shadow pass and the first main draw; other hooks' `before` passes that draw between them (the water mirror) also land in it.
- * Only installed when the extension has queryCounterEXT and TIMESTAMP_EXT reports counter bits; `context.gpuSplitTimer` says whether it did and `context.gpuSplitWhy` names the first missing piece (no-extension, no-queryCounterEXT, no-TIMESTAMP_EXT, counter-bits-N, probe-threw, or ok). Costs 5 to 8 stamps and one wrapper on renderBufferDirect.
+ * `gpuPass` (a frame field beside cost and context; ms per acgl2 pass; absent when unmeasured, never 0): when the page has the acgl2 per-pass GPU timer (`__ac.acgl2.gpuPass`, U0b) the recorder turns it on in
+ * 'alternate' mode instead of issuing its own whole-frame query (only one TIME_ELAPSED query can be active at a time, so the two cannot coexist). Frames then alternate: one carries `gpuPass` (one TIME_ELAPSED
+ * query per pass: shadow, sky0, opaque, sky1, alpha, post.resolve, each post stage, post.composite, markers), the next carries `cost.gpuMs` (one query across the whole frame, clear to overlay), so a frame has one or the other.
+ * Results arrive a few frames late and are attached to the frame by the timer's frame number; a frame the timer did not report (disjoint, ring full) has neither. `context.gpuPassTimer` says whether the timer ran
+ * and `context.gpuPassWhy` why not. The pre-acgl2 `gpuSplit` (TIMESTAMP stamps around three's shadowMap.render and renderBufferDirect) was removed in U0b: TIMESTAMP counter bits are 0 on Edge/ANGLE (every recorded
+ * run read gpuSplitWhy 'counter-bits-0') and acgl2 never calls either method, so it could not have measured anything.
  *
- * Flush options (a discriminator for the GPU timer, off by default): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, and
- * `{ flushAfterShadow: true }` calls it after every real shadowMap.render call (so after the last one of the frame). Both are recorded in `context.flushAtBegin` / `flushAfterShadow`.
+ * Flush option (a discriminator for the legacy whole-render GPU query, off by default; not used when the per-pass timer owns the query): `installFrameRecorderTask({ flushAtBegin: true })` calls gl.flush() right after the whole-frame query begins, recorded in `context.flushAtBegin`.
+ * (`flushAfterShadow` was removed in U0b: it wrapped three's `shadowMap.render`, which acgl2 never calls.)
  * The TIME_ELAPSED query counts GPU time between its begin and end as the GPU executes them, so when the command buffer reaches the GPU early the query also counts the GPU idling
  * while the CPU feeds it; a flush at the begin pins the start to the frame's start in every arm, whatever the draw count.
  *
@@ -77,15 +76,11 @@ export const ACGL2_KEY = 'render.acgl2';
 /** Every key a frame's `context` may hold: counts and state, never cost. */
 export const CONTEXT_KEYS = ['drawCalls', 'drawCallsTotal', 'triangles', 'degMul', 'acgl2Draws', 'acgl2GlCalls'] as const;
 
-/** One frame's GPU timeline split (ms, from timestamp queries; see the header): pre + shadow + gap + main = the span from sceneManager.render entry to exit. */
-export interface GpuSplit { pre: number; shadow: number; gap: number; main: number }
-export const GPU_SPLIT_KEYS = ['pre', 'shadow', 'gap', 'main'] as const;
-
 export interface RecordedFrame {
   /** ms only. */
   cost: Record<string, number>;
-  /** The GPU timeline split of the frame; absent when the stamps are unavailable (no queryCounterEXT, a disjoint GPU, results not landed). Never 0 for "unavailable". */
-  gpuSplit?: GpuSplit;
+  /** ms per acgl2 pass of the frame, from the per-pass GPU timer; absent when unmeasured (no timer, no extension, a disjoint frame, results not landed, or a whole-frame frame of the alternation). Never 0 for "unavailable". */
+  gpuPass?: Record<string, number>;
   /** counts / state only: never evidence of cost. */
   context: Partial<Record<(typeof CONTEXT_KEYS)[number], number>>;
 }
@@ -99,10 +94,8 @@ export interface FrameRecording {
 
 /** Page task: install the recorder (idempotent: a second install is a no-op). Returns true when it installed now. */
 export interface FrameRecorderOptions {
-  /** gl.flush() right after the whole-frame TIME_ELAPSED query begins (see the header). */
+  /** gl.flush() right after the whole-frame TIME_ELAPSED query begins (see the header; the legacy method only, a page with the per-pass timer does not use it). */
   flushAtBegin?: boolean;
-  /** gl.flush() after every real shadowMap.render call. */
-  flushAfterShadow?: boolean;
 }
 
 export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): string {
@@ -118,51 +111,35 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     const AP_KEYS = ${JSON.stringify([...AP_COST_KEYS])};
     const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
     const rec = { frames: [], saved: [], depth: 0, matrix: 0, submit: 0, rafMs: 0, rafLast: -1, lastBegin: -1, calls: 0, callsTotal: 0, tris: 0, stop: false,
-      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }, tsOk: false, tsWhy: '', tsPending: [], cur: null, sd: 0, flushBegin: ${opts.flushAtBegin === true}, flushShadow: ${opts.flushAfterShadow === true} };
+      gl: null, ext: null, pending: [], slot: { issued: 0, done: 0, ms: 0, bad: false, lo: 0 }, gp: null, gpOn: false, gpWhy: 'no per-pass timer on this page', gpRecs: [], gpSeen: 0, flushBegin: ${opts.flushAtBegin === true} };
     try { rec.gl = renderer.getContext ? renderer.getContext() : null; rec.ext = rec.gl ? rec.gl.getExtension('EXT_disjoint_timer_query_webgl2') : null; } catch (e) { rec.gl = null; rec.ext = null; }
-    // Timestamp stamps need queryCounterEXT and a TIMESTAMP counter of at least one bit; without them the split is simply never recorded.
-    // tsWhy says which of the four conditions failed (context.gpuSplitWhy), so a live run that finds no split can name the missing piece.
+    // acgl2's per-pass timer owns the one active TIME_ELAPSED query when the page has it: the legacy whole-sm.render query below is then not installed (rec.ext = null) and the frames alternate
+    // between per-pass records and whole-frame records of the timer itself (see the header).
     try {
-      if (!rec.ext) rec.tsWhy = 'no-extension';
-      else if (typeof rec.ext.queryCounterEXT !== 'function') rec.tsWhy = 'no-queryCounterEXT';
-      else if (rec.ext.TIMESTAMP_EXT === undefined) rec.tsWhy = 'no-TIMESTAMP_EXT';
-      else { const bits = rec.gl.getQuery(rec.ext.TIMESTAMP_EXT, rec.ext.QUERY_COUNTER_BITS_EXT); rec.tsWhy = bits > 0 ? 'ok' : 'counter-bits-' + bits; }
-      rec.tsOk = rec.tsWhy === 'ok';
-    } catch (e) { rec.tsOk = false; rec.tsWhy = 'probe-threw'; }
-    const TS_KEYS = ['T0', 'S0', 'S1', 'Fc', 'F', 'E'];
-    const stamp = (cur, key) => {
-      if (!cur || cur.bad) return; let q = null;
-      try { q = rec.gl.createQuery(); rec.ext.queryCounterEXT(q, rec.ext.TIMESTAMP_EXT); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} cur.bad = true; return; }
-      if (cur[key]) { try { rec.gl.deleteQuery(cur[key]); } catch (e) {} }
-      cur[key] = q;
-    };
-    const dropStamps = (cur) => { if (!cur) return; for (const k of TS_KEYS) if (cur[k]) { try { rec.gl.deleteQuery(cur[k]); } catch (e) {} cur[k] = null; } };
+      const gp = ac.acgl2 && ac.acgl2.gpuPass;
+      if (gp && typeof gp.enable === 'function') {
+        rec.gp = gp; rec.gpOn = gp.enable(true, { mode: 'alternate', capacity: 64 }) === true;
+        let why = ''; try { why = String(gp.stats().why || ''); } catch (e) {}
+        rec.gpWhy = rec.gpOn ? 'ok' : (why || 'unavailable');
+        if (rec.gpOn) rec.ext = null;
+      }
+    } catch (e) { rec.gpOn = false; rec.gpWhy = 'probe-threw'; }
     // The GPU timer drain (gfx-ab's): a finished query adds its time to its frame's slot unless the GPU was disjoint (then the frame's time is unavailable).
     const drain = () => {
-      const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || (rec.pending.length === 0 && rec.tsPending.length === 0)) return;
+      const gl = rec.gl; const ext = rec.ext; if (!gl || !ext || rec.pending.length === 0) return;
       let disjoint = false; try { disjoint = !!gl.getParameter(ext.GPU_DISJOINT_EXT); } catch (e) { disjoint = true; }
       // Reading the disjoint flag CLEARS it, so a query that is still in flight now would otherwise land later with a result the disjoint event overlapped (undefined, often 0):
       // every pending query is marked bad here, landed or not, and is deleted when it lands.
-      if (disjoint) { for (const p of rec.pending) p.slot.bad = true; for (const s of rec.tsPending) s.tsBad = true; }
+      if (disjoint) { for (const p of rec.pending) p.slot.bad = true; }
       rec.pending = rec.pending.filter((p) => {
         if (!gl.getQueryParameter(p.q, gl.QUERY_RESULT_AVAILABLE)) return true;
         if (disjoint) p.slot.bad = true; else { p.slot.ms += gl.getQueryParameter(p.q, gl.QUERY_RESULT) / 1e6; p.slot.done++; }
         gl.deleteQuery(p.q); return false;
       });
-      // The split stamps of a frame: read only when every one has landed; a bad or disjoint frame is released without a split.
-      rec.tsPending = rec.tsPending.filter((slot) => {
-        const cur = slot.ts; if (!cur) return false;
-        for (const k of TS_KEYS) if (cur[k] && !gl.getQueryParameter(cur[k], gl.QUERY_RESULT_AVAILABLE)) return true;
-        if (!slot.tsBad && !cur.bad && cur.T0 && cur.E) {
-          const t = {}; for (const k of TS_KEYS) if (cur[k]) t[k] = gl.getQueryParameter(cur[k], gl.QUERY_RESULT) / 1e6;
-          const hasS = t.S0 !== undefined && t.S1 !== undefined; const base = hasS ? t.S1 : t.T0; const fx = hasS ? t.F : (t.F !== undefined ? t.F : t.Fc);
-          const ms = (x) => Math.max(0, x);
-          slot.split = { pre: hasS ? ms(t.S0 - t.T0) : 0, shadow: hasS ? ms(t.S1 - t.S0) : 0, gap: ms((fx !== undefined ? fx : t.E) - base), main: fx !== undefined ? ms(t.E - fx) : 0 };
-        }
-        dropStamps(cur); return false;
-      });
     };
-    rec.drain = drain;
+    // The per-pass timer's records: taken from the page handle (draining it), kept until the frames they belong to are read.
+    const drainPass = () => { if (!rec.gpOn) return; try { const d = rec.gp.drain(); for (let i = 0; i < d.length; i++) rec.gpRecs.push(d[i]); } catch (e) {} };
+    rec.drain = () => { drain(); drainPass(); };
     const unwind = () => { for (let i = rec.saved.length - 1; i >= 0; i--) { const s = rec.saved[i]; if (s.own) s.obj[s.key] = s.fn; else delete s.obj[s.key]; } rec.saved.length = 0; };
     try {
     const wrap = (obj, key, make) => { const e = { obj, key, own: own(obj, key), fn: obj[key] }; obj[key] = make(obj[key]); rec.saved.push(e); };
@@ -187,44 +164,15 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
       let gdepth = 0;
       wrap(sm, 'render', (orig) => function () {
         if (rec.stop || gdepth > 0) return orig.apply(this, arguments);
-        gdepth++; let q = null; let cur = null;
+        gdepth++; let q = null;
         try { q = rec.gl.createQuery(); rec.gl.beginQuery(rec.ext.TIME_ELAPSED_EXT, q); } catch (e) { try { if (q) rec.gl.deleteQuery(q); } catch (e2) {} q = null; }
         if (q && rec.flushBegin) { try { rec.gl.flush(); } catch (e) {} }
-        if (rec.tsOk) { cur = rec.cur = { bad: false }; stamp(cur, 'T0'); }
         try { return orig.apply(this, arguments); }
         finally {
-          if (cur) {
-            stamp(cur, 'E'); rec.cur = null; rec.sd = 0;
-            // A second sceneManager.render in one frame cannot be split (one slot per frame): both are released, the frame has no split.
-            if (rec.slot.ts) { rec.slot.tsBad = true; dropStamps(cur); } else { rec.slot.ts = cur; rec.tsPending.push(rec.slot); }
-          }
           if (q) { try { rec.gl.endQuery(rec.ext.TIME_ELAPSED_EXT); rec.slot.issued++; rec.pending.push({ q, slot: rec.slot }); } catch (e) { rec.slot.bad = true; try { rec.gl.deleteQuery(q); } catch (e2) {} } }
           gdepth--;
         }
       });
-      if (rec.tsOk || rec.flushShadow) {
-        // The shadow window: the real passes only. three itself calls shadowMap.render inside every renderer.render(): with the carrier's empty light list, or while disabled, it returns at once.
-        const smap = renderer.shadowMap;
-        if (smap && typeof smap.render === 'function') wrap(smap, 'render', (orig) => function (lights) {
-          const cur = rec.cur;
-          if (rec.stop || !lights || lights.length === 0 || smap.enabled === false) return orig.apply(this, arguments);
-          const stamped = !!cur && rec.tsOk;
-          if (stamped) { if (!cur.S0) stamp(cur, 'S0'); rec.sd++; }
-          try { return orig.apply(this, arguments); }
-          finally {
-            if (stamped) { rec.sd--; stamp(cur, 'S1'); }
-            if (rec.flushShadow) { try { rec.gl.flush(); } catch (e) {} }
-          }
-        });
-      }
-      if (rec.tsOk) {
-        // The first draw after the shadow window (before any shadow pass: a candidate, used only when the frame has no shadow pass).
-        if (typeof renderer.renderBufferDirect === 'function') wrap(renderer, 'renderBufferDirect', (orig) => function () {
-          const cur = rec.cur;
-          if (cur && rec.sd === 0 && !cur.F) { if (!cur.S1) { if (!cur.Fc) stamp(cur, 'Fc'); } else stamp(cur, 'F'); }
-          return orig.apply(this, arguments);
-        });
-      }
     }
     const cut = () => {
       const f = { cost: {}, context: {} };
@@ -236,7 +184,7 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
       f.cost.rafIntervalMs = rec.rafMs;
       const now = performance.now(); f.cost.frameIntervalMs = rec.lastBegin >= 0 ? now - rec.lastBegin : 0; rec.lastBegin = now;
       f.context.drawCalls = rec.calls; f.context.drawCallsTotal = rec.callsTotal; f.context.triangles = rec.tris;
-      f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false, ts: null, tsBad: false, split: null }; rec.callsTotal = 0;
+      f.gpu = rec.slot; rec.slot = { issued: 0, done: 0, ms: 0, bad: false, lo: 0 }; rec.callsTotal = 0;
       const dm = ac.degradeLod && ac.degradeLod.controller && ac.degradeLod.controller.degMul; if (typeof dm === 'number') f.context.degMul = dm;
       // acgl2: its own CPU time (absent from a page without the contract, never 0) and its draw / GL-call counts as context.
       const g2 = ac.acgl2;
@@ -250,8 +198,10 @@ export function installFrameRecorderTask(opts: FrameRecorderOptions = {}): strin
     };
     wrap(fp, 'begin', (orig) => function () {
       rec.drain();
-      if (rec.started) rec.frames.push(cut()); else { rec.started = true; rec.lastBegin = performance.now(); if (ac.apSpans && typeof ac.apSpans.takeFrame === 'function') ac.apSpans.takeFrame(); }
-      rec.matrix = 0; rec.submit = 0;
+      // The per-pass timer's frame counter: the frames it saw between two begins are this recorded frame's (a frame acgl2 did not draw adds none, so it gets no per-pass reading).
+      let seen = 0; if (rec.gpOn) { try { seen = rec.gp.stats().seen; } catch (e) { seen = 0; } }
+      if (rec.started) { rec.slot.hi = seen; rec.frames.push(cut()); } else { rec.started = true; rec.lastBegin = performance.now(); if (ac.apSpans && typeof ac.apSpans.takeFrame === 'function') ac.apSpans.takeFrame(); }
+      rec.slot.lo = seen; rec.matrix = 0; rec.submit = 0;
       return orig.apply(this, arguments);
     });
     requestAnimationFrame(function tick(t) {
@@ -269,7 +219,7 @@ export function readFrameRecorderTask(): string {
   return `(() => {
     const rec = window.__perfRec; if (!rec) return null; const ac = window.__ac; const ctx = {};
     rec.drain();
-    ctx.gpuTimer = !!rec.ext; ctx.gpuSplitTimer = !!rec.tsOk; ctx.gpuSplitWhy = rec.tsWhy || 'unknown'; ctx.flushAtBegin = rec.flushBegin; ctx.flushAfterShadow = rec.flushShadow;
+    ctx.gpuTimer = !!rec.ext || !!rec.gpOn; ctx.gpuPassTimer = !!rec.gpOn; ctx.gpuPassWhy = rec.gpWhy; ctx.flushAtBegin = rec.flushBegin;
     try { const m = ac.serverObjectManager && ac.serverObjectManager.getAllObjects(); if (m) ctx.serverObjects = m.size; } catch (e) {}
     try { const c = ac.contentSize; if (c) ctx.contentSize = { ...c }; } catch (e) {}
     // gpuMs only on a frame whose every query landed undisturbed; the internal slot never leaves the page.
@@ -277,7 +227,11 @@ export function readFrameRecorderTask(): string {
       const g = f.gpu; const cost = { ...f.cost };
       if (g && g.issued > 0 && g.done === g.issued && !g.bad) cost.gpuMs = g.ms;
       const fr = { cost, context: { ...f.context } };
-      if (g && g.split && !g.tsBad) fr.gpuSplit = { pre: g.split.pre, shadow: g.split.shadow, gap: g.split.gap, main: g.split.main };
+      // The per-pass timer's reading of this frame: the records whose frame number lies in (lo, hi]; exactly one record is this frame's, anything else (none: not drawn by acgl2 or not landed; more: ambiguous) is unmeasured.
+      if (g && rec.gpOn && g.hi === g.lo + 1) {
+        const mine = rec.gpRecs.filter((r) => r.frame === g.hi);
+        if (mine.length === 1) { if (mine[0].kind === 'frame') cost.gpuMs = mine[0].frameMs; else fr.gpuPass = { ...mine[0].ms }; }
+      }
       return fr;
     });
     return { schema: 1, frames, context: ctx };
@@ -286,7 +240,7 @@ export function readFrameRecorderTask(): string {
 
 /** Page task: drop the frames recorded so far, keep recording (a settle period before the timed window). */
 export function resetFrameRecorderTask(): string {
-  return `(() => { const rec = window.__perfRec; if (!rec) return false; rec.frames.length = 0; return true; })()`;
+  return `(() => { const rec = window.__perfRec; if (!rec) return false; rec.frames.length = 0; rec.gpRecs.length = 0; return true; })()`;
 }
 
 /** Page task: put every wrapped method back exactly as it was (the saved function, or no own property when there was none) and stop. */
@@ -297,8 +251,8 @@ export function uninstallFrameRecorderTask(): string {
     // Queries still in flight: release them (their frames are not read again).
     try { for (const p of rec.pending) rec.gl.deleteQuery(p.q); } catch (e) {}
     rec.pending = [];
-    try { for (const s of rec.tsPending) { const c = s.ts; if (c) for (const k of ['T0', 'S0', 'S1', 'Fc', 'F', 'E']) if (c[k]) rec.gl.deleteQuery(c[k]); } if (rec.cur) for (const k of ['T0', 'S0', 'S1', 'Fc', 'F', 'E']) if (rec.cur[k]) rec.gl.deleteQuery(rec.cur[k]); } catch (e) {}
-    rec.tsPending = []; rec.cur = null;
+    // The per-pass timer goes back off (its queries are released with it).
+    try { if (rec.gpOn) rec.gp.enable(false); } catch (e) {}
     rec.stop = true; delete window.__perfRec; return true;
   })()`;
 }
@@ -329,16 +283,14 @@ export function gpuSummary(frames: readonly RecordedFrame[]): { ms: number | nul
   return { ms: v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2, measured: v.length, frames: frames.length };
 }
 
-/** The mean and the median of each GPU split part over the frames that carry one, and how many do; null when none does (unavailable, never 0). */
-export function gpuSplitSummary(frames: readonly RecordedFrame[]): { n: number; frames: number; mean: GpuSplit; median: GpuSplit } | null {
-  const have = frames.map((f) => f.gpuSplit).filter((x): x is GpuSplit => !!x);
+/** The per-pass GPU time of a set of frames: per pass the median over the frames that carry `gpuPass` and carry that pass, and how many; null when no frame carries one (unavailable, never 0). */
+export function gpuPassSummary(frames: readonly RecordedFrame[]): { n: number; frames: number; median: Record<string, number>; counts: Record<string, number>; sum: number } | null {
+  const have = frames.map((f) => f.gpuPass).filter((x): x is Record<string, number> => !!x);
   if (have.length === 0) return null;
   const med = (v: number[]): number => { const a = [...v].sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
-  const part = (f: (s: GpuSplit) => number): { mean: number; median: number } => { const v = have.map(f); return { mean: v.reduce((a, b) => a + b, 0) / v.length, median: med(v) }; };
-  const parts = { pre: part((s) => s.pre), shadow: part((s) => s.shadow), gap: part((s) => s.gap), main: part((s) => s.main) };
-  return {
-    n: have.length, frames: frames.length,
-    mean: { pre: parts.pre.mean, shadow: parts.shadow.mean, gap: parts.gap.mean, main: parts.main.mean },
-    median: { pre: parts.pre.median, shadow: parts.shadow.median, gap: parts.gap.median, main: parts.main.median },
-  };
+  const names = [...new Set(have.flatMap((h) => Object.keys(h)))];
+  const median: Record<string, number> = {}, counts: Record<string, number> = {};
+  for (const n of names) { const v = have.filter((h) => n in h).map((h) => h[n]); median[n] = med(v); counts[n] = v.length; }
+  // `sum` is the median of each frame's own sum of its passes (not the sum of the medians): the number to set against the whole-frame median.
+  return { n: have.length, frames: frames.length, median, counts, sum: med(have.map((h) => Object.values(h).reduce((a, b) => a + b, 0))) };
 }

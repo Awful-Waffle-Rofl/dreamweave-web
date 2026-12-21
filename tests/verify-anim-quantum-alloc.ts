@@ -8,13 +8,14 @@
  * sim worker, its variant read a constant 5760 B/frame that three other runs of the same file did not (hypothesis: V8 feedback shared with the earlier test, the
  * caveat in tests/_harness/allocProbe.ts; not confirmed), and it is a test knob, not the shipped path.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { AnimatedEntity, setAnimQuantum, setAnimQuantumAll, setAnimQuantumBlend } from '../packages/renderer/src/animation/AnimatedEntity.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
-afterEach(() => { setAnimQuantum(true); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
+beforeEach(() => { setAnimQuantum(true); });
+afterEach(() => { setAnimQuantum(false); setAnimQuantumAll(false); setAnimQuantumBlend(false); });
 
 const PARTS = 20, OTHERS = 24;
 

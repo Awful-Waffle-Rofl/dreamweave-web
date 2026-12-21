@@ -140,6 +140,15 @@ describe('critical health during a flee walk and a wait', () => {
     expect(Math.hypot(host.me.x - 80, host.me.y - 32)).toBeLessThan(1.5);
   });
 
+  it('...but an approach walk sent into the portal with keepCriticalStop (runUseStep\'s) still stops at critical health', async () => {
+    host.me.health = { current: 70, max: 146 };
+    run(api, host, 200);
+    host.add({ guid: 0x7adb5036, name: 'Dungeon Fern', itemType: 0x10000, objectDescFlags: 0x40000, x: 80, y: 32 });
+    const p = api.walkTo(0x7adb5036, { within: 0.5, enterPortal: true, keepCriticalStop: true, flee: true });
+    const r = (await settle<AgentResult>(api, host, p, 20_000, (t) => { if (t === 0 || t % 1000 === 0) hit(20); }));
+    expect(r?.critical).toBe(true);
+  });
+
   it('the tool texts say it', () => {
     const walk = TOOLS.find((t) => t.name === 'ac_walk_to')!;
     expect(JSON.stringify(walk)).toMatch(/stops at critical health \(under 40%/);

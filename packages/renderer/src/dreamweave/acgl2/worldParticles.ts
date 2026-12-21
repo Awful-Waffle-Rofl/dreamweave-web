@@ -22,7 +22,7 @@ import type { ParticleNode, ParticleSystem } from '../../effects/ParticleSystem.
 /** The slice of acgl2's world particle manager this reads (checked by shape: the instance comes from a dynamic import). */
 export interface WorldParticleManager {
   adopt(info: ParticleEmitterInfo, sim: ParticleEmitterSim, inLandCell: boolean): number;
-  setAdoptedDrawn(h: number, drawn: boolean, inLandCell: boolean): boolean;
+  setAdoptedDrawn(h: number, drawn: boolean, inLandCell: boolean, ownerCell?: number): boolean;
   destroy(h: number): boolean;
 }
 
@@ -99,6 +99,6 @@ export class WorldParticleAdopter {
     }
     e.seen = this.epoch;
     // Drawn: its owner shows it (a hidden static, a suspended object) and the system's own rule (ShouldDrawParticles, the view freeze) has not degraded it out.
-    m.setAdoptedDrawn(e.h, node.visible && !system.isDegradedOut, system.inLandCell);
+    m.setAdoptedDrawn(e.h, node.visible && !system.isDegradedOut, system.inLandCell, system.passCellId);
   };
 }

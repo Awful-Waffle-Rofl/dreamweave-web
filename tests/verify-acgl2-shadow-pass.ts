@@ -5,9 +5,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, PIPE_SHADOW, PIPE_SHADOW_CLIP, PIPELINE_COUNT, REC_INTS, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, TEX_UNIT_SHADOW, partCasterBits,
+  PIPE_LAND, PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE, PIPE_SHADOW, PIPE_SHADOW_CLIP, PIPELINE_COUNT, REC_INTS, SURF_CLIP, SURF_NO_CAST, SURF_OPAQUE, TEX_UNIT_SHADOW, partCasterBits,
 } from '../packages/acgl2/src/index.js';
 import { addChain, addMesh, blockId, frame, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import type { FrameInput } from '../packages/acgl2/src/index.js';
 
 const CLASS_OF_SLOT = [SURF_OPAQUE, SURF_CLIP, SURF_NO_CAST];
 
@@ -271,5 +272,111 @@ describe('acgl2 owns the near cascade map', () => {
     const from = r.fake.log.length;
     r.a.drawOpaque({ framebuffer: null, width: 64, height: 64 } as never);
     expect(r.fake.since(from).some((c) => c.name === 'bindTexture' && c.args[1] === own)).toBe(true);
+  });
+});
+
+describe('the water land programs receive the sun shadow (High draws the whole terrain with landWater / landWater2)', () => {
+  // With the water effect on (High) `landWater` or `landWater2` draws every terrain block in place of `land` (Acgl2.waterSwapIn). The receiver uniforms went only to `land`, so the High ground had no
+  // shadow at all while objects, drawn by `mesh`, kept theirs. These tests read the program the terrain draw ACTUALLY binds (the PIPE_LAND slot the executor is handed) and what that program received.
+  type Loc = { name?: string; program?: unknown } | null;
+  const target = { framebuffer: null, width: 64, height: 64 };
+  const water = (level: number): NonNullable<FrameInput['water']> => ({ level, time: 3, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9], skyOk: true });
+  const fr = (level: number): FrameInput => ({ ...frame([50, 50, -30]), water: water(level) });
+  const RECV = { map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002 };
+  type Priv = { waterProgs: { get(n: string): { handle: unknown } } | null; water2Progs: { get(n: string): { handle: unknown } } | null; programs: { programs: Map<string, { handle: unknown }> } };
+  const locOf = (c: { args: unknown[] }): Loc => c.args[0] as Loc;
+  /** Draw one frame at water `level` (receiver set or not) and report the terrain program the draw bound, with the `u_shA` / `u_shMat` writes it received before that draw. */
+  function terrainFrame(r: Rig, level: number, receiver: boolean): { handle: unknown; shA: number[] | null; mat: boolean } {
+    r.a.beginFrame(fr(level));
+    if (receiver) r.a.setShadowReceiver(RECV);
+    let handle: unknown = null, at = -1;
+    const exec = r.a.executor.execute.bind(r.a.executor);
+    r.a.executor.execute = ((list: Int32Array, count: number, ctx: { pipelines: readonly { program: { handle: unknown } }[] }, ...rest: unknown[]) => {
+      if (handle === null) { handle = ctx.pipelines[PIPE_LAND].program.handle; at = r.fake.log.length; }
+      return (exec as (...a: unknown[]) => unknown)(list, count, ctx, ...rest);
+    }) as typeof r.a.executor.execute;
+    r.fake.log.length = 0;
+    try { r.a.drawOpaque(target as never); } finally { r.a.executor.execute = exec as typeof r.a.executor.execute; }
+    const before = r.fake.log.slice(0, Math.min(at, r.fake.log.length));
+    const writes = before.filter((c) => c.name === 'uniform4fv' && locOf(c)?.name === 'u_shA' && locOf(c)?.program === handle);
+    return { handle, shA: writes.length > 0 ? Array.from(writes[writes.length - 1].args[1] as ArrayLike<number>) : null, mat: before.some((c) => c.name === 'uniformMatrix4fv' && locOf(c)?.name === 'u_shMat' && locOf(c)?.program === handle) };
+  }
+  /** A rig past the link of the water programs at `level` (two frames compile and link them; level 2 also its own set). */
+  function linked(level: number): Rig {
+    const r = shadowRig();
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(fr(level)); r.a.drawOpaque(target as never); }
+    return r;
+  }
+  const plainLand = (r: Rig): unknown => (r.a as unknown as Priv).programs.programs.get('land')!.handle;
+
+  for (const level of [1, 2]) {
+    it(`water level ${level}: the program the terrain draw binds is a water program, and it received the receiver on with the strength, offset and bias, and the map matrix`, () => {
+      const r = linked(level);
+      const got = terrainFrame(r, level, true);
+      expect(got.handle).not.toBeNull();
+      expect(got.handle).not.toBe(plainLand(r)); // the water variant draws the terrain at High
+      const priv = r.a as unknown as Priv;
+      expect(got.handle).toBe(level === 2 ? priv.water2Progs!.get('landWater2').handle : priv.waterProgs!.get('landWater').handle);
+      expect(got.shA).not.toBeNull();
+      expect(got.shA![0]).toBe(1);
+      expect(got.shA![1]).toBeCloseTo(0.7, 5);
+      expect(got.shA![2]).toBeCloseTo(0.1, 5);
+      expect(got.shA![3]).toBeCloseTo(0.002, 5);
+      expect(got.mat).toBe(true);
+    });
+  }
+
+  it('a frame with no receiver turns the program the terrain binds back off', () => {
+    const r = linked(1);
+    terrainFrame(r, 1, true);
+    const got = terrainFrame(r, 1, false);
+    expect(got.shA).not.toBeNull();
+    expect(got.shA![0]).toBe(0);
+  });
+
+  it('a level 1 -> 2 -> 1 switch: at every step the program the terrain binds got the receiver on, and the handles are the level programs', () => {
+    const r = linked(1);
+    const l1 = terrainFrame(r, 1, true);
+    expect(l1.shA?.[0]).toBe(1);
+    let l2: ReturnType<typeof terrainFrame> = l1;
+    for (let i = 0; i < 3; i++) { l2 = terrainFrame(r, 2, true); } // the level 2 set compiles and links over the first frames
+    expect(l2.handle).not.toBe(l1.handle);
+    expect(l2.shA?.[0]).toBe(1);
+    expect(l2.mat).toBe(true);
+    const back = terrainFrame(r, 1, true);
+    expect(back.handle).toBe(l1.handle);
+    expect(back.shA?.[0]).toBe(1);
+    expect(back.mat).toBe(true);
+  });
+
+  it('High to Classic: the released water program is no longer a receiver (no useProgram, no uniform write to it), and the plain land program receives', () => {
+    const r = linked(1);
+    const water1 = (r.a as unknown as Priv).waterProgs!.get('landWater').handle;
+    terrainFrame(r, 1, true);
+    // Classic: water level 0 releases the field but leaves the level 1 program linked
+    const got = terrainFrame(r, 0, true);
+    expect(got.handle).toBe(plainLand(r));
+    expect(got.shA?.[0]).toBe(1);
+    // across the on and off changes of a few Classic frames nothing touches the unused water program
+    r.fake.log.length = 0;
+    for (const on of [true, false, true, false]) terrainFrame(r, 0, on);
+    const touched = r.fake.log.filter((c) => (c.name === 'useProgram' && c.args[0] === water1) || (c.name.startsWith('uniform') && locOf(c)?.program === water1));
+    expect(touched).toEqual([]);
+  });
+
+  it('Classic and Low draw no water (level 0): no water program exists, and the receiver is written to the plain land and mesh programs exactly as before', () => {
+    const r = shadowRig();
+    for (let i = 0; i < 3; i++) { r.a.beginFrame(fr(0)); r.a.drawOpaque(target as never); }
+    r.a.beginFrame(fr(0));
+    r.a.setShadowReceiver(RECV);
+    r.fake.log.length = 0;
+    r.a.drawOpaque(target as never);
+    const priv = r.a as unknown as Priv;
+    expect(priv.waterProgs).toBeNull();
+    expect(priv.water2Progs).toBeNull();
+    const plain = new Set<unknown>(['land', 'mesh', 'meshMulti'].map((n) => priv.programs.programs.get(n)?.handle).filter((h) => h !== undefined));
+    const writers = r.fake.log.filter((c) => c.name === 'uniform4fv' && locOf(c)?.name === 'u_shA').map((c) => locOf(c)?.program);
+    expect(writers.length).toBeGreaterThan(0);
+    for (const w of writers) expect(plain.has(w)).toBe(true);
   });
 });

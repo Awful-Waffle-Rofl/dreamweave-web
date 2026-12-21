@@ -34,6 +34,18 @@ const defaultAfter = (fn: () => void, ms: number): (() => void) => { const t = s
 
 const SESSION_END_EVENTS = new Set(['disconnected']);
 
+/** One request the feed was asked to send (a playtest's travel trace reads these, so a Stop nobody expected names who sent it). */
+export interface NavSendEvent {
+  op: 'subscribe' | 'start' | 'stop';
+  /** The caller's tag (`travel`, `questDirections`, `questsPinsPanel`, ...); `unknown` for a caller that gave none. */
+  from: string;
+  /** The indicator a Start asked for; null for the other requests. */
+  indicator: number | null;
+  /** Whether a request went out; false: refused before sending (`why`) or the send threw. */
+  sent: boolean;
+  why?: 'bad-indicator' | 'debounced' | 'send-failed';
+}
+
 export class NavFeed {
   private subscribed = false;
   private errorLogged = false;
@@ -41,6 +53,8 @@ export class NavFeed {
   private startInFlight: number | null = null;
   private startSentAt = 0;
   private cancelNote: (() => void) | null = null;
+  /** Called after every subscribe, start and stop request, sent or not. Left null in a player build; the agent TEST build's travel trace sets it. */
+  onSend: ((e: NavSendEvent) => void) | null = null;
 
   constructor(private readonly deps: NavFeedDeps) {}
 
@@ -49,26 +63,32 @@ export class NavFeed {
   /** Whether a Subscribe went out now (false when already subscribed this session, or the send threw). */
   subscribeNav(): boolean {
     if (this.subscribed) return false;
-    if (!this.trySend(buildNavRequestMessage(NavOp.Subscribe), 'subscribe')) return false;
+    const sent = this.trySend(buildNavRequestMessage(NavOp.Subscribe), 'subscribe');
+    this.report({ op: 'subscribe', from: 'session', indicator: null, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
+    if (!sent) return false;
     this.subscribed = true;
     return true;
   }
 
   /** Whether a Start went out (false for a bad indicator, a debounced repeat, or a send failure). */
-  startNav(indicator: number): boolean {
-    if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return false;
+  startNav(indicator: number, from = 'unknown'): boolean {
+    if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
     const now = this.now();
-    if (this.startInFlight === indicator && now - this.startSentAt < START_WAIT_MS) return false;
-    if (!this.trySend(buildNavRequestMessage(NavOp.Start, indicator), 'start')) return false;
+    if (this.startInFlight === indicator && now - this.startSentAt < START_WAIT_MS) { this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
+    const sent = this.trySend(buildNavRequestMessage(NavOp.Start, indicator), 'start');
+    this.report({ op: 'start', from, indicator, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
+    if (!sent) return false;
     this.startInFlight = indicator;
     this.startSentAt = now;
     return true;
   }
 
   /** Drops the route (the server answers Cleared, Stopped). */
-  stopNav(): boolean {
+  stopNav(from = 'unknown'): boolean {
     this.startInFlight = null;
-    return this.trySend(buildNavRequestMessage(NavOp.Stop), 'stop');
+    const sent = this.trySend(buildNavRequestMessage(NavOp.Stop), 'stop');
+    this.report({ op: 'stop', from, indicator: null, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
+    return sent;
   }
 
   /** Feed every connection event here; returns whether it was a nav route message. */
@@ -117,6 +137,10 @@ export class NavFeed {
     this.cancelNote?.();
     this.cancelNote = null;
     this.deps.store.clear();
+  }
+
+  private report(e: NavSendEvent): void {
+    try { this.onSend?.(e); } catch { /* a trace must never break a request */ }
   }
 
   private trySend(bytes: Uint8Array, what: string): boolean {

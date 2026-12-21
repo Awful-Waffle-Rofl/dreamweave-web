@@ -62,6 +62,8 @@ export class ObjectRecord {
    */
   inCell = false;
   emitterCell = 0;
+  /** The env cell (full id, 0 none) a cell stab's script anchor belongs to: the indoor view draws that cell's emitters in the pass the cell draws in. A server object uses `emitterCell`; this is left 0 there, so the judge of `emitterCell` never sees an anchor. */
+  passCell = 0;
   /**
    * The host's build of this object produced drawable parts (a Setup that resolved with at least one part): what "the object has a mesh" meant to every reader before the record
    * existed without one. False for an object that has a Setup id but whose build gave nothing (zero parts, a dat miss, a throw) - the record exists, the object is not in the
@@ -283,7 +285,7 @@ export class ObjectRecord {
     this.guid = 0;
     this.pos.fill(0);
     this.quat.fill(0); this.quat[3] = 1;
-    this.objScale = 1; this.cellId = 0; this.inCell = false; this.emitterCell = 0;
+    this.objScale = 1; this.cellId = 0; this.inCell = false; this.emitterCell = 0; this.passCell = 0;
     this.geometry = false; this.drawn = false; this.hidden = false; this.noDegrade = false;
     this.viewerFadeQ = 0; this.liveTranslucency = RECORD_NONE; this.translucencyOriginal = 0; this.drawnFrame = -1;
     this.heldGuid = 0; this.heldLoc = -1; this.heldPlacement = NaN; this.held.length = 0;

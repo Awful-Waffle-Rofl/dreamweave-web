@@ -88,6 +88,11 @@ export interface ParticleFrameSource {
    */
   ownerCell?(): number;
   /**
+   * The full id of the env cell this emitter's draw pass follows (acgl2: the indoor view draws another building's cells, and so their emitters, with the landscape), 0 = none. A server
+   * object's is its `ownerCell`; a cell stab's script anchor has one too (`ObjectRecord.passCell`), which `ownerCell` leaves 0 so the unreached-emitter judge never sees it.
+   */
+  passCell?(): number;
+  /**
    * The world origin (three.js) of the landblock the frame is expressed in;
    * when present, getFrame returns the frame LOCAL to that landblock.
    * VISUAL.night-sky-vs-retail.a — a particle part keeps the cell its object
@@ -244,6 +249,11 @@ export class ParticleSystem {
   /** The full cell id of the cell the emitter's parent object stands in (ParticleFrameSource.ownerCell); 0 when unknown or this is no attached emitter. */
   get ownerCellId(): number {
     return this.frameSource?.ownerCell?.() ?? 0;
+  }
+
+  /** The env cell this emitter's draw pass follows (ParticleFrameSource.passCell); 0 when unknown. */
+  get passCellId(): number {
+    return this.frameSource?.passCell?.() ?? 0;
   }
 
   /** Live particle `i`'s position (the renderer's Y-up axes; world for a parented emitter, else system-local). */

@@ -26,6 +26,8 @@ export interface AgentObject {
   health?: number;
   /** Stack size for stackable items. */
   stack?: number;
+  /** Its weenie class id, when the client knows it (a playtest plan names its target by it: several objects share a name). */
+  wcid?: number;
   /** Creature level, when the server has sent it. */
   level?: number;
   /** Doors only: true when it stands open (Using an open door closes it), false when shut. */
@@ -38,6 +40,11 @@ export interface AgentObject {
   notByHand?: boolean;
   /** Monsters only: its death has begun (the corpse follows); not a target. */
   dying?: boolean;
+  /**
+   * A creature a fight may kill to clear its way (AgentApi.clearableMonster: alive, no player, pet or vendor, the Attackable flag on the object itself). Awake or not: a creature that
+   * only stands or lies there, or sleeps, is as much in the way as one that attacks. Absent for everything else.
+   */
+  clearable?: boolean;
   /** Set on a remembered place that is out of view: seconds since it was last seen. */
   seenAgo?: number;
   /** Monsters only: how many of its attacks on you (hits, misses, evades) the last 10 s of combat lines named. */
@@ -491,6 +498,19 @@ export interface AgentSpell {
   castChance?: number;
   /** The school's buffed skill that chance is for. */
   schoolSkill?: number;
+}
+
+/**
+ * Why a walk ended stuck at a door, said in a form a caller can act on (the walk's own text names the same door):
+ *  - `lever-only`: the door opens only through a lever, switch or pressure plate linked to it (no Use opens it); `doors` names it. A
+ *    caller that is given a lever by the server uses it, then walks again; the walk itself never tries a lever.
+ *  - `locked-door`: the door answered locked and nothing the character carries opens it; `missing` says what is lacking (no key that fits,
+ *    no lockpick, Lockpick untrained, a lock no pick can open).
+ */
+export interface WalkStopReason {
+  kind: 'lever-only' | 'locked-door';
+  doors: Array<{ guid: number; name: string }>;
+  missing?: string;
 }
 
 /** Result of every action: ok + a human line the LLM can read. */

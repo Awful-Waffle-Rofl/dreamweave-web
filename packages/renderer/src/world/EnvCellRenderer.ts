@@ -237,6 +237,7 @@ export class EnvCellRenderer {
         pose: [worldOffsetX + o.x, o.z, worldOffsetZ + o.y, -q.x, -q.z, -q.y, q.w, 1],
       });
       anchor.group = group;
+      anchor.rec.passCell = cellId >>> 0; // the cell the anchor's emitters draw with (ParticleSystem.passCellId)
       group.anchors.push(anchor);
     }
     return group;

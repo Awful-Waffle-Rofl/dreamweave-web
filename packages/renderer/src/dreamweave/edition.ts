@@ -110,6 +110,20 @@ export function agentTestApiAllowed(build: boolean = DW_AGENT_BUILD): boolean { 
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
 /**
+ * The sharp-text switch (owner ruling 2026-12-20): in-game UI text drawn from real fonts at devicePixelRatio
+ * (dreamweave/ui/vectorText/) instead of the dat's bitmap fonts, which blur under browser zoom. On exactly in
+ * the DreamWeave edition; upstream keeps the bitmap text byte for byte. A code constant per edition, never a config value.
+ */
+export function vectorUiTextAvailable(): boolean { return isDreamWeave(); }
+
+/**
+ * The zoom-aware art rule (owner ruling 2026-12-21): dat panel art is scaled `pixelated` at whole-number device pixel
+ * ratios of 2 and up and smoothly at other ratios, governed by the same Text setting (dreamweave/ui/art/). On exactly
+ * in the DreamWeave edition; upstream keeps each site's own image-rendering byte for byte. A code constant per edition.
+ */
+export function uiArtPolicyAvailable(): boolean { return isDreamWeave(); }
+
+/**
  * The equip auto-replace switch (owner ruling 2026-12-07): wearing an item whose slot or coverage is taken takes the
  * conflicting pieces off first (one at a time, to the backpack) and then wears it, instead of refusing with
  * "You must remove your X to wear that". Jewelry that fits two slots goes to an empty slot first, and replaces the

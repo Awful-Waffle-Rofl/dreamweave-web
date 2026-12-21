@@ -1,6 +1,8 @@
 import type { WorldCanvas } from '../../scene/WorldCanvas.js';
 import type { Acgl2Dats, Acgl2Health, Acgl2Init, FrameStats, PostDebugMode, PostFrameApi, WorldReadiness } from '@ac/acgl2';
 import type { WorldReadySource } from './worldReady.js';
+import { grassHost } from './grassHost.js';
+import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
 import { godRaysRecord as sharedGodRays, type GodRaysRecord } from '@ac/world-geom/records/godRays.js';
@@ -23,7 +25,10 @@ import { ACGL2_DYNAMIC_PARTS, type Acgl2ObjectDresser, type Acgl2ObjectFeed, typ
 import { CreatureViewsHost, type Acgl2CreatureViews, type Acgl2ViewportSetLike, type CreatureViewHostDeps } from './creatureViews.js';
 import { SceneViewsHost, type Acgl2SceneViews, type SceneViewportSetLike } from './sceneViews.js';
 import { PortalTunnelHost, type Acgl2PortalTunnel, type PortalTunnelLike } from './portalTunnelHost.js';
-import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle } from './switch.js';
+import { doorwayQueryForced } from '../perf/perfSwitch.js';
+import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import { gateQueryStats } from '@ac/world-geom';
+import { acgl2ExecFromSearch, acgl2FilterSpace, acgl2TextureBudgetBytes, copyStats, createAcgl2Handle, shadowWanted, ZERO_STATS, type Acgl2Handle, type DoorwayQueryHandle } from './switch.js';
 
 /** `__ac.acgl2` (the page contract the perf tools read). */
 export const ACGL2_HANDLE_KEY = 'acgl2';
@@ -35,8 +40,41 @@ export const ACGL2_FAILURE_NOTICE = 'The 3D view stopped working. Reload the pag
 export const SHADOW_IDLE_FRAMES = 300;
 
 /** The part of `Acgl2` the host uses (the real class satisfies it; tests give a fake). */
+/** The slice of acgl2's `DoorwayQueries` the report reads. */
+export interface DoorwayQueriesLike {
+  readonly usesGl: boolean;
+  readonly active: boolean;
+  readonly glStats: { skippedBusy: number; skippedForeign: number; skippedOff: number };
+  readonly book: { readonly stats: { issued: number; reads: number; results: number; zeroResults: number; droppedStale: number; droppedMoved: number; droppedGap: number; droppedEpoch: number; reopenedMoved: number; expired: number; fastFrames: number; resets: number; watchdog: boolean }; hiddenCount(): number; readonly keyCount: number };
+}
+
+/** The host's surface over an instance's hidden-doorway rule: builds its manager (a cheap-read browser gets the context, a dear one does not) and relays the calls. Inert on a core without the rule. */
+export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): DoorwayQueryHandle {
+  const usesGl = a.enableDoorwayQueries?.(forced) === true;
+  return {
+    usesGl,
+    begin: (cam) => a.beginDoorwayQueries?.(cam),
+    hidden: (key) => a.doorwayHidden?.(key) === true,
+    setOn: (on) => a.setDoorwayQueriesOn?.(on),
+    reset: () => a.resetDoorwayQueries?.(),
+    setDry: (on) => a.setDoorwayQueriesDry?.(on),
+    report: () => {
+      const q = a.doorwayQueries, st = q?.book.stats;
+      return {
+        usesGl, active: q?.active === true, issued: st?.issued ?? 0, reads: st?.reads ?? 0, results: st?.results ?? 0, zeroResults: st?.zeroResults ?? 0,
+        hiddenDoorways: q?.book.hiddenCount() ?? 0, keys: q?.book.keyCount ?? 0, skippedBusy: q?.glStats.skippedBusy ?? 0, skippedForeign: q?.glStats.skippedForeign ?? 0,
+        droppedStale: st?.droppedStale ?? 0, droppedMoved: st?.droppedMoved ?? 0, droppedGap: st?.droppedGap ?? 0, droppedEpoch: st?.droppedEpoch ?? 0,
+        reopenedMoved: st?.reopenedMoved ?? 0, expired: st?.expired ?? 0, fastFrames: st?.fastFrames ?? 0, resets: st?.resets ?? 0, watchdog: st?.watchdog === true,
+        closedGates: gateQueryStats.closedGates, closedCells: gateQueryStats.closedCells,
+      };
+    },
+  };
+}
+
 export interface Acgl2Instance extends Acgl2FrameApi {
   readonly health: Acgl2Health;
+  /** U0b: the per-pass GPU timer (optional: a fake has none and the handle has no `gpuPass`). */
+  readonly gpuTimer?: GpuPassTimerLike;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
   readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** W4: the god rays record (where the sun is on the screen, the strength): the host hands the chain the record every frame, before `active()`. */ godRays?: GodRaysRecord; /** W1: the vivid grade parameters the grade stage uploads (null = the plain grade). */ gradeParams?: ArrayLike<number> | null; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
@@ -78,6 +116,14 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setCellFrame?(frame: CellFrame): void;
   /** Back to the landscape alone (the cell feed went away). */
   clearCellFrame?(): void;
+  /** The hidden-doorway rule (acgl2 `DoorwayQueries`; optional: an older core lacks it and every doorway stays open). */
+  enableDoorwayQueries?(forced?: boolean): boolean;
+  resetDoorwayQueries?(): void;
+  setDoorwayQueriesOn?(on: boolean): void;
+  setDoorwayQueriesDry?(on: boolean): void;
+  beginDoorwayQueries?(cam: ArrayLike<number>): void;
+  doorwayHidden?(key: number): boolean;
+  readonly doorwayQueries?: DoorwayQueriesLike | null;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
   readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
   /** H4 (`knobs.objects.dynFeed`): 1 = compose a dynamic part's matrix only when its inputs changed (`DynamicParts.skipUnchanged`), 2 = also pad its filing (`paddedFiling`). Optional: an older core has none. */
@@ -115,6 +161,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly waterDrawing?: boolean;
   readonly waterProgramFailure?: string | null;
   readonly waterStats?: Readonly<Record<string, number>> | null;
+  /** The Enhanced passive grass (optional: an older core lacks it): the lattice is staged now, the pass's counters (null while no frame asks) and why the grass was turned off (null: it was not). */
+  readonly grassDrawing?: boolean;
+  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string } | null;
+  readonly grassProgramFailure?: string | null;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
   readonly water2Drawing?: boolean;
   readonly water2ProgramFailure?: string | null;
@@ -296,6 +346,8 @@ export interface Acgl2Info {
     /** Level 2 (E12): the level 2 program draws, why it was turned off, and the sky probe (ready, its schedule counters, its size in texels); absent on an older core. */
     level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
   } | null;
+  /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
+  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; style?: number; samples?: number; edge?: string } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -352,7 +404,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, ...deps.sources, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle), ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;
@@ -504,6 +556,8 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     handle.forceAllObjects = () => hub.forceObjects();
     handle.worldParticles = () => deps.worldParticles?.adoptedCount ?? 0;
     handle.debugInstance = () => instance;
+    handle.gpuPass = a.gpuTimer ? makeGpuPassHandle(a.gpuTimer) : undefined;
+    handle.doorwayQuery = makeDoorwayQueryHandle(a, doorwayQueryForced(deps.search, urlOverridesEnabled()));
     handle.objectFeed = () => deps.objects?.feed ?? null;
     hub.attach(feed); // replays every block loaded so far; a block that throws is reported and skipped
     feedState = 'attached';
@@ -804,6 +858,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           drawing: instance.water2Drawing, failure: instance.water2ProgramFailure ?? null,
           probe: instance.waterSkyProbe ? { ready: instance.waterSkyProbe.ready, size: instance.waterSkyProbe.size, faces: instance.waterSkyProbe.state.faces, cycles: instance.waterSkyProbe.state.cycles, restarts: instance.waterSkyProbe.state.restarts } : null,
         } : undefined,
+      } : null,
+      grass: instance && instance.grassDrawing !== undefined ? {
+        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null,
+        style: instance.grassStats?.style ?? 0, samples: instance.grassStats?.samples ?? 0, edge: instance.grassStats?.edge ?? 'none',
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,

@@ -48,6 +48,8 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
     settings: {
       EnableBuffing: false, EnableLooting: false, AttackDistance: attackDistance, EnableNav: !!patrol, AutoCraftItems: false, DreamWeaveAmmoCraft: opts.combat !== false, UseSpecialAmmo: AUTO_USE_SPECIAL_AMMO,
       AutoAttackPower: false, UseRecklessness: false, DreamWeaveStickyTarget: true, DreamWeaveBarHeight: true,
+      // DreamWeaveAlwaysArcs: a caster casts a castable arc whenever one exists (an arc that hits radiates to nearby enemies), combatPlan.ts.
+      DreamWeaveAlwaysArcs: true,
       // Every walk steers at the client's turn rate, not by snapping the heading (dreamweave/autoplay/steer.ts); a patrol route is rolled through,
       // its points reached a run's reach early (outdoors every point; a dungeon tour's, steer.ts legRolls, only where the next is on
       // the same storey and the way is straight: the walk stops at a doorway as it always did).

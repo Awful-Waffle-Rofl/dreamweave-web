@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-open-flat",
+  "teleport": "@teleloc 0xA6B30013 [60 60 34] 0.5736 0 0 -0.8192",
+  "heading": 110,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-16T00:00:00.000Z"
+  },
+  "notes": "Flat wide open field: landblock 0xA6B3 (64 of 64 cells PatchyGrassland, no road, no building, ground 30..36 m over most of the block) continuing east into 0xA7B3 (flat 30..32 m), standing at local (60, 60) looking east-south-east (110). The nearest building (0xA7B3 local (102,135)) is about 300 m away, behind the draw distance. Position and aim come from the dat (tools/probe-grass-terrain.ts: terrain types per cell, road bits, building origins, vertex heights; z from tools/lib/perf-terrain.ts groundZAt for 0xA9B3 and the dat height table for 0xA6B3), not from a live run: the framing and whether the server snaps z are unverified until a run shows them. Pins: High preset, noon (timeOfDay 0.5, dayGroup 0); tools/acgl2-grass-live.ts overrides the time of day for the dusk shot."
+}

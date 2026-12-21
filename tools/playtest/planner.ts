@@ -39,16 +39,29 @@
  *  - A skipped optional step and a manual step carry no pre assertion; a manual step's post assertion is `deferred` until the next step that is not
  *    skipped completes (or the guide completes, `until: null`).
  *
+ * Strict planning (`PlanOptions.strict`, design: strict-playtest-design step 4). A strict plan has NO shortcut after the setup: nothing is given, teleported
+ * to, stamped or killed by the shard once setup is over. Setup = reset, requires, the kit weapon (`weaponWcid`, when given), the `setupItems`, ONE `goto step` to the
+ * first step (a first step with no place: `goto npc <giver>`, or no goto when the guide has no giver), `track`. An `enter` leaf walks the guide's set (`navto set` +
+ * `travel`: the route goes through the portal); a stamp several placed copies of one writer write is ONE `navto npc W1,W2,..` and an agent action with `candidates`. Every in-step `goto` becomes `navto` + `travel` with NO fallback; a `kill` leaf or a Death writer becomes `fight`; an item a hand-in or a
+ * Give/Refuse writer needs, or a hasItem leaf, is ACQUIRED (see `acquire`): held already, else a create source from a creature (`fightLoot`), else a
+ * placed or generated pickup, else a `give:<npc>` source that must already be in the pack (else a `gap`); an item with no source at all is given in
+ * SETUP and listed in `Plan.setupItems`. A leaf that has no real path (stampCount, a
+ * stamp with no writer and no carrier) is a `gap`, never a `stamp set`. A strict plan with a gap is not run; the guide reports `partial-gap`. Strict
+ * implies travel, pickups and includeOptional (a failed optional step fails the run, owner ruling).
+ *
  * `Plan.final` and `Plan.notes` and `PlannedStep.sub` are additions to the minimal model: the closing `assert guide <id> complete`, planner remarks,
  * and the expanded sub-steps of a wrapper.
  */
-import type { Condition, Guide, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
+import { parseLandblockId } from '../ac-agent/landblockId.ts';
+import { isContainerSource, isGroundSource } from './playbook.ts';
+import type { Condition, ContainerLock, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
 
 export type StepMode = 'real' | 'kill' | 'shortcut' | 'skip' | 'gap';
 export type GuideMode = 'full' | 'wired' | 'partial-gap' | 'none';
-export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'attack';
+export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'attack' | 'pickUp' | 'travel';
+// fight and fightLoot are Action kinds, not AgentOps: see Action.
 
 export interface Target {
   wcid: number;
@@ -57,10 +70,50 @@ export interface Target {
 
 export type Action =
   /** A `/test` verb, without the `@test` prefix or `#seq`. `ifMissing`: the executor skips it when `assert item <wcid> [n]` already passes. */
-  | { kind: 'shard'; verb: string; ifMissing?: boolean }
-  /** A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack `target`. */
-  | { kind: 'agent'; op: AgentOp; target: Target; item?: Target }
+  /** `mappedReward` (an `assert item` before a step that relies on an NPC's give-reward): the item's give source names the hand-in (`for`), so a miss may be a level/skill gate on the NPC's branch. */
+  | { kind: 'shard'; verb: string; ifMissing?: boolean; mappedReward?: true }
+  /**
+   * A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack
+   * `target`. pickUp: pick up the ground item `target` (by wcid or name); its `fallback` is the exact Phase 1 action (a stamp set or a give ifMissing)
+   * the executor runs when the pickup fails.
+   * `expectStamp` (a stamp-leaf pickup): the server stamps only generator-spawned items (Player_Inventory ~1516-1530) and a `placed` source cannot be told
+   * from a bare static spawn, so when the pickup succeeds but this stamp is still absent the executor runs the fallback too.
+   * `ifMissing` (a hasItem pickup): the executor skips the pickup when `assert item <target.wcid> >=1` already passes (a preceding `wait` gives the
+   * real path, a create or give source, time to deliver the item).
+   * `candidates` (strict walkUse and give only; two or more, ABSENT for the usual one-writer shape): the stamp is written by several placed copies of one writer
+   * (the same trigger, the same item), so the plan's `navto npc W1,W2,..` lets the SERVER walk to the copy closest by route and reply `wcid=<picked>`. `target` is
+   * only the first candidate; the executor swaps it for the candidate the reply named, and fails the step when the reply names none or an unlisted one.
+   */
+  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true; candidates?: Target[] }
+  /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails; ABSENT in a strict plan (a failed travel fails the run). `arriveIn` (strict `enter` leaves only): landblock ids of the guide's set the trip is FOR, so the trip is done the moment the body stands in one of them (the portal landing, or the walk entering), not at the server's one spot inside it. */
+  | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback?: Action; arriveIn?: number[] }
+  /**
+   * Strict only. Fight `creature` (a wcid) until `count` of them are dead, through Auto Fight. Defined once, here.
+   * The executor must have walked to the creature first (the plan puts `navto npc <creature>` + `travel` before it).
+   */
+  | { kind: 'fight'; creature: number; count: number }
+  /**
+   * Strict only. Fight `creature` and loot `item` (a wcid) from its corpses until the item is held or `cap` kills have been tried. Defined once, here.
+   * `cap` is `lootCap(chance)`: 3 for a sure drop, else `max(12, ceil(3 / chance))`, 12 when the playbook has no chance.
+   * `candidates` (two or more, ABSENT for the usual one-source shape): the item has several corpse-drop creatures and the plan's `navto npc W1,W2,..` lets the
+   * SERVER pick the one whose copy is closest by route (it replies `wcid=<picked>`). Here `creature` is only the first candidate and `cap` the largest cap (the
+   * guide's time budget); the executor narrows both to the candidate the navto reply named, and fails the step when the reply names none.
+   */
+  | { kind: 'fightLoot'; creature: number; item: number; cap: number; candidates?: LootCandidate[] }
+  /**
+   * Strict only. Take `item` out of the container `container` (a chest: the playbook's generator that creates the item INSIDE itself), standing at it already (the plan puts
+   * `navto npc <container>` + `travel` before it, so the baked spawn walk brings the body there). The executor finds the container beside the body, opens it (a locked one
+   * first with a key in the pack, then a lockpick; neither: the step fails, saying what was missing) and takes the item, then reads the shard for it.
+   * `lock` is the playbook's `containers` entry (what the data says of the lock; a hint for the report only, the server's answer decides). `expectStamp` as a stamp-leaf pickup's.
+   */
+  | { kind: 'takeFrom'; container: Target; item: Target; lock?: ContainerLock; expectStamp?: string }
   | { kind: 'wait'; ms: number };
+
+/** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance. */
+export interface LootCandidate {
+  creature: number;
+  cap: number;
+}
 
 export type Assertion =
   | { kind: 'none' }
@@ -80,6 +133,10 @@ export interface PlannedStep {
   note?: string;
   /** A wrapped step's expanded inner steps (informational: their actions are already in this step's `actions`). */
   sub?: PlannedStep[];
+  /** Set (true) only when the step's actions include a `travel` op: the step is travel-capable. */
+  travel?: true;
+  /** Set (true) only when the step's actions include a `pickUp` op: the step is pickup-capable. */
+  pickup?: true;
 }
 
 export interface Plan {
@@ -91,11 +148,42 @@ export interface Plan {
   /** `assert guide <id> complete`, to run after the last step. */
   final: Assertion;
   notes: string[];
+  /** Strict only: the items setup hands over because nothing in the playbook sources them (one entry per need), and the step that needs each. */
+  setupItems?: SetupItem[];
+}
+
+/** `plan.setupItems` once per item (the first step that needs it): the count a report shows. Setup still gives one copy per need. */
+export function distinctSetupItems(plan: Pick<Plan, 'setupItems'>): SetupItem[] {
+  const seen = new Set<number>();
+  return (plan.setupItems ?? []).filter((x) => !seen.has(x.wcid) && seen.add(x.wcid));
+}
+
+/** An item a strict plan gives in SETUP because the playbook has no source for it. */
+export interface SetupItem {
+  wcid: number;
+  name: string | null;
+  /** The step that needs it (a wrapped sub-step: the wrapper step). */
+  step: string;
 }
 
 export interface PlanOptions {
   /** Plan optional steps as ordinary steps (the CLI's `--optional`); otherwise they are mode `skip`. */
   includeOptional?: boolean;
+  /** Replace every in-step `goto npc|step|set|loc` with shard `navto` + agent `travel` (the goto rides along as the fallback). Setup gotos stay. Default false. */
+  travel?: boolean;
+  /** Plan stamp leaves with no usable writer, and hasItem leaves, as a ground pickup when the playbook knows a placed or generated source. Default false. */
+  pickups?: boolean;
+  /**
+   * Strict plan (see the header): setup, then no shortcut. Implies `travel`, `pickups` and `includeOptional`. Default false.
+   */
+  strict?: boolean;
+  /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
+  weaponWcid?: number;
+  /**
+   * Setup gains `reload lb <hex>[,<hex>..]` actions (`reloadLandblocks`, at most MAX_RELOAD_LB ids each): the server reloads the landblocks of what the plan kills, picks up or works and of its enter sets, so every attempt starts in a fresh
+   * world (no corpse, no dead unique, no moved door from an earlier attempt). Strict plans only (the baked spawns that name the landblocks are passed to strict runs only). Default false here (a plan without it is the old plan); the CLI turns it on unless `--no-reload-lb`.
+   */
+  reloadLb?: boolean;
 }
 
 // -------------------------------------------------------------------------------------------------------------------------------- constants
@@ -143,7 +231,100 @@ export const HAS_ITEM_WAIT_MS = 5000;
 /** Inside a wrapped step, the wait before a detector-type sub-step (kill, enter, talk, hand-in): its row is only written once the earlier sub-steps are seen done. */
 export const SUBSTEP_WAIT_MS = 1500;
 
+/** Strict: the kill cap of a `fightLoot` when the playbook gives no drop chance. */
+export const LOOT_CAP_DEFAULT = 12;
+
+/** The most wcids one `navto npc W1,W2,..` takes (the server refuses a longer list). */
+export const MAX_NAVTO_WCIDS = 8;
+
+/** Strict: the `create` destinations (ACE `DestinationType`) that put the item in the killer's reach from a corpse: 8, 9 and 10 (design, step 4 acquire rule 2). */
+export const CORPSE_DESTINATIONS: ReadonlySet<number> = new Set([8, 9, 10]);
+
+/** The weenie type of a Creature in the playbook's `weenies` table (ACE `WeenieType.Creature`). */
+export const CREATURE_WEENIE_TYPE = 10;
+
+/**
+ * ACE's rule for which create-list rows `Creature.Die` puts on the corpse: `(DestinationType & Contain) != 0 || (Treasure != 0 && Wield == 0)`, with
+ * Contain = 1, Wield = 2, Treasure = 8. Dest 10 (Wield | Treasure) is not on this create-list filter, but it has the Treasure bit, so the wielded-treasure path
+ * drops it too, with `creatures_drop_createlist_wield` on or off (that config only adds Wield-only rows, dest 2). 10 stays in CORPSE_DESTINATIONS for strict
+ * acquire and is not decided here. A row without the Treasure bit (Contain only: 1, 3, 5, 7) drops on every kill: the server rolls `chance` only for Treasure rows.
+ */
+export function aceCorpseCreateRow(destination: number): boolean {
+  return (destination & 1) !== 0 || ((destination & 8) !== 0 && (destination & 2) === 0);
+}
+
+/**
+ * Strict: is this `create` source a corpse drop the killer can loot? Destinations 8, 9 and 10 always are (the historic rule). Any other destination the ACE
+ * rule puts on a corpse (a Contain bit: 1, 3, 5, 7, ...) counts only when the source weenie is a Creature: the same Contain bit on a container (a pack,
+ * type 21) means "created inside the pack", which no kill delivers, so that stays a gap.
+ */
+export function isCorpseDrop(pb: Playbook, s: ItemSource): boolean {
+  if (s.kind !== 'create' || typeof s.source !== 'number' || typeof s.destination !== 'number') return false;
+  if (CORPSE_DESTINATIONS.has(s.destination)) return true;
+  return aceCorpseCreateRow(s.destination) && pb.weenies?.[String(s.source)]?.type === CREATURE_WEENIE_TYPE;
+}
+
+/**
+ * The generator weenie types whose spawn is a plain ground item a player can pick up: 1 (ACE `WeenieType.Generic`, the item and mix generators). Every other
+ * type in the playbook is not: 20 (Chest) is behind a lock or a roll, 21 (Container: corpses, packs, shelves, the Pool of Lethe) holds the item inside,
+ * and 10 (Creature: the Reward Giver and Exit Controller devices) hands it out by script. An untyped generator is not sure either.
+ */
+export const GROUND_GENERATOR_TYPES: ReadonlySet<number> = new Set([1]);
+
+/** A generated item is a sure ground pickup only when its generator's type is in GROUND_GENERATOR_TYPES. */
+function sureGenerator(pb: Playbook, generator: unknown): boolean {
+  const t = pb.weenies?.[String(generator)]?.type;
+  return t !== undefined && GROUND_GENERATOR_TYPES.has(t);
+}
+
+/** True when the playbook lists a SURE ground source for item `wcid`: a placed item, or a generated one from a Generic-typed generator. */
+export function hasSureGround(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'placed' || (s.kind === 'generated' && !isContainerSource(s) && sureGenerator(pb, s.source)));
+}
+
+/** A `create` row without the Treasure bit drops on every kill, so its `chance` (a shade there, not a probability) must not stretch the kill cap. */
+const dropCap = (d: ItemSource): number => lootCap(((d.destination as number) & 8) === 0 ? 1 : d.chance);
+
+/**
+ * Strict: the kill cap of a `fightLoot`. `chance === 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
+ * absent, above 1 (a percentage) or not a positive number. The floor of 12 keeps a spurious `notdropped` rare for a common item (30%: 0.7^12 is about 1.4%). A tiny epsilon keeps
+ * float noise from adding a kill: `3 / 0.1` style quotients such as `3 / 0.3` are 10.000000000000002 in IEEE doubles.
+ */
+export function lootCap(chance: unknown): number {
+  if (typeof chance !== 'number' || !(chance > 0) || chance > 1) return LOOT_CAP_DEFAULT;
+  if (chance === 1) return 3;
+  return Math.max(LOOT_CAP_DEFAULT, Math.ceil(3 / chance - 1e-9));
+}
+
+/**
+ * The CEILING on one `navto` trip, not its expected length: how long the agent may follow a route, while it keeps making progress, before the executor
+ * gives up and runs the fallback goto. A trip that stops making progress (no step done and no measurable move for the controller's 90 s window) fails sooner,
+ * so a hung step still fails fast. Chosen at 600 s because the longest measured trip (5 steps, 731 m + 2 portals + 367 m, 2026-12-17) needs about 190 s and was
+ * cut at the old fixed 120 s while moving the whole time. The layers below carry the same number: ac_travel's DEFAULT_TRAVEL_S and MAX_TRAVEL_S
+ * (tools/ac-agent/tools.ts) and the page's DEFAULT_AGENT_TRAVEL_MS (agentTravel.ts); verify-playtest-travel-glue.ts pins that they agree.
+ */
+export const TRAVEL_TIMEOUT_MS = 600000;
+
+/**
+ * The `/test` verb strings the travel and pickup modes use. ONE place, so a change in the ACE grammar is a one-line edit here. `rest` is the argument
+ * text of the original goto (`npc 123`, `step G s`, `set G key`, `loc ...`), reused verbatim.
+ */
+export const VERBS = {
+  navto: (rest: string): string => `navto ${rest}`,
+  navtoItem: (wcid: number): string => `navto item ${wcid}`,
+  gotoItem: (wcid: number): string => `goto item ${wcid}`,
+};
+
+/** `goto` forms that have a `navto` twin. */
+const TRAVEL_GOTO_RE = /^goto ((?:npc|step|set|loc) .*)$/;
+
 const MODE_RANK: Record<StepMode, number> = { real: 4, kill: 3, shortcut: 2, gap: 1, skip: 0 };
+
+/**
+ * anyOf rank. A leaf that needs setup items (a shard-given item stands in for a real route) ranks below EVERY non-gap leaf without them, whatever the
+ * modes, but above a gap and a skip: 1.5, between `gap` (1) and `shortcut` (2).
+ */
+const leafRank = (l: { mode: StepMode; setupItems: SetupItem[] }): number => (l.setupItems.length > 0 && MODE_RANK[l.mode] > MODE_RANK.gap ? 1.5 : MODE_RANK[l.mode]);
 
 // ------------------------------------------------------------------------------------------------------------------------------- utilities
 
@@ -155,6 +336,27 @@ function target(pb: Playbook, wcid: number): Target {
   const name = pb.weenies[String(wcid)]?.name;
   return typeof name === 'string' && name !== '' ? { wcid, name } : { wcid };
 }
+
+/** A landblocks set's entries as landblock ids, read as the server reads them (`0x01E2` hex, a bare number decimal; see parseLandblockId); an entry that is neither is dropped. */
+const setLandblocks = (set: readonly string[]): number[] => set.map(parseLandblockId).filter((n) => Number.isFinite(n));
+
+/** A strict travel: follow the `navto` route, no fallback. */
+const travelOnly = (): Extract<Action, { kind: 'agent'; op: 'travel' }> => ({ kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS });
+const navtoTravel = (rest: string): Action[] => [shard(VERBS.navto(rest)), travelOnly()];
+
+/** In-step gotos become `navto` + agent `travel` (the goto as fallback). Idempotent: a `navto` or an agent action never matches. */
+function travelize(actions: Action[], strict = false): Action[] {
+  const out: Action[] = [];
+  for (const a of actions) {
+    const m = a.kind === 'shard' ? TRAVEL_GOTO_RE.exec(a.verb) : null;
+    if (a.kind === 'shard' && m) {
+      out.push(shard(VERBS.navto(m[1])), strict ? travelOnly() : { kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS, fallback: a });
+    } else out.push(a);
+  }
+  return out;
+}
+
+const hasAgentOp = (actions: Action[], op: AgentOp): boolean => actions.some((a) => a.kind === 'agent' && a.op === op);
 
 /** README "Locations": a step has a place when it has a pin, an npc, or exactly one coordinate pair in its text. */
 const COORD_RE = /(\d+(?:\.\d+)?)\s*\u00b0?\s*([NS])\s*,?\s*(\d+(?:\.\d+)?)\s*\u00b0?\s*([EW])/g;
@@ -234,8 +436,15 @@ export function chooseStampWriter(pb: Playbook, name: string, stepNpc: number | 
  */
 export type Effect =
   | { kind: 'stamp'; name: string; n: number }
-  /** `ifMissing`: the give is skipped when the pack already holds `n`, so the pack ends with max(existing, n), not the sum. */
-  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean };
+  /**
+   * `ifMissing`: the give is skipped when the pack already holds `n`, so the pack ends with max(existing, n), not the sum.
+   * `spend` (strict): `n` of an item ALREADY in the pack is handed away: the count drops (never below 0), nothing is added.
+   */
+  /**
+   * `assumed` (strict): the item is ASSUMED to arrive, not seen to: an NPC's give-reward credited after a hand-in (see `giveRewards`). Plans may rely on it (and
+   * assert it first), but a step ends early only when the done condition holds without it, or can be met by any one of several items.
+   */
+  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean; spend?: true; assumed?: true };
 
 interface State {
   stamps: Map<string, number>;
@@ -248,6 +457,7 @@ const cloneState = (st: State): State => ({ stamps: new Map(st.stamps), items: n
 function applyEffects(st: State, effects: Effect[], keepConsumed: boolean): void {
   for (const e of effects) {
     if (e.kind === 'stamp') st.stamps.set(e.name.toLowerCase(), Math.max(st.stamps.get(e.name.toLowerCase()) ?? 0, e.n));
+    else if (e.spend) st.items.set(e.wcid, Math.max(0, (st.items.get(e.wcid) ?? 0) - e.n));
     else if (keepConsumed || !e.consumed) {
       const have = st.items.get(e.wcid) ?? 0;
       st.items.set(e.wcid, e.ifMissing ? Math.max(have, e.n) : have + e.n);
@@ -291,6 +501,18 @@ interface Ctx {
   hasPlace: boolean;
   /** True when carrying out `effects` would make a later required step already hold (see Effect); a writer route that does is passed over. */
   latches?: (effects: Effect[]) => boolean;
+  /** How many of item `wcid` the pack holds at this point of the plan (the setup and the earlier steps' effects). Strict acquisition reads it. */
+  held: (wcid: number) => number;
+  /** Strict: record a leaf's effects so a LATER leaf of the same step sees what an earlier one acquired (an allOf, a wrapper's sub-steps). */
+  note: (effects: Effect[]) => void;
+  /**
+   * Strict: true when the step's OWN done condition is a pack check (`hasItem` leaves) that the step's earlier leaves have just made hold, though it did not hold
+   * when the step began. An allOf inside the step stops planning its remaining leaves then: the assertion that decides the step is already met.
+   */
+  satisfied?: () => boolean;
+  /** Strict: `held` without the assumed effects (what the plan has SEEN arrive). `acquire` asserts an item it relies on that is not in it. */
+  heldCertain?: (wcid: number) => number;
+  opts: PlanOptions;
 }
 
 interface Leaf {
@@ -301,53 +523,388 @@ interface Leaf {
   organic: boolean;
   /** What the actions leave behind (see Effect). */
   effects: Effect[];
+  /** Strict: items the setup must give for this leaf. */
+  setupItems: SetupItem[];
 }
 
-const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = []): Leaf => ({ mode, actions, notes, organic, effects });
+const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = [], setupItems: SetupItem[] = []): Leaf => ({ mode, actions, notes, organic, effects, setupItems });
 const stampEffect = (name: string, n = 1): Effect => ({ kind: 'stamp', name, n });
 
 function stampSet(name: string, n?: number): Action {
   return shard(withCount(`stamp set ${name}`, n));
 }
 
+/** Both weenies are known by name and the names are the same: the only evidence the playbook has that two wcids are one NPC replicated. */
+function sameName(pb: Playbook, a: number, b: number): boolean {
+  const na = pb.weenies[String(a)]?.name;
+  return na != null && na === pb.weenies[String(b)]?.name;
+}
+
+/**
+ * The placed writers of stamp `name` that are copies of `w`: the same trigger, the same item to hand over, a placed type, and the same display name (two
+ * different NPCs that share a stamp, a trigger and an item can differ in emotes and prerequisites the playbook does not carry), `w` first, each wcid once, in
+ * the exporter's order. A zone with one copy per town (four Sentries, all taking the same Orb) lists them as separate writers.
+ */
+function placedSiblings(ctx: Ctx, name: string, w: Writer): Writer[] {
+  const out: Writer[] = [w];
+  for (const x of ctx.pb.writers[name.toLowerCase()] ?? []) {
+    if (x.trigger !== w.trigger || x.itemWcid !== w.itemWcid || !isPlacedType(ctx.pb, x.wcid) || !sameName(ctx.pb, x.wcid, w.wcid)) continue;
+    if (!out.some((o) => o.wcid === x.wcid)) out.push(x);
+  }
+  return out;
+}
+
+/** `placedSiblings`, cut to the MAX_NAVTO_WCIDS the server takes in one `navto npc` (`w` stays in). */
+const placedCopies = (ctx: Ctx, name: string, w: Writer): Writer[] => placedSiblings(ctx, name, w).slice(0, MAX_NAVTO_WCIDS);
+
 function routeLeaf(ctx: Ctx, name: string, route: WriterRoute): Leaf {
   const w = route.writer;
+  const strict = ctx.opts.strict === true;
   // The stamp the writer writes is NOT an effect: the playbook carries no write op, so a SetQuestCompletions counter writer (which initialises a
   // kill counter) cannot be told from a StampQuest, and the count it leaves is unknown. Items are known exactly, so they are.
   switch (route.via) {
     case 'death':
+      if (strict) return leaf('kill', [...navtoTravel(`npc ${w.wcid}`), { kind: 'fight', creature: w.wcid, count: 1 }]);
       return leaf('kill', [shard(`kill ${w.wcid}`)]);
-    case 'item':
+    case 'item': {
+      if (strict) {
+        const got = acquire(ctx, w.wcid);
+        if (got.gap !== null) return leaf('gap', [], [got.gap]);
+        return leaf('real', [...got.actions, { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], notesOf(got), true, got.held ? [] : [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }], setupOf(got));
+      }
       return leaf('real', [shard(`give ${w.wcid}`), { kind: 'agent', op: 'useItem', target: target(ctx.pb, w.wcid) }], [], true, [{ kind: 'item', wcid: w.wcid, n: 1, consumed: false }]);
+    }
     case 'placed': {
       const base = writerBase(w);
       const actions: Action[] = [];
+      // Strict, and the step names no npc of its own: the stamp's writer is the server's pick among its placed copies (see `placedCopies`).
+      const copies = strict && ctx.step.npc === undefined ? placedCopies(ctx, name, w) : [w];
+      const several = copies.length >= 2;
+      const targets = copies.map((c) => target(ctx.pb, c.wcid));
+      const toWriter = (): Action[] => (several ? navtoTravel(`npc ${copies.map((c) => c.wcid).join(',')}`) : [shard(`goto npc ${w.wcid}`)]);
+      const withCandidates = (a: Extract<Action, { kind: 'agent'; target: Target }>): Action => (several ? { ...a, candidates: targets } : a);
       const effects: Effect[] = [];
+      let setupItems: SetupItem[] = [];
+      const notes: string[] = [];
       if (needsItem(w) && w.itemWcid !== null) {
-        actions.push(shard(`give ${w.itemWcid}`), shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
-        effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
+        if (strict) {
+          const got = acquire(ctx, w.itemWcid);
+          if (got.gap !== null) return leaf('gap', [], [got.gap]);
+          actions.push(...got.actions, ...toWriter(), withCandidates({ kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) }));
+          setupItems = setupOf(got);
+          notes.push(...notesOf(got));
+          if (got.held) { if (base === 'Give') effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: true, spend: true }); }
+          else effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
+          // The NPC (any of the placed copies the navto may reach) hands back what its Give emote rewards: a later step can need that item.
+          if (base === 'Give') effects.push(...giveRewards(ctx, copies.map((c) => c.wcid), w.itemWcid));
+        } else {
+          actions.push(shard(`give ${w.itemWcid}`), shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'give', target: target(ctx.pb, w.wcid), item: target(ctx.pb, w.itemWcid) });
+          effects.push({ kind: 'item', wcid: w.itemWcid, n: 1, consumed: base === 'Give' });
+        }
       } else {
-        actions.push(shard(`goto npc ${w.wcid}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) });
+        actions.push(...toWriter(), withCandidates({ kind: 'agent', op: 'walkUse', target: target(ctx.pb, w.wcid) }));
       }
-      return leaf('real', actions, [], true, effects);
+      if (several && copies.length < placedSiblings(ctx, name, w).length) notes.push(`stamp ${name}: ${placedSiblings(ctx, name, w).length} placed copies of writer ${w.wcid}, the navto names only the first ${MAX_NAVTO_WCIDS}`);
+      return leaf('real', actions, notes, true, effects, setupItems);
     }
   }
 }
 
+const setupOf = (got: Acquired): SetupItem[] => (got.setup === undefined ? [] : [got.setup]);
+const notesOf = (got: Acquired): string[] => got.notes ?? [];
+
+/** An item whose ONLY walkable route is a `give:<npc>`, with the hand-ins the playbook says earn it (`for`) and whether some give source of it names none. */
+interface GiveOnly {
+  wcid: number;
+  /** The items whose hand-in to this NPC earns it (the playbook's `{ kind: 'give', source, for }`). */
+  handed: ReadonlySet<number>;
+  /** A give source of this NPC carries no `for`: which hand-in earns it, if any, is not known. */
+  unmapped: boolean;
+}
+
+/**
+ * The items whose ONLY walkable route is a `give:<npc>` from `npc` (one that also drops, spawns or sits in a chest is acquired that way), each with the hand-ins
+ * the playbook maps to it. Cached per playbook: the answer does not depend on the step or on what the pack holds.
+ */
+// Keyed on the playbook object: `pb.items` must not change after the first strict plan of that playbook (the cache would keep the old answer).
+const giveOnlyCache = new WeakMap<Playbook, Map<number, GiveOnly[]>>();
+function giveOnlyItems(ctx: Ctx, npc: number): GiveOnly[] {
+  let byNpc = giveOnlyCache.get(ctx.pb);
+  if (byNpc === undefined) {
+    byNpc = new Map();
+    const none = { ...ctx, held: () => 0, heldCertain: undefined };
+    for (const [wcid, sources] of Object.entries(ctx.pb.items ?? {})) {
+      if (!sources.some((x) => x.kind === 'give') || acquire(none, Number(wcid), 1, true).giveOnly !== true) continue;
+      const per = new Map<number, { handed: Set<number>; unmapped: boolean }>();
+      for (const x of sources) {
+        if (x.kind !== 'give' || typeof x.source !== 'number') continue;
+        const e = per.get(x.source) ?? { handed: new Set<number>(), unmapped: false };
+        if (typeof x.for === 'number') e.handed.add(x.for); else e.unmapped = true;
+        per.set(x.source, e);
+      }
+      for (const [g, e] of per) byNpc.set(g, [...(byNpc.get(g) ?? []), { wcid: Number(wcid), ...e }]);
+    }
+    giveOnlyCache.set(ctx.pb, byNpc);
+  }
+  return byNpc.get(npc) ?? [];
+}
+
+/**
+ * Strict: what an NPC hands back for the item `handed` given to it. Two rules, both credit the item as `assumed` (the consumer step asserts it first):
+ *  - MAPPED: the playbook's give source carries `for` (`{ kind: 'give', source: <npc>, for: <handed item> }`, the NPC's Give emote for that item pays it, directly
+ *    or through quest-keyed branch emotes): the item is credited after a hand-in of exactly `handed` to that NPC, and after no other;
+ *  - UNMAPPED (a source with no `for`): which hand-in earns it is not known (a plain `give:<npc>` can be a Use or HeartBeat emote), so it is credited only when it
+ *    cannot be any other item AND the playbook maps nothing else of this NPC: the NPC has exactly ONE give-only item, and it has no `for` source. An NPC with
+ *    several, or with a mapped item beside a plain one, credits no plain item (a later step that needs one stays the give-rule gap, with a note naming the
+ *    missing mapping).
+ * A hand-in earns it, a talk does not.
+ */
+function giveRewards(ctx: Ctx, npcs: readonly number[], handed: number): Effect[] {
+  const out: Effect[] = [];
+  const credit = (wcid: number): void => { if (!out.some((e) => e.kind === 'item' && e.wcid === wcid)) out.push({ kind: 'item', wcid, n: 1, consumed: false, ifMissing: true, assumed: true }); };
+  for (const npc of npcs) {
+    const items = giveOnlyItems(ctx, npc);
+    for (const i of items) if (i.handed.has(handed)) credit(i.wcid);
+    if (items.length === 1 && items[0].handed.size === 0) credit(items[0].wcid);
+  }
+  return out;
+}
+
+/** Do the pack checks inside `c` hold for `held`? Only `hasItem` leaves can (a stamp, kill, enter or hand-in is not a pack fact), so any other leaf is false. */
+function packSatisfies(c: Condition, held: Held): boolean {
+  if ('hasItem' in c) return held(c.hasItem) >= (c.count ?? 1);
+  if ('allOf' in c) return c.allOf.length > 0 && c.allOf.every((x) => packSatisfies(x, held));
+  if ('anyOf' in c) return c.anyOf.some((x) => packSatisfies(x, held));
+  return false;
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------- strict acquire
+
+interface Acquired {
+  actions: Action[];
+  /** The pack already holds the item: nothing was planned. */
+  held: boolean;
+  /** Why the item cannot be acquired for real (the step becomes a `gap`), or null. */
+  gap: string | null;
+  /** The playbook has no source for the item: setup gives it (the leaf lists it in `setupItems`). */
+  setup?: SetupItem;
+  /** Plan notes the acquisition earned (the leaf carries them into the step's notes): today only the cut of a long dropper list. */
+  notes?: string[];
+  /** The gap is the give rule's: the item's only route a plan can walk is a `give:<npc>` that was never earned (see `giveRewards`). */
+  giveOnly?: true;
+}
+
+/**
+ * Strict: plan getting `n` of item `wcid` into the pack by a path a player can take. In order:
+ *  1. the pack already holds it (the setup or an earlier step): nothing to do;
+ *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields, like a rolled Treasure row, only to a SURE ground source: a placed one, or a generated one from a Generic-typed generator): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
+ *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
+ *  3. a placed or generated source: walk to the item and pick it up;
+ *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
+ *  5. the playbook knows NO source at all: the item is given in SETUP (`setup`), so it is in the pack when the step runs;
+ *     any other source the planner cannot walk (create elsewhere, treasure, recipe) is a gap.
+ * More than one of an item that is not already held is a gap: `fightLoot` ends when one is held.
+ */
+function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
+  if (ctx.held(wcid) >= n) {
+    // Held only because a hand-in is ASSUMED to have earned it (`giveRewards`): say so in the plan, so a reward the NPC does not give fails here, by name.
+    if (ctx.heldCertain !== undefined && ctx.heldCertain(wcid) < n) {
+      const mapped = (ctx.pb.items?.[String(wcid)] ?? []).some((x) => x.kind === 'give' && typeof x.for === 'number');
+      return { actions: [mapped ? { kind: 'shard', verb: `assert item ${wcid} >=${n}`, mappedReward: true } : shard(`assert item ${wcid} >=${n}`)], held: true, gap: null };
+    }
+    return { actions: [], held: true, gap: null };
+  }
+  const label = `item ${wcid}${target(ctx.pb, wcid).name ? ` "${target(ctx.pb, wcid).name}"` : ''}`;
+  if (n > 1) return { actions: [], held: false, gap: `${label}: strict plans acquire one at a time, ${n} wanted` };
+  const sources = ctx.pb.items?.[String(wcid)] ?? [];
+  // The historic destinations (8, 9, 10) beat a placed or generated source, as ever. A Contain-only create row from a Creature is a drop only when nothing
+  // better is known: a ground source is walked and picked up, which is the plan that already worked before these rows counted.
+  // A non-historic drop row (Contain-only rows drop on every kill; Treasure rows are rolled) yields only to a ground source that is a sure pickup: a placed
+  // item, or a generated one whose generator is typed Generic (GROUND_GENERATOR_TYPES). A Chest, a Container, a Creature-typed device or an untyped
+  // generator is not sure (the item is locked, held inside something, scripted or of unknown kind), so the kill stays the plan.
+  const historic = sources.filter((s) => s.kind === 'create' && typeof s.source === 'number' && typeof s.destination === 'number' && CORPSE_DESTINATIONS.has(s.destination));
+  const sureGround = hasSureGround(ctx.pb, wcid);
+  const drops = historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
+  const drop = drops[0];
+  // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
+  // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
+  const candidates: LootCandidate[] = [];
+  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: dropCap(d) });
+  const notes: string[] = [];
+  if (candidates.length > MAX_NAVTO_WCIDS) {
+    // The server takes at most MAX_NAVTO_WCIDS wcids in one navto: the later droppers are never offered, so say so in the plan rather than cut silently.
+    notes.push(`${label}: ${candidates.length} corpse droppers, the navto names only the first ${MAX_NAVTO_WCIDS} (dropped: ${candidates.slice(MAX_NAVTO_WCIDS).map((c) => c.creature).join(', ')})`);
+    candidates.length = MAX_NAVTO_WCIDS;
+  }
+  if (candidates.length >= 2) {
+    return {
+      actions: [...navtoTravel(`npc ${candidates.map((c) => c.creature).join(',')}`), { kind: 'fightLoot', creature: candidates[0].creature, item: wcid, cap: Math.max(...candidates.map((c) => c.cap)), candidates }],
+      held: false, gap: null, ...(notes.length > 0 ? { notes } : {}),
+    };
+  }
+  if (drop !== undefined) {
+    const creature = drop.source as number;
+    return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: dropCap(drop) }], held: false, gap: null };
+  }
+  if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
+  // No ground source, but a generator that creates the item INSIDE itself (a chest's contents): walk to the container, open it and take the item out. Which one when the data names
+  // several: the first with a baked spawn (the client can walk there on its own), else the first listed.
+  const holders = sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number');
+  if (holders.length > 0) {
+    const holder = holders.find((w) => (ctx.pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? holders[0];
+    return { actions: strictTakeFrom(ctx, wcid, holder), held: false, gap: null };
+  }
+  const giver = sources.find((s) => s.kind === 'give');
+  if (giver !== undefined) {
+    const npc = typeof giver.source === 'number' ? giver.source : null;
+    const mapped = sources.filter((s) => s.kind === 'give' && s.source === giver.source && typeof s.for === 'number').map((s) => s.for as number);
+    const plain = sources.some((s) => s.kind === 'give' && s.source === giver.source && typeof s.for !== 'number');
+    // A mapped item is paid for a named hand-in only: say which, so a plan that never hands it in fails here, by name.
+    const forWhat = mapped.length > 0 && !plain ? ` for a hand-in of ${mapped.map((m) => `item ${m}`).join(' or ')}` : '';
+    // An NPC that gives several items, this one with no hand-in mapping: no plain give is assumed (see `giveRewards`), whether the others are mapped or not.
+    const several = !scan && npc !== null && (mapped.length === 0 || plain) && giveOnlyItems(ctx, npc).length > 1;
+    const why = several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, npc!).length} such items and the playbook has no hand-in-to-reward mapping for this one, so no hand-in is assumed to earn it` : '';
+    return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}${forWhat}, and it is not in the pack from an earlier step${why}` };
+  }
+  // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
+  // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
+  if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
+  return { actions: [], held: false, gap: `${label}: has sources the strict planner cannot walk (${[...new Set(sources.map((x) => x.kind))].join(', ')}), so it is a gap, not a setup give` };
+}
+
+/** Strict container take: walk to the container (`navto npc`, so the baked spawn walk applies) and take the item out of it; no fallback. */
+function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?: string): Action[] {
+  const lock = ctx.pb.containers?.[String(container)];
+  const take: Action = { kind: 'takeFrom', container: target(ctx.pb, container), item: target(ctx.pb, wcid), ...(lock !== undefined ? { lock } : {}), ...(expectStamp !== undefined ? { expectStamp } : {}) };
+  return [...navtoTravel(`npc ${container}`), take];
+}
+
+/** Strict pickup: walk to the ground item and pick it up; no fallback. */
+function strictPickup(ctx: Ctx, wcid: number, expectStamp?: string): Action[] {
+  const pick: Action = { kind: 'agent', op: 'pickUp', target: target(ctx.pb, wcid) };
+  if (expectStamp !== undefined) pick.expectStamp = expectStamp;
+  return [shard(VERBS.navtoItem(wcid)), travelOnly(), pick];
+}
+
+/**
+ * The carrier item for `stamp`, or null: among `carriers[stamp]` with a placed or generated source, a `generated` carrier beats a `placed` one (the server
+ * stamps generator-spawned items only), then the lowest wcid. `skip` (strict): carriers it names are passed over. The strict planner skips a non-generated
+ * carrier that `acquire` would kill for (a corpse-drop row beats a placed one, and the corpse is what stamps), which `pickupStampLeaf` then plans.
+ */
+export function pickCarrier(pb: Playbook, stamp: string, skip?: (wcid: number) => boolean): number | null {
+  const list = pb.carriers?.[stamp.toLowerCase()] ?? [];
+  let best: number | null = null;
+  let bestGen = false;
+  for (const w of list) {
+    if (!hasGroundSource(pb, w)) continue;
+    const gen = hasGeneratedSource(pb, w);
+    if (skip?.(w)) continue;
+    if (best === null || (gen && !bestGen) || (gen === bestGen && w < best)) { best = w; bestGen = gen; }
+  }
+  return best;
+}
+
+/** True when the playbook lists a `generated` source for item `wcid`: a generator-spawned item is stamped on pickup. */
+function hasGeneratedSource(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some((s) => s.kind === 'generated');
+}
+
+/** True when the playbook lists a placed or generated source for item `wcid` (a ground item the agent can walk to and pick up). */
+export function hasGroundSource(pb: Playbook, wcid: number): boolean {
+  return (pb.items?.[String(wcid)] ?? []).some(isGroundSource);
+}
+
+/** A pickup leaf: walk to the item (`navto` + `travel`, or a teleporting `goto` when travel is off), pick it up; `fallback` is the Phase 1 action. */
+function pickupActions(ctx: Ctx, wcid: number, fallback: Action, extra: { expectStamp?: string; ifMissing?: true; wait?: boolean } = {}): Action[] {
+  const gotoItem = shard(VERBS.gotoItem(wcid));
+  const walk: Action[] = ctx.opts.travel
+    ? [shard(VERBS.navtoItem(wcid)), { kind: 'agent', op: 'travel', timeoutMs: TRAVEL_TIMEOUT_MS, fallback: gotoItem }]
+    : [gotoItem];
+  const pick: Action = { kind: 'agent', op: 'pickUp', target: target(ctx.pb, wcid), fallback };
+  if (extra.expectStamp !== undefined) pick.expectStamp = extra.expectStamp;
+  if (extra.ifMissing) pick.ifMissing = true;
+  return [...(extra.wait ? [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS } as Action] : []), ...walk, pick];
+}
+
+/**
+ * Strict: a stamp whose only writers are `PickUp` emotes and which has no ground carrier `pickCarrier` takes. The server stamps a PickUp only when the item has
+ * a `GeneratorId`, or when it is taken off a corpse that is not the picker's own (Player_Inventory VerifyQuest; the exporter says "PickUp means possible, never
+ * guaranteed"), so a plan is accepted here only when it can stamp: it kills for the item (`fightLoot`), or it picks up an item with a `generated` source. A
+ * placed-only item is not assumed to stamp (the playbook cannot tell a generator-controlled placement from a plain one; `pickCarrier` keeps the placed carriers
+ * the observed TrainingAcademy run stamps). The writer's own wcid is the item (a PickUp writer carries no `itemWcid`); the candidates are `carriers[stamp]` and
+ * every such writer, the first qualifying one wins. A gap, a setup give (never stamps) and a held item (cannot stamp again) all plan no actions and never qualify.
+ * The leaf is the acquire actions (a pickup carries `expectStamp`) plus the stamp and the item (`ifMissing`, so a later hand-in of the item does not acquire
+ * it a second time). Null when none qualifies, so the caller's gap stays a gap.
+ */
+function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
+  const candidates: number[] = [];
+  const add = (w: number): void => { if (!candidates.includes(w)) candidates.push(w); };
+  for (const w of ctx.pb.carriers?.[name.toLowerCase()] ?? []) add(w);
+  for (const w of ctx.pb.writers[name.toLowerCase()] ?? []) if (writerBase(w) === 'PickUp' && w.itemWcid === null) add(w.wcid);
+  for (const wcid of candidates) {
+    const got = acquire(ctx, wcid);
+    // A held item plans no actions but a held generated one would still pass the generated test below, so `held` is named. A setup give has no source at all.
+    if (got.gap !== null || got.held) continue;
+    if (!got.actions.some((a) => a.kind === 'fightLoot') && !hasGeneratedSource(ctx.pb, wcid)) continue;
+    const actions = got.actions.map((a): Action => ((a.kind === 'agent' && a.op === 'pickUp') || a.kind === 'takeFrom' ? { ...a, expectStamp: name } : a));
+    return leaf('real', actions, notesOf(got), true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
+  }
+  return null;
+}
+
 function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
+  if (ctx.opts.strict && min !== undefined && min > 1) return leaf('gap', [], [`stamp ${name} >= ${min}: no real path (strict plans never stamp)`]);
   if (min !== undefined && min > 1) return leaf('shortcut', [stampSet(name, min)], [], true, [stampEffect(name, min)]);
   const routes = stampRoutes(ctx.pb, name, ctx.step.npc);
   if (routes.length === 0) {
     const writers = ctx.pb.writers[name.toLowerCase()] ?? [];
     const notes = writers.length === 0 ? [] : [`stamp ${name}: no writer the agent can trigger (${[...new Set(writers.map(writerBase))].join('/')})`];
+    if (ctx.opts.strict) {
+      const carrier = pickCarrier(ctx.pb, name, (w) => !hasGeneratedSource(ctx.pb, w) && acquire(ctx, w).actions.some((a) => a.kind === 'fightLoot'));
+      // `assumed`: the pack is not read here, so a later step that relies on the carrier asserts it is held first (and fails by name if it is not).
+      // The pickup leaves the carrier in the pack: a later step that hands it in (or wants it) must not walk to the ground item and pick it up a second time
+      // (Catacombs of the Forgotten, 2026-12-20: `return` re-planned `navto item` + `pickUp` of the jitte the `item` step already held, "can't be picked up").
+      if (carrier !== null) return leaf('real', strictPickup(ctx, carrier, name), notes, true, [stampEffect(name), { kind: 'item', wcid: carrier, n: 1, consumed: false, ifMissing: true, assumed: true }]);
+      const looted = pickupStampLeaf(ctx, name);
+      if (looted !== null) return looted;
+      return leaf('gap', [], [...notes, `stamp ${name}: no writer or carrier a player can use (strict plans never stamp)`]);
+    }
+    if (ctx.opts.pickups) {
+      const carrier = pickCarrier(ctx.pb, name);
+      if (carrier !== null) return leaf('shortcut', pickupActions(ctx, carrier, stampSet(name), { expectStamp: name }), notes, true, [stampEffect(name)]);
+    }
     return leaf('shortcut', [stampSet(name)], notes, true, [stampEffect(name)]);
   }
   // The first route that does not satisfy a later step early; when every route does, the best one (the post-pass then flags the plan).
   const leaves = routes.map((r) => routeLeaf(ctx, name, r));
-  return leaves.find((l) => !ctx.latches?.(l.effects)) ?? leaves[0];
+  // Strict: a route that needs no setup give beats one that does (a real fight over a shard-given item), then the usual order.
+  const free = (l: Leaf): boolean => l.mode !== 'gap' && l.setupItems.length === 0;
+  // Within the first class that has a route, a route that spends an item already held, then one with no kill to loot, beats the first of equals (`tieBetter`).
+  const pick = (ok: (l: Leaf) => boolean): Leaf | undefined => {
+    const cands = leaves.filter(ok);
+    let best = cands[0];
+    for (const l of cands.slice(1)) if (l.mode === best.mode && tieBetter(ctx.pb, l, best)) best = l;
+    return best;
+  };
+  return pick((l) => free(l) && !ctx.latches?.(l.effects)) ?? pick(free) ?? pick((l) => l.mode !== 'gap' && !ctx.latches?.(l.effects)) ?? pick((l) => l.mode !== 'gap') ?? leaves[0];
 }
 
 function planEnter(ctx: Ctx, key: string): Leaf {
+  // Strict: `goto step` is a walk to the step's place (the portal's entrance), which stops short of the landblock the `enter` detector watches. The set's
+  // route is the one the server's Nav carries through the portal into the set's landblock (`navto set` + travel), so a guide with the set walks that.
+  // A set with no standing spot answers `ERR noplacement`: that failure stays loud, nothing falls back to the step.
+  // The trip is FOR the set, not for the server's spot inside it: `arriveIn` (the set's landblocks, from the guide) ends the trip the moment the body stands in one, after
+  // the portal or on the walk, instead of walking on to a spot that may sit behind doors only later steps open.
+  // A set with no usable landblock id is a gap (the old plain travel would walk to the server's spot, the very failure this avoids, with no word of it).
+  // The server's enter detector also needs the body in the GUIDE'S realm (`e.Realm == guide.Realm`), and the client does not know its realm (main.ts: "the player's
+  // realm is not known client-side"), so a landblock match alone cannot say the step is done in a realm != 0 guide (the same landblock id may exist in realm 0): such a guide
+  // keeps the plain travel (the server's spot), as before. A guide with no `realm` is realm 0.
+  if (ctx.opts.strict === true && key in ctx.setsGuide.landblockSets) {
+    const arriveIn = setLandblocks(ctx.setsGuide.landblockSets[key]);
+    if (arriveIn.length === 0) return leaf('gap', [], [`enter ${key}: the guide's landblock set ${key} has no usable landblock id (${ctx.setsGuide.landblockSets[key].join(', ') || 'empty'})`], false);
+    const travel = (ctx.setsGuide.realm ?? 0) === 0 ? { ...travelOnly(), arriveIn } : travelOnly();
+    return leaf('real', [shard(VERBS.navto(`set ${ctx.setsGuide.id} ${key}`)), travel], [], false);
+  }
   if (ctx.hasPlace) {
     const actions: Action[] = [shard(`goto step ${ctx.guide.id} ${ctx.gotoStepId}`)];
     const pw = pinWcid(ctx.step.pin);
@@ -360,10 +917,23 @@ function planEnter(ctx: Ctx, key: string): Leaf {
 
 function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
+  if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
+  if ('hasItem' in c && ctx.opts.strict) {
+    const n = c.count ?? 1;
+    const got = acquire(ctx, c.hasItem, n);
+    if (got.gap !== null) return leaf('gap', [], [got.gap]);
+    return leaf('real', got.actions, notesOf(got), true, [{ kind: 'item', wcid: c.hasItem, n, consumed: false, ifMissing: true }], setupOf(got));
+  }
   if ('hasItem' in c) {
+    if (ctx.opts.pickups && (c.count ?? 1) === 1 && hasGroundSource(ctx.pb, c.hasItem)) {
+      // The Phase 1 wait stays when the item also has a create or give source: that real path may deliver it while the wait runs, and ifMissing skips the pickup.
+      const wait = (ctx.pb.items?.[String(c.hasItem)] ?? []).some((s) => s.kind === 'create' || s.kind === 'give');
+      return leaf('shortcut', pickupActions(ctx, c.hasItem, shard(`give ${c.hasItem}`, true), { ifMissing: true, wait }), [], true, [{ kind: 'item', wcid: c.hasItem, n: 1, consumed: false, ifMissing: true }]);
+    }
     return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
+  if ('kill' in c && ctx.opts.strict) return leaf('kill', [...navtoTravel(`npc ${first(c.kill)}`), { kind: 'fight', creature: first(c.kill), count: c.need }]);
   if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
   if ('talk' in c) {
     const npc = first(c.talk);
@@ -372,28 +942,71 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   if ('handIn' in c) {
     const item = first(c.handIn);
     const npc = first(c.npc);
+    if (ctx.opts.strict) {
+      const got = acquire(ctx, item);
+      if (got.gap !== null) return leaf('gap', [], [got.gap]);
+      return leaf('real', [...got.actions, shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], notesOf(got), true, [got.held ? { kind: 'item', wcid: item, n: 1, consumed: true, spend: true } : { kind: 'item', wcid: item, n: 1, consumed: true }, ...giveRewards(ctx, [npc], item)], setupOf(got));
+    }
     return leaf('real', [shard(`give ${item}`), shard(`goto npc ${npc}`), { kind: 'agent', op: 'give', target: target(ctx.pb, npc), item: target(ctx.pb, item) }], [], true, [{ kind: 'item', wcid: item, n: 1, consumed: true }]);
   }
   if ('enter' in c) return planEnter(ctx, c.enter);
   if ('manual' in c) return leaf('skip', []);
   if ('allSteps' in c) return leaf('gap', [], ['allSteps is not a step condition']);
   if ('allOf' in c) {
-    const leaves = c.allOf.map((x) => planCondition(ctx, x));
+    // Sequential, so a later leaf sees the items an earlier one acquires (strict `acquire` reads `ctx.held`).
+    // A leaf is not planned once the step's own done condition already holds from the leaves before it (strict only): see `Ctx.satisfied`.
+    const leaves: Leaf[] = [];
+    let unplanned = 0;
+    for (const x of c.allOf) {
+      if (leaves.length > 0 && ctx.satisfied?.() === true) { unplanned = c.allOf.length - leaves.length; break; }
+      const l = planCondition(ctx, x);
+      ctx.note(l.effects);
+      leaves.push(l);
+    }
+    if (unplanned > 0) leaves[leaves.length - 1] = { ...leaves[leaves.length - 1], notes: [...leaves[leaves.length - 1].notes, `${unplanned} later part${unplanned === 1 ? '' : 's'} of this allOf not planned: the step's own done condition already holds`] };
     const live = leaves.filter((l) => l.mode !== 'skip');
     const actions = leaves.flatMap((l) => l.actions);
     const notes = leaves.flatMap((l) => l.notes);
     const effects = leaves.flatMap((l) => l.effects);
-    if (live.length === 0) return leaf('skip', actions, notes, true, effects);
+    const setupItems = leaves.flatMap((l) => l.setupItems);
+    if (live.length === 0) return leaf('skip', actions, notes, true, effects, setupItems);
     const worst = live.reduce((a, b) => (MODE_RANK[b.mode] < MODE_RANK[a.mode] ? b : a));
-    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects);
+    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects, setupItems);
   }
-  // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode.
+  // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode, then fewer setup gives, then a leaf
+  // that spends an item already held, then a leaf with no kill to loot (see `leafBetter`).
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
-  for (const l of leaves.slice(1)) {
-    if (MODE_RANK[l.mode] > MODE_RANK[best.mode] || (MODE_RANK[l.mode] === MODE_RANK[best.mode] && l.organic && !best.organic)) best = l;
-  }
+  for (const l of leaves.slice(1)) if (leafBetter(ctx.pb, l, best)) best = l;
   return best;
+}
+
+/** True when leaf `l` is strictly better than `best` for an anyOf: higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
+function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
+  if (l.organic !== best.organic) return l.organic;
+  if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
+  return tieBetter(pb, l, best);
+}
+
+/**
+ * Equal-rank tie-break: a leaf that spends an item already held beats one that does not; then an ITEM route with no `fightLoot` (the pack already holds what it
+ * hands in, or it picks the item up from a sure ground source) beats one that kills for a drop. A `Use` / `walkUse` writer is not an item route: it stamps whatever its
+ * emote stamps, so it never wins a tie on being kill-free, and a kill never loses one to it either (first of equals).
+ */
+function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true);
+  if (spends(l) !== spends(best)) return spends(l);
+  const kills = (x: Leaf): boolean => x.actions.some((a) => a.kind === 'fightLoot');
+  // An item route hands in or picks up an item, with no kill: the pack holds it already (no actions, or a give of it: a Refuse writer's held item leaves no
+  // `spend` effect, since the NPC returns it), or a pickup from a SURE ground source. A pickup from an untyped or non-ground generator is not one: it may be
+  // a chest, and the kill it would replace is the known route. A leaf that only talks to an NPC (`walkUse`, `useItem`) is not one.
+  const pickUps = (x: Leaf) => x.actions.filter((a) => a.kind === 'agent' && a.op === 'pickUp');
+  const sure = (a: Action): boolean => a.kind === 'agent' && 'target' in a && hasSureGround(pb, a.target.wcid);
+  const itemRoute = (x: Leaf): boolean => !kills(x) && pickUps(x).every(sure)
+    && (x.actions.length === 0 || pickUps(x).length > 0 || x.actions.some((a) => a.kind === 'agent' && a.op === 'give'));
+  if (kills(best) && itemRoute(l)) return true;
+  return false;
 }
 
 function isManualOnly(c: Condition): boolean {
@@ -419,9 +1032,12 @@ interface PlannedWithMeta {
   manual: boolean;
   /** What the step's actions leave behind (a wrapped step: its live sub-steps' together). */
   effects: Effect[];
+  /** Strict: items setup must give for this step. */
+  setupItems: SetupItem[];
 }
 
 type Latches = (effects: Effect[]) => boolean;
+type Held = (wcid: number) => number;
 
 /** True when a leaf of `c` is a detector (kill, enter, talk, hand-in): its row is only written while the step is reachable. */
 function hasDetector(c: Condition): boolean {
@@ -430,25 +1046,38 @@ function hasDetector(c: Condition): boolean {
   return 'kill' in c || 'enter' in c || 'talk' in c || 'handIn' in c;
 }
 
-function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, latches: Latches): PlannedWithMeta {
+function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, latches: Latches, held: Held, heldCertain: Held = held): PlannedWithMeta {
   const gs = guide.steps[idx];
   const optional = gs.optional === true;
   const base = { id: gs.id, idx, optional };
   if (optional && !opts.includeOptional) {
-    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'optional (skipped)' }, manual: false, effects: [] };
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'optional (skipped)' }, manual: false, effects: [], setupItems: [] };
   }
   if (isManualOnly(gs.done)) {
     // The post assertion is filled in by planGuide once the next live step is known.
-    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [] };
+    return { step: { ...base, mode: 'skip', actions: [], pre: NO_ASSERT, post: NO_ASSERT, note: 'manual' }, manual: true, effects: [], setupItems: [] };
   }
-  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches };
+  // What this step has acquired so far, on top of what the pack held when it began (see Ctx.note).
+  const local = new Map<number, number>();
+  const heldHere: Held = (wcid) => held(wcid) + (local.get(wcid) ?? 0);
+  // The same, counting only what the plan has SEEN arrive (no `assumed` effect): the early stop of an allOf and the assert before a consumer read it.
+  const localCertain = new Map<number, number>();
+  const heldHereCertain: Held = (wcid) => heldCertain(wcid) + (localCertain.get(wcid) ?? 0);
+  const noteAll = noteInto(local, heldHere);
+  const noteCertain = noteInto(localCertain, heldHereCertain);
+  const note = (effects: Effect[]): void => { noteAll(effects); noteCertain(effects.filter((e) => !(e.kind === 'item' && e.assumed === true))); };
+  const alreadyDone = packSatisfies(gs.done, held);
+  // Stop early only on certain satisfaction: the done condition holds from items seen to arrive, or it is an anyOf (any ONE of the items ends it).
+  const satisfied = opts.strict === true ? (): boolean => !alreadyDone && (packSatisfies(gs.done, heldHereCertain) || ('anyOf' in gs.done && packSatisfies(gs.done, heldHere))) : undefined;
+  const ctx: Ctx = { pb, guide, setsGuide: guide, step: gs, gotoStepId: gs.id, hasPlace: stepHasPlace(gs), latches, held: heldHere, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true ? { heldCertain: heldHereCertain } : {}), opts };
   const notes: string[] = [];
   let sub: PlannedStep[] | undefined;
   let mode: StepMode | null = null;
   let actions: Action[] = [];
   let effects: Effect[] = [];
+  let setupItems: SetupItem[] = [];
 
-  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches) : null;
+  const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note, satisfied, heldHereCertain) : null;
   if (wrap !== null && 'sub' in wrap) {
     const live = wrap.sub.filter((s) => s.step.mode !== 'skip');
     if (live.length > 0) {
@@ -458,6 +1087,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
         if (i > 0 && s.detector) actions.push({ kind: 'wait', ms: SUBSTEP_WAIT_MS });
         actions.push(...s.step.actions);
         effects.push(...s.effects);
+        setupItems.push(...s.setupItems);
       });
       notes.push(`wraps ${gs.guide!.id} through ${gs.guide!.through}`);
     } else notes.push(`wrapped guide ${gs.guide!.id} has no live step through ${gs.guide!.through}`);
@@ -467,22 +1097,43 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     mode = l.mode;
     actions = l.actions;
     effects = l.effects;
+    setupItems = l.setupItems;
     notes.push(...l.notes);
   }
+  if (opts.travel) actions = travelize(actions, opts.strict === true);
   const step: PlannedStep = { ...base, mode, actions, pre: stepAssert(guide.id, gs.id, 'notdone'), post: stepAssert(guide.id, gs.id, 'done') };
+  if (hasAgentOp(actions, 'travel')) step.travel = true;
+  if (hasAgentOp(actions, 'pickUp')) step.pickup = true;
   if (sub !== undefined) step.sub = sub;
   if (notes.length > 0) step.note = notes.join('; ');
-  return { step, manual: false, effects };
+  return { step, manual: false, effects, setupItems };
 }
 
 interface PlannedSub {
   step: PlannedStep;
   effects: Effect[];
+  setupItems: SetupItem[];
   detector: boolean;
 }
 
+/**
+ * The `Ctx.note` of one step: item effects a leaf leaves behind are added to `local` (what the step has acquired so far), a `spend` is taken off it,
+ * and an `ifMissing` effect tops the count up to `n`. Consumed items (handed away again in the same leaf) net to nothing.
+ */
+function noteInto(local: Map<number, number>, heldHere: Held): (effects: Effect[]) => void {
+  return (effects) => {
+    for (const e of effects) {
+      if (e.kind !== 'item') continue;
+      const have = heldHere(e.wcid);
+      if (e.spend) local.set(e.wcid, (local.get(e.wcid) ?? 0) - Math.min(e.n, have));
+      else if (e.consumed) continue;
+      else local.set(e.wcid, (local.get(e.wcid) ?? 0) + (e.ifMissing ? Math.max(0, e.n - have) : e.n));
+    }
+  };
+}
+
 /** The inner guide's steps up to `through`, planned as unasserted sub-steps; or why that is not possible. */
-function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches): { sub: PlannedSub[] } | { missing: string } {
+function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: PlanOptions, latches: Latches, held: Held, note: (effects: Effect[]) => void, satisfied?: () => boolean, heldCertain?: Held): { sub: PlannedSub[] } | { missing: string } {
   const link = wrapper.guide!;
   const inner = pb.guides[link.id];
   if (inner === undefined) return { missing: `wrapped guide ${link.id} is not in the playbook` };
@@ -495,13 +1146,14 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
     const id = `${wrapper.id}/${is.id}`;
     const common = { id, idx: i, optional, pre: NO_ASSERT, post: NO_ASSERT };
     if (optional && !opts.includeOptional) {
-      sub.push({ step: { ...common, mode: 'skip', actions: [], note: 'unasserted' }, effects: [], detector: false });
+      sub.push({ step: { ...common, mode: 'skip', actions: [], note: 'unasserted' }, effects: [], setupItems: [], detector: false });
       continue;
     }
     // Rows for a wrapped guide live under the wrapper, so `goto step` can only name the wrapper step (README D2); lint gives it a pin.
-    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches };
+    const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true && heldCertain !== undefined ? { heldCertain } : {}), opts };
     const l = planCondition(ctx, is.done);
-    sub.push({ step: { ...common, mode: l.mode, actions: l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, detector: hasDetector(is.done) });
+    note(l.effects);
+    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done) });
   }
   return { sub };
 }
@@ -533,28 +1185,50 @@ function planRequires(conds: Condition[], notes: string[]): { actions: Action[];
 // ---------------------------------------------------------------------------------------------------------------------------------- guides
 
 /** `latched`: a step's pre assertion had to be dropped because an earlier action satisfies it early, so the guide cannot report `full`. */
-export function classifyGuide(steps: ReadonlyArray<Pick<PlannedStep, 'mode'>>, latched = false): GuideMode {
+export function classifyGuide(steps: ReadonlyArray<Pick<PlannedStep, 'mode'>>, latched = false, strict = false): GuideMode {
   const live = steps.filter((s) => s.mode !== 'skip');
+  // A strict plan with a gap is never run: it is `partial-gap` even when no other step is real (the gap names what is missing).
+  if (strict && live.some((s) => s.mode === 'gap')) return 'partial-gap';
   if (!live.some((s) => s.mode === 'real' || s.mode === 'kill')) return 'none';
   if (live.some((s) => s.mode === 'gap')) return 'partial-gap';
   if (latched || live.some((s) => s.mode === 'shortcut')) return 'wired';
   return 'full';
 }
 
-export function planGuide(pb: Playbook, guideId: string, opts: PlanOptions = {}): Plan {
+export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = {}): Plan {
   const guide = pb.guides[guideId];
   if (guide === undefined) throw new Error(`guide ${guideId} is not in the playbook`);
+  const strict = options.strict === true;
+  // Without `items` every unsourced item looks sourceless and would be given in setup: a strict plan on such a playbook proves nothing.
+  if (strict && (pb.schema < 2 || pb.items === undefined)) throw new Error('strict planning needs a schema 2 playbook with items (this one has none: every item would be given in setup)');
+  const opts: PlanOptions = strict ? { ...options, travel: true, pickups: true, includeOptional: true } : options;
   const notes: string[] = [];
 
   const req = planRequires(guide.requires, notes);
   const setup: Action[] = [shard(`reset quests ${guide.id}`), shard('reset inv'), ...req.actions];
-  if (guide.untrackOnLeave) setup.push(shard(`goto step ${guide.id} ${guide.steps[0].id}`));
-  setup.push(shard(`track ${guide.id}`));
+  const reloadAt = setup.length - req.actions.length; // right after `reset inv`
+  // Strict: a weapon the character can use, when the runner supplied one. Setup is the only place a strict plan gives anything; the items nothing in the
+  // playbook sources (`setupItems`) are added after the steps are planned, before the goto.
+  if (strict && opts.weaponWcid !== undefined) setup.push(shard(`give ${opts.weaponWcid}`));
+  const setupTail: Action[] = [];
+  if (guide.untrackOnLeave || strict) {
+    // Strict: the server answers `goto step` for a step with no place (no pin, npc or one coordinate pair) with `ERR noplacement`, which fails the setup. Such a
+    // guide starts at its giver when it has one, and where the character stands when it has none. (A non-strict untrackOnLeave goto is left as it was.)
+    const first = guide.steps[0];
+    if (!strict || stepHasPlace(first)) setupTail.push(shard(`goto step ${guide.id} ${first.id}`));
+    else if (guide.giver != null) setupTail.push(shard(`goto npc ${guide.giver.wcid}`));
+  }
+  setupTail.push(shard(`track ${guide.id}`));
 
   // Plan the steps in order, tracking what the setup and the earlier steps leave behind, so a stamp writer whose side effects (a Refuse writer keeps
   // the item) would satisfy a later step early is passed over for another writer.
   const retained = emptyState();
   applyEffects(retained, req.effects, false);
+  const held: Held = (wcid) => retained.items.get(wcid) ?? 0;
+  // The pack as the plan has SEEN it: the same effects without the assumed ones (an NPC's reward credited after a hand-in).
+  const retainedCertain = emptyState();
+  applyEffects(retainedCertain, req.effects, false);
+  const heldCertain: Held = (wcid) => retainedCertain.items.get(wcid) ?? 0;
   const planned: PlannedWithMeta[] = [];
   for (let i = 0; i < guide.steps.length; i++) {
     const latches: Latches = (effects) => {
@@ -562,9 +1236,10 @@ export function planGuide(pb: Playbook, guideId: string, opts: PlanOptions = {})
       applyEffects(after, effects, true);
       return newHits(guide, i + 1, retained, after).length > 0;
     };
-    const p = planStep(pb, guide, i, opts, latches);
+    const p = planStep(pb, guide, i, opts, latches, held, heldCertain);
     planned.push(p);
     applyEffects(retained, p.effects, false);
+    applyEffects(retainedCertain, p.effects.filter((e) => !(e.kind === 'item' && e.assumed === true)), false);
   }
 
   // A manual step is done only once a later step is: defer its post assertion to the next step that is not skipped.
@@ -600,7 +1275,85 @@ export function planGuide(pb: Playbook, guideId: string, opts: PlanOptions = {})
   if (latched) notes.push('latch: an earlier action satisfies a later step early, see the latched-by notes');
 
   const steps = planned.map((p) => p.step);
-  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes };
+  if (strict) {
+    for (const st of steps) {
+      if (st.mode !== 'gap') continue;
+      // A wrapped step's reason lives in its sub-steps: name each gap sub-step with its own note.
+      const gaps = (st.sub ?? []).filter((x) => x.mode === 'gap');
+      if (gaps.length === 0) notes.push(`strict gap at step ${st.id}: ${st.note ?? 'no real path'}`);
+      else for (const g of gaps) notes.push(`strict gap at step ${g.id}: ${(g.note ?? 'no real path').replace(/^unasserted; ?/, '')}`);
+    }
+  }
+  const setupItems = planned.flatMap((p) => p.setupItems);
+  if (options.reloadLb === true && strict) {
+    const reload = reloadLandblocks(pb, guide, steps.flatMap((st) => st.actions));
+    if (reload !== null) {
+      const chunks: Action[] = [];
+      for (let i = 0; i < reload.length; i += MAX_RELOAD_LB) chunks.push(shard(`reload lb ${reload.slice(i, i + MAX_RELOAD_LB).join(',')}`));
+      setup.splice(reloadAt, 0, ...chunks);
+    }
+  }
+  if (strict) for (const it of setupItems) setup.push(shard(`give ${it.wcid}`));
+  setup.push(...setupTail);
+  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes, ...(strict ? { setupItems } : {}) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------- reload landblocks
+
+/** The most landblocks one `reload lb` takes (WaffleACE #2736 answers `ERR badargs` above it): a longer list is several actions. */
+export const MAX_RELOAD_LB = 16;
+
+/** `navto|goto item W`: the item wcid a shard verb walks to to pick up. */
+function itemVerbWcid(verb: string): number | null {
+  const m = /^(?:navto|goto) item (\d+)$/.exec(verb.trim());
+  return m === null ? null : Number(m[1]);
+}
+
+/** WeenieType numbers of the people a guide talks to or hands items to (ACE WeenieType: Creature 10, Vendor 12): they do not die or move, so they need no reset. */
+const PEOPLE_TYPES: ReadonlySet<number> = new Set([10, 12]);
+
+/**
+ * The landblocks (4 hex digits, upper case, sorted) a plan resets, or null when there is nothing to reload. What a reload is for is what an earlier attempt can have changed:
+ * things that die (a creature the plan kills: a `fight` or `fightLoot` creature and candidates, an `attack` target), things that move or are taken (an item it picks up: `navto|goto item`,
+ * a `pickUp` target) and objects it works (a `walkUse` target whose playbook weenie is known and is not a person: a lever, door, chest). Their baked spawn rows (`pb.spawns`, the guide's
+ * realm only) give the landblocks. Talk and give NPCs add nothing (a reload empties a landblock and refills it over the following ticks, which would race a talk step in a town).
+ * The landblocks of every `landblockSets` entry named by a `goto|navto set <guide> <key>` action are included. Null for a guide in a realm other than 0 (the verb reloads the base world only).
+ */
+export function reloadLandblocks(pb: Playbook, guide: Guide, actions: readonly Action[]): string[] | null {
+  const realm = guide.realm ?? 0;
+  if (realm !== 0) return null;
+  const wcids = new Set<number>();
+  const sets: Array<{ guideId: string; key: string }> = [];
+  for (const a of actions) {
+    if (a.kind === 'shard') {
+      const item = itemVerbWcid(a.verb);
+      if (item !== null) wcids.add(item);
+      const m = /^(?:navto|goto) set (\S+) (\S+)$/.exec(a.verb.trim());
+      if (m !== null) sets.push({ guideId: m[1], key: m[2] });
+    } else if (a.kind === 'fight') wcids.add(a.creature);
+    else if (a.kind === 'fightLoot') { wcids.add(a.creature); for (const c of a.candidates ?? []) wcids.add(c.creature); }
+    else if (a.kind === 'takeFrom') { wcids.add(a.container.wcid); wcids.add(a.item.wcid); }
+    else if (a.kind === 'agent' && (a.op === 'pickUp' || a.op === 'attack')) { wcids.add(a.target.wcid); for (const c of a.candidates ?? []) wcids.add(c.wcid); }
+    else if (a.kind === 'agent' && a.op === 'walkUse') {
+      const objects = [a.target, ...(a.candidates ?? [])].filter((t) => { const type = pb.weenies[String(t.wcid)]?.type; return type !== undefined && !PEOPLE_TYPES.has(type); });
+      for (const t of objects) wcids.add(t.wcid);
+    }
+  }
+  const out = new Set<string>();
+  for (const w of wcids) {
+    for (const sp of pb.spawns?.[String(w)] ?? []) {
+      if (sp.realm !== realm) continue;
+      const m = /^0x([0-9a-fA-F]{8})$/.exec(sp.cell);
+      if (m !== null) out.add(m[1].slice(0, 4).toUpperCase());
+    }
+  }
+  for (const { guideId, key } of sets) {
+    for (const lb of pb.guides[guideId]?.landblockSets[key] ?? []) {
+      const m = /^(?:0x)?([0-9a-fA-F]{4})$/.exec(lb);
+      if (m !== null) out.add(m[1].toUpperCase());
+    }
+  }
+  return out.size === 0 ? null : [...out].sort();
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- selection
@@ -636,12 +1389,27 @@ export interface CoverageRow {
   mode: GuideMode;
   steps: number;
   counts: Record<StepMode, number>;
+  /** Steps with a travel route (only present when the plan was made with `travel`). */
+  travel?: number;
+  /** Steps with a ground pickup (only present when the plan was made with `pickups`). */
+  pickups?: number;
 }
 
 export function coverageRow(plan: Plan): CoverageRow {
+  return coverageRowFor(plan, {});
+}
+
+/**
+ * `coverageRow` plus the travel / pickups counts. `opts` are the options the plan was made with: a column exists only for the mode that was on, so the
+ * default table is unchanged. (A separate function, not an optional second parameter of `coverageRow`, because `plans.map(coverageRow)` would pass it the index.)
+ */
+export function coverageRowFor(plan: Plan, opts: PlanOptions): CoverageRow {
   const counts: Record<StepMode, number> = { real: 0, kill: 0, shortcut: 0, skip: 0, gap: 0 };
   for (const s of plan.steps) counts[s.mode]++;
-  return { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  const row: CoverageRow = { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  if (opts.travel) row.travel = plan.steps.filter((s) => s.travel === true).length;
+  if (opts.pickups) row.pickups = plan.steps.filter((s) => s.pickup === true).length;
+  return row;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- rendering
@@ -652,10 +1420,24 @@ export function describeAction(a: Action): string {
       return `shard ${a.verb}${a.ifMissing ? ' (if missing)' : ''}`;
     case 'wait':
       return `wait ${a.ms}ms`;
+    case 'fight':
+      return `fight ${a.creature} x${a.count}`;
+    case 'fightLoot':
+      if (a.candidates !== undefined) return `fightLoot one of ${a.candidates.map((c) => c.creature).join(', ')} for ${a.item} (cap ${a.candidates.map((c) => c.cap).join(' | ')} by the picked one)`;
+      return `fightLoot ${a.creature} for ${a.item} (cap ${a.cap})`;
+    case 'takeFrom':
+      return `takeFrom ${a.container.wcid}${a.container.name ? ` "${a.container.name}"` : ''} the item ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''}${a.lock === undefined ? '' : ` (${a.lock.locked ? 'locked' : 'unlocked'}${a.lock.resistLockpick !== undefined ? `, pick ${a.lock.resistLockpick}` : ''}${a.lock.keys !== undefined ? `, keys ${a.lock.keys.join('/')}` : ''})`}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}`;
     case 'agent': {
-      const t = `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
-      if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}`;
-      return `agent ${a.op} ${t}`;
+      if (a.op === 'travel') {
+        const inSet = a.arriveIn === undefined ? '' : ` [arrive in landblocks ${a.arriveIn.map((n) => `0x${n.toString(16).toUpperCase().padStart(4, '0')}`).join(',')}]`;
+        return a.fallback === undefined ? `agent travel (${a.timeoutMs}ms)${inSet}` : `agent travel (${a.timeoutMs}ms) [fallback: ${describeAction(a.fallback)}]${inSet}`;
+      }
+      const fb = `${a.ifMissing ? ' (if missing)' : ''}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}${a.fallback ? ` [fallback: ${describeAction(a.fallback)}]` : ''}`;
+      const t = a.candidates !== undefined
+        ? `one of ${a.candidates.map((c) => c.wcid).join(', ')}${a.target.name ? ` "${a.target.name}"` : ''}`
+        : `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
+      if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}${fb}`;
+      return `agent ${a.op} ${t}${fb}`;
     }
   }
 }

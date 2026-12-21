@@ -26,6 +26,9 @@ import { installUnloadSessionClose, logOffCharacter } from '../packages/renderer
 import { PageHideClose } from '../packages/renderer/src/session/UnexpectedDrop.js';
 import { sessionDropped } from '../packages/renderer/src/session/SessionLiveness.js';
 import { CharacterError, CharacterGenerationVerificationResponse, characterCreateErrorToken } from '../packages/shared/src/index.js';
+import { DoorConnection } from '../packages/renderer/src/dreamweave/frontdoor/doorConnection.js';
+import { hookConnectAdopts } from '../packages/renderer/src/dreamweave/frontdoor/handoff.js';
+import { EOR_LOGIN_PROFILE, type ConnectionListener, type NetConnection } from '../packages/network/src/index.js';
 
 const ACCOUNT = 'secretacct77';
 const PASSWORD = 'hunter2pw';
@@ -944,5 +947,75 @@ describe('transport limits and endpoint', () => {
       grv.mockRestore();
       rnd.mockRestore();
     }
+  });
+});
+
+describe('reportConnectAttempts forwards connect options', () => {
+  it('a resume connect({ keepRetryBudget }) reaches the wrapped connect, and a plain connect passes none', () => {
+    const calls: Array<{ account: string; password: string; opts?: { keepRetryBudget?: boolean } }> = [];
+    const fake = { connect(account: string, password: string, opts?: { keepRetryBudget?: boolean }): void { calls.push({ account, password, opts }); } };
+    const seen: string[] = [];
+    const conn = reportConnectAttempts(fake, (account) => { seen.push(account); });
+    conn.connect('acct', 'pw', { keepRetryBudget: true });
+    conn.connect('acct', 'pw');
+    expect(seen).toEqual(['acct', 'acct']);
+    expect(calls[0].opts).toEqual({ keepRetryBudget: true });
+    expect(calls[1].opts).toBeUndefined();
+  });
+});
+
+describe('S4: an adopted Play is not a 0 ms login', () => {
+  /** The wrapped connection under the door's DoorConnection: it answers a connect with the login events a test pushes. */
+  function doorOverFake() {
+    let listeners: ConnectionListener[] = [];
+    const inner = {
+      datIterations: { portal: 0, cell: 0, language: 0 }, loginProfile: EOR_LOGIN_PROFILE, isConnected: false, bridgeUrl: 'wss://bridge.example/connect',
+      setUrl(u: string) { inner.bridgeUrl = u; }, connect() { /* the test emits */ }, disconnect() { /* no close report */ },
+      sendMessage() { /* */ }, sendCharacterLogOff() { /* */ }, requestRoutinesGrant() { /* */ }, sendBridgeText() { /* */ }, handover() { /* */ },
+      async checkHealth() { throw new Error('x'); }, getLinkStatus() { throw new Error('x'); }, getPacketLossPercentage() { return 0; }, getDiagnostics() { throw new Error('x'); },
+      on(l: ConnectionListener) { listeners.push(l); }, off(l: ConnectionListener) { listeners = listeners.filter((x) => x !== l); },
+      emit(e: ConnectionEvent) { for (const l of listeners.slice()) l(e); },
+    };
+    return { inner, dc: new DoorConnection(inner as unknown as NetConnection) };
+  }
+  const login = (inner: { emit(e: ConnectionEvent): void }): void => {
+    inner.emit({ type: 'connected' }); inner.emit({ type: 'serverReached' }); inner.emit({ type: 'handshakeComplete' });
+    inner.emit({ type: 'characterList', data: new Uint8Array(8) });
+  };
+
+  /** main.ts: reportConnectAttempts on the page's connection, with the adoption mark after connectAttempt, and onSessionEvent's loginStarted. */
+  function mainWiring(dc: DoorConnection, h: Harness): void {
+    reportConnectAttempts(dc, (account, password) => {
+      h.r.connectAttempt();
+      if (hookConnectAdopts(dc, account, password)) h.r.sessionAdopted();
+    });
+    wireLikeMain(dc, h.r);
+  }
+
+  it('the adopted attempt\'s events carry no sinceLoginMs (no login happened); the fresh login that follows is timed again', async () => {
+    const h = harness();
+    const { inner, dc } = doorOverFake();
+    mainWiring(dc, h);
+    // the door's own sign-in (door channel: not the reporter's)
+    dc.door().connect(ACCOUNT, PASSWORD);
+    login(inner);
+    h.clock.t += 40_000; // the player sat on the select screen
+    // Play: the engine's connect adopts it
+    dc.connect(ACCOUNT, PASSWORD);
+    await new Promise<void>((r) => setTimeout(r, 0)); // the replay
+    h.clock.t += 700;
+    h.r.characterList(1);
+    expect(h.sent[0].body.outcome).toBe('char_list');
+    expect(h.sent[0].body.sinceLoginMs).toBeNull();
+    expect(h.sent[0].body.token).toBe('adopted'); // the existing token field says it was an adoption
+
+    // A fresh login through the same wiring (the session ended, the engine connects for real) is a login again.
+    dc.releaseToDoor({ keep: false });
+    dc.connect(ACCOUNT, PASSWORD);
+    inner.emit({ type: 'connected' });
+    h.clock.t += 900;
+    h.r.characterList(1);
+    expect(h.sent[1].body.sinceLoginMs).toBe(900);
+    expect(h.sent[1].body.token).toBeNull(); // a fresh login is not marked
   });
 });

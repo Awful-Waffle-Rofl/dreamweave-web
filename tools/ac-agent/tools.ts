@@ -9,6 +9,7 @@ import {
 } from '../../packages/renderer/src/agent/format.ts';
 import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
 import { formatGear } from '../../packages/renderer/src/agent/gear.ts';
+import { UNLOCK_TOTAL_MS } from '../../packages/renderer/src/agent/doorUnlock.ts';
 import { AgentClient, DEFAULT_PROFILE, requireClient, startDaemon } from './client.ts';
 import { listInfos, type DaemonInfo } from './state.ts';
 import { AGENT_ERAS, ERA_IDS } from './eras.ts';
@@ -20,6 +21,7 @@ import { EXAMPLE_HUNT_PROFILE, ROUTINE_SCHEMA_VERSION, explainProfile, exportVTa
 import { readFileSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { findDaemon } from './client.ts';
+import { parseLandblockId } from './landblockId.ts';
 
 const journalOf = (info: DaemonInfo) => loadJournal(info.era ?? 'eor', info.account, info.character);
 
@@ -29,6 +31,8 @@ export interface ToolOutput {
   isError?: boolean;
   /** The target died or went before the action (cast, attack): not an error (isError stays false), but a caller that needs the action DONE must read this. Set only when true. */
   targetGone?: boolean;
+  /** Structured fields a caller reads beside the text (ac_loot: the guids taken; ac_autoplay: the stop reason and the target-died count). Absent for every other tool. */
+  data?: Record<string, unknown>;
 }
 
 type Props = Record<string, { type: 'string' | 'number' | 'boolean'; description: string; enum?: string[] }>;
@@ -72,7 +76,77 @@ export const AC_WAIT_MAX_S = 100;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
-export const result = (r: AgentResult): ToolOutput => ({ text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}) });
+export const result = (r: AgentResult): ToolOutput => {
+  // `reason`: a walk that ended stuck at a door says which and why as data (the text names the same door); the playtest runner reads it, a player build has no use for it.
+  const reason = isStopReason(r.reason) ? r.reason : undefined;
+  // `locked`: a chest that stayed shut because no key or lockpick in the pack opened it (ac_loot, asked with unlock); the playtest runner reads it.
+  // `phases`: where a loot's time went (AgentApi.loot): the strict runner records it, a player build ignores it.
+  const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
+  // ac_loot's structured answer (AgentApi.loot): what the container listed, how many names were still missing, what was not tried.
+  const listing = typeof r.listed === 'number' ? { listed: r.listed, ...(typeof r.unnamed === 'number' ? { unnamed: r.unnamed } : {}), ...(Array.isArray(r.notTried) ? { notTried: r.notTried } : {}) } : {};
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}) };
+  return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
+};
+
+/** A walk's structured stop (types.ts WalkStopReason): a kind and the doors it names. */
+const isStopReason = (v: unknown): v is { kind: string; doors: unknown[] } => !!v && typeof v === 'object' && typeof (v as { kind?: unknown }).kind === 'string' && Array.isArray((v as { doors?: unknown }).doors);
+
+/** ac_travel's default trip CEILING (seconds): the playtest planner's TRAVEL_TIMEOUT_MS and the page's DEFAULT_AGENT_TRAVEL_MS. A trip that stops making progress fails sooner (travelController.ts `progressMs`). */
+export const DEFAULT_TRAVEL_S = 600;
+/**
+ * The longest trip ceiling ac_travel accepts. It may exceed one daemon call: the daemon answers an acting call after 240 s (callDeadline.ts) with "still in
+ * progress" while the trip goes on in the page, and ac_travel then JOINS that trip (the page's `travel` with `join: true`) until it ends or the ceiling plus
+ * TRAVEL_JOIN_SLACK_MS passes.
+ */
+export const MAX_TRAVEL_S = 600;
+/** How long past its ceiling a joined trip is waited for (the page cancels it at the ceiling and answers its own outcome a moment later). */
+export const TRAVEL_JOIN_SLACK_MS = 30_000;
+
+/** The page's TravelOutcome (dreamweave/autoplay/travelController.ts) as far as a caller reads it. */
+export interface TravelOutcomeData { result: 'arrived' | 'failed'; reason: string | null; stepsDone: number; elapsedMs: number; detail: string; /** A failed trip's blocker (travelController.ts TravelBlocker): the door it ended stuck at. */ blocker?: { kind: string; doors: unknown[] } }
+
+/** `travel arrived after 12.3 s (3 steps)` / `travel failed (stuck) after 12.3 s (2 steps): detail`. parseTravelText reads it back. */
+export function formatTravelOutcome(o: TravelOutcomeData): string {
+  const head = `after ${(o.elapsedMs / 1000).toFixed(1)} s (${o.stepsDone} step${o.stepsDone === 1 ? '' : 's'})`;
+  return o.result === 'arrived' ? `travel arrived ${head}${o.detail.startsWith('inside set') ? `: ${o.detail}` : ''}` : `travel failed (${o.reason ?? 'unknown'}) ${head}: ${o.detail}`;
+}
+
+export interface TravelAnswer { arrived: boolean; reason: string | null; elapsedMs: number | null; stepsDone: number | null }
+
+/** The inverse of formatTravelOutcome; null for any other text (an error line, a "still in progress" answer). */
+export function parseTravelText(text: string): TravelAnswer | null {
+  const m = /^travel (arrived|failed)(?: \(([a-z-]+)\))? after (\d+(?:\.\d+)?) s \((\d+) steps?\)/.exec(text);
+  if (!m) return null;
+  return { arrived: m[1] === 'arrived', reason: m[2] ?? null, elapsedMs: Math.round(Number(m[3]) * 1000), stepsDone: Number(m[4]) };
+}
+
+/** What the page's `travel` method answered, as a tool output: an outcome, or the daemon's `{ ok, message }` (a call that outlived its reply deadline, or an error). */
+/** A page call the daemon answered before it ended (callDeadline.ts stillInProgressMessage): not an outcome, the trip goes on. */
+export const isStillInProgress = (raw: unknown): boolean => {
+  const o = raw as { ok?: unknown; message?: unknown; result?: unknown } | null;
+  return !!o && o.ok === true && o.result === undefined && typeof o.message === 'string' && / is still in progress after /.test(o.message);
+};
+
+export function travelOutput(raw: unknown): ToolOutput {
+  const o = raw as Partial<TravelOutcomeData> & { ok?: boolean; message?: string } | null;
+  if (o && (o.result === 'arrived' || o.result === 'failed')) {
+    const blocker = isStopReason(o.blocker) ? o.blocker : undefined;
+    return { text: formatTravelOutcome({ result: o.result, reason: o.reason ?? null, stepsDone: Number(o.stepsDone ?? 0), elapsedMs: Number(o.elapsedMs ?? 0), detail: String(o.detail ?? '') }), isError: o.result === 'failed', ...(blocker ? { data: { blocker } } : {}) };
+  }
+  return { text: typeof o?.message === 'string' ? o.message : `travel answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true };
+}
+
+/** The page's `autoplay` answer (dreamweave/autoplay/agentAutoplay.ts AgentAutoplayResult) as a tool output: the message, with the stop reason and the target-died count in `data`. */
+export function autoplayOutput(raw: unknown): ToolOutput {
+  const o = raw as { ok?: unknown; stopReason?: unknown; targetDied?: unknown; blows?: unknown; held?: unknown; unsupported?: unknown; message?: unknown } | null;
+  if (o && typeof o.ok === 'boolean') {
+    const stopReason = typeof o.stopReason === 'string' ? o.stopReason : undefined;
+    const targetDied = typeof o.targetDied === 'number' ? o.targetDied : undefined;
+    const blows = typeof o.blows === 'number' ? o.blows : undefined;
+    return { text: typeof o.message === 'string' ? o.message : o.ok ? 'ok' : 'failed', isError: !o.ok, data: { ok: o.ok, ...(stopReason !== undefined ? { stopReason } : {}), ...(targetDied !== undefined ? { targetDied } : {}), ...(blows !== undefined ? { blows } : {}), ...(typeof o.held === 'boolean' ? { held: o.held } : {}), ...(o.unsupported === true ? { unsupported: true } : {}) } };
+  }
+  return { text: `autoplay answered something unexpected: ${JSON.stringify(raw)?.slice(0, 200)}`, isError: true, data: { ok: false } };
+}
 
 /**
  * What a game tool calls: one agent-API method by name. The local daemon
@@ -131,7 +205,7 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
 /** The caller for this request when one is set (the hosted connector runs each MCP call inside one). */
 export const TOOL_CALLER = new AsyncLocalStorage<ToolCaller>();
 /** Hosted: the connection's caller, or the linked tab `profile` (the hosted tools' `account`) names. Local: that daemon. */
-const callerFor = (profile?: string): ToolCaller => {
+export const callerFor = (profile?: string): ToolCaller => {
   const hosted = TOOL_CALLER.getStore();
   if (hosted) return profile && hosted.forTab ? hosted.forTab(profile) : hosted;
   return requireClient(profile);
@@ -194,14 +268,32 @@ function withNotice(c: ToolCaller, out: ToolOutput): ToolOutput {
   return { ...out, text: `NOTE: ${n}\n\n${out.text}` };
 }
 
-function act(name: string, description: string, props: Props, required: string[], toArgs: (a: Record<string, any>) => unknown[], timeoutMs = 120_000): AgentTool {
+function act(name: string, description: string, props: Props, required: string[], toArgs: (a: Record<string, any>) => unknown[], timeoutMs: number | ((a: Record<string, any>) => number) = 120_000): AgentTool {
   return {
     name, description, props: { ...props, ...PROFILE_PROP }, required,
     async run(a) {
       const c = callerFor(a.profile);
-      return withNotice(c, result(await c.call<AgentResult>(name.replace(/^ac_/, '').replace(/_([a-z])/g, (_, x) => x.toUpperCase()), toArgs(a), timeoutMs)));
+      return withNotice(c, result(await c.call<AgentResult>(name.replace(/^ac_/, '').replace(/_([a-z])/g, (_, x) => x.toUpperCase()), toArgs(a), typeof timeoutMs === 'function' ? timeoutMs(a) : timeoutMs)));
     },
   };
+}
+
+/**
+ * ac_loot's flags as ONE options object for the page's loot (a new flag is a field here, not another positional argument); null when none is set.
+ * `max` (take at most that many items), `expect_item` (a sure drop is expected: reopen an empty listing once) and `unlock` (a locked chest: the keys in the pack, then a lockpick).
+ */
+export function lootOptionsArg(a: Record<string, any>): { max?: number; expectItem?: true; unlock?: true } | null {
+  const max = a.max === undefined || a.max === null || a.max === '' || !Number.isFinite(Number(a.max)) ? undefined : Number(a.max);
+  const expectItem = a.expect_item === true || a.expect_item === 'true';
+  const unlock = a.unlock === true || a.unlock === 'true';
+  return max === undefined && !expectItem && !unlock ? null : { ...(max !== undefined ? { max } : {}), ...(expectItem ? { expectItem: true as const } : {}), ...(unlock ? { unlock: true as const } : {}) };
+}
+
+/** How long ac_loot waits for the page: a plain loot's 90 s, and with `unlock` the two ladders a loot may run (AgentApi LOOT_UNLOCK_LADDERS, UNLOCK_TOTAL_MS + 30 s each) on top. */
+export const LOOT_PLAIN_TIMEOUT_MS = 90_000;
+export const LOOT_UNLOCK_TIMEOUT_MS = LOOT_PLAIN_TIMEOUT_MS + 2 * (UNLOCK_TOTAL_MS + 30_000);
+export function lootTimeoutMs(a: Record<string, any>): number {
+  return lootOptionsArg(a)?.unlock === true ? LOOT_UNLOCK_TIMEOUT_MS : LOOT_PLAIN_TIMEOUT_MS;
 }
 
 /** ac_cast's spells= as a list: a comma-separated string (ids as numbers), or an array as an MCP client may send it. */
@@ -762,6 +854,71 @@ export const TOOLS: AgentTool[] = [
       return { text: `unknown action "${action}" (show, swear, break)`, isError: true };
     },
   },
+  {
+    name: 'ac_travel',
+    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): follow the route the server planned for a Nav-to indicator, to the end. A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck (the walker gave up), no-advance (the walk arrived but the server never moved the route on), elevated-goal (the step is at a height the walk found no way to), timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
+    props: {
+      ...PROFILE_PROP,
+      indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
+      timeout_s: { type: 'number', description: `The trip's CEILING, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout. A trip that keeps making progress (a step done, the character moving) runs up to it; one that makes none for 90 s fails timeout sooner.` },
+      arrive_in: { type: 'string', description: 'Landblock ids, comma separated (0x01E2,0x01E3; 0x is hex, a bare number is decimal): the trip is for entering that area, so it ends "arrived" as soon as you stand in one of them (after a portal, or on the walk), instead of walking on to the route\'s own spot.' },
+      goal: { type: 'string', description: 'The trip\'s own exact target as "0xCELL,x,y,z" (the full cell id, then the landblock-local point): the route\'s last walk goes there as one walk, instead of to the route\'s own spot, and the trip is arrived when it gets there.' },
+    },
+    async run(a) {
+      const c = callerFor(a.profile);
+      const indicator = a.indicator === undefined || a.indicator === '' ? 0 : Number(a.indicator);
+      const budgetS = a.timeout_s === undefined || a.timeout_s === '' ? DEFAULT_TRAVEL_S : Number(a.timeout_s);
+      if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) return { text: 'indicator must be an integer 0-5', isError: true };
+      if (!Number.isFinite(budgetS) || budgetS < 1) return { text: 'timeout_s must be a number of at least 1', isError: true };
+      const ms = Math.round(Math.min(budgetS, MAX_TRAVEL_S) * 1000);
+      // arrive_in: landblock ids as the server's guides write them (`0x01E2` hex, a bare number decimal). Empty tokens are dropped; a non-empty value that names no landblock is an
+      // error, never a silent plain travel (that walks on to the route's own spot, the very thing arrive_in is there to stop).
+      const arriveText = a.arrive_in === undefined || a.arrive_in === null ? '' : String(a.arrive_in).trim();
+      const arriveIn = arriveText === '' ? [] : arriveText.split(/[,;]/).map((x) => x.trim()).filter((x) => x !== '').map(parseLandblockId).filter((n) => Number.isFinite(n));
+      if (arriveText !== '' && arriveIn.length === 0) return { text: `arrive_in "${String(a.arrive_in)}" names no landblock id (0x01E2 hex or a bare decimal number, at most 0xFFFF)`, isError: true };
+      // goal: "0xCELL,x,y,z". A value that does not read as a cell and three numbers is an error, never a silent plain travel (that walks on to the route's own spot).
+      const goalText = a.goal === undefined || a.goal === null ? '' : String(a.goal).trim();
+      let goal: { cell: number; x: number; y: number; z: number } | null = null;
+      if (goalText !== '') {
+        const parts = goalText.split(',').map((x) => x.trim());
+        const nums = parts.map(Number);
+        const cell = /^0x[0-9a-f]{1,8}$/i.test(parts[0] ?? '') ? Number.parseInt(parts[0]!, 16) : Number.NaN;
+        if (parts.length !== 4 || !Number.isFinite(cell) || cell <= 0 || !nums.slice(1).every((n) => Number.isFinite(n))) return { text: `goal "${goalText}" is not "0xCELL,x,y,z"`, isError: true };
+        goal = { cell, x: nums[1]!, y: nums[2]!, z: nums[3]! };
+      }
+      const t0 = Date.now();
+      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}) }], ms + 30_000);
+      // The daemon holds a call at most DAEMON_REPLY_MS: a longer trip goes on in the page, so join it until it ends (or the ceiling and its slack are gone).
+      while (isStillInProgress(raw)) {
+        const left = ms + TRAVEL_JOIN_SLACK_MS - (Date.now() - t0);
+        if (left <= 0) break;
+        raw = await c.call<unknown>('travel', [indicator, { join: true }], left);
+      }
+      const cut = budgetS > MAX_TRAVEL_S ? `\n(timeout_s=${budgetS} was cut to ${MAX_TRAVEL_S} s, the longest one trip runs: call ac_travel again to keep going)` : '';
+      const out = travelOutput(raw);
+      return withNotice(c, { ...out, text: out.text + cut });
+    },
+  },
+  {
+    name: 'ac_autoplay',
+    description: 'AGENT TEST BUILD ONLY (a player build has no autoplay method): turn Auto Fight on or off through the HUD master button\'s own entry (AutoPlayController.setRun), as the player feature does it, never a click. attack and nav are the two modules (attack only = Fight; both = Patrol; nav only = the route with combat off; neither = stop). quest_target (creature names or weenie class ids, comma separated) narrows what it fights to those creatures, ANDed with the engage rule for this run and dropped when it stops. Returns at once with the run going (it does not wait for a kill). The answer names the last stop reason (died, no-weapon, thread, teleport, takeover, fault, player) and how many fought quest targets have died since the run was started; call it with both off to pause and read them.',
+    props: {
+      ...PROFILE_PROP,
+      attack: { type: 'boolean', description: 'The Attack module (default false).' },
+      nav: { type: 'boolean', description: 'The Nav module (default false). Both false stops Auto Fight.' },
+      quest_target: { type: 'string', description: 'Creature names or weenie class ids to fight, comma separated (e.g. "Sparring Golem" or "12698"). Default: whatever the engage rule allows.' },
+      hold: { type: 'string', enum: ['pause', 'resume'], description: 'pause: hold the run that is going (the engine stops, the weapon choice, quest_target and kill count stay) so the character can loot; resume: carry on from the hold with no new start (nothing is gathered or picked again). Both answer held=true while the run is held; a run that is not going (stopped, died) answers not ok, and the caller starts it afresh. attack, nav and quest_target are ignored with hold.' },
+    },
+    required: [],
+    async run(a) {
+      const c = callerFor(a.profile);
+      const on = (v: unknown): boolean => v === true || v === 'true';
+      const list = a.quest_target === undefined || a.quest_target === null || String(a.quest_target).trim() === '' ? undefined : castListArg(a.quest_target);
+      const hold = a.hold === 'pause' || a.hold === 'resume' ? a.hold : undefined;
+      const opts = { attack: on(a.attack), nav: on(a.nav), ...(list ? { questTarget: list } : {}), ...(hold ? { hold } : {}) };
+      return withNotice(c, autoplayOutput(await c.call<unknown>('autoplay', [opts], 120_000)));
+    },
+  },
   act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Claude Bulwark hi, there" goes to "Claude Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),
   act('ac_select', 'Select an object (it becomes your target).', { target: { type: 'string', description: 'Object id (#…) or a name to find nearby.' } }, ['target'], (a) => [guidOrName(a.target)]),
   act('ac_use', 'Use an object the way double-clicking does: talk to an NPC, open a door/chest/corpse, enter a portal, use a lifestone, eat/drink an item. item= with target= uses that item on the target (as ac_use_on). You walk to it automatically. A portal is walked to through any hits (asking for it is asking to get there); flee=true does the same for anything else (a door, a lifestone). A door marked "opened by a lever or switch, not by hand" can\'t be used: the answer names the levers, switches and plates in view by it; using one of those reports any door near you that swung open or shut. Using an open door shuts it.', {
@@ -957,7 +1114,10 @@ export const TOOLS: AgentTool[] = [
     target: { type: 'string', description: 'Corpse/chest id or name (default: nearest corpse).' },
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
-  }, [], (a) => { const t = a.target ?? a.container; return [t === undefined ? null : guidOrName(t), a.match ?? null]; }, 90_000),
+    max: { type: 'number', description: 'Take at most this many items, then close the corpse (default: every match). The rest are listed as not tried.' },
+    expect_item: { type: 'boolean', description: 'You expect a drop here: an empty or non-matching listing is closed and opened once more after about a second before it counts as empty.' },
+    unlock: { type: 'boolean', description: 'A locked chest: try the keys in your pack in order, then a lockpick, and open it. Default off: a locked chest answers that it is locked and nothing is spent.' },
+  }, [], (a) => { const t = a.target ?? a.container; const o = lootOptionsArg(a); return [t === undefined ? null : guidOrName(t), a.match ?? null, ...(o === null ? [] : [o])]; }, (a) => lootTimeoutMs(a)),
   act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },

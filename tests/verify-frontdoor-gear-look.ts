@@ -100,6 +100,23 @@ describe('Gear Knight swatches: the body\'s own colour (no DATs)', () => {
 
 const datPresent = existsSync(DAT_PATHS.portal);
 
+/**
+ * `db` with getFileData answered from memory after the first read of each file. The swatch test decodes the 0x05002f81 body atlas
+ * through ~100 palettes per hair style and gender, and TextureManager.getRGBAWithPalette re-reads the atlas's 0x06 pixel file
+ * (about 0.5 MB) for each one: ~700 MB of file reads, 2 s on a native disk, 96 s (male) and 125 s (female) on a Windows drive
+ * mounted in WSL (measured, `ACJS_DAT_DIR` on /mnt/c), past the 30 s test timeout. The bytes read are the same; only the repeat reads go.
+ */
+function memoFileData<T extends { getFileData(id: number): ArrayBuffer | null }>(db: T): T {
+  const memo = new Map<number, ArrayBuffer | null>();
+  return new Proxy(db, {
+    get(target, prop) {
+      if (prop === 'getFileData') return (id: number) => { if (!memo.has(id)) memo.set(id, target.getFileData(id)); return memo.get(id)!; };
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+}
+
 describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT files)', () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let dat: any;
@@ -118,7 +135,7 @@ describe.skipIf(!datPresent)('Gear Knight look data and swatches (needs DAT file
     const { DatReader } = await import('../packages/dat-parser/src/DatReader.js');
     const { GfxObj } = await import('../packages/dat-parser/src/file-types/GfxObj.js');
     const { Surface } = await import('../packages/dat-parser/src/file-types/Surface.js');
-    const db = openDat(DAT_PATHS.portal);
+    const db = memoFileData(openDat(DAT_PATHS.portal));
     const textures = new TextureManager(db);
     const materials = new MaterialFactory(db, textures);
     const models = new ModelRenderer(db, materials);

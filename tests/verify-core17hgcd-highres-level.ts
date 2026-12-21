@@ -149,11 +149,6 @@ describe('CORE.17.h.g.c.d — RenderTexture::DropUnwantedLevels + the HiFi DAT i
   });
 });
 
-describe('CORE.17.h.g.c.d — the prefs registry swaps the highres level in and out', () => {
-
-
-
-});
 
 describe('CORE.17.h.g.c.d — TextureManager resolves level 0 from portal.dat, then client_highres.dat', () => {
   const shared = textureSamplerPrefs;

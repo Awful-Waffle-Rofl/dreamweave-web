@@ -18,6 +18,15 @@ export const GFX_SOFTWARE_REASON = 'Needs a graphics card';
 
 const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
+/**
+ * Retired storage vocabulary. The Ultra preset (and its three effect keys) shipped for a short while and was withdrawn; a blob saved in that window still names them. Such a blob is read as the
+ * preset it was built on (Ultra was High plus the three keys), and an override of a retired key is dropped, so the player lands on High with their other overrides instead of falling back to Classic.
+ * Reading never rewrites the blob: the old text stays in storage until the player next changes a setting.
+ */
+const RETIRED_PRESETS: Readonly<Record<string, GfxPreset>> = { ultra: 'high' };
+const RETIRED_EFFECT_KEYS: readonly string[] = ['linearLight', 'pixelLight', 'bump'];
+
+// `grass` is in none of these lists: it stays off until the owner approves the look. Approval adds it to MEDIUM (High inherits it), and verify-dreamweave-gfx-settings.ts then pins it.
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare', 'godRays', 'vividGrade'];
@@ -53,16 +62,19 @@ export function parseStored(raw: string | null | undefined): Stored {
     const o: unknown = JSON.parse(raw);
     if (typeof o !== 'object' || o === null || Array.isArray(o)) return CLASSIC_STORED();
     const r = o as { chosen?: unknown; overrides?: unknown };
-    if (typeof r.chosen !== 'string' || !GFX_PRESET_ORDER.includes(r.chosen as GfxPreset)) return CLASSIC_STORED();
+    if (typeof r.chosen !== 'string') return CLASSIC_STORED();
+    const chosen = Object.prototype.hasOwnProperty.call(RETIRED_PRESETS, r.chosen) ? RETIRED_PRESETS[r.chosen] : r.chosen as GfxPreset;
+    if (!GFX_PRESET_ORDER.includes(chosen)) return CLASSIC_STORED();
     const overrides: Partial<GfxEffects> = {};
     if (r.overrides !== undefined) {
       if (typeof r.overrides !== 'object' || r.overrides === null || Array.isArray(r.overrides)) return CLASSIC_STORED();
       for (const [k, v] of Object.entries(r.overrides as Record<string, unknown>)) {
+        if (RETIRED_EFFECT_KEYS.includes(k) && typeof v === 'boolean') continue;
         if (!EFFECT_KEYS.includes(k as keyof GfxEffects) || typeof v !== 'boolean') return CLASSIC_STORED();
         overrides[k as keyof GfxEffects] = v;
       }
     }
-    return { chosen: r.chosen as GfxPreset, overrides };
+    return { chosen, overrides };
   } catch {
     return CLASSIC_STORED();
   }

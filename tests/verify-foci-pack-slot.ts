@@ -301,7 +301,7 @@ describe('the inventory panel (real GameUI): the focus shows in the column, not 
   const gridGuids = (): number[] => [...grid().querySelectorAll('[data-ac-sel-guid]')].map((e) => Number((e as HTMLElement).dataset.acSelGuid));
   const columnSlot = (row: number): HTMLElement => {
     const strip = ui.inventoryPanelHandle.elements.get(0x100001ce);
-    return [...strip.children].find((d) => (d as HTMLElement).style.width === '36px' && (d as HTMLElement).style.top === `${73 + (row - 1) * 36}px`) as HTMLElement;
+    return [...strip.querySelectorAll('[data-dat-pack-list] > *')].find((d) => (d as HTMLElement).style.width === '36px' && (d as HTMLElement).style.top === `${(row - 1) * 36}px`) as HTMLElement;
   };
 
   it('the main pack grid lists the dagger and neither the pack nor the focus', () => {

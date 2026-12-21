@@ -297,6 +297,9 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     uniform1i: (loc) => { checkUniform(loc); },
     uniform2i: (loc) => { checkUniform(loc); },
     uniform1iv: (loc) => { checkUniform(loc); },
+    uniform4iv: (loc) => { checkUniform(loc); },
+    uniform4fv: (loc) => { checkUniform(loc); },
+    drawArraysInstanced: () => { if (strict() && !currentProgram) invalid('drawArraysInstanced with no current program'); },
     drawElements: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElements'); },
     drawElementsInstanced: (_m, count, type, off) => { checkDraw(count as number, type, off as number, 'drawElementsInstanced'); },
     getExtension: (n) => {
@@ -393,7 +396,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       return true;
     },
     getProgramInfoLog: (p) => (opts.failLink || linkFailsFor(p as FakeObject) ? 'link failed (fake)' : ''),
-    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : REAL.INVALID_INDEX),
+    getUniformBlockIndex: (_p, name) => (name === 'Frame' ? 0 : name === 'Blocks' ? 1 : name === 'Check' ? 0 : name === 'Lights' ? 2 : name === 'Grass' ? 3 : REAL.INVALID_INDEX),
     getUniformLocation: (p, name) => (uniformLive(p as FakeObject, name as string) ? { kind: 'uniformLocation', program: p, name } : null),
     checkFramebufferStatus: () => (opts.framebufferStatus ? opts.framebufferStatus() : opts.incompleteFramebuffer ? 0 : REAL.FRAMEBUFFER_COMPLETE),
     getInternalformatParameter: () => Int32Array.from(opts.formatSamples ?? [8, 4, 2, 1]),

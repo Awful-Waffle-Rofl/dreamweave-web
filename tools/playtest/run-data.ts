@@ -8,7 +8,7 @@
  */
 import { readFileSync } from 'node:fs';
 import type { Condition, Playbook } from './playbook.ts';
-import type { Plan } from './planner.ts';
+import type { Action, Plan } from './planner.ts';
 import type { ChainLink, ChainSpec } from './executor.ts';
 
 export class ChainError extends Error {
@@ -109,11 +109,84 @@ export function stepStampReader(pb: Playbook): (guideId: string, stepId: string)
   };
 }
 
+/** True when a leaf of `c` is one the player's own action fires (a kill, enter, talk, hand-in or item): a stamp written by an NPC does not complete it. */
+function hasDetectorLeaf(c: Condition): boolean {
+  if ('allOf' in c) return c.allOf.some(hasDetectorLeaf);
+  if ('anyOf' in c) return c.anyOf.some(hasDetectorLeaf);
+  return 'kill' in c || 'enter' in c || 'talk' in c || 'handIn' in c || 'hasItem' in c;
+}
+
+/**
+ * `(guideId, stepId) => true` only when the step is positively a detector step: it exists, links no inner guide, and its condition has a kill, enter, talk, hand-in or
+ * item leaf. A wrapper step (`guide`) and an unknown step id are false, as is a stamp step, so a failure there keeps the stamp-based reading (`stepStampReader` answers
+ * null for all of them and cannot tell them apart).
+ */
+export function stepReadsDetector(pb: Playbook): (guideId: string, stepId: string) => boolean {
+  return (guideId, stepId) => {
+    const step = pb.guides[guideId]?.steps.find((s) => s.id === stepId);
+    return step !== undefined && step.guide === undefined && hasDetectorLeaf(step.done);
+  };
+}
+
+function itemLeaves(c: Condition, out: Set<number>): void {
+  if ('hasItem' in c) out.add(c.hasItem);
+  else if ('handIn' in c) for (const w of Array.isArray(c.handIn) ? c.handIn : [c.handIn]) out.add(w);
+  else if ('allOf' in c) c.allOf.forEach((x) => itemLeaves(x, out));
+  else if ('anyOf' in c) c.anyOf.forEach((x) => itemLeaves(x, out));
+}
+
+/**
+ * Every item wcid a guide's plan can take into the pack, from data only: each item an action names (`fightLoot` corpse loot, a `pickUp` of a ground, generator
+ * or chest item, an agent `give` / `useItem` item, a shard `give <wcid>` verb in setup or a fallback) and each item a step, `complete` or `requires` condition
+ * wants (`hasItem`, `handIn`), at any depth. A superset of what a run really picks up on purpose: erasing the quest of an item the server never stamps is harmless.
+ */
+export function planItemWcids(pb: Playbook, guideId: string, plan: Plan | undefined): number[] {
+  const out = new Set<number>();
+  const g = pb.guides[guideId];
+  if (g) {
+    for (const s of g.steps) itemLeaves(s.done, out);
+    itemLeaves(g.complete, out);
+    g.requires.forEach((c) => itemLeaves(c, out));
+  }
+  const action = (a: Action | undefined): void => {
+    if (!a) return;
+    if (a.kind === 'fightLoot') out.add(a.item);
+    else if (a.kind === 'takeFrom') out.add(a.item.wcid);
+    else if (a.kind === 'agent' && a.op !== 'travel') {
+      if (a.op === 'pickUp' || a.op === 'useItem') out.add(a.target.wcid);
+      if (a.op === 'give' && a.item) out.add(a.item.wcid);
+      action(a.fallback);
+    } else if (a.kind === 'shard') {
+      const t = a.verb.trim().split(/\s+/);
+      if (t[0] === 'give' && /^\d+$/.test(t[1] ?? '')) out.add(Number(t[1]));
+    }
+  };
+  for (const a of plan?.setup ?? []) action(a);
+  for (const st of plan?.steps ?? []) for (const a of st.actions) action(a);
+  return [...out].filter((w) => Number.isInteger(w) && w > 0).sort((a, b) => a - b);
+}
+
+/** The quest each of `wcids` stamps on pickup per `pb.pickupQuests`, lowercase and cut at '@' as the server stamps it (the server's stamp lookup is case-insensitive); none without the field. */
+export function pickupQuestNames(pb: Playbook, wcids: readonly number[]): string[] {
+  const out = new Set<string>();
+  for (const w of wcids) {
+    const q = pb.pickupQuests?.[String(w)];
+    if (q === undefined) continue;
+    const name = q.split('@')[0].trim().toLowerCase();
+    if (name !== '') out.add(name);
+  }
+  return [...out];
+}
+
 /**
  * `guideId => the stamps the guide's own NPCs write` (the playbook's writers, inverted): the NPCs the plan's agent actions talk to or give to, plus the
  * guide's giver. `reset quests` erases only the stamps a guide's steps READ, but an NPC's emote branches on stamps it wrote itself (Alcott answers a
  * second visit with a different line and never writes the stamp the step reads), so a rerun from the previous round's state fails as `content` unless
  * these are erased too. Lowercase names, sorted; the server's stamp lookup is case-insensitive.
+ *
+ * The playbook's optional `pickupQuests` adds the quest of every item the plan obtains (`planItemWcids`): an item's Quest string is stamped on pickup, and a spent
+ * one-time quest (max_Solves 1) or a running timer refuses the next pickup, so the rerun could not loot it. The list goes through the same hooks as the NPC stamps
+ * (executor withGateErases on every attempt, a chain's first setup, and retryGate's rule against erasing what an earlier chain guide reads). Without the field nothing changes.
  */
 export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>): (guideId: string) => string[] {
   const cache = new Map<string, string[]>();
@@ -123,8 +196,10 @@ export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>):
     const npcs = new Set<number>();
     const g = pb.guides[guideId];
     if (g?.giver) npcs.add(g.giver.wcid);
-    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent') npcs.add(a.target.wcid);
-    const out = Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k).sort();
+    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel' && a.op !== 'pickUp') for (const c of a.candidates ?? [a.target]) npcs.add(c.wcid);
+    const names = new Set(Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k));
+    for (const n of pickupQuestNames(pb, planItemWcids(pb, guideId, plans.get(guideId)))) names.add(n);
+    const out = [...names].sort();
     cache.set(guideId, out);
     return out;
   };

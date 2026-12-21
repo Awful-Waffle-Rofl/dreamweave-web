@@ -16,6 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
+import type { ApproachState } from '../dreamweave/autoplay/approachWatch.ts';
 import { forwardResumeIndex } from '../dreamweave/autoplay/routeResume.ts';
 import { legRolls, routeTurnDeg } from '../dreamweave/autoplay/steer.ts';
 import { MONSTER_LOOK_MAX, VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
@@ -442,6 +443,16 @@ export class RoutineEngine {
    * Owner-set like targetFilter; not reset by start().
    */
   targetWhy: ((guid: number) => string | null) | null = null;
+  /**
+   * DreamWeave fork (auto-play): the engage rule ALONE (line of fire, reach, pets; not the quest-target rule), as the same predicate the run's targetFilter holds: why this monster
+   * would not be engaged now, or null when it would. The strict playtest asks it (AgentApi.engageVerdicts) which creatures Auto Fight will fight at all. Owner-set like targetFilter.
+   */
+  engageWhy: ((o: { guid: number; dist: number; bearing: number }) => string | null) | null = null;
+  /**
+   * DreamWeave fork (auto-play): the melee approach the macro is watching, as a value (approachWatch.ts ApproachState), or null when it has no fresh reading (no run, a stance that
+   * is not melee, the attack's own walk round something). The strict playtest asks it (AgentApi.approachState) whether a fight is held off its target.
+   */
+  approachState(): ApproachState | null { return this.vt?.approachState() ?? null; }
   /**
    * DreamWeave fork (auto-play): the Monster Range (AttackDistance) of the weapon in use NOW, in metres, read at each
    * macro step: a bow's, a wand's spell's or melee's, tracking a weapon swap and a launcher appraised after the run began.
@@ -1125,6 +1136,27 @@ export class RoutineEngine {
   private note(s: string, wallMs = Date.now()): void {
     this.log.push(`${new Date(wallMs).toISOString().slice(11, 19)} ${s}`);
     if (this.log.length > 60) this.log.shift();
+    // The routine's own log is not in the play trace a playtest saves: Auto Fight went 83 s with no trace line at all (TrainingAcademy a2,
+    // 2026-12-17) and what the macro was doing (not engaging, holding, set aside) was only here. Mirrored, one line per note.
+    this.traceNote(s);
+  }
+
+  /** Mirrored notes: at most TRACE_NOTES_PER_S a second, a note equal to the last one is not repeated, and what an expression echoes stays out. */
+  static readonly TRACE_NOTES_PER_S = 4;
+  private traceWindowAt = -Infinity;
+  private traceWindowN = 0;
+  private traceDropped = 0;
+  private traceLastNote = '';
+  private traceNote(s: string): void {
+    if (s.startsWith('echo:') || s === this.traceLastNote) return;
+    const t = this.now();
+    if (t - this.traceWindowAt >= 1000) { this.traceWindowAt = t; this.traceWindowN = 0; }
+    if (this.traceWindowN >= RoutineEngine.TRACE_NOTES_PER_S) { this.traceDropped++; return; }
+    this.traceWindowN++;
+    this.traceLastNote = s;
+    const dropped = this.traceDropped;
+    this.traceDropped = 0;
+    this.api.traceNote(`routine: ${s}${dropped ? ` (+${dropped} notes not mirrored in the second before)` : ''}`);
   }
 
   /**
@@ -1772,8 +1804,11 @@ export class RoutineEngine {
    * inputs); undefined while no macro has been built yet (no run has begun), when AgentApi.attackSpellRange plans on its own.
    */
   plannedSpellRange(m: CombatMonster): number | null | undefined {
-    return this.vt ? this.vt.plannedSpellRange(m) : undefined;
+    return this.vt ? this.vt.plannedSpellRange(m, this.profile ? { ...this.settings } : undefined) : undefined;
   }
+
+  /** DreamWeave fork (auto-play): the running profile's macro settings (empty while none runs), for the planners AgentApi runs on its own. */
+  profileSettings(): Record<string, string | number | boolean> { return this.profile ? { ...this.settings } : {}; }
 
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
@@ -2716,6 +2751,15 @@ export class RoutineEngine {
     // Never opened: an attempt; after BlacklistCorpseOpenAttemptCount it is skipped for BlacklistCorpseOpenTimeoutSeconds.
     if (!r.ok && /never opened/.test(r.message)) {
       if (book.openFailed(corpse.guid, now(), bs)) {
+        if (kill) kill.looted = true;
+        return { ...r, message: `${r.message}; skipping it for ${bs.blacklistSeconds} s` };
+      }
+      return r;
+    }
+    // Items the loot could not name before its cap (the listing came, their CreateObjects did not) were left on the corpse: nothing, or only part, was
+    // taken. Not finished: counted as an attempt, so it is tried again within CORPSE_UNNAMED_ATTEMPTS and set aside after that (AgentApi.loot `unnamed`).
+    if (typeof r.unnamed === 'number' && r.unnamed > 0) {
+      if (book.unnamedFailed(corpse.guid, now())) {
         if (kill) kill.looted = true;
         return { ...r, message: `${r.message}; skipping it for ${bs.blacklistSeconds} s` };
       }

@@ -42,6 +42,7 @@ import { idleCraftCategory, indexRecipes, planCraft, type CraftRow, type CraftSt
 import { ammoCraftEnabled, ammoCraftFor } from '../../dreamweave/autoplay/ammoCraft.ts';
 import { barHeightEnabled } from '../../dreamweave/autoplay/attackBar.ts';
 import { STICKY_NO_PROGRESS_MS, StickyTarget, stickyTargetEnabled } from '../../dreamweave/autoplay/stickyTarget.ts';
+import { APPROACH_ASIDE_MS, APPROACH_SIDESTEP_MS, APPROACH_STALL_MS, ApproachWatch, type ApproachRecovery, type ApproachState } from '../../dreamweave/autoplay/approachWatch.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
@@ -205,6 +206,7 @@ export class VtMacro {
    */
   private unhitWhy(guid: number, seen: ReadonlyArray<{ guid: number; dist: number; dz: number }>, indoors: boolean, range: number): string | null {
     const o = seen.find((x) => x.guid === guid);
+    if ((this.approachAside.get(guid) ?? 0) > this.now()) return `it was set aside: you made no headway to it in ${Math.round(APPROACH_STALL_MS / 1000)} s after stepping aside and walking round (something on the way)`;
     if (this.blocked.has(guid)) return 'your casts at it were refused for no line of fire (a wall or the floor between you)';
     if (!o) return null;
     if (this.lineOfFire(guid) === true) return 'there is no line of fire to it from where you stand (a wall or the floor between you)';
@@ -355,6 +357,8 @@ export class VtMacro {
   }
   /** Monsters a spell couldn't reach ("no line of fire"), set aside until then (VTank moves on to another target). */
   private blocked = new Map<number, number>();
+  /** Targets set aside by the approach watch (until, this.now()): they sit in `blocked` too, and unhitWhy tells the two apart. */
+  private approachAside = new Map<number, number>();
   /** SeekLineOfFire's last move or note by monster: when, and how many moves since a line last opened to it. */
   private lineSeek = new Map<number, { at: number; moves: number; said: number }>();
   /** SeekLineOfFire moves at one monster at most this often (ms), and this many times before it only waits (and says so). */
@@ -509,6 +513,43 @@ export class VtMacro {
   private readonly sticky = new StickyTarget(() => this.now());
   /** When a blow last landed on each monster (this.now()), for the sticky target's no-progress check. */
   private blowAt = new Map<number, number>();
+  /** DreamWeave fork, auto-play (approachWatch.ts): the melee approach that gets no nearer, and the player-like steps taken when it stalls. */
+  private readonly approach = new ApproachWatch(() => this.now());
+  /** The melee approach as a value (approachWatch.ts ApproachWatch.state): null when the watch has no fresh reading. */
+  approachState(): ApproachState | null { return this.approach.state(); }
+  /** When the approach check last wrote its line to the play log (this.now()). */
+  private approachTraceAt = -Infinity;
+  /** When the approach watch's "skipped, and why" line was last written to the play log (this.now()). */
+  private approachSkipAt = -Infinity;
+  /** The same for the "not among the monsters in view" line: its own timer, so the two skip lines do not hide each other. */
+  private approachSkipViewAt = -Infinity;
+  /**
+   * An approach stalled for APPROACH_STALL_MS (an NPC or a wall on the server's straight run-up): the attack is broken off and the next step of
+   * the ladder taken (approachWatch.ts APPROACH_LADDER): a step aside either way, the walk planner's way round, and last the target set aside
+   * for APPROACH_ASIDE_MS so the pool fights another of its kind. The next decision attacks again.
+   */
+  private async recoverApproach(step: ApproachRecovery, guid: number, name: string): Promise<AgentResult> {
+    const who = `${name} #${guid.toString(16)}`;
+    const secs = Math.round(APPROACH_STALL_MS / 1000);
+    this.api.stopAttacking();
+    this.lastAttack = null;
+    if (step === 'sidestep-left' || step === 'sidestep-right') {
+      const side = step === 'sidestep-left' ? 'left' : 'right';
+      await this.api.move(step === 'sidestep-left' ? 'strafe_left' : 'strafe_right', APPROACH_SIDESTEP_MS / 1000);
+      return { ok: true, message: `${who}: no nearer in ${secs} s (something on the run-up?): stepped ${side}, attacking again` };
+    }
+    if (step === 'walk-round') {
+      const d = await this.api.detourTo(() => this.api.objectGlobal(guid), { within: 1.5, exclude: guid, goalBodies: 'obstacles', legTimeoutMs: 12_000 });
+      // The planner saw nothing to go round (what holds the body is not in its data): the walk planner's own run-up to it.
+      const w = d.result === 'direct' && this.api.objectGlobal(guid) ? await this.api.walkTo(guid, { within: 2.5, timeoutMs: 12_000, stopWhenAttacked: false }) : null;
+      return { ok: true, message: `${who}: no nearer in ${secs} s again: walked round (${d.result}: ${d.message})${w ? `; run-up: ${w.message.split('\n')[0]}` : ''}; attacking again` };
+    }
+    this.api.stopMoving();
+    this.blocked.set(guid, this.now() + APPROACH_ASIDE_MS);
+    this.approachAside.set(guid, this.now() + APPROACH_ASIDE_MS);
+    this.sticky.release();
+    return { ok: false, message: `${who} set aside for ${APPROACH_ASIDE_MS / 1000} s: no nearer in ${secs} s after stepping aside both ways and walking round (blocked by something it cannot get past); fighting another of its kind if one can be reached` };
+  }
   /** The hand-pick count last acted on (picked / pickedSeq): a newer one moves the sticky target. */
   private seenPickSeq = 0;
   /** A hand pick not yet in the pool (out of range, no line): applied once it is, dropped when it leaves view or after PENDING_PICK_MS. */
@@ -1193,7 +1234,8 @@ export class VtMacro {
    */
   private plannedInputs: { at: number; spells: PlanSpell[]; items: PlanItem[]; weapon: string | undefined } | null = null;
 
-  plannedSpellRange(m: CombatMonster): number | null {
+  /** `settings`: the running profile's effective settings, when the engine has them (lastSettings is {} until the first decide). */
+  plannedSpellRange(m: CombatMonster, settings?: Record<string, string | number | boolean>): number | null {
     const table = this.api.spellTableData();
     const fam = this.families();
     if (!fam) return null;
@@ -1207,7 +1249,7 @@ export class VtMacro {
     const memo = this.plannedInputs;
     const pick = casterAttackSpell({
       spells: memo.spells, skills: this.skills(), items: memo.items, itemNames: [], wielded: { weapon: memo.weapon },
-      settings: this.lastSettings, families: fam.combat,
+      settings: settings ?? this.lastSettings, families: fam.combat,
       ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
       ...(table ? { spellInfo: (id: number) => table.spells.get(id) } : {}),
       ...(me ? { vitals: { health: me.health.cur, maxHealth: me.health.max } } : {}),
@@ -1536,6 +1578,30 @@ export class VtMacro {
                 this.api.stopAttacking();
                 this.lastAttack = null;
                 return { ok: false, message: `left ${name ?? `#${c.target.toString(16)}`}: no longer a target` };
+              }
+            }
+            // DreamWeave fork, auto-play (approachWatch.ts): no nearer, no blow and no health change for a while on a melee run-up.
+            // Not while the attack's own walk round something is running (AgentApi.attack): the body is walking, and the order is not broken off under it.
+            // Said when it is skipped and why, every 5 s: an order that sat for 83 s with no approach line (TrainingAcademy a2, 2026-12-17) left no sign of which rule held the watch off.
+            const watchSkip = !sticky ? 'sticky target is off' : !this.fightsMelee(stance) ? `not a melee stance (${stance})` : this.api.attackDetouring ? 'the attack\'s own walk round something is running' : null;
+            if (watchSkip && this.now() - this.approachSkipAt >= 5000) { this.approachSkipAt = this.now(); this.api.traceNote(`approach watch skipped for #${c.target.toString(16)}: ${watchSkip}`); }
+            if (sticky && this.fightsMelee(stance) && !this.api.attackDetouring) {
+              const ob = this.api.look({ radius: Math.max(range, 60), max: MONSTER_LOOK_MAX }).nearby.find((x) => x.guid === c.target);
+              if (!ob && this.now() - this.approachSkipViewAt >= 5000) { this.approachSkipViewAt = this.now(); this.api.traceNote(`approach watch skipped for #${c.target.toString(16)}: it is not among the monsters in view`); }
+              if (ob) {
+                const blowT = this.blowAt.get(c.target);
+                const at = this.api.selfGlobal();
+                const reach = this.api.meleeReachM(c.target);
+                const step = this.approach.observe({
+                  guid: c.target, dist: ob.dist, ...(ob.health !== undefined ? { health: ob.health } : {}), ...(blowT !== undefined ? { blowAt: blowT } : {}),
+                  ...(at ? { at } : {}), inReach: ob.dist <= reach, ...(ob.attackingYou ? { attackingYou: true } : {}),
+                });
+                // The stall check, for the play log (a live run reads the pressed distance against the melee reach here), every 5 s and at every stall.
+                if (step || this.now() - this.approachTraceAt >= 5000) {
+                  this.approachTraceAt = this.now();
+                  this.api.traceNote(`approach #${c.target.toString(16)}: ${ob.dist.toFixed(2)} m off vs melee reach ${reach.toFixed(2)} m (${ob.dist <= reach ? 'in reach' : 'out of reach'}), stalls ${this.approach.stalls}${ob.attackingYou ? ', it is hitting you' : ''}${step ? `; stall -> ${step}` : ''}`);
+                }
+                if (step) return this.recoverApproach(step, c.target, name ?? `#${c.target.toString(16)}`);
               }
             }
             // The monster turned back up a storey or went the long way round while the run-up chased it: let it go, said.

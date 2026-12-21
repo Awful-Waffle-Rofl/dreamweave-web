@@ -150,8 +150,14 @@ export class CharacterAnimController {
   /** Run rate multiplier from character's Run skill (default 1.0). */
   runRate: number = 1.0;
 
+  /** Why the last jump charge ended without the drive releasing it (a cancel: `lose-control-to-server`, `attack-request`, `escape`, `agent`, `dead`) or by a release (`released`), and when (the update clock, ms). */
+  lastChargeEnd: { why: string; atMs: number } | null = null;
+
   /** Whether the jump power bar is charging (read by UI). */
   get jumpCharging(): boolean { return this._jumpCharging; }
+
+  /** The frame time the charge began, ms (the clock update() runs on), or null with no charge: the frame that saw the press. */
+  get jumpChargeStartMs(): number | null { return this._jumpCharging ? this._jumpChargeStart * 1000 : null; }
 
   /** Current jump power 0–1 (read by UI for power bar fill). */
   get jumpPower(): number { return this._jumpPower; }
@@ -371,6 +377,7 @@ export class CharacterAnimController {
   markDead(): void {
     if (this.isDead) return;
     this.isDead = true;
+    if (this._jumpCharging) this.lastChargeEnd = { why: 'dead', atMs: this._clock * 1000 };
     this._jumpCharging = false;
     this._airborne = false;
   }
@@ -573,7 +580,8 @@ export class CharacterAnimController {
    * the charge, ClientUISystem::OnAction case 0x27): the charge and its
    * standing_longjump end; the release that follows jumps nothing.
    */
-  cancelJumpCharge(): void {
+  cancelJumpCharge(why = 'other'): void {
+    if (this._jumpCharging) this.lastChargeEnd = { why, atMs: this._clock * 1000 };
     this._jumpCharging = false;
     this._jumpPower = 0;
     this._standingLongJump = false;
@@ -603,6 +611,7 @@ export class CharacterAnimController {
     // CMotionInterp::jump @ 00528780: cancel_moveto first, then jump_is_allowed (a refused jump cancels too).
     this.onCancelMoveTo?.();
     const code = this.jumpIsAllowed(input);
+    this.lastChargeEnd = { why: code === JumpError.None ? 'released' : 'release-refused', atMs: this._clock * 1000 };
     this._jumpCharging = false;
     this._jumpPower = 0;
     this._standingLongJump = false;

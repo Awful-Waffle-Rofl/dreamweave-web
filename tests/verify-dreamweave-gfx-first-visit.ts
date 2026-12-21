@@ -215,7 +215,7 @@ describe('migrateFarTerrainDetail: players saved before the far-terrain row exis
     }
   });
   it('classic, low, an unknown choice, no saved choice and unreadable storage are left alone', () => {
-    for (const chosen of ['classic', 'low', 'custom', 'ultra', '', null]) {
+    for (const chosen of ['classic', 'low', 'custom', 'extreme', '', null]) {
       const s = saved(chosen, without('high'));
       expect(migrateFarTerrainDetail(s.deps), String(chosen)).toBe(false);
       expect(s.written).toEqual([]);
@@ -227,6 +227,11 @@ describe('migrateFarTerrainDetail: players saved before the far-terrain row exis
     (corrupt.deps.storage() as MemStorage).setItem(GFX_STORAGE_KEY, '{not json');
     expect(migrateFarTerrainDetail(corrupt.deps)).toBe(false);
     expect(corrupt.written).toEqual([]);
+  });
+  it('a stored choice of the withdrawn Ultra preset is left alone: the far-terrain upgrade is for Medium and High only (the settings store reads it as High; this raw migration does not)', () => {
+    const s = saved('ultra', without('high'));
+    expect(migrateFarTerrainDetail(s.deps)).toBe(false);
+    expect(s.written).toEqual([]);
   });
   it('a row the era does not offer is not written', () => {
     const s = saved('high', without('high'));

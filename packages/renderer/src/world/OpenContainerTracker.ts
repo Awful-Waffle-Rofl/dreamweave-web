@@ -54,6 +54,17 @@ export function horizontalListCellCount(itemCount: number, capacity: number, vie
  * nested container into that container's own item list instead.
  */
 
+/** What {@link OpenContainerTracker.items} calls an item whose CreateObject (and so its name) has not arrived. */
+export const UNRESOLVED_ITEM_NAME = '???';
+
+/**
+ * Whether an item's name is still the placeholder: the ViewContents message (0x196) lists guids only, and each name
+ * comes later in its own CreateObject. Servers that list before they create (AC1999) can leave it so a while.
+ */
+export function isUnresolvedItemName(name: string | null | undefined): boolean {
+  return !name || /^\?+$/.test(name);
+}
+
 export interface OpenContainerItem {
   guid: number;
   name: string;
@@ -485,7 +496,7 @@ export class OpenContainerTracker {
         : d?.packSlot ?? false;
       out.push({
         guid,
-        name: d?.name ?? '???',
+        name: d?.name ?? UNRESOLVED_ITEM_NAME,
         pluralName: d?.pluralName ?? '',
         iconDid: d?.iconDid ?? 0,
         stackSize: d?.stackSize ?? 1,

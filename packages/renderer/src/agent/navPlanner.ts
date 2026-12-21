@@ -120,7 +120,7 @@ export type PlanResult =
 const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
 /** A binary min-heap of node keys by f-score. */
-class Heap {
+export class Heap {
   private keys: number[] = [];
   private f: number[] = [];
   get size(): number { return this.keys.length; }
@@ -219,6 +219,9 @@ export class PathSearch {
   private reached(p: NavPoint): boolean {
     return Math.hypot(this.goal.x - p.x, this.goal.y - p.y) <= this.within && onGoalLevel(this.goal, p.z);
   }
+
+  /** Points expanded so far and the open set's size, for a walk's idle trace. */
+  get progress(): { expanded: number; open: number } { return { expanded: this.expanded, open: this.open.size }; }
 
   /** Whether this search may take jumps and drops. */
   get hasJumps(): boolean { return !!this.jumps; }

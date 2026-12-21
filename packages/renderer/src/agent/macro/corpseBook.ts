@@ -116,6 +116,12 @@ export function corpseBookSettings(st: Record<string, string | number | boolean 
   };
 }
 
+/**
+ * How many times a corpse whose items never got their names (AgentApi.loot answers `unnamed`) is looted before it is set aside for the blacklist time.
+ * Its own small count, not BlacklistCorpseOpenAttemptCount (30 by default): each try waits out the name cap (3 s), so 30 would cost minutes.
+ */
+export const CORPSE_UNNAMED_ATTEMPTS = 3;
+
 interface Entry {
   firstSeen: number;
   lastSeen: number;
@@ -125,6 +131,8 @@ interface Entry {
   rare?: boolean;
   descriptionTries: number;
   openTries: number;
+  /** Loots that left items behind for want of a name (CORPSE_UNNAMED_ATTEMPTS). */
+  unnamedTries?: number;
   done?: boolean;
   deniedAt?: number;
   denials?: number;
@@ -187,7 +195,7 @@ export class CorpseBook {
   descriptionTries(g: number): number { return this.entries.get(g)?.descriptionTries ?? 0; }
 
   /** Looted (or found empty): never again while it is remembered. */
-  complete(g: number, now: number): void { const e = this.entry(g, now); e.done = true; e.openTries = 0; e.blacklistedAt = undefined; }
+  complete(g: number, now: number): void { const e = this.entry(g, now); e.done = true; e.openTries = 0; e.unnamedTries = 0; e.blacklistedAt = undefined; }
   /**
    * The server refused it. `line` is what it said. "In use": skipped for 10 s; ours, the third refusal skips it for
    * the blacklist time. Loot rights ("no right", corpseRightsDenial): set aside until the server could open it to you,
@@ -222,6 +230,15 @@ export class CorpseBook {
     e.openTries++;
     if (e.openTries < s.openAttempts) return false;
     e.openTries = 0;
+    e.blacklistedAt = now;
+    return true;
+  }
+  /** A loot that left items on the corpse for want of a name. True when that was the last try and it is now skipped for the blacklist time. */
+  unnamedFailed(g: number, now: number): boolean {
+    const e = this.entry(g, now);
+    e.unnamedTries = (e.unnamedTries ?? 0) + 1;
+    if (e.unnamedTries < CORPSE_UNNAMED_ATTEMPTS) return false;
+    e.unnamedTries = 0;
     e.blacklistedAt = now;
     return true;
   }

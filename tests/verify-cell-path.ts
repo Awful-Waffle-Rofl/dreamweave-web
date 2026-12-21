@@ -4,12 +4,15 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { type CellDoor, type CellGraph, type FloorPoly, OPENING_MIN_HEIGHT_M, findRoute, findRouteViaOutside, frameToParent, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
+import { type CellDoor, type CellGraph, type FloorPoly, type Vec3, OPENING_MIN_HEIGHT_M, WALK_STEP_UP_M, cellStandPoint, climbAim, findRoute, findRouteViaOutside, frameToParent, graphIsWhole, loadCellGraph, lowDoorway, onLevel, walkableExit, yawToward } from '../tools/lib/cell-path.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 
 const v = (x: number, y: number, z = 0) => ({ x, y, z });
+/** A cold read of a dungeon landblock's cell graph from the dats can pass vitest's 60 s hook default on a loaded sim machine. */
+const COLD_DAT_LOAD_MS = 300_000;
 
 describe('frameToParent', () => {
   it('applies the rotation, then the origin', () => {
@@ -91,7 +94,7 @@ describe('onLevel', () => {
 
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the Holtburg academy (landblock 0x8602)', () => {
   let g: CellGraph;
-  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x86020000); });
+  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x86020000); }, COLD_DAT_LOAD_MS);
 
   it('reads each doorway\'s orientation: the stairwell landing 0x8602013C opens up into 0x860202C5', () => {
     const up = g.doors.get(0x8602013C)!.find((d) => d.b === 0x860202C5)!;
@@ -108,7 +111,10 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     // floors (2026-10-10) the route walks down it rather than falling (a fall costs DROP_PENALTY_M).
     const direct = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to)!;
     expect(direct.every((p) => p.drop === undefined)).toBe(true);
-    expect(direct.some((p) => p.floor && Math.hypot(p.x - 130, p.y + 130, p.z) < 0.01)).toBe(true);
+    // It goes down through 0x013B's opening at (130, -130, 0), aimed at the top of that U-stair (F1: the flat floor under the centre
+    // is 6 m down, so the centre is a point in mid-air), not at the centre.
+    expect(direct.some((p) => p.floor && Math.hypot(p.x - 125.33, p.y + 126.94, p.z - 0.01) < 0.05)).toBe(true);
+    expect(direct.some((p) => p.floor && Math.hypot(p.x - 130, p.y + 130, p.z) < 0.01)).toBe(false);
     const fallOnly = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to, [v(130, -130, 0)])!;
     expect(fallOnly.some((p) => p.floor && p.drop === 6 && Math.hypot(p.x - 130, p.y + 140, p.z) < 0.01)).toBe(true);
     const around = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to, [opening])!;
@@ -232,6 +238,24 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a
     const noBundle = { getFileData: () => null } as unknown as typeof cell;
     expect(loadCellGraph(noBundle, portal, 0xA9B40000).complete).toBe(false);
   });
+
+  it('is incomplete when the LandblockInfo has not streamed in and the cell loop ends on a gap after 0x0100 (the cells past it may be in flight)', () => {
+    const cell = openDat(DAT_PATHS.cell), portal = openDat(DAT_PATHS.portal);
+    // Info hidden, the first cells readable, the rest absent: the loop ends on a gap that is a miss, not the end.
+    const cut = { getFileData: (id: number) => ((id & 0xFFFF) === 0xFFFE || (id & 0xFFFF) > 0x0103 ? null : cell.getFileData(id)) } as unknown as typeof cell;
+    expect(loadCellGraph(cut, portal, 0xA9B40000).complete).toBe(false);
+    // The same cells with the info readable: the gap below NumCells is a miss too, so incomplete; with everything readable it is whole.
+    const cutWithInfo = { getFileData: (id: number) => ((id & 0xFFFF) > 0x0103 && (id & 0xFFFF) !== 0xFFFE ? null : cell.getFileData(id)) } as unknown as typeof cell;
+    expect(loadCellGraph(cutWithInfo, portal, 0xA9B40000).complete).toBe(false);
+    expect(loadCellGraph(cell, portal, 0xA9B40000).complete).toBe(true);
+  });
+
+  it('graphIsWhole: only a graph marked incomplete is not whole (a hand-built graph with no flag is)', () => {
+    const base = { landblock: 0, doors: new Map(), centers: new Map(), airCells: new Set<number>(), floors: new Map() } as unknown as CellGraph;
+    expect(graphIsWhole(base)).toBe(true);
+    expect(graphIsWhole({ ...base, complete: true })).toBe(true);
+    expect(graphIsWhole({ ...base, complete: false })).toBe(false);
+  });
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('Holtburg (landblock 0xA9B4): the tavern\'s tall doorways', () => {
@@ -319,6 +343,93 @@ describe('AGENT.walk-drops-jumps — floor openings: up only by a stair, down as
 
   it('never across the air from one walkway to another (a body in it falls)', () => {
     expect(findRoute(graph(false), W, v(10, 8, 6), W2, v(10, -8, 6))).toBeNull();
+  });
+});
+
+describe('a stair up into a floorless cell: the way up routes as the way down does (W8)', () => {
+  // A hall X (floor -6) beside a stair room S whose flight rises from (0, 6, -6) to a pad at z 0 (x -3..1, y -1..1: the stair
+  // top), an air cell A over S (no floor) whose opening onto the pad is at z 0, and rooms off A by wall doorways: U on the
+  // pad's west wall, F 5 m east of it. `climb` says whether S's floor rises to the opening (a stair) or stops short (a pit);
+  // `exit` is the doorway of U (x, sill height).
+  const LB = 0x56780000;
+  const X = LB | 0x100, S = LB | 0x101, A = LB | 0x102, U = LB | 0x103, F = LB | 0x104;
+  const UP = v(0, 0, 1), WALL = v(0, 1, 0);
+  const wall = (a: number, b: number, at: { x: number; y: number; z: number }, bottom: number) => ({ a, b, at, normal: WALL, height: 3, bottom });
+  const poly = (...pts: Array<[number, number, number]>): FloorPoly => ({ pts: pts.map(([x, y, z]) => v(x, y, z)), n: UP, d: 0 });
+  const opening = (a: number, b: number, climb: boolean) => ({ a, b, at: v(0, 0, 0), normal: UP, height: 0, bottom: 0, below: S, climb, landing: -6, extent: { minX: -1, maxX: 1, minY: -1, maxY: 1 } });
+  const stairwell = (climb: boolean, exit: { x: number; feet: number; y?: number } = { x: -3, feet: 0 }, withFar = false, beyond: FloorPoly[] = []): CellGraph => ({
+    landblock: LB,
+    airCells: new Set([A]),
+    floors: new Map<number, FloorPoly[]>([[U, beyond], [S, climb ? [poly([-3, -1, 0], [1, -1, 0], [1, 1, 0], [-3, 1, 0]), poly([-3, 1, 0], [1, 1, 0], [1, 6, -6], [-3, 6, -6])] : [poly([-3, 1, -6], [1, 1, -6], [1, 6, -6], [-3, 6, -6])]]]),
+    doors: new Map([
+      [X, [wall(X, S, v(0, 5, -4.5), -6)]],
+      [S, [wall(S, X, v(0, 5, -4.5), -6), opening(S, A, climb)]],
+      [A, [opening(A, S, climb), wall(A, U, v(exit.x, exit.y ?? 0, exit.feet + 1.5), exit.feet), ...(withFar ? [wall(A, F, v(6, 0, 1.5), 0)] : [])]],
+      [U, [wall(U, A, v(exit.x, exit.y ?? 0, exit.feet + 1.5), exit.feet)]],
+      ...(withFar ? [[F, [wall(F, A, v(6, 0, 1.5), 0)]] as [number, CellDoor[]]] : []),
+    ]),
+  });
+  const hall = v(0, 10, -6), upper = v(-10, 0, 0), far = v(10, 0, 0);
+
+  it('up the stair and out by the wall doorway at its top, as down it and out by the hall doorway', () => {
+    const g = stairwell(true);
+    const up = findRoute(g, X, hall, U, upper)!;
+    expect(up).not.toBeNull();
+    expect(up.some((p) => p.floor && p.x === 0 && p.y === 0 && p.z === 0)).toBe(true);
+    expect(up.some((p) => p.x === -3 && p.feet === 0)).toBe(true);
+    expect(up.some((p) => p.leap !== undefined)).toBe(false);
+    const down = findRoute(g, U, upper, X, hall)!;
+    expect(down).not.toBeNull();
+    expect(down.some((p) => p.floor && p.x === 0 && p.y === 0)).toBe(true);
+  });
+
+  it('a pit (no floor rises to the opening) is no way up, and down it is a fall onto the hall side as before', () => {
+    expect(findRoute(stairwell(false), X, hall, U, upper)).toBeNull();
+    expect(findRoute(stairwell(false), U, upper, X, hall)!.some((p) => p.drop !== undefined)).toBe(true);
+  });
+
+  it('a doorway of the air cell 5 m from the stair top at its height is across air: no route, jump or none', () => {
+    const g = stairwell(true, undefined, true);
+    expect(findRoute(g, X, hall, F, far)).toBeNull();
+    expect(findRoute(g, X, hall, F, far, [], { jumpAcross: 8 })).toBeNull();
+    // The doorway on the stair top is still the way out of the same graph.
+    expect(findRoute(g, X, hall, U, upper)).not.toBeNull();
+  });
+
+  it('a doorway on the stair top whose sill is 1.2 m above it (more than a step), or a ladder-like shaft\'s high doorway, is no way off the stair', () => {
+    expect(findRoute(stairwell(true, { x: -3, feet: 1.2 }), X, hall, U, v(-10, 0, 1.2))).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 0.4 }), X, hall, U, v(-10, 0, 0.4))).not.toBeNull();
+    // A shaft: the stair top is a small pad under the opening, the air cell 8 m tall, the doorway out of it 6 m up.
+    expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6))).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 6 }), X, hall, U, v(-10, 0, 6), [], { jumpAcross: 8 })).toBeNull();
+  });
+
+  it('a doorway beside the ramp\'s low end, 5 m down the flight from the pad, is no way off the stair top even at sill 0', () => {
+    expect(findRoute(stairwell(true, { x: -3, feet: 0, y: 5.5 }), X, hall, U, upper)).toBeNull();
+    expect(findRoute(stairwell(true, { x: -3, feet: 0, y: 1.8 }), X, hall, U, upper)).not.toBeNull();
+  });
+
+  it('a sill 0.8 m above the stair top is a step too many unless the floor beyond the doorway continues the stair', () => {
+    const sill = { x: -3, feet: 0.8 }, goal = v(-10, 0, 0.8);
+    expect(findRoute(stairwell(true, sill), X, hall, U, goal)).toBeNull();
+    // Beyond it a landing at the stair top's height, touching the doorway: the last treads are that cell's.
+    const landing = [poly([-6, -1, 0.3], [-3, -1, 0.3], [-3, 1, 0.3], [-6, 1, 0.3])];
+    expect(findRoute(stairwell(true, sill, false, landing), X, hall, U, goal)).not.toBeNull();
+    // A floor beyond it a metre up is no continuation.
+    const high = [poly([-6, -1, 1], [-3, -1, 1], [-3, 1, 1], [-6, 1, 1])];
+    expect(findRoute(stairwell(true, sill, false, high), X, hall, U, goal)).toBeNull();
+    // And never more than STAIR_SILL_RISE_M, continuation or no.
+    expect(findRoute(stairwell(true, { x: -3, feet: 1.2 }, false, landing), X, hall, U, v(-10, 0, 1.2))).toBeNull();
+  });
+
+  it('the on-foot step the exit rule allows is the walker\'s own step-up', () => {
+    expect(WALK_STEP_UP_M).toBe(DungeonCollision.STEP_UP_HEIGHT);
+  });
+
+  it('a graph with no floors for the stair room says nothing, so the leap rule stands', () => {
+    const g = stairwell(true);
+    g.floors = new Map();
+    expect(findRoute(g, X, hall, U, upper)).toBeNull();
   });
 });
 
@@ -501,5 +612,220 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('H
     // Holtburg's ground-floor doors (the blacksmith's west door, the tavern's) stay grounded.
     expect(g.doors.get(0xA9B4010B)!.find((x) => x.b === 0xFFFF)!.grounded).toBe(true);
     expect(g.doors.get(0xA9B40164)!.find((x) => x.b === 0xFFFF)!.grounded).toBe(true);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a stairwell dungeon (landblock 0x8D04): the stair up into the floorless 0x02C4 routes as the stair down does (W8)', () => {
+  let g: CellGraph;
+  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x8d040000); });
+
+  it('reads the stairwell: 0x02C4 is air over the stair room 0x013B, the opening between them climbed by its stair', () => {
+    expect(g.airCells!.has(0x8d0402c4)).toBe(true);
+    expect(g.doors.get(0x8d04013b)!.find((d) => d.b === 0x8d0402c4)).toMatchObject({ below: 0x8d04013b, climb: true });
+  });
+
+  it('routes 0x0100 -> 0x02C2 (up the stair, out by the wall doorway) as well as 0x02C2 -> 0x0100', () => {
+    const a = 0x8d0402c2, b = 0x8d040100;
+    const down = findRoute(g, a, cellStandPoint(g, a)!, b, cellStandPoint(g, b)!, [], { maxDrop: Infinity });
+    const up = findRoute(g, b, cellStandPoint(g, b)!, a, cellStandPoint(g, a)!, [], { maxDrop: Infinity });
+    expect(down).not.toBeNull();
+    expect(up).not.toBeNull();
+    expect(up!.some((p) => p.drop !== undefined || p.leap !== undefined)).toBe(false);
+  });
+});
+
+/** Whether a body stands on one of `floors` at (x, y, z): a polygon covers (x, y) and its plane there is within `tol` of z. */
+function standsOnFloor(floors: FloorPoly[], x: number, y: number, z: number, tol: number): boolean {
+  const inside = (pts: Array<{ x: number; y: number }>): boolean => {
+    let c = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const a = pts[i], b = pts[j];
+      if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) c = !c;
+    }
+    return c;
+  };
+  return floors.some((f) => inside(f.pts) && Math.abs((f.d - f.n.x * x - f.n.y * y) / f.n.z - z) <= tol);
+}
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the academy U-stair 0x8602013B: a climb is aimed at the stair top, not the opening over the flat floor (F1)', () => {
+  let g: CellGraph;
+  const stairRoom = 0x8602013b, upper = 0x860202c2;
+  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x86020000); }, COLD_DAT_LOAD_MS);
+
+  it('reads the geometry: the opening is centred at (130, -130, 0) over the flat -6 floor, with no floor at its own height under it', () => {
+    const d = g.doors.get(stairRoom)!.find((x) => x.b === 0x860202c4)!;
+    expect(d).toMatchObject({ below: stairRoom, climb: true });
+    expect(d.at).toMatchObject({ x: 130, y: -130, z: 0 });
+    expect(standsOnFloor(g.floors!.get(stairRoom)!, d.at.x, d.at.y, d.at.z, WALK_STEP_UP_M + 0.01)).toBe(false);
+  });
+
+  it('routes 0x13B -> 0x2C2 with a first point that stands on a 0x13B floor within 0.6 m of its height', () => {
+    const r = findRoute(g, stairRoom, { x: 130, y: -121, z: -6 }, upper, cellStandPoint(g, upper)!, [], { maxDrop: Infinity })!;
+    expect(r).not.toBeNull();
+    expect(r[0].floor).toBe(true);
+    expect(standsOnFloor(g.floors!.get(stairRoom)!, r[0].x, r[0].y, r[0].z, 0.6)).toBe(true);
+    // The top of the stair (x 125 to 125.7, y -128.9 to -125, z 0.01), not the flat floor's centre.
+    expect(r[0].x).toBeLessThan(127);
+    expect(r[0].z).toBeCloseTo(0, 0);
+    expect(r.some((p) => p.drop !== undefined || p.leap !== undefined)).toBe(false);
+  });
+
+  it('the way back, 0x2C2 -> 0x13B, is still routable and passes the same stair-top point', () => {
+    const down = findRoute(g, upper, cellStandPoint(g, upper)!, stairRoom, { x: 130, y: -121, z: -6 }, [], { maxDrop: Infinity })!;
+    expect(down).not.toBeNull();
+    const top = down.find((p) => p.floor && standsOnFloor(g.floors!.get(stairRoom)!, p.x, p.y, p.z, 0.6));
+    expect(top).toBeDefined();
+    expect(top!.x).toBeLessThan(127);
+    expect(down.some((p) => p.drop !== undefined)).toBe(false);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('climbAim over the real academy 0x8602: both copies of an opening give one answer (F1)', () => {
+  let g: CellGraph;
+  beforeAll(() => { g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x86020000); }, COLD_DAT_LOAD_MS);
+
+  it('every climb opening: the copy in the lower cell and the copy in the upper cell aim alike', () => {
+    const pairs = new Map<string, CellDoor[]>();
+    for (const list of g.doors.values()) for (const d of list) {
+      if (d.below === undefined || !d.climb || d.b === 0xFFFF) continue;
+      const k = `${Math.min(d.a, d.b)}:${Math.max(d.a, d.b)}`;
+      pairs.set(k, [...(pairs.get(k) ?? []), d]);
+    }
+    expect(pairs.size).toBeGreaterThan(50);
+    let differingCentres = 0, aimed = 0;
+    for (const ds of pairs.values()) {
+      expect(ds.length).toBe(2);
+      if (Math.hypot(ds[0].at.x - ds[1].at.x, ds[0].at.y - ds[1].at.y) > 0.01) differingCentres++;
+      const a = climbAim(g, ds[0]), b = climbAim(g, ds[1]);
+      expect(a).toEqual(b);
+      if (a) aimed++;
+    }
+    // Not vacuous: the two copies of many openings do have different centres (0x0152 / 0x02CC), and the U-stair 0x013B is aimed.
+    expect(differingCentres).toBeGreaterThan(20);
+    expect(aimed).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('climbAim: a floor opening a stair climbs through is aimed at where a body can stand (F1)', () => {
+  const LOW = 0x12340100, UP = 0x12340101, LB = 0x12340000;
+  // Flat square polygon at height z: normal +z, plane n . p = z.
+  const sq = (x0: number, y0: number, x1: number, y1: number, z: number): FloorPoly => ({ pts: [v(x0, y0, z), v(x1, y0, z), v(x1, y1, z), v(x0, y1, z)], n: v(0, 0, 1), d: z });
+  /** A stair room LOW whose opening is centred at (10, 10, 3) with `floors`, and the cell UP above it. */
+  const build = (floors: FloorPoly[], opts: { upFirst?: boolean; at?: Vec3; z?: number } = {}): { g: CellGraph; open: CellDoor; up: CellDoor } => {
+    const base = { a: LOW, b: UP, at: opts.at ?? v(10, 10, opts.z ?? 3), height: 0, bottom: opts.z ?? 3, below: LOW, climb: true, landing: 0, extent: { minX: 5, maxX: 15, minY: 5, maxY: 15 } };
+    const lowCopy: CellDoor = { ...base, normal: v(0, 0, -1) };
+    // The upper cell's copy of the same opening has its own outline: a different centre and a smaller extent (as in the real dats).
+    const upCopy: CellDoor = { ...base, a: UP, b: LOW, at: v(base.at.x + 2.5, base.at.y + 2.5, base.at.z), normal: v(0, 0, 1), extent: { minX: 4, maxX: 12, minY: 8, maxY: 14 } };
+    const entries: Array<[number, CellDoor[]]> = opts.upFirst ? [[UP, [upCopy]], [LOW, [lowCopy]]] : [[LOW, [lowCopy]], [UP, [upCopy]]];
+    const g: CellGraph = { landblock: LB, doors: new Map(entries), floors: new Map([[LOW, floors]]) };
+    return { g, open: lowCopy, up: upCopy };
+  };
+  // A flat floor under the centre at z 0 (x 5..11); the stair climbs along x 11..14 to a landing at z 3 over x 14..16.
+  const ramp: FloorPoly = { pts: [v(11, 5, 0), v(14, 5, 3), v(14, 15, 3), v(11, 15, 0)], n: v(-1, 0, 1), d: -11 }; // z = x - 11
+  const flat = sq(5, 5, 11, 15, 0), landing = sq(14, 5, 16, 15, 3);
+
+  it('aims at the stair top (its centre, at its height) when the floor under the opening centre is far below it', () => {
+    const { g, open } = build([flat, ramp, landing]);
+    const a = climbAim(g, open)!;
+    expect(a).not.toBeNull();
+    expect(a.z).toBeCloseTo(3);
+    expect(a.x).toBeGreaterThan(13.9);
+    expect(a.x).toBeLessThan(16.1);
+    const r = findRoute(g, LOW, v(6, 6, 0), UP, v(10, 10, 3))!;
+    const aim = r.find((p) => p.floor)!;
+    expect(aim).toMatchObject({ floor: true, z: 3 });
+    expect(aim.x).toBeGreaterThan(13.9);
+    // Seen from above, the descent starts through the same point.
+    const down = findRoute(g, UP, v(10, 10, 3), LOW, v(6, 6, 0))!;
+    expect(down.some((p) => p.floor && p.x > 13.9 && p.z === 3)).toBe(true);
+  });
+
+  it('keeps the opening centre when a floor stands there at its height', () => {
+    const { g, open } = build([sq(5, 5, 15, 15, 2.8), landing]);
+    expect(climbAim(g, open)).toBeNull();
+    const r = findRoute(g, LOW, v(6, 6, 2.8), UP, v(10, 10, 3))!;
+    expect(r[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+  });
+
+  it('keeps the opening centre when nothing is known to aim at (no floors for the room, or none rising to a top)', () => {
+    const { g, open } = build([]);
+    expect(climbAim(g, open)).toBeNull();
+    const g2 = build([flat]);
+    // The flat floor is the only floor and its top (0) is far under the opening: stairTop reads z 0, still not standable at 3.
+    expect(climbAim(g2.g, g2.open)).toBeNull();
+  });
+
+  it('does not touch an opening that is a pit (no stair climbs through it)', () => {
+    const { g, open } = build([flat, landing]);
+    open.climb = false;
+    expect(climbAim(g, open)).toBeNull();
+  });
+
+  it('gives one answer whichever copy of the opening the door map yields first (it reads the lower cell\'s copy)', () => {
+    const floors = [flat, ramp, landing];
+    const a = build(floors), b = build(floors, { upFirst: true });
+    // Both copies, in both builds, aim alike.
+    expect(climbAim(a.g, a.open)).toEqual(climbAim(a.g, a.up));
+    expect(climbAim(b.g, b.open)).toEqual(climbAim(b.g, b.up));
+    expect(climbAim(a.g, a.open)).not.toBeNull();
+    // And the routes agree point for point, up and down.
+    expect(findRoute(b.g, LOW, v(6, 6, 0), UP, v(10, 10, 3))).toEqual(findRoute(a.g, LOW, v(6, 6, 0), UP, v(10, 10, 3)));
+    expect(findRoute(b.g, UP, v(10, 10, 3), LOW, v(6, 6, 0))).toEqual(findRoute(a.g, UP, v(10, 10, 3), LOW, v(6, 6, 0)));
+  });
+
+  it('with no aim to give, the point is the lower cell\'s centre whichever copy the door map yields first', () => {
+    // The centre is standable (a floor at 2.8 under it), so there is no aim; the two copies' centres differ by (2.5, 2.5).
+    const floors = [sq(5, 5, 15, 15, 2.8), landing];
+    const a = build(floors), b = build(floors, { upFirst: true });
+    expect(climbAim(b.g, b.up)).toBeNull();
+    const ra = findRoute(a.g, LOW, v(6, 6, 2.8), UP, v(10, 10, 3))!, rb = findRoute(b.g, LOW, v(6, 6, 2.8), UP, v(10, 10, 3))!;
+    expect(ra[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+    expect(rb[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+    const da = findRoute(a.g, UP, v(10, 10, 3), LOW, v(6, 6, 2.8))!, db = findRoute(b.g, UP, v(10, 10, 3), LOW, v(6, 6, 2.8))!;
+    expect(db).toEqual(da);
+  });
+
+  it('an L-shaped top (the footprint\'s centre in the gap) aims at the nearest top polygon, never at a far platform at the same height listed first', () => {
+    const far = sq(60, 5, 64, 15, 3);
+    const a = sq(14, 5, 16, 7, 3), b = sq(14, 13, 16, 15, 3);
+    const { g, open } = build([far, flat, ramp, a, b]);
+    const aim = climbAim(g, open)!;
+    expect(aim).not.toBeNull();
+    expect(aim.z).toBeCloseTo(3);
+    expect(aim.x).toBeGreaterThanOrEqual(14);
+    expect(aim.x).toBeLessThanOrEqual(16);
+    expect(aim.y).toBeGreaterThanOrEqual(4);
+    expect(aim.y).toBeLessThanOrEqual(16);
+    const r = findRoute(g, LOW, v(6, 6, 0), UP, v(10, 10, 3))!;
+    expect(r[0].x).toBeLessThan(17);
+  });
+
+  it('picks the top polygon nearest the opening centre when the footprint\'s centre is in a gap, wherever it is listed', () => {
+    // Two top pieces with a gap between: the far-in-y one listed first, the nearer one second. The bounds centre (15, 8.5) is in the gap.
+    const p1 = sq(14, 5, 16, 6, 3), p2 = sq(14, 10.5, 16, 12, 3);
+    const aim = climbAim(build([flat, ramp, p1, p2]).g, build([flat, ramp, p1, p2]).open)!;
+    expect(aim).not.toBeNull();
+    expect(aim.y).toBeCloseTo(11.25);
+    expect(aim.x).toBeCloseTo(15);
+  });
+
+  it('keeps the centre when the only top lies more than a metre outside the opening\'s footprint', () => {
+    // A landing reaching from just inside the near zone out to x 40: its bounds centre (27, 10) and its centroid are both 12 m off.
+    const { g, open } = build([flat, ramp, sq(15.5, 5, 40, 15, 3)]);
+    expect(climbAim(g, open)).toBeNull();
+    const r = findRoute(g, LOW, v(6, 6, 0), UP, v(10, 10, 3))!;
+    expect(r[0]).toMatchObject({ x: 10, y: 10, z: 3, floor: true });
+  });
+
+  it('keeps the centre when the top is more than a step below the opening, and when it is a climb\'s reach above it', () => {
+    // Opening at 3; the stair tops out at 2 (1 m under it): a drop up to the hole, not a stair to it.
+    const low2: FloorPoly = { pts: [v(11, 5, 0), v(14, 5, 2), v(14, 15, 2), v(11, 15, 0)], n: v(-2 / 3, 0, 1), d: -22 / 3 };
+    expect(climbAim(build([flat, low2, sq(14, 5, 16, 15, 2)]).g, build([flat, low2, sq(14, 5, 16, 15, 2)]).open)).toBeNull();
+    // Opening at 1; a landing at 3 (2 m above it, past a climb's reach) is a floor of a tall room, no top of this stair.
+    const tall = build([flat, ramp, landing], { z: 1 });
+    expect(climbAim(tall.g, tall.open)).toBeNull();
+    // A top 0.4 m above the opening is still a step up from the hole's side: aimed.
+    const near = build([flat, ramp, landing], { z: 2.6 });
+    expect(climbAim(near.g, near.open)).not.toBeNull();
   });
 });

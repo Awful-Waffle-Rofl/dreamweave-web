@@ -56,7 +56,7 @@ async function make() {
   const feed = (payload: Uint8Array) => session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: NAV_ROUTE, payload } });
   let now = 0;
   const directions = new QuestDirections({
-    nav: () => session.store.state, start: () => session.feed.startNav(0), stop: () => { session.feed.stopNav(); }, now: () => now,
+    nav: () => session.store.state, start: () => session.feed.startNav(0), stop: () => { session.feed.stopNav(); }, now: () => now, tripRunning: () => false,
   });
   const nav = { state: () => session.store.state, version: () => session.store.version };
   const panel = new QuestsPinsPanel(doc, doc.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI }), nav, directions }));
@@ -368,7 +368,7 @@ describe('Quests window: sub-steps belong to a live Directions request', () => {
   it('a Start that did not go out leaves the button off (no pressed state to wait out)', async () => {
     const win = await loadDomWindow();
     const calls: string[] = [];
-    const directions = new QuestDirections({ nav: () => ({ kind: 'none' }), start: () => { calls.push('start'); return false; }, stop: () => { calls.push('stop'); }, now: () => 0 });
+    const directions = new QuestDirections({ nav: () => ({ kind: 'none' }), start: () => { calls.push('start'); return false; }, stop: () => { calls.push('stop'); }, now: () => 0, tripRunning: () => false });
     const panel = new QuestsPinsPanel(win.document, win.document.body, qpDeps({ loadUi: () => ({ ...DEFAULT_QP_UI }), nav: { state: () => ({ kind: 'none' }), version: () => 0 }, directions }));
     panel.update(1, 1, 1, () => input());
     click(win.document.getElementById(QUESTS_PINS_ROOT_ID)!.querySelector('.dwqp-dir'));

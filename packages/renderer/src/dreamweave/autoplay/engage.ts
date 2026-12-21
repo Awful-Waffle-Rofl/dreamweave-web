@@ -44,8 +44,8 @@ export function engageRange(style: FightStyle, weaponMaxRangeM: number | null): 
 }
 
 export interface EngageFilterDeps {
-  /** The straight bolt line to `guid` (null: the client cannot say). */
-  lineOfFire(guid: number): { blockedAt: number | null } | null;
+  /** The straight bolt line to `guid` (null: the client cannot say). `blocker`: what the line hits first (an object's name, 'a wall', 'the floor or ground'), when known. */
+  lineOfFire(guid: number): { blockedAt: number | null; blocker?: string } | null;
   /** The creature's PetOwner (0: none). */
   petOwner(guid: number): number;
   now(): number;
@@ -78,7 +78,7 @@ export function createEngageFilter(deps: EngageFilterDeps): EngageFilter {
       const pet = deps.petOwner(o.guid) !== 0;
       const why = pet ? 'another player\'s pet'
         : line === null ? 'no line of fire known'
-          : line.blockedAt !== null ? `no line of fire (blocked ${line.blockedAt.toFixed(0)} m along it)` : null;
+          : line.blockedAt !== null ? `no line of fire (blocked ${line.blockedAt.toFixed(0)} m along it${line.blocker ? ` by ${line.blocker}` : ''})` : null;
       hit = { at: t, open: why === null, why };
       cache.set(o.guid, hit);
     }

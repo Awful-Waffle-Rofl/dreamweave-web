@@ -15,11 +15,13 @@ import { ProgramSet } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
-import { fadeProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
+import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
+export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
@@ -36,7 +38,11 @@ import { Particles } from './particles/Particles.js';
 import { HorizonRing } from './world/HorizonRing.js';
 import { MarkerPass } from './world/Markers.js';
 import { ContactShadowPass, type ContactShadowInput } from './world/ContactShadows.js';
+import { GrassField } from './grass/GrassField.js';
+import { GrassPass } from './grass/GrassPass.js';
+import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassInput, type GrassStats } from './grass/contract.js';
 import { PostChain } from './post/PostChain.js';
+import { GPU_PASS, GpuPassTimer, type GpuPassRecord } from './gl/GpuPassTimer.js';
 import { createGradeStage } from './post/GradeStage.js';
 import { createGodRaysStage } from './post/GodRaysStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
@@ -66,6 +72,7 @@ export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HD
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
 export * from './gl/GlStateCache.js';
+export * from './gl/GpuPassTimer.js';
 export * from './gl/MeshArena.js';
 export * from './gl/TextureArrays.js';
 export * from './gl/DataTextures.js';
@@ -112,6 +119,9 @@ export {
 export { SkyCloudDetail } from './sky/SkyCloudDetail.js';
 export * from './world/Markers.js';
 export * from './world/ContactShadows.js';
+export * from './grass/contract.js';
+export { GrassPass, grassLattice, GRASS_MIN_DENSITY, GRASS_MIN_RADIUS_M, type GrassDeps, type GrassLattice } from './grass/GrassPass.js';
+export { GRASS_VERTS_PER_BLADE, GRASS_MAX_INSTANCES, grassTerrainHeight } from './shaders/grass.js';
 export { HorizonRing, IDLE_FREE_FRAMES, RING_POLY_OFFSET_FACTOR, RING_POLY_OFFSET_UNITS, type HorizonRingStats } from './world/HorizonRing.js';
 export { ParticleEmitter, newParentFrame, PARENT_GONE, PARENT_POSED, PARENT_WAIT, type ParentFrame, type ParentReader, type ParentState } from './particles/ParticleEmitter.js';
 export * from './world/CellBake.js';
@@ -203,6 +213,12 @@ export interface FrameInput {
    */
   contactShadows?: ContactShadowInput | null;
   /**
+   * Passive grass (Enhanced PoC, grass/contract.ts): short wind-swayed blades on grassy terrain near the camera, one instanced draw after the opaque world. Absent or null: no grass this frame, and nothing is
+   * created (no field, no program compile, no buffer, no GL call); a frame that stops asking releases all of it. The first frame that asks compiles the `grass` program in a ProgramSet of its own and draws
+   * nothing until it has linked; a link failure turns the grass off for good (one console.warn) and the renderer stays healthy. The host sets it from the `grass` effect.
+   */
+  grass?: GrassInput | null;
+  /**
    * The hemisphere ambient tint (docs/acgl2-dropped-enhanced.md section 4): the render ambient is tinted by the world-up component of each surface normal, cool sky colour above, warm
    * ground colour below (`hemiTint`, shaders/common.ts), on the landscape, objects and the env cells (not the horizon ring, which the old step never tinted). true: on (Frame.look.x = 1). false or omitted: off, and every program computes
    * exactly what it did before. A sealed interior (cell frame mode 2) is off whatever this says. The host sets it from the `hemi` effect.
@@ -268,10 +284,18 @@ export interface FrameInput {
   /**
    * Environment Texture Detail as retail's texture scale (Render::UpdateFromPreferences @ 0054d850 -> ImgTex::CreateD3DTexture @ 0053edb0 allocates every
    * object / building / env-cell texture at `size >> scale`, floored at min_tex_size): a power-of-two shift, 0 = full size (the default). Applied as the base mip
-   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. Very High's highres
-   * level (the HiFi dat) is not read by acgl2: the host sends 0 there, as it does for High.
+   * level of the model and surface texture arrays (never the terrain's: its detail is `landscapeTexScale`), live, with no upload. The host sends 0 for High and for Very High
+   * (the highres level is drawn at its own full size, retail's scale 0); Very High's own switch is `environmentHighRes`.
    */
   environmentTextureShift?: number;
+  /**
+   * Environment Texture Detail "Very High" (retail's DropUnwantedLevels keeps the HiFi dat's level 0): the mounted client_highres.dat while Very High is chosen AND the HiFi dat is
+   * mounted (`TextureSamplerPrefs.usesHighResLevel('environment')`), else null or omitted. A textured object, building, env-cell or sky surface whose SurfaceTexture lists more than one level
+   * then draws level 0 (read from client_highres.dat, or from the portal dat for the ~500 two-level textures that keep it there) instead of the portal level; a texture with no such level, and
+   * the terrain (its SurfaceTextures list one level), draw as before. A level-0 file that has not streamed in yet draws the portal level and is upgraded in place when it lands. A change
+   * re-levels the loaded surfaces a few per frame. Null (every other graphics level, and Classic) reads and uploads nothing extra: the check is one reference compare per frame.
+   */
+  environmentHighRes?: import('@ac/dat-parser/DatDatabase.js').DatDatabase | null;
   /**
    * The Distant Terrain Detail row (the DreamWeave tier rows): which far-terrain LOD scheme the landscape blocks are meshed with. 'retail' (the default) is
    * retail's bands; 'medium' and 'high' draw the finer ones (world-geom farLod.ts). A change re-plans every block's level (nothing is rebuilt that is cached).
@@ -504,6 +528,11 @@ export class Acgl2 {
    * Always present; it allocates nothing and issues no GL call until a stage is enabled. Register stages with `post.register`.
    */
   readonly post: PostChain;
+  /**
+   * The per-pass GPU timer (U0b): TIME_ELAPSED queries around the shadow pass, the sky passes, opaque, alpha, the markers and every post-chain pass. OFF by default and then issues no GL call at all;
+   * a perf tool turns it on with `gpuTimer.setEnabled(true)` and reads `gpuPassMs()` / `gpuTimer.drain`. See gl/GpuPassTimer.ts.
+   */
+  readonly gpuTimer: GpuPassTimer;
   /** The sky gradient sphere (M6): DreamWeave's layer under the sky objects, handed over by the host and drawn first by `drawSky(t, 0)` while `skyGradient.active`. Null until the programs are built. */
   readonly skyGradient: SkyGradient | null = null;
   /** The sky's weather-carrier particle layers (A4.5b), [before the world, after it]: started with `startSkyParticle`, laid out in `beginFrame`, drawn by `drawSky`. Null until `attachDats`. */
@@ -516,7 +545,9 @@ export class Acgl2 {
   private foliageWanted = false;
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
-  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries made. */
+  /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
+  private sampleProbes = 0;
+  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
   readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
   private programFailure: string | null = null;
@@ -572,6 +603,15 @@ export class Acgl2 {
   readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
   /** Milliseconds the vivid inline twins took from start to linked (W1, vividGrade; 0 until they have): measured once for the PR, read by tools/w1-grade-shots.ts. */
   vividLinkMs = 0;
+  // ---- Enhanced passive grass (PoC): created when a frame first asks for it, released when a frame stops asking. Its program has a ProgramSet of its own (a link failure costs the grass, not the world).
+  private grassProgs: ProgramSet | null = null;
+  private grassField: GrassFieldApi | null = null;
+  private grassPass: GrassPass | null = null;
+  private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
+  /** The grass programs the current set was (or is being) compiled with, as a `GRASS_PROGRAM_BITS` mask: what frames asked for so far, never more. */
+  private grassCompiled = 0;
+  private grassFailure: string | null = null;
+  private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   private waterFailure: string | null = null;
   private waterWarned = false;
@@ -592,7 +632,9 @@ export class Acgl2 {
     this.initOpts = init;
     const gl = init.gl;
     this.gl = gl;
+    this.gpuTimer = new GpuPassTimer(gl);
     this.post = new PostChain(gl);
+    this.post.timer = this.gpuTimer;
     this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.post.register(createGodRaysStage(() => this.post.godRays)); // W4: the god rays, on while the host's `post.godRays.strength` is above 0
     this.caps = readCapabilities(gl);
@@ -705,15 +747,15 @@ export class Acgl2 {
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
   /**
-   * The live program sets, in a fixed five-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed six-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
@@ -924,6 +966,12 @@ export class Acgl2 {
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
   drawShadowCasters(size: number, map: ArrayLike<number>): number {
+    const t = this.gpuTimer;
+    t.begin(GPU_PASS.shadow);
+    try { return this.drawShadowCastersBody(size, map); } finally { t.end(); }
+  }
+
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
@@ -1070,6 +1118,7 @@ export class Acgl2 {
     this.sky?.dispose();
     this.offArrival?.();
     this.stopPoll?.();
+    this.detailList = null; this.detailWait = false; this.detailHi = false;
     const lib = new ModelLib({ portal: dats.portal, highRes: dats.highRes ?? null }, this.arena, this.textures, this.surfaces);
     mutable.lib = lib;
     this.world.store = lib;
@@ -1122,6 +1171,7 @@ export class Acgl2 {
     // An unusable core or a lost context: nothing to rebuild into. A skipped signal costs nothing, because the slow poll asks again (it is gated on residency, not on the signal).
     if (!this.healthState.ok || this.gl.isContextLost?.()) return;
     this.lib?.retryOnArrival(poll);
+    if (this.detailWait && this.lib && this.detailList !== null) this.loadDetail(this.detailList, this.lib);
     this.loader?.retryOnArrival(poll);
   }
   private terrainArrays: { terr: TextureArrays; alpha: TextureArrays } | null = null;
@@ -1134,14 +1184,28 @@ export class Acgl2 {
   private loadDetail(list: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }>, lib: ModelLib): void {
     const detail = this.detail;
     if (!detail) return;
+    this.detailList = list;
+    let waiting = false;
     for (const [kind, index] of [['building', 1], ['environment', 2]] as const) {
       const t = list[index]?.terrainTex;
       const gid = t ? t.detailTexGID >>> 0 : 0;
       if (!t || gid === 0 || gid === 0xffffffff) { detail.set(kind, null, null); continue; }
-      let img: ReturnType<ModelLib['decoder']['getRGBA']> | null = null;
-      try { img = lib.decoder.getRGBA(gid); } catch { img = null; }
-      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0 }, img);
+      // Very High draws the detail surface's highres level too (fdf0e334's DetailTexturing.textureForSurface: the detail surfaces are RenderTextures like any other).
+      const d = lib.detailImage(gid);
+      if (d.wait) waiting = true;
+      detail.set(kind, { gid, tiling: t.detailTexTiling >>> 0, ...(d.hi ? { level: 'hires' as const } : {}) }, d.img);
     }
+    this.detailWait = waiting;
+    this.detailHi = lib.highRes;
+  }
+
+  /** The region's detail list, and the level it was last loaded at (`loadDetail`); `detailWait`: a highres leaf was on its way, so the portal image stands in until `retryAfterArrival`. */
+  private detailList: ReadonlyArray<{ terrainTex: { detailTexGID: number; detailTexTiling: number } }> | null = null;
+  private detailHi = false;
+  private detailWait = false;
+  /** Reload the detail images when Very High switched (a compare per frame). */
+  private stepDetail(lib: ModelLib): void {
+    if (this.detailList !== null && lib.highRes !== this.detailHi) this.loadDetail(this.detailList, lib);
   }
 
   // ------------------------------------------------------------------------------------------------ cell lighting (M2, A2.5)
@@ -1650,6 +1714,7 @@ export class Acgl2 {
   beginFrame(f: FrameInput): void {
     const w = this.world;
     if (!this.healthState.ok || !w || !this.ubos) throw new Error(NOT_READY);
+    this.gpuTimer.beginFrame(); // the per-pass GPU timer's frame (a no-op, no GL call, while it is off)
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
@@ -1664,6 +1729,7 @@ export class Acgl2 {
     this.setAnisotropy(f.anisotropy ?? 1);
     this.setMipFilter(f.mipFilter ?? 'linear');
     this.textures?.setBaseShift(f.environmentTextureShift ?? 0);
+    if (this.lib) { this.lib.setHighRes(f.environmentHighRes ?? null); this.lib.stepLevel(); this.appearance?.refreshLevels(); this.stepDetail(this.lib); } // Very High's highres level: a compare per frame, a few bindings re-levelled after a switch
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
@@ -1676,6 +1742,10 @@ export class Acgl2 {
     this.frameCamera[0] = f.cameraPos[0]; this.frameCamera[1] = f.cameraPos[1]; this.frameCamera[2] = f.cameraPos[2];
     this.cameraKnown = true;
     this.waterFrame(f);
+    // The water land programs draw the terrain while the water is on: they are receivers of the sun shadow like `land` (a set still compiling, failed or released has none).
+    // Only while the water is in use: a High to Classic switch releases the field (`waterRelease`) but keeps the level 1 program linked, and an unused program must cost the receiver writes nothing.
+    const waterInUse = this.waterSys !== null && this.waterProgState === 'ready';
+    this.shadowPass?.setWaterPrograms(waterInUse ? this.waterProgs : null, waterInUse && this.water2State === 'ready' ? this.water2Progs : null);
     this.prepareCells(f);
     // V4: a frame asks for the detail fade only once its program variants are linked (the first such frame compiles them and is drawn without the fade); a coded record never meets a plain program.
     const fadeWanted = f.detailFade === true;
@@ -1692,6 +1762,7 @@ export class Acgl2 {
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
+    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1732,6 +1803,85 @@ export class Acgl2 {
     w.hazeStrength = k;
     if (k > 0 || this.hazeRingOn) { this.horizon?.setHaze(this.hazeCube, k, false); this.hazeRingOn = k > 0; }
   }
+
+  /**
+   * Enhanced passive grass, per frame: follow `f.grass`. Off (omitted or null, or the program failed to link): release everything and return. On: compile the `grass` program in its own set on the first
+   * frame (that frame draws no grass), and once it has linked make the field and the pass and stage the frame's lattice (the field repacks only when the camera's cell or the world's terrain changed).
+   * Nothing here may throw: a failure turns the grass off for good.
+   */
+  private grassFrame(f: FrameInput, w: World): void {
+    const gi = f.grass;
+    if (!gi || this.grassProgState === 'failed' || !this.programs || !this.programsDone || !this.healthState.ok) {
+      if (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassRelease();
+      return;
+    }
+    try {
+      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
+      // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
+      const need = grassProgramMask(gi);
+      if (this.grassProgState !== 'none' && (need & ~this.grassCompiled) !== 0) {
+        const union = this.grassCompiled | need;
+        this.grassRelease(); if (this.grassIsFailed()) return;
+        this.grassCompiled = union;
+      }
+      if (this.grassProgState === 'none') {
+        this.grassCompiled |= need;
+        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassProgState = 'compiling';
+      } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
+        const fail = this.finishSet(this.grassProgs);
+        if (fail) { this.grassFail(fail); return; }
+        this.grassProgState = 'ready';
+      }
+      if (this.grassProgState !== 'ready') return;
+      if (this.grassPass === null) this.grassPass = this.makeGrassPass();
+      // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
+    } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
+  }
+
+  /**
+   * The pass over the compiled programs. Its own method on purpose: the two arrow functions below capture `this`, and a function containing a closure allocates its context on EVERY call, even when the closure
+   * is not created (measured 40 B per frame when this lived inside `grassFrame`).
+   */
+  private makeGrassPass(): GrassPass {
+    const field = this.grassField ??= new GrassField();
+    return new GrassPass({
+      gl: this.gl, cache: this.cache, executor: this.executor, field,
+      program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
+      bindFrame: () => { this.ubos?.bind(); },
+    });
+  }
+
+  /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */
+  private grassFail(why: string): void {
+    this.grassFailure = why;
+    if (!this.grassWarned) { this.grassWarned = true; console.warn('[acgl2] grass disabled:', why); }
+    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassField = null; }
+    this.grassProgState = 'failed';
+  }
+
+  /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
+  private grassRelease(): void {
+    const pass = this.grassPass, progs = this.grassProgs;
+    this.grassPass = null; this.grassProgs = null; this.grassField = null;
+    this.grassCompiled = 0;
+    if (this.grassProgState !== 'failed') this.grassProgState = 'none';
+    pass?.dispose();
+    progs?.dispose();
+  }
+
+  /** The grass program failed for good (a method, so a narrowed `grassProgState` does not hide a change `grassRelease` made). */
+  private grassIsFailed(): boolean { return this.grassProgState === 'failed'; }
+
+  /** Whether the grass pass has a lattice staged for this frame's draw (the program linked and the frame asked). */
+  get grassDrawing(): boolean { return this.grassPass !== null && this.grassPass.stats.instances > 0; }
+  /** The grass pass's counters (instances submitted, draw calls, window rebuilds), or null while no frame asks for grass. */
+  get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
+  /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
+  get grassProgramNames(): string[] { return this.grassProgs ? grassProgramsOfMask(this.grassCompiled) : []; }
+  /** Why the grass program was refused (a link failure) or the grass threw, or null. */
+  get grassProgramFailure(): string | null { return this.grassFailure; }
 
   /**
    * Enhanced water, per frame: follow `f.water`. Off (omitted, level 0, or the program failed to link): release everything. On: make the field and the program on the first frame, drain
@@ -1873,7 +2023,7 @@ export class Acgl2 {
     const p = this.sampleProbe;
     if (p !== null && p.fb === t.framebuffer && p.w === t.width && p.h === t.height) return p.n;
     const n = Number(this.gl.getParameter(this.gl.SAMPLES)) || 0;
-    this.foliage.probes++;
+    this.sampleProbes++;
     this.sampleProbe = { fb: t.framebuffer, w: t.width, h: t.height, n };
     return n;
   }
@@ -1883,7 +2033,9 @@ export class Acgl2 {
    * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
    */
   private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
+    const asked = this.sampleProbes;
     const n = this.targetSamples(t);
+    if (this.sampleProbes !== asked) this.foliage.probes++; // only the probes THIS path caused: grass asks too (`gp.wantsSamples`) and must not move the foliage counter
     this.foliage.lastSamples = n;
     if (n < 2) { this.foliage.noSamples++; return std; }
     let c = this.a2cTable;
@@ -2028,6 +2180,12 @@ export class Acgl2 {
    * with a `FrameInput.sky`; a pass with nothing to draw costs nothing. Depth test and write are off: the sky never reads or writes depth.
    */
   drawSky(t: DrawTarget, pass: 0 | 1): number {
+    const gt = this.gpuTimer;
+    gt.begin(pass === 0 ? GPU_PASS.sky0 : GPU_PASS.sky1);
+    try { return this.drawSkyBody(t, pass); } finally { gt.end(); }
+  }
+
+  private drawSkyBody(t: DrawTarget, pass: 0 | 1): number {
     const sky = this.sky;
     if (!this.frameBegun) return 0;
     // Retail draws the sky only from the landscape draw: `GameSky::Draw @ 00506ff0` has one caller, `LScape::draw @ 00506330` (pass 0 before the blocks, pass 1 after them),
@@ -2092,22 +2250,115 @@ export class Acgl2 {
     return layer.start(emitterInfo, { matrix }, -1, offset, { inLandCell: false });
   }
 
+  // ---------------------------------------------------------------------------------------------------- the hidden-doorway rule
+  /** The rule's GPU half (`draw/DoorwayQueries.ts`); null until the host builds it with `enableDoorwayQueries`. */
+  doorwayQueries: DoorwayQueries | null = null;
+  private doorProbe: { mark: ExecPipeline; probe: ExecPipeline } | null = null;
+  private readonly probeCtx: ExecContext = { vao: null, pipelines: [], bucketTexture: () => null };
+
+  /**
+   * Build the rule's query manager for this context (call once, after construction): `forced` = a page that forces the rule on whatever the read-cost probe says. Where reading a query is dear (Firefox)
+   * the manager is built without the context and nothing is ever hidden. Returns whether the manager issues queries.
+   */
+  enableDoorwayQueries(forced = false): boolean {
+    this.doorwayQueries?.dispose();
+    this.doorwayQueries = chooseDoorwayQueries(this.gl as unknown as QueryGL & object, forced);
+    return this.doorwayQueries.usesGl;
+  }
+
+  /** Switch the rule on or off (off drops every verdict at once, and the world files no probes). */
+  setDoorwayQueriesOn(on: boolean): void {
+    const dq = this.doorwayQueries;
+    if (!dq) return;
+    dq.setEnabled(on);
+    if (!on && this.world) this.world.doorwayProbes = null;
+  }
+
+  /**
+   * The host calls this once per frame BEFORE its gate rule (applySurfaceCellVisibility), with the camera pose (position, unit view direction): it reads the answers that finished and
+   * advances the verdicts. The world then judges and files this frame's doorway probes against them.
+   */
+  beginDoorwayQueries(cam: ArrayLike<number>): void {
+    const dq = this.doorwayQueries;
+    if (!dq) return;
+    dq.beginFrame(cam);
+    if (this.world) this.world.doorwayProbes = dq.active ? dq : null;
+  }
+
+  /** The camera view changed shape (a canvas size or pixel-ratio change): every verdict is forgotten and the answers in flight are dropped. */
+  resetDoorwayQueries(): void { this.doorwayQueries?.book.reset(); }
+
+  /** DRY mode (`DoorwayQueries.dry`): the queries run and the verdicts are kept, but nothing is closed or skipped. */
+  setDoorwayQueriesDry(on: boolean): void { if (this.doorwayQueries) this.doorwayQueries.dry = on; }
+
+  /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
+  doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
+
+  /**
+   * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
+   * The state the probe leaves (colour mask, depth mask and func) is put back to the opaque list's defaults.
+   */
+  private runDoorwayProbes(w: World): void {
+    const dq = this.doorwayQueries;
+    if (dq === null || w.doorwayProbes === null || !dq.active || w.probeCount === 0 || !this.arena) return;
+    if (this.gl.isEnabled(0x8c89)) return; // RASTERIZER_DISCARD (the host's gpuProbe 'discard' arm): a probe would count zero samples and hide every doorway
+    const std = this.standardPipelines();
+    if (!std) return;
+    const mark = std[PIPE_PUNCH_MARK];
+    if (this.doorProbe === null || this.doorProbe.mark !== mark) { this.doorProbe = { mark, probe: doorProbeFrom(mark) }; this.probeCtx.pipelines = [this.doorProbe.probe]; }
+    const ctx = this.probeCtx;
+    ctx.vao = this.arena.vertexArray;
+    this.executor.partClip = null;
+    w.sortProbes();
+    const keys = w.probeKeys, n = w.probeCount;
+    try {
+      let i = 0;
+      while (i < n) {
+        let j = i + 1;
+        while (j < n && keys[j] === keys[i]) j++;
+        const opened = dq.begin(keys[i]);
+        try { this.executor.execute(w.probeRecs, j, ctx, i); } finally { if (opened) dq.end(); }
+        i = j;
+      }
+    } finally {
+      const c = this.cache;
+      c.colorMask(true, true, true, true); c.depthMask(true); c.depthFunc(this.gl.LESS);
+    }
+  }
+
   /** Terrain, the portal punch, then opaque and clip (alpha-tested) surfaces. The host clears the target first. */
   drawOpaque(t: DrawTarget): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.opaque);
+    try { this.drawOpaqueBody(t); } finally { gt.end(); }
+  }
+
+  private drawOpaqueBody(t: DrawTarget): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The indoor view with a landscape backdrop: the landscape, a depth-only clear, then the cells (PView::DrawCells). Only with records on both sides.
     const split = w.cellFrameActive && w.cellFrameMode === 1 && w.landscapeDraws && w.opaqueSplit > 0 && w.opaqueSplit < w.opaqueCount ? w.opaqueSplit : -1;
     this.runWorldList(w.opaqueList, w.opaqueCount, t, split);
+    if (split < 0) this.runDoorwayProbes(w);
     if (split < 0) { // with a split, runWorldList drew the particles (land-cell emitters before the depth clear, env-cell ones after the cells) and the ring (before the clear, with the landscape)
       this.particles?.draw(0);
       this.horizon?.draw(this.frameCamera); // the horizon ring (M6): after the terrain, with a polygon offset, so the terrain wins where they meet; draws nothing unless the host set `active`
     }
+    // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
+    // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
+    const gp = this.grassPass;
+    if (gp !== null) { if (split < 0) gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); else gp.idle(); }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
   /** The alpha list, back to front. Call after everything opaque (including the host's own passes). */
   drawAlpha(t: DrawTarget, deferMarkers = false): void {
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.alpha);
+    try { this.drawAlphaBody(t, deferMarkers); } finally { gt.end(); }
+  }
+
+  private drawAlphaBody(t: DrawTarget, deferMarkers: boolean): void {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
@@ -2122,9 +2373,20 @@ export class Acgl2 {
   drawMarkers(t: DrawTarget): void {
     const m = this.markers;
     if (!m) return;
-    if (m.active) this.bindTarget(t);
-    m.draw(this.frameCamera);
+    const gt = this.gpuTimer;
+    gt.begin(GPU_PASS.markers);
+    try {
+      if (m.active) this.bindTarget(t);
+      m.draw(this.frameCamera);
+    } finally { gt.end(); }
   }
+
+  /** The host's frame start, before its clear (U0b): opens the per-pass GPU timer's frame, so a whole-frame reference query can span the clear too. A no-op while the timer is off. Pair with `gpuFrameEnd`. */
+  gpuFrameBegin(): void { this.gpuTimer.frameBegin(); }
+  /** The host's frame end (in a finally): ends the whole-frame query, closes the frame. A no-op while the timer is off. */
+  gpuFrameEnd(): void { this.gpuTimer.frameEnd(); }
+  /** The newest completed per-pass GPU record (ms per pass, read a few frames late), or null while the timer is off or nothing has landed. */
+  gpuPassMs(): GpuPassRecord | null { return this.gpuTimer.latest(); }
 
   /** Whether the marker pass will draw this frame (the host asks before it decides to keep the scene depth for the post composite). */
   markersActive(): boolean { return this.markers?.active === true; }
@@ -2140,6 +2402,7 @@ export class Acgl2 {
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
     this.vividFailure = null; this.vividActive = false; this.gradeVivid = false; this.vividLinkMs = 0; // the new context has no vivid twins: the next poll recompiles them beside the plain ones, the plain twins grading meanwhile
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
@@ -2162,7 +2425,10 @@ export class Acgl2 {
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
+    this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
+    this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
+    this.gpuTimer.restore();
     this.skyGradient?.contextLost();
     this.sky?.contextLost();
     for (const p of this.skyProbes) p.contextLost();
@@ -2236,7 +2502,9 @@ export class Acgl2 {
     this.horizon?.dispose();
     this.markers?.dispose();
     this.contactShadows?.dispose();
+    try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
+    this.gpuTimer.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
     this.textures?.dispose();

@@ -122,4 +122,21 @@ describe('ThreadZoneFeed', () => {
     expect(f.isSubscribed).toBe(false);
     expect(logs).toHaveLength(1);
   });
+
+  it('resubscribe: sends again on a live subscription; a send that throws leaves the earlier subscription (its answers still count)', () => {
+    let fail = false;
+    const sent: Uint8Array[] = [];
+    const f = new ThreadZoneFeed({ send: (b) => { if (fail) throw new Error('closed'); sent.push(b); }, log: () => {} });
+    expect(f.subscribeOnce()).toBe(true);
+    expect(f.resubscribe()).toBe(true);
+    expect(sent).toHaveLength(2);
+    expect(f.isSubscribed).toBe(true);
+    fail = true;
+    expect(f.resubscribe()).toBe(false);
+    expect(f.isSubscribed).toBe(true);
+    // never subscribed + a failing send stays unsubscribed
+    const g = new ThreadZoneFeed({ send: () => { throw new Error('closed'); }, log: () => {} });
+    expect(g.resubscribe()).toBe(false);
+    expect(g.isSubscribed).toBe(false);
+  });
 });

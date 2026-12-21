@@ -29,6 +29,7 @@
 
 import { calcJustification } from './UIElementTextLayout.js';
 import { wheelScrollPixels } from './wheelScroll.js';
+import { textCanvasCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 
 /** The font metrics + rasteriser the field needs (ACFontRenderer satisfies it). */
 export interface DatEditFont {
@@ -250,7 +251,8 @@ export function attachDatEditField(
       canvas = text ? font.renderTextToCanvas(text, opts.color, 1, opts.outlineColor) : null;
       if (canvas) {
         const pad = opts.outlineColor ? font.outlinePadding : { x: 0, y: 0 };
-        Object.assign(canvas.style, { position: 'absolute', left: `${-pad.x}px`, top: `${-pad.y}px`, display: 'block' });
+        const cssSize = textCanvasCssSize(canvas);
+        Object.assign(canvas.style, { position: 'absolute', left: `${-pad.x}px`, top: `${-pad.y}px`, display: 'block', width: `${cssSize.width}px`, height: `${cssSize.height}px` });
         strip.insertBefore(canvas, selection);
       }
     }
@@ -626,8 +628,10 @@ export function attachDatTextArea(
       const s = text.slice(l.start, l.end).replace(/\n$/, '');
       if (!s) return;
       const c = font.renderTextToCanvas(s, opts.color, 1, opts.outlineColor);
+      const cssSize = textCanvasCssSize(c);
       Object.assign(c.style, {
         position: 'absolute', left: `${lineX(l.width) - pad.x}px`, top: `${i * lh - pad.y}px`, display: 'block',
+        width: `${cssSize.width}px`, height: `${cssSize.height}px`,
       });
       glyphs.appendChild(c);
     });

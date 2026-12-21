@@ -10,7 +10,7 @@ import * as fsMod from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadPlaybookFile, type Playbook } from '../tools/playtest/playbook.ts';
 import { planGuides } from '../tools/playtest/planner.ts';
-import { defaultRunTimeoutS, parseArgs, selectIds, stampReaders, UsageError } from '../tools/playtest/run-guides.ts';
+import { defaultRunTimeoutS, parseArgs, readSheetWithin, selectIds, SHEET_READ_MS, stampReaders, UsageError } from '../tools/playtest/run-guides.ts';
 import { ChainError, guideReadStamps, loadChainFile, parseChain, parseGuideList, parseShard, shardSlice, stepStampReader, gateStampReader } from '../tools/playtest/run-data.ts';
 import { withGateErases } from '../tools/playtest/executor.ts';
 import { asciiEscape, buildReport, computeTotals, loadReport, roundStats, parseReport, renderSummary, ReportError, runDirName, writeReport, type GuideRecord, type ReportFs } from '../tools/playtest/report.ts';
@@ -207,7 +207,7 @@ describe('report', () => {
   it('totals count each result, flaky guides and the classification of everything that did not pass', () => {
     const t = computeTotals([rec(), rec({ id: 'B', result: 'wired' }), rec({ id: 'C', result: 'fail', classification: 'content', failure: { step: 's', reason: 'r', dumpDir: '/d' } }), rec({ id: 'D', result: 'skipped', classification: 'env' }), rec({ id: 'E', flaky: true, attempt: 2 })]);
     expect(t).toMatchObject({ guides: 5, pass: 2, wired: 1, fail: 1, skipped: 1, flaky: 1, ms: 7500 });
-    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1 });
+    expect(t.byClassification).toEqual({ setup: 0, 'guide-data': 0, content: 1, runner: 0, env: 1, strict: 0 });
   });
 
   it('roundStats: null without repeat; a held round, a failed round and a pending round break the streak at the right place', () => {
@@ -350,5 +350,26 @@ describe('the agent port reads targetGone as not done', () => {
       expect(JSON.stringify(toolContent(now))).toBe(JSON.stringify(toolContent(old)));
       expect('targetGone' in now).toBe(targetGone === true);
     }
+  });
+});
+
+describe('the character sheet read at run start (level for the report, kit for strict)', () => {
+  it('answers with the sheet, or with the error when the call throws', async () => {
+    expect(await readSheetWithin({ characterSheet: async () => 'A  level 9  x' }, 1000)).toEqual({ sheet: 'A  level 9  x' });
+    expect(await readSheetWithin({ characterSheet: async () => { throw new Error('daemon gone'); } }, 1000)).toEqual({ error: 'daemon gone' });
+  });
+
+  it('a read that never resolves gives up after the deadline with an error (so no characterLevel, and the run goes on), and does not wait for it', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = readSheetWithin({ characterSheet: () => new Promise<string>(() => undefined) }, SHEET_READ_MS);
+      let done = false;
+      void p.then(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(SHEET_READ_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(await p).toEqual({ error: 'no answer within 15 s' });
+      expect(SHEET_READ_MS).toBe(15_000);
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -43,12 +43,14 @@ COPY packages/shared/src/ace-enums.ts ./packages/shared/src/ace-enums.ts
 # The hosted connector's /mcp serves the ac-agent tool table (tools/ac-agent; no Playwright in it).
 COPY packages/renderer/src/agent/format.ts ./packages/renderer/src/agent/format.ts
 COPY packages/renderer/src/agent/gear.ts ./packages/renderer/src/agent/gear.ts
+COPY packages/renderer/src/agent/doorUnlock.ts ./packages/renderer/src/agent/doorUnlock.ts
 COPY tools/ac-agent/client.ts ./tools/ac-agent/client.ts
 COPY tools/ac-agent/accountClaim.ts ./tools/ac-agent/accountClaim.ts
 COPY tools/lib/temp-profile.ts ./tools/lib/temp-profile.ts
 COPY tools/ac-agent/eras.ts ./tools/ac-agent/eras.ts
 COPY tools/ac-agent/hostedGuide.ts ./tools/ac-agent/hostedGuide.ts
 COPY tools/ac-agent/journal.ts ./tools/ac-agent/journal.ts
+COPY tools/ac-agent/landblockId.ts ./tools/ac-agent/landblockId.ts
 COPY tools/ac-agent/mcp-server.ts ./tools/ac-agent/mcp-server.ts
 COPY tools/ac-agent/routineStore.ts ./tools/ac-agent/routineStore.ts
 COPY tools/ac-agent/state.ts ./tools/ac-agent/state.ts

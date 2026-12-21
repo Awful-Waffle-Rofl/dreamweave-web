@@ -1,0 +1,24 @@
+Bundled fallback faces for the sharp-text renderer (faces.ts). Regular weight, Latin subset, woff2.
+Made 2026-12-20 with fonttools pyftsubset (unicodes: Basic Latin, Latin-1, common punctuation; layout features kern, liga; no hinting).
+
+arimo-latin-400-normal.woff2             Arimo (stands in for Arial). SIL OFL 1.1, OFL-Arimo.txt. Internal name unchanged.
+  Source: https://github.com/google/fonts/tree/main/ofl/arimo (Arimo[wght].ttf, instanced to wght=400); upstream https://github.com/googlefonts/arimo
+cousine-latin-400-normal.woff2           Cousine (stands in for Courier New). SIL OFL 1.1, OFL-Cousine.txt. Internal name unchanged.
+  Source: https://github.com/google/fonts/tree/main/ofl/cousine (Cousine-Regular.ttf); upstream https://github.com/googlefonts/cousine
+tinos-latin-400-normal.woff2             Tinos (stands in for Times New Roman). SIL OFL 1.1, OFL-Tinos.txt (from the upstream repo). Internal name unchanged.
+  Source: https://github.com/google/fonts/tree/main/ofl/tinos (Tinos-Regular.ttf); upstream https://github.com/googlefonts/tinos
+  Arimo, Cousine and Tinos declare no Reserved Font Name (their licence files and name tables have none), so the subset may keep the name.
+pt-sans-latin-400-normal.woff2           PT Sans, renamed "DW Humanist Sans" (stands in for Tahoma). SIL OFL 1.1, OFL-PTSans.txt.
+  Source: https://github.com/google/fonts/tree/main/ofl/ptsans (PT_Sans-Web-Regular.ttf, version 2.003W); upstream ParaType, http://www.paratype.com/public
+  Why renamed: the licence declares Reserved Font Names "PT Sans" and "ParaType", and a subset is a Modified Version (OFL conditions 1-3), which may not
+  use a Reserved Font Name as its primary name. Internal family, full and PostScript names (nameIDs 1, 4, 6) are "DW Humanist Sans" / "DWHumanistSans-Regular";
+  nameID 5 is "Version 2.003W DW subset"; nameID 10 says what it is. The copyright (nameID 0) and licence text (nameIDs 13, 14) are kept.
+tex-gyre-pagella-latin-400-normal.woff2  TeX Gyre Pagella, renamed "DW Pagella" (stands in for Palatino Linotype). GUST Font License, GUST-TeXGyrePagella.txt.
+  Source: https://mirrors.ctan.org/fonts/tex-gyre/opentype/texgyrepagella-regular.otf (version 2.501); licence https://mirrors.ctan.org/fonts/tex-gyre/doc/GUST-FONT-LICENSE.txt
+  The GUST Font License is the LaTeX Project Public License 1.3c applied to the TeX Gyre fonts: https://www.latex-project.org/lppl/lppl-1-3c/
+  A subset is a modified file, so it carries a different file name and a different internal name, and says so: see MANIFEST-DWPagella.txt.
+uncial-antiqua-latin-400-normal.woff2    Uncial Antiqua (stands in for Stonehenge). SIL OFL 1.1, OFL-UncialAntiqua.txt (copy of tools/site/fonts/OFL-UncialAntiqua.txt).
+  The copy is verbatim except for a privacy-scan allow marker at the end of the copyright line, which lets the push scan accept the author e-mail address (owner decision 2026-12-21).
+  Source: tools/site/fonts/uncial-antiqua-400.woff2 in this repo (byte copy, not modified here); upstream https://github.com/google/fonts/tree/main/ofl/uncialantiqua
+
+Gulim has no bundled face: no open-licence font covers its Hangul and Hanja set at a size worth shipping. It stays system-only.

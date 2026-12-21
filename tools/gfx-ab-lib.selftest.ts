@@ -101,8 +101,8 @@ throws('a modifier with a value other than 0 or 1', () => variantSpec('high+clea
 eq('the harness switches are empty (a key there is set on EVERY capture, and none is registered any more)', Object.keys(HARNESS_DEBUG), []);
 throws('a boolean switch with a fractional value', () => variantSpec('high+clearNights=0.5'));
 throws('a switch the renderer no longer registers is refused as a modifier', () => variantSpec('medium+waterNightBody=0.3'));
-throws('a modifier on an unknown capture', () => variantSpec('ultra+clearNights=0'));
-eq('every variant carries all 22 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22]);
+throws('a modifier on an unknown capture', () => variantSpec('extreme+clearNights=0'));
+eq(`every variant carries all ${Object.keys(NO_EFFECTS).length} flags`, ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), Array(12).fill(Object.keys(NO_EFFECTS).length));
 eq('the far table judges the ring alone (fx:horizon vs fx:none differs on far-hill, a floor from a live run); dusk and night report the ring alone', EXPECT_TABLES.far[1].rows.filter((r) => r.scene.startsWith('far-hill') && r.b === 'fx:none').map((r) => [r.scene, r.a, r.b, r.expect, r.minPctOver]), [['far-hill', 'fx:horizon', 'fx:none', 'differs', HORIZON_VS_NONE_MIN_PCT], ['far-hill-sunset', 'fx:horizon', 'fx:none', 'any', undefined], ['far-hill-night', 'fx:horizon', 'fx:none', 'any', undefined]]);
 eq('the far table exists: base rows plus the far rows, and adds far-hill, far-hill-sunset and far-hill-night', [EXPECT_TABLES.far?.map((t) => t.id), runScenes('far').filter((x) => x.name.startsWith('far-hill')).map((x) => x.name)], [['base', 'far'], ['far-hill', 'far-hill-sunset', 'far-hill-night']]);
 eq('far-hill: no haze colour or far shading row is left (the effects were dropped), the ring rows are', EXPECT_TABLES.far[1].rows.filter((r) => /haze-probe|farShading/.test(`${r.a ?? ''} ${r.b}`)).length, 0);
@@ -115,7 +115,7 @@ eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [var
 eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
-throws('an unknown capture', () => variantSpec('ultra'));
+throws('an unknown capture', () => variantSpec('extreme'));
 eq('every row of every committed table names valid captures', Object.keys(EXPECT_TABLES).map((n) => planFor(n, ['classic', 'low', 'medium', 'high']).rows.every((r) => { variantSpec(r.a); variantSpec(r.b); return true; })), Object.keys(EXPECT_TABLES).map(() => true));
 
 // --- warm-until-ready and the fixed view (page snippets, run in a vm) ---
@@ -338,7 +338,7 @@ throws('unknown flag', () => parseArgs(['--bogus']), UsageError);
   eq('--own-browser parses; default off', [parseArgs(['--own-browser']).ownBrowser, parseArgs([]).ownBrowser], [true, false]);
   eq('--help never reaches the check (main returns first); parses without attach', parseArgs(['--help']).help, true);
 }
-throws('unknown preset', () => parseArgs(['--presets', 'ultra']), UsageError);
+throws('unknown preset', () => parseArgs(['--presets', 'extreme']), UsageError);
 for (const gone of ['--frames', '--rounds', '--throttle', '--scale', '--skip-ab', '--skip-cost', '--cost-variants']) throws(`${gone} went with the three-era cost phase`, () => parseArgs([gone, '1']), UsageError);
 throws('bad label', () => parseArgs(['--label', '../x']), UsageError);
 eq('--expect base --png', ((x) => [x.expect, x.png])(parseArgs(['--expect', 'base', '--png'])), ['base', true]);
@@ -685,7 +685,7 @@ eq('toolNameOf: the script basename without extension', [toolNameOf(['node', '/a
   const hitch = readFileSync(new URL('./perf-login-hitch.ts', import.meta.url), 'utf8');
   eq('perf-login-hitch is a timing run (openSession gets timing: true)', /attach: sess\.attach, timing: true/.test(hitch), true);
   const ab = readFileSync(new URL('./gfx-ab.ts', import.meta.url), 'utf8');
-  eq('gfx-ab: the pixel mode (mainAb) is not a timing run; the cost mode (mainCost) is', [/async function mainAb[\s\S]*timing: false, viewport/.test(ab), /async function mainCost[\s\S]*timing: true, viewport/.test(ab)], [true, true]);
+  eq('gfx-ab: the pixel mode (mainAb) is not a timing run; the cost and gpu modes (openSceneOn, shared) are', [/async function mainAb[\s\S]*timing: false, viewport/.test(ab), /async function openSceneOn[\s\S]*timing: true, viewport/.test(ab) && /async function mainCost[\s\S]*openSceneOn\(/.test(ab)], [true, true]);
 }
 
 // --- the tools that attach themselves must wire the helper (a reused game tab is left alone, a created one is closed) ---

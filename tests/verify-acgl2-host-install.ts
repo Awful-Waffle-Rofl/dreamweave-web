@@ -311,7 +311,7 @@ describe('__ac.acgl2 handle', () => {
     const h = createAcgl2Handle();
     expect(Object.keys(h).sort()).toEqual(['enabled', 'frameMs', 'knobs', 'stats']);
     // every knob off = the normal frame; `objects` is the server-object feed's (A3.3, objectKnobsFromSearch): feed on, no kind skipped, the appearance layer on (recolour true is its default)
-    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
+    expect(h.knobs).toEqual({ stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: null, grass: null, grassStyle: null, objects: { off: false, skipPlayer: false, skipCreature: false, skipItem: false, skipHeld: false, skipSelf: false, recolour: true, dynFeed: 0, listFix: true, feedFx: true } });
     expect(Object.keys(h.stats).sort()).toEqual([...ACGL2_STAT_KEYS].sort());
     expect([...ACGL2_STAT_KEYS].sort()).toEqual(['blocksCapacity', 'blocksEvicted', 'blocksLoaded', 'blocksRefused', 'cullMs', 'draws', 'glCalls', 'partsDrawn', 'partsTested', 'programSwitches', 'submitMs', 'textureBinds', 'triangles']);
     // The nine names the perf tools read are unchanged.
@@ -346,7 +346,7 @@ function fakeViewport(calls: string[]): Acgl2ViewportLike {
   };
 }
 
-function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number } } = {}) {
+function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throwIn?: 'drawOpaque' | 'drawAlpha' | 'invalidateGlState' | null; attachThrows?: boolean; restoreThrows?: boolean; refuse?: number[]; viewports?: boolean; particles?: WorldParticleManager; horizon?: HorizonRingTarget; markers?: MarkerTarget; post?: { debug: 'none' | 'target' | 'identity'; on: boolean; releases?: number; grade?: boolean; godRays?: unknown; godRaysAtActive?: unknown; strengthAtActive?: number }; ready?: { r: { programsReady: boolean; uploadDebt: number; waitingBlocks: number }; settleThrows?: boolean }; lights?: { lit: number; stat: number; dyn: number; kept: number }; cell?: { mode: number; drawn: number; pool: number; lights: number; bakes: number; rebakes: number }; grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null } } = {}) {
   const calls: string[] = [];
   const feedCalls: string[] = [];
   const a: Acgl2Instance & { calls: string[]; feedCalls: string[]; seenSky: unknown[] } = {
@@ -370,6 +370,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
     restoreContext: () => { calls.push('restore'); if (opts.restoreThrows) throw new Error('rebuild failed'); },
     ...(opts.ready ? { readiness: () => ({ ...opts.ready!.r }), settleUploads: () => { calls.push('settle'); if (opts.ready!.settleThrows) throw new Error('settle broke'); opts.ready!.r.uploadDebt = 0; return 0; } } : {}),
     ...(opts.lights ? { serverObjects: { litObjects: opts.lights.lit } as never, objectLightStats: { dynamicLights: opts.lights.kept, objectStatic: opts.lights.stat, objectDynamic: opts.lights.dyn } } : {}),
+    ...(opts.grass ? { grassDrawing: opts.grass.drawing, grassStats: { instances: opts.grass.instances, draws: opts.grass.draws, rebuilds: opts.grass.rebuilds }, grassProgramFailure: opts.grass.failure } : {}),
     ...(opts.cell ? { cellFrameRecord: { mode: opts.cell.mode, drawn: opts.cell.drawn, pool: opts.cell.pool }, staticLights: { count: opts.cell.lights }, cellBake: { stats: { bakes: opts.cell.bakes, rebakes: opts.cell.rebakes } } } : {}),
     ...(opts.particles ? { particles: opts.particles } : {}),
     ...(opts.horizon ? { horizon: opts.horizon } : {}),
@@ -657,6 +658,21 @@ describe('acgl2 world feed', () => {
     const none = rig();
     await none.enable();
     expect(none.inst.info().cellFrame ?? null).toBeNull();
+  });
+
+  it('info().grass reports the passive grass: { drawing, instances, draws, rebuilds, failure }, built on request; null before acgl2 is built and for a core without grass', async () => {
+    const g = { drawing: true, instances: 61009, draws: 1, rebuilds: 4, failure: null };
+    const r = rig({ acgl2: fakeAcgl2({ grass: g }) });
+    expect(r.inst.info().grass ?? null).toBeNull();
+    await r.enable();
+    // the dev look books ride along: a core that reports no style (this fake) reads as style 0, no target samples, no soft edge
+    expect(r.inst.info().grass).toEqual({ ...g, style: 0, samples: 0, edge: 'none' });
+    const off = rig({ acgl2: fakeAcgl2({ grass: { drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link' } }) });
+    await off.enable();
+    expect(off.inst.info().grass).toEqual({ drawing: false, instances: 0, draws: 0, rebuilds: 0, failure: 'program grass failed to link', style: 0, samples: 0, edge: 'none' });
+    const none = rig();
+    await none.enable();
+    expect(none.inst.info().grass ?? null).toBeNull(); // a core without grass reports none
   });
 
   it('info().lights reports the Setup lights of server objects the way the live light census reads them (C1b-3f-4): objects carrying lights, the lights they put in the pool, the kept dynamic list; null before acgl2 is built', async () => {

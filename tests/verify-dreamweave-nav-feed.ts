@@ -10,6 +10,7 @@ import {
   NAV_REQUEST, NAV_ROUTE, NavClearReason, NavOp, NavStepFlag, NavStepKind, buildNavRequestMessage,
 } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
+import type { NavSendEvent } from '../packages/renderer/src/dreamweave/nav/navFeed.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const GOLDEN: Record<string, Uint8Array> = {};
@@ -219,6 +220,54 @@ describe('nav feed: outgoing requests', () => {
     expect(logs.length).toBe(1);
     fail = false;
     expect(session.feed.startNav(1)).toBe(true);
+  });
+});
+
+describe('nav feed: onSend reports every request with its caller', () => {
+  it('a Start, a Stop and the Subscribe are reported with the caller tag, an untagged caller is `unknown`', () => {
+    const { session } = rig();
+    const seen: NavSendEvent[] = [];
+    session.feed.onSend = (e) => { seen.push(e); };
+    session.onLoginComplete();
+    session.feed.startNav(2, 'travel');
+    session.feed.stopNav('questDirections');
+    session.feed.stopNav();
+    expect(seen).toEqual([
+      { op: 'subscribe', from: 'session', indicator: null, sent: true },
+      { op: 'start', from: 'travel', indicator: 2, sent: true },
+      { op: 'stop', from: 'questDirections', indicator: null, sent: true },
+      { op: 'stop', from: 'unknown', indicator: null, sent: true },
+    ]);
+  });
+
+  it('a refused Start (bad indicator, debounce) and a failed send are reported as not sent, with why', () => {
+    let fail = false;
+    const session = wireNav({ send: () => { if (fail) throw new Error('down'); }, log: () => undefined });
+    const seen: NavSendEvent[] = [];
+    session.feed.onSend = (e) => { seen.push(e); };
+    session.onLoginComplete();
+    seen.length = 0;
+    session.feed.startNav(9, 'a');
+    session.feed.startNav(1, 'b');
+    session.feed.startNav(1, 'c');
+    fail = true;
+    session.feed.stopNav('d');
+    expect(seen).toEqual([
+      { op: 'start', from: 'a', indicator: 9, sent: false, why: 'bad-indicator' },
+      { op: 'start', from: 'b', indicator: 1, sent: true },
+      { op: 'start', from: 'c', indicator: 1, sent: false, why: 'debounced' },
+      { op: 'stop', from: 'd', indicator: null, sent: false, why: 'send-failed' },
+    ]);
+  });
+
+  it('a listener that throws never breaks the request, and with none set requests behave as before', () => {
+    const { sent, session } = rig();
+    session.feed.onSend = () => { throw new Error('bad listener'); };
+    session.onLoginComplete();
+    expect(session.feed.startNav(0, 'x')).toBe(true);
+    expect(sent.length).toBe(2);
+    session.feed.onSend = null;
+    expect(session.feed.startNav(3)).toBe(true);
   });
 });
 

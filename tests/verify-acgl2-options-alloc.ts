@@ -33,7 +33,7 @@ describe('changing options every frame allocates nothing in acgl2\'s frame path'
       camera: recordOfCamera(camera),
       ...acgl2FrameSources({
         degrade: new DegradeLod(null), textures: prefs, detail: new DetailTexturing(),
-        farLodScheme: () => 'retail', multiPassAlpha: () => false,
+        farLodScheme: () => 'retail', multiPassAlpha: () => false, highResDb: () => null,
       }),
     });
     a.textures!.acquire('t', { width: 64, height: 64 }, new Uint8Array(64 * 64 * 4).fill(100));

@@ -143,7 +143,7 @@ describe('CORE.1 — retail inventory panel (behavioral)', () => {
 
   function strip(): HTMLElement { return ui.inventoryPanelHandle.elements.get(0x100001ce); }
   function packSlots(): HTMLElement[] {
-    return ([...strip().children] as HTMLElement[]).filter(
+    return ([...strip().children, ...strip().querySelectorAll('[data-dat-pack-list] > *')] as HTMLElement[]).filter(
       (c) => c.style.width === '36px' && c.style.height === '36px',
     );
   }
@@ -188,7 +188,7 @@ describe('CORE.1 — retail inventory panel (behavioral)', () => {
   it('shows "Contents of <pack name>" when a side pack is open', () => {
     // click the side-pack slot (second element with a tooltip in the strip —
     // CORE.17.k.b.b.a.g: the pack icons carry the DAT tooltip, no native title)
-    const packSlots = ([...strip().children] as HTMLElement[]).filter((c) => c.dataset.acTooltipText);
+    const packSlots = ([...strip().children, ...strip().querySelectorAll('[data-dat-pack-list] > *')] as HTMLElement[]).filter((c) => c.dataset.acTooltipText);
     packSlots[1].click();
     expect(gridArea().textContent).toContain('Contents of Leather Pack');
   });
@@ -255,8 +255,8 @@ describe('CORE.1 — retail inventory panel (behavioral)', () => {
     const slots = packSlots();
     expect(slots.length).toBe(8);
     expect(slots[0].style.top).toBe('32px');  // main pack (6,32)
-    expect(slots[1].style.top).toBe('73px');  // side column starts (6,73)
-    expect(slots[7].style.top).toBe(`${73 + 6 * 36}px`);
+    expect(slots[1].style.top).toBe('0px');  // side column starts at the top of its list frame (6,73)
+    expect(slots[7].style.top).toBe(`${6 * 36}px`);
   });
 
   it('the open pack shows the arrow 0x06005d9c painted OVER its icon (template 0x1000033f: 0x10000450 reads after the icon 0x10000340 — CORE.18.c); others do not', () => {

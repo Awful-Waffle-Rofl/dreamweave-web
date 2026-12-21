@@ -21,8 +21,14 @@
  *     statics spill into a reached cell or the player's) do not include the owner's cell, and the
  *     owner's cell is not the player's own (the objects' exemption: the boom behind a wall still draws the player's room).
  * Draw only: the emitter keeps updating (spawning, ageing, following its parent, its sounds and lights are not its draw node), so it is in step the frame its
- * cell is reached again. Nothing is hidden while the surface indoor view is up (it draws the scene several times with top-level children toggled), for an
- * emitter whose owner cell is unknown or outdoors (a land cell is never judged here), or when the draw node was already hidden by someone else.
+ * cell is reached again. Nothing is hidden for an emitter whose owner cell is unknown or outdoors (a land cell is never judged here), or when the draw node was already hidden by someone else.
+ *
+ * The surface indoor view (acgl2 cell mode 1 with the landscape) is judged too, by the cell-drawn answer ALONE (no flood: it is a dungeon's rule) and on the emitter's PASS cell, `passCellId`:
+ * a server object's judged cell, else the cell of a cell stab's script anchor. The old reason to skip that view (three drew the scene several times with top-level children toggled) went with
+ * three's indoor draw; acgl2 draws the frame once, from the same slots the cell feed reads. Without it an emitter of a building the frame does not draw (an underground portal's swirl, a lamp in a
+ * neighbouring building) went to the late pass and painted over the outdoor scene seen through the door (owner report 2026-12-19). Judging the same slots the feed draws keeps the viewer's
+ * own cells, the player's cell and every drawn cell (acgl2 draws those, the other buildings' with the landscape) as they were. The pass cell is judged only here: an outdoor frame and a
+ * dungeon still judge `ownerCellId`, so a DAT static's anchor (owner cell 0, its stab may spill into a reached cell) is never judged there.
  *
  * Evaluated at draw time, not with the objects. The object rule reads its cell answer in `updateInteriorVisibility`, before `dungeonCellFlood.apply` and before the
  * surface indoor view shows its PVS cells; this gate reads the same predicate right before the world draw, after both. So the two can differ for a frame, and only ever
@@ -71,9 +77,17 @@ export function emitterCellHidden(
   return isInteriorCellIndex(judged) && !flood.has(judged);
 }
 
+/**
+ * The cell the gate judges an emitter by: outside the surface indoor view its parent's `ownerCellId` (0 for a DAT static's anchor, which is therefore never judged); in the indoor view
+ * its pass cell, `passCellId` (a server object's judged cell, else the cell of a cell stab's anchor), which is the cell acgl2 files the emitter's draw under.
+ */
+export function judgedEmitterCell(indoorView: boolean, system: { readonly ownerCellId: number; readonly passCellId: number }): number {
+  return indoorView ? system.passCellId : system.ownerCellId;
+}
+
 /** What the gate reads of a live emitter (SpellEffects.forEachSystem hands the system and its handle). */
 export interface EmitterSource {
-  forEachSystem(visit: (system: { readonly ownerCellId: number }, node: ParticleNode) => void): void;
+  forEachSystem(visit: (system: { readonly ownerCellId: number; readonly passCellId: number }, node: ParticleNode) => void): void;
 }
 
 export interface UnreachedEmittersDeps {
@@ -106,13 +120,15 @@ export class UnreachedEmitters {
   private flood: ReadonlySet<number> | null = null;
   private playerCell = 0;
   private examined = 0;
+  /** This gated frame is the surface indoor view: emitters are judged by their pass cell and the cell-drawn answer alone. */
+  private indoor = false;
 
   constructor(private readonly deps: UnreachedEmittersDeps) {}
 
-  private readonly visit = (system: { readonly ownerCellId: number }, node: ParticleNode): void => {
+  private readonly visit = (system: { readonly ownerCellId: number; readonly passCellId: number }, node: ParticleNode): void => {
     this.examined++;
     if (!node.visible) return; // hidden by its owner already: not ours to restore
-    if (!emitterCellHidden(system.ownerCellId, this.flood, this.deps.cellDrawn, this.playerCell)) return;
+    if (!emitterCellHidden(judgedEmitterCell(this.indoor, system), this.flood, this.deps.cellDrawn, this.playerCell)) return;
     node.visible = false;
     this.hiddenNodes.push(node);
   };
@@ -120,11 +136,13 @@ export class UnreachedEmitters {
   /** Hide the emitters of cells this frame does not draw; call just before the world draw (after the frame's flood answer is taken). `indoorView`: the surface indoor view is up. */
   beforeDraw(camera: CameraRecord, indoorView: boolean): void {
     if (this.hiddenNodes.length > 0) this.afterDraw(); // a draw that never reached afterDraw
-    if (indoorView || !unreachedEmittersOn()) return;
+    if (!unreachedEmittersOn()) return;
     const source = this.deps.emitters();
     if (!source) return;
-    this.flood = this.deps.floodCells(camera);
-    this.playerCell = this.deps.playerCell();
+    this.indoor = indoorView;
+    // The indoor view is a surface view: the dungeon flood and the player's-cell exemption are dungeon rules, so only the cell-drawn answer judges it.
+    this.flood = indoorView ? null : this.deps.floodCells(camera);
+    this.playerCell = indoorView ? 0 : this.deps.playerCell();
     this.examined = 0;
     source.forEachSystem(this.visit);
     this.stats.frames++;

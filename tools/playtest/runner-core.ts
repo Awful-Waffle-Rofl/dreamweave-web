@@ -5,8 +5,12 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawOneFrame } from '../lib/draw-one-frame.ts';
 import type { ReplyStatus, ShardControl, ShardResult } from './shard-control.ts';
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
+import type { FightScene, LootPhases } from './fight.ts';
+import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
+import type { LeverPoint } from './lever-doors.ts';
 
 /** NOTHING_VERIFIED (4): a run selected guides and none held (every one was skipped); run-guides only. */
 export const EXIT = { PASS: 0, STEP_FAILED: 1, SETUP: 2, WRONG_BUILD: 3, NOTHING_VERIFIED: 4, PREFLIGHT_SKIP: 10 } as const;
@@ -23,14 +27,94 @@ export interface BuildIdentity {
 }
 
 /** The agent side: walking, using and giving through tools/ac-agent. Each returns the tool's text and whether it succeeded. */
+/** AgentPort.loot's options as ONE object (F13 adds `unlock`); the page's `loot` takes the same fields. */
+export interface LootPortOptions { max?: number; expectItem?: boolean; unlock?: boolean }
+
+/** A place the next action walks to (the full cell id and the landblock-local point): the trip's route ends there instead of at the server's own spot. */
+export interface TravelGoal { cell: number; x: number; y: number; z: number }
+
 export interface AgentPort {
-  walkTo(target: string): Promise<{ ok: boolean; text: string }>;
+  /** `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`). */
+  walkTo(target: string): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
+  /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
+  appraise?(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
   attack(target: string): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Follow the route a preceding `/test navto` set up (the ac_travel tool, agent TEST build only), for at most `timeoutMs`. `reason` is the follower's typed failure
+   * reason (`stuck`, `timeout`, `noroute`, ...) and `elapsedMs` the trip's time, when the tool reported them. `arriveIn` (landblock ids): the trip is done as soon as the body stands in one.
+   * `goal`: the next action's own place (see `TravelGoal`): the route's last walk goes there, as one walk, instead of to the server's spot.
+   */
+  travel(timeoutMs: number, arriveIn?: number[], goal?: TravelGoal): Promise<{ ok: boolean; text: string; reason?: string | null; elapsedMs?: number; blocker?: WalkStopReason }>;
+  /** Pick up the ground item called `item` (the ac_pick_up tool: it walks the last metres and waits for the server's answer). */
+  pickUp(item: string): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Strict lever doors (tools/playtest/lever-doors.ts; optional, a port without them cannot work a lever): walk to a playbook position (landblock-local, with its cell), stopping
+   * within `within` metres, and read a door's state in the client's own view (true open, false shut, null not in view).
+   */
+  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number, opts?: { avoidMonsters?: boolean }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  /**
+   * Wait until the world is up and stable after a portal (screen `world`, position still, zone known), at most `timeoutMs`. Optional: absent, a baked walk starts at once. The
+   * server's navto is used when this says the world is not ready (the body is still in portal space, or the zone feed has not answered).
+   */
+  waitSettled?(timeoutMs: number): Promise<{ ready: true } | { ready: false; why: string }>;
+  /** Stop the walk the character is on (the page's stopMoving). Optional: a baked walk that is still running when the daemon answers is stopped with it. */
+  stopMoving?(): Promise<void>;
+  /**
+   * Where the body stands, as a landblock-local point with its cell (the frame of `walkToPoint`), or null when the page cannot say. Optional: a port without it never walks by
+   * baked spawn (spawn-walk.ts), the server's navto is used.
+   */
+  bodyAt?(): Promise<LeverPoint | null>;
+  /** The monsters and NPCs the page sees around the body now (observe's `nearby`: name, kind, and `dying`), or an empty list. Optional: absent, a baked walk keeps the spawn's own wcid. */
+  creaturesNear?(): Promise<Array<{ name: string; kind: string; dying?: boolean }>>;
+  /**
+   * The objects the page sees around the body now, nearest first, with the guid and (when the client knows it) the weenie class id: how an agent action aims at ONE object of a
+   * plan's wcid when several visible objects share its name (a name resolves to the nearest). `dist` is the horizontal distance from the body in metres and `dz` the height
+   * difference; `bearing` is the compass bearing from the body in degrees (0 north, 90 east) and `clearable` is the page's own verdict that a fight may kill it to clear its way (AgentApi.clearableMonster). With `opts.engage`, each `clearable` object also carries the verdict of Auto Fight's own engage rule (the page's `engageVerdicts`): `engages` true or false, and `notEngaging` the page's reason when false ("no line of fire (blocked 1 m along it by a wall)", "out of range ..."); both absent when the page cannot say (no run going, an older page). Resolves to undefined when there is no agent daemon to ask. Optional: absent, the action resolves by name, as before.
+   */
+  objectsNear?(opts?: { engage?: boolean }): Promise<Array<{ guid: number; name: string; kind: string; wcid?: number; dist: number; bearing?: number; dz?: number; dying?: boolean; clearable?: boolean; engages?: boolean; notEngaging?: string }> | undefined>;
+  /**
+   * The melee approach Auto Fight is watching, as the page's structured value (its `approachState`, no log text): the committed target's `guid`, its `dist`, whether it is `inReach`
+   * (within melee reach), how long the approach has shown no progress (`stuckMs`: no nearer, no blow, no health change, body not walking) and its `stalls`. Null when the page has no fresh
+   * reading (no run, a ranged or caster stance, a walk round something); also null for an older page without the call. Optional: absent, a held fight is told only by its own clock (FIGHT_HELD_MS).
+   */
+  approachState?(): Promise<{ guid: number; dist: number; inReach: boolean; stuckMs: number; stalls: number } | null>;
+  /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
+  routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
+  doorOpen?(guid: number): Promise<boolean | null>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Auto Fight through the HUD's own entry (the ac_autoplay tool, agent TEST build only), never a click. Returns once the run is going (or refused);
+   * both modules off stops it. `questTarget` (creature names or weenie class ids) is ANDed with the engage filter for the run and cleared when it stops.
+   * `stopReason` is the controller's last stop (`died`, `no-weapon`, `thread`, `teleport`, `takeover`, `fault`, `player`), `targetDied` how many fought
+   * quest targets died since the run was started (a start while one is going keeps the count). Strict playtest: step 5 owns this shape.
+   */
+  autoplay(opts: { attack: boolean; nav: boolean; questTarget?: Array<string | number> }): Promise<{ ok: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
+  /**
+   * Hold or carry on the Auto Fight run that is going (the ac_autoplay tool's `hold`), with no stop and no new start: the loadout and the weapon pick are not gathered again.
+   * Optional: a port or page without it is answered with the full stop and start. `held` is true while the run is held; `ok: false` means no run is going to hold or resume
+   * (it stopped, or a start is in flight), and the caller starts it afresh for that loot only; `unsupported: true` is a page that cannot hold at all (the caller stops asking).
+   */
+  hold?(mode: 'pause' | 'resume'): Promise<{ ok: boolean; held?: boolean; unsupported?: boolean; stopReason?: string; targetDied?: number; blows?: number; message?: string }>;
+  /** Open the corpse or chest `container` (a guid) and take the items whose names match the regex `match` (the ac_loot tool); `taken` is the guids that reached the pack; `phases` is where the time went (AgentApi.loot). `opts` is ONE options object (`max`: take at most that many items, which the strict fight loot needs one of; `expectItem`: a sure drop is expected, so an empty or no-match listing is reopened once); a bare number is `{ max }`. `listed` / `unnamed` / `notTried` are the container's listing facts. */
+  loot(container: number, match: string, opts?: LootPortOptions | number): Promise<{ ok: boolean; taken?: number[]; message?: string; phases?: LootPhases; listed?: number; unnamed?: number; notTried?: string[]; locked?: boolean }>;
+  /**
+   * The containers (chests, not corpses) the page sees around the body now, nearest first: guid, name and distance in metres. Optional: a port without it cannot take an item out of a chest (the
+   * strict `takeFrom` fails, saying so). `loot` on one of these opens it; with `opts.unlock` a locked one is unlocked first with a key in the pack, else a lockpick (`locked: true` when neither opens it).
+   */
+  containersNear?(): Promise<Array<{ guid: number; name: string; dist: number }>>;
+  /**
+   * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
+   * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.
+   */
+  scene(): Promise<FightScene | null>;
+  /** Wield or wear an item from the pack by name (the ac_equip tool); `slot` is the paperdoll slot (`ammo`, ...). The strict kit weapon is equipped this way after setup. */
+  equip(item: string, slot?: string): Promise<{ ok: boolean; text: string }>;
+  /** The character sheet text (the ac_character tool): its Trained and Specialized skill lines choose the strict kit. */
+  characterSheet(): Promise<string>;
 }
 
 /** Everything a runner (the Phase 0 gate, a playbook executor) needs from the outside world. */
@@ -126,7 +210,7 @@ export function makeReachNpc(p: Pick<RunnerPorts, 'agent' | 'sleep'>, npcName: s
 export const utcStamp = (): string => new Date().toISOString().replace(/[:.]/g, '-');
 
 /** The slice of a Playwright page the failure dump uses. */
-export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown> }
+export interface ScreenshotPage { screenshot(o: { path: string }): Promise<unknown>; url?(): string; evaluate?(fn: string): Promise<unknown> }
 
 /** A `RunnerPorts.dumpFailure` that writes failure.txt, chat-tail.txt and screenshot.png under `runDir`. */
 export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPorts['dumpFailure'] {
@@ -134,14 +218,16 @@ export function makeDumpFailure(page: ScreenshotPage, runDir: string): RunnerPor
     mkdirSync(runDir, { recursive: true });
     writeFileSync(join(runDir, 'failure.txt'), `step: ${step}\n${detail}\n`);
     writeFileSync(join(runDir, 'chat-tail.txt'), tail.join('\n') + '\n');
+    // A norender page never draws its world canvas by itself: ask for one frame first (a no-op on any other page).
+    if (page.url && page.evaluate) await drawOneFrame(page as { url(): string; evaluate(fn: string): Promise<unknown> });
     await page.screenshot({ path: join(runDir, 'screenshot.png') }).catch(() => undefined);
     return runDir;
   };
 }
 
-/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. */
+/** Masks every `password=<value>` and `password%3D<value>` (any case, any number of them) in `text`; the value runs to the next `&`, quote, space or end. A JSON-style `"password":"<value>"` (either quote) is masked too. */
 export function redactSecrets(text: string): string {
-  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***');
+  return text.replace(/(password(?:=|%3D))[^&\s"'<>]*/gi, '$1***').replace(/(["']password["']\s*:\s*["'])[^"']*(["'])/gi, '$1***$2');
 }
 
 /** The slice of a Playwright page the attach diagnostics use. */
