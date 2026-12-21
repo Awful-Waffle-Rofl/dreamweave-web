@@ -17,7 +17,7 @@
  * the lights and camera units; this file changes only where they are read.
  */
 import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
-import { NearCascadeFit, SH_AIM_Y_FADE, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
+import { type CascadeFitOptions, NearCascadeFit, SH_AIM_Y_FADE, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
 import { shadowRecord, type ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
@@ -45,6 +45,9 @@ export function indoorShadowSkip(enabled: boolean, outdoorSurfacesInView: () => 
   return enabled && !outdoorSurfacesInView();
 }
 
+/** The gfxDebug switch that puts the pre-change fit back (the A arm of the shadow-distance A/B). */
+export const SHADOW_LEGACY_FIT_DEBUG_SWITCH = 'shadowLegacyFit';
+
 /** What `gfxDebug.info().shadows` reports. */
 export interface ShadowReport {
   /** The gate as it last decided. */
@@ -58,6 +61,16 @@ export interface ShadowReport {
   fitted: boolean;
   /** How many times the quantized sun key changed. */
   sunKeyChanges: number;
+  /** The fit in force: the view depth (m) the map covers, its side in texels, the sphere radius (m), the world size of a texel (m) and the pullback toward the sun (m). */
+  reachM: number;
+  mapSize: number;
+  radius: number;
+  texel: number;
+  pullback: number;
+  /** Half the map's world extent (m), the snapped centre of the map (world) and the map matrix (world -> [0,1]^3, column-major): what the live evidence tool projects a building and its shadow tip through. */
+  half: number;
+  center: number[];
+  map: number[];
 }
 
 export interface ShadowHostOptions {
@@ -74,6 +87,8 @@ export class ShadowHost implements SunAimSource {
   readonly fit = new NearCascadeFit();
   /** The `sunAim` debug switch: false keeps retail's direction for the cascade, the strength and the world draw. */
   aimEnabled = true;
+  /** Replace the fit's map side, reach and pullback (the debug A/B; the next frame fits with them). */
+  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; }
   /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
   indoorSkipDebug: boolean | null = null;
   /** Frames the indoor skip turned an otherwise live gate off. */
@@ -162,6 +177,7 @@ export class ShadowHost implements SunAimSource {
     if (cam === null) return;
     const cc = cam.cellCamera;
     this.sunArr[0] = this.sunRaw.x; this.sunArr[1] = this.sunRaw.y; this.sunArr[2] = this.sunRaw.z;
+    this.fit.sizeCap = rec.sizeCap; // acgl2 fell back from the wanted side (a GPU limit, a failed framebuffer): fit for the side it really has
     if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
@@ -181,7 +197,7 @@ export class ShadowHost implements SunAimSource {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
   }
 }
 
@@ -194,6 +210,11 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   // Not `rendersWithThree`: the fit is data acgl2 reads, and three renders nothing in the frame.
   rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { host.indoorSkipDebug = on; });
+  // The live A/B and tuning hooks (gfxDebug.set): `shadowLegacyFit` true = the fit from before the shadow-distance change (an 18 m slice in a 2048 map, a fixed pullback), false = the shipped one;
+  // `shadowReach` = the view depth (m) the map covers, `shadowMapSize` = its side in texels (the map is reallocated on a change).
+  rt.debugSwitch(SHADOW_LEGACY_FIT_DEBUG_SWITCH, (on) => { host.setFit(on ? SH_LEGACY_FIT : SH_DEFAULT_FIT); });
+  rt.debugValue?.('shadowReach', (v) => { if (v >= 1) host.fit.reachM = v; });
+  rt.debugValue?.('shadowMapSize', (v) => { if (v >= 256 && v <= 8192) host.fit.size = Math.floor(v); });
   rt.debugInfo('shadows', () => host.report());
 };
 

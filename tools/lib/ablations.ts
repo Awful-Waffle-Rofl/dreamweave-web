@@ -576,6 +576,54 @@ const shadowsIndoorSkipOff: Ablation = {
 };
 
 /**
+ * shadows.fit.legacy / shadows.fit.s2048 / shadows.fit.r48: the paired A/B for the shadow-distance change (packages/world-geom/src/shadowFit.ts, dreamweave/acgl2/shadowHost.ts). The shipped fit
+ * covers the view slice out to SH_REACH_M (64 m) in a 4096 map; each of these puts a SMALLER fit in force for the ablation slice, so each REMOVES work and its delta is what the extra reach costs:
+ *   legacy: the fit from before the change (an 18 m slice in a 2048 map, a fixed 150 m pullback) - the old arm of the owner's "building shadow cut off at 25-40 m" report;
+ *   s2048:  the shipped reach in a 2048 map (the same area, a quarter of the texels: the map-size half of the cost);
+ *   r48:    a 48 m reach in the 4096 map (the reach half of the cost).
+ * Apply sets `gfxDebug.shadowLegacyFit` (legacy: true; others: false = the shipped fit) and then `shadowReach` / `shadowMapSize`; revert puts the shipped fit back (`shadowLegacyFit` false). The control reads
+ * `gfxDebug.info().shadows.mapSize` (legacy, s2048: 2048) or `.reachM` (r48: 48), which the row SETS, so the base slice (4096 / 64) is not judged. A page without the switch throws instead of measuring nothing.
+ */
+function shadowFitArm(name: string, describe: string, apply: string, quantity: string, read: string, value: number): Ablation {
+  const q = JSON.stringify(name);
+  return {
+    name,
+    describe,
+    apply: `(() => {
+      const g = window.__ac.gfxDebug; if (!g || typeof g.set !== 'function' || typeof g.info !== 'function') throw new Error(${q} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+      const S = (window.__perfAbl ||= {}); if (S[${q}]) return { already: true, touched: [] };
+      const rep = g.info().shadows; if (!rep || typeof rep.reachM !== 'number') throw new Error(${q} + ': gfxDebug.info().shadows.reachM is missing (the page predates the shadow-distance change)');
+      S[${q}] = { was: { reachM: rep.reachM, mapSize: rep.mapSize } };
+      ${apply}
+      const now = g.info().shadows;
+      return { was: S[${q}].was, now: { reachM: now.reachM, mapSize: now.mapSize }, touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${q}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      const g = window.__ac.gfxDebug; let ok = false;
+      if (g) { g.set('shadowLegacyFit', false); const r = g.info().shadows; ok = !!r && r.reachM === rec.was.reachM && r.mapSize === rec.was.mapSize; }
+      delete S[${q}];
+      return { restored: ok, replacedByGame: !ok, gameOwned: [] };
+    })()`,
+    control: {
+      quantity,
+      observe: `(async () => {
+        ${FRAMES_JS}
+        const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error('observe: __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)');
+        await frames(${CONTROL_FRAMES}); // the fit is made at the next frame: let one run before reading the report
+        const r = g.info().shadows; if (!r || typeof r.${read} !== 'number') throw new Error('observe: gfxDebug.info().shadows.${read} is missing (the page predates the shadow-distance change)');
+        return r.${read};
+      })()`,
+      expect: { kind: 'equals', value, tol: 0.5 },
+    },
+  };
+}
+
+const shadowsFitLegacy = shadowFitArm('shadows.fit.legacy', 'puts the fit from before the shadow-distance change in force (gfxDebug shadowLegacyFit: an 18 m view slice in a 2048 map, a fixed 150 m pullback) for the ablation slice; the row\'s delta is what the longer reach costs the frame (the shadow pass and the receivers\' map reads); it reads the map\'s side in texels (2048) as its control', `g.set('shadowLegacyFit', true);`, 'the shadow map\'s side in texels (gfxDebug.info().shadows.mapSize)', 'mapSize', 2048);
+const shadowsFitS2048 = shadowFitArm('shadows.fit.s2048', 'keeps the shipped reach but fits it in a 2048 map (gfxDebug shadowMapSize 2048) for the ablation slice: the row\'s delta is the cost of the 4096 map over a 2048 one (clear, fill and the receivers\' cache misses); the control reads the map\'s side', `g.set('shadowLegacyFit', false); g.set('shadowMapSize', 2048);`, 'the shadow map\'s side in texels (gfxDebug.info().shadows.mapSize)', 'mapSize', 2048);
+const shadowsFitR48 = shadowFitArm('shadows.fit.r48', 'fits a 48 m view slice (gfxDebug shadowReach 48) in the shipped 4096 map for the ablation slice: the row\'s delta is the cost of the last 16 m of reach (more casters in the map, no extra texels); the control reads the reach', `g.set('shadowLegacyFit', false); g.set('shadowReach', 48);`, 'the fit\'s reach in metres (gfxDebug.info().shadows.reachM)', 'reachM', 48);
+
+/**
  * interiors.far: the far-interior rule (dreamweave/world/farBuildingInterior.ts, retail gap 7): a building's interior (rooms, furniture, doorway punch) draws from outside only while the
  * building part's CURRENT degrade level has doorway polygons (RenderDeviceD3D::DrawBuilding @ 0059f2a0 draws part 0 portals-only through that level's drawing BSP), so past level 0's range
  * plus the Degrade Distance most buildings' interiors stop drawing. The rule is ON by default in DreamWeave, so the row opens the page with ?farinterior=0 (baseParams: off in the base arm) and this
@@ -1417,6 +1465,9 @@ export const ABLATIONS: readonly Ablation[] = [
   interiorsHidden,
   interiorsFar,
   shadowsIndoorSkipOff,
+  shadowsFitLegacy,
+  shadowsFitS2048,
+  shadowsFitR48,
   remoteTransitionOff,
   chatAppendOff,
   combatOverlayOff,
@@ -1494,6 +1545,8 @@ export function fingerprintTask(): string {
       'hudContainer.visibility': c && c.style ? String(c.style.visibility) : 'none',
       // perf/indoor-shadow-skip: the indoor skip switch (shadows.indoorskip.off) is module state too; the shadows report is where it reads.
       'gfxDebug.shadowIndoorSkip': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.indoorSkip) : 'none',
+      // the shadow fit (shadows.fit.*) is module state too: its reach and map side read from the shadows report.
+      'gfxDebug.shadowFit': ac.gfxDebug && typeof ac.gfxDebug.info === 'function' && ac.gfxDebug.info().shadows ? String(ac.gfxDebug.info().shadows.reachM) + '/' + String(ac.gfxDebug.info().shadows.mapSize) : 'none',
       // acgl2 is the only renderer: whether it is enabled (absent = a page without the acgl2 handle).
       'acgl2.enabled': ac.acgl2 ? String(ac.acgl2.enabled) : 'none',
     };

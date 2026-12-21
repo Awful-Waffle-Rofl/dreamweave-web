@@ -133,9 +133,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
   /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
-  drawShadowCasters?(size: number, map: ArrayLike<number>): number;
+  drawShadowCasters?(size: number, map: ArrayLike<number>, whole?: boolean): number;
   /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
   releaseShadowMap?(): void;
+  readonly shadowMapCap?: number;
   setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
@@ -604,7 +605,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       return;
     }
     shIdle = 0;
-    if (a.drawShadowCasters(rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    const drew = a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects);
+    rec.sizeCap = a.shadowMapCap ?? 0; // a fallback side (GPU limit / framebuffer): the host fits for it from the next frame
+    if (drew < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);

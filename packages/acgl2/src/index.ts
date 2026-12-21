@@ -965,6 +965,9 @@ export class Acgl2 {
   /** Free the near cascade's map (its depth texture and framebuffer) once shadows have been off a while; the next `drawShadowCasters` allocates it again. A no-op when none is held. */
   releaseShadowMap(): void { this.shadowPass?.freeMap(); }
 
+  /** The map side acgl2 fell back to (a GPU limit, an incomplete framebuffer), 0 = none: the host's fit follows it. */
+  get shadowMapCap(): number { return this.shadowPass?.sizeCap ?? 0; }
+
   /** What the last `drawShadowCasters` did (diagnostics). */
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 
@@ -975,18 +978,18 @@ export class Acgl2 {
    * cleared and nothing is in the light box), or -1 when it did NOT clear and draw (the world or programs are not ready, acgl2 is unhealthy, no frame has begun, or the map could not
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
    */
-  drawShadowCasters(size: number, map: ArrayLike<number>): number {
+  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false): number {
     const t = this.gpuTimer;
     t.begin(GPU_PASS.shadow);
-    try { return this.drawShadowCastersBody(size, map); } finally { t.end(); }
+    try { return this.drawShadowCastersBody(size, map, whole); } finally { t.end(); }
   }
 
-  private drawShadowCastersBody(size: number, map: ArrayLike<number>): number {
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
-    const n = sp.build(w, map, this.frameCamera);
+    const n = sp.build(w, map, this.frameCamera, whole);
     w.stats.shadowCasters = n;
     // The map is cleared here, every frame: nothing else writes it.
     this.cache.bindDrawFramebuffer(sp.mapFramebuffer);
