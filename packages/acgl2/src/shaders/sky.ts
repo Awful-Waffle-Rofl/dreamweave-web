@@ -19,6 +19,7 @@
  * Per-draw input is `u_draw` = (0, surface slot), as the mesh program.
  *   u_skyCloud   x = 1 draws this object as a DreamWeave cloud layer with the cloud detail on (M6, the DreamWeave `clouds` effect's state in the `skyClouds` record: smooth
  *                B-spline sampling, noise-eroded edges, a faint forward scatter toward the sun); y = the sun's strength (0..1); zw = the noise drift (noise-texture units)
+ *   u_skyBlendAdd 1 when the draw blends additively (SkyPass's ADD pipeline): the fragment's alpha takes colour-derived coverage (GLSL_SKY_OUT_ALPHA)
  *   u_skyDome    1 draws the base sky box with the sky detail (M6, the `skydetail` effect, decided by dreamweave/gfx/skydetail and copied by the host adopter: B-spline sampling and an output dither)
  *   u_skyCloudSun  xyz = the sun's world direction (the Frame's `u_sunDir`, the three.js light's position minus its target); the sun term of the scatter lobe
  *
@@ -50,10 +51,12 @@ export const SKY_ADD_COVER_FULL = 2 / 255;
  *   - the base sky is opaque (1);
  *   - a surface whose texture carries coverage (a clip map, an alpha texture: Moon A, Moon B's disc) gives its texel's alpha, so a corner texel of alpha 0 adds nothing at all, whatever colour
  *     the fragment stage computed for it (a grade lift, a precision residue);
- *   - an ADDITIVE surface's texture is colour only (the decoded alpha is 255 everywhere: Moon B's halo, the sun quad, both black at the corners), so its coverage is derived from that colour
- *     the same way: a black texel covers nothing, and the ramp reaches full coverage at SKY_ADD_COVER_FULL. Without it every corner fragment of such a quad reaches the target with alpha 1,
- *     and anything the fragment stage adds to black there shows as the quad's square (the moon box; PR #849 removed one such addition, the vivid lift, on the drivers it measured).
- * `additive` = the surface's additive bit (1 or 0), `opacity` = u_skyParams.z, `base` = u_skyBase. Run as shipped by tests/verify-acgl2-sky-add-coverage.ts.
+ *   - a fragment the sky BLENDS ADDITIVELY adds light, and light has no coverage of its own: its coverage is also derived from its colour, so a black texel covers nothing and the ramp
+ *     reaches full coverage at SKY_ADD_COVER_FULL. This is decided by the draw's blend (`u_skyBlendAdd`, set by SkyPass from the pipeline it applied), not by the surface's additive bit:
+ *     SkyPass draws every arc object additively whatever its surface says. A colour-only texture (Moon B's halo, the sun quad: no alpha channel, decoded alpha 255, black corners) would
+ *     otherwise reach the target with alpha 1 at every corner fragment, and anything the fragment stage adds to black there shows as the quad's square (the moon box; PR #849 removed one
+ *     such addition, the vivid lift, on the drivers it measured). A clip map drawn additively (both moon discs) keeps alpha 0 at its corners either way.
+ * `additive` = u_skyBlendAdd (1 = the draw's blend is SRC_ALPHA, ONE), `opacity` = u_skyParams.z, `base` = u_skyBase. Run as shipped by tests/verify-acgl2-sky-add-coverage.ts.
  */
 export const GLSL_SKY_OUT_ALPHA = `float skyOutAlpha( vec4 texel, float additive, float opacity, float base ) {
   if ( base > 0.5 ) return 1.0;
@@ -148,6 +151,7 @@ uniform float u_skyBase;
 uniform vec4 u_skyCloud;
 uniform vec4 u_skyCloudSun;
 uniform float u_skyDome;
+uniform float u_skyBlendAdd;
 uniform sampler2D u_skyNoise;
 in vec2 v_uv;
 in vec3 v_rel;
@@ -190,7 +194,7 @@ ${reencode(p, 'texel')}  float emissive = u_skyParams.x >= 0.0 ? u_skyParams.x :
   if (!additive) c = mix(c, u_fogColor.rgb, v_fog.x / v_fog.y);
   vec3 outc = u_fogParams.z > 0.5 ? c : acSRGBToLinear(c);
   if (u_skyDome > 0.5 && u_skyBase > 0.5) outc = skyDither(outc); // three's output dither (material.dithering), on the value the target stores
-  o_color = vec4(outc, skyOutAlpha(texel, additive ? 1.0 : 0.0, u_skyParams.z, u_skyBase));
+  o_color = vec4(outc, skyOutAlpha(texel, u_skyBlendAdd, u_skyParams.z, u_skyBase));
 }
 `;
 }

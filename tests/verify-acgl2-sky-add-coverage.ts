@@ -6,14 +6,16 @@
  *   Moon A: ONE surface, 0x080000d2, type 0x4 (a clip map). Corner texels (0, 0, 0, 0): alpha 0 outside the disc.
  *   Moon B: a disc surface 0x080000d6 (type 0x4, a clip map: corners (0, 0, 0, 0), as Moon A) and the halo 0x080000d7, type 0x10102 (Additive | Alpha | Base1Image), texture 0x05001a6e,
  *           128 x 128 R8G8B8: no alpha channel, so every texel decodes with alpha 255, the corners (0, 0, 0, 255).
+ * SkyPass draws both moon objects (every arc) through the ADD pipeline whatever the surface bit says, and tells the program so (`u_skyBlendAdd`, pinned in verify-acgl2-sky-pass.ts).
  * So the orange moon's corners leave the target untouched whatever colour the fragment stage computes there, and the yellow halo's corners added whatever it computed, over the whole quad:
  * PR #849 made that colour exactly black under the vivid grade, which held on the driver it measured and not on the owner's.
  *
  * Pinned by running the shipped GLSL (`GLSL_SKY_OUT_ALPHA`) through a model of the blend:
  *   1. a halo corner reaches the target exactly as an orange-moon corner does (nothing, colour and alpha), for ANY fragment colour, including the lifted grey that made the box;
  *   2. the halo's glow (any texel at or above SKY_ADD_COVER_FULL) keeps its full weight, so its colour is what it was; the faint tail ramps;
- *   3. a surface whose texture carries coverage (both discs) is unchanged: its texel alpha times the opacity; the base sky stays opaque;
- *   4. CONTROL: the same black opaque texel on a NON-additive surface still covers (alpha 1), so it is the colour-only rule that empties the halo corner, not a blanket black-is-transparent.
+ *   3. the rule follows the draw's blend, not the surface bit: a colour-only texel on a surface WITHOUT the additive bit, drawn additively (an arc), gets the same colour-derived coverage;
+ *      a clip map drawn additively (both discs) keeps alpha 0 at its corners and full weight where lit; a draw that is NOT additive keeps texel alpha times opacity; the base sky stays opaque;
+ *   4. CONTROL: the same black opaque texel drawn with the alpha blend still covers (alpha 1), so it is the additive-blend rule that empties the halo corner, not a blanket black-is-transparent.
  * The program wiring on a real driver (the shipped sky program leaves a cleared target untouched under such a quad) is the GL smoke's `sky add coverage` block (tools/lib/acgl2-smoke-page.ts).
  */
 import { describe, expect, it } from 'vitest';
@@ -45,7 +47,7 @@ describe('skyOutAlpha: the yellow halo\'s corners take the orange moon\'s path',
   it('a halo corner adds nothing to the target, colour or alpha, whatever colour the fragment carries: exactly what an orange-moon corner does', () => {
     for (const frag of FRAG_AT_BLACK) {
       for (const opacity of [1, 0.6]) {
-        const orange = blendAdd(SKY, frag, outAlpha(MOON_A_CORNER, 0, opacity, 0));
+        const orange = blendAdd(SKY, frag, outAlpha(MOON_A_CORNER, 1, opacity, 0)); // an arc: drawn additively
         const yellow = blendAdd(SKY, frag, outAlpha(HALO_CORNER, 1, opacity, 0));
         expect(orange).toEqual(SKY);
         expect(yellow, `frag ${frag} opacity ${opacity}`).toEqual(SKY);
@@ -65,7 +67,17 @@ describe('skyOutAlpha: the yellow halo\'s corners take the orange moon\'s path',
     for (let i = 0; i <= 64; i++) { const a = outAlpha([(i / 64) * 2 * SKY_ADD_COVER_FULL, 0, 0, 1], 1, 1, 0); expect(a - last).toBeLessThanOrEqual(1 / 32 + 1e-9); expect(a).toBeGreaterThanOrEqual(last); last = a; }
   });
 
-  it('a surface whose texture carries coverage (Moon A, Moon B\'s disc) keeps its texel alpha times the opacity; the base sky stays opaque', () => {
+  it('the rule follows the draw\'s blend, not the surface bit: a colour-only texel on a surface WITHOUT the additive bit, drawn additively (an arc), gets colour-derived coverage', () => {
+    // SkyPass draws an arc on the ADD pipeline whatever its surface's additive bit says (u_skyBlendAdd 1 for it: verify-acgl2-sky-pass.ts), so the coverage cannot wait for the bit
+    expect(outAlpha(HALO_CORNER, 1, 1, 0)).toBe(0);
+    expect(blendAdd(SKY, FRAG_AT_BLACK[1], outAlpha(HALO_CORNER, 1, 1, 0))).toEqual(SKY);
+    expect(outAlpha([0.4, 0.3, 0.1, 1], 1, 1, 0)).toBe(1);
+  });
+
+  it('a clip map drawn additively (Moon A, Moon B\'s disc) keeps alpha 0 at its corners and full weight where lit; a draw that is not additive keeps its texel alpha times the opacity; the base sky stays opaque', () => {
+    expect(outAlpha([0.8, 0.45, 0.32, 1], 1, 1, 0)).toBe(1);
+    expect(outAlpha([0.8, 0.45, 0.32, 1], 1, 0.3, 0)).toBeCloseTo(0.3, 12);
+    expect(outAlpha(MOON_A_CORNER, 1, 1, 0)).toBe(0);
     for (const t of [[0.8, 0.45, 0.32, 1], [0.1, 0.1, 0.03, 1], [0, 0, 0, 0], [0.2, 0.2, 0.2, 0.5]]) {
       expect(outAlpha(t, 0, 1, 0)).toBe(t[3]);
       expect(outAlpha(t, 0, 0.3, 0)).toBeCloseTo(t[3] * 0.3, 12);
@@ -74,7 +86,7 @@ describe('skyOutAlpha: the yellow halo\'s corners take the orange moon\'s path',
     expect(outAlpha([0, 0, 0, 1], 1, 0.2, 1)).toBe(1);
   });
 
-  it('CONTROL: the same black opaque texel on a NON-additive surface still covers and would add the lifted grey (so the halo result above is the colour-only rule, and the blend model can fail)', () => {
+  it('CONTROL: the same black opaque texel drawn with the alpha blend still covers and would add the lifted grey (so the halo result above is the additive-blend rule, and the blend model can fail)', () => {
     const lift = FRAG_AT_BLACK[1];
     expect(outAlpha(HALO_CORNER, 0, 1, 0)).toBe(1);
     const covered = blendAdd(SKY, lift, outAlpha(HALO_CORNER, 0, 1, 0));
@@ -102,8 +114,8 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('the two moons in client_portal.d
     expect(a.type & SurfaceType.Additive).toBe(0);
     expect(bDisc.type & SurfaceType.Additive).toBe(0);
     expect(bHalo.type & SurfaceType.Additive).not.toBe(0);
-    for (const t of border(a)) expect(outAlpha(t, 0, 1, 0)).toBe(0);
-    for (const t of border(bDisc)) expect(outAlpha(t, 0, 1, 0)).toBe(0);
+    for (const t of border(a)) expect(outAlpha(t, 1, 1, 0)).toBe(0); // every moon batch is drawn additively (an arc)
+    for (const t of border(bDisc)) expect(outAlpha(t, 1, 1, 0)).toBe(0);
     const halo = border(bHalo);
     expect(halo.every((t) => t[3] === 1)).toBe(true); // opaque: without the coverage rule every border fragment covers
     const corners = [halo[0], halo[127], halo[halo.length - 128], halo[halo.length - 1]];
