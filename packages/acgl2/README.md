@@ -486,6 +486,8 @@ program `marker`, texture unit 13) at the END of `drawAlpha`, after the alpha li
 
 The host side is `packages/renderer/src/dreamweave/acgl2/markerAdopter.ts`: every overlay (quest glyphs, pins, Nav, Nav Lines, Patrol) builds its meshes and label canvases without three and writes them, with its per-frame item list, into the marker record (`packages/world-geom/src/records/markers.ts`); once per acgl2 frame the adopter only copies the record into this pass. Three draws none of the markers.
 
+A host feature can append to the same record from a frame hook (it runs after the frame's `begin()`): the player ring (`playerRing`, High; `acgl2/playerRingHost.ts`) writes a ground ring and an additive light pool this way, and rewrites its two dynamic meshes' vertex heights (`touchMesh`) when the ground slope changes, since an item has a yaw but no tilt.
+
 Differences from three's draw: the markers draw after the alpha pass (an opaque glyph is no longer under an acgl2 translucent surface, and it is drawn after three's nametag sprites); the textures are RGBA8 filtered
 in gamma space (three's SRGB8_ALPHA8 filters in linear light); no tone mapping; an indoor view draws the markers once after both passes (the landscape's depth is already cleared). `tools/acgl2-markers-gl-smoke.ts`
 is the real-GL smoke (every kind drawn and repeatable against a cleared frame, a depth-test case, a plain three frame unchanged after).
