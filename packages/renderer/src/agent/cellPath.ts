@@ -24,6 +24,7 @@ import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TerrainCollision } from '@ac/shared';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
 import { BODY_RADIUS_M } from './portalAvoid.js';
+import { MIN_CLEARANCE_M, buildNavGeom, geoRoute, type GeoNullReason, type NavGeom } from './navGeom.js';
 import { buildSurfaceGraph, lineOnSurfaces, lineStoreyGap, surfaceRoute, type SurfaceGraph } from './surfaceGraph.js';
 
 export interface Vec3 { x: number; y: number; z: number }
@@ -789,6 +790,61 @@ export const DETOUR_BUDGET_FACTOR = 8;
 /** A route this long over the straight line to the goal (m) is not worth a second look. */
 const DETOUR_FLOOR_M = 20;
 
+/**
+ * GeoPlan M2 (W6): the entrance check asks the geometry route planner (navGeom) first. A route found means the doorway is reachable from outside; a null of
+ * reason 'unreachable' means it is not; a 'cap' or 'budget' null, a graph with no geometry, or `enabled` off, leave the answer to the grid search below, unchanged.
+ * `enabled` is the walker's GEO_ROUTE switch (AgentApi sets it; off is exactly the grid search). `geomFor` is where the geometry comes from: by default one graph's
+ * own (a landblock's walls, statics and terrain; its neighbours are open ground there), and `openings` asks for the building's openings as walls, as #829's
+ * grid search does (the same walls, gateways exempt, so the planner's doorway nodes are shut behind them). The owner may swap in a wider cache (GeoShadow's).
+ */
+export const entranceGeo: {
+  enabled: boolean;
+  geomFor: (g: CellGraph, openings: boolean) => NavGeom | null;
+  route: typeof geoRoute;
+  /** Counts, for tests: queries asked, and what they answered ('found', or the null's reason, or 'none' with no geometry). */
+  stats: { asked: number; found: number; unreachable: number; capped: number; none: number };
+} = {
+  enabled: true,
+  geomFor: (g, openings) => entranceGeomOf(g, openings),
+  route: geoRoute,
+  stats: { asked: 0, found: 0, unreachable: 0, capped: 0, none: 0 },
+};
+const entranceGeoms = { plain: new WeakMap<CellGraph, NavGeom | null>(), opened: new WeakMap<CellGraph, { walls: WallSeg[] | undefined; geom: NavGeom | null }>() };
+function entranceGeomOf(g: CellGraph, openings: boolean): NavGeom | null {
+  if (!g.walls?.length) return null;
+  if (!openings) {
+    if (!entranceGeoms.plain.has(g)) entranceGeoms.plain.set(g, buildNavGeom([g]));
+    return entranceGeoms.plain.get(g)!;
+  }
+  const walls = wallsWithOpenings(g);
+  const had = entranceGeoms.opened.get(g);
+  if (had && had.walls === g.walls) return had.geom;
+  const geom = buildNavGeom([{ ...g, walls }]);
+  entranceGeoms.opened.set(g, { walls: g.walls, geom });
+  return geom;
+}
+/** The planner's verdict on walking from `a` to `b` over the landscape of `g`: true / false, or null when it has none (the grid search then decides). */
+function geoWalkVerdict(g: CellGraph, a: Vec3, b: Vec3, openings: boolean): boolean | null {
+  if (!entranceGeo.enabled) return null;
+  const stats = entranceGeo.stats;
+  stats.asked++;
+  const geom = entranceGeo.geomFor(g, openings);
+  if (!geom) { stats.none++; return null; }
+  const ox = ((g.landblock >>> 24) & 0xFF) * 192, oy = ((g.landblock >>> 16) & 0xFF) * 192;
+  let why: GeoNullReason | null = null;
+  // A goal ON a doorway's plane (the doorstep of a ground-level doorway is the doorway's own point) stands in that doorway's opening wall, which the grid search
+  // ends on without crossing (a segment that ends at a wall does not hit it). The planner would seal it inside the wall's inflation: end the walk just short of the
+  // plane instead, on the start's side, by the body's radius and the retry's clearance.
+  let gx = b.x, gy = b.y;
+  const len = Math.hypot(b.x - a.x, b.y - a.y), back = BODY_RADIUS_M + MIN_CLEARANCE_M + 0.05;
+  if (openings && len > 2 * back) { gx = b.x - ((b.x - a.x) / len) * back; gy = b.y - ((b.y - a.y) / len) * back; }
+  const r = entranceGeo.route(geom, { start: { x: a.x + ox, y: a.y + oy, z: a.z }, goal: { x: gx + ox, y: gy + oy, z: b.z }, onNull: (w) => { why = w; } });
+  if (r) { stats.found++; return true; }
+  if (why === 'unreachable') { stats.unreachable++; return false; }
+  stats.capped++;
+  return null;
+}
+
 /** Counts, for tests and probes: walkFeasible's calls and the expansions it spent (all, and the last call's). */
 export const walkStats = { calls: 0, expanded: 0, last: 0 };
 
@@ -948,6 +1004,8 @@ export function walkFeasible(g: CellGraph, a: Vec3, b: Vec3, opts: { budget?: nu
   const ref = bandRef(g, a, b);
   const minX = Math.min(a.x, b.x) - WALK_MARGIN_M, maxX = Math.max(a.x, b.x) + WALK_MARGIN_M, minY = Math.min(a.y, b.y) - WALK_MARGIN_M, maxY = Math.max(a.y, b.y) + WALK_MARGIN_M;
   if (!anyWallIn(walls, minX, minY, maxX, maxY, (w) => inBand(w, ref((w.x0 + w.x1) / 2, (w.y0 + w.y1) / 2)) || inBand(w, ref(w.x0, w.y0)) || inBand(w, ref(w.x1, w.y1)))) return true;
+  const verdict = geoWalkVerdict(g, a, b, !!opts.openings);
+  if (verdict !== null) return verdict;
   const key = (i: number, j: number): number => (i + 4096) * 8192 + (j + 4096);
   const h = (i: number, j: number): number => Math.hypot(a.x + i * WALK_GRID_M - b.x, a.y + j * WALK_GRID_M - b.y);
   const best = new Map<number, number>([[key(0, 0), 0]]);
@@ -999,7 +1057,7 @@ export function doorwayOpenFrom(g: CellGraph, e: CellDoor, from: Vec3, opts: { b
   const keep = (opts.budget === undefined || opts.budget === WALK_BUDGET * DETOUR_BUDGET_FACTOR) && !wallNear((opts.openings ? wallsWithOpenings(g) : undefined) ?? g.walls, from, MEMO_START_M);
   let memo = doorMemo.get(g);
   if (!memo || memo.walls !== g.walls) { memo = { walls: g.walls, byDoor: new Map(), n: 0 }; doorMemo.set(g, memo); }
-  const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}${opts.openings ? 'o' : ''}${opts.budget === undefined ? '' : 'b'}`;
+  const k = `${Math.round(from.x / MEMO_START_M)},${Math.round(from.y / MEMO_START_M)},${Math.round(from.z / 2)}${opts.openings ? 'o' : ''}${opts.budget === undefined ? '' : 'b'}${entranceGeo.enabled ? 'g' : ''}`;
   if (keep) {
     const hit = memo.byDoor.get(e)?.get(k);
     if (hit) {

@@ -24,6 +24,7 @@ import { NO_PROGRESS_MS } from '../packages/renderer/src/dreamweave/autoplay/tra
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { pinEntranceGrid } from './_harness/entrance-grid.ts';
 import { dungeonNav } from './_harness/dungeonNav.js';
 import { FakeHost, HOLTBURG } from './_harness/agentFake.ts';
 
@@ -125,6 +126,7 @@ describe.skipIf(!haveDats)('the mansion (landblock 0xB687): the way in from the 
 });
 
 describe('B: a gateway (a straight passage between two outside doorways) is open ground, a turning passage is a way into the building', () => {
+  pinEntranceGrid();
   // Two cells in a row, an outside doorway at each end, a wall across the front with a 3 m gap in front of the first. `turn`: the door between the cells
   // sits 16 m to the side, so the way between the two doorways bends.
   const v = (x: number, y: number, z = 0) => ({ x, y, z });

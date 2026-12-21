@@ -7,6 +7,9 @@
 if (process.env.GEO_ROUTE === '0') {
   const { AgentApi } = await import('../../packages/renderer/src/agent/AgentApi.ts');
   AgentApi.GEO_ROUTE = false;
+  // The entrance check's own switch (cellPath.entranceGeo): the same off position, so OFF is the grid search for every walkFeasible caller too.
+  const { entranceGeo } = await import('../../packages/renderer/src/agent/cellPath.ts');
+  entranceGeo.enabled = false;
 }
 
 export {};

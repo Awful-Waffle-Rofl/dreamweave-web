@@ -1,0 +1,124 @@
+/**
+ * GeoPlan M2 W6: the entrance check (cellPath.walkFeasible, so doorwayOpenFrom and every route through a building) asks the geometry planner first.
+ *  - a route found: feasible; a null of reason 'unreachable': not feasible, and no grid search is run;
+ *  - a 'cap' or 'budget' null, no geometry, or the switch off: the grid search, unchanged.
+ * Every test sets the switch itself and restores it, so the file passes in both states of the run (GEO_ROUTE=0 and not). The grid search's own contract is held by
+ * verify-entrance-route.ts (pinned to the grid there); here are the geo state's answers where a finite fixture wall makes them differ.
+ */
+import { existsSync } from 'node:fs';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { type CellGraph, doorstep, entranceGeo, loadCellGraph, walkFeasible, walkStats } from '../packages/renderer/src/agent/cellPath.ts';
+import { type GeoNullReason, geoRoute } from '../packages/renderer/src/agent/navGeom.ts';
+import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
+import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
+
+const v = (x: number, y: number, z = 0) => ({ x, y, z });
+const saved = { enabled: entranceGeo.enabled, route: entranceGeo.route, geomFor: entranceGeo.geomFor };
+afterEach(() => { entranceGeo.enabled = saved.enabled; entranceGeo.route = saved.route; entranceGeo.geomFor = saved.geomFor; });
+
+/** A landblock whose only walls are one long wall across y -1 (x -40..40, body height). */
+const wallGraph = (walls: CellGraph['walls']): CellGraph => ({ landblock: 0x12340000, doors: new Map(), walls, complete: true });
+const FRONT = [{ x0: -40, y0: -1, x1: 40, y1: -1, zMin: 0, zMax: 4 }];
+/** A closed ring of wall around the goal: nothing walks in. */
+const RING = [
+  { x0: -5.3, y0: 10.3, x1: 5.3, y1: 10.3, zMin: 0, zMax: 4 }, { x0: 5.3, y0: 10.3, x1: 5.3, y1: 30.3, zMin: 0, zMax: 4 },
+  { x0: 5.3, y0: 30.3, x1: -5.3, y1: 30.3, zMin: 0, zMax: 4 }, { x0: -5.3, y0: 30.3, x1: -5.3, y1: 10.3, zMin: 0, zMax: 4 },
+]; // off the grid search's 2 m lattice: a step that ends exactly on a wall does not hit it
+const answering = (why: GeoNullReason | 'found'): typeof geoRoute => (geom, q) => {
+  if (why === 'found') return { points: [q.start, q.goal], expansions: 1, ms: 0, clearanceUsed: 0.3, doorways: [] };
+  q.onNull?.(why);
+  return null;
+};
+
+describe('the entrance check asks the geometry planner first', () => {
+  it('a route found is feasible, and no grid search runs', () => {
+    entranceGeo.enabled = true;
+    entranceGeo.route = answering('found');
+    const e0 = walkStats.expanded;
+    expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(true);
+    expect(walkStats.expanded - e0).toBe(0);
+  });
+
+  it('an unreachable null is not feasible, and no grid search runs (the grid search alone would say yes: the wall ends in the open)', () => {
+    entranceGeo.enabled = true;
+    entranceGeo.route = answering('unreachable');
+    const g = wallGraph([{ x0: 8, y0: -1, x1: 14, y1: -1, zMin: 0, zMax: 4 }]);
+    const e0 = walkStats.expanded, c0 = entranceGeo.stats.unreachable;
+    expect(walkFeasible(g, v(10, -30), v(10.5, 18))).toBe(false);
+    expect(walkStats.expanded - e0).toBe(0);
+    expect(entranceGeo.stats.unreachable - c0).toBe(1);
+    entranceGeo.enabled = false;
+    expect(walkFeasible(g, v(10, -30), v(10.5, 18)), 'the grid search says yes there').toBe(true);
+  });
+
+  for (const why of ['cap', 'budget'] as const) {
+    it(`a '${why}' null falls back to the grid search: its answer, its expansions`, () => {
+      const open = wallGraph([{ x0: 8, y0: -1, x1: 14, y1: -1, zMin: 0, zMax: 4 }]); // a wall with its end close by: the grid finds the way round
+      const shut = wallGraph(RING);
+      entranceGeo.enabled = false;
+      const wantOpen = walkFeasible(open, v(10, -30), v(10.5, 18)), wantShut = walkFeasible(shut, v(0, -30), v(0, 20));
+      expect([wantOpen, wantShut]).toEqual([true, false]);
+      entranceGeo.enabled = true;
+      entranceGeo.route = answering(why);
+      const e0 = walkStats.expanded;
+      expect(walkFeasible(open, v(10, -30), v(10.5, 18))).toBe(true);
+      expect(walkFeasible(shut, v(0, -30), v(0, 20))).toBe(false);
+      expect(walkStats.expanded - e0, 'the grid search ran').toBeGreaterThan(0);
+    });
+  }
+
+  it('no geometry for the graph falls back to the grid search', () => {
+    entranceGeo.enabled = true;
+    entranceGeo.geomFor = () => null;
+    entranceGeo.route = () => { throw new Error('route asked with no geometry'); };
+    const e0 = walkStats.expanded;
+    expect(walkFeasible(wallGraph(RING), v(0, -30), v(0, 20))).toBe(false);
+    expect(walkStats.expanded - e0).toBeGreaterThan(0);
+  });
+
+  it('with the switch off the planner is never asked', () => {
+    entranceGeo.enabled = false;
+    entranceGeo.route = () => { throw new Error('route asked with the switch off'); };
+    expect(walkFeasible(wallGraph(RING), v(0, -30), v(0, 20))).toBe(false);
+  });
+
+  it('the real planner: a goal walled in is unreachable with no grid search; a long wall is walked round (the grid, boxed, says no)', () => {
+    entranceGeo.enabled = true;
+    const e0 = walkStats.expanded;
+    expect(walkFeasible(wallGraph(RING), v(0, -30), v(0, 20))).toBe(false);
+    expect(walkStats.expanded - e0, 'a walled-in goal costs no grid search').toBe(0);
+    // A difference by design: the wall ends 40 m off, outside the grid's box, and the planner walks round it.
+    expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(true);
+    entranceGeo.enabled = false;
+    expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(false);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the mansion (landblock 0xB687) entrance case resolves on the geo graph', () => {
+  let g: CellGraph;
+  beforeAll(() => {
+    const portal = openDat(DAT_PATHS.portal), cell = openDat(DAT_PATHS.cell);
+    const region = new RegionDesc(new DatReader(portal.getFileData(0x13000000)!)) as unknown as { landDefs?: { landHeightTable?: ArrayLike<number> }; landHeightTable?: ArrayLike<number> };
+    g = loadCellGraph(cell, portal, 0xb6870000, { landHeightTable: region.landDefs?.landHeightTable ?? region.landHeightTable });
+  }, 300_000);
+
+  it('the north doorstep behind the wall is not reachable from the south approach (an unreachable null, no grid search); the east entrance is', () => {
+    entranceGeo.enabled = true;
+    const exits = [...g.doors.values()].flat().filter((d) => d.b === 0xFFFF);
+    const north = doorstep(g, exits.find((d) => Math.hypot(d.at.x - 60.5, d.at.y - 120) < 2)!);
+    const east = doorstep(g, exits.find((d) => Math.hypot(d.at.x - 67.8, d.at.y - 102.3) < 2)!);
+    const from = v(48.1, 84.1, 77);
+    // The planner's default 150 ms work cap is a wall-clock one and the first query on a graph is cold (its edge cache and retry nodes build in it): lifted here, so the test does not depend on the machine's speed.
+    const seen: string[] = [];
+    entranceGeo.route = (geom, q) => { const t = performance.now(); const r = geoRoute(geom, { ...q, maxMs: 60_000, onNull: (w) => { seen.push(`${w} after ${(performance.now() - t).toFixed(0)} ms`); q.onNull?.(w); } }); if (r) seen.push(`found ${r.expansions} exp, ${r.ms.toFixed(0)} ms`); return r; };
+    const s0 = { ...entranceGeo.stats }, e0 = walkStats.expanded;
+    seen.length = 0;
+    expect(walkFeasible(g, from, north, { openings: true })).toBe(false);
+    expect(entranceGeo.stats.unreachable - s0.unreachable, `the planner answered "unreachable": ${JSON.stringify(entranceGeo.stats)} from ${JSON.stringify(s0)} ${seen.join('; ')}`).toBe(1);
+    expect(walkStats.expanded - e0, 'no grid search').toBe(0);
+    expect(walkFeasible(g, from, east, { openings: true })).toBe(true);
+    expect(entranceGeo.stats.found - s0.found).toBeGreaterThanOrEqual(1);
+    expect(walkStats.expanded - e0, 'no grid search').toBe(0);
+  }, 120_000);
+});

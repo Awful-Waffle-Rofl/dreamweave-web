@@ -15,6 +15,7 @@ import { TerrainCollision } from '@ac/shared';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { pinEntranceGrid } from './_harness/entrance-grid.ts';
 import { dungeonNav } from './_harness/dungeonNav.js';
 import { planPath } from '../packages/renderer/src/agent/navPlanner.ts';
 
@@ -94,6 +95,7 @@ describe('outdoorBlocked: a wall across the walk over the landscape', () => {
 });
 
 describe('walkFeasible: the planner\'s own cost on a coarse grid', () => {
+  pinEntranceGrid();
   const g = castle(true);
   it('open ground, a wall with its end close by, and no walls known are all feasible', () => {
     expect(walkFeasible({ ...g, walls: [] }, v(10, -30), v(10.5, 18))).toBe(true);
@@ -115,6 +117,7 @@ describe('walkFeasible: the planner\'s own cost on a coarse grid', () => {
 });
 
 describe('a route from the landscape into a building goes in by the doorway the landscape can walk to', () => {
+  pinEntranceGrid();
   const goal = v(14, 18, 5);
   const route = (g: CellGraph) => findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal)!;
   const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
@@ -160,6 +163,7 @@ describe('a route from the landscape into a building goes in by the doorway the 
 });
 
 describe('the chain\'s raised doorway: reached by its stair\'s foot, not by a bare distance', () => {
+  pinEntranceGrid();
   const goal = v(14, 18, 5);
   const route = (g: CellGraph) => findRouteViaOutside(g, 0x12340001, v(10, -30, 0), 0x12340102, goal)!;
   const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
@@ -206,6 +210,7 @@ describe('the chain\'s raised doorway: reached by its stair\'s foot, not by a ba
 });
 
 describe('walkFeasible: the budget is part of the contract', () => {
+  pinEntranceGrid();
   // A wall along y -1 whose only gap is at x = `gap` (3 m wide); a body at (0, -30) wants to reach (gap, 10): the way is along the wall.
   const along = (gap: number): CellGraph => ({
     landblock: 0, doors: new Map(), complete: true,
@@ -243,6 +248,7 @@ describe('walkFeasible: the budget is part of the contract', () => {
 });
 
 describe('the planning cost: bucketed walls, kept answers, no search without a wall near', () => {
+  pinEntranceGrid();
   const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
   it('the second of two identical routes asks walkFeasible less (the answers for starts away from walls are kept), and gives the same route', () => {
     const g = castle(true);
@@ -289,6 +295,7 @@ describe('the planning cost: bucketed walls, kept answers, no search without a w
 });
 
 describe('the planning ceiling: one call spends only so many walk-around expansions, then the route is the old one', () => {
+  pinEntranceGrid();
   it('60 doorways behind a wall that each need a full search, and a last one that is open: the ceiling is hit before it and the old route (the nearest doorway through the wall) stands', () => {
     const X = 0x12340300, Y = 0x12340301;
     const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }): CellDoor => ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true });
@@ -343,6 +350,7 @@ describe('the ceiling reaches the chain\'s checks too, and a repeat of a call me
 });
 
 describe('the kept answers are not shared across a wall, and a start off the landblock is not read from the edge', () => {
+  pinEntranceGrid();
   const exitAt8 = (): CellDoor => ({ a: 0x12340400, b: 0xFFFF, at: v(9.5, 0, 1.5), normal: v(1, 0, 0), height: 3, bottom: 0, half: 1.5, grounded: true });
   it('two starts in one 4 m square with a wall between them: the answer for each is its own, whichever is asked first', () => {
     const wall: WallSeg = { x0: 0, y0: -40, x1: 0, y1: 40, zMin: 0, zMax: 4 };
@@ -362,6 +370,7 @@ describe('the kept answers are not shared across a wall, and a start off the lan
 });
 
 describe('a start off the landblock stands on the ground: a raised doorstep at the other end does not lift the band', () => {
+  pinEntranceGrid();
   const near = (p: { x: number; y: number }, x: number, y: number) => Math.hypot(p.x - x, p.y - y) < 0.1;
   const flat = { heights: new Array(81).fill(0), bx: 0, by: 0 };
   it('a ground wall between an off-block start and a doorstep 8 m up still blocks the line', () => {
@@ -378,6 +387,7 @@ describe('a start off the landblock stands on the ground: a raised doorstep at t
 });
 
 describe('one meter for all the passes of a route, and a ceiling the walls-aware route fits under', () => {
+  pinEntranceGrid();
   it('a goal behind a low door (the first pass, body-sized openings only, finds nothing) from a start beside a wall (nothing kept): all passes together stay within the ceiling', () => {
     const X = 0x12340300, Z = 0x12340302;
     const door = (a: number, b: number, at: { x: number; y: number; z: number }, normal: { x: number; y: number; z: number }, extra: Partial<CellDoor> = {}): CellDoor => ({ a, b, at, normal, height: 3, bottom: at.z - 1.5, half: 1.5, grounded: true, ...extra });
@@ -410,6 +420,7 @@ describe('the wall band follows the ground', () => {
 });
 
 describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('the Castle of Baron Nuvillus (landblock 0xDF61), run 10 (2026-12-20)', () => {
+  pinEntranceGrid();
   const OX = 0xdf * 192, OY = 0x61 * 192;
   // The portal drop's spot (landblock 0xDF60, 40 m south of the castle's landblock), in the castle landblock's frame; the baron's room.
   const drop = { x: 42887.2 - OX, y: 18584.8 - OY, z: 16.7 };
