@@ -537,14 +537,14 @@ describe('a grade-off frame compiles nothing and never asks the twins', () => {
 });
 
 describe('the per-frame bind allocates nothing', () => {
-  it('gradeApply walks a fixed six-slot list: the list is the same object, never resized, every frame (a length reset and refill reallocates its store each frame)', () => {
+  it('gradeApply walks a fixed seven-slot list: the list is the same object, never resized, every frame (a length reset and refill reallocates its store each frame)', () => {
     const fake = createFakeGl({ canvasSamples: 4, extensions: ['EXT_color_buffer_float'] });
     const a = new Acgl2({ gl: fake.gl }); a.finishPrograms();
     const priv = a as unknown as { gradeScratch: Array<ProgramSet | null>; gradeApply(on: boolean): void; programs: ProgramSet };
     const list = priv.gradeScratch;
-    for (let i = 0; i < 20; i++) { priv.gradeApply(i % 2 === 0); expect(priv.gradeScratch).toBe(list); expect(list.length).toBe(6); }
+    for (let i = 0; i < 20; i++) { priv.gradeApply(i % 2 === 0); expect(priv.gradeScratch).toBe(list); expect(list.length).toBe(7); }
     expect(list[0]).toBe(priv.programs);
-    expect(list.slice(1)).toEqual([null, null, null, null, null]);
+    expect(list.slice(1)).toEqual([null, null, null, null, null, null]);
   });
 });
 

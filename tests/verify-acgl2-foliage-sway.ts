@@ -15,6 +15,7 @@ import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/
 import { PART_SWAY_FLAG, PART_UV_FLAG, SWAY_Q_MAX, packSwayZ, swayPhase, unpackSwayZ } from '../packages/acgl2/src/gl/DataTextures.js';
 import { GLSL_SWAY_CORE, SWAY_ROOT_FRACTION, SWAY_TIP_K, SWAY_TIP_MAX, partSwayFetch } from '../packages/acgl2/src/shaders/common.js';
 import { createHash } from 'node:crypto';
+import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
 import { fadeProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
 import { makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
@@ -334,7 +335,8 @@ describe('the shader consumers: who displaces by partSway', () => {
 
   it('CLASSIC RUNS TODAY\'S SHADERS: every base program (vertex and fragment, the gl_DrawID forms too) is byte-identical to origin/acgl2 before V5', () => {
     expect(programs.map((p) => p.name).sort()).toEqual(Object.keys(PARENT).sort());
-    for (const p of programs) expect([hash(p.vertex), hash(p.fragment)], p.name).toEqual(PARENT[p.name]);
+    // sky: the moon box (PR #861) changed its fragment on purpose; the pin compares the fragment with those edits undone, so any other sky change still fails
+    for (const p of programs) expect([hash(p.vertex), hash(p.name === 'sky' ? preMoonBoxSky(p.fragment) : p.fragment)], p.name).toEqual(PARENT[p.name]);
   });
 
   it('no base program mentions the sway: no partSway, no g_partY, no sway record read', () => {

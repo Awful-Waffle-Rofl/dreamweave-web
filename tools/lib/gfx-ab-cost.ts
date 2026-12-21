@@ -22,6 +22,37 @@ import { BufferSizeError, chunkMean, orderPasses, paired, passTable, tCritical97
 
 export const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
+/**
+ * One pseudo key. `recv(on)` is the compiled receiver flag the arm must show in `acgl2Info().grass.recv` once its grass draws (true: programs with the receiver, false: without), or null when the arm
+ * has no grass; the run waits for it and throws when it never matches, so an arm that did not actually compile what it claims cannot be timed.
+ */
+export interface PseudoKey { effects: (on: boolean) => Partial<GfxEffects>; hook: (on: boolean) => string; recv: (on: boolean) => boolean | null }
+const KNOB_JS = (v: boolean | null): string => `(() => { const a = window.__ac && window.__ac.acgl2; if (!a || !a.knobs) throw new Error('no acgl2 knobs'); a.knobs.grassShadow = ${JSON.stringify(v)}; })()`;
+/**
+ * Cost arms that are not one effect on versus off: a code path inside an effect, flipped at runtime by a page hook (`--effects grassShadowRecv`). Each names the effect vector in force in a given arm
+ * (`effects`) and the page expression run after the vector is set (`hook`), so the two arms differ by that hook alone (or, for `grassUnderShadow`, by the one effect). They carry no pixel check
+ * (the capture task only switches effect vectors); the shader pixels are pinned by the GL smoke (tools/acgl2-gl-smoke.ts, scenario "grass shadow").
+ *   grassShadowRecv         High, grass and sun shadows on in BOTH arms; off = the grass programs compiled WITHOUT the shadow receiver (the source of origin/acgl2 before the receiver: tests/verify-acgl2-grass-shadow.ts
+ *                           pins it by hash), on = compiled with it and sampling the map. The cost of the receiver where it is used.
+ *   grassShadowRecvNoShadow grass on, sun shadows OFF in both arms; off = compiled without the receiver, on = compiled with it and forced on (`?acgl2grassshadow=1`): u_shA.x = 0, the uniform branch is
+ *                           taken. The cost of carrying the receiver when no shadow is cast (a High frame indoors or with the shadow pass idle).
+ *   grassUnderShadow        sun shadows on in both arms; grass off versus grass on WITH the receiver (the host's own rule): the whole of grass's cost on High.
+ * Every arm that has grass is held to the compiled receiver flag it asks for (`acgl2Info().grass.recv`, `PseudoKey.recv`): the run waits for it after each switch (the old programs keep drawing while a replacement
+ * links, so drawing alone proves nothing) and reads it again after every timed chunk, and the result carries the flag each arm showed.
+ */
+export const PSEUDO_KEYS = {
+  grassShadowRecv: { effects: () => ({ grass: true, shadows: true }), hook: (on: boolean) => KNOB_JS(on), recv: (on: boolean) => on },
+  grassShadowRecvNoShadow: { effects: () => ({ grass: true }), hook: (on: boolean) => KNOB_JS(on), recv: (on: boolean) => on },
+  grassUnderShadow: { effects: (on: boolean) => ({ grass: on, shadows: true }), hook: () => KNOB_JS(null), recv: (on: boolean) => (on ? true : null) },
+} as const satisfies Record<string, PseudoKey>;
+export type PseudoName = keyof typeof PSEUDO_KEYS;
+export type CostKey = keyof GfxEffects | PseudoName;
+export const isPseudo = (k: string): k is PseudoName => Object.prototype.hasOwnProperty.call(PSEUDO_KEYS, k);
+/** The compiled receiver flag an arm of `key` must show once its grass draws, or null when the arm has no grass or the key says nothing about the receiver (only the pseudo keys do). */
+export const grassRecvAsk = (key: CostKey, on: boolean): boolean | null => (isPseudo(key) ? (PSEUDO_KEYS[key] as PseudoKey).recv(on) : null);
+/** Every key `--effects` and the controls accept. */
+export const COST_KEYS: readonly string[] = [...EFFECT_KEYS, ...Object.keys(PSEUDO_KEYS)];
+
 /** The standard scenes (perf-lab/scenarios/<name>.json) every cost line is quoted at. */
 export const STANDARD_SCENES: readonly string[] = ['eastham-square', 'eastham-square-night', 'holtburg-town-view', 'inn-a9b4', 'dungeon-1'];
 
@@ -43,7 +74,7 @@ export const COST_COLUMNS: readonly CostColumn[] = ['cpu', 'total', 'sync'];
 export interface Expectation { key: string; scene: string; reads: 'diff' | 'none' }
 
 export interface CostOptions {
-  keys: Array<keyof GfxEffects>;
+  keys: Array<CostKey>;
   scenes: string[];
   reps: number; chunk: number; warm: number;
   /** Wait after every effect switch, ms: asynchronous builds finish between frames, never inside a chunk. */
@@ -73,7 +104,7 @@ Usage: bash tools/acgl2-live-twin.sh npx tsx tools/gfx-ab.ts [options]      (a s
 Env:   AC_BASE (live-twin sets it) and the pool account (AC_ACCOUNT, a staff account: the scenes teleport). Never pin --account.
 
 Options:
-  --effects <a,b,...>       effect keys to measure, one at a time (default lights,shadows). Keys: ${EFFECT_KEYS.join(',')}
+  --effects <a,b,...>       effect keys to measure, one at a time (default lights,shadows). Keys: ${COST_KEYS.join(',')}
   --scenes <a,b,...>        perf-lab scenarios (default ${STANDARD_SCENES.join(',')})
   --reps <n>                paired chunks per key and scene (default ${DEFAULT_REPS}, about 4-5 min per key; at least 6). One more warm rep runs first and is thrown away
   --chunk <n>               measured frames per chunk (default 100)
@@ -109,7 +140,7 @@ export function parseExpectations(list: string, reads: 'diff' | 'none'): Expecta
   return list.split(',').map((s) => s.trim()).filter(Boolean).map((e) => {
     const m = /^([A-Za-z]+)@([A-Za-z0-9._-]+)$/.exec(e);
     if (!m) throw new CostUsageError(`--expect-${reads === 'diff' ? 'diff' : 'none'}: '${e}' is not <key>@<scene>`);
-    if (!(EFFECT_KEYS as string[]).includes(m[1])) throw new CostUsageError(`--expect-${reads === 'diff' ? 'diff' : 'none'}: unknown effect key '${m[1]}' (${EFFECT_KEYS.join(', ')})`);
+    if (!COST_KEYS.includes(m[1])) throw new CostUsageError(`--expect-${reads === 'diff' ? 'diff' : 'none'}: unknown effect key '${m[1]}' (${COST_KEYS.join(', ')})`);
     return { key: m[1], scene: m[2], reads };
   });
 }
@@ -127,9 +158,9 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
       case '-h': case '--help': o.help = true; break;
       case '--effects': {
         const names = list();
-        const bad = names.filter((k) => !(EFFECT_KEYS as string[]).includes(k));
-        if (bad.length) throw new CostUsageError(`--effects: unknown effect key '${bad.join(',')}' (${EFFECT_KEYS.join(', ')})`);
-        o.keys = names as Array<keyof GfxEffects>;
+        const bad = names.filter((k) => !COST_KEYS.includes(k));
+        if (bad.length) throw new CostUsageError(`--effects: unknown effect key '${bad.join(',')}' (${COST_KEYS.join(', ')})`);
+        o.keys = names as CostKey[];
         break;
       }
       case '--scenes': o.scenes = list(); break;
@@ -178,7 +209,8 @@ export function parseCostArgs(argv: readonly string[], nowIso: string = new Date
  * The effect vector of one arm: every effect OFF except `key`, which is `on` (and the key's ARM_COMPANIONS, on in both arms). A full vector on purpose: an override cannot be cleared one key at a
  * time, and a leftover override of an earlier key would leak into this arm.
  */
-export function armEffects(key: keyof GfxEffects, on: boolean): GfxEffects {
+export function armEffects(key: CostKey, on: boolean): GfxEffects {
+  if (isPseudo(key)) return { ...NO_EFFECTS, ...(PSEUDO_KEYS[key] as PseudoKey).effects(on) };
   const base: GfxEffects = { ...NO_EFFECTS };
   for (const k of ARM_COMPANIONS[key] ?? []) base[k] = true; // a key that only acts on top of another is measured against that other alone (both arms carry it)
   return { ...base, [key]: on };
@@ -199,10 +231,11 @@ export const preparePresetJs = (preset: GfxPreset): string => `(() => {
  * The page expression for one switch: the full vector of `armEffects`, then read back what is IN FORCE (`gfx.get().effects`), never what was asked. A frame-time
  * shed or a classic preset would zero the effects, and a chunk timed then would measure the wrong arm: the answer is checked by `checkSwitch`.
  */
-export const switchEffectJs = (key: keyof GfxEffects, on: boolean): string => `(() => {
+export const switchEffectJs = (key: CostKey, on: boolean): string => `(() => {
   const g = window.__ac && window.__ac.gfx;
   if (!g) return { ok: false, why: 'window.__ac.gfx is missing' };
   g.setEffects(${JSON.stringify(armEffects(key, on))}, { persist: false });
+  ${isPseudo(key) ? `${(PSEUDO_KEYS[key] as PseudoKey).hook(on)};` : ''}
   const s = g.get();
   return { ok: true, active: s.active, effects: s.effects };
 })()`;
@@ -271,6 +304,38 @@ export function gradeArmProblem(on: boolean, d: GradeCounts | null): string | nu
   return null;
 }
 
+/** Page expression: whether the grass drew this frame, how many blades, and the compiled receiver flag (`acDebug.acgl2Info().grass`; `recv` is null on a build that does not report it). */
+export const GRASS_DRAWING_JS = `(() => { const d = window.acDebug; const i = d && typeof d.acgl2Info === 'function' ? d.acgl2Info() : null; return i && i.grass ? { drawing: !!i.grass.drawing, instances: i.grass.instances | 0, failure: i.grass.failure ?? null, recv: typeof i.grass.recv === 'boolean' ? i.grass.recv : null } : null; })()`;
+export interface GrassRead { drawing: boolean; instances: number; failure: string | null; recv: boolean | null }
+/**
+ * Why a read of the grass is not the arm that was asked for, or null when it is: the grass failed, is not drawing, the build does not report the compiled receiver flag, or the flag differs from `want`.
+ * `want` null asks only that the grass draws. A frame can draw grass from the OLD programs while the replacement links, so drawing alone proves nothing about which set is timed.
+ */
+export function grassArmProblem(g: GrassRead | null, want: boolean | null): string | null {
+  if (g === null) return 'the page has no acgl2Info().grass report';
+  if (g.failure) return `the grass programs failed: ${g.failure}`;
+  if (!(g.drawing && g.instances > 0)) return `the grass is not drawing (${JSON.stringify(g)})`;
+  if (want === null) return null;
+  if (g.recv === null) return 'the build does not report the compiled receiver flag (acgl2Info().grass.recv), so the arm cannot be verified';
+  if (g.recv !== want) return `the compiled receiver flag is ${g.recv} but this arm asks for ${want}`;
+  return null;
+}
+/**
+ * Wait (bounded) until the grass draws with the compiled receiver flag the arm asks for; returns the ms waited and the flag seen. Throws at once on a failed grass program, and after `maxMs` with the
+ * last mismatch: a chunk timed on the wrong set (or without grass) measures nothing.
+ */
+export async function waitGrassDrawing(page: BuildPage, wantRecv: boolean | null, maxMs = 30000, pollMs = 250): Promise<{ waitedMs: number; recv: boolean | null }> {
+  const t0 = Date.now();
+  for (;;) {
+    const g = await page.evaluate(GRASS_DRAWING_JS) as GrassRead | null;
+    if (g && g.failure) throw new Error(`the grass programs failed: ${g.failure}`);
+    const bad = grassArmProblem(g, wantRecv);
+    if (bad === null) return { waitedMs: Date.now() - t0, recv: g!.recv };
+    if (Date.now() - t0 > maxMs) throw new Error(`the grass did not reach the asked state within ${maxMs} ms of the switch: ${bad}`);
+    await page.waitForTimeout(pollMs);
+  }
+}
+
 /**
  * After the grade is switched on: poll until frames draw inline (twins linked) with none pending or failed in the last poll interval, so the first timed chunk is graded. Throws on a failed
  * twin or when no inline frame comes within `maxMs`. Returns the ms waited, or null on a build without the report (nothing to wait for).
@@ -293,7 +358,7 @@ export async function waitGradeInline(page: BuildPage, maxMs = 30000, pollMs = 2
 }
 
 /** Throws unless the page answered with exactly the arm's vector in force and a non-classic preset active. */
-export function checkSwitch(answer: unknown, key: keyof GfxEffects, on: boolean): void {
+export function checkSwitch(answer: unknown, key: CostKey, on: boolean): void {
   const a = answer as { ok?: boolean; why?: string; active?: string; effects?: Record<string, boolean> } | null;
   if (!a || a.ok !== true) throw new Error(`effect switch ${key}=${on}: ${a?.why ?? 'no answer'}`);
   if (a.active === 'classic') throw new Error(`effect switch ${key}=${on}: the active preset is classic, which forces every effect off (a shed or a preset change took it down)`);
@@ -400,6 +465,8 @@ export interface CostResult {
   time: 'frozen' | 'live';
   /** The tolerance this result was judged against (ms). */
   toleranceMs: number;
+  /** The compiled grass receiver flag each arm showed (`acgl2Info().grass.recv`), checked before and after every timed chunk; `chunks` is how many chunk checks passed. Absent for keys with no grass ask. */
+  grassRecv?: { on: boolean | null; off: boolean | null; chunks: number };
   /** `--gpu-passes`: per-pass GPU ms of the off and on arms (median, p95 over the frames) and the paired change of the chunk means per pass and for the sum of the passes. */
   gpu?: { off: PassTable; on: PassTable; delta: Record<string, PairedStat> };
   /**
@@ -569,7 +636,7 @@ export const CAPTURE_PLAN: readonly boolean[] = [false, true, false, false, fals
  * vector is switched synchronously between grabs, so the frames differ by the vector alone (plus what the pins do not reach). The effects the page reports IN FORCE for each frame are checked
  * against the vector asked for, before AND after its warm frames; a mismatch (a shed, a preset change) throws.
  */
-export async function captureSequence(page: BuildPage, key: keyof GfxEffects, warm: number): Promise<{ offs: Frame[]; on: Frame }> {
+export async function captureSequence(page: BuildPage, key: CostKey, warm: number): Promise<{ offs: Frame[]; on: Frame }> {
   if (page.front) await page.front();
   const vecs = CAPTURE_PLAN.map((on) => armEffects(key, on));
   const r = await page.evaluate(chunkTaskJs(MEASURE_ARM, warm, 1, { liveTime: false, capture: true, captureSeq: vecs as unknown as Array<Record<string, boolean>> })) as { ok: boolean; why?: string; seq?: Array<{ w: number; h: number; b64: string; effects: Record<string, boolean>; effectsAfter: Record<string, boolean> }> };
@@ -607,17 +674,21 @@ export function gpuOfRecords(records: readonly CostRecord[]): { off: PassTable; 
  * the order balanced by armOrder), each after a verified switch and verified again AFTER the chunk (a shed during the chunk throws), then the pixel check of one task (captureSequence).
  * `now` is the clock for the wall-clock ceiling. A page that fails (acgl2 failure, a switch that did not take) throws, naming the key and the arm.
  */
-export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxEffects, o: KeyCostOptions, deadline: number, now: () => number = Date.now, log: (s: string) => void = () => undefined): Promise<{ result: CostResult; stopped: string | null }> {
+export async function runKeyCost(page: BuildPage, scene: string, key: CostKey, o: KeyCostOptions, deadline: number, now: () => number = Date.now, log: (s: string) => void = () => undefined): Promise<{ result: CostResult; stopped: string | null }> {
   const records: CostRecord[] = [];
   let stopped: string | null = null;
   let retakes = 0;
   let flagged = false;
   const liveTime = o.liveTime === true;
   const isGrade = key === 'grade';
+  const isPseudoKey = isPseudo(key);
   let waitedMs: number | null = null;
+  const recvSeen: { on: boolean | null; off: boolean | null; chunks: number } = { on: null, off: null, chunks: 0 };
   const sw = async (on: boolean): Promise<void> => {
     checkSwitch(await page.evaluate(switchEffectJs(key, on)), key, on);
     await page.waitForTimeout(o.settleMs);
+    const ask = grassRecvAsk(key, on);
+    if (ask !== null) { const w = await waitGrassDrawing(page, ask); waitedMs = (waitedMs ?? 0) + w.waitedMs; recvSeen[on ? 'on' : 'off'] = w.recv; } // a code-path switch compiles a replacement set while the old one keeps drawing: no chunk is timed until the grass draws with the compiled flag this arm asks for
     // The grade draws inside the scene programs once their twins have linked; a chunk timed before that would measure an ungraded frame. Wait for inline frames before any timed chunk.
     if (isGrade && on) { const w = await waitGradeInline(page); if (w !== null) waitedMs = (waitedMs ?? 0) + w; }
   };
@@ -641,6 +712,12 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
         sum.chunks++; gradeSeen = true;
       }
       try { checkSwitch(await page.evaluate(readEffectsJs()), key, arm === ARM_ON); } catch (e) { throw new Error(`effects changed during the ${key}=${arm === ARM_ON} chunk at ${scene}: ${(e as Error).message}`); }
+      const ask = grassRecvAsk(key, arm === ARM_ON);
+      if (ask !== null) { // the flag is read again AFTER the chunk: a set that swapped mid-chunk (a late replacement) would have timed two different programs
+        const bad = grassArmProblem(await page.evaluate(GRASS_DRAWING_JS) as GrassRead | null, ask);
+        if (bad !== null) throw new Error(`${scene} ${key} rep ${rep} ${arm === ARM_ON ? 'on' : 'off'} chunk: ${bad}`);
+        recvSeen.chunks++;
+      }
       if (rep > 0) records.push({ rep, arm, cpu: m.cpu, total: m.total, frames: fd, ...(m.gpu ? { gpu: m.gpu } : {}) }); // rep 0 is the warm rep: not recorded
     }
     if (rep > 0 && rep % 6 === 0) log(`[gfx-ab] ${scene} ${key}: rep ${rep}/${o.reps}`);
@@ -648,7 +725,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   // The pixel check: one task per attempt holds every frame (off, on, off x4), so a key that draws nothing reads zero pixels apart from the noise floor measured in that same task.
   let pixelTask: GradeCounts | null = null;
   let pixels: PixelCheck = { n: null, share: null, threshold: o.pixelThreshold, w: 0, h: 0, floor: null, limit: null, samples: 0, differs: false };
-  if (!stopped) {
+  if (!stopped && !isPseudoKey) { // a code-path switch has no pixel check here: the capture task only switches effect vectors (the GL smoke pins the pixels)
     // Another character on the shared server may log in or out beside the camera: its swirl is in the frames it is in and in no other. Nobody waits for the scene to be
     // empty (two jobs at one spot would wait on each other); instead each capture task is bracketed by a snapshot, and when a player object appeared or vanished or
     // the effect counts moved inside the window the task is retaken, at most MAX_RETAKES times. A set that still changed on the last try is kept and flagged. A player standing still is fine.
@@ -680,7 +757,7 @@ export async function runKeyCost(page: BuildPage, scene: string, key: keyof GfxE
   const lock = vsyncLock(columns, refreshMs);
   const reads: CostResult['reads'] = lock ? 'locked' : read.reads;
   const gpuPart = o.gpuPasses ? { gpu: gpuOfRecords(records) } : {};
-  return { result: { ...gpuPart, scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs, ...(isGrade && gradeSeen ? { grade: { on: gradeOn, off: gradeOff, waitedMs, pixelTask, perChunk: records.filter((x) => x.frames).map((x) => ({ rep: x.rep, arm: x.arm === ARM_ON ? 'on' as const : 'off' as const, counts: x.frames as GradeCounts })) } } : {}) }, stopped };
+  return { result: { ...gpuPart, scene, key, reps: columns.cpu.delta.reps, chunk: o.chunk, columns, pixels, reads, why: lock ?? read.why, retakes, flagged, refreshMs, time: liveTime ? 'live' : 'frozen', toleranceMs: o.toleranceMs, ...(recvSeen.chunks > 0 ? { grassRecv: recvSeen } : {}), ...(isGrade && gradeSeen ? { grade: { on: gradeOn, off: gradeOff, waitedMs, pixelTask, perChunk: records.filter((x) => x.frames).map((x) => ({ rep: x.rep, arm: x.arm === ARM_ON ? 'on' as const : 'off' as const, counts: x.frames as GradeCounts })) } } : {}) }, stopped };
 }
 
 // ---- controls and the report --------------------------------------------------------------------------------------------------------
@@ -720,14 +797,14 @@ export function costLine(r: CostResult): string {
   const px = r.pixels.n === null ? 'pixels not compared' : `${r.pixels.n} px over ${r.pixels.threshold}/255 (${((r.pixels.share ?? 0) * 100).toFixed(2)}%; noise floor ${r.pixels.floor} from ${r.pixels.samples} off frames, limit ${r.pixels.limit === null ? 'n/a' : r.pixels.limit.toFixed(0)})`;
   const verdict = r.reads === 'difference' ? 'DIFFERENCE' : r.reads === 'locked' ? 'VSYNC-LOCKED, NOT JUDGED' : r.reads === 'inconclusive' ? `INCONCLUSIVE (${r.why})` : 'no difference';
   const refresh = r.refreshMs === null ? 'refresh unknown' : `refresh ${ms(r.refreshMs)} ms`;
-  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.grade ? `; twin state: ON ${r.grade.on.chunks} chunks drew ${gradeCountsText(r.grade.on)}, OFF ${r.grade.off.chunks} chunks drew ${gradeCountsText(r.grade.off)}, first wait ${r.grade.waitedMs ?? 'n/a'} ms, pixel task ${r.grade.pixelTask ? gradeCountsText(r.grade.pixelTask) : 'n/a'}` : ''}${gpuText(r)}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
+  return `${r.scene} ${r.key} on vs off, ${r.reps} paired reps x ${r.chunk} frames, time=${r.time}, bar ${ms(r.toleranceMs)} ms, ${refresh}: ${col('CPU', r.columns.cpu)}; ${col('total', r.columns.total)}; ${col('sync (GPU proxy)', r.columns.sync)}; ${px}${r.grassRecv ? `; compiled receiver flag: ON arm ${r.grassRecv.on ?? 'n/a (no grass)'}, OFF arm ${r.grassRecv.off ?? 'n/a (no grass)'}, verified before and after ${r.grassRecv.chunks} chunks` : ''}${r.grade ? `; twin state: ON ${r.grade.on.chunks} chunks drew ${gradeCountsText(r.grade.on)}, OFF ${r.grade.off.chunks} chunks drew ${gradeCountsText(r.grade.off)}, first wait ${r.grade.waitedMs ?? 'n/a'} ms, pixel task ${r.grade.pixelTask ? gradeCountsText(r.grade.pixelTask) : 'n/a'}` : ''}${gpuText(r)}${r.retakes > 0 ? `; ${r.retakes} retake(s) (another character's effect in view)` : ''}${r.flagged ? '; FLAGGED: another character\'s effect may be in the kept frames' : ''}; reads: ${verdict}`;
 }
 
 /**
  * The scenes of a cost run: per scene one `openScene`, then every key. A drawing buffer that is not the requested size (`BufferSizeError` from the opener) stops the run with that sentence in `run.stopped`
  * (exit 3 by `costExitCode`), keeps the results so far, and the caller still writes its JSON: it is never the exit-1 stack of a game that did not boot.
  */
-export async function runCostScenes(run: CostRun, scenes: readonly string[], keys: readonly (keyof GfxEffects)[], o: KeyCostOptions, openScene: (scene: string) => Promise<{ bp: BuildPage; refreshMs: number | null }>, deadline: number, now: () => number, log: (m: string) => void): Promise<void> {
+export async function runCostScenes(run: CostRun, scenes: readonly string[], keys: readonly (CostKey)[], o: KeyCostOptions, openScene: (scene: string) => Promise<{ bp: BuildPage; refreshMs: number | null }>, deadline: number, now: () => number, log: (m: string) => void): Promise<void> {
   for (const scene of scenes) {
     if (run.stopped) break;
     log(`[gfx-ab] scene ${scene}`);

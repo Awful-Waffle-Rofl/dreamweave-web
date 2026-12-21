@@ -618,6 +618,15 @@ export class Acgl2 {
   private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   /** The grass programs the current set was (or is being) compiled with, as a `GRASS_PROGRAM_BITS` mask: what frames asked for so far, never more. */
   private grassCompiled = 0;
+  /** Whether the current grass set was compiled WITH the shadow receiver (GrassInput.receiveShadow at the time); a frame that asks otherwise recompiles. */
+  private grassRecv = false;
+  /** The set being compiled to replace the live one (a look switch, or the receiver flag flipping): the live set keeps drawing until this one has linked, then they swap. */
+  private grassNext: ProgramSet | null = null;
+  private grassNextMask = 0;
+  private grassNextRecv = false;
+  /** A set compiled WITH the receiver failed to link: the grass stays on the receiver-less programs (the receiver is a refinement, never worth losing the grass) until a release or a context restore. */
+  private grassRecvBroken = false;
+  private grassRecvWarned = false;
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -758,15 +767,15 @@ export class Acgl2 {
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
   /**
-   * The live program sets, in a fixed six-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed seven-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
@@ -1773,7 +1782,7 @@ export class Acgl2 {
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
     this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
-    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
+    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
     this.softDepth.fadeM = f.softGlow !== undefined && f.softGlow > 0 ? f.softGlow : 0; // a field of the pass, not a capture argument: a double passed to a call that is not inlined is boxed, 16 B a frame
     this.softProj = f.proj;
     this.particles?.beginFrame(f);
@@ -1825,25 +1834,51 @@ export class Acgl2 {
   private grassFrame(f: FrameInput, w: World): void {
     const gi = f.grass;
     if (!gi || this.grassProgState === 'failed' || !this.programs || !this.programsDone || !this.healthState.ok) {
-      if (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassRelease();
+      if (this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassRelease();
       return;
     }
     try {
-      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
-      // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
+      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch), or whose receiver ask differs from the compiled
+      // flag, compiles a REPLACEMENT set (the union of what the live set has and what the frame needs) while the live set keeps drawing, and swaps once the replacement has linked: no frame without grass.
       const need = grassProgramMask(gi);
-      if (this.grassProgState !== 'none' && (need & ~this.grassCompiled) !== 0) {
-        const union = this.grassCompiled | need;
-        this.grassRelease(); if (this.grassIsFailed()) return;
-        this.grassCompiled = union;
+      const recv = gi.receiveShadow === true && this.shadowPass !== null && !this.grassRecvBroken; // the receiver is compiled in only for a frame that asks AND can bind a map: Medium (no shadows) compiles the programs as they were
+      if (this.grassProgState === 'ready') {
+        const mismatch = (need & ~this.grassCompiled) !== 0 || recv !== this.grassRecv;
+        if (!mismatch) {
+          if (this.grassNext !== null) this.grassDropNext(); // the ask flipped back before the replacement was ready: the live set is right again
+        } else {
+          if (this.grassNext !== null && ((need & ~this.grassNextMask) !== 0 || recv !== this.grassNextRecv)) this.grassDropNext(); // the ask moved on: start over from what it is now
+          if (this.grassNext === null) {
+            this.grassNextMask = this.grassCompiled | need;
+            this.grassNextRecv = recv;
+            this.grassNext = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassNextMask), recv));
+          } else if (this.setReady(this.grassNext)) {
+            const next = this.grassNext;
+            const fail = this.finishSet(next);
+            if (fail) {
+              if (!this.grassNextRecv) { this.grassFail(fail); return; }
+              this.grassRecvFallback(fail); // the live set keeps drawing; the next frame asks for the receiver-less programs it already has (or a receiver-less replacement)
+            } else {
+              const old = this.grassProgs;
+              this.grassProgs = next; this.grassCompiled = this.grassNextMask; this.grassRecv = this.grassNextRecv;
+              this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
+              old?.dispose();
+            }
+          }
+        }
       }
       if (this.grassProgState === 'none') {
         this.grassCompiled |= need;
-        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassRecv = recv;
+        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled), recv));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
-        if (fail) { this.grassFail(fail); return; }
+        if (fail) {
+          if (!this.grassRecv) { this.grassFail(fail); return; }
+          this.grassRecvFallback(fail); // the first compile carried the receiver and failed: start again without it, next frame
+          return;
+        }
         this.grassProgState = 'ready';
       }
       if (this.grassProgState !== 'ready') return;
@@ -1870,18 +1905,39 @@ export class Acgl2 {
   private grassFail(why: string): void {
     this.grassFailure = why;
     if (!this.grassWarned) { this.grassWarned = true; console.warn('[acgl2] grass disabled:', why); }
-    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassField = null; }
+    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassNext = null; this.grassField = null; }
     this.grassProgState = 'failed';
   }
 
   /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
   private grassRelease(): void {
-    const pass = this.grassPass, progs = this.grassProgs;
-    this.grassPass = null; this.grassProgs = null; this.grassField = null;
-    this.grassCompiled = 0;
+    const pass = this.grassPass, progs = this.grassProgs, next = this.grassNext;
+    this.grassPass = null; this.grassProgs = null; this.grassNext = null; this.grassField = null;
+    this.grassCompiled = 0; this.grassRecv = false; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecvBroken = false;
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
+    next?.dispose();
+  }
+
+  /**
+   * A grass set compiled WITH the receiver failed to link (the receiver text is the only thing that set had over a receiver-less one): the grass is not turned off for it. The failed set is dropped (the
+   * replacement, or the first set, whichever it was), the receiver is off for good until a release or a context restore (`grassRecvBroken`), and the warning is logged once. A live receiver-less set keeps drawing.
+   */
+  private grassRecvFallback(why: string): void {
+    this.grassRecvBroken = true;
+    if (!this.grassRecvWarned) { this.grassRecvWarned = true; console.warn('[acgl2] grass shadow receiver disabled (the grass keeps drawing without it):', why); }
+    if (this.grassNext !== null) { this.grassDropNext(); return; }
+    const progs = this.grassProgs; // the first set: nothing has drawn from it yet
+    this.grassProgs = null; this.grassCompiled = 0; this.grassRecv = false; this.grassProgState = 'none';
+    progs?.dispose();
+  }
+
+  /** Throw away the replacement set that is still compiling (the ask changed again); the live set is untouched. */
+  private grassDropNext(): void {
+    const next = this.grassNext;
+    this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
+    next?.dispose();
   }
 
   /** The grass program failed for good (a method, so a narrowed `grassProgState` does not hide a change `grassRelease` made). */
@@ -1893,6 +1949,8 @@ export class Acgl2 {
   get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
   /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
   get grassProgramNames(): string[] { return this.grassProgs ? grassProgramsOfMask(this.grassCompiled) : []; }
+  /** Whether the LIVE grass programs were compiled with the sun-shadow receiver (false while there is no live set, or while the first set is still linking). */
+  get grassReceiver(): boolean { return this.grassProgState === 'ready' && this.grassProgs !== null && this.grassRecv; }
   /** Why the grass program was refused (a link failure) or the grass threw, or null. */
   get grassProgramFailure(): string | null { return this.grassFailure; }
 
@@ -2366,7 +2424,15 @@ export class Acgl2 {
     // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
     // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
     const gp = this.grassPass;
-    if (gp !== null) { if (split < 0) gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); else gp.idle(); }
+    if (gp !== null) {
+      if (split < 0) {
+        // A grass set compiled with the receiver samples the shadow map in its vertex stage: the draw runs inside the shadow pass's receiver span (map and compare sampler bound), and the program is armed with
+        // the frame's receiver state when the executor binds it (Executor.programHook -> ShadowPass.armProgram: any program with a `u_shA`), then the span is left.
+        const sp = this.grassRecv && gp.stats.instances > 0 ? this.shadowPass : null;
+        if (sp !== null) sp.enterWorld();
+        try { gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); } finally { if (sp !== null) sp.leave(); }
+      } else gp.idle();
+    }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
@@ -2453,7 +2519,7 @@ export class Acgl2 {
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
-    this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
+    this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
     this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
     this.gpuTimer.restore();

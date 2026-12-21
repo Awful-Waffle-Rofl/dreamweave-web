@@ -17,6 +17,9 @@
       "grass-holtburg-road",
       "grass-open-flat"
     ],
+    "grass-shadow": [
+      "grass-eastham-shade"
+    ],
     "crowd": [
       "crowd-npcs"
     ],
