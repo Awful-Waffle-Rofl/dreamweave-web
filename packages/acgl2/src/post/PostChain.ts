@@ -116,6 +116,8 @@ export class PostChain implements PostFrameApi {
    * grade stage (GradeStage.ts) with `enabled: () => post.grade`; a bare `PostChain` has no such stage and ignores the flag.
    */
   grade = false;
+  /** The vivid grade's six parameters (W1, vividGrade) the grade STAGE uploads while it draws (the inline grade gets them from FrameInput.gradeParams); null = the plain grade. The host copies them in every frame with `grade`. */
+  gradeParams: ArrayLike<number> | null = null;
   /** The grade is on and nothing else needs a scene target, so the programs apply it inline and the chain stays off (set by `active()`; read by the frame). */
   private inlineGrade = false;
   /** False once the inline grade's programs failed to link: the grade then stays a stage of the chain (set by the frame). */

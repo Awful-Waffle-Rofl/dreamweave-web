@@ -237,6 +237,8 @@ export interface FrameInput {
   /** The drawing buffer's size, for the inline grade's vignette. */
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's parameters (W1, vividGrade): exposure, saturation, S-curve, warmth, shadow lift, vignette (shaders/gradeMath.ts GRADE_PARAM_*); read only while `gradeInline`. Absent/null: the plain grade. */
+  gradeParams?: ArrayLike<number> | null;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -583,7 +585,7 @@ export class Acgl2 {
     const gl = init.gl;
     this.gl = gl;
     this.post = new PostChain(gl);
-    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => this.post.gradeParams)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);

@@ -15,10 +15,18 @@ export const GRADE_STAGE_ID = 'grade';
 /** Run order: after every other stage a later effect adds (bloom is below this). */
 export const GRADE_STAGE_ORDER = 1000;
 
-export function createGradeStage(enabled: () => boolean): PostStage {
+/**
+ * `params` (W1, vividGrade) is read once a frame while the stage draws: six numbers (shaders/gradeMath.ts GRADE_PARAM_*) turn the vivid grade on, null leaves the plain grade (the program's
+ * u_vivA.w stays 0). They upload only when they change, so a steady frame makes no uniform call; the locations are looked up once, at configure.
+ */
+export function createGradeStage(enabled: () => boolean, params: () => ArrayLike<number> | null = () => null): PostStage {
   let owner: WebGL2RenderingContext | null = null;
   let program: WebGLProgram | null = null;
   let configured = false;
+  let locA: WebGLUniformLocation | null = null, locB: WebGLUniformLocation | null = null;
+  /** What the program holds in u_vivA / u_vivB (8 numbers) and whether it is the vivid grade; compared before an upload. */
+  const sent = new Float32Array(8);
+  let sentOn = false;
   /** The program failed to link: the grade stays off for this context (a context restore forgets it), so a driver that refuses it is asked once, not every frame. */
   let failure: string | null = null;
   const link = (gl: WebGL2RenderingContext): WebGLProgram => { const p = compilePostProgram(gl, GRADE_FRAGMENT); owner = gl; program = p; configured = false; return p; };
@@ -53,6 +61,18 @@ export function createGradeStage(enabled: () => boolean): PostStage {
         configured = true;
         gl.uniform1i(gl.getUniformLocation(prog, 'u_color'), 0); // once: the program keeps them (nothing is looked up per frame)
         gl.uniform2f(gl.getUniformLocation(prog, 'u_grade'), GRADE_EXPOSURE, GRADE_SATURATION);
+        locA = gl.getUniformLocation(prog, 'u_vivA'); locB = gl.getUniformLocation(prog, 'u_vivB');
+        sent.fill(0); sentOn = false; // a fresh program holds zeros: the plain grade
+      }
+      const p = params();
+      if (p !== null && p.length >= 6) {
+        if (!sentOn || sent[0] !== p[0] || sent[1] !== p[1] || sent[2] !== p[2] || sent[4] !== p[3] || sent[5] !== p[4] || sent[6] !== p[5]) {
+          sent[0] = p[0]; sent[1] = p[1]; sent[2] = p[2]; sent[3] = 1; sent[4] = p[3]; sent[5] = p[4]; sent[6] = p[5]; sentOn = true;
+          gl.uniform4f(locA, sent[0], sent[1], sent[2], 1); gl.uniform4f(locB, sent[4], sent[5], sent[6], 0);
+        }
+      } else if (sentOn) {
+        sent.fill(0); sentOn = false;
+        gl.uniform4f(locA, 0, 0, 0, 0); gl.uniform4f(locB, 0, 0, 0, 0);
       }
       gl.bindTexture(gl.TEXTURE_2D, c.color);
       c.drawFullscreen();

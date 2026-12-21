@@ -13,16 +13,20 @@
  */
 import { GLSL_PRECISION, GLSL_VERSION } from './common.js';
 
-import { GLSL_GRADE_CORE } from './gradeMath.js';
-export { GRADE_EXPOSURE, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './gradeMath.js';
+import { GLSL_GRADE_CORE, GLSL_GRADE_VIVID } from './gradeMath.js';
+export { GRADE_EXPOSURE, GRADE_PARAM_COUNT, GRADE_PARAM_DEFAULTS, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './gradeMath.js';
 
 /** The grade fragment: reads `u_color` (unit 0) at its own pixel, writes the graded colour. Alpha is the input's, clamped to 0..1 (the canvas copy keeps it, an RGBA16F alpha can leave 0..1). */
 export const GRADE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
 uniform vec2 u_grade; // x = exposure, y = saturation (set once at link)
+uniform vec4 u_vivA; // the vivid grade (W1): xyz = exposure, saturation, S-curve; w = 1 while the vividGrade effect is on (0: acGradeCore, as it always was)
+uniform vec4 u_vivB; // xyz = warmth, shadow lift, vignette
 out vec4 o_color;
-${GLSL_GRADE_CORE}void main() {
+${GLSL_GRADE_CORE}${GLSL_GRADE_VIVID}void main() {
   vec4 s = texelFetch( u_color, ivec2( gl_FragCoord.xy ), 0 );
-  vec3 c = acGradeCore( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_grade.x, u_grade.y );
+  vec3 c;
+  if ( u_vivA.w > 0.5 ) c = acGradeVivid( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_vivA.xyz, u_vivB.xyz );
+  else c = acGradeCore( s.rgb, gl_FragCoord.xy, vec2( textureSize( u_color, 0 ) ), u_grade.x, u_grade.y );
   o_color = vec4( c, clamp( s.a, 0.0, 1.0 ) );
 }
 `;

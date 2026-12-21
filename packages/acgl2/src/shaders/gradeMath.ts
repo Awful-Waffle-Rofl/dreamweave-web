@@ -11,6 +11,14 @@ export const HDR_LIGHT_CEILING = 1.3;
 /** `gfx/uniforms.ts:21` (DW_SOURCE_RAMP at 95ea11c5): the light-source restore's smoothstep over the brightest channel. `lo` is above HDR_LIGHT_CEILING, so a lit surface is never restored. */
 export const GRADE_SOURCE_RAMP = [1.32, 1.6] as const;
 
+/**
+ * The vivid grade's parameter order (`FrameInput.gradeParams`, `PostChain.gradeParams`): exposure, saturation, S-curve strength, warmth (tint amount), shadow lift, vignette. These are
+ * today's literals, so `GRADE_PARAM_DEFAULTS` through `acGradeVivid` reproduces `acGradeCore` (a test evaluates both). The vivid path is a separate GLSL function: with the `vividGrade` effect
+ * off the plain `acGradeCore` runs, byte for byte what it was, and the Frame block's grade flag (u_gradeA.w) is 0.
+ */
+export const GRADE_PARAM_COUNT = 6;
+export const GRADE_PARAM_DEFAULTS: readonly number[] = [GRADE_EXPOSURE, GRADE_SATURATION, 0.22, 1.0, 0.0, 0.22];
+
 const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /** GLSL: `acGradeCore(colour, fragCoord, size, exposure, saturation)`: the graded colour of one pixel of a `size` picture. */
@@ -40,5 +48,26 @@ vec3 acGradeCore( vec3 s0, vec2 fc, vec2 size, float exposure, float saturation 
   c = clamp( c, 0.0, 1.0 );
   if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );
   return c;
+}
+`;
+
+/**
+ * GLSL: `acGradeVivid(colour, fragCoord, size, pa, pb)`: the same grade with its literals as parameters. `pa` = (exposure, saturation, S-curve strength), `pb` = (warmth, shadow lift,
+ * vignette). Needs `shoulder` from GLSL_GRADE_CORE. Written as straight-line declarations (no assignments) so tests can run the shipped text numerically. At the defaults
+ * (GRADE_PARAM_DEFAULTS) it is `acGradeCore`: warmth scales the tint's distance from 1 (1 + warmth * ( tint - 1 ), exact at warmth 1), the lift adds `lift * ( 1 - c )^2` (0 at lift 0).
+ */
+export const GLSL_GRADE_VIVID = `vec3 acGradeVivid( vec3 s0, vec2 fc, vec2 size, vec3 pa, vec3 pb ) {
+  float wSrc = smoothstep( ${f(GRADE_SOURCE_RAMP[0])}, ${f(GRADE_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) );
+  vec3 c0 = shoulder( s0 * pa.x, wSrc );
+  float lum = dot( c0, vec3( 0.2126, 0.7152, 0.0722 ) );
+  vec3 c1 = clamp( max( mix( vec3( lum ), c0, pa.y ), 0.0 ), 0.0, 1.0 );
+  vec3 c2 = mix( c1, c1 * c1 * ( 3.0 - 2.0 * c1 ), pa.z );
+  vec3 c3 = c2 + pb.y * ( vec3( 1.0 ) - c2 ) * ( vec3( 1.0 ) - c2 );
+  float lw = dot( c3, vec3( 0.2126, 0.7152, 0.0722 ) );
+  vec3 tint = mix( vec3( 0.97, 0.99, 1.04 ), vec3( 1.025, 1.01, 0.98 ), smoothstep( 0.15, 0.75, lw ) );
+  vec3 c4 = c3 * ( vec3( 1.0 ) + pb.x * ( tint - vec3( 1.0 ) ) );
+  vec2 q = fc / size - 0.5;
+  vec3 c5 = clamp( c4 * ( 1.0 - pb.z * dot( q, q ) ), 0.0, 1.0 );
+  return mix( c5, min( s0, vec3( 1.0 ) ), wSrc );
 }
 `;

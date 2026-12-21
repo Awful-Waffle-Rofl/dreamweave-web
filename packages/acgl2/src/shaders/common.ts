@@ -45,6 +45,8 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogParams;
   vec4 u_detailTiling;
   vec4 u_look;
+  vec4 u_gradeA;
+  vec4 u_gradeB;
 };
 // The hemisphere ambient tint (Frame.look.x = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
 // ground colour at n.y = -1, sky colour at n.y = +1, linear in between (n.y * 0.5 + 0.5). 1.0 exactly when off, so the ambient times it is bit-identical to the ambient.

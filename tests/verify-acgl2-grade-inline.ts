@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { programSources, multiProgramSources, fadeProgramSources, swayProgramSources, waterProgramSources, waterLevel2ProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { gradeTwinFragment, hasGradeTwin } from '../packages/acgl2/src/shaders/gradeInline.js';
-import { GLSL_GRADE_CORE } from '../packages/acgl2/src/shaders/gradeMath.js';
+import { GLSL_GRADE_CORE, GLSL_GRADE_VIVID } from '../packages/acgl2/src/shaders/gradeMath.js';
 import { GRADE_FRAGMENT } from '../packages/acgl2/src/shaders/grade.js';
 import { Acgl2, PostChain, ProgramSet, type PostStage } from '../packages/acgl2/src/index.js';
 import { PIPE_LAND, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
@@ -30,8 +30,8 @@ describe('the grade-off programs are the programs they were', () => {
       expect(s.vertex, s.name).not.toContain('acGradeCore');
     }
   });
-  it('the Frame block still holds 44 floats (the picture size rides in the unused detail.zw)', () => {
-    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([44, 176]);
+  it('the Frame block holds 52 floats (the picture size rides in the unused detail.zw; W1 added the vivid grade's two vec4s at 44..51)', () => {
+    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
     expect(FRAME_OFFSET.gradeWidth).toBe(38);
     expect(FRAME_OFFSET.gradeHeight).toBe(39);
   });
@@ -55,7 +55,7 @@ describe('the twins', () => {
       expect(t, s.name).toContain('acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw,');
       expect(t, s.name).toContain('u_fogParams.z > 0.5');
       // The exact transform: the original source with only its main renamed, then the shared core and the wrapper main (graded only where the Frame block carries a picture size).
-      expect(t, s.name).toBe(`${s.fragment.replace('void main()', 'void acBaseMain()')}\n${GLSL_GRADE_CORE}void main() {\n  acBaseMain();\n  if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, 1.0, 1.15 );\n}\n`);
+      expect(t, s.name).toBe(`${s.fragment.replace('void main()', 'void acBaseMain()')}\n${GLSL_GRADE_CORE}${GLSL_GRADE_VIVID}void main() {\n  acBaseMain();\n  if ( u_gradeA.w > 0.5 && u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeVivid( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, u_gradeA.xyz, u_gradeB.xyz );\n  else if ( u_fogParams.z > 0.5 && u_detailTiling.z >= 1.0 ) o_color.rgb = acGradeCore( o_color.rgb, gl_FragCoord.xy, u_detailTiling.zw, 1.0, 1.15 );\n}\n`);
       expect(s.fragment, `${s.name} declares what the wrapper reads`).toContain('u_detailTiling');
       expect(s.fragment, `${s.name} declares o_color`).toContain('o_color');
     }

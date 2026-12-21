@@ -688,7 +688,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
-      if (a.post) { a.post.debug = handle.knobs.post; a.post.grade = (deps.sources.grade ?? sharedGrade).on; }
+      if (a.post) { a.post.debug = handle.knobs.post; const gr = deps.sources.grade ?? sharedGrade; a.post.grade = gr.on; a.post.gradeParams = gr.on && gr.vivid ? gr.params : null; }
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),
