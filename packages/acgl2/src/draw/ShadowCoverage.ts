@@ -21,7 +21,7 @@ export const SHADOW_COVER_MIN_SUN_Y = 0.05;
  * the origin (default: the radius), which sets how far along the light its shadow reaches.
  */
 export function shadowWholeInMap(m: ArrayLike<number>, ox: number, oy: number, oz: number, radius: number, height: number = radius): boolean {
-  const ku = Math.hypot(m[0], m[4], m[8]), kw = Math.hypot(m[2], m[6], m[10]);
+  const ku = Math.sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]), kw = Math.sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
   if (!(ku > 0) || !(kw > 0)) return false;
   const sx = -m[2] / kw, sy = -m[6] / kw, sz = -m[10] / kw; // unit direction toward the sun
   const len = (height + SHADOW_COVER_SLACK_M) / Math.max(sy, SHADOW_COVER_MIN_SUN_Y);
