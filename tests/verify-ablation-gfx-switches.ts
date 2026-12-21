@@ -23,6 +23,21 @@ function switchNames(src: string): string[] {
   return [...out];
 }
 
+/**
+ * The same call sites with the value each one hands the switch: a literal `true` / `false` or number (a `debugValue` switch takes a finite number and refuses a boolean), `true` for the pair form
+ * and for a value the source computes (`g.set('x', rec.was)`), which only a boolean switch is given.
+ */
+function switchCalls(src: string): { name: string; value: boolean | number }[] {
+  const out = new Map<string, { name: string; value: boolean | number }>();
+  for (const m of src.matchAll(/\bset\(\s*['"]([A-Za-z][A-Za-z0-9]*)['"]\s*(?:,\s*(true|false|-?\d+(?:\.\d+)?)\s*\))?/g)) {
+    const lit = m[2];
+    const value: boolean | number = lit === undefined || lit === 'true' ? true : lit === 'false' ? false : Number(lit);
+    out.set(`${m[1]}=${String(value)}`, { name: m[1], value });
+  }
+  for (const n of switchNames(src)) if (![...out.values()].some((c) => c.name === n)) out.set(`${n}=true`, { name: n, value: true });
+  return [...out.values()];
+}
+
 function install(): { dbg: GfxDebugTools; uninstall: () => void } {
   const state: GfxState = { chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS };
   const controller: GfxController = {
@@ -44,12 +59,30 @@ describe('ablations name only gfxDebug switches that are registered', () => {
     expect(all).toContain('shadowIndoorSkip');
   });
 
+  it('the call scan reads the value each ablation gives a switch (a numeric switch is probed with its own number)', () => {
+    const byName = (n: string) => ABLATIONS.find((a) => a.name === n)!;
+    const calls = (n: string) => switchCalls(`${byName(n).apply}\n${byName(n).revert}\n${byName(n).control.observe}`);
+    expect(calls('shadows.fit.s2048')).toContainEqual({ name: 'shadowMapSize', value: 2048 });
+    expect(calls('shadows.fit.r48')).toContainEqual({ name: 'shadowReach', value: 48 });
+    expect(calls('shadows.fit.legacy')).toContainEqual({ name: 'shadowLegacyFit', value: true });
+  });
+
+  it('control: the probe still fails an unknown switch name, whatever value it is given, and a numeric switch refuses a boolean', () => {
+    const { dbg, uninstall } = install();
+    try {
+      expect(dbg.set('noSuchSwitchForTheAblationCheck', true)).toBe(false);
+      expect(dbg.set('noSuchSwitchForTheAblationCheck', 48)).toBe(false);
+      expect(dbg.set('shadowReach', 48)).toBe(true);
+      expect(dbg.set('shadowReach', true)).toBe(false);
+    } finally { uninstall(); }
+  });
+
   it('every switch an ablation sets is accepted by gfxDebug.set on the shipped feature set', () => {
     const { dbg, uninstall } = install();
     try {
       const unknown: string[] = [];
       for (const a of ABLATIONS) {
-        for (const n of switchNames(`${a.apply}\n${a.revert}\n${a.control.observe}`)) if (!dbg.set(n, true)) unknown.push(`${a.name}: ${n}`);
+        for (const c of switchCalls(`${a.apply}\n${a.revert}\n${a.control.observe}`)) if (!dbg.set(c.name, c.value)) unknown.push(`${a.name}: ${c.name}`);
       }
       expect(unknown).toEqual([]);
     } finally { uninstall(); }
