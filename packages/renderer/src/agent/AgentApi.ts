@@ -10132,7 +10132,11 @@ export class AgentApi {
   private geoShadowOf: GeoShadow | null = null;
   /** The geometry (cache) the shadow and the geo-route tier share: one per api, built on first use from the host's cache-only graphs. */
   private geoOwner(): GeoShadow {
-    return (this.geoShadowOf ??= new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute }));
+    if (!this.geoShadowOf) {
+      const owner = this.geoShadowOf = new GeoShadow((c) => this.host.navGraphs?.(c) ?? [], (m) => this.trace(m), { now: () => this.host.now(), build: buildNavGeom, route: geoRoute });
+      entranceGeo.shared = (g) => owner.geomFor(g.landblock); // the entrance check reads the same geometry cache
+    }
+    return this.geoShadowOf;
   }
   /**
    * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round

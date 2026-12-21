@@ -797,14 +797,22 @@ const DETOUR_FLOOR_M = 20;
  * own (a landblock's walls, statics and terrain; its neighbours are open ground there), and `openings` asks for the building's openings as walls, as #829's
  * grid search does (the same walls, gateways exempt, so the planner's doorway nodes are shut behind them). The owner may swap in a wider cache (GeoShadow's).
  */
+/**
+ * The work cap of one entrance query (ms): a cap answers null and the grid search follows, so a long cap only adds time on top of the grid's. The planner's own
+ * default (150 ms) is for a walk's one route query; the entrance check asks up to a planning call's worth of them.
+ */
+export const ENTRANCE_GEO_MAX_MS = 40;
 export const entranceGeo: {
   enabled: boolean;
+  /** The host's own geometry cache (GeoShadow's), when it has one: the plain (no openings) geometry of a graph is taken from it instead of being built again. */
+  shared: ((g: CellGraph) => NavGeom | null) | null;
   geomFor: (g: CellGraph, openings: boolean) => NavGeom | null;
   route: typeof geoRoute;
   /** Counts, for tests: queries asked, and what they answered ('found', or the null's reason, or 'none' with no geometry). */
   stats: { asked: number; found: number; unreachable: number; capped: number; none: number };
 } = {
   enabled: true,
+  shared: null,
   geomFor: (g, openings) => entranceGeomOf(g, openings),
   route: geoRoute,
   stats: { asked: 0, found: 0, unreachable: 0, capped: 0, none: 0 },
@@ -813,6 +821,8 @@ const entranceGeoms = { plain: new WeakMap<CellGraph, NavGeom | null>(), opened:
 function entranceGeomOf(g: CellGraph, openings: boolean): NavGeom | null {
   if (!g.walls?.length) return null;
   if (!openings) {
+    const shared = entranceGeo.shared?.(g);
+    if (shared?.landblocks.includes(g.landblock >>> 0)) return shared;
     if (!entranceGeoms.plain.has(g)) entranceGeoms.plain.set(g, buildNavGeom([g]));
     return entranceGeoms.plain.get(g)!;
   }
@@ -838,7 +848,7 @@ function geoWalkVerdict(g: CellGraph, a: Vec3, b: Vec3, openings: boolean): bool
   let gx = b.x, gy = b.y;
   const len = Math.hypot(b.x - a.x, b.y - a.y), back = BODY_RADIUS_M + MIN_CLEARANCE_M + 0.05;
   if (openings && len > 2 * back) { gx = b.x - ((b.x - a.x) / len) * back; gy = b.y - ((b.y - a.y) / len) * back; }
-  const r = entranceGeo.route(geom, { start: { x: a.x + ox, y: a.y + oy, z: a.z }, goal: { x: gx + ox, y: gy + oy, z: b.z }, onNull: (w) => { why = w; } });
+  const r = entranceGeo.route(geom, { start: { x: a.x + ox, y: a.y + oy, z: a.z }, goal: { x: gx + ox, y: gy + oy, z: b.z }, maxMs: ENTRANCE_GEO_MAX_MS, onNull: (w) => { why = w; } });
   if (r) { stats.found++; return true; }
   if (why === 'unreachable') { stats.unreachable++; return false; }
   stats.capped++;

@@ -7,16 +7,16 @@
  */
 import { existsSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { type CellGraph, doorstep, entranceGeo, loadCellGraph, walkFeasible, walkStats } from '../packages/renderer/src/agent/cellPath.ts';
-import { type GeoNullReason, geoRoute } from '../packages/renderer/src/agent/navGeom.ts';
+import { ENTRANCE_GEO_MAX_MS, type CellGraph, doorstep, entranceGeo, loadCellGraph, walkFeasible, walkStats } from '../packages/renderer/src/agent/cellPath.ts';
+import { type GeoNullReason, buildNavGeom, geoRoute } from '../packages/renderer/src/agent/navGeom.ts';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.ts';
 import { DatReader } from '../packages/dat-parser/src/DatReader.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 
 const v = (x: number, y: number, z = 0) => ({ x, y, z });
-const saved = { enabled: entranceGeo.enabled, route: entranceGeo.route, geomFor: entranceGeo.geomFor };
-afterEach(() => { entranceGeo.enabled = saved.enabled; entranceGeo.route = saved.route; entranceGeo.geomFor = saved.geomFor; });
+const saved = { shared: entranceGeo.shared, enabled: entranceGeo.enabled, route: entranceGeo.route, geomFor: entranceGeo.geomFor };
+afterEach(() => { entranceGeo.shared = saved.shared; entranceGeo.enabled = saved.enabled; entranceGeo.route = saved.route; entranceGeo.geomFor = saved.geomFor; });
 
 /** A landblock whose only walls are one long wall across y -1 (x -40..40, body height). */
 const wallGraph = (walls: CellGraph['walls']): CellGraph => ({ landblock: 0x12340000, doors: new Map(), walls, complete: true });
@@ -112,6 +112,35 @@ describe('AgentApi.GEO_ROUTE is the entrance check\'s switch, read live', () => 
     entranceGeo.route = answering('found');
     expect(walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18))).toBe(true);
     expect(entranceGeo.stats.asked).toBe(asked + 1);
+  });
+});
+
+describe('the entrance query\'s cost: its own small cap, and the host\'s geometry cache', () => {
+  it('every query carries ENTRANCE_GEO_MAX_MS as its work cap', () => {
+    entranceGeo.enabled = true;
+    const caps: Array<number | undefined> = [];
+    entranceGeo.route = (geom, q) => { caps.push(q.maxMs); return answering('found')(geom, q); };
+    walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18));
+    walkFeasible(wallGraph(FRONT), v(10, -30), v(10.5, 18), { openings: true });
+    expect(caps).toEqual([ENTRANCE_GEO_MAX_MS, ENTRANCE_GEO_MAX_MS]);
+    expect(ENTRANCE_GEO_MAX_MS).toBeLessThan(150);
+  });
+
+  it('the host\'s cached geometry is used for the plain variant (not built again); the openings variant is its own', () => {
+    entranceGeo.enabled = true;
+    const g = wallGraph(FRONT);
+    const hosted = buildNavGeom([g]);
+    let asked = 0;
+    entranceGeo.shared = () => { asked++; return hosted; };
+    expect(entranceGeo.geomFor(g, false)).toBe(hosted);
+    expect(entranceGeo.geomFor(g, false)).toBe(hosted);
+    expect(asked).toBe(2);
+    const opened = entranceGeo.geomFor(g, true);
+    expect(opened).not.toBe(hosted);
+    expect(entranceGeo.geomFor(g, true), 'the openings variant is built once per graph').toBe(opened);
+    // A geometry that is not of this graph's landblock is not taken.
+    const other = { ...g, landblock: 0x56780000 };
+    expect(entranceGeo.geomFor(other, false)).not.toBe(hosted);
   });
 });
 
