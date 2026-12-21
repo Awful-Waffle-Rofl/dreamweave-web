@@ -118,6 +118,8 @@ export interface ExecOptions {
   spawns?: SpawnMap;
   /** A guide's own realm (`Guide.realm`), by id. The client cannot know its realm, so only a guide of realm 0 or none walks by baked spawn; another realm keeps the server's navto. */
   guideRealm?: (guideId: string) => number | undefined;
+  /** False (the runner's `--no-reload-lb`) turns off the landblock reload of a kill target that is dead at its spawn; absent or true leaves it on. */
+  respawnReload?: boolean;
   /**
    * Extra setup actions (the strict kit `give`, chosen by the runner after reading the character's skills), spliced into a COPY of the setup of EVERY attempt, a
    * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
@@ -1679,9 +1681,11 @@ class Attempt implements AttemptApi {
             // A creature that IS there (seen near the character, just not engaged: out of Auto Fight's reach or round a corner) is not absent: no wait, Nav goes to it.
             respawnDecided = true;
             const rs = this.respawnS(creatureWcid);
-            let seen: 'present' | 'absent' | 'unknown' | null = rs !== null || this.walkedSpawn !== null ? await this.creaturePresent(creature) : null;
-            // Absent where the character stands at its spawn: reload that landblock once, which respawns what an earlier run killed, before any wait. Still absent after it: the wait below.
-            if (seen === 'absent' && this.walkedSpawn !== null) {
+            // A reload destroys every non-player object of the landblock, corpses included: only before this step has made a kill, and never while an own corpse is still unlooted (a later fightLoot needs it).
+            const mayReload = this.o.respawnReload !== false && tally.kills === 0 && ![...this.ownCorpses.values()].some((c) => !c.looted);
+            let seen: 'present' | 'absent' | 'unknown' | null = rs !== null || (mayReload && (this.walkedSpawn !== null || this.ports.agent.bodyAt !== undefined)) ? await this.creaturePresent(creature) : null;
+            // Absent where the character stands (at the spawn it walked to, or where the server's route left it): reload that landblock once, which respawns what an earlier run killed, before any wait. Still absent after it: the wait below.
+            if (seen === 'absent' && mayReload) {
               const reloaded = await this.reloadSpawnLandblock(label, rec, describeAction(a), creature, this.walkedSpawn);
               if (reloaded !== null) {
                 seen = reloaded;
@@ -1749,10 +1753,21 @@ class Attempt implements AttemptApi {
    * then look for the creature. Returns what the look found, or null when no reload ran (a guide outside realm 0, which the verb does not reload, or a refused or unanswered verb:
    * the old respawn wait applies). Class `prep` in strict.ts: it restores the world, it advances no quest.
    */
-  private async reloadSpawnLandblock(label: string, rec: StepRecord | null, what: string, creature: string, at: CellPoint): Promise<'present' | 'absent' | 'unknown' | null> {
+  private async reloadSpawnLandblock(label: string, rec: StepRecord | null, what: string, creature: string, walked: CellPoint | null): Promise<'present' | 'absent' | 'unknown' | null> {
     if ((this.o.guideRealm?.(this.plan.guideId) ?? 0) !== 0) return null;
+    let at = walked;
+    if (at === null) {
+      // The server's route took the body there: the target is expected where the body now stands.
+      try { const b = await this.ports.agent.bodyAt?.(); at = b === null || b === undefined ? null : { cell: b.cell, x: b.x, y: b.y, z: b.z }; } catch { at = null; }
+      if (at === null) return null;
+    }
     const lb = (((at.cell >>> 16) & 0xffff).toString(16)).toUpperCase().padStart(4, '0');
-    const r = await this.shReply(`reload lb ${lb}`, label, RELOAD_REPLY_MS);
+    let r: ShardResult | null;
+    // A server too busy reloading to answer the ping afterwards is not a reason to abort the batch here: the respawn wait applies, and the next call finds out whether it is really gone.
+    try { r = await this.shReply(`reload lb ${lb}`, label, RELOAD_REPLY_MS); } catch (e) {
+      if (!(e instanceof AbortBatch) || !e.message.startsWith('lost the server')) throw e;
+      r = null;
+    }
     this.note(rec, `${what} => ${creature} absent at its spawn: shard reload lb ${lb} => ${r === null ? 'no reply' : describeResult(r)}`);
     if (r === null || r.status !== 'OK') return null;
     await this.sleep(RELOAD_SETTLE_MS);
