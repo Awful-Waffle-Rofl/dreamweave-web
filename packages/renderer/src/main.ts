@@ -23735,6 +23735,7 @@ async function main() {
       groundHeight: (x, z, fromY, indoor) => (indoor
         ? (playerInDungeon && dungeonCollision ? dungeonCollision.getFloorHeight(x, z, fromY, 4) : null)
         : terrainCollision.getHeightAt(x, z)),
+      markerRecord: () => markerRecord,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

@@ -62,13 +62,17 @@ export interface GfxEffects {
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
   horizon: boolean;
+  /** Player ring (High): a thin white ring and a soft warm light pool on the ground round the local player (acgl2/playerRingHost.ts). */
+  playerRing: boolean;
+  /** Sun glare (High): a soft additive glare around the visible sun disc, drawn as a depth-tested marker (acgl2/sunGlareHost.ts). */
+  sunGlare: boolean;
   /** Vivid colour grade (High, W1): the grade runs with a brighter, warmer, more contrasty preset (Warm / Vivid / Golden hour; default Vivid) in place of today's constants. Needs `grade`. */
   vividGrade: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, vividGrade: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, sunGlare: false, playerRing: false, vividGrade: false,
 });
 
 export interface GfxState {

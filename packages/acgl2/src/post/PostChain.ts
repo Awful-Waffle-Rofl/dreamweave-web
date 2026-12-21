@@ -29,9 +29,10 @@ export const POST_IDLE_FRAMES = 120;
 
 /**
  * The diagnostics switch (not a look): `target` runs the chain with no stage (the offscreen target, the resolve and the composite alone: the fixed cost every stage pays), `identity` adds the
- * built-in identity stage (one more fullscreen copy). Tests and the live cost measurement use them; the host sets it from a debug knob and no player ever sees it.
+ * built-in identity stage (one more fullscreen copy), `depth` is `target` that also resolves the scene depth into a texture (what a stage that declares `needsDepth` makes the chain pay). With the grade
+ * on, every mode but `none` turns the inline grade off, so the grade runs as its own stage on an RGBA16F target (grade declares hdr). Tests and the live cost measurement use them; the host sets it from a debug knob and no player ever sees it.
  */
-export type PostDebugMode = 'none' | 'target' | 'identity';
+export type PostDebugMode = 'none' | 'target' | 'identity' | 'depth';
 
 export interface PostChainOptions {
   /** One-off notices (HDR asked for and not available; a sample count the format cannot give). Default: `console.warn`. */
@@ -201,9 +202,9 @@ export class PostChain implements PostFrameApi {
     if (this.inlineGrade) { en[0] = null as unknown as PostStage; n = 0; hdr = false; depth = false; }
     for (let i = n; i < prevN; i++) en[i] = null as unknown as PostStage; // do not keep a disabled or removed stage alive in a slot past the count
     this.enabledN = n;
-    const on = n > 0 || this.debug === 'target' || this.debug === 'identity';
+    const on = n > 0 || this.debug === 'target' || this.debug === 'identity' || this.debug === 'depth';
     this.wantHdr = on && hdr;
-    this.wantDepth = on && depth;
+    this.wantDepth = on && (depth || this.debug === 'depth');
     if (on) { this.idle = 0; return true; }
     if (this.gpu !== null && ++this.idle >= this.idleFrames) this.release();
     return false;
