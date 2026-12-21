@@ -3,16 +3,22 @@
  * stand in for it: the device pixel ratio and its changes, whether the bundled faces finished loading, a canvas
  * to create, and a measure of how wide the browser's own font draws a character.
  */
-import { loadVectorFaces } from './faces.js';
+import { BUNDLED_FACE_FAMILIES, loadVectorFaces } from './faces.js';
 
 export interface VectorTextEnv {
   /** The current device pixel ratio (browser zoom and display scaling both move it). Always finite and positive. */
   dpr(): number;
   /** Run `cb` whenever the device pixel ratio changes; returns the unsubscribe. */
   watchDpr(cb: () => void): () => void;
-  /** True once the bundled faces have settled (loaded, failed or timed out): only then is a measure of them final. */
+  /** True once the bundled faces have settled (loaded, failed or timed out): only then is a measure of them first possible. */
   facesReady(): boolean;
-  /** Run `cb` once the faces become ready (never when they already are); asking also starts the load. Returns the unsubscribe. */
+  /**
+   * Changes whenever what a measure of the faces would return may have changed: 0 before they settle, 1 once they
+   * have, and one more for every face that finishes loading after the wait gave up on it (a slow request that
+   * outlived FACE_LOAD_TIMEOUT_MS). A measure made at one epoch is stale at the next.
+   */
+  facesEpoch(): number;
+  /** Run `cb` on every change of facesEpoch (never for the past); asking also starts the load. Returns the unsubscribe. */
   watchFaces(cb: () => void): () => void;
   /** A new canvas element. */
   createCanvas(): HTMLCanvasElement;
@@ -40,6 +46,7 @@ export function createBrowserVectorTextEnv(host: BrowserEnvHost): VectorTextEnv 
   const faceWatchers = new Set<() => void>();
   let armed = false;
   let faces = false;
+  let epoch = 0;
   let loading = false;
   let measureCtx: CanvasRenderingContext2D | null | undefined;
 
@@ -76,11 +83,48 @@ export function createBrowserVectorTextEnv(host: BrowserEnvHost): VectorTextEnv 
     loading = true;
     void loadVectorFaces(doc).then(() => {
       faces = true;
-      for (const cb of [...faceWatchers]) {
-        try { cb(); } catch (e) { console.warn('[AC] face watcher failed:', e); }
-      }
-      faceWatchers.clear();
+      watchLateFaces(doc);
+      bumpFaces();
     });
+  };
+
+  const bumpFaces = (): void => {
+    epoch++;
+    for (const cb of [...faceWatchers]) {
+      try { cb(); } catch (e) { console.warn('[AC] face watcher failed:', e); }
+    }
+  };
+
+  /**
+   * loadVectorFaces gives up on a face after FACE_LOAD_TIMEOUT_MS but the request itself carries on, and the
+   * browser fires `loadingdone` on document.fonts when it lands. Faces that were still unloaded when the wait
+   * ended are remembered; the first `loadingdone` after which one of them reads as loaded is a new epoch, so
+   * text calibrated against the stand-in face is measured and drawn again. (`fonts.check` is false for a
+   * declared face that has not loaded.)
+   */
+  const watchLateFaces = (doc: Document): void => {
+    const set = (doc as Document & {
+      fonts?: {
+        check?: (font: string) => boolean;
+        addEventListener?: (type: string, l: () => void) => void;
+        removeEventListener?: (type: string, l: () => void) => void;
+      };
+    }).fonts;
+    if (typeof set?.check !== 'function' || typeof set.addEventListener !== 'function') return;
+    const loaded = (family: string): boolean => {
+      try { return set.check!(`16px '${family}'`); } catch { return true; }
+    };
+    const pending = new Set(BUNDLED_FACE_FAMILIES.filter((f) => !loaded(f)));
+    if (pending.size === 0) return;
+    const onDone = (): void => {
+      let changed = false;
+      for (const f of [...pending]) {
+        if (loaded(f)) { pending.delete(f); changed = true; }
+      }
+      if (pending.size === 0) set.removeEventListener?.('loadingdone', onDone);
+      if (changed) bumpFaces();
+    };
+    set.addEventListener('loadingdone', onDone);
   };
 
   return {
@@ -91,11 +135,10 @@ export function createBrowserVectorTextEnv(host: BrowserEnvHost): VectorTextEnv 
       return () => { dprWatchers.delete(cb); };
     },
     facesReady: () => faces,
+    facesEpoch: () => epoch,
     watchFaces(cb) {
-      if (!faces) {
-        faceWatchers.add(cb);
-        startFaceLoad();
-      }
+      faceWatchers.add(cb);
+      startFaceLoad();
       return () => { faceWatchers.delete(cb); };
     },
     createCanvas: () => (host.document ?? document).createElement('canvas'),

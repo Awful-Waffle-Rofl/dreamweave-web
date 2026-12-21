@@ -59,6 +59,30 @@ const isInked = (code: number): boolean => code > 32 && code !== 0xa0;
 /** One glyph to draw: its character and where its advance cell starts. */
 interface Drawn { ch: string; pen: number }
 
+/** The most a backing store may be on one side: Chrome, Firefox and Safari all refuse (blank canvas) past 16384 px. */
+export const MAX_BACKING_SIDE = 16384;
+
+/**
+ * The most backing pixels one text canvas may hold: a quarter of the 16384 x 16384 the biggest browsers allow, 67 M
+ * pixels (256 MB of RGBA). No text label comes near it; it stops a huge wrapped text at a high ratio from asking for
+ * a canvas the browser would drop. (Safari on a phone allows far less, about 16.7 M, and is not guarded here.)
+ */
+export const MAX_BACKING_AREA = (MAX_BACKING_SIDE * MAX_BACKING_SIDE) / 4;
+
+/**
+ * The backing store for a `cssW` x `cssH` canvas at `dpr`: ceil(css * dpr) per axis, unless that passes
+ * MAX_BACKING_SIDE or MAX_BACKING_AREA, in which case the ratio itself is lowered (the same on both axes, so text is
+ * not squashed) until it fits. The canvas is still shown at its CSS size, just less sharp.
+ */
+export function backingSize(cssW: number, cssH: number, dpr: number): { width: number; height: number } {
+  let k = dpr;
+  k = Math.min(k, MAX_BACKING_SIDE / cssW, MAX_BACKING_SIDE / cssH, Math.sqrt(MAX_BACKING_AREA / (cssW * cssH)));
+  return {
+    width: Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssW * k))),
+    height: Math.min(MAX_BACKING_SIDE, Math.max(1, Math.ceil(cssH * k))),
+  };
+}
+
 type Replay = (canvas: HTMLCanvasElement) => void;
 
 export class VectorFontRenderer extends ACFontRenderer {
@@ -68,6 +92,8 @@ export class VectorFontRenderer extends ACFontRenderer {
   private plan_: Plan | null = null;
   /** The calibration ran (after the faces settled): a failed one is not retried on every draw. */
   private planTried = false;
+  /** The env.facesEpoch the plan (or its failure) was made at; a later epoch makes it stale. */
+  private planEpoch = 0;
   /** The canvas the next createTextCanvas redraws in place instead of making a new one (set only during a replay). */
   private reuse: HTMLCanvasElement | null = null;
   private tracked: WeakRef<HTMLCanvasElement>[] = [];
@@ -88,8 +114,10 @@ export class VectorFontRenderer extends ACFontRenderer {
         const r = self.deref();
         if (r) run(r); else for (const off of offs) off();
       };
-      offs.push(env.watchDpr(guard((r) => r.redrawAll())));
-      offs.push(env.watchFaces(guard((r) => r.redrawAll())));
+      // With no plan (faces not settled, or a calibration that failed) every canvas is a bitmap one: nothing to redraw.
+      const redrawIfVector = (r: VectorFontRenderer): void => { if (r.plan()) r.redrawAll(); };
+      offs.push(env.watchDpr(guard(redrawIfVector)));
+      offs.push(env.watchFaces(guard(redrawIfVector)));
       this.unwatch.push(...offs);
     }
   }
@@ -107,10 +135,17 @@ export class VectorFontRenderer extends ACFontRenderer {
   get vectorActive(): boolean { return this.plan() !== null; }
 
   /**
-   * The calibrated plan, or null while the vector path is not available. Built once, after the faces settle: before
-   * that a measure would read a stand-in face, so nothing is cached and the bitmap path draws.
+   * The calibrated plan, or null while the vector path is not available. Built once per face epoch, after the faces
+   * settle: before that a measure would read a stand-in face, so nothing is cached and the bitmap path draws; and a
+   * face that lands after the wait gave up on it (a new epoch) makes the old measure stale, so it is made again.
    */
   private plan(): Plan | null {
+    const epoch = this.env.facesEpoch();
+    if (epoch !== this.planEpoch) {
+      this.planEpoch = epoch;
+      this.plan_ = null;
+      this.planTried = false;
+    }
     if (this.plan_) return this.plan_;
     if (!this.family || this.planTried || !this.env.facesReady()) return null;
     this.planTried = true;
@@ -133,6 +168,14 @@ export class VectorFontRenderer extends ACFontRenderer {
     return this.plan() !== null || super.isReady;
   }
 
+  /**
+   * The vector path has no glyph sheet to rebuild, so a blank or lost sheet is not a reason to come back: while a
+   * plan is active this is false (LayoutRenderer's heal retry timer would otherwise loop on it for good).
+   */
+  override get needsRebuild(): boolean {
+    return this.plan() ? false : super.needsRebuild;
+  }
+
   /** There are no tint sheets to warm on the vector path. */
   override prewarmTint(color: string, outlineColor: string | undefined, limit: number): number {
     return this.plan() ? 0 : super.prewarmTint(color, outlineColor, limit);
@@ -140,7 +183,7 @@ export class VectorFontRenderer extends ACFontRenderer {
 
   /**
    * The canvas for `cssW` x `cssH` layout units at `scale`. On the vector path its backing store is
-   * ceil(css * dpr) per axis and its transform maps CSS px onto it (the ratio of the two sizes, which is dpr
+   * ceil(css * dpr) per axis (backingSize caps it) and its transform maps CSS px onto it (the ratio of the two sizes, which is dpr
    * to within the rounding of ceil, so the glyphs fill the canvas exactly). During an in-place redraw it is the
    * canvas being redrawn, resized and cleared, with its element, listeners and other style kept.
    */
@@ -156,14 +199,10 @@ export class VectorFontRenderer extends ACFontRenderer {
       delete reuse.dataset[DW_CSS_W];
       delete reuse.dataset[DW_CSS_H];
       delete reuse.dataset[DW_VTEXT];
-      reuse.style.width = '';
-      reuse.style.height = '';
       return reuse;
     }
-    const dpr = this.env.dpr();
     const canvas = reuse ?? this.env.createCanvas();
-    const bw = Math.max(1, Math.ceil(cw * dpr));
-    const bh = Math.max(1, Math.ceil(ch * dpr));
+    const { width: bw, height: bh } = backingSize(cw, ch, this.env.dpr());
     canvas.width = bw;   // also clears the bitmap and resets the context's transform
     canvas.height = bh;
     canvas.dataset[DW_CSS_W] = String(cw);

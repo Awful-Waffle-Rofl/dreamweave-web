@@ -34,6 +34,7 @@ function envWith(nativePerChar: number): VectorTextEnv {
     dpr: () => 1,
     watchDpr: () => () => {},
     facesReady: () => true,
+    facesEpoch: () => 1,
     watchFaces: () => () => {},
     createCanvas: () => document.createElement('canvas'),
     nativeAdvance: (_font, text) => text.length * nativePerChar,

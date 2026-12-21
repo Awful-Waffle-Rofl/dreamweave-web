@@ -90,19 +90,20 @@ export class RecordingCtx {
 
 /**
  * Patch HTMLCanvasElement.prototype.getContext on the current global: '2d' gives the canvas's RecordingCtx
- * (made on first ask). Returns the undo and `ctxOf`, which reads a canvas's context without making one.
+ * (made on first ask). Returns the undo, `ctxOf` (a canvas's context) and `created` (every context made, in order).
  */
-export function installRecordingContexts(): { ctxOf(canvas: HTMLCanvasElement): RecordingCtx; undo(): void } {
+export function installRecordingContexts(): { ctxOf(canvas: HTMLCanvasElement): RecordingCtx; created: RecordingCtx[]; undo(): void } {
   const proto = (globalThis as unknown as { HTMLCanvasElement: { prototype: { getContext: unknown } } }).HTMLCanvasElement.prototype;
   const original = proto.getContext;
   const made = new WeakMap<HTMLCanvasElement, RecordingCtx>();
+  const created: RecordingCtx[] = [];
   const ctxOf = (canvas: HTMLCanvasElement): RecordingCtx => {
     let c = made.get(canvas);
-    if (!c) { c = new RecordingCtx(canvas); made.set(canvas, c); }
+    if (!c) { c = new RecordingCtx(canvas); made.set(canvas, c); created.push(c); }
     return c;
   };
   proto.getContext = function getContext(this: HTMLCanvasElement, kind: string): unknown {
     return kind === '2d' ? ctxOf(this) : null;
   };
-  return { ctxOf, undo: () => { proto.getContext = original; } };
+  return { ctxOf, created, undo: () => { proto.getContext = original; } };
 }

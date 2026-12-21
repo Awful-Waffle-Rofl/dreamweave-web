@@ -13,7 +13,7 @@
  *
  * The dat-backed half (real Palatino, layout parity with ACFontRenderer) is tests/verify-vector-font-renderer-dat.ts.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACFont, type FontCharDesc } from '../packages/dat-parser/src/file-types/ACFont.ts';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.ts';
 import { textCanvasCssSize } from '../packages/renderer/src/dreamweave/ui/vectorText/canvasCss.ts';
@@ -21,10 +21,14 @@ import { createBrowserVectorTextEnv, type VectorTextEnv } from '../packages/rend
 import { makeFontRenderer } from '../packages/renderer/src/dreamweave/ui/vectorText/makeFontRenderer.ts';
 import {
   CALIBRATION_SAMPLE,
+  MAX_BACKING_AREA,
+  MAX_BACKING_SIDE,
   VectorFontRenderer,
+  backingSize,
   calibratePx,
 } from '../packages/renderer/src/dreamweave/ui/vectorText/VectorFontRenderer.ts';
 import { resetEdition, setEdition, vectorUiTextAvailable } from '../packages/renderer/src/dreamweave/edition.ts';
+import { loadDomWindow } from './_harness/dom.js';
 import { installRecordingContexts, type RecordingCtx } from './_harness/recordingCanvas.ts';
 
 const PALATINO = 0x40000000;
@@ -59,6 +63,8 @@ function makeFont(id: number, border: number, numCharacters = 63): ACFont {
 function fakeEnv(opts: { dpr?: number; faces?: boolean; native?: number } = {}) {
   let dpr = opts.dpr ?? 1;
   let faces = opts.faces ?? true;
+  let epoch = faces ? 1 : 0;
+  let native = opts.native ?? 50;
   const dprCbs = new Set<() => void>();
   const faceCbs = new Set<() => void>();
   const measured: string[] = [];
@@ -66,9 +72,10 @@ function fakeEnv(opts: { dpr?: number; faces?: boolean; native?: number } = {}) 
     dpr: () => dpr,
     watchDpr: (cb) => { dprCbs.add(cb); return () => { dprCbs.delete(cb); }; },
     facesReady: () => faces,
-    watchFaces: (cb) => { if (!faces) faceCbs.add(cb); return () => { faceCbs.delete(cb); }; },
+    facesEpoch: () => epoch,
+    watchFaces: (cb) => { faceCbs.add(cb); return () => { faceCbs.delete(cb); }; },
     createCanvas: () => document.createElement('canvas'),
-    nativeAdvance: (cssFont, text) => { measured.push(cssFont); return text.length * (opts.native ?? 50); },
+    nativeAdvance: (cssFont, text) => { measured.push(cssFont); return text.length * native; },
   };
   return {
     env,
@@ -76,7 +83,9 @@ function fakeEnv(opts: { dpr?: number; faces?: boolean; native?: number } = {}) 
     dprWatchers: () => dprCbs.size,
     faceWatchers: () => faceCbs.size,
     setDpr(v: number) { dpr = v; for (const cb of [...dprCbs]) cb(); },
-    loadFaces() { faces = true; for (const cb of [...faceCbs]) cb(); faceCbs.clear(); },
+    loadFaces() { faces = true; epoch++; for (const cb of [...faceCbs]) cb(); },
+    /** A face that landed after the wait gave up: a new epoch, optionally with a different browser face width. */
+    lateFace(newNative?: number) { if (newNative !== undefined) native = newNative; epoch++; for (const cb of [...faceCbs]) cb(); },
   };
 }
 
@@ -579,8 +588,284 @@ describe('createBrowserVectorTextEnv', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(env.facesReady()).toBe(true);
     expect(called).toBe(1);
-    env.watchFaces(() => { called++; });
+    expect(env.facesEpoch()).toBe(1);
+    env.watchFaces(() => { called++; });   // a watcher added afterwards is not told about the past
     expect(called).toBe(1);
     expect(document.querySelectorAll('style#dw-vector-faces')).toHaveLength(1);
+  });
+
+  describe('a face that lands after the load wait gave up', () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('is a new facesEpoch, told to every watcher, once per face that actually arrived', async () => {
+      vi.useFakeTimers();
+      const doc: Document = (await loadDomWindow()).document;
+      const loaded = new Set<string>();
+      const listeners = new Set<() => void>();
+      Object.defineProperty(doc, 'fonts', {
+        configurable: true,
+        value: {
+          load: () => new Promise(() => {}),   // never settles: the 3 s wait gives up
+          check: (spec: string) => loaded.has(/'([^']+)'/.exec(spec)![1]),
+          addEventListener: (_t: string, l: () => void) => { listeners.add(l); },
+          removeEventListener: (_t: string, l: () => void) => { listeners.delete(l); },
+        },
+      });
+      const env = createBrowserVectorTextEnv({ devicePixelRatio: 1, document: doc });
+      let a = 0;
+      let b = 0;
+      env.watchFaces(() => { a++; });
+      env.watchFaces(() => { b++; });
+      expect(env.facesEpoch()).toBe(0);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(env.facesReady()).toBe(true);
+      expect(env.facesEpoch()).toBe(1);
+      expect([a, b]).toEqual([1, 1]);
+      expect(listeners.size).toBe(1);
+      // an unrelated loadingdone: nothing of ours arrived
+      for (const l of [...listeners]) l();
+      expect(env.facesEpoch()).toBe(1);
+      // one of ours arrives late
+      loaded.add('DW Pagella');
+      for (const l of [...listeners]) l();
+      expect(env.facesEpoch()).toBe(2);
+      expect([a, b]).toEqual([2, 2]);
+      // the same face again is not news
+      for (const l of [...listeners]) l();
+      expect(env.facesEpoch()).toBe(2);
+      // the rest arrive: one more epoch, and the listener is dropped
+      for (const f of ['DW Humanist Sans', 'DW Uncial Antiqua', 'DW Cousine', 'DW Arimo', 'DW Tinos']) loaded.add(f);
+      for (const l of [...listeners]) l();
+      expect(env.facesEpoch()).toBe(3);
+      expect(listeners.size).toBe(0);
+    });
+
+    it('is no epoch when every face was loaded in time', async () => {
+      const doc: Document = (await loadDomWindow()).document;
+      const listeners = new Set<() => void>();
+      Object.defineProperty(doc, 'fonts', {
+        configurable: true,
+        value: { load: () => Promise.resolve([]), check: () => true, addEventListener: (_t: string, l: () => void) => { listeners.add(l); } },
+      });
+      const env = createBrowserVectorTextEnv({ devicePixelRatio: 1, document: doc });
+      env.watchFaces(() => {});
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(env.facesEpoch()).toBe(1);
+      expect(listeners.size).toBe(0);
+    });
+  });
+});
+
+describe('VectorFontRenderer: no redraw for nothing', () => {
+  function withSheet(font: ACFont, env: VectorTextEnv): VectorFontRenderer {
+    const r = new VectorFontRenderer(font, env);
+    r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));
+    return r;
+  }
+
+  it('a dpr change before the faces load replays no bitmap canvas and fires no heal', () => {
+    const f = fakeEnv({ dpr: 1, faces: false });
+    const r = withSheet(makeFont(PALATINO, 0), f.env);
+    const canvas = r.renderTextToCanvas('AB', '#fff');
+    document.body.append(canvas);
+    const ops = ctxOf(canvas).ops.length;
+    let heals = 0;
+    r.onHeal(() => { heals++; });
+    f.setDpr(2);
+    expect(heals).toBe(0);
+    expect(ctxOf(canvas).ops.length).toBe(ops);
+    expect(canvas.width).toBe(16);
+  });
+
+  it('nor after a calibration that failed, on a dpr change or a face epoch', () => {
+    const f = fakeEnv({ dpr: 1, native: 0 });
+    const r = withSheet(makeFont(PALATINO, 0), f.env);
+    const canvas = r.renderTextToCanvas('AB', '#fff');
+    document.body.append(canvas);
+    const ops = ctxOf(canvas).ops.length;
+    let heals = 0;
+    r.onHeal(() => { heals++; });
+    f.setDpr(2);
+    f.lateFace();
+    expect(heals).toBe(0);
+    expect(ctxOf(canvas).ops.length).toBe(ops);
+  });
+});
+
+describe('VectorFontRenderer: a face that lands late', () => {
+  it('measures the faces again at the new epoch and redraws the attached canvases in place', () => {
+    const f = fakeEnv({ dpr: 1, native: 50 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    const canvas = r.renderTextToCanvas('A', '#fff');
+    document.body.append(canvas);
+    expect(f.measured).toHaveLength(62);
+    expect(ctxOf(canvas).of('fillText')[0].font).toBe(`${(100 * 436) / 3100}px 'Palatino Linotype', 'DW Pagella', serif`);
+    let heals = 0;
+    r.onHeal(() => { heals++; });
+
+    f.lateFace(25);   // the real face turns out half as wide as the stand-in was
+
+    expect(f.measured).toHaveLength(124);
+    const fills = ctxOf(canvas).of('fillText');
+    expect(fills).toHaveLength(2);
+    expect(fills[1].font).toBe(`${(100 * 436) / (62 * 25)}px 'Palatino Linotype', 'DW Pagella', serif`);
+    expect(heals).toBe(1);
+    // and a draw after it uses the new size without measuring again
+    r.renderTextToCanvas('B');
+    expect(f.measured).toHaveLength(124);
+  });
+
+  it('a late epoch measures lazily too: a draw that comes before any callback sees the new epoch', () => {
+    const f = fakeEnv({ dpr: 1, native: 50 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    r.renderTextToCanvas('A');
+    f.lateFace(100);
+    const op = ctxOf(r.renderTextToCanvas('A')).of('fillText')[0];
+    expect(op.font.startsWith(`${(100 * 436) / 6200}px`)).toBe(true);
+  });
+});
+
+describe('VectorFontRenderer: bitmap replay keeps the consumer\'s style', () => {
+  it('a canvas redrawn on the bitmap path keeps a style a consumer set, and loses only the vector stamps', () => {
+    const f = fakeEnv({ dpr: 2, native: 50 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));
+    const canvas = r.renderTextToCanvas('AB', '#fff');
+    document.body.append(canvas);
+    expect(canvas.dataset.dwVtext).toBe('1');
+    canvas.style.width = '40px';
+    canvas.style.height = '40px';
+    canvas.style.marginLeft = '-4px';
+    f.lateFace(0);                 // the new face cannot be measured: no plan, no callback redraw
+    expect(canvas.dataset.dwVtext).toBe('1');
+    r.redrawAll();                 // a direct redraw takes the bitmap branch
+    expect([canvas.width, canvas.height]).toEqual([16, 16]);
+    expect(canvas.dataset.dwVtext).toBeUndefined();
+    expect(canvas.dataset.dwCssW).toBeUndefined();
+    expect([canvas.style.width, canvas.style.height, canvas.style.marginLeft]).toEqual(['40px', '40px', '-4px']);
+  });
+});
+
+describe('VectorFontRenderer.needsRebuild', () => {
+  it('is false while a vector plan is active, however the glyph sheet fares, and the base answer otherwise', () => {
+    const f = fakeEnv({ dpr: 1, faces: false });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    r.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));
+    const sheet = rec.created[0].canvas;           // the glyph sheet's canvas
+    sheet.dispatchEvent(new Event('contextlost'));  // the sheet loses its context: the base renderer is unhealthy
+    expect(r.needsRebuild).toBe(true);
+    f.loadFaces();
+    expect(r.vectorActive).toBe(true);
+    expect(r.needsRebuild).toBe(false);
+    expect(r.isReady).toBe(true);
+    // an ACFontRenderer in the same state still asks for a rebuild
+    const b = new ACFontRenderer(makeFont(PALATINO, 0));
+    b.initSpritesheet(8, 8, new Uint8Array(8 * 8 * 4));
+    rec.created[rec.created.length - 1].canvas.dispatchEvent(new Event('contextlost'));
+    expect(b.needsRebuild).toBe(true);
+  });
+});
+
+describe('backingSize', () => {
+  it('is ceil(css * dpr) per axis when it fits', () => {
+    expect(backingSize(27, 16, 1.25)).toEqual({ width: 34, height: 20 });
+    expect(backingSize(1, 1, 3)).toEqual({ width: 3, height: 3 });
+  });
+
+  it('lowers the ratio, the same on both axes, past the side limit', () => {
+    const { width, height } = backingSize(100, 64016, 5);
+    expect(height).toBe(MAX_BACKING_SIDE);
+    expect(width).toBe(Math.ceil(100 * (MAX_BACKING_SIDE / 64016)));
+    expect(width).toBe(26);
+    expect(width / 100).toBeCloseTo(height / 64016, 1);   // 0.26 against 0.2559: the ceil of a 25.6 px width
+  });
+
+  it('lowers the ratio past the area limit', () => {
+    const { width, height } = backingSize(8000, 8000, 5);   // 40000 x 40000 asked
+    expect(width).toBeLessThanOrEqual(MAX_BACKING_SIDE);
+    expect(width * height).toBeLessThanOrEqual(MAX_BACKING_AREA * 1.001);
+    expect(width * height).toBeGreaterThan(MAX_BACKING_AREA * 0.99);
+    expect(width).toBe(height);
+  });
+
+  it('never goes below one pixel', () => {
+    expect(backingSize(1, 100000, 1)).toEqual({ width: 1, height: 16384 });
+  });
+});
+
+describe('VectorFontRenderer: a huge canvas at a high ratio', () => {
+  it('caps the backing store, keeps the CSS size true, and derives the transform from the final sizes', () => {
+    const f = fakeEnv({ dpr: 5 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    const canvas = r.renderWrappedTextToCanvas('A\n'.repeat(4000), 100, '#fff', 1, undefined, 0);   // 4001 lines of 16 px: 64016 CSS px tall
+    const css = textCanvasCssSize(canvas);
+    expect(css.height).toBeGreaterThan(60000);
+    expect(canvas.height).toBeLessThanOrEqual(MAX_BACKING_SIDE);
+    expect(canvas.width * canvas.height).toBeLessThanOrEqual(MAX_BACKING_AREA * 1.001);
+    expect(canvas.style.height).toBe(`${css.height}px`);
+    const m = ctxOf(canvas).setTransformCalls[0];
+    expect(m.a).toBeCloseTo(canvas.width / css.width, 12);
+    expect(m.d).toBeCloseTo(canvas.height / css.height, 12);
+    expect(m.d).toBeLessThan(1);
+    expect(m.a).toBeCloseTo(m.d, 1);   // the same ratio on both axes: text is not squashed
+  });
+});
+
+describe('VectorFontRenderer: redraw bookkeeping', () => {
+  it('canvases an onHeal listener renders during redrawAll are remembered and redrawn next time', () => {
+    const f = fakeEnv({ dpr: 1 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    const first = r.renderTextToCanvas('A');
+    document.body.append(first);
+    const fresh: HTMLCanvasElement[] = [];
+    let once = true;
+    r.onHeal(() => {
+      if (!once) return;
+      once = false;
+      for (const t of ['AB', 'BA']) { const c = r.renderTextToCanvas(t); document.body.append(c); fresh.push(c); }
+    });
+    f.setDpr(2);
+    expect(first.width).toBe(18);
+    expect(fresh.map((c) => c.width)).toEqual([32, 32]);   // made after the change: already at dpr 2
+    expect(r.trackedCanvasCount).toBe(3);
+    f.setDpr(3);
+    expect(first.width).toBe(27);
+    expect(fresh.map((c) => c.width)).toEqual([48, 48]);
+    expect(r.trackedCanvasCount).toBe(3);
+  });
+
+  it('crossing the sweep threshold with live canvases drops none of them', () => {
+    const f = fakeEnv({ dpr: 1 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    const held: HTMLCanvasElement[] = [];
+    for (let i = 0; i < 200; i++) {
+      const c = r.renderTextToCanvas(i % 2 ? 'AB' : 'BA');
+      if (i % 3 === 0) document.body.append(c);   // some attached, some not yet
+      held.push(c);
+    }
+    expect(r.trackedCanvasCount).toBe(200);
+    f.setDpr(2);
+    const attached = held.filter((c) => c.isConnected);
+    expect(attached).toHaveLength(67);
+    expect(attached.every((c) => c.width === 32)).toBe(true);
+    expect(r.trackedCanvasCount).toBe(67);   // the detached ones are dropped by the redraw, not by the sweep
+  });
+
+  it('a wrapped canvas at a caller scale other than 1 replays with the same layout and a transform that composes', () => {
+    const f = fakeEnv({ dpr: 1 });
+    const r = new VectorFontRenderer(makeFont(PALATINO, 0), f.env);
+    const runs = [{ text: 'AB ', color: '#ff0000' }, { text: 'AB', color: '#00ff00', underline: true }];
+    const { canvas, layout } = r.renderWrappedRunsToCanvasWithLayout(runs, 60, 2, undefined, 0);
+    document.body.append(canvas);
+    const css = textCanvasCssSize(canvas);
+    expect(css.width).toBe(Math.ceil(layout.width * 2));
+    const first = ctxOf(canvas).ops.map((o) => [o.op, o.args, o.fillStyle, o.matrix.a]);
+    expect(first.every((o) => o[3] === 2)).toBe(true);
+    f.setDpr(2);
+    expect(textCanvasCssSize(canvas)).toEqual(css);
+    expect([canvas.width, canvas.height]).toEqual([css.width * 2, css.height * 2]);
+    const all = ctxOf(canvas).ops.map((o) => [o.op, o.args, o.fillStyle, o.matrix.a]);
+    expect(all).toEqual([...first, ...first.map((o) => [o[0], o[1], o[2], 4])]);
   });
 });
