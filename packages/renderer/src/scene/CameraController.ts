@@ -879,6 +879,9 @@ export class CameraController {
   /** A left press over the world runs forward instead of selecting (HandleSelectLeft's return 1). */
   get leftButtonRunsForward(): boolean { return this.mouseTurningLook; }
 
+  /** That mouse-run is on: the left button is held under it (a SubstateList entry, not a key). */
+  get mouseRunHeld(): boolean { return this.mouseTurningLook && this.substateList.includes(MOUSE_FORWARD); }
+
   /** Use Mouse Turning's mouse-look is on: turn keys sidestep, the left button runs forward. */
   private get mouseTurningLook(): boolean {
     return CameraController.useMouseTurning && this.mouseLookActive;
