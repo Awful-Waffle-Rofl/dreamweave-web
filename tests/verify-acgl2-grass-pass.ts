@@ -421,7 +421,7 @@ describe('cleanups', () => {
     expect(Units.UBO_BINDING_GRASS).toBe(3);
     expect(UBO_BINDING_GRASS).toBe(Units.UBO_BINDING_GRASS);
     const ubos = Object.entries(Units).filter(([k]) => k.startsWith('UBO_BINDING_')).map(([, v]) => v);
-    expect(ubos.sort()).toEqual([0, 1, 2, 3]);
+    expect(ubos.sort()).toEqual([0, 1, 2, 3, 4]); // 4 = UBO_BINDING_HIGHLIGHT (gl/Highlight.ts)
   });
 });
 
