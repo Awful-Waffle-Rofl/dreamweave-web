@@ -4735,11 +4735,14 @@ export class AgentApi {
   /** Doors the server said take no key at all (no lock code: "You can't lock or unlock that!"): a lock does not change, so no walk tries a key on one again. */
   private doorTakesNoKey = new Set<number>();
   /**
-   * Ladders started on a locked door and not finished (the walk ended first, or a key that answered nothing), by door guid. At UNLOCK_UNFINISHED_MAX
-   * what you carry is recorded as for a finished one, so later routes leave the door out. Gone when the door is seen open, or a ladder finishes.
+   * Ladders IN A ROW on a locked door that gained nothing (the walk ended first, or a key answered nothing), by door guid: `n` of them at `mark`
+   * (ladderMark). Another key or pick, the skill changed, or one more item refused is a new mark, so the count starts again. At UNLOCK_UNFINISHED_MAX
+   * with the mark unchanged, later routes leave the door out. Gone when a ladder unlocks it or the walk sees it open.
    */
-  private doorUnfinished = new Map<number, number>();
+  private doorUnfinished = new Map<number, { n: number; mark: string }>();
   static readonly UNLOCK_UNFINISHED_MAX = 3;
+  /** What a run of ladders on door `g` is counted against: what you carry to open locks with, and how many items the door has refused. */
+  private ladderMark(g: number): string { return `${this.unlockKit()}/${this.doorSkipItems.get(g >>> 0)?.size ?? 0}`; }
   /** The client as the door ladder (doorUnlock.ts) reads it. */
   private unlockEnv(): UnlockEnv {
     return {
@@ -4778,9 +4781,11 @@ export class AgentApi {
     const out: Array<{ guid: number; cell: number; x: number; y: number; z: number }> = [];
     for (const [g, d] of this.lockedDoors) {
       if (this.doorOpenNow(g)) { this.lockedDoors.delete(g); this.doorUnfinished.delete(g); continue; }
-      // Locked for good only when nothing you carry is left to try. `kit`: the ladder ended (or there was nothing to try) with what you carried
-      // then, and carrying others now (or the skill trained) gives the door another try. Without it, a key or pick it has not refused does.
-      if (d.kit !== undefined ? d.kit !== this.unlockKit() : this.leftToTry(g)) continue;
+      // Another try only with something left to try: a key or pick it has not refused. `kit`: a ladder ended with what you carried then, and
+      // until that changes (or the skill does) the door stays left out; so it does after UNLOCK_UNFINISHED_MAX ladders in a row that gained nothing.
+      const cut = this.doorUnfinished.get(g);
+      const stalled = !!cut && cut.n >= AgentApi.UNLOCK_UNFINISHED_MAX && cut.mark === this.ladderMark(g);
+      if (!stalled && this.leftToTry(g) && (d.kit === undefined || d.kit !== this.unlockKit())) continue;
       // Locked from both sides, or tried twice: locked from everywhere (a far end of your side can lie past the door's plane).
       const side = from && d.sides.length && d.tries < 2 ? this.doorSide(g, from) : null;
       if (side && !d.sides.includes(side)) continue;
@@ -14116,8 +14121,9 @@ export class AgentApi {
           const st = u.ladder.step();
           if (st.kind === 'waiting') { release(); return idle('key and lockpick ladder'); }
           unlock = null;
-          // A ladder that ran to its end (not a key that answered nothing, which tries the door and may run it again) is not an unfinished one.
-          if (st.kind === 'failed' || !st.silent) this.doorUnfinished.delete(u.guid >>> 0);
+          // Unlocked, in words: the count is over, whether or not the walk lasts to see the door open. (A ladder that failed records the kit, and a key
+          // that answered nothing has proved nothing until the door is seen open.)
+          if (st.kind === 'unlocked' && !st.silent) this.doorUnfinished.delete(u.guid >>> 0);
           if (u.ladder.lockTakesNoKey) this.doorTakesNoKey.add(u.guid);
           if (st.kind === 'unlocked') {
             // Opened (or found open): forget the lock, remember the key for the day the door locks itself again, and open the door. Only now:
@@ -14169,7 +14175,7 @@ export class AgentApi {
           }
         }
         replanAfterDoor = false;
-        if (used && isOpen) doorsOpened.add(used.guid);
+        if (used && isOpen) { doorsOpened.add(used.guid); this.doorUnfinished.delete(used.guid >>> 0); }
         // A door the Use did not open (ACE Door.ActOnUse: a locked one answers "The door is locked!" and needs
         // its key) is a wall: route round it rather than back to it. One that said nothing may have been busy
         // swinging (ACE ignores a Use then): it gets a second try.
@@ -14192,9 +14198,10 @@ export class AgentApi {
             // The server said locked (learned: lockedDoors). Keys first, then a lockpick, each try answered before the next (doorUnlock.ts).
             ladderRuns.set(used.guid, runs + 1);
             if (!this.doorSkipItems.has(used.guid)) this.doorSkipItems.set(used.guid, new Set());
-            const unfinished = (this.doorUnfinished.get(used.guid >>> 0) ?? 0) + 1;
-            this.doorUnfinished.set(used.guid >>> 0, unfinished);
-            this.noteLockedDoor(used.guid, 'locked', unfinished >= AgentApi.UNLOCK_UNFINISHED_MAX ? this.unlockKit() : undefined);
+            const mark = this.ladderMark(used.guid);
+            const cut = this.doorUnfinished.get(used.guid >>> 0);
+            this.doorUnfinished.set(used.guid >>> 0, { n: cut?.mark === mark ? cut.n + 1 : 1, mark });
+            this.noteLockedDoor(used.guid, 'locked');
             unlock = { guid: used.guid, name: used.name, ladder: new DoorUnlocker(this.unlockEnv(), { guid: used.guid, name: `${used.name} #${used.guid.toString(16)}`, plain: used.name }, this.doorKeys.get(used.guid), this.doorSkipItems.get(used.guid), ladderSilent.get(used.guid) ?? ladderSilent.set(used.guid, new Set()).get(used.guid), this.doorTakesNoKey.has(used.guid)) };
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} is locked; trying the keys you carry, then a lockpick${runs ? ' (it locked itself again)' : ''}`);
             replanAfterDoor = true;

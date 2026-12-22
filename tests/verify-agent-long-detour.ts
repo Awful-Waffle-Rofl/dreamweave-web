@@ -141,8 +141,8 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
   });
 
   /** A box round (80, 40) whose only doorway (west wall) holds a door locked by the server, with a route the plan can close. */
-  function lockedDoorway(): { closed: () => number; walk: () => Promise<AgentResult>; tried: () => string[] } {
-    let shut = true;
+  function lockedDoorway(): { closed: () => number; walk: () => Promise<AgentResult>; tried: () => string[]; unlock: () => void; relock: () => void } {
+    let shut = true, unlocked = false;
     host.me.x = 74; host.me.y = 40;
     const door = host.add({ guid: DOOR, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: 75.8, y: 40 });
     host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: 0xa9b40105, x: 80, y: 40 });
@@ -153,7 +153,10 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
       return lastClosed ? null : [{ x: 76.5, y: 40, z: 94 }, to];
     }) as typeof host.route;
     const use = host.use;
-    host.use = (g: number) => { if (g === door.guid) api.pushChat('The door is locked!'); return use(g); };
+    host.use = (g: number) => {
+      if (g === door.guid && shut) { if (unlocked) { shut = false; door.physicsState = 0x4; } else api.pushChat('The door is locked!'); }
+      return use(g);
+    };
     host.useWithTarget = (src: number, target: number) => {
       host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`);
       if (host.inv.find((i) => i.guid === src)?.name === 'Right Key') { shut = false; door.physicsState = 0x4; api.pushChat('The Door has been unlocked.'); }
@@ -161,6 +164,8 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
       return true;
     };
     return {
+      unlock: () => { unlocked = true; },
+      relock: () => { shut = true; unlocked = false; door.physicsState = 0; },
       closed: () => lastClosed,
       walk: async () => { const p = api.walkTo('Skeleton Warrior', { within: 1.5 }); run(api, host, 90_000); return p; },
       tried: () => host.sent.filter((s) => /^use(with)? /.test(s)),
@@ -227,7 +232,113 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
     await cut();
     expect(visits()).toBe(4);
     await cut();
-    expect(visits()).toBe(4);
+    expect(visits()).toBe(5);
+    for (let i = 0; i < 4; i++) await cut();
+    expect(visits()).toBe(6);
+  });
+
+  const PICK: AgentItem = { guid: 0x90000003, name: 'Lockpick', where: 'pack', itemType: ITEM_KEY, objectDescFlags: 0x20000 } as AgentItem;
+  const skill = (training: 'trained' | 'untrained'): void => { host.skillList = () => [{ id: AgentApi.LOCKPICK_SKILL_ID, training }] as never; };
+  const count = (re: RegExp): number => host.sent.filter((s) => re.test(s)).length;
+  const visits = (): number => count(/^use 8000004e$/);
+  const said = (re: RegExp): number => lines.filter((l) => re.test(l)).length;
+  /** A walk to the skeleton, ended by its caller as soon as `when` says so (never, without it). */
+  async function walkFrom(when: () => boolean = () => false): Promise<AgentResult> {
+    host.me.x = 74; host.me.y = 40;
+    const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (when() ? 'the caller stopped the walk' : null) });
+    run(api, host, 90_000);
+    return p;
+  }
+  /** Ends the walk once it has sent `n` more items at the door (so n - 1 of them were answered). */
+  const afterSends = (n: number): (() => boolean) => { const before = count(/^usewith/); return () => count(/^usewith/) >= before + n; };
+  /** Ends the walk once a ladder has started, before it sends anything. */
+  const beforeAnySend = (): (() => boolean) => { const before = said(/is locked; trying the keys you carry/); return () => said(/is locked; trying the keys you carry/) > before; };
+  /** The server: `right` unlocks (and says so), a pick fails, any other key does not fit. */
+  const lockServer = (w: { unlock: () => void }, right: number): void => {
+    host.useWithTarget = (src: number, target: number) => {
+      host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`);
+      if (src === right) { w.unlock(); api.pushChat('The Door has been unlocked.'); }
+      else api.pushChat(src === PICK.guid ? 'You have failed to pick the lock.' : "The key doesn't fit this lock.");
+      return true;
+    };
+  };
+
+  it('walks cut after one key each still reach the fifth key of six: a key refused is progress', async () => {
+    const w = lockedDoorway();
+    for (let i = 1; i <= 6; i++) host.inv.push(key(0x90000010 + i, `Key ${i}`));
+    lockServer(w, 0x90000015);
+    for (let i = 0; i < 5; i++) await walkFrom(afterSends(2));
+    expect(count(/^usewith 90000015 /), lines.join('\n')).toBeGreaterThan(0);
+  });
+
+  it('a right key picked up after three cut pick attempts is tried, even when that visit is cut before anything is sent', async () => {
+    const w = lockedDoorway();
+    host.inv.push(PICK);
+    skill('trained');
+    lockServer(w, 0x90000002);
+    for (let i = 0; i < 3; i++) await walkFrom(afterSends(1));
+    host.inv.push(key(0x90000002, 'Right Key'));
+    await walkFrom(beforeAnySend());
+    expect(count(/^usewith 90000002 /)).toBe(0);
+    const r = await walkFrom();
+    expect(count(/^usewith 90000002 /), lines.join('\n')).toBe(1);
+    expect(r.ok, r.message).toBe(true);
+  });
+
+  it('a pick looted by an untrained character, after its keys were all refused, does not bring the door back', async () => {
+    const w = lockedDoorway();
+    skill('untrained');
+    host.inv.push(key(0x90000001, 'Wrong Key'));
+    lockServer(w, 0x90000002);
+    await walkFrom();
+    const before = visits();
+    expect(before).toBeGreaterThan(0);
+    host.inv.push(PICK);
+    await walkFrom();
+    expect(visits(), lines.join('\n')).toBe(before);
+    expect(count(new RegExp(`^usewith ${PICK.guid.toString(16)} `))).toBe(0);
+  });
+
+  it('a key that opens the door without a word leaves no count behind', async () => {
+    const w = lockedDoorway();
+    host.inv.push(key(0x90000001, 'Quiet Key'));
+    host.useWithTarget = (src: number, target: number) => { host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`); w.unlock(); return true; };
+    for (let i = 0; i < 2; i++) { w.relock(); const r = await walkFrom(); expect(r.ok, r.message).toBe(true); }
+    w.relock();
+    await walkFrom(beforeAnySend());
+    const before = visits();
+    await walkFrom(beforeAnySend());
+    expect(visits(), lines.join('\n')).toBe(before + 1);
+  });
+
+  it('two cut attempts, one finished as failed, then a new key: the next cut visit is not the last', async () => {
+    const w = lockedDoorway();
+    host.inv.push(PICK);
+    skill('trained');
+    lockServer(w, 0x90000002);
+    for (let i = 0; i < 2; i++) await walkFrom(afterSends(1));
+    await walkFrom();
+    expect(said(/did not open \(locked\)/)).toBeGreaterThan(0);
+    host.inv.push(key(0x90000001, 'Wrong Key'));
+    await walkFrom(beforeAnySend());
+    const before = visits();
+    await walkFrom(beforeAnySend());
+    expect(visits(), lines.join('\n')).toBe(before + 1);
+  });
+
+  it('a ladder that unlocked the door starts the count again, though the walk ended before it saw the door open', async () => {
+    const w = lockedDoorway();
+    host.inv.push(key(0x90000002, 'Right Key'));
+    lockServer(w, 0x90000002);
+    for (let i = 0; i < 2; i++) await walkFrom(beforeAnySend());
+    const unlockedBefore = said(/Right Key unlocked Door/);
+    await walkFrom(() => said(/Right Key unlocked Door/) > unlockedBefore);
+    expect(said(/Right Key unlocked Door/)).toBe(unlockedBefore + 1);
+    w.relock();
+    await walkFrom(beforeAnySend());
+    const before = visits();
+    await walkFrom(beforeAnySend());
+    expect(visits(), lines.join('\n')).toBe(before + 1);
   });
 
   it('the count of a ladder cut short goes when the door is seen open', async () => {
