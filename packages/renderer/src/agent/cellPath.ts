@@ -204,6 +204,26 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
   return best;
 }
 
+/** How far up the slope from a sloped opening's foot the floor is looked for too (m): the foot is often the floor polygon's own edge. */
+const FOOT_IN_M = 0.3;
+
+/**
+ * Whether `floors` (the lower cell's) hold a walkable floor under the foot of sloped opening `d`, within STEP_ONTO_M of its
+ * bottom. The highest floor anywhere in the cell misses such an opening when something flat stands higher: the 1.02 m tops of
+ * four statics beside dungeon 0x018B's doorway made it a floor hole aimed 1.7 m up in the air, where no body arrives (each
+ * walk through stood 36 s searching, 2026-12-22). It is not the only test: 7 doorways in buildings (0x376A013B to 0x0149 and
+ * six like it) have no floor of the lower cell under their foot, and only the highest floor marks them.
+ */
+function floorAtFoot(floors: FloorPoly[], d: CellDoor): boolean {
+  if (d.bottom === undefined) return false;
+  const foot = slantFoot(d), bottom = d.bottom;
+  const h = Math.hypot(d.at.x - foot.x, d.at.y - foot.y) || 1;
+  return [0, FOOT_IN_M].some((k) => {
+    const z = floorUnder(floors, foot.x + ((d.at.x - foot.x) * k) / h, foot.y + ((d.at.y - foot.y) * k) / h, bottom + STEP_ONTO_M);
+    return z !== null && z >= bottom - STEP_ONTO_M;
+  });
+}
+
 /** A steep polygon's footprint (landblock frame): a wall a body cannot pass, as a segment with its height span. */
 export interface WallSeg { x0: number; y0: number; x1: number; y1: number; zMin: number; zMax: number;
   /**
@@ -388,8 +408,11 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
     const top = fl.reduce((t, f) => Math.max(t, ...f.pts.map((q) => q.z)), -Infinity);
     d.below = below;
     d.climb = top >= d.at.z - CLIMB_REACH_M;
-    // A tall slanted split whose low edge is on the lower cell's floor: walked through at that edge (CellDoor.slanted).
-    if (d.height !== undefined && d.height >= OPENING_MIN_HEIGHT_M && d.bottom !== undefined && top >= d.bottom - STEP_ONTO_M && top <= d.bottom + STEP_ONTO_M) {
+    // A tall slanted split whose low edge is on the lower cell's floor: walked through at that edge (CellDoor.slanted). Either
+    // the cell's highest floor is at that edge's height, or a floor lies under the edge itself (floorAtFoot); each finds openings
+    // the other misses.
+    if (d.height !== undefined && d.height >= OPENING_MIN_HEIGHT_M && d.bottom !== undefined
+      && ((top >= d.bottom - STEP_ONTO_M && top <= d.bottom + STEP_ONTO_M) || floorAtFoot(fl, d))) {
       d.slanted = true;
       d.climb = true;
     }
