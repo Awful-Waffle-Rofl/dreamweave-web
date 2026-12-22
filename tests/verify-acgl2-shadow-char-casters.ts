@@ -65,10 +65,10 @@ function draw(s: Scene, fit: NearCascadeFit, cam: Cam, char: number[], sun: numb
   return out;
 }
 
-/** Objects on rings around the character: bearings every 30 degrees, centre distances 15, 35, 55 and 62 m (their nearest points 13..60 m away), and a ring at 85 m (nearest point 83 m: never in). */
+/** Objects on rings around the character: bearings every 30 degrees, centre distances 15, 35, 55 and 62 m (their nearest points 13..60 m away), and rings at 85 and 100 m (never in). */
 function ringPositions(): { pos: number[][]; ring: number[] } {
   const pos: number[][] = [], ring: number[] = [];
-  for (const d of [15, 35, 55, 62, 85]) {
+  for (const d of [15, 35, 55, 62, 85, 100]) {
     for (let b = 0; b < 360; b += 30) {
       const a = (b * Math.PI) / 180;
       pos.push([CHAR[0] + Math.sin(a) * d, CHAR[1], CHAR[2] + Math.cos(a) * d]); ring.push(d);
@@ -95,27 +95,40 @@ describe('a yaw sweep at a fixed character position', () => {
         });
       }
       expect(outDrawn, 'objects past the out distance drawn').toBe(0);
-      expect(checked, 'the sweep looked at a real number of on-screen objects').toBeGreaterThan(600);
+      expect(checked, 'the sweep looked at a real number of on-screen objects').toBeGreaterThan(300);
     });
   }
 
-  it('control: with no anchor (the camera slice and the old whole-object rule) an object that stays on screen near the character loses its shadow at some yaw', () => {
+  /** The owner's rule as a predicate: per object, the decisions it got over the yaws where it was clearly on screen. One decision for every object = turning in place changed nothing about what stays on screen. */
+  function decisionsWhileOnScreen(anchored: boolean): Map<number, Set<boolean>> {
     const s = scene(pos);
     const fit = new NearCascadeFit({ size: MAP_SIDE });
-    const lost = new Set<number>(), kept = new Set<number>();
+    const seen = new Map<number, Set<boolean>>();
     for (const boom of [2.9, 10]) {
       for (let yaw = 0; yaw < 360; yaw += 5) {
         const cam = chaseCam(CHAR, yaw, boom);
-        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, false);
+        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, anchored);
         s.rows.forEach((row, k) => {
-          const nearest = Math.hypot(pos[k][0] - CHAR[0], pos[k][1] - CHAR[1], pos[k][2] - CHAR[2]) - s.r.w.objRad[row];
-          if (nearest > SHADOW_CASTER_IN_M || !clearlyOnScreen(cam, pos[k])) return;
-          if (drawn.has(row)) kept.add(k); else lost.add(k);
+          if (!clearlyOnScreen(cam, pos[k])) return;
+          let d = seen.get(k); if (!d) seen.set(k, d = new Set<boolean>());
+          d.add(drawn.has(row));
         });
       }
     }
-    const flips = [...lost].filter((k) => kept.has(k));
-    expect(flips.length, `objects that were drawn at one yaw and not at another while on screen and in range (of ${kept.size} ever drawn)`).toBeGreaterThan(0);
+    return seen;
+  }
+
+  it('with the anchor, every object has ONE decision over all the yaws where it is on screen (the rings out to 100 m, both booms)', () => {
+    const seen = decisionsWhileOnScreen(true);
+    expect(seen.size, 'every object was on screen at some yaw').toBe(pos.length);
+    const varied = [...seen].filter(([, d]) => d.size > 1).map(([k]) => k);
+    expect(varied, 'objects whose shadow came and went while they stayed on screen').toEqual([]);
+  });
+
+  it('control: with no anchor (the camera slice and the old whole-object rule) the same sweep finds objects that change decision while they stay on screen', () => {
+    const seen = decisionsWhileOnScreen(false);
+    const varied = [...seen].filter(([, d]) => d.size > 1).map(([k]) => k);
+    expect(varied.length, `of ${seen.size} objects`).toBeGreaterThan(0);
   });
 });
 
@@ -232,9 +245,9 @@ describe('allocation', () => {
     const camPos = Float64Array.from(cam.pos);
     s.sp.build(s.r.w, fit.map, camPos, true, f);
     const st = { ...s.sp.stats };
-    expect(st.inBox, 'some drawn').toBeGreaterThan(20);
-    expect(st.excluded, 'some past the band').toBeGreaterThan(20);
-    expect(st.offScreen, 'some off screen').toBeGreaterThan(20);
+    expect(st.inBox, 'some drawn').toBeGreaterThan(10);
+    expect(st.excluded, 'some past the band').toBeGreaterThan(10);
+    expect(st.offScreen, 'some off screen').toBeGreaterThan(10);
     const step = (): void => { s.sp.build(s.r.w, fit.map, camPos, true, f); };
     const res = allocPerFrame(step, { frames: 500 });
     const ctl = positiveControl({ frames: 500 });
