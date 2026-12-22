@@ -19,13 +19,15 @@ export function validEraMap(map) {
 /**
  * DreamWeave fork: the hosts the DreamWeave edition's connect-src allows besides 'self' and its own relay:
  * mega's anonymous API and its storage nodes (the player's own game-file download), and archive.org, the fallback
- * copy of the same zip (its /cors/ endpoint answers with CORS headers and does not redirect). Nothing else, ever.
+ * copy of the same zip (its /cors/ endpoint answers with CORS headers and does not redirect). ws://127.0.0.1:9191 is
+ * the player's own PC, not a host: the RynthLink bridge to the player's own Rynth program, dialled only with the
+ * "Connect Rynth" setting on (dreamweave/rynthlink/webSocketTransport.ts RYNTH_BRIDGE_URL). Nothing else, ever.
  */
-export const DREAMWEAVE_CONNECT_EXTRA = ['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org'];
+export const DREAMWEAVE_CONNECT_EXTRA = ['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', 'ws://127.0.0.1:9191'];
 
 /**
  * DreamWeave fork: the DreamWeave edition's connect-src, as a list. Exactly 'self', the relay's wss
- * origin, the mega hosts and archive.org: no `wss:` wildcard (no Custom... bridge), no bridge https origin (the relay's
+ * origin, the mega hosts, archive.org and the RynthLink address on the player's own PC: no `wss:` wildcard (no Custom... bridge), no bridge https origin (the relay's
  * site is 'self'), and no asset / DAT-set / era host (the edition has none).
  */
 export function dreamweaveConnect(config) {
