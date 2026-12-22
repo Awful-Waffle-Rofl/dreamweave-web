@@ -65,7 +65,7 @@ export function addTextModeRow(container: HTMLElement, store: TextModeStore): HT
   const hint = doc.createElement('div');
   hint.className = 'dw-text-mode-hint';
   hint.textContent = TEXT_MODE_HINT;
-  Object.assign(hint.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px' });
+  Object.assign(hint.style, { fontSize: '11px', paddingTop: '2px', color: '#e5e5e5' });
   wrap.appendChild(hint);
 
   container.appendChild(wrap);

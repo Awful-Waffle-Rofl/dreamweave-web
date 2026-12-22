@@ -749,6 +749,14 @@ describe('the Options row', () => {
     expect(buttons(group).map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
   });
 
+  it('gives the hint a colour of its own: the panel is near black', () => {
+    const host = document.createElement('div');
+    addTextModeRow(host, createTextModeStore(memoryStorage()));
+    const hint = host.querySelector('.dw-text-mode-hint') as HTMLElement;
+    expect(hint.style.color).toBe('#e5e5e5');
+    expect(hint.style.opacity).toBe('');
+  });
+
   it('a click stores the choice (saved, watchers told) and relights the buttons', () => {
     const storage = memoryStorage();
     const store = createTextModeStore(storage);

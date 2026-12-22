@@ -72,6 +72,9 @@ describe('tier buttons', () => {
     const f = await fixture({ settings: { ...TIER_ROWS.medium, landscapeDrawDistance: 25 }, chosen: 'medium' });
     expect([...f.group.querySelectorAll('button')].some((b) => b.getAttribute('aria-pressed') === 'true')).toBe(false);
     expect(f.box.querySelector('.dw-gfx-custom-caption')!.textContent).toBe('Custom');
+    // A colour of its own: the panel is near black.
+    expect((f.box.querySelector('.dw-gfx-custom-caption') as HTMLElement).style.color).toBe('#e5e5e5');
+    expect((f.box.querySelector('.dw-gfx-custom-caption') as HTMLElement).style.opacity).toBe('');
   });
 
   it('a click sets the preset, applies only the visible rows, clears overrides, and renders the panel once', async () => {
@@ -99,6 +102,9 @@ describe('tier buttons', () => {
     const f = await fixture({ software: true });
     for (const b of f.group.querySelectorAll('button')) expect((b as HTMLButtonElement).disabled).toBe(true);
     expect(f.box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
+    // A colour of its own: the panel is near black.
+    expect((f.box.querySelector('.dw-gfx-disabled-reason') as HTMLElement).style.color).toBe('#e5e5e5');
+    expect((f.box.querySelector('.dw-gfx-disabled-reason') as HTMLElement).style.opacity).toBe('');
     f.click('high');
     expect(f.log.applied).toHaveLength(0);
   });
