@@ -125,8 +125,10 @@ describe('real Rynth verdicts', () => {
   });
 
   it('names a type for every delete, and never one a creature, a player or a corpse has', () => {
-    expect(deleteTypes(0x1)).toEqual(['MeleeWeapon', 'Generic', 'Stackable']);
-    expect(deleteTypes(0x40)).toEqual(['Coin', 'Stackable', 'Generic']);
+    expect(deleteTypes(0x1)).toEqual(['MeleeWeapon', 'Generic', 'Stackable', 'Food']);
+    expect(deleteTypes(0x40)).toEqual(['Coin', 'Stackable', 'Generic', 'Food']);
+    // Meat and draughts are weenie type Food whatever their item type says.
+    for (const itemType of [0x80, 0x400000]) expect(deleteTypes(itemType)).toContain('Food');
     // A thrown item can be plain Generic (a plate).
     expect(deleteTypes(0x100)).toContain('Generic');
     for (const itemType of [0, 0x1, 0x2, 0x8, 0x80, 0x100, 0x800, 0x2000, 0x40000000]) {

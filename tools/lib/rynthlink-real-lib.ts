@@ -109,7 +109,7 @@ const DELETE_TYPES: ReadonlyArray<[number, string[]]> = [
  */
 export function deleteTypes(itemType: number): string[] {
   const found = DELETE_TYPES.filter(([flag]) => (itemType & flag) !== 0).flatMap(([, types]) => types);
-  return [...new Set([...(found.length ? found : ['PetDevice', 'CraftTool', 'Healer', 'Lockpick']), 'Generic', 'Stackable'])];
+  return [...new Set([...(found.length ? found : ['PetDevice', 'CraftTool', 'Healer', 'Lockpick']), 'Generic', 'Stackable', 'Food'])];
 }
 
 /**
