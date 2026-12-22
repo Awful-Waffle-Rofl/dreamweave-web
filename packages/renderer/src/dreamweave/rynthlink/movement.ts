@@ -122,7 +122,7 @@ export function createMovement(deps: MovementDeps): Movement {
 
   /** Let go of everything Rynth holds; the wants stay. */
   const letGo = (): void => {
-    // The drive first: it cancels its charge before Space goes up, which would otherwise launch the jump.
+    // A jump first: ending the drive cancels a charge it began, so letting Space go launches nothing.
     drive?.abort(now);
     drive = null;
     for (const code of [...applied]) up(code);

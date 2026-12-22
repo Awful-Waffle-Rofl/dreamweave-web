@@ -532,6 +532,17 @@ describe('the jump', () => {
     expect(r.w.launches).toHaveLength(0);
   });
 
+  it('a lost link during the charge: no jump, nothing held', () => {
+    const r = rig();
+    r.jump(0, 4, 0.9);
+    r.run(200);
+    expect(r.fake.charging).toBe(true);
+    r.m.releaseAll();
+    expect(r.held()).toEqual([]);
+    r.run(3000);
+    expect(r.w.launches).toHaveLength(0);
+  });
+
   it('a teleport during the charge: no jump, nothing held', () => {
     const r = rig();
     r.jump(0, 4, 0.9);
