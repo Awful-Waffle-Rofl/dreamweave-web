@@ -72,10 +72,11 @@ function join(...parts: Uint8Array[]): Uint8Array {
 async function opened() {
   const socket = new FakeSocket();
   const timer = fakeTimer();
-  const pending = openWebSocketTransport({ make: () => socket, schedule: timer.schedule });
+  const logs: string[] = [];
+  const pending = openWebSocketTransport({ make: () => socket, schedule: timer.schedule, log: (l) => { logs.push(l); } });
   socket.open();
   const transport = await pending;
-  return { socket, timer, transport };
+  return { socket, timer, transport, logs };
 }
 
 /** Collects what a transport delivers. */
@@ -173,10 +174,98 @@ describe('receiving', () => {
     socket.binary(THREE.subarray(0, THREE.length - 2));
     const got: number[] = [];
     transport.onFrame = (type) => { got.push(type); };
-    expect(got).toEqual([0x83, 0x92]);
-    socket.binary(THREE.subarray(THREE.length - 2));
+    expect(got).toEqual([]); // not from inside the assignment
+    socket.binary(THREE.subarray(THREE.length - 2)); // arrives before the delivery, and waits behind it
+    expect(got).toEqual([]);
+    await Promise.resolve();
     expect(got).toEqual([0x83, 0x92, 0x93]);
     expect(transport.onFrame).not.toBeNull();
+  });
+
+  it.each([
+    ['the transport is closed', (t: LinkTransport) => t.close()],
+    ['the handler is cleared', (t: LinkTransport) => { t.onFrame = null; }],
+  ])('delivers no kept frame when %s before the delivery', async (_what, act) => {
+    const { socket, transport } = await opened();
+    socket.binary(THREE);
+    const got: number[] = [];
+    transport.onFrame = (type) => { got.push(type); };
+    act(transport);
+    await Promise.resolve();
+    expect(got).toEqual([]);
+  });
+
+  it('says HELLO first to a session given a transport with an ACK already kept', async () => {
+    const { socket, transport } = await opened();
+    const ack = new TextEncoder().encode(JSON.stringify({ protocol: 1, commandPrefixes: ['/ra'], features: [] }));
+    socket.binary(frame(0x81, ack));
+    const session = new LinkSession({
+      now: () => 0, client: 'test', capabilities: [], accountOf: () => 'someone',
+      onFrame: () => {}, onState: () => {}, log: () => {},
+    });
+    session.serverMessage(Uint8Array.of(0x58, 0xf6, 0, 0, 1));
+    session.open(transport, '');
+    await Promise.resolve();
+    expect(socket.sent.map((m) => m[4])).toEqual([0x01, 0x02]);
+    expect(session.state).toBe('linked');
+  });
+
+  it('keeps reading past a handler that throws, and logs the name of the error only', async () => {
+    const { socket, transport, logs } = await opened();
+    const got: number[] = [];
+    const closes: string[] = [];
+    transport.onClose = (why) => { closes.push(why); };
+    transport.onFrame = (type) => {
+      got.push(type);
+      if (got.length === 1) throw new RangeError('secret game text');
+    };
+    const cut = THREE.length - 4; // two frames and three bytes of the third
+    socket.binary(THREE.subarray(0, cut));
+    socket.binary(THREE.subarray(cut));
+    expect(got).toEqual([0x83, 0x92, 0x93]);
+    expect(closes).toEqual([]);
+    expect(logs).toEqual(['rynthlink: a frame handler threw RangeError']);
+  });
+
+  it('does not nest when a handler replaces onFrame and another frame arrives', async () => {
+    const { socket, transport } = await opened();
+    const got: string[] = [];
+    let depth = 0;
+    let deepest = 0;
+    const second = (type: number) => {
+      deepest = Math.max(deepest, ++depth);
+      got.push(`second ${type}`);
+      depth--;
+    };
+    transport.onFrame = (type) => {
+      deepest = Math.max(deepest, ++depth);
+      transport.onFrame = second;
+      socket.binary(frame(0x93));
+      got.push(`first ${type}`);
+      depth--;
+    };
+    socket.binary(frame(0x92));
+    expect(got).toEqual([`first ${0x92}`, `second ${0x93}`]);
+    expect(deepest).toBe(1);
+  });
+
+  it('closes past 1024 kept frames, however small', async () => {
+    const { socket, transport } = await opened();
+    const closes: string[] = [];
+    transport.onClose = (why) => { closes.push(why); };
+    for (let i = 0; i < 1024; i++) socket.binary(frame(0x92));
+    expect(closes).toEqual([]);
+    socket.binary(frame(0x92));
+    socket.binary(frame(0x92));
+    expect(closes).toEqual(['too much received with no handler']);
+  });
+
+  it('closes on a message that is neither bytes nor text', async () => {
+    const { socket, transport } = await opened();
+    const got = listen(transport);
+    socket.onmessage?.({ data: new Blob([new Uint8Array(frame(0x92))]) });
+    expect(got.closes).toEqual(['unreadable message']);
+    expect(got.frames).toEqual([]);
   });
 
   it('closes when more than one frame limit is kept with no handler', async () => {
@@ -238,6 +327,13 @@ describe('sending', () => {
 });
 
 describe('closing', () => {
+  it('is not closed by a timer that fires after it opened', async () => {
+    const { socket, timer, transport } = await opened();
+    timer.fn?.();
+    expect(socket.closeCalls).toBe(0);
+    expect(transport.send(0x05, new Uint8Array(0))).toBe(true);
+  });
+
   it('fires onClose once when the other side closes', async () => {
     const { socket, transport } = await opened();
     const got = listen(transport);
@@ -325,7 +421,6 @@ describe('opening', () => {
     expect(socket.closeCalls).toBe(1);
   });
 
-  const lan = ['192', '168', '1', '20'].join('.');
   it.each([
     'wss://127.0.0.1:9191',
     'http://127.0.0.1:9191',
@@ -333,7 +428,7 @@ describe('opening', () => {
     'ws://127.0.0.1.example.com:9191',
     ['ws://user', ':pw', '@', '127.0.0.1:9191'].join(''),
     ['ws://127.0.0.1:9191', '@', 'example.com'].join(''),
-    `ws://${lan}:9191`,
+    'ws://203.0.113.20:9191',
     'ws://[::1]:9191',
     'ws://127.0.0.1:99999',
     'not a url',

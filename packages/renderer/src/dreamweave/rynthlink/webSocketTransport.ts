@@ -26,6 +26,8 @@ export interface WebSocketLike {
 /** Long enough for a browser permission prompt to be noticed. */
 const OPEN_TIMEOUT_MS = 10_000;
 const OPEN = 1;
+/** Frames kept with no handler. The byte limit alone lets millions of empty ones in. */
+const KEPT_MAX_FRAMES = 1024;
 /** Matched against the string as given, so no other spelling of a host and no user name gets through. */
 const LOOPBACK = /^ws:\/\/127\.0\.0\.1(:\d+)?(\/|$)/;
 
@@ -79,17 +81,25 @@ class WebSocketTransport implements LinkTransport {
   private queue: Array<{ type: number; body: Uint8Array }> = [];
   private queuedBytes = 0;
   private delivering = false;
+  /** A microtask is due to deliver the queue: a new frame waits its turn behind it. */
+  private scheduled = false;
   /** Why the other side closed, while there was no onClose to tell. */
   private untold: string | null = null;
 
-  constructor(private readonly socket: WebSocketLike) {}
+  constructor(private readonly socket: WebSocketLike, private readonly log: (line: string) => void) {}
 
   get bufferedBytes(): number { return this.socket.bufferedAmount; }
 
   get onFrame(): LinkTransport['onFrame'] { return this.frameHandler; }
   set onFrame(handler: LinkTransport['onFrame']) {
     this.frameHandler = handler;
-    this.deliver();
+    // Not from inside the assignment, as with onClose: a LinkSession takes its handlers before it says HELLO.
+    if (!handler || this.queue.length === 0 || this.scheduled || this.delivering) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      this.deliver();
+    });
   }
 
   get onClose(): LinkTransport['onClose'] { return this.closeHandler; }
@@ -158,21 +168,25 @@ class WebSocketTransport implements LinkTransport {
     this.queue.push({ type, body });
     this.queuedBytes += body.length + 1;
     this.deliver();
-    if (!this.frameHandler && this.queuedBytes > MAX_FRAME_BYTES) this.fail('too much received with no handler');
+    if (!this.frameHandler && (this.queuedBytes > MAX_FRAME_BYTES || this.queue.length > KEPT_MAX_FRAMES)) {
+      this.fail('too much received with no handler');
+    }
   }
 
   private deliver(): void {
-    if (this.delivering) return;
+    if (this.delivering || this.scheduled) return;
     this.delivering = true;
-    try {
-      while (this.frameHandler && this.queue.length > 0) {
-        const { type, body } = this.queue.shift()!;
-        this.queuedBytes -= body.length + 1;
+    while (this.frameHandler && this.queue.length > 0) {
+      const { type, body } = this.queue.shift()!;
+      this.queuedBytes -= body.length + 1;
+      try {
         this.frameHandler(type, body);
+      } catch (error) {
+        // The name only: a message or a stack can carry game text.
+        this.log(`rynthlink: a frame handler threw ${error instanceof Error ? error.name : typeof error}`);
       }
-    } finally {
-      this.delivering = false;
     }
+    this.delivering = false;
   }
 }
 
@@ -192,12 +206,14 @@ export function openWebSocketTransport(o: {
   make?: (url: string) => WebSocketLike;
   timeoutMs?: number;
   schedule?: (fn: () => void, ms: number) => () => void;
+  log?: (line: string) => void;
 }): Promise<LinkTransport> {
   const {
     url = RYNTH_BRIDGE_URL,
     make = (u: string) => new WebSocket(u) as unknown as WebSocketLike,
     timeoutMs = OPEN_TIMEOUT_MS,
     schedule = afterDelay,
+    log = (line: string) => console.warn(line),
   } = o;
   return new Promise((resolve, reject) => {
     // canParse catches what the pattern lets by, such as a port out of range.
@@ -212,7 +228,7 @@ export function openWebSocketTransport(o: {
       reject(named('refused', 'rynthlink: the connection was refused'));
       return;
     }
-    const transport = new WebSocketTransport(socket);
+    const transport = new WebSocketTransport(socket, log);
     let settled = false;
     let cancel: (() => void) | null = null;
     const abandon = (error: Error): void => {

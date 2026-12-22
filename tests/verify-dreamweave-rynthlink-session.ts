@@ -443,6 +443,7 @@ describe('backpressure', () => {
     const r = rig();
     r.link();
     r.host.failSends = true;
+    r.host.bufferedBytes = 8 * MIB + 1;
     r.s.serverMessage(msg(1));
     expect(r.last()).toEqual(['idle', 'backpressure']);
     expect(r.host.closed).toBe(true);
@@ -455,9 +456,18 @@ describe('backpressure', () => {
     r.s.enteredWorld();
     r.host.failSends = true;
     expect(r.s.command('/ra stop')).toBe(false);
-    expect(r.last()).toEqual(['idle', 'backpressure']);
+    expect(r.last()).toEqual(['idle', 'remote']);
     r.open(new FakeRynth());
     expect(r.last()).toEqual(['idle', 'late']);
+  });
+
+  it('a refused send with nothing waiting is the other side gone', () => {
+    const r = rig();
+    r.link();
+    r.host.failSends = true;
+    r.s.serverMessage(msg(1));
+    expect(r.last()).toEqual(['idle', 'remote']);
+    expect(r.host.closed).toBe(true);
   });
 
   it('8 MiB buffered is allowed and one byte more closes', () => {
@@ -478,7 +488,7 @@ describe('backpressure', () => {
     r.open();
     r.hooks.onState = (st) => { if (st === 'linked') r.host.failSends = true; };
     r.host.ack();
-    expect(r.last()).toEqual(['idle', 'backpressure']);
+    expect(r.last()).toEqual(['idle', 'remote']);
     expect(r.host.types()).toEqual([0x01]);
     r.hooks.onState = null;
     expect(r.relink().opcodes()).toEqual([CHARLIST, 1]);

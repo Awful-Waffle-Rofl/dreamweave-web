@@ -220,14 +220,16 @@ export class LinkSession {
     return this.current === 'linked' && !this.awaitingList && this.send(type, body);
   }
 
-  /** False when the frame's link is gone: closed here for backpressure, or by the transport during send(). */
+  /** False when the frame's link is gone: closed here, or by the transport during send(). */
   private send(type: number, body: Uint8Array): boolean {
     const t = this.transport;
     if (!t) return false;
     const sent = t.send(type, body);
     if (this.transport !== t) return false;
-    if (sent && t.bufferedBytes <= MAX_BUFFERED_BYTES) return true;
-    this.end('backpressure');
+    const over = t.bufferedBytes > MAX_BUFFERED_BYTES;
+    if (sent && !over) return true;
+    // A refusal with nothing piled up is a connection that dropped.
+    this.end(over ? 'backpressure' : 'remote');
     return false;
   }
 
