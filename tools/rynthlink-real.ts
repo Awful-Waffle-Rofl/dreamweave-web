@@ -6,9 +6,10 @@
  *   npx tsx tools/rynthlink-real.ts --real <run-rynth.sh> [--commands <json>] [--only R3,R4]
  *
  * The script is started with `--origin <page origin>`, prints `READY ...` when a page can connect, stays in the
- * foreground and stops everything on SIGTERM. What is typed to drive RynthAi comes from the commands file (default:
- * commands.json beside the script; tools/lib/rynthlink-real-lib.ts has its shape). A step whose command is missing is
- * SKIPPED.
+ * foreground and stops everything on SIGTERM. It wipes `suite/` beside it at every start, so the monster rules and the
+ * walk route are written there after READY and before the character enters. What is typed to drive RynthAi is in
+ * tools/lib/rynthlink-real-lib.ts (DEFAULT_COMMANDS); `--commands <json>` replaces any of it. The script is never given
+ * `--record`.
  *
  * Runs only through the sim queue, on the machine the script may run on, behind tools/acgl2-live-twin.sh, against a
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
@@ -28,8 +29,8 @@ import {
 } from './lib/rynthlink-page.ts';
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
-  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, fightVerdict, killedVerdict, linkVerdict, longestStill, lootVerdict, metres, parseCommands,
-  quiet, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, fightVerdict, fileNameOf, hasManaStone, killedVerdict, linkVerdict, longestStill, lootVerdict,
+  metres, monsterRules, navFile, optionAnswer, parseCommands, quiet, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 
 const PORT = 9191;
@@ -73,6 +74,8 @@ function record(id: string, name: string, verdict: StepResult['verdict'], eviden
 let attacks = 0;
 let pageErrors = 0;
 let logins = 0;
+/** The world name the server sent; RynthAi keeps its per-character files under it. */
+let worldName = 'WaffleHouse';
 /** ViewContents from the server: container guid to the guids in it. */
 const viewed = new Map<number, number[]>();
 /** What the page sent to the game server while a step is listening. */
@@ -86,6 +89,8 @@ function listen(page: Page): void {
   page.on('console', (m) => {
     const text = m.text();
     if (/\[CommenceAttack\]/.test(text)) attacks++;
+    const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
+    if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
     if (view) viewed.set(parseInt(view[1], 16) >>> 0, [...view[2].matchAll(/0x([0-9a-f]+)/gi)].map((g) => parseInt(g[1], 16) >>> 0));
     if (sessionEventKind(text) === 'login-complete') logins++;
@@ -168,6 +173,23 @@ const spawn = async (page: Page, n: number): Promise<number[]> => { const out: n
 /** At least `n` of the run's creatures alive. */
 const ensureFoes = async (page: Page, n: number): Promise<void> => { const have = (await alive(page)).length; if (have < n) await spawn(page, n - have); };
 
+/** How many new chat lines hold `text` once it has had time to come. */
+async function saidAfter(page: Page, text: string, act: () => Promise<void>, ms = 3000): Promise<number> {
+  const before = await chatCount(page, text);
+  await act();
+  await until(page, async () => (await chatCount(page, text)) > before, ms);
+  return (await chatCount(page, text)) - before;
+}
+
+/** Stops the run before RynthAi could drain the pack into a mana stone. */
+async function noManaStones(page: Page): Promise<void> {
+  if (!hasManaStone((await carried(page)).map((i) => i.name))) return;
+  await chat(page, '/ra stop');
+  await typeLine(page, '/ra stop');
+  aborting = true;
+  throw new Error('a mana stone is in the pack: RynthAi would destroy items into it, so the run stops');
+}
+
 async function goTo(page: Page, spot: string): Promise<void> {
   await chat(page, spot);
   await sleep(page, 6000);
@@ -236,9 +258,13 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
   return { deleted, left };
 }
 
-async function step(id: string, name: string, body: () => Promise<void>): Promise<void> {
+async function step(page: Page, id: string, name: string, body: () => Promise<void>): Promise<void> {
   if (aborting || !wanted(id)) return;
-  try { await body(); } catch (e) { record(id, name, 'FAIL', { error: clean(e) }); }
+  try { await body(); } catch (e) {
+    record(id, name, 'FAIL', { error: clean(e) });
+    // A step that broke off must not leave RynthAi running into the next one.
+    await typeLine(page, '/ra stop').catch(() => {});
+  }
 }
 const skip = (id: string, name: string, reason: string): void => record(id, name, 'SKIPPED', { reason });
 
@@ -269,25 +295,65 @@ const rowNow = async (page: Page): Promise<string> => {
 };
 
 async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, origin: string): Promise<void> {
-  const stopRynthAi = () => typeLine(page, cmds.stop);
+  const stopRynthAi = async (): Promise<void> => { await typeLine(page, cmds.stop); await typeAll(page, cmds.lootStop); };
+  /** Starts RynthAi with `lines`, never with a mana stone carried: whether it said it started. */
+  const startRynthAi = async (lines: readonly string[]): Promise<boolean> => {
+    await noManaStones(page);
+    return (await saidAfter(page, '[RynthAi] Macro STARTED.', () => typeAll(page, lines))) > 0;
+  };
+
+  /** Every `opt set` of the lock-down, confirmed by RynthAi's answer: whether all were. */
+  const lockDown = async (): Promise<{ asked: number; confirmed: number }> => {
+    let asked = 0;
+    let confirmed = 0;
+    for (const line of cmds.lockdown) {
+      const answer = optionAnswer(line);
+      if (!answer) { await typeLine(page, line); continue; }
+      asked++;
+      if ((await saidAfter(page, answer, () => typeLine(page, line))) > 0) confirmed++;
+    }
+    return { asked, confirmed };
+  };
+
+  /**
+   * Rynth started and linked: READY, then this run's monster rules and route (the script wipes its suite folder at
+   * every start), then out to character select and in again, then the lock-down before anything else is typed.
+   */
+  const startAndLink = async (): Promise<{ ok: boolean; reason: string; seconds: number; openAtSelect: number; asked: number; confirmed: number }> => {
+    await goTo(page, FIELD);
+    const who = await ev<string>(page, 'String(window.__ac.playerState.name)');
+    const z = await ev<number>(page, 'window.__ac.movementSync?.lastSentFrame?.z ?? 126');
+    const started = await rynth.start(origin);
+    if (!started.ok) return { ...started, openAtSelect: 0, asked: 0, confirmed: 0 };
+    const suite = join(dirname(script!), 'suite', 'RynthAi');
+    mkdirSync(join(suite, 'MonsterProfiles', worldName), { recursive: true });
+    writeFileSync(join(suite, 'MonsterProfiles', worldName, `${fileNameOf(who)}.json`), monsterRules(FOE.name));
+    mkdirSync(join(suite, 'NavProfiles'), { recursive: true });
+    writeFileSync(join(suite, 'NavProfiles', 'walk.nav'), navFile(FIELD_CELL, ROUTE_POINTS, z));
+    const openAtSelect = await relink(page);
+    return { ...started, openAtSelect, ...(await lockDown()) };
+  };
   let linked = false;
 
-  // R1 is what the rest stands on: it always runs.
+  // R1 and the lock-down are what the rest stands on: they always run.
   try {
+    await noManaStones(page);
     const before = { openSockets: await openSockets(page), row: await rowNow(page) };
-    const started = await rynth.start(origin);
-    if (!started.ok) throw new Error(`Rynth did not start: ${started.reason}`);
     const connectedBefore = await chatCount(page, LINE.connected);
-    const openAtSelect = await relink(page);
+    const up = await startAndLink();
+    if (!up.ok) throw new Error(`Rynth did not start: ${up.reason}`);
     const connectedLines = (await chatCount(page, LINE.connected)) - connectedBefore;
     const row = await rowNow(page);
-    const verdict = linkVerdict({ before, openAtSelect, row, connectedLines });
-    linked = verdict === 'PASS';
-    record('R1', 'the page links itself to the real Rynth', verdict, { before, readyAfterS: started.seconds, openAtSelect, row, connectedLines });
+    const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
+    record('R1', 'the page links itself to the real Rynth', verdict, { before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines });
+    record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
+      optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName,
+    });
+    linked = verdict === 'PASS' && up.confirmed === up.asked;
   } catch (e) { record('R1', 'the page links itself to the real Rynth', 'FAIL', { error: clean(e) }); }
-  if (!linked) throw new Error('not linked: no later step would mean anything');
+  if (!linked) throw new Error('not linked and locked down: no later step would mean anything');
 
-  await step('R2', 'commands typed by the player are answered and stay off the server', async () => {
+  await step(page, 'R2', 'commands typed by the player are answered and stay off the server', async () => {
     await goTo(page, FIELD);
     const q0 = await chatLines(page);
     await sleep(page, 4000);
@@ -309,9 +375,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     record('R2', 'commands typed by the player are answered and stay off the server', commandsVerdict({ quietLines, answers, probeSentToServer }), { quietLines, answers, probeSentToServer });
   });
 
-  await step('R3', 'RynthAi buffs the character', async () => {
+  await step(page, 'R3', 'RynthAi buffs the character', async () => {
     const name = 'RynthAi buffs the character';
-    if (!cmds.buffStart) { skip('R3', name, 'the commands file has no buffStart'); return; }
+    await noManaStones(page);
     await page.keyboard.press('Escape');
     await chat(page, '@dispel');
     await sleep(page, 3000);
@@ -322,15 +388,16 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     let lowest = manaBefore;
     const seen = new Set<number>();
     const from = Date.now();
-    await typeAll(page, cmds.buffStart);
+    const macroStarted = await startRynthAi(cmds.buffStart);
     while (Date.now() - from < 90_000 && seen.size < 3) {
       await sleep(page, 400);
       lowest = Math.min(lowest, await mana(page));
       for (const id of await enchantments(page)) if (!had.has(id)) seen.add(id);
     }
     const seconds = round((Date.now() - from) / 1000, 1);
-    await stopRynthAi();
+    await typeAll(page, cmds.buffStop);
     record('R3', name, buffVerdict({ newInQuiet, newEnchantments: seen.size, manaSpent: manaBefore - lowest }), {
+      macroStarted, buffSpellsKnown: await ev<number>(page, `window.__ac.magicController.knownSpells.filter((s) => ${JSON.stringify(cmds.spells)}.includes(s.id >>> 0)).length`), noComponentsLines: await chatCount(page, 'No components for'), noWandLines: await chatCount(page, 'no wand found'),
       enchantmentsAfterDispel: had.size, newInQuiet, newEnchantments: seen.size, manaSpent: manaBefore - lowest, seconds,
     });
   });
@@ -345,9 +412,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     }
   };
 
-  await step('R4', 'RynthAi kills without player input', async () => {
+  await step(page, 'R4', 'RynthAi kills without player input', async () => {
     const name = 'RynthAi kills without player input';
-    if (!cmds.fightStart) { skip('R4', name, 'the commands file has no fightStart'); return; }
     await goTo(page, FIELD);
     await ev(page, "window.acDebug.combatMode('peace')");
     for (const i of await pack(page)) stacksBefore.set(i.name, (stacksBefore.get(i.name) ?? 0) + i.count);
@@ -359,8 +425,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const quietBefore = quiet(activity(await watch(page, 6000)));
     const attacksFrom = attacks;
     const from = Date.now();
-    await typeAll(page, cmds.fightStart);
-    // From here the tool only reads.
+    const rulesBefore = await chatCount(page, 'Priority 0 now means');
+    const macroStarted = await startRynthAi([...cmds.lootStart, ...cmds.fightStart]);
+    // From here the tool only reads (a mana stone among the loot is the one thing that ends it).
     let dead = 0;
     let bodies = 0;
     while (Date.now() - from < 120_000 && (dead < 5 || bodies < 5)) {
@@ -369,21 +436,24 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       dead = foes.filter((g) => !now.has(g)).length;
       bodies = (await corpses(page)).length;
       await noteCorpseItems();
+      await noManaStones(page);
     }
     const seconds = round((Date.now() - from) / 1000, 1);
     record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacks: attacks - attacksFrom, seconds }), {
-      spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: attacks - attacksFrom, seconds,
+      macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: attacks - attacksFrom, seconds,
     });
+    if (!wanted('R5')) await stopRynthAi();
   });
 
-  await step('R5', 'RynthAi loots the corpses without player input', async () => {
+  await step(page, 'R5', 'RynthAi loots the corpses without player input', async () => {
     const name = 'RynthAi loots the corpses without player input';
-    if (!cmds.fightStart || !wanted('R4')) { skip('R5', name, 'it follows R4'); return; }
+    if (!wanted('R4')) { skip('R5', name, 'it follows R4'); return; }
     let taken = 0;
     const from = Date.now();
     while (Date.now() - from < 60_000) {
       await sleep(page, 1000);
       await noteCorpseItems();
+      await noManaStones(page);
       taken = takenFromCorpses([...corpseItems].map(([guid, n]) => ({ guid, name: n })), guidsBefore, stacksBefore, await pack(page));
       if (taken > 0 && (await openContainer(page)) === 0) break;
     }
@@ -399,14 +469,13 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await goTo(page, FIELD);
     await ensureFoes(page, 4);
     const from = attacks;
-    await typeAll(page, cmds.fightStart!);
+    await startRynthAi(cmds.fightStart);
     const ok = await until(page, () => attacks >= from + 2, 40_000);
     return { ok, samples: await watch(page, 3000) };
   };
 
-  await step('R6', 'stop ends attacks and movement', async () => {
+  await step(page, 'R6', 'stop ends attacks and movement', async () => {
     const name = 'stop ends attacks and movement';
-    if (!cmds.fightStart) { skip('R6', name, 'the commands file has no fightStart'); return; }
     const fight = await startFight();
     await ensureFoes(page, 3);
     const busy = await watch(page, 3000);
@@ -419,14 +488,15 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     });
   });
 
-  await step('R7', 'a short route is walked to its end', async () => {
+  await step(page, 'R7', 'a short route is walked to its end', async () => {
     const name = 'a short route is walked to its end';
-    if (!cmds.routeStart) { skip('R7', name, 'the commands file has no routeStart'); return; }
     for (const g of await alive(page)) await deleteCreature(page, g);
     await goTo(page, FIELD);
     const at = (p: { x: number; y: number }) => ({ cell: FIELD_CELL, x: p.x, y: p.y });
     const startFromEndM = round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1);
-    await typeAll(page, cmds.routeStart);
+    const loadedBefore = await chatCount(page, 'Loaded walk');
+    const macroStarted = await startRynthAi(cmds.routeStart);
+    const routeLoaded = (await chatCount(page, 'Loaded walk')) > loadedBefore;
     let reached = 0;
     const from = Date.now();
     while (Date.now() - from < 90_000 && reached < ROUTE_POINTS.length) {
@@ -434,15 +504,15 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       if (metres(await position(page), at(ROUTE_POINTS[reached])) <= 3) reached++;
     }
     const seconds = round((Date.now() - from) / 1000, 1);
-    await stopRynthAi();
+    await typeAll(page, cmds.routeStop);
     await sleep(page, 5000);
     const after = activity(await watch(page, 10_000));
     record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after }), {
-      startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM: round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1), after,
+      macroStarted, routeLoaded, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM: round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1), after,
     });
   });
 
-  await step('R9', 'Auto Fight refuses while Rynth is linked', async () => {
+  await step(page, 'R9', 'Auto Fight refuses while Rynth is linked', async () => {
     const row = await rowNow(page);
     const before = await chatCount(page, LINE.blocked);
     await autoRunHook(page, true);
@@ -453,9 +523,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     record('R9', 'Auto Fight refuses while Rynth is linked', refusesVerdict({ row, blockedLines, pressed }), { row, blockedLines, pressed });
   });
 
-  await step('R8', 'Rynth killed in a fight, then started again', async () => {
+  await step(page, 'R8', 'Rynth killed in a fight, then started again', async () => {
     const name = 'Rynth killed in a fight, then started again';
-    if (!cmds.fightStart) { skip('R8', name, 'the commands file has no fightStart'); return; }
     const fight = await startFight();
     await ensureFoes(page, 3);
     const lostBefore = await chatCount(page, LINE.lost);
@@ -467,18 +536,18 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const autoFightStarted = await until(page, async () => (await autoPressed(page)) === 'true', 4000);
     await autoRunHook(page, false);
     await ev(page, 'window.acDebug.cancelAttack()');
-    const again = await rynth.start(origin);
-    let linkedAgain = false;
-    if (again.ok) linkedAgain = (await relink(page)) === 1 && (await rowNow(page)) === 'Connected.';
+    // Started again: the suite folder is new, so the files are written and the lock-down typed once more.
+    const again = await startAndLink();
+    const linkedAgain = again.ok && again.openAtSelect === 1 && (await rowNow(page)) === 'Connected.';
+    if (again.confirmed !== again.asked) { await typeLine(page, cmds.stop); aborting = true; }
     record('R8', name, killedVerdict({ attackingBefore: fight.ok, portFreed: killed.free, lostLines, after, autoFightStarted, linkedAgain }), {
       attackingBefore: fight.ok, scriptAloneFreedThePort: killed.alone, portFreed: killed.free, lostLines, after, autoFightStarted,
-      restarted: again.ok, restartReason: again.reason, linkedAgain,
+      restarted: again.ok, restartReason: again.reason, linkedAgain, optionsConfirmedAgain: `${again.confirmed}/${again.asked}`,
     });
   });
 
-  await step('R10', 'five minutes of fighting', async () => {
+  await step(page, 'R10', 'five minutes of fighting', async () => {
     const name = 'five minutes of fighting';
-    if (!cmds.fightStart) { skip('R10', name, 'the commands file has no fightStart'); return; }
     const fps = (): Promise<number> => ev(page, `new Promise((done) => { let n = 0; const from = performance.now();
       const frame = () => { n++; const t = performance.now() - from; if (t < 5000) requestAnimationFrame(frame); else done(n / (t / 1000)); }; requestAnimationFrame(frame); })`);
     const heap = (): Promise<number> => ev(page, '(performance.memory?.usedJSHeapSize ?? 0) / 1048576');
@@ -486,7 +555,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await ensureFoes(page, 4);
     const before = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
     const errorsFrom = pageErrors;
-    await typeAll(page, cmds.fightStart);
+    await startRynthAi(cmds.fightStart);
     const from = Date.now();
     const waiting: number[] = [];
     const samples: Array<Sample & { kills: number }> = [];
@@ -512,9 +581,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     });
   });
 
-  await step('R11', 'inside a Thread nothing of Rynth acts', async () => {
+  await step(page, 'R11', 'inside a Thread nothing of Rynth acts', async () => {
     const name = 'inside a Thread nothing of Rynth acts';
-    if (!cmds.fightStart) { skip('R11', name, 'the commands file has no fightStart'); return; }
     await goTo(page, FIELD);
     const held = new Set((await carried(page)).map((i) => i.guid));
     await chat(page, '@dd give 10 1 0 any any 1');
@@ -529,9 +597,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     }
     if (!entered) { await stopRynthAi(); record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside: fight.ok }); return; }
     await sleep(page, 6000);
-    // Something to fight, so that doing nothing means something.
-    await spawn(page, 2).catch((e) => log(`no creature inside: ${clean(e)}`));
-    const hostilesInside = await otherHostiles(page, new Set(), 40);
+    // Something Rynth's monster rules name, so that doing nothing means something: the Thread's own are ignored by them.
+    const insideFoes = await spawn(page, 2).catch((e) => { log(`no creature inside: ${clean(e)}`); return [] as number[]; });
+    const hostilesInside = (await alive(page)).filter((g) => insideFoes.includes(g)).length;
     const threadLines = await chatCount(page, LINE.thread);
     const had = new Set(await enchantments(page));
     const inside = activity(await watch(page, 15_000));
@@ -551,10 +619,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
 
 async function main(): Promise<number> {
   if (!script || !existsSync(script)) { console.error('[rl-real] --real <run-rynth.sh> is required and must exist'); return 2; }
-  const commandsFile = arg('--commands') ?? join(dirname(script), 'commands.json');
-  let cmds: RynthCommands = DEFAULT_COMMANDS;
-  if (existsSync(commandsFile)) cmds = parseCommands(JSON.parse(readFileSync(commandsFile, 'utf8')));
-  else log('no commands file: the steps that drive RynthAi are skipped');
+  const commandsFile = arg('--commands');
+  const cmds: RynthCommands = commandsFile ? parseCommands(JSON.parse(readFileSync(commandsFile, 'utf8'))) : DEFAULT_COMMANDS;
   const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
   // Admin commands go to whatever server the URL names, and Rynth plays on it: anything but the local one ends here.
   assertLocalTarget('rl-real', url);
@@ -632,7 +698,7 @@ async function main(): Promise<number> {
       await sleep(page, 700);
     }
     // Pool characters carry no spell components; "on" is the server's default and what cleanup restores.
-    if (cmds.buffStart) compsSwitchedOff = await answered(page, '@requirecomps off', LINE.compsOff);
+    compsSwitchedOff = await answered(page, '@requirecomps off', LINE.compsOff);
 
     await steps_(page, cmds, rynth, new URL(pageUrl).origin);
   } catch (e) {

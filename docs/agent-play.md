@@ -227,8 +227,9 @@ or the cleanup failed, 2: rig fault. The number of skipped steps is printed besi
 
 `tools/rynthlink-real.ts` lets the page's own connector link to a real Rynth: no test hook, no scripted frames, so no
 test build. `--real <run-rynth.sh>` names the script that runs Rynth and its bridge (`--origin <page origin>`, one
-`READY ...` line, stops on SIGTERM). What is typed to drive RynthAi comes from `commands.json` beside it, or
-`--commands <json>`; a step with no command is skipped. The job is pinned to the machine the script may run on:
+`READY ...` line, stops on SIGTERM, wipes `suite/` beside it at every start; never given `--record`). What is typed to
+drive RynthAi is `DEFAULT_COMMANDS` in `tools/lib/rynthlink-real-lib.ts`; `--commands <json>` replaces any of it. The
+job is pinned to the machine the script may run on:
 
 ```
 sim submit --class batch --machine main --no-page --mem 6 --budget 40m --source commit:<sha> --repo dreamweave-web \

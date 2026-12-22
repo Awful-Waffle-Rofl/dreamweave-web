@@ -4,20 +4,48 @@
  */
 import { verdictOf, type Verdict } from './rynthlink-live-lib.ts';
 
-/** What is typed to make RynthAi do each thing, and what it needs. A missing entry skips the steps that need it. */
+/** What is typed to make RynthAi do each thing, and the spells the character must know for it. */
 export interface RynthCommands {
   /** R2: typed lines that are answered in the chat window. */
   answers: string[];
-  buffStart?: string[];
-  fightStart?: string[];
-  /** R7: typed to walk the route ROUTE_POINTS describes. */
-  routeStart?: string[];
+  /** Typed right after every entry into the world, before anything else: everything RynthAi would do by itself, off. */
+  lockdown: string[];
+  buffStart: string[];
+  buffStop: string[];
+  fightStart: string[];
+  /** Typed before fightStart where the step also loots. */
+  lootStart: string[];
+  lootStop: string[];
+  /** R7: typed to walk `walk.nav`, then to leave navigation off again. */
+  routeStart: string[];
+  routeStop: string[];
   stop: string;
-  /** Spells the character must know (taught if it does not, and taken away again). */
+  /** Taught if the character does not know them, and taken away again. */
   spells: number[];
 }
 
-export const DEFAULT_COMMANDS: RynthCommands = { answers: ['/ra help', '/rynth'], stop: '/ra stop', spells: [] };
+const off = (name: string): string => `/vt opt set ${name} false`;
+/** From the sandbox's COMMANDS.md (RynthSuite 44e83da); a commands file replaces any of these. */
+export const DEFAULT_COMMANDS: RynthCommands = {
+  answers: ['/ra help', '/rynth'],
+  lockdown: [
+    ...['EnableBuffing', 'EnableCombat', 'EnableLooting', 'EnableNav', 'EnableMeta', 'ReadUnknownScrolls', 'UnboxAetheriaWhenIdle', 'EnableCombineSalvage'].map(off),
+    '/vt opt set MakeRationsBelow 0',
+    ...['UseBuffItems', 'EnableAutocram', 'EnableAutostack', 'SummonPets', 'OpenDoors', 'AutoFellowMgmt', 'AutoVendorEnabled', 'AutoTradeEnabled',
+      'TravelToOwnCorpse', 'EscapeHazards'].map(off),
+    '/vt opt set StopMacroOnDeath true',
+  ],
+  buffStart: ['/ra start', '/vt opt set EnableBuffing true', '/ra forcebuff'],
+  buffStop: ['/ra stop', '/vt opt set EnableBuffing false'],
+  fightStart: ['/vt opt set MonsterRange 8', '/vt opt set EnableCombat true', '/ra start'],
+  lootStart: ['/vt loot load keepall', '/vt opt set CorpseApproachRangeMax 10', '/vt opt set EnableLooting true'],
+  lootStop: ['/vt opt set EnableLooting false'],
+  routeStart: ['/ra stop', '/vt opt set EnableCombat false', '/vt opt set EnableLooting false', '/ra nav load walk', '/vt opt set EnableNav true', '/ra start', '/ra nav restart'],
+  routeStop: ['/ra stop', '/vt opt set EnableNav false'],
+  stop: '/ra stop',
+  // Level 1 self buffs: Strength, Invulnerability, Armor, Endurance, Coordination, Focus, Willpower.
+  spells: [2, 18, 24, 1349, 1373, 1421, 1445],
+};
 
 /** The commands file merged over the defaults; anything of the wrong shape is refused. */
 export function parseCommands(json: unknown): RynthCommands {
@@ -25,17 +53,52 @@ export function parseCommands(json: unknown): RynthCommands {
   const out: Record<string, unknown> = { ...DEFAULT_COMMANDS };
   const isLines = (v: unknown): boolean => Array.isArray(v) && v.length > 0 && v.every((l) => typeof l === 'string' && l.startsWith('/'));
   for (const [key, value] of Object.entries(json)) {
-    if (key === 'answers' || key === 'buffStart' || key === 'fightStart' || key === 'routeStart') {
-      if (!isLines(value)) throw new Error(`commands: ${key} must be a list of lines that begin with /`);
-    } else if (key === 'stop') {
+    if (key === 'stop') {
       if (typeof value !== 'string' || !value.startsWith('/')) throw new Error('commands: stop must be a line that begins with /');
     } else if (key === 'spells') {
       if (!Array.isArray(value) || !value.every((n) => Number.isInteger(n) && n > 0)) throw new Error('commands: spells must be a list of spell ids');
+    } else if (key in DEFAULT_COMMANDS) {
+      if (!isLines(value)) throw new Error(`commands: ${key} must be a list of lines that begin with /`);
     } else throw new Error(`commands: unknown key ${key}`);
     out[key] = value;
   }
   return out as unknown as RynthCommands;
 }
+
+/** The line RynthAi answers an `opt set` with, or null for any other command. */
+export function optionAnswer(line: string): string | null {
+  const m = /^\/vt opt set (\S+) (\S+)$/.exec(line);
+  if (!m) return null;
+  const value = m[2] === 'true' ? 'True' : m[2] === 'false' ? 'False' : m[2];
+  return `[RynthAi] ${m[1]} = ${value}`;
+}
+
+/** `<Char>` in RynthAi's per-character file names. */
+export const fileNameOf = (character: string): string => character.replace(/[^\p{L}\p{Nd}'-]/gu, '_');
+
+/** The monster rules: nothing is attacked but `monster`, and that with a melee weapon. */
+export function monsterRules(monster: string): string {
+  const rule = (Name: string, Priority: number) => ({ Name, Priority, DamageType: 'Auto', PreferredDamage: 'Melee', UseBolt: true, RulesSchema: 3 });
+  return `${JSON.stringify([rule('Default', 0), rule(monster, 1)], null, 2)}\n`;
+}
+
+/** Map coordinates of a position in a cell's landblock frame, as RynthAi's routes hold them. */
+export function mapCoords(cell: number, x: number, y: number): { ew: number; ns: number } {
+  return { ew: (((cell >>> 24) & 0xff) * 8 + x / 24 - 1019.5) / 10, ns: (((cell >>> 16) & 0xff) * 8 + y / 24 - 1019.5) / 10 };
+}
+
+/** A walk-once route through `points` of one landblock, in RynthAi's `.nav` format. */
+export function navFile(cell: number, points: ReadonlyArray<{ x: number; y: number }>, z: number): string {
+  const out = ['uTank2 NAV 1.2', '4', String(points.length)];
+  for (const p of points) {
+    const c = mapCoords(cell, p.x, p.y);
+    out.push('0', c.ew.toFixed(5), c.ns.toFixed(5), (z / 240).toFixed(5), '0');
+  }
+  return `${out.join('\r\n')}\r\n`;
+}
+
+/** RynthAi drains items into a mana stone and destroys them, so none may be carried. */
+export const hasManaStone = (names: readonly string[]): boolean => names.some((n) => /mana stone/i.test(n));
 
 /** A sample of the character: when, where it told the server it is, and how many attacks the server has started. */
 export interface Sample { t: number; cell: number; x: number; y: number; attacks: number }

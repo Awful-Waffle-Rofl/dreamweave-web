@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
-  activity, buffVerdict, commandsVerdict, fightVerdict, killedVerdict, linkVerdict, longestStill, lootVerdict, metres, parseCommands, quiet,
+  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, fightVerdict, fileNameOf, hasManaStone, killedVerdict, linkVerdict, longestStill, lootVerdict,
+  mapCoords, metres, monsterRules, navFile, optionAnswer, parseCommands, quiet,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 
@@ -87,9 +88,37 @@ describe('real Rynth verdicts', () => {
     expect(metres({ cell: 0xa9b40001, x: 191, y: 0 }, { cell: 0xaab40001, x: 2, y: 0 })).toBeCloseTo(3, 5);
   });
 
+  it('turns everything off before anything starts', () => {
+    const options = DEFAULT_COMMANDS.lockdown.map(optionAnswer);
+    expect(options).toHaveLength(20);
+    expect(options).toContain('[RynthAi] EnableBuffing = False');
+    expect(options).toContain('[RynthAi] MakeRationsBelow = 0');
+    expect(options).toContain('[RynthAi] StopMacroOnDeath = True');
+    expect(optionAnswer('/ra start')).toBeNull();
+    expect(DEFAULT_COMMANDS.lockdown.some((l) => l.startsWith('/ra '))).toBe(false);
+  });
+
+  it('writes the files RynthAi reads', () => {
+    expect(fileNameOf("+Sim Bee-01's")).toBe("_Sim_Bee-01's");
+    expect(JSON.parse(monsterRules('Drudge Skulker')).map((r: { Name: string; Priority: number }) => [r.Name, r.Priority])).toEqual([['Default', 0], ['Drudge Skulker', 1]]);
+    const a = mapCoords(0xaab10027, 96, 144);
+    expect(a.ew).toBeCloseTo((0xaa * 8 + 4 - 1019.5) / 10, 8);
+    expect(a.ns).toBeCloseTo((0xb1 * 8 + 6 - 1019.5) / 10, 8);
+    expect(mapCoords(0xaab10027, 101, 144).ew - a.ew).toBeCloseTo(0.0208, 4);
+    const nav = navFile(0xaab10027, [{ x: 106, y: 144 }, { x: 106, y: 154 }], 120).split('\r\n');
+    expect(nav.slice(0, 3)).toEqual(['uTank2 NAV 1.2', '4', '2']);
+    expect(nav.slice(3, 8)).toEqual(['0', mapCoords(0xaab10027, 106, 144).ew.toFixed(5), mapCoords(0xaab10027, 106, 144).ns.toFixed(5), '0.50000', '0']);
+    expect(nav).toHaveLength(14);
+  });
+
+  it('sees a mana stone', () => {
+    expect(hasManaStone(['Short Sword', 'Lesser Mana Stone'])).toBe(true);
+    expect(hasManaStone(['Short Sword', 'Mana Scarab'])).toBe(false);
+  });
+
   it('refuses a commands file of the wrong shape', () => {
     expect(parseCommands({ fightStart: ['/ra combat on'], spells: [2] })).toMatchObject({ stop: '/ra stop', answers: ['/ra help', '/rynth'], fightStart: ['/ra combat on'], spells: [2] });
-    for (const bad of [null, [], { fightStart: [] }, { fightStart: ['attack'] }, { stop: 'stop' }, { spells: ['2'] }, { fight: ['/ra'] }]) expect(() => parseCommands(bad)).toThrow(/commands:/);
+    for (const bad of [null, [], { fightStart: [] }, { fightStart: ['attack'] }, { lockdown: 'x' }, { stop: 'stop' }, { spells: ['2'] }, { fight: ['/ra'] }]) expect(() => parseCommands(bad)).toThrow(/commands:/);
   });
 });
 

@@ -173,6 +173,7 @@ const ambiguous: string[] = [];
 let taughtSpell = false;
 /** Set when the run switched the character's need for spell components off. */
 let compsSwitchedOff = false;
+let autoTargetWas: boolean | null = null;
 const COMPS_OFF = 'You can now cast spells without components.';
 const COMPS_ON = 'You can no longer cast spells without components.';
 
