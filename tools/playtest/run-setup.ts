@@ -35,7 +35,13 @@ export interface RunSetupFlag {
   id: number;
 }
 
+/** The money a strict run may give: `perBuy` of the coin `wcid` for every purchase a plan holds, in setup, and only what the purse is short of. */
+export interface RunSetupMoney extends RunSetupItem {
+  perBuy: number;
+}
+
 export interface RunSetup {
+  money?: RunSetupMoney;
   items: RunSetupItem[];
   clearFlags: RunSetupFlag[];
 }
@@ -52,7 +58,7 @@ export function parseRunSetup(text: string): RunSetup {
   try { v = JSON.parse(text); } catch (e) { throw new RunSetupError(`run setup is not JSON: ${(e as Error).message}`); }
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new RunSetupError('run setup must be a JSON object');
   const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (k !== 'items' && k !== 'clearFlags' && k !== '_comment') throw new RunSetupError(`run setup: unknown key "${k}" (expected items, clearFlags)`);
+  for (const k of Object.keys(o)) if (k !== 'items' && k !== 'clearFlags' && k !== 'money' && k !== '_comment') throw new RunSetupError(`run setup: unknown key "${k}" (expected items, clearFlags, money)`);
   const list = (key: string): unknown[] => {
     const x = o[key] ?? [];
     if (!Array.isArray(x)) throw new RunSetupError(`run setup: "${key}" must be an array`);
@@ -69,7 +75,10 @@ export function parseRunSetup(text: string): RunSetup {
     if (!Number.isInteger(e.id) || (e.id as number) < 0) throw new RunSetupError(`run setup: clearFlags[${i}].id must be the property's numeric id`);
     return { property: e.property, id: e.id as number };
   });
-  return { items, clearFlags };
+  if (o.money === undefined) return { items, clearFlags };
+  const m = o.money as { wcid?: unknown; name?: unknown; perBuy?: unknown };
+  if (typeof m !== 'object' || m === null || !Number.isInteger(m.wcid) || (m.wcid as number) <= 0 || !Number.isInteger(m.perBuy) || (m.perBuy as number) <= 0) throw new RunSetupError('run setup: money needs a positive integer wcid and a positive integer perBuy');
+  return { items, clearFlags, money: { wcid: m.wcid as number, name: typeof m.name === 'string' && m.name !== '' ? m.name : `wcid ${m.wcid}`, perBuy: m.perBuy as number } };
 }
 
 export function loadRunSetup(path: string | URL = DEFAULT_RUN_SETUP_FILE): RunSetup {
@@ -84,10 +93,10 @@ export function runSetupActions(cfg: RunSetup): Action[] {
 }
 
 /** Add the run setup's gives to a runner kit (or make a kit of them): `{ extraSetup, kitEquip }` as `ExecOptions` takes them. */
-export function withRunSetup<E>(kit: { extraSetup: Action[]; kitEquip: E[] } | null, cfg: RunSetup): { extraSetup: Action[]; kitEquip: E[] } | null {
+export function withRunSetup<E>(kit: { extraSetup: Action[]; kitEquip: E[] } | null, cfg: RunSetup): { extraSetup: Action[]; kitEquip: E[]; purse?: RunSetupMoney } | null {
   const extra = runSetupActions(cfg);
-  if (extra.length === 0) return kit;
-  return { extraSetup: [...extra, ...(kit?.extraSetup ?? [])], kitEquip: kit?.kitEquip ?? [] };
+  if (extra.length === 0 && cfg.money === undefined) return kit;
+  return { extraSetup: [...extra, ...(kit?.extraSetup ?? [])], kitEquip: kit?.kitEquip ?? [], ...(cfg.money !== undefined ? { purse: cfg.money } : {}) };
 }
 
 /** What `applyRunSetup` needs of a session. */

@@ -10669,11 +10669,13 @@ export class AgentApi {
   buyReported(item: TargetArg, amount = 1): Promise<AgentResult> {
     // A vendor still finishing the last service's cast answers nothing, as a click on a busy vendor does: a player
     // clicks again a moment later, so do that once (live, the second of three buys at Thelnoth, 2026-10-12).
+    // Services only, judged from the row bought: a slow server may still sell goods, and a resend bought a second one.
     const job = this.buyChain.then(async () => {
-      const r = await this.buyOnce(item, amount);
-      if (r.ok || !/no answer from/.test(r.message) || /not enough pyreals/.test(r.message)) return r;
+      const row = { service: false };
+      const r = await this.buyOnce(item, amount, row);
+      if (r.ok || !row.service || !/no answer from/.test(r.message) || /not enough pyreals/.test(r.message)) return r;
       await sleep(AgentApi.SERVICE_RETRY_MS);
-      return this.buyOnce(item, amount);
+      return this.buyOnce(item, amount, row);
     });
     this.buyChain = job.catch(() => {});
     return job;
@@ -10686,12 +10688,16 @@ export class AgentApi {
   /** How long to give a busy vendor before the one retry of a buy it didn't answer. */
   static readonly SERVICE_RETRY_MS = 3000;
 
-  private async buyOnce(item: TargetArg, amount: number): Promise<AgentResult> {
+  /** A line that says a buy was refused (ACE Vendor.BuyItems_ValidateTransaction's words and its kin). */
+  static readonly BUY_REFUSAL = /\btoo (encumbered|busy)\b|\bnot (have )?enough\b|\bcannot\b|\bcan't\b|\bunable\b|\brefuse|\bone rank at a time\b|\bwithin range\b|\bmisconfigured\b|\binvalid amount\b/i;
+
+  private async buyOnce(item: TargetArg, amount: number, row: { service: boolean }): Promise<AgentResult> {
     const v = this.host.vendor();
     if (!v) return { ok: false, message: 'no vendor window is open (ac_use the vendor first)' };
     const found = this.vendorItem(v, item);
     if ('message' in found) return found;
     const it = found.item;
+    row.service = !!it.service;
     const restamped = found.note;
     for (let w = 0; w < 50 && this.host.busy(); w++) await sleep(200);
     const n = Math.max(1, amount);
@@ -10728,6 +10734,12 @@ export class AgentApi {
     const why = lines();
     if (pyrealShop && purseKnown && cost > (this.host.self()?.pyreals ?? purse)) {
       return { ok: false, message: `${name} was not bought: not enough pyreals: it costs ${cost.toLocaleString('en-US')}, you have ${(this.host.self()?.pyreals ?? purse).toLocaleString('en-US')}${AgentApi.NOTES_NOTE}` };
+    }
+    // Goods with no word of refusal: silence is not a no. The server may still take the money and hand them over.
+    // Only the server's own lines can refuse, as for a sale: a bystander's "I can't find it" is no answer to the buy.
+    const serverRefused = this.eventsSince(since).some((e) => e.type === 'chat' && !e.plugin && /^\((system|other)\) (?!\[Agent\])/.test(e.text) && AgentApi.BUY_REFUSAL.test(e.text.replace(/^\(\w+\) /, '')));
+    if (!it.service && !refused() && !serverRefused) {
+      return { ok: false, message: [`${v.name} has not answered about ${name} yet: it may still sell it. Check your pack and purse before buying it again`, ...why.map((l) => `  ${l}`)].join('\n') };
     }
     return { ok: false, message: [`${name} was not bought (no money taken)`, ...(why.length ? why.map((l) => `  ${l}`) : [`  no answer from ${v.name}: it may be busy (a service it is still casting); try again in a few seconds`])].join('\n') };
   }
