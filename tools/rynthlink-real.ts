@@ -184,7 +184,6 @@ async function saidAfter(page: Page, text: string, act: () => Promise<void>, ms 
 /** Stops the run before RynthAi could drain the pack into a mana stone. */
 async function noManaStones(page: Page): Promise<void> {
   if (!hasManaStone((await carried(page)).map((i) => i.name))) return;
-  await chat(page, '/ra stop');
   await typeLine(page, '/ra stop');
   aborting = true;
   throw new Error('a mana stone is in the pack: RynthAi would destroy items into it, so the run stops');
