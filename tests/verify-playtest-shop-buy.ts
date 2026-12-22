@@ -110,7 +110,7 @@ describe('planner: an item a shop sells', () => {
 
 // ------------------------------------------------------------------------------------------------------------------------------------------ executor
 
-const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: '1', verb, status, reason, kv });
+const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: '1', verb, status, reason, kv, lines: [] });
 
 class World {
   now = 0;
