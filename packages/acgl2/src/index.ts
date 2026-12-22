@@ -163,6 +163,11 @@ export interface FrameInput {
   anchorPos?: Float64Array;
   /** The anchor landblock as [bx, by] (the `anchorPos` block). Absent exactly when `anchorPos` is. Reused like `anchorPos`. */
   anchorBlock?: Int32Array;
+  /**
+   * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
+   * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
+   */
+  anchorChar?: Float64Array;
   env: {
     sunDir: Float32Array;
     sunColor: Float32Array;

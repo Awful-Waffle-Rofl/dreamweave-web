@@ -139,6 +139,7 @@ export class FrameInputBuilder {
   private readonly anchorSrc: DistanceAnchorView;
   private readonly anchorPos = new Float64Array(3);
   private readonly anchorBlock = new Int32Array(2);
+  private readonly anchorChar = new Float64Array(3);
   private readonly out: FrameInput;
   private frameNo = 0;
 
@@ -193,11 +194,12 @@ export class FrameInputBuilder {
     } else env.fog = null;
 
     const an = this.anchorSrc;
-    if (an.placed) {
+    if (an.placed && !an.suspended) {
       this.anchorPos[0] = an.pos[0]; this.anchorPos[1] = an.pos[1]; this.anchorPos[2] = an.pos[2];
       this.anchorBlock[0] = an.block[0]; this.anchorBlock[1] = an.block[1];
-      this.out.anchorPos = this.anchorPos; this.out.anchorBlock = this.anchorBlock;
-    } else { this.out.anchorPos = undefined; this.out.anchorBlock = undefined; }
+      this.anchorChar[0] = an.char[0]; this.anchorChar[1] = an.char[1]; this.anchorChar[2] = an.char[2];
+      this.out.anchorPos = this.anchorPos; this.out.anchorBlock = this.anchorBlock; this.out.anchorChar = this.anchorChar;
+    } else { this.out.anchorPos = undefined; this.out.anchorBlock = undefined; this.out.anchorChar = undefined; }
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.objectDistance2dSq = this.src.objectDistance2dSq ? this.src.objectDistance2dSq() : undefined;

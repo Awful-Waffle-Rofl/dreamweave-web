@@ -2,7 +2,7 @@
  * The distance anchor (world-geom/distanceAnchor.ts): the block anchor's Schmitt trigger, the teleport reset, the two band helpers, and the host's frame input carrying the anchor.
  */
 import { describe, expect, it } from 'vitest';
-import { BlockAnchor, band, levelWithBand, distanceAnchor } from '../packages/world-geom/src/distanceAnchor.js';
+import { BlockAnchor, band, levelWithBand, distanceAnchor, stepDistanceAnchor } from '../packages/world-geom/src/distanceAnchor.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 
@@ -139,5 +139,113 @@ describe('the frame input carries the anchor', () => {
     distanceAnchor.update(3 * B + 1, 4 * B + 1);
     const f = b.build(true);
     expect(Array.from(f.anchorBlock!)).toEqual([distanceAnchor.bx, distanceAnchor.by]);
+  });
+});
+
+describe('the character position', () => {
+  it('anchorChar is exact every update while the anchor block has not moved, and the frame input copies it', () => {
+    const a = new BlockAnchor();
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), anchor: a, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    expect(b.build(true).anchorChar).toBeUndefined();
+    a.update(5 * B - 1, 3 * B + 96, 12.5);
+    a.update(5 * B + 20.25, 3 * B + 96.5, 13.75); // over the line but inside the hysteresis
+    expect([a.bx, a.by, a.moves]).toEqual([4, 3, 0]);
+    const f = b.build(true);
+    expect(Array.from(f.anchorChar!)).toEqual([5 * B + 20.25, 13.75, 3 * B + 96.5]);
+    expect(Array.from(f.anchorBlock!)).toEqual([4, 3]);
+    expect(f.anchorChar).not.toBe(a.char);
+  });
+});
+
+describe('reset', () => {
+  it('unplaces the anchor, bumps the epoch once, and the frame input carries none; a relogin places it in a new epoch', () => {
+    const a = new BlockAnchor();
+    const b = new FrameInputBuilder({ camera: cameraRecordOf(), anchor: a, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+    a.update(100, 100);
+    const e = a.epoch;
+    a.reset(); a.reset();
+    expect([a.placed, a.epoch]).toEqual([false, e + 1]);
+    const f = b.build(true);
+    expect([f.anchorPos, f.anchorBlock, f.anchorChar]).toEqual([undefined, undefined, undefined]);
+    a.update(100, 100);
+    expect([a.placed, a.epoch]).toEqual([true, e + 2]);
+  });
+});
+
+describe('stepDistanceAnchor (the host step)', () => {
+  const on = { gameStarted: true, mapView: false, x: 5 * B + 10, feetY: 7, z: 2 * B + 10 };
+  const mk = (a: BlockAnchor) => new FrameInputBuilder({ camera: cameraRecordOf(), anchor: a, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
+  it('feeds the anchor from the character, feet y included', () => {
+    const a = new BlockAnchor();
+    stepDistanceAnchor(a, on);
+    expect([a.bx, a.by]).toEqual([5, 2]);
+    expect(Array.from(a.char)).toEqual([5 * B + 10, 7, 2 * B + 10]);
+  });
+  it('with the world down it resets once (a relogin is a new epoch); with it up again it places', () => {
+    const a = new BlockAnchor();
+    stepDistanceAnchor(a, on);
+    const e = a.epoch;
+    stepDistanceAnchor(a, { ...on, gameStarted: false });
+    stepDistanceAnchor(a, { ...on, gameStarted: false });
+    expect([a.placed, a.epoch]).toEqual([false, e + 1]);
+    stepDistanceAnchor(a, on);
+    expect([a.placed, a.epoch]).toEqual([true, e + 2]);
+  });
+  it('Map View hides the anchor from the frame input; closing it restores it with no epoch bump while the character stayed near', () => {
+    const a = new BlockAnchor(); const b = mk(a);
+    stepDistanceAnchor(a, on);
+    const e = a.epoch;
+    stepDistanceAnchor(a, { ...on, mapView: true, x: on.x + 30 });
+    const hidden = b.build(true);
+    expect([hidden.anchorPos, hidden.anchorBlock, hidden.anchorChar]).toEqual([undefined, undefined, undefined]);
+    stepDistanceAnchor(a, { ...on, x: on.x + 30 });
+    const back = b.build(true);
+    expect(Array.from(back.anchorBlock!)).toEqual([5, 2]);
+    expect(a.epoch).toBe(e);
+  });
+  it('a Map View session in which the character moved more than 2 blocks restores the anchor in a new epoch', () => {
+    const a = new BlockAnchor();
+    stepDistanceAnchor(a, on);
+    const e = a.epoch;
+    stepDistanceAnchor(a, { ...on, mapView: true });
+    stepDistanceAnchor(a, { ...on, mapView: true, x: 20 * B + 5 });
+    stepDistanceAnchor(a, { ...on, x: 20 * B + 5 });
+    expect([a.bx, a.epoch]).toEqual([20, e + 1]);
+  });
+});
+
+describe('BlockAnchor: edge geometry table', () => {
+  // [start x, start z, then x, z, expected block after, expected moves]
+  const rows: Array<[string, number, number, number, number, number, number, number]> = [
+    ['negative coordinates are block -1, and 47 m back over the line to block 0 does not move', -10, 10, 47, 10, -1, 0, 0],
+    ['negative coordinates: 49 m into block 0 moves', -10, 10, 49, 10, 0, 0, 1],
+    ['block 0 at the origin', 0, 0, 5, 5, 0, 0, 0],
+    ['the diagonal corner: 47 m past on both axes does not move', B - 1, B - 1, B + 47, B + 47, 0, 0, 0],
+    ['the diagonal corner: 49 m past on both axes moves both axes in one move', B - 1, B - 1, B + 49, B + 49, 1, 1, 1],
+    ['the diagonal corner: only one axis past the hysteresis moves only that axis', B - 1, B - 1, B + 49, B + 10, 1, 0, 1],
+    ['a 2-block step on x with y inside the hysteresis: x follows at once, y stays', 10, B - 1, 2 * B + 5, B + 20, 2, 0, 1],
+    ['the high edge: block 255 to 256 needs the hysteresis too', 255 * B + 190, 10, 256 * B + 30, 10, 255, 0, 0],
+    ['the high edge: 49 m into block 256 moves', 255 * B + 190, 10, 256 * B + 49, 10, 256, 0, 1],
+  ];
+  for (const [name, x0, z0, x1, z1, bx, by, moves] of rows) {
+    it(name, () => {
+      const a = new BlockAnchor();
+      a.update(x0, z0);
+      a.update(x1, z1);
+      expect([a.bx, a.by, a.moves]).toEqual([bx, by, moves]);
+    });
+  }
+});
+
+describe('levelWithBand: odd previous levels', () => {
+  const T = [100, 200, 300];
+  it('NaN previous level takes the plain level for d, a fractional one is clamped and rounded', () => {
+    expect(levelWithBand(NaN, 250, T, 5)).toBe(2);
+    expect(levelWithBand(NaN, 50, T, 5)).toBe(0);
+    expect(levelWithBand(NaN, 999, T, 5)).toBe(3);
+    expect(levelWithBand(1.4, 150, T, 5)).toBe(1);
+    expect(levelWithBand(1.6, 250, T, 5)).toBe(2);
+    expect(levelWithBand(2.6, 250, T, 100)).toBe(3);
+    expect(levelWithBand(-0.4, 50, T, 5)).toBe(0);
   });
 });
