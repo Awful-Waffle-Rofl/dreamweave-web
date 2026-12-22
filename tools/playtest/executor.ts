@@ -1326,17 +1326,17 @@ class Attempt implements AttemptApi {
   }
 
   /** A `topUp` give: give only what the pack is short of `n` of the coin, in the pieces the server takes, and remember how much was given. */
-  private async topUp(verb: string, label: string, rec: StepRecord): Promise<void> {
+  private async topUp(verb: string, label: string, rec: StepRecord | null): Promise<void> {
     const [, wcid, n] = verb.split(' ');
     const held = await this.shardCall(label, 'assert', ['item', wcid, `>=${n}`]);
-    if (held.status === 'PASS') { this.note(rec, `shard ${verb} => skipped (the purse already holds that much)`); return; }
+    if (held.status === 'PASS') { if (rec !== null) this.note(rec, `shard ${verb} => skipped (the purse already holds that much)`); return; }
     const bad = this.notAnswer(label, `assert item ${wcid} >=${n}`, held);
     if (bad !== null) throw bad;
     for (let short = Number(n) - Number(held.kv.have ?? 0); short > 0; short -= MAX_GIVE_UNITS) {
       const k = Math.min(MAX_GIVE_UNITS, short);
       const r = await this.sh(`give ${wcid} ${k}`, label);
       this.purseGiven += k;
-      this.note(rec, `shard give ${wcid} ${k} => ${describeResult(r)}`);
+      if (rec !== null) this.note(rec, `shard give ${wcid} ${k} => ${describeResult(r)}`);
     }
   }
 
