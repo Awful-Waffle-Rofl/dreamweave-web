@@ -1,26 +1,27 @@
 /**
- * `grass` program (Enhanced passive grass PoC, grass/contract.ts): short wind-swayed blades on grassy terrain near the camera, ONE instanced attribute-less draw. NOT retail.
+ * `grass` program (Enhanced passive grass PoC, grass/contract.ts): short wind-swayed blades on grassy terrain around the character (the camera with no anchor), ONE instanced attribute-less draw. NOT retail.
  *
- * Nothing is read from a vertex buffer. `gl_InstanceID` names a point of a world-snapped square lattice of spacing `1 / sqrt(density)` metres, centred on the camera's lattice tile and
+ * Nothing is read from a vertex buffer. `gl_InstanceID` names a point of a world-snapped square lattice of spacing `1 / sqrt(density)` metres, centred on the lattice centre's tile (the character's; the camera's with no anchor) and
  * covering the draw radius; `gl_VertexID` (0..GRASS_VERTS_PER_BLADE - 1) names a vertex of the blade drawn as a TRIANGLE_STRIP: three left/right pairs at 0, 1/3 and 2/3 of the height and one
  * tip vertex (the fourth pair collapses to a point because the width tapers to 0 at the top).
  *
  * ---- Stability: the integer tile index --------------------------------------------------------------------------------------------------------
- * The per-point random numbers come from an integer hash of the point's WORLD lattice tile index (`u_gI.xy + (di, dj)`), so a blade keeps its jitter, height, lean and phase as the camera
- * moves, and no world coordinate ever reaches float32: the host (GrassPass) splits the camera into its lattice tile (an integer pair) and the fraction of a tile past it (computed in doubles),
- * and every position here is camera-relative.
+ * The per-point random numbers come from an integer hash of the point's WORLD lattice tile index (`u_gI.xy + (di, dj)`), so a blade keeps its jitter, height, lean and phase as the centre
+ * moves, and no world coordinate ever reaches float32: the host (GrassPass) splits the lattice centre into its lattice tile (an integer pair) and the fraction of a tile past it (computed in doubles),
+ * and every position here is relative to the centre (the geometry is then made camera-relative by the anchor offset).
  *
  * ---- Uniforms (all set per frame by GrassPass; the window block is uploaded only when the field repacks) ----------------------------------------
- *   uniform ivec4 u_gI      x, y = the camera's lattice tile (world index: floor(world / spacing)); z = lattice side N (the instance count is N * N); w = (N - 1) / 2.
- *   uniform vec4  u_g[4]    [0] = (camera fraction in tiles x, z, spacing m, radius m)
- *                           [1] = (window SW vertex minus camera x, z in metres, camera height m, clock s)
+ *   uniform ivec4 u_gI      x, y = the lattice centre's tile (world index: floor(world / spacing)); z = lattice side N (the instance count is N * N); w = (N - 1) / 2.
+ *   uniform vec4  u_g[4]    [0] = (centre fraction in tiles x, z, spacing m, radius m)
+ *                           [1] = (window SW vertex minus the lattice centre x, z in metres, camera height m, clock s)
  *                           [2] = (blade height m, blade width m, far density 0..1, wind gain)
- *                           [3] = (edge fade fraction of the radius, 0, 0, 0)
- *   block Grass (binding UBO_BINDING_GRASS, std140)   g_vtx[81], g_cell[64]: see grass/contract.ts for the layout.
+ *                           [3] = (edge fade fraction of the radius, lattice centre minus camera x, z in metres, 0)
+ *                           The lattice CENTRE is the character (FrameInput.anchorChar), or the camera with no anchor: radius, thinning, fade and window are measured from it, so turning the camera on its boom changes none of them.
+ *   block Grass (binding UBO_BINDING_GRASS, std140)   g_vtx[100], g_cell[81]: see grass/contract.ts for the layout.
  *
  * ---- What a point does -----------------------------------------------------------------------------------------------------------------------------
- * jitter inside its tile; reject when outside the radius circle or the 8 x 8 cell window; reject on a building landcell (g_cell.y) or a high road weight (bilinear g_vtx.z); keep with probability
- * `ground keep (shaders/grassGround.ts: the density of the ground the land shader draws at this point, gated by its grass share) * linear thinning from 1 at the camera to farDensity at the radius`. The gates run cheapest first: the road weight, then the best corner density (the drawn ground never has more: its types are the corners' types), then the ground read. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
+ * jitter inside its tile; reject when outside the radius circle or the 9 x 9 cell window; reject on a building landcell (g_cell.y) or a high road weight (bilinear g_vtx.z); keep with probability
+ * `ground keep (shaders/grassGround.ts: the density of the ground the land shader draws at this point, gated by its grass share) * linear thinning from 1 at the lattice centre to farDensity at the radius`. The gates run cheapest first: the road weight, then the best corner density (the drawn ground never has more: its types are the corners' types), then the ground read. A rejected point emits a degenerate position (clipped away: no fragments, no rasteriser work).
  * Ground height is the exact terrain triangle (`grassTerrainHeight`: the four corner heights and the split bit, LandblockMesh.buildGeometry's two triangles), so a blade stands on the drawn surface.
  *
  * Wind: V5's `swayCore` with a per-blade hash phase and the frame clock, times GRASS_SWAY_SCALE and the `wind` gain (swayCore's tip travel is 4.5 percent of the height, which is a few
@@ -104,7 +105,7 @@ export const GRASS_U = {
   fracX: 0, fracZ: 1, spacing: 2, radius: 3,
   winX: 4, winZ: 5, camY: 6, time: 7,
   height: 8, width: 9, farDensity: 10, wind: 11,
-  fade: 12,
+  fade: 12, anchorX: 13, anchorZ: 14,
 } as const;
 /** The components of `uniform ivec4 u_gI`. */
 export const GRASS_I = { tileX: 0, tileZ: 1, side: 2, half: 3 } as const;
@@ -159,11 +160,12 @@ void main() {
   int dj = gl_InstanceID / side - u_gI.${COMP[GRASS_I.half]};
   float spacing = ${gu(GRASS_U.spacing)}, radius = ${gu(GRASS_U.radius)};
   uint h0 = gHash2(u_gI.${COMP[GRASS_I.tileX]}${COMP[GRASS_I.tileZ]} + ivec2(di, dj));
-  // The point: its tile's lower corner plus a jitter inside the tile, camera-relative metres (east, north).
+  // The point: its tile's lower corner plus a jitter inside the tile, relative to the lattice centre (the character; the camera with no anchor), metres (east, north).
   vec2 rel = (vec2(float(di), float(dj)) + vec2(u01(h0), u01(gHash(h0 ^ 0x68bc21ebu))) - ${grassSlot2(GRASS_U.fracX)}) * spacing;
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
-  // The window: the 8 x 8 cell block of terrain data around the camera.
+  vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
+  // The window: the block of terrain data around the lattice centre.
   vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
   vec2 cf = wl / ${f(GRASS_CELL_M)};
@@ -196,12 +198,12 @@ void main() {
   float sideSign = (k & 1) == 0 ? -1.0 : 1.0;
   vec2 right = vec2(cos(yaw), sin(yaw));
   vec2 leanDir = vec2(cos(leanYaw), sin(leanYaw));
-  vec2 horiz = rel + right * (sideSign * 0.5 * bladeW * (1.0 - t)) + leanDir * (lean * t * t);
+  vec2 horiz = relCam + right * (sideSign * 0.5 * bladeW * (1.0 - t)) + leanDir * (lean * t * t);
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
   pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
-  v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(rel.x, gy - ' + gu(GRASS_U.camY) + ', rel.y), nrm))' : 'vertexLight(nrm)'};
+  v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(relCam.x, gy - ' + gu(GRASS_U.camY) + ', relCam.y), nrm))' : 'vertexLight(nrm)'};
   v_rel = pos;
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
@@ -241,8 +243,8 @@ export function grassHash2(tx: number, tz: number): number {
 export function grassU01(h: number): number { return (h >>> 8) / 16777216; }
 
 /**
- * The JS twin of the shader's placement step, in doubles: the camera-relative position (metres east, north) of lattice point (di, dj) of the frame whose uniforms are `ints` (u_gI) and
- * `uni` (u_g, flattened): `(tile offset + jitter - camera fraction) * spacing`, the jitter taken from the hash of the point's WORLD tile (`ints` tile + (di, dj)). Writes into `out`.
+ * The JS twin of the shader's placement step, in doubles: the position relative to the lattice CENTRE (metres east, north; add the anchor offset `uni[GRASS_U.anchorX/Z]` for a camera-relative one) of lattice point (di, dj) of the frame whose uniforms are `ints` (u_gI) and
+ * `uni` (u_g, flattened): `(tile offset + jitter - centre fraction) * spacing`, the jitter taken from the hash of the point's WORLD tile (`ints` tile + (di, dj)). Writes into `out`.
  */
 export function grassPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, di: number, dj: number, out: [number, number]): [number, number] {
   const h0 = grassHash2(ints[GRASS_I.tileX] + di, ints[GRASS_I.tileZ] + dj);
@@ -257,8 +259,8 @@ export function grassPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, 
  * (col, row) the cell, (fx, fz) the fraction in it, `comp` 1 for the density, 2 for the road weight.
  */
 export function grassBilinear(data: ArrayLike<number>, col: number, row: number, fx: number, fz: number, comp: number): number {
-  const vi = col + row * 9;
-  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + 9) * 4 + comp], ne = data[(vi + 10) * 4 + comp];
+  const vi = col + row * GRASS_WIN_VERTS;
+  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + GRASS_WIN_VERTS) * 4 + comp], ne = data[(vi + GRASS_WIN_VERTS + 1) * 4 + comp];
   const s = sw + (se - sw) * fx, n = nw + (ne - nw) * fx;
   return s + (n - s) * fz;
 }

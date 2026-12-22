@@ -1,28 +1,32 @@
 /**
- * Enhanced passive grass (PoC): the shared contract. NOT retail. Short blades drawn on grassy landscape terrain near the camera, generated on the GPU from the
- * instance id plus a small camera-centred window of terrain data; no per-blade CPU work. The parts build against this file only:
+ * Enhanced passive grass (PoC): the shared contract. NOT retail. Short blades drawn on grassy landscape terrain near the character (the camera when the frame has no anchor), generated on the GPU from the
+ * instance id plus a small character-centred window of terrain data; no per-blade CPU work. The parts build against this file only:
  *
  * - `GrassField` (grass/GrassField.ts): pure data, no GL. Packs the window block (heights, grass density, road, the cell split direction and the building mask)
- *   from the terrain the World already holds, rewriting it only when the camera's cell changes.
+ *   from the terrain the World already holds, rewriting it only when the window centre cell changes.
  * - `GrassPass` (grass/GrassPass.ts) and the `grass` program (shaders/grass.ts): one attribute-less instanced draw, after the opaque terrain.
  * - The host (renderer dreamweave/acgl2/grassHost.ts): the `grass` Enhanced effect and the `?acgl2grass` knob decide whether `FrameInput.grass` is set.
  *
  * Off = nothing: no `FrameInput.grass` (the Classic preset, and any frame with the effect off) means no field, no program compile, no buffer and no GL call.
  *
- * Why a uniform block and not a texture: all 16 texture units are taken (gl/Units.ts), and the window is small (81 vertices + 64 cells = 145 vec4, 2320 bytes),
+ * Why a uniform block and not a texture: all 16 texture units are taken (gl/Units.ts), and the window is small (100 vertices + 81 cells = 181 vec4, 2896 bytes),
  * so it rides uniform buffer binding UBO_BINDING_GRASS.
  */
 
 /** Terrain cell edge, metres (a landblock is 8 x 8 cells of 24 m). */
 export const GRASS_CELL_M = 24;
 /** The window is GRASS_WIN_CELLS x GRASS_WIN_CELLS terrain cells (and one more vertex per side). */
-export const GRASS_WIN_CELLS = 8;
+export const GRASS_WIN_CELLS = 9;
 export const GRASS_WIN_VERTS = GRASS_WIN_CELLS + 1;
 /**
- * The window's south-west cell is the camera's cell minus GRASS_WIN_BACK on each axis, so with the camera anywhere in its cell the window reaches at least
- * GRASS_WIN_BACK * 24 = 72 m behind and (GRASS_WIN_CELLS - GRASS_WIN_BACK - 1) * 24 = 96 m ahead: enough for any radius up to GRASS_MAX_RADIUS_M.
+ * The window's south-west cell is the window CENTRE cell minus GRASS_WIN_BACK on each axis, so the window is centred on that cell (4 cells each side). The centre cell follows the character
+ * (the distance rule: grass is decided from where the character is, never from the camera) with GRASS_WIN_HYST_CELLS of hysteresis: it stays put while the character is within one cell of it, so
+ * the character can stand anywhere from one cell behind to one cell ahead of the centre cell, i.e. in a 3 cell (72 m) span. The window must reach GRASS_MAX_RADIUS_M past both ends of that span:
+ * 72 m + 2 * 70 m = 212 m <= 9 * 24 = 216 m. (The old 8 cell window, 3 back, was enough only without the hysteresis: it reaches 72 m behind and 96 m ahead of the camera cell.)
  */
-export const GRASS_WIN_BACK = 3;
+export const GRASS_WIN_BACK = 4;
+/** The window centre cell moves only when the character's cell is MORE than this many cells away from it on an axis (one 24 m cell: the owner's grass gap). With no anchor the window follows the camera's cell exactly. */
+export const GRASS_WIN_HYST_CELLS = 1;
 /** The largest draw radius the window supports, metres. */
 export const GRASS_MAX_RADIUS_M = 70;
 
@@ -30,10 +34,10 @@ export const GRASS_MAX_RADIUS_M = 70;
 export { UBO_BINDING_GRASS } from '../gl/Units.js';
 /**
  * The `Grass` block, std140, all vec4:
- *   vec4 g_vtx[81]   per window vertex (col + row * 9, col along world +X, row along world +Z):
+ *   vec4 g_vtx[100]  per window vertex (col + row * 10, col along world +X, row along world +Z):
  *                    x = terrain height (m, absolute: the land height table value), y = grass density 0..1 (GRASS_DENSITY_BY_TYPE of the vertex's own terrain type, road vertices included; 0 for water or an unloaded block),
  *                    z = 1 on a road vertex (bits 0-1 of its terrain byte nonzero) else 0, w = the vertex's terrain type (0..31).
- *   vec4 g_cell[64]  per window cell (col + row * 8): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
+ *   vec4 g_cell[81]  per window cell (col + row * 9): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
  *                    (triangles sw-nw-se and se-nw-ne, LandblockMesh.buildGeometry), else 0 (diagonal SW-NE: sw-nw-ne and sw-ne-se); here S = row 0, W = col 0 of the cell;
  *                    y = 1 when the landcell holds a building (world-geom `buildingCellMask` of the landblock's buildings) or the block is not loaded, else 0;
  *                    z = the landcell's block slot + 1 (the slot the `land` program reads its per-cell layers by; 0 = unknown, then the vertex densities decide alone), w = cellX + 8 * cellY (0..63) inside that block.
@@ -269,15 +273,15 @@ export interface GrassFieldApi {
   readonly originVz: number;
   /** Window cells packed with a block slot in the last repack (GrassStats.groundCells). */
   readonly groundCells?: number;
-  /** Window cells (of 64) whose block has terrain loaded in the last repack (GrassStats.loadedCells). */
+  /** Window cells (of 81) whose block has terrain loaded in the last repack (GrassStats.loadedCells). */
   readonly loadedCells?: number;
   /** Whether the last repack packed block slots (GrassStats.groundArmed). */
   readonly groundArmed?: boolean;
   /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
   setGround?(on: boolean): void;
-  /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
+  /** Repack when the window centre cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
-  /** `update` for the camera's cell (`floor(camX / GRASS_CELL_M)`, `floor(camZ / GRASS_CELL_M)`): whole numbers, so calling it every frame boxes nothing. */
+  /** `update` for a window centre cell (`floor(x / GRASS_CELL_M)`, `floor(z / GRASS_CELL_M)`; GrassPass keeps the hysteresis): whole numbers, so calling it every frame boxes nothing. */
   updateCell(cellX: number, cellZ: number, src: GrassTerrainSource): boolean;
   readonly rebuilds: number;
 }
@@ -291,15 +295,15 @@ export interface GrassStats {
   style: number;
   samples: number;
   edge: 'none' | 'a2c' | 'dither';
-  /** Window rebuilds since creation (the camera's cell changed, or a block in the window attached or dropped). */
+  /** Window rebuilds since creation (the window centre cell changed, or a block in the window attached or dropped). */
   rebuilds: number;
   /**
-   * Window cells (of 64) that carry the land's block slot, i.e. take the ground read (shaders/grassGround.ts) in the last window pack. 0 with the ground knob off, or when the blocks in the window have no terrain
+   * Window cells (of 81) that carry the land's block slot, i.e. take the ground read (shaders/grassGround.ts) in the last window pack. 0 with the ground knob off, or when the blocks in the window have no terrain
    * slot yet: the placement is then the vertex densities alone (the old look). Read it in the console: `acDebug.acgl2Info().grass.groundCells`.
    */
   groundCells: number;
   /**
-   * Window cells (of 64) whose block has terrain loaded in the last window pack. With `groundArmed` true, `groundCells` equals this (a loaded block always has a slot); a gap, or a `groundCells` of 0 with this above 0,
+   * Window cells (of 81) whose block has terrain loaded in the last window pack. With `groundArmed` true, `groundCells` equals this (a loaded block always has a slot); a gap, or a `groundCells` of 0 with this above 0,
    * means the ground read is switched off or the pack never saw the slots. 0 loaded cells means the window is over blocks that have not attached yet.
    */
   loadedCells: number;

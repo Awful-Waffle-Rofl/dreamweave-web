@@ -16,6 +16,7 @@ import {
   WATER_LEVEL2, WATER_NOISE_PERIOD_M, camVertexAxis, fieldSize,
 } from './contract.js';
 import { WaterField, idOf } from './WaterField.js';
+import { writeAnchorRel } from '../anchorRel.js';
 
 /** What the host gives a frame (`FrameInput.water`). */
 export interface WaterFrameInput {
@@ -163,10 +164,10 @@ export class WaterSystem {
   contextLost(): void { this.tex = null; this.lost = true; this.ubo = this.gl.createBuffer()!; this.gl.bindBuffer(this.gl.COPY_WRITE_BUFFER, this.ubo); this.uboBytes = WATER_BLOCK_BYTES; this.gl.bufferData(this.gl.COPY_WRITE_BUFFER, WATER_BLOCK_BYTES, this.gl.DYNAMIC_DRAW); }
 
   /**
-   * One frame: follow the radius, drain within the budget, upload the rows it wrote, write the Water block. `cameraPos` is the camera's world position (f64; x at 0, z at 2).
+   * One frame: follow the radius, drain within the budget, upload the rows it wrote, write the Water block. `cameraPos` is the camera's world position (f64; x at 0, z at 2); `anchorChar` the character's (`FrameInput.anchorChar`), or undefined: the level 2 fades measure from it.
    * The block is written even when nothing drained: its xf and clock change every frame.
    */
-  beginFrame(w: WaterFrameInput, cameraPos: ArrayLike<number>): void {
+  beginFrame(w: WaterFrameInput, cameraPos: ArrayLike<number>, anchorChar?: ArrayLike<number>): void {
     const cameraX = cameraPos[0], cameraZ = cameraPos[2]; // the array, not two number arguments: a double passed to a non-inlined function is boxed (a heap number per call), measured at 32 bytes a frame
     const r = w.loadRadius !== undefined && w.loadRadius > 0 ? Math.floor(w.loadRadius) : FIELD_DEFAULT_RADIUS;
     if (r !== this.radius) this.reallocate(r);
@@ -188,6 +189,7 @@ export class WaterSystem {
     if (l2) {
       if (this.uboBytes < WATER_BLOCK2_BYTES) { gl.bufferData(gl.COPY_WRITE_BUFFER, WATER_BLOCK2_BYTES, gl.DYNAMIC_DRAW); this.uboBytes = WATER_BLOCK2_BYTES; } // first level 2 frame: grow the buffer (the next write fills it)
       this.writeLevel2(w, d);
+      writeAnchorRel(anchorChar, cameraPos, d, WATER_BLOCK2_OFFSET.anchor); d[WATER_BLOCK2_OFFSET.anchor + 3] = 0; // the character minus the camera (zeros with no anchor): the ripple and foam fades measure from it
       gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d, 0, WATER_BLOCK2_FLOATS);
     } else gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, d, 0, WATER_BLOCK_FLOATS);
     this.cache.note(2);
