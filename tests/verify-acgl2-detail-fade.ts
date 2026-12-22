@@ -18,6 +18,7 @@ import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/fra
 import { DetailFadeHost, enhancedActive } from '../packages/renderer/src/dreamweave/acgl2/detailFadeHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { preSmoothAlpha } from './_harness/preSmoothAlpha.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
@@ -25,6 +26,7 @@ const OX = 60, OZ = 60;
 /**
  * sha256/16 of `vertex + NUL + fragment` of the plain programs. Re-derived for batch B (E9, E14, V3, V5, E5 and E11 changed the program text after the first pins were taken at origin/acgl2 cbfa0f639):
  * computed from the batch B tip with ONLY V4's shader hunks reverted (git diff d6e36fc28 2d851d1fe -- packages/acgl2/src/shaders, reverse-applied in a scratch copy), never from this build's own output.
+ * The fragments are hashed with the smoothAlphaTest edits undone (tests/_harness/preSmoothAlpha.ts), so the values stay the old ones and any OTHER change still fails.
  */
 const PARENT_PLAIN_HASHES: Record<string, string> = {
   'plain-false-mesh': 'a44c3e44df9c0072', 'plain-false-cell': 'e8f0bc119c3850d7', 'plain-true-mesh': 'a44c3e44df9c0072', 'plain-true-cell': 'e8f0bc119c3850d7', 'plain-true-meshMulti': '557ce6a35ede99df', 'plain-true-cellMulti': 'd94a1ff6e1dde896',
@@ -140,7 +142,7 @@ describe('V4 detail fade: the GLSL text computes the same masks (evaluated, not 
     const got: Record<string, string> = {};
     for (const [k, extra] of Object.entries({ plain: {}, linear: { linearTex: true } })) for (const multi of [false, true]) {
       for (const s of programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: multi, ...extra })) {
-        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${s.vertex}\u0000${s.fragment}`).digest('hex').slice(0, 16);
+        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${s.vertex}\u0000${preSmoothAlpha(s.fragment)}`).digest('hex').slice(0, 16);
       }
     }
     expect(got).toEqual(PARENT_PLAIN_HASHES);

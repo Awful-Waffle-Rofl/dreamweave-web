@@ -16,6 +16,7 @@ import { PART_SWAY_FLAG, PART_UV_FLAG, SWAY_Q_MAX, packSwayZ, swayPhase, unpackS
 import { GLSL_SWAY_CORE, SWAY_ROOT_FRACTION, SWAY_TIP_K, SWAY_TIP_MAX, partSwayFetch } from '../packages/acgl2/src/shaders/common.js';
 import { createHash } from 'node:crypto';
 import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
+import { preSmoothAlpha } from './_harness/preSmoothAlpha.ts';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
 import { fadeProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
@@ -337,8 +338,8 @@ describe('the shader consumers: who displaces by partSway', () => {
   it('CLASSIC RUNS TODAY\'S SHADERS: every base program (vertex and fragment, the gl_DrawID forms too) is byte-identical to origin/acgl2 before V5', () => {
     expect(programs.map((p) => p.name).sort()).toEqual(Object.keys(PARENT).sort());
     // sky: the moon box (PR #861) changed its fragment on purpose; the pin compares the fragment with those edits undone, so any other sky change still fails
-    // land: the grass placement PR moved the cell-layer decode into shared GLSL (land.ts GLSL_LAND_LAYER_DECODE); same rule, tests/_harness/preSharedLandFragment.ts
-    for (const p of programs) expect([hash(p.vertex), hash(p.name === 'sky' ? preMoonBoxSky(p.fragment) : p.name === 'land' ? preSharedLandFragment(p.fragment) : p.fragment)], p.name).toEqual(PARENT[p.name]);
+    // land: the grass placement PR moved the cell-layer decode into shared GLSL (land.ts GLSL_LAND_LAYER_DECODE); same rule, tests/_harness/preSharedLandFragment.ts; mesh and cell families: the smoothAlphaTest edits are undone the same way (tests/_harness/preSmoothAlpha.ts)
+    for (const p of programs) expect([hash(p.vertex), hash(p.name === 'sky' ? preMoonBoxSky(p.fragment) : p.name === 'land' ? preSharedLandFragment(p.fragment) : /^(mesh|cell)/.test(p.name) ? preSmoothAlpha(p.fragment) : p.fragment)], p.name).toEqual(PARENT[p.name]);
   });
 
   it('no base program mentions the sway: no partSway, no g_partY, no sway record read', () => {
@@ -929,7 +930,7 @@ describe('the host: the switch rule and the install', () => {
   };
   it('GFX_FEATURES contains installFoliage (identity, not just the length)', () => { expect(GFX_FEATURES).toContain(installFoliage); });
   it('effects.foliage on: the record is on during the draw, FrameInput.sway carries it, and the frame clears it', () => {
-    expect(frameWith(true)).toEqual({ during: true, input: true, after: false, info: { on: false } });
+    expect(frameWith(true)).toEqual({ during: true, input: true, after: false, info: { on: false, smoothAlpha: false } });
   });
   it('effects.foliage off (Classic is NO_EFFECTS): off during the draw', () => {
     expect(frameWith(false).during).toBe(false);

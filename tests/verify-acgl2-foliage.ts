@@ -559,7 +559,7 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque on the fake GL)', (
       expect(o.a2c).not.toContain('enable');
       expect(o.passes).not.toContain(3);
       expect(o.passes).toContain(1); // the clip pass ran as pass 1
-      expect(o.r.a.foliage).toEqual({ a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 });
+      expect(o.r.a.foliage).toEqual({ a2cLists: 0, smoothLists: 0, noSamples: 0, probes: 0, lastSamples: -1 });
       expect(o.r.a.textures!.coverageMips).toBe(false);
     }
     expect(falsy.log.map((c) => c.name)).toEqual(omitted.log.map((c) => c.name));

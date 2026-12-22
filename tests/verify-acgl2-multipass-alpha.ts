@@ -482,9 +482,8 @@ describe('the host: the record, the frame input and the installer', () => {
 // 5. the presets
 
 describe('the presets', () => {
-  it('multiPassAlpha is off in Classic and Low (retail\'s default and its three lower presets) and on in Medium and High', () => {
+  it('multiPassAlpha is off in every preset (retail\'s default; Medium and High take the smoothAlphaTest effect instead, tests/verify-acgl2-smooth-alpha.ts) and stays a live switch', () => {
     expect(NO_EFFECTS.multiPassAlpha).toBe(false);
-    for (const p of ['classic', 'low'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(false);
-    for (const p of ['medium', 'high'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(true);
+    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(false);
   });
 });

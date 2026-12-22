@@ -20,6 +20,8 @@ import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
+import { preSmoothAlpha } from './_harness/preSmoothAlpha.ts';
+import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { addChain, addMesh, blockId, frame, matrix, rig as worldRig } from './_harness/acgl2WorldRig.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -196,6 +198,37 @@ describe('the real frame path', () => {
     expect(tables[1]).toBe(tables[0]);
     expect(tables[2]).toBe(tables[0]);
     expect(r.a.foliage.smoothLists).toBe(3);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// the golden-pin helper (the plain-program pins in the detail-fade, sway and vivid-grade tests hash the mesh and cell families through it)
+
+describe('preSmoothAlpha: the helper those pins read the program text through', () => {
+  const progs = programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: false }).filter((x) => x.name === 'mesh' || x.name === 'cell');
+
+  it('the shipped mesh and cell fragments carry the pass 4 branch, the helper takes exactly that out, and the pass 3 and pass 1 lines stay', () => {
+    expect(progs.map((x) => x.name).sort()).toEqual(['cell', 'mesh']);
+    for (const p of progs) {
+      expect(p.fragment, p.name).toMatch(/u_pass == 4 && s0\.z > 0\.0/);
+      expect(p.fragment, p.name).toContain('a2cSmoothCoverage(u_tex, v_uv, s0.y, u_sunColor.w, s0.z)');
+      const pre = preSmoothAlpha(p.fragment);
+      expect(pre, p.name).not.toMatch(/a2cSmooth|u_pass == 4|pass != 4/);
+      expect(pre, p.name).toContain('if (u_pass == 3 && s0.z > 0.0)');
+      expect(pre, p.name).toContain('if (u_pass == 1 && texel.a < s0.z) discard;');
+      expect(pre, p.name).toContain('( pass != 1 && pass != 3 ) || d.a >= alphaRef');
+    }
+  });
+
+  it('refuses a fragment that is not the smoothed text, and cannot hide another edit (a changed line outside the smooth edits still changes the result)', () => {
+    const f = progs[0].fragment;
+    const pre = preSmoothAlpha(f);
+    expect(() => preSmoothAlpha(pre)).toThrow();
+    const edited = f.replace('if (u_pass == 1 && texel.a < s0.z) discard;', 'if (u_pass == 1 && texel.a < s0.z + 0.001) discard;');
+    expect(edited).not.toBe(f);
+    expect(preSmoothAlpha(edited)).not.toBe(pre);
+    const twice = f.replace('if (u_pass == 3 && s0.z > 0.0)', 'if (u_pass == 4 && s0.z > 0.0) { discard; }\n  if (u_pass == 3 && s0.z > 0.0)');
+    expect(() => preSmoothAlpha(twice)).toThrow();
   });
 });
 
