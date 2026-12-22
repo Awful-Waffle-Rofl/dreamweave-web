@@ -209,10 +209,14 @@ const WRAP_EXAMINE = `(() => { const ui = window.__ac.gameUI; window.__rlExamine
     const wrapped = function (view) { try { window.__rlExamined[view.guid >>> 0] = JSON.stringify(view); } catch {} return real.apply(this, arguments); };
     wrapped.__rl = true; ui[name] = wrapped; } })()`;
 
+const appraisals = new Map<number, number>();
 /** Appraises a corpse and reads who killed it. */
 async function ownCorpse(page: Page, guid: number): Promise<boolean> {
   const known = ownership.get(guid);
   if (known !== undefined) return known;
+  // A corpse that never answers must not cost the fight loop three seconds every pass.
+  if ((appraisals.get(guid) ?? 0) >= 3) return false;
+  appraisals.set(guid, (appraisals.get(guid) ?? 0) + 1);
   await ev(page, WRAP_EXAMINE);
   const shown = (): Promise<string> => ev(page, `window.__rlExamined[${guid}] ?? ''`);
   await ev(page, `delete window.__rlExamined[${guid}]; window.__ac.gameUI.onExamineObject(${guid})`);
@@ -271,14 +275,16 @@ const creatures = (page: Page, wcid: number): Promise<number[]> => ev(page, `(()
 async function createLoose(page: Page, foe: { wcid: number; name: string }, before: ReadonlySet<number>): Promise<void> {
   if (aborted) throw new Error(`not spawning: ${aborted}`);
   await chat(page, `@create ${foe.wcid}`);
-  await sleep(page, 700);
   let claim = 0;
-  let best = NEAR_M;
-  for (const guid of await creatures(page, foe.wcid)) {
-    if (before.has(guid) || spawned.has(guid)) continue;
-    const away = await metresTo(page, guid);
-    if (away <= best) { claim = guid; best = away; }
-  }
+  await until(page, async () => {
+    let best = NEAR_M;
+    for (const guid of await creatures(page, foe.wcid)) {
+      if (before.has(guid) || spawned.has(guid)) continue;
+      const away = await metresTo(page, guid);
+      if (away <= best) { claim = guid; best = away; }
+    }
+    return claim !== 0;
+  }, 1500);
   if (claim) spawned.set(claim, foe.name);
 }
 /** What RynthAi reports of its own place and targets, as numbers. */
@@ -863,11 +869,12 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const fights = swings + kills;
     await stopRynthAi();
     await sleep(page, 2000);
+    const unclaimedStanding = (await creatures(page, FOE.wcid)).filter((g) => !notMine.has(g) && !spawned.has(g)).length;
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: fights, linkOpen, lostLines }), {
       fightsPerMinute: round(fights / (seconds / 60), 1), swingsWithoutError: swings, lostLines,
-      seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
+      seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, unclaimedStanding, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
     });
   });
@@ -912,6 +919,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       return;
     }
     await sleep(page, 6000);
+    // A step, so that the place the client last sent is the one in here: a new creature is claimed by being close to it.
+    await page.keyboard.down('w');
+    await sleep(page, 150);
+    await page.keyboard.up('w');
+    await sleep(page, 800);
     // Something Rynth's monster rules name, so that doing nothing means something: the Thread's own are ignored by them.
     const insideFoes = await spawn(page, 2).catch((e) => { log(`no creature inside: ${clean(e)}`); return [] as number[]; });
     const hostilesInside = (await alive(page)).filter((g) => insideFoes.includes(g)).length;
