@@ -280,6 +280,18 @@ describe('RynthLink lines over the real chat log', () => {
     expect(p.count('of alpha')).toBe(0);
   }));
 
+  it('what Rynth printed after a disconnect is not shown to the next account when the link dropped first', () => onPage(async (p) => {
+    p.select();
+    await p.open();
+    p.ack();
+    p.logout();
+    p.print('more of alpha');
+    p.drop();
+    p.select('beta');
+    p.enter();
+    expect(p.count('of alpha')).toBe(0);
+  }));
+
   const printed = (i: number): string => `printed ${String(i).padStart(3, '0')};`;
 
   it('past the limit the oldest printed line goes', () => onPage(async (p) => {

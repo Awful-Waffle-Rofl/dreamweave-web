@@ -125,20 +125,54 @@ export function serverDialog(plate: () => unknown, hide: () => void, respond: (y
   };
 }
 
+/** The longest run of spaces shown: what Rynth's help and usage lines put between columns. */
+const PRINT_SPACES_MAX = 3;
+/** What Rynth writes beyond ASCII. */
+const ASCII_FOR: Readonly<Record<string, string>> = {
+  '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
+  '\u2022': '*', '\u2026': '...', '\u2190': '<-', '\u2192': '->',
+  '\u00b0': 'deg', '\u00b1': '+/-', '\u00b2': '^2', '\u00bd': '1/2', '\u00d7': 'x', '\u00f7': '/', '\u2264': '<=', '\u2265': '>=',
+};
+const BEYOND_ASCII = new RegExp(`[${Object.keys(ASCII_FOR).join('')}]`, 'g');
+const LONG_SPACES = new RegExp(` {${PRINT_SPACES_MAX + 1},}`, 'g');
+/** How much of one PRINT is looked at: a second's worth of the longest lines. It can be 16 MiB, so the rest is never read. */
+const PRINT_TEXT_MAX = PRINT_PER_SECOND * PRINT_MAX;
+/** The markers Rynth's plugins start their own lines with; a line with any other start is given `[Rynth]`. */
+const RYNTH_MARKERS: readonly string[] = [
+  '', 'Ai', 'Ai Craft', 'Ai Expr', 'Ai Item', 'Ai LAND', 'Ai LOS', 'Ai Meta', 'Ai RAYLAND', 'Ai combat', 'Ai dumpinv',
+  'Ai navstate', 'Ai salvstate', 'Chat', 'Core', 'Defective', 'Host', 'Inventory', 'Lua', 'Nav', 'Net', 'Oracle', 'Quest',
+  'Sort', 'Test', 'Tracker', 'Vision',
+].map((name) => `[Rynth${name}]`);
+
 /**
- * PRINT text is untrusted: control and direction-override characters out (line breaks and tabs become a space), cut at
- * PRINT_MAX.
+ * PRINT text is untrusted, and the chat panel wraps it: a long blank gap would put what follows alone at the start of a
+ * visual line, where it reads as another line. So only printable ASCII is left (the chat font gives a character it lacks
+ * no width, which would hide a gap's parts), every kind of space and invisible filler is a space, and runs of them are cut.
  */
 export function plainPrint(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[\t\r\n\u2028\u2029]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, PRINT_MAX);
+  return text.replace(/(\d)\u00bd/g, '$1 1/2').replace(BEYOND_ASCII, (c) => ASCII_FOR[c]!)
+    // NFD only, for the accents: NFKD makes one character into as many as 18.
+    .normalize('NFD')
+    .replace(/[\s\u00ad\u115f\u1160\u2800\u3164\uffa0]/g, ' ')
+    .replace(/[^ -~]/g, '')
+    .replace(LONG_SPACES, ' '.repeat(PRINT_SPACES_MAX))
+    .slice(0, PRINT_MAX);
 }
 
-/** The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out. */
-export function printLines(text: string): string[] {
-  return text.slice(0, PRINT_PER_SECOND * PRINT_MAX).split(/\r\n|[\r\n\u2028\u2029]/, PRINT_PER_SECOND + 1)
-    .map(plainPrint).filter(Boolean)
-    .map((line) => (line.startsWith('[Rynth') ? line : `[Rynth] ${line}`));
+/**
+ * The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out.
+ * `cut`: there was more text than is looked at.
+ */
+export function printLines(text: string): { lines: string[]; cut: boolean } {
+  const out: string[] = [];
+  // Blank lines are passed over before the count, so they cannot push the rows after them out unsaid.
+  for (const [raw] of text.slice(0, PRINT_TEXT_MAX).matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const line = plainPrint(raw.slice(0, PRINT_MAX));
+    if (!line.trim()) continue;
+    out.push(RYNTH_MARKERS.some((m) => line.startsWith(m)) ? line : `[Rynth] ${line}`);
+    if (out.length > PRINT_PER_SECOND) break;
+  }
+  return { lines: out, cut: text.length > PRINT_TEXT_MAX };
 }
 
 export interface RynthWorld {
@@ -202,8 +236,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   const admitSend = createRateWindow(MAX_RUNS_PER_WINDOW, RATE_WINDOW_MS, () => d.now());
   const admitPrint = createRateWindow(PRINT_PER_SECOND, RATE_WINDOW_MS, () => d.now());
   const admitPrintCut = createRateWindow(1, RATE_WINDOW_MS, () => d.now());
-  /** The last SELECT not yet applied: of a frame's many only one goes. */
-  let pendingSelect: number | null = null;
+  /** The last SELECT not yet applied (of a frame's many only one goes), and what was selected when it came. */
+  let pendingSelect: { id: number; had: number } | null = null;
 
   const movement = createMovement({
     admit: createRateWindow(KEY_PRESSES_PER_SECOND, RATE_WINDOW_MS, () => d.now()),
@@ -341,9 +375,12 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   /** A selection can send a health query, so it counts as an action does; over the limit it waits. */
   const selectPending = (): void => {
-    const id = pendingSelect;
-    if (id === null) return;
-    if (gate.state() !== 'open' || (id === 0 && d.selectedId() === 0)) { pendingSelect = null; return; }
+    if (pendingSelect === null) return;
+    const { id, had } = pendingSelect;
+    const now = d.selectedId();
+    // Another object picked since is someone's newer choice (the player's): it stands. Nothing selected is no choice: the
+    // target died or left, and that is when Rynth picks its next one.
+    if (gate.state() !== 'open' || (now !== had && now !== 0) || (id === 0 && now === 0)) { pendingSelect = null; return; }
     if (!admitSend()) return;
     pendingSelect = null;
     pose?.noteRynthSelect(id);
@@ -450,19 +487,22 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
           movement.frame(f);
           return;
         case 'select':
-          pendingSelect = f.objectId >>> 0;
+          pendingSelect = { id: f.objectId >>> 0, had: d.selectedId() };
           return;
         case 'print': {
           const known = ChatMessageType[f.chatType] !== undefined;
           const type = known && !RESERVED_COLOURS.has(chatColorFor(f.chatType)) ? f.chatType : ChatMessageType.Broadcast;
-          for (const text of printLines(f.text)) {
+          const { lines, cut } = printLines(f.text);
+          const leftOut = (): void => { if (admitPrintCut()) say(RYNTH_COPY.printCut); };
+          for (const text of lines) {
             if (!admitPrint()) {
-              if (admitPrintCut()) say(RYNTH_COPY.printCut);
+              leftOut();
               return;
             }
             // PLAIN_SENDER: no coordinate or name link is made of it.
             d.chatLine(text, chatColorFor(type), type, PLAIN_SENDER);
           }
+          if (cut) leftOut();
           return;
         }
         default:
