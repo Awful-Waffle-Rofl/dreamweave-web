@@ -49,7 +49,7 @@ import {
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, parsePopulation, parseSwitch, stillOffVerdict, SWITCH_KEY,
-  switchRefusal, switchUnavailable,
+  switchRefusal, switchUnavailable, SWITCH_LINES,
 } from './lib/rynthlink-switch-lib.ts';
 
 const PORT = 9191;
@@ -80,8 +80,8 @@ const LINE = {
   lost: 'Rynth disconnected.',
   blocked: 'Auto Fight and Patrol are off while Rynth is connected.',
   thread: 'Rynth is off inside Threads.',
-  serverOff: 'Rynth is turned off by the server right now.',
-  serverOnAgain: 'Rynth is allowed again. Log out to character select to connect.',
+  serverOff: SWITCH_LINES.off,
+  serverOnAgain: SWITCH_LINES.onAgain,
   compsOff: 'You can now cast spells without components.',
   compsOn: 'You can no longer cast spells without components.',
 };

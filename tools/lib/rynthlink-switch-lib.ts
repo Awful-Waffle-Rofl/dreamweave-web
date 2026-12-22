@@ -6,6 +6,8 @@ import { verdictOf, type Verdict } from './rynthlink-live-lib.js';
 import { quiet } from './rynthlink-real-lib.js';
 
 export const SWITCH_KEY = 'web_rynth_enabled';
+/** The connector's own words (rynthlink/copy.ts): its row while off and the chat line, and the line when allowed again. */
+export const SWITCH_LINES = { off: 'Rynth is turned off by the server right now.', onAgain: 'Rynth is allowed again. Log out to character select to connect.' };
 /** Each is [u32 opcode][u32 version 1][u32 flags], little-endian. The zone update is the control: today's server sends it. */
 const OPCODES = { 0x44570016: 'subscribe', 0x44570017: 'update', 0x44570006: 'zone' } as const;
 export type PolicyMessage = { kind: 'subscribe' | 'update' | 'zone'; allowed?: boolean };

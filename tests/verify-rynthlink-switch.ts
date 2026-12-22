@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, parsePopulation, parseSwitch, stillOffVerdict,
-  switchRefusal, switchUnavailable,
+  switchRefusal, switchUnavailable, SWITCH_LINES,
 } from '../tools/lib/rynthlink-switch-lib.js';
 import { buildZoneSubscribeMessage } from '../packages/renderer/src/dreamweave/autoplay/threadZone.js';
+import { buildPolicySubscribeMessage, parsePolicyUpdate, RYNTH_POLICY_UPDATE } from '../packages/renderer/src/dreamweave/rynthlink/policy.js';
+import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
 
 function eachBreaks<T>(rule: (v: T) => string, good: T, breaks: Array<Partial<T>>): void {
   expect(rule(good)).toBe('PASS');
@@ -35,6 +37,16 @@ describe('the server switch step', () => {
     expect(findPolicyMessages(inPacket(zone))).toEqual([{ kind: 'zone' }]);
     expect(findPolicyMessages(inPacket(wire(0x44570017, 2, 1), wire(0x44570018, 1, 1)))).toEqual([]);
     expect(findPolicyMessages(wire(0x44570017, 1, 1).subarray(0, 11))).toEqual([]);
+  });
+
+  it('reads what the client itself writes and reads', () => {
+    expect(findPolicyMessages(inPacket(buildPolicySubscribeMessage()))).toEqual([{ kind: 'subscribe' }]);
+    for (const flags of [0, 1]) {
+      const update = wire(RYNTH_POLICY_UPDATE, 1, flags);
+      // The client parses the body, after the opcode: both must say the same of one message.
+      expect(findPolicyMessages(update)).toEqual([{ kind: 'update', allowed: parsePolicyUpdate(update.subarray(4))!.allowed }]);
+    }
+    expect(SWITCH_LINES).toEqual({ off: RYNTH_COPY.serverOff, onAgain: RYNTH_COPY.serverOnAgain });
   });
 
   it('says why the switch cannot be tried, and only then', () => {
