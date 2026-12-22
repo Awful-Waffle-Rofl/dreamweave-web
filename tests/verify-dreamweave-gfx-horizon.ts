@@ -11,7 +11,8 @@ import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { MARGIN_M, farState } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { MARGIN_M, farPlaneFor, farState } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { createHazeInstaller } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import {
   HORIZON_DEBUG_INFO, HORIZON_FRAME_BUDGET_MS, HORIZON_HOOK_ID, HORIZON_HYSTERESIS_BLOCKS, HORIZON_MAX_SECTORS_PER_FRAME,
@@ -1031,5 +1032,71 @@ describe('M4: a teleport or an arrival during a shed drops the ring at once', ()
     r.w.loaded = 0;
     r.frame();
     expect(r.gone()).toBe(true);
+  });
+});
+
+describe('what is drawn far away does not depend on the camera: player-anchored selection, hysteresis, a plane that encloses it', () => {
+  type Cam = { x: number; y: number; z: number };
+  const cams = (c: { x: number; y: number }): Cam[] => [{ x: (c.x + 0.5) * 192, y: 100, z: (c.y + 0.5) * 192 }];
+  /** Ring vertices by view depth per camera yaw: [clipped by the far plane, read as sky by the god-ray mask] among the vertices inside a 90 degree horizontal view. */
+  function census(meshes: HorizonSector[], cam: Cam, far: number, near: number): Array<{ yaw: number; clipped: number; sky: number }> {
+    const out: Array<{ yaw: number; clipped: number; sky: number }> = [];
+    for (let yawDeg = 0; yawDeg < 360; yawDeg += 5) {
+      const fx = Math.sin((yawDeg * Math.PI) / 180), fz = Math.cos((yawDeg * Math.PI) / 180);
+      let clipped = 0, sky = 0;
+      for (const m of meshes) {
+        const p = m.positions;
+        for (let k = 0; k < p.length; k += 3) {
+          const dx = p[k]! - cam.x, dz = p[k + 2]! - cam.z;
+          const depth = dx * fx + dz * fz;
+          if (depth <= near || Math.abs(dx * fz - dz * fx) > depth) continue; // behind, or outside the 90 degree view
+          if (depth > far) { clipped++; continue; }
+          if ((1 - near / depth) / (1 - near / far) >= GODRAYS_SKY_DEPTH) sky++;
+        }
+      }
+      out.push({ yaw: yawDeg, clipped, sky });
+    }
+    return out;
+  }
+
+  for (const home of [{ x: 100, y: 100 }, { x: 150, y: 60 }]) it(`the far plane derived from the drawn ring clips and sky-classes no ring vertex at any yaw, and the branch-point plane does (positive control), at ${home.x},${home.y}`, () => {
+    const r = horizonRig({ tier: 'high', eff: 15, loaded: 15 });
+    r.w.centre = home;
+    r.enable('high'); r.settle(2000);
+    const outer = farState.ringDrawnM;
+    expect(outer).toBe(6384);
+    const near = 0.1;
+    const oldFar = farPlaneFor(6000, 4000);
+    const newFar = farPlaneFor(6000, 4000, { reachM: outer! + 5 * MARGIN_M, near });
+    expect(oldFar).toBe(6192);
+    let oldBad = 0;
+    const oldPerYaw = new Set<number>();
+    for (const c of [{ x: home.x, y: home.y }, { x: home.x + 1, y: home.y + 1 }, { x: home.x - 1, y: home.y + 1 }]) { // the camera moves inside the anchor's hysteresis; the ring stays
+      r.w.centre = c; r.frame();
+      for (const cam of cams(c)) {
+        for (const row of census(r.sectors(), cam, newFar, near)) { expect(row.clipped, `new plane, yaw ${row.yaw}, centre ${c.x},${c.y}`).toBe(0); expect(row.sky, `new plane sky, yaw ${row.yaw}`).toBe(0); }
+        for (const row of census(r.sectors(), cam, oldFar, near)) { oldBad += row.clipped + row.sky; oldPerYaw.add(row.clipped + row.sky); }
+      }
+    }
+    expect(oldBad).toBeGreaterThan(0);
+    expect(oldPerYaw.size).toBeGreaterThan(5); // the defect moves with yaw: the same ring, different counts per heading
+  });
+
+  it('walking across the threshold loads once and does not toggle: the anchor (the selection) moves once per 2 blocks and a reversal inside the dead band changes nothing', () => {
+    const r = horizonRig({ tier: 'high', eff: 15, loaded: 15 });
+    r.enable('high'); r.settle(2000);
+    const anchors: string[] = [];
+    const step = (x: number): void => { r.w.centre = { x, y: 100 }; r.settle(2000); anchors.push(String(r.info().anchor)); };
+    for (const x of [101, 102, 103, 102, 103, 102, 103, 102]) step(x);
+    expect(new Set(anchors)).toEqual(new Set(['100,100', '102,100']));
+    expect(anchors.indexOf('102,100')).toBe(1);
+    expect(anchors.filter((a, i) => i > 0 && a !== anchors[i - 1]).length).toBe(1); // 100 -> 102 once, then never back
+    // the far selection (blocks beyond the old hole by a wide margin) after the jitter equals the one right after the recentre
+    const far = (): string[] => [...coveredBlocks(r.sectors())].filter((k) => Math.max(Math.abs(Math.floor(k / 256) - 102), Math.abs((k % 256) - 100)) > 20).sort().map(String);
+    const after = far();
+    r.builtSectors.length = 0;
+    for (const x of [103, 102, 103, 102, 103, 102]) { r.w.centre = { x, y: 100 }; r.settle(2000); }
+    expect(far()).toEqual(after);
+    expect(r.builtSectors.every((sc) => sc.x0 <= 103 + 16 && sc.x1 > 102 - 16)).toBe(true); // only sectors touching the hole rebuilt
   });
 });
