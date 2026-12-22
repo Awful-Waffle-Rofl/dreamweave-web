@@ -62,7 +62,7 @@ describe('the server switch step', () => {
 
   it('judges each part of the step', () => {
     eachBreaks(offVerdict, {
-      fought: true, closedMs: 800, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
+      fought: true, closedMs: 800 as number | null, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
       autoStarted: true, autoStopped: true,
     }, [
       { fought: false }, { closedMs: null }, { closedMs: 2001 }, { after: busy }, { after: { ...still, samples: 5 } }, { aliveAfter: 0 }, { row: 'Connected.' },
@@ -72,7 +72,7 @@ describe('the server switch step', () => {
     eachBreaks(onAgainVerdict, { onLines: 1, socketsInWorld: 0, openAtSelect: 1, row: 'Connected.', foughtAgain: true }, [
       { onLines: 0 }, { socketsInWorld: 1 }, { openAtSelect: 0 }, { row: 'Off.' }, { foughtAgain: false },
     ]);
-    eachBreaks(atSelectVerdict, { openBefore: 1, closedMs: 900, reopened: true, row: 'Connected.' }, [
+    eachBreaks(atSelectVerdict, { openBefore: 1, closedMs: 900 as number | null, reopened: true, row: 'Connected.' }, [
       { openBefore: 0 }, { closedMs: null }, { closedMs: 2500 }, { reopened: false }, { row: 'Off.' },
     ]);
     eachBreaks(freshPageVerdict, { after: still, openAtEnd: 0 }, [{ after: busy }, { openAtEnd: 1 }]);
