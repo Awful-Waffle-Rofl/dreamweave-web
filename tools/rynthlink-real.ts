@@ -58,7 +58,7 @@ import {
 } from './lib/rynthlink-switch-lib.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
 import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
-import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, wasAttacked, type Copied } from './lib/rynthlink-run-lib.ts';
+import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, AIMED_ACTIONS, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict, type Aim, type Copied } from './lib/rynthlink-run-lib.ts';
 import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
@@ -118,6 +118,13 @@ const policySeen = { subscribes: 0, zoneAnswers: 0, policyAnswers: 0 };
 const rynthFrames: Array<{ fromPage: boolean; type: number; act?: number }> = [];
 /** The objects the client told Rynth of and took back. */
 const copied: Copied[] = [];
+/** The targets of the swings Rynth asked for, and for each hit the target last asked for. */
+const aims: Aim[] = [];
+const struck: Aim[] = [];
+const hexId = (n: number): string => `0x${n.toString(16)}`;
+const aimedSince = (t: number): string[] => [...new Set(aims.filter((a) => a.t >= t).map((a) => hexId(a.target)))];
+/** Lines said again beside the exit line. */
+const notices: string[] = [];
 /** The tree this run ran and the server it ran against: in every report. */
 const run = { ...treeState((args) => execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8' })), serverBuild: null as string | null, serverStarted: null as string | null };
 /** The switch's value before W changed it; null while there is nothing to restore. */
@@ -252,7 +259,7 @@ function listen(page: Page): void {
     // fights"); a kill in one swing shows as a corpse that names the character.
     if (/\[AttackDone\] /.test(text)) { attacks++; lastAttackDoneAt = Date.now(); }
     if (USE_LINE.test(text) || /\[(AttackDone|CommenceAttack)\]/.test(text)) useLines.push({ at: Date.now(), line: clean(text).slice(0, 220) });
-    if (/\[AttackDone\] errorType=0x0\b/.test(text)) hits++;
+    if (/\[AttackDone\] errorType=0x0\b/.test(text)) { hits++; struck.push({ t: Date.now(), target: aims.at(-1)?.target ?? 0 }); }
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
@@ -270,7 +277,12 @@ function listen(page: Page): void {
           framesByDirection[fromPage ? 1 : 0]++;
           // What Rynth asks the client to do: the action's code, second in a tracked one.
           const actAt = !fromPage && frame.type === 0x82 ? 0 : !fromPage && frame.type === 0x84 ? 4 : -1;
-          rynthFrames.push({ fromPage, type: frame.type, ...(actAt >= 0 && frame.body.length >= actAt + 4 ? { act: new DataView(frame.body.buffer, frame.body.byteOffset).getUint32(actAt, true) } : {}) });
+          if (actAt >= 0 && frame.body.length >= actAt + 4) {
+            const v = new DataView(frame.body.buffer, frame.body.byteOffset);
+            const act = v.getUint32(actAt, true);
+            if (AIMED_ACTIONS.includes(act) && frame.body.length >= actAt + 8) aims.push({ t: Date.now(), target: v.getUint32(actAt + 4, true) });
+            rynthFrames.push({ fromPage, type: frame.type, act });
+          } else rynthFrames.push({ fromPage, type: frame.type });
           if (fromPage && frame.type === 0x02 && frame.body.length >= 4) {
             const v = new DataView(frame.body.buffer, frame.body.byteOffset);
             const op = v.getUint32(0, true);
@@ -692,6 +704,20 @@ const connectedShown = (page: Page): Promise<{ inLog: number; inView: number }> 
 /** The connected line as it stood right after the last entry, before anything was typed. */
 let shownAtEntry: { inLog: number; inView: number } | null = null;
 /** Back to character select, where the connector links; then in again. Returns the sockets open before entering. */
+/** Waits for one of these standing creatures to be attacked. */
+async function seenAttacked(page: Page, ids: readonly number[], ms: number): Promise<ReturnType<typeof standingAttack> & { ms: number | null }> {
+  const from = Date.now();
+  const look = async () => {
+    const here = await alive(page);
+    // A corpse is appraised only where one of them has gone.
+    const own = ids.some((g) => !here.includes(g)) ? await ownCorpses(page) : [];
+    return standingAttack({ ids, from, copied, ownCorpses: own, asked: aims, struck });
+  };
+  const seen = await until(page, async () => (await look()).attacked, ms);
+  return { ...await look(), ms: seen ? Date.now() - from : null };
+}
+/** The ids in such a result, as the report writes them. */
+const inHex = (v: Awaited<ReturnType<typeof seenAttacked>>) => ({ ...v, asked: v.asked.map(hexId), hit: v.hit.map(hexId), killed: v.killed.map(hexId) });
 async function relink(page: Page): Promise<number> {
   if (aborted) throw new Error(`not relinking: ${aborted}`);
   await logOut(page);
@@ -1176,19 +1202,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const m = await metresTo(page, g);
       return { id: hex(g), metres: Number.isFinite(m) ? round(m, 1) : null };
     }));
-    const here = async (ids: number[]): Promise<number> => (await alive(page)).filter((g) => ids.includes(g)).length;
-    /** Waits for the creatures to be attacked: a hit, or one of them killed. */
-    const seenAttacked = async (ids: number[], ms: number): Promise<{ hit: boolean; msToHit: number | null; hits: number; attacks: number; gone: number }> => {
-      const from = { at: Date.now(), hits, attacks, here: await here(ids) };
-      const now = async () => ({ hits: hits - from.hits, attacks: attacks - from.attacks, gone: from.here - await here(ids) });
-      const hit = await until(page, async () => wasAttacked(await now()), ms);
-      return { hit, msToHit: hit ? Date.now() - from.at : null, ...await now() };
-    };
-    /** Starts RynthAi, then waits as above. */
+    /** Starts RynthAi, then waits for one of them to be attacked. */
     const attacked = async (ids: number[], ms = 30_000): Promise<Awaited<ReturnType<typeof seenAttacked>>> => {
       if (aborted) throw new Error(`not starting RynthAi: ${aborted}`);
       await startRynthAi(cmds.fightStart);
-      return seenAttacked(ids, ms);
+      return seenAttacked(page, ids, ms);
     };
     const relog = async (): Promise<void> => {
       if (aborted) throw new Error(`not logging out: ${aborted}`);
@@ -1211,7 +1229,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const before = await where(ids);
       const startedAfterMs = Date.now() - from;
       const seen = await attacked(ids);
-      record(id, name, verdictOf(ids.length > 0 && seen.hit), { ...seen, startedAfterMs, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from) });
+      const jumps = jumpsSinceMade(copied, ids, from);
+      record(id, name, standingVerdict({ stood: ids.length, attacked: seen.attacked, jumps }), { ...inHex(seen), jumps, targets: aimedSince(from), startedAfterMs, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from) });
       await stopRynthAi();
     });
     try {
@@ -1239,23 +1258,35 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         const again = async (act: () => Promise<void>): Promise<boolean> => {
           await stopRynthAi();
           await act();
-          return (await attacked(ids, 20_000)).hit;
+          return (await attacked(ids, 20_000)).attacked;
         };
-        const recovery = first.hit ? null : await firstBack([
-          ['waiting 60 s more with RynthAi on', async () => (await seenAttacked(ids, 60_000)).hit],
-          ['walking away and back', () => again(async () => {
-            for (const key of ['w', 's']) { await page.keyboard.down(key); await sleep(page, 3000); await page.keyboard.up(key); await sleep(page, 500); }
-          })],
-          ['out of sight for 35 s and back', () => again(async () => {
-            await goTo(page, '@telepoi Holtburg');
-            await sleep(page, 35_000);
-            await goTo(page, FIELD);
-          })],
-          ['a relog', () => again(relog)],
-        ]);
-        if (first.hit) log('!!!!!!!! S4: the creatures WERE attacked after a jump. Rynth has changed: its known limit may be gone.');
-        record('S4', 'a short jump in the landblock after the monsters were made (a known limit of Rynth: recorded)', ids.length && jumpSeen ? 'RECORDED' : 'SKIPPED', {
-          jumpSeen, attackedAtOnce: first.hit, msToHit: first.msToHit, recovery, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from),
+        const atOnce = 'S4: the creatures WERE attacked after a jump. Rynth has changed: its known limit may be gone.';
+        if (first.attacked) { notices.push(atOnce); log(`!!!!!!!! ${atOnce}`); }
+        let recovery: Awaited<ReturnType<typeof firstBack>> | null = null;
+        let armError: string | null = null;
+        try {
+          if (!first.attacked) recovery = await firstBack([
+            ['waiting 60 s more with RynthAi on', async () => (await seenAttacked(page, ids, 60_000)).attacked],
+            ['walking away and back', () => again(async () => {
+              for (const key of ['w', 's']) { await page.keyboard.down(key); await sleep(page, 3000); await page.keyboard.up(key); await sleep(page, 500); }
+            })],
+            ['out of sight for 35 s and back', () => again(async () => {
+              await goTo(page, '@telepoi Holtburg');
+              await sleep(page, 35_000);
+              await goTo(page, FIELD);
+            })],
+            ['a relog', () => again(relog)],
+          ]);
+        } catch (e) {
+          if (aborted) throw e;
+          armError = clean(e);
+          // Back to the field and into the world, for the clearing and the step after.
+          await stopRynthAi().catch(() => {});
+          if (!(await inWorld(page).catch(() => false))) await enterAgain(page).catch(() => {});
+          await goTo(page, FIELD).catch(() => {});
+        }
+        record('S4', 'a short jump in the landblock after the monsters were made (a known limit of Rynth: recorded)', ids.length && jumpSeen && !armError ? 'RECORDED' : 'SKIPPED', {
+          jumpSeen, attackedAtOnce: first.attacked, first: inHex(first), targets: aimedSince(from), recovery, error: armError, creatures: before, after: await where(ids).catch(() => null), copiedToRynth: copiedObjects(copied, from),
         });
         await stopRynthAi();
       });
@@ -1345,6 +1376,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     };
     try {
       // W1
+      const wFrom = Date.now();
       const fought = await fights();
       const offBefore = await chatCount(page, LINE.serverOff);
       const lostBefore = await chatCount(page, LINE.lost);
@@ -1369,7 +1401,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
       const w1 = { fought, rising: ready.rising, autoHit, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
         lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
-      record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer });
+      record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer, targets: aimedSince(wFrom) });
 
       // W2
       const madeBefore = await socketsMade();
@@ -1391,13 +1423,15 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       // Its macro was never told to stop: the link was closed under it.
       await stopRynthAi();
       await lockDown();
+      const from3 = Date.now();
       const foughtAgain = await fights();
       const w3 = { onLines, socketsInWorld, openAtSelect, row: await rowNow(page), foughtAgain };
-      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer });
+      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer, targets: aimedSince(from3) });
       await stopRynthAi();
 
       // W6: the dummies of W3 stand through an off and an on, with no jump between, and are fought again.
       const stood = await alive(page, DUMMY.name);
+      const openBefore6 = await openSockets(page);
       const inTheWay6 = await othersNow(page, own());
       if (inTheWay6) skip('W6', 'dummies that stood through an off and on', inTheWay6);
       else {
@@ -1410,11 +1444,12 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         await relink(page);
         await stopRynthAi();
         await lockDown();
-        const hitsFrom = hits;
         await startRynthAi(cmds.fightStart);
-        const hit = await until(page, () => hits > hitsFrom, 30_000);
-        record('W6', 'dummies that stood through an off and on', verdictOf(stood.length > 0 && closed6 !== null && hit), {
-          stood: stood.length, offAnswer: offAnswer6, onAnswer: onAnswer6, closedMs: closed6, hit, copiedToRynth: copiedObjects(copied, from6),
+        const seen = await seenAttacked(page, stood, 30_000);
+        const jumps = jumpsSinceMade(copied, stood);
+        const w6 = { openBefore: openBefore6, offAnswer: offAnswer6, onAnswer: onAnswer6, closedMs: closed6, stood: stood.length, attacked: seen.attacked, jumps };
+        record('W6', 'dummies that stood through an off and on', stoodThroughSwitchVerdict(w6), {
+          ...w6, seen: inHex(seen), ids: stood.map(hexId), targets: aimedSince(from6), copiedToRynth: copiedObjects(copied, from6),
         });
         await stopRynthAi();
       }
@@ -1448,6 +1483,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       // W4 linked again: stop and lock down as W3 did before anything fights.
       await stopRynthAi();
       await lockDown();
+      const from5 = Date.now();
       const fought5 = await fights();
       const ready5 = await flipInAFight({ others: () => othersNow(page, own()), rose: hitsRise, fight: fights });
       if (ready5.why) { skip('W5', 'a fresh page with the switch off', ready5.why); return; }
@@ -1479,6 +1515,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {
         ...w5,
         offAnswer: offAnswer5,
+        targets: aimedSince(from5),
         socketOpenMs: sockets.map((x) => (x.openedAt && x.closedAt ? Math.round(x.closedAt - x.openedAt) : null)),
         toRynthBeforeTheClose: byType(true), fromRynthBeforeTheClose: byType(false),
       });
@@ -1669,6 +1706,7 @@ async function main(): Promise<number> {
   // A run of W alone that could not run it must not read as a pass.
   if (wOnlyNotGreen(only ?? null, steps, switchNotRun)) rigFault = true;
   const code = exitCode(steps, rigFault);
+  for (const line of notices) log(`!!!!!!!! ${line}`);
   log(`exit ${code}, ${steps.filter((x) => x.verdict === 'SKIPPED').length} step(s) skipped, ${steps.filter((x) => x.verdict === 'FAIL').length} failed`);
   if (switchLeftOff) log(LEFT_OFF_BANNER(true, MARKER));
   return code;

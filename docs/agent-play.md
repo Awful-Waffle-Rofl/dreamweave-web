@@ -245,7 +245,7 @@ any of it. Until RynthLink is released it is compiled in only in the agent test 
 server only:
 
 ```
-sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 45m --source commit:<sha> \
+sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 60m --source commit:<sha> \
   --repo dreamweave-web --label rynthlink-real --pull verification/rynthlink -- env ACJS_AGENT_TEST_BUILD=1 \
   bash tools/acgl2-live-twin.sh node --import tsx tools/rynthlink-real.ts --real <script>
 ```
@@ -301,7 +301,9 @@ Step `standing` (`--only standing`, and part of a full run) covers creatures tha
 (monsters idle for 2 minutes), S2 (monsters present at a login) and S3 (dummies made 60 s earlier) are made with no jump
 afterwards and must be attacked. S4 makes a short jump after making them: that they are ignored is a known limit of
 Rynth, so it is RECORDED, with what brought them back, and a run that sees them attacked says so loudly. The monsters
-stay idle because the test character is not attackable as it comes.
+stay idle because the test character is not attackable as it comes. A case counts only an attack on one of its own
+creatures: a hit while Rynth's swing is at it, or a swing at it and a corpse of the character's own as it goes. A
+teleport after they were made leaves S1 to S3 and W6 SKIPPED.
 
 Every report names the commit, whether the tree was clean, when the server started, and its build where `@aceversion`
 is enabled. Past `--max-minutes` (default 40) no further step starts, so keep

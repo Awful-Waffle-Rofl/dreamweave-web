@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copiedObjects, firstBack, onSpot, parseBuild, parseStarted, treeState, wasAttacked } from '../tools/lib/rynthlink-run-lib.js';
+import { copiedObjects, firstBack, onSpot, parseBuild, parseStarted, treeState, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict } from '../tools/lib/rynthlink-run-lib.js';
 import { exitCode } from '../tools/lib/rynthlink-live-lib.js';
 
 describe('what a report says of its run', () => {
@@ -35,11 +35,51 @@ describe('what a report says of its run', () => {
     expect(copiedObjects([{ t: 5, op: 0xf751, id: 7 }], 0)).toEqual([{ afterMs: 5, what: 'teleport', id: '' }]);
   });
 
-  it('counts a creature killed at one blow as attacked, and one that only went as not', () => {
-    expect(wasAttacked({ hits: 1, attacks: 1, gone: 0 })).toBe(true);
-    expect(wasAttacked({ hits: 0, attacks: 1, gone: 1 })).toBe(true);
-    expect(wasAttacked({ hits: 0, attacks: 0, gone: 1 })).toBe(false);
-    expect(wasAttacked({ hits: 0, attacks: 1, gone: 0 })).toBe(false);
+  // 0x11 and 0x12 stand; 0x99 is some other creature; 0xc0 is the corpse of the character's own kill.
+  const base = { ids: [0x11, 0x12], from: 100, copied: [] as Array<{ t: number; op: number; id: number }>, ownCorpses: [] as number[], asked: [] as Array<{ t: number; target: number }>, struck: [] as Array<{ t: number; target: number }> };
+  const aim = (target: number, t = 200): Array<{ t: number; target: number }> => [{ t, target }];
+  const died = (id: number, corpseAt = 301): Array<{ t: number; op: number; id: number }> => [{ t: corpseAt, op: 0xf745, id: 0xc0 }, { t: 300, op: 0xf747, id }];
+
+  it('counts a hit only while the swing is at one of the standing creatures', () => {
+    expect(standingAttack({ ...base, asked: aim(0x11), struck: aim(0x11) })).toEqual({ attacked: true, asked: [0x11], hit: [0x11], killed: [] });
+    expect(standingAttack({ ...base, asked: aim(0x99), struck: aim(0x99) }).attacked).toBe(false);
+    expect(standingAttack({ ...base, asked: aim(0x11, 50), struck: aim(0x11, 50) }).attacked).toBe(false);
+  });
+
+  it('counts a creature that died at one blow only with a swing at it and its corpse, the character\'s own', () => {
+    const kill = { ...base, asked: aim(0x12), copied: died(0x12), ownCorpses: [0xc0] };
+    expect(standingAttack(kill)).toEqual({ attacked: true, asked: [0x12], hit: [], killed: [0x12] });
+    expect(standingAttack({ ...kill, ownCorpses: [] }).attacked).toBe(false);
+    expect(standingAttack({ ...kill, asked: aim(0x99) }).attacked).toBe(false);
+    expect(standingAttack({ ...kill, copied: died(0x99) }).attacked).toBe(false);
+    // A corpse from another moment is not this creature's.
+    expect(standingAttack({ ...kill, copied: died(0x12, 9000) }).attacked).toBe(false);
+    expect(standingAttack({ ...kill, from: 400 }).attacked).toBe(false);
+    // Gone before the case began, however it is aimed at since.
+    expect(standingAttack({ ...kill, from: 150, copied: [{ t: 120, op: 0xf745, id: 0xc0 }, { t: 120, op: 0xf747, id: 0x12 }] }).attacked).toBe(false);
+  });
+
+  it('counts the teleports after the creatures were made, and none before', () => {
+    const copied = [{ t: 10, op: 0xf751, id: 0 }, { t: 20, op: 0xf745, id: 0x11 }, { t: 30, op: 0xf745, id: 0x99 }];
+    expect(jumpsSinceMade(copied, [0x11])).toBe(0);
+    expect(jumpsSinceMade([...copied, { t: 25, op: 0xf751, id: 0 }], [0x11])).toBe(1);
+    // Never told of them: every teleport since the case began.
+    expect(jumpsSinceMade(copied, [0x12], 5)).toBe(1);
+  });
+
+  it('skips a case with a jump after its creatures were made, whatever came of it', () => {
+    const v = { stood: 2, attacked: true, jumps: 0 };
+    expect([standingVerdict(v), standingVerdict({ ...v, attacked: false }), standingVerdict({ ...v, stood: 0 })]).toEqual(['PASS', 'FAIL', 'FAIL']);
+    expect([standingVerdict({ ...v, jumps: 1 }), standingVerdict({ ...v, attacked: false, jumps: 1 })]).toEqual(['SKIPPED', 'SKIPPED']);
+  });
+
+  it('passes dummies that stood through the switch only with the link open before it and both flips changing it', () => {
+    const v = { openBefore: 1, offAnswer: 'changed', onAnswer: 'changed', closedMs: 1, stood: 2, attacked: true, jumps: 0 };
+    expect(stoodThroughSwitchVerdict(v)).toBe('PASS');
+    for (const bad of [{ openBefore: 0 }, { offAnswer: 'already' }, { onAnswer: null }, { closedMs: null }, { attacked: false }, { stood: 0 }]) {
+      expect(stoodThroughSwitchVerdict({ ...v, ...bad })).toBe('FAIL');
+    }
+    expect(stoodThroughSwitchVerdict({ ...v, jumps: 1 })).toBe('SKIPPED');
   });
 
   it('jumps nowhere when the character already stands on the spot', () => {
