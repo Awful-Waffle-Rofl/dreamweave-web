@@ -160,6 +160,11 @@ export const WATER_LOOK2 = Object.freeze({
   foamPulse: 0.9,
   /** Foam fades out between these distances (m); coarse (reduced) blocks draw none. patch.ts:110. */
   foamFade: Object.freeze([300, 450] as const),
+  /**
+   * The foam's peak opacity multiplier (1 = the foam colour at full weight, as before; 0 = no foam). The host may override it live (`gfxDebug.set('waterFoamStrength', n)`); a frame that carries none gets this.
+   * 0.2: the foam is toned down from full opacity (a night shore drew a bright, saturated band against dark ground); the default was picked in a live preview, 2026-12-22.
+   */
+  foamStrength: 0.2,
 });
 /** The Fresnel reflection's cap. 95ea11c5 water/constants.ts:16. */
 export const WATER_FRESNEL_MAX = 0.3;
@@ -212,7 +217,7 @@ export const WATER_TINTS_DISPLAY = Object.freeze({
  *   moon0  [24..27] xyz = unit direction toward Moon A, w = its glint strength (0 while hidden)
  *   moon1  [28..31] xyz = unit direction toward Moon B, w = its glint strength
  *   rip    [32..35] the two ripple octaves' scroll (x, y, x, y), each already reduced to its lattice (WATER_PHASE_RATES)
- *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi); zw unused
+ *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi), z = the foam strength (peak opacity multiplier, WATER_LOOK2.foamStrength); w unused
  *   anchor [40..43] xyz = the CHARACTER minus the camera, metres (zero with no anchor: `FrameInput.anchorChar` absent); w unused. The ripple's and the foam's distance fades measure from the character, not the camera
  *                   (the distance rule: turning the camera on its boom must not change what is drawn), so the shader takes the fade distance from `rel - anchor.xyz`
  */
@@ -224,7 +229,7 @@ export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, 
  * (x and y of octave 0, then of octave 1; period = that octave's lattice, in noise cells), the foam's lattice scroll (its lattice) and the foam pulse phase (2 pi). The shader adds them as they
  * are, so none of these terms depends on the water clock's wrap (`WATER_TIME_PERIOD_S`, which only the level 1 terms ride) and none pops: the ripples' and the foam's 0.9, 0.55, -0.7, 1.1 and 0.35
  * cells per second do not divide the 12000 s period, and the pulse's 0.9 rad per second cannot divide any. Block lanes: rip[0..3] then foam[0] (scroll) and foam[1] (pulse phase), at
- * `WATER_BLOCK2_OFFSET.rip` and `.foam`.
+ * `WATER_BLOCK2_OFFSET.rip` and `.foam`. The foam's third lane (`foam + 2`) carries the foam strength (not a phase), written as it is: `FrameInput.water.foamStrength`, else WATER_LOOK2.foamStrength.
  */
 export const WATER_PHASE_RATES = new Float64Array([WATER_LOOK2.rippleScroll[0][0], WATER_LOOK2.rippleScroll[0][1], WATER_LOOK2.rippleScroll[1][0], WATER_LOOK2.rippleScroll[1][1], WATER_LOOK2.foamScroll, WATER_LOOK2.foamPulse]);
 export const WATER_PHASE_PERIODS = new Float64Array([WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.foamLattice, 2 * Math.PI]);
