@@ -625,6 +625,27 @@ describe('between a session end and the next character list', () => {
     expect(r.s.command('/ra x')).toBe(true);
   });
 
+  it('a server time withheld is sent with the list when the list is the first message', () => {
+    const r = rig();
+    r.link();
+    r.s.sessionEnded();
+    const before = r.host.received.length;
+    r.s.serverTime(50);
+    r.login();
+    expect(r.host.received.slice(before).map((f) => f.type)).toEqual([0x04, 0x02]);
+    expect(r.host.received[before].time).toBe(50);
+  });
+
+  it('a waiting link says no HELLO for a message that is not the list', () => {
+    const r = rig();
+    r.login();
+    r.s.sessionEnded();
+    r.open();
+    r.s.serverMessage(msg(DDD));
+    expect(r.s.state).toBe('waiting');
+    expect(r.host.received).toEqual([]);
+  });
+
   it('another account gets the link closed before anything of it is sent, a refused sign-in included', () => {
     const r = rig();
     r.link();
