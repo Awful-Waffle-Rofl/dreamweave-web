@@ -49,7 +49,7 @@ function scene(positions: number[][]): Scene {
 /** The frame the host would make for this camera: the camera's own matrices, and (when `anchored`) the character as `anchorChar`. */
 function frameOf(cam: Cam, char: number[], anchored: boolean): FrameInput {
   const f = frame([cam.pos[0], cam.pos[1], cam.pos[2]]);
-  return { ...f, view: cam.view, proj: cam.proj, cameraPos: Float64Array.from(cam.pos), anchorChar: anchored ? Float64Array.from(char) : undefined };
+  return { ...f, view: cam.view, proj: Float32Array.from(cam.proj), cameraPos: Float64Array.from(cam.pos), anchorChar: anchored ? Float64Array.from(char) : undefined };
 }
 
 /** One caster pass on a frame; the rows whose records were drawn. `fit` is kept by the caller across frames, as the host's is. */
