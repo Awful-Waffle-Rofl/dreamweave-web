@@ -6,9 +6,10 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
+import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
 
 const still = { samples: 10, attacks: 0, hits: 0, movedM: 0 };
 const busy = { samples: 10, attacks: 3, hits: 3, movedM: 4 };
@@ -172,19 +173,42 @@ describe('real Rynth verdicts', () => {
     ])).toEqual({ cell: 0xaab2000f, x: 36.1, y: 155, z: 104.5, total: 9, ring: 3, possible: 0, losBlocked: 3, closestM: 4.6 });
   });
 
+  /** The bytes the client's own transport writes for these frames. */
+  async function onTheWire(frames: ReadonlyArray<[number, Uint8Array]>): Promise<Uint8Array[]> {
+    const sent: Uint8Array[] = [];
+    const socket = { binaryType: '', readyState: 1, bufferedAmount: 0, send: (b: Uint8Array) => sent.push(b.slice()), close: () => {},
+      onopen: null as (() => void) | null, onclose: null, onerror: null, onmessage: null };
+    const opening = openWebSocketTransport({ make: () => socket, log: () => {} });
+    socket.onopen!();
+    const transport = await opening;
+    for (const [type, body] of frames) expect(transport.send(type, body)).toBe(true);
+    return sent;
+  }
+
+  it('reads the link as the client writes it, split anywhere', async () => {
+    const wire = await onTheWire([[0x82, new Uint8Array([7, 8])], [0x92, new Uint8Array(0)], [0x83, new Uint8Array([0, 0, 0, 0, 65])]]);
+    const stream = new Uint8Array(wire.flatMap((w) => [...w]));
+    for (const step of [1, 3, 5, 6, stream.length]) {
+      const split = createFrameSplitter();
+      const got: Array<{ type: number; body: number[] }> = [];
+      for (let at = 0; at < stream.length; at += step) for (const f of split(stream.subarray(at, at + step))) got.push({ type: f.type, body: [...f.body] });
+      expect(got).toEqual([{ type: 0x82, body: [7, 8] }, { type: 0x92, body: [] }, { type: 0x83, body: [0, 0, 0, 0, 65] }]);
+    }
+  });
+
   it('counts what the connector limits, per second', () => {
     const f = (...bytes: number[]) => new Uint8Array(bytes);
-    const print = (text: string) => f(0x83, 0, 0, 0, 0, ...new TextEncoder().encode(text));
-    expect(countRynthFrame(false, f(0x82, 1))).toEqual({ kind: 'actions', n: 1 });
-    expect(countRynthFrame(false, f(0xa0, 1))).toEqual({ kind: 'actions', n: 1 });
-    expect(countRynthFrame(false, f(0x90, 0, 0, 0, 0, 1, 1))).toEqual({ kind: 'keyPresses', n: 2 });
-    expect(countRynthFrame(false, f(0x90, 0, 0, 0, 0, 0, 1))).toBeNull();
-    expect(countRynthFrame(false, f(0x91, 1))).toEqual({ kind: 'keyPresses', n: 1 });
-    expect(countRynthFrame(false, print('one\r\ntwo\n\nthree'))).toEqual({ kind: 'printLines', n: 3 });
-    expect(countRynthFrame(false, f(0x92))).toBeNull();
-    expect(countRynthFrame(true, f(0x0c, 1, 0, 0, 0, 1, 0x1d, 0, 0, 0))).toEqual({ kind: 'busyAnswers', n: 1 });
-    expect(countRynthFrame(true, f(0x0c, 1, 0, 0, 0, 0, 0, 0, 0, 0))).toBeNull();
-    expect(countRynthFrame(true, f(0x82, 1))).toBeNull();
+    const print = (text: string) => f(0, 0, 0, 0, ...new TextEncoder().encode(text));
+    expect(countRynthFrame(false, 0x82, f(1))).toEqual({ kind: 'actions', n: 1 });
+    expect(countRynthFrame(false, 0xa0, f(1))).toEqual({ kind: 'actions', n: 1 });
+    expect(countRynthFrame(false, 0x90, f(0, 0, 0, 0, 1, 0))).toEqual({ kind: 'keyPresses', n: 2 });
+    expect(countRynthFrame(false, 0x90, f(0, 0, 0, 0, 0, 1))).toBeNull();
+    expect(countRynthFrame(false, 0x91, f(1))).toEqual({ kind: 'keyPresses', n: 1 });
+    expect(countRynthFrame(false, 0x83, print('one\r\ntwo\n\nthree'))).toEqual({ kind: 'printLines', n: 3 });
+    expect(countRynthFrame(false, 0x92, f())).toBeNull();
+    expect(countRynthFrame(true, 0x0c, f(1, 0, 0, 0, 1, 0x1d, 0, 0, 0))).toEqual({ kind: 'busyAnswers', n: 1 });
+    expect(countRynthFrame(true, 0x0c, f(1, 0, 0, 0, 0, 0, 0, 0, 0))).toBeNull();
+    expect(countRynthFrame(true, 0x82, f(1))).toBeNull();
     expect(peakPerSecond([])).toBe(0);
     expect(peakPerSecond([{ t: 0, n: 2 }, { t: 999, n: 3 }, { t: 1000, n: 1 }, { t: 1999, n: 1 }])).toBe(5);
     expect(RYNTH_LIMITS).toEqual({ actions: 50, keyPresses: 20, printLines: 200 });

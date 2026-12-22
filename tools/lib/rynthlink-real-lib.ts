@@ -94,17 +94,42 @@ export const RYNTH_LIMITS = { actions: 50, keyPresses: 20, printLines: 200 };
 export type RynthCount = { kind: keyof typeof RYNTH_LIMITS | 'busyAnswers'; n: number };
 
 /**
+ * The frames in one direction of the link, which is a byte stream: a length (four bytes, little-endian, counting the type
+ * and the body), the type, the body. A message may hold several frames or part of one.
+ */
+export function createFrameSplitter(): (chunk: Uint8Array) => Array<{ type: number; body: Uint8Array }> {
+  let held: Uint8Array = new Uint8Array(0);
+  return (chunk) => {
+    const all = new Uint8Array(held.length + chunk.length);
+    all.set(held);
+    all.set(chunk, held.length);
+    const frames: Array<{ type: number; body: Uint8Array }> = [];
+    let at = 0;
+    while (all.length - at >= 4) {
+      const length = new DataView(all.buffer, at, 4).getUint32(0, true);
+      // A length of nothing cannot be read past: the client ends the link there, and no more of it is counted.
+      if (length === 0) { at = all.length; break; }
+      if (all.length - at - 4 < length) break;
+      frames.push({ type: all[at + 4], body: all.slice(at + 5, at + 4 + length) });
+      at += 4 + length;
+    }
+    held = all.slice(at);
+    return frames;
+  };
+}
+
+/**
  * What one frame counts towards a limit. `fromPage` is the client's side: its only count is an action it answered as
  * busy. A key frame presses its motion and may press the run modifier with it, so it counts as two presses at most.
  */
-export function countRynthFrame(fromPage: boolean, b: Uint8Array): RynthCount | null {
-  if (fromPage) return b[0] === 0x0c && b[5] === 1 ? { kind: 'busyAnswers', n: 1 } : null;
-  if (b[0] === 0x82 || b[0] === 0x84 || b[0] === 0xa0) return { kind: 'actions', n: 1 };
-  if (b[0] === 0x90) return b[5] ? { kind: 'keyPresses', n: 2 } : null;
-  if (b[0] === 0x91) return b[1] ? { kind: 'keyPresses', n: 1 } : null;
-  if (b[0] === 0x94) return { kind: 'keyPresses', n: 3 };
-  if (b[0] !== 0x83) return null;
-  const n = new TextDecoder().decode(b.subarray(5)).split(/\r\n|[\r\n\u2028\u2029]/).filter((line) => line.trim()).length;
+export function countRynthFrame(fromPage: boolean, type: number, body: Uint8Array): RynthCount | null {
+  if (fromPage) return type === 0x0c && body[4] === 1 ? { kind: 'busyAnswers', n: 1 } : null;
+  if (type === 0x82 || type === 0x84 || type === 0xa0) return { kind: 'actions', n: 1 };
+  if (type === 0x90) return body[4] ? { kind: 'keyPresses', n: 2 } : null;
+  if (type === 0x91) return body[0] ? { kind: 'keyPresses', n: 1 } : null;
+  if (type === 0x94) return { kind: 'keyPresses', n: 3 };
+  if (type !== 0x83) return null;
+  const n = new TextDecoder().decode(body.subarray(4)).split(/\r\n|[\r\n\u2028\u2029]/).filter((line) => line.trim()).length;
   return n ? { kind: 'printLines', n } : null;
 }
 

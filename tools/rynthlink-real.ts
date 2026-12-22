@@ -40,7 +40,7 @@ import {
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 
 const PORT = 9191;
@@ -124,13 +124,15 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
     .observe(document, { childList: true, subtree: true }); })()`;
 
 const rynthCounts: Array<{ t: number; kind: string; n: number }> = [];
+/** Every frame read from the link, counted or not: none at all means nothing was measured. */
+let rynthFramesSeen = 0;
 /** The highest rate of each limited thing since `from` (an index into the counts), beside the limits. */
-async function ratesSince(page: Page, from: number): Promise<Record<string, unknown>> {
+async function ratesSince(page: Page, from: number, framesFrom: number): Promise<Record<string, unknown>> {
   const of = (kind: string) => rynthCounts.slice(from).filter((c) => c.kind === kind);
   return {
     peakPerSecond: { actions: peakPerSecond(of('actions')), keyPressesAtMost: peakPerSecond(of('keyPresses')), printLines: peakPerSecond(of('printLines')) },
     limits: RYNTH_LIMITS, actionsAnsweredBusy: of('busyAnswers').length, printCutLines: await chatCount(page, 'Rynth printed more than is shown here'),
-    framesCounted: rynthCounts.length - from,
+    framesRead: rynthFramesSeen - framesFrom, measured: rynthFramesSeen > framesFrom,
   };
 }
 /** The client's own console lines about a Use: what it sent, what it kept back and why, and what the server answered. */
@@ -155,10 +157,14 @@ function listen(page: Page): void {
   page.on('pageerror', (e) => { pageErrors++; log(`page error: ${clean(e)}`); });
   page.on('websocket', (ws) => {
     if (ws.url().includes(`:${PORT}`)) {
-      // Counts only: no frame and no text is kept.
+      // Counts only: no frame and no text is kept. Each direction is its own stream, and each socket starts it afresh.
+      const streams = [createFrameSplitter(), createFrameSplitter()];
       const count = (fromPage: boolean, payload: string | Buffer): void => {
-        const c = countRynthFrame(fromPage, Buffer.from(payload));
-        if (c) rynthCounts.push({ t: Date.now(), ...c });
+        for (const frame of streams[fromPage ? 1 : 0](Buffer.from(payload))) {
+          rynthFramesSeen++;
+          const c = countRynthFrame(fromPage, frame.type, frame.body);
+          if (c) rynthCounts.push({ t: Date.now(), ...c });
+        }
       };
       ws.on('framereceived', (f) => count(false, f.payload));
       ws.on('framesent', (f) => count(true, f.payload));
@@ -709,6 +715,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
 
   await step(page, 'R4', 'RynthAi kills without player input', async () => {
     const countsFrom = rynthCounts.length;
+    const framesFrom = rynthFramesSeen;
     const name = 'RynthAi kills without player input';
     await goTo(page, FIELD);
     await ev(page, "window.acDebug.combatMode('peace')");
@@ -741,7 +748,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const own = [...foeCorpses].filter((c) => ownership.get(c)).length;
     const fought = hits - hitsFrom;
     record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, ownCorpses: own, attacks: fought + own, seconds }), {
-      rynthRates: await ratesSince(page, countsFrom),
+      rynthRates: await ratesSince(page, countsFrom, framesFrom),
       swingsWithoutError: fought,
       corpsesNamingThisCharacter: own,
       macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
@@ -792,6 +799,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
 
   await step(page, 'R7', 'a short route is walked to its end', async () => {
     const countsFrom = rynthCounts.length;
+    const framesFrom = rynthFramesSeen;
     const name = 'a short route is walked to its end';
     for (const g of await alive(page)) await deleteCreature(page, g);
     await goTo(page, FIELD);
@@ -824,7 +832,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const server = parseMyLoc(await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${linesBefore}).map((e) => e.textContent)`));
     const serverEndFromLastPointM = server ? round(metres(server, last), 1) : -1;
     record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after, endFromLastPointM, frameErrorM, serverEndFromLastPointM: server ? serverEndFromLastPointM : Infinity }), {
-      rynthRates: await ratesSince(page, countsFrom),
+      rynthRates: await ratesSince(page, countsFrom, framesFrom),
       serverEndFromLastPointM,
       macroStarted, routeLoaded, frameErrorM, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM, after,
     });
@@ -872,6 +880,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
 
   await step(page, 'R10', 'five minutes of fighting', async () => {
     const countsFrom = rynthCounts.length;
+    const framesFrom = rynthFramesSeen;
     const name = 'five minutes of fighting';
     const fps = (): Promise<number> => ev(page, `new Promise((done) => { let n = 0; const from = performance.now();
       const frame = () => { n++; const t = performance.now() - from; if (t < 5000) requestAnimationFrame(frame); else done(n / (t / 1000)); }; requestAnimationFrame(frame); })`);
@@ -925,7 +934,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: fights, linkOpen, lostLines }), {
-      rynthRates: await ratesSince(page, countsFrom),
+      rynthRates: await ratesSince(page, countsFrom, framesFrom),
       fightsPerMinute: round(fights / (seconds / 60), 1), swingsWithoutError: swings, lostLines,
       seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, unclaimedStanding, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
