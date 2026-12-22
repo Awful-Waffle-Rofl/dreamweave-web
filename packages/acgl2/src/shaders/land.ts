@@ -25,6 +25,41 @@ import {
   GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
+/**
+ * CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation: the alpha-map corner tables of the layer composite. Shared by the `land` fragment (here) and the passive grass's ground read
+ * (shaders/grassGround.ts), which evaluates the same overlay opacities, so the two cannot drift apart. Ends with a newline, like the lines it replaced.
+ */
+export const GLSL_LAND_ALPHA_CORNERS = `// CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
+const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
+const int SW_C[4] = int[4](0, 3, 2, 1);
+const int SE_C[4] = int[4](1, 0, 3, 2);
+const int NW_C[4] = int[4](3, 2, 1, 0);
+`;
+
+/**
+ * The cell-layer decode and the overlay alpha-map frame of the layer composite, shared by the `land` fragment and the passive grass's ground read (shaders/grassGround.ts): one GLSL source for "which overlays
+ * does this cell use, with which rotation and which alpha-map layer", so the grass cannot place blades by a different reading of the cell than the land draws. The packing is world-geom terrainLayers.ts
+ * `packCellLayers` (two RGBA32UI texels per cell, t0 and t1; header h = t0.x): header bits 5 roadFull, 6-8 overlay used, 9-10 road layer used, 12-17 overlay rotations (2 bits each), 18-21 road rotations;
+ * t0.y / t0.z the overlay texture layers (+1, 0 = none), t0.z high half the road texture layer, t0.w the base layer (low half) and the three overlay terrain types (high half, 5 bits each); t1.x, t1.y low
+ * half, the overlay alpha-map layers (+1), t1.y high half and t1.z low half the road alpha-map layers. Rotation `rot` of an alpha map: `landOverlayFrame` returns the map coordinate of the cell's SW corner
+ * and the map-space axes of east and north, so the coordinate of cell fraction ab is `psw + e * ab.x + n * ab.y`.
+ */
+export const GLSL_LAND_LAYER_DECODE = `bool landBlendUsed(uint h, int i) { return ((h >> uint(6 + i)) & 1u) == 1u; }
+int landBlendRot(uint h, int i) { return int((h >> uint(12 + 2 * i)) & 3u); }
+bool landRoadFull(uint h) { return ((h >> 5u) & 1u) == 1u; }
+bool landRoadUsed(uint h, int i) { return ((h >> uint(9 + i)) & 1u) == 1u; }
+int landRoadRot(uint h, int i) { return int((h >> uint(18 + 2 * i)) & 3u); }
+uint landBlendTex(uvec4 t0, int i) { return i == 0 ? (t0.y & 0xffffu) : i == 1 ? (t0.y >> 16) : (t0.z & 0xffffu); }
+uint landBlendAlpha(uvec4 t1, int i) { return i == 0 ? (t1.x & 0xffffu) : i == 1 ? (t1.x >> 16) : (t1.y & 0xffffu); }
+uint landRoadAlpha(uvec4 t1, int i) { return i == 0 ? (t1.y >> 16) : (t1.z & 0xffffu); }
+uint landBlendType(uvec4 t0, int i) { return (t0.w >> uint(16 + 5 * i)) & 31u; }
+void landOverlayFrame(int rot, out vec2 psw, out vec2 e, out vec2 n) {
+  psw = LAND_UV[SW_C[rot]];
+  e = LAND_UV[SE_C[rot]] - psw;
+  n = LAND_UV[NW_C[rot]] - psw;
+}
+`;
+
 export function landVertex(_p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
 layout(location = 0) in vec3 a_pos;
@@ -96,12 +131,7 @@ flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}
-// CLandBlockStruct::land_uvs and the SW/SE/NW corner tables of cellAlphaUVs, per rotation.
-const vec2 LAND_UV[4] = vec2[4](vec2(0.0, 1.0), vec2(1.0, 1.0), vec2(1.0, 0.0), vec2(0.0, 0.0));
-const int SW_C[4] = int[4](0, 3, 2, 1);
-const int SE_C[4] = int[4](1, 0, 3, 2);
-const int NW_C[4] = int[4](3, 2, 1, 0);
-
+${GLSL_LAND_ALPHA_CORNERS}${GLSL_LAND_LAYER_DECODE}
 // The sampler LOD bias (Frame.sunColor.w) on a textureGrad sample: scaling both gradients by 2^bias moves the LOD by bias. Retail sets it on all 16 sampler
 // stages (RenderDeviceD3D::BeginScene @ 0059fc80), the terrain's alpha-map stage included.
 float lodScale() { return exp2(u_sunColor.w); }
@@ -110,8 +140,8 @@ vec3 terrainTexel(uint layerPlus1, vec2 ab, vec2 gx, vec2 gy, float crop) {
 }
 // Opacity of an overlay: the alpha map's alpha channel inverted (TexMerge alpha 0 = overlay here).
 float overlayOpacity(uint layerPlus1, int rot, vec2 ab, vec2 dpx, vec2 dpy) {
-  vec2 psw = LAND_UV[SW_C[rot]], pse = LAND_UV[SE_C[rot]], pnw = LAND_UV[NW_C[rot]];
-  vec2 e = pse - psw, n = pnw - psw;
+  vec2 psw, e, n;
+  landOverlayFrame(rot, psw, e, n);
   vec2 uv = psw + e * ab.x + n * ab.y;
   vec2 gx = e * dpx.x + n * dpx.y;
   vec2 gy = e * dpy.x + n * dpy.y;
@@ -147,23 +177,23 @@ ${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLig
   uint h = t0.x;
 ${wPre}  uint baseL = t0.w & 0xffffu;
   vec3 c = baseL > 0u ? ${baseSample} : vec3(0.5);
-  uint bTex[3] = uint[3](t0.y & 0xffffu, t0.y >> 16, t0.z & 0xffffu);
-  uint bAlpha[3] = uint[3](t1.x & 0xffffu, t1.x >> 16, t1.y & 0xffffu);
+  uint bTex[3] = uint[3](landBlendTex(t0, 0), landBlendTex(t0, 1), landBlendTex(t0, 2));
+  uint bAlpha[3] = uint[3](landBlendAlpha(t1, 0), landBlendAlpha(t1, 1), landBlendAlpha(t1, 2));
   for (int i = 0; i < 3; i++) {
-    if (((h >> uint(6 + i)) & 1u) == 0u || bTex[i] == 0u || bAlpha[i] == 0u) continue;
-    int rot = int((h >> uint(12 + 2 * i)) & 3u);
+    if (!landBlendUsed(h, i) || bTex[i] == 0u || bAlpha[i] == 0u) continue;
+    int rot = landBlendRot(h, i);
     float a = overlayOpacity(bAlpha[i], rot, ab, dpx, dpy);
     c = mix(c, ${blendSample}, a);
 ${wBlend}  }
   uint roadL = t0.z >> 16;
   if (roadL > 0u) {
-    if (((h >> 5u) & 1u) == 1u) {
+    if (landRoadFull(h)) {
       c = terrainTexel(roadL, ab, gx, gy, crop);
 ${wRoadFull}    } else {
-      uint rAlpha[2] = uint[2](t1.y >> 16, t1.z & 0xffffu);
+      uint rAlpha[2] = uint[2](landRoadAlpha(t1, 0), landRoadAlpha(t1, 1));
       for (int i = 0; i < 2; i++) {
-        if (((h >> uint(9 + i)) & 1u) == 0u || rAlpha[i] == 0u) continue;
-        int rot = int((h >> uint(18 + 2 * i)) & 3u);
+        if (!landRoadUsed(h, i) || rAlpha[i] == 0u) continue;
+        int rot = landRoadRot(h, i);
         float a = overlayOpacity(rAlpha[i], rot, ab, dpx, dpy);
         c = mix(c, terrainTexel(roadL, ab, gx, gy, crop), a);
 ${wRoad}      }

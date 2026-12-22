@@ -76,8 +76,9 @@ describe('GrassHost gate', () => {
     h.endFrame();
     expect(h.input(true, 1)).toBeNull();
   });
-  it('the effect is in no preset', () => {
-    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).grass).toBe(false);
+  it('the effect is in the High preset only (owner ruling 2026-12-21)', () => {
+    for (const p of ['classic', 'low', 'medium'] as const) expect(presetEffects(p).grass).toBe(false);
+    expect(presetEffects('high').grass).toBe(true);
   });
 });
 

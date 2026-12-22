@@ -7,7 +7,7 @@
 export interface GrassRecord {
   /** The active preset is Medium or High (a Low or Classic frame never draws grass, whatever the knob says). */
   eligible: boolean;
-  /** The `grass` effect is in force this frame (an override: no preset has it yet). */
+  /** The `grass` effect is in force this frame (the High preset has it; an override or `?acgl2grass=1` asks for it elsewhere). */
   effect: boolean;
   /** The `shadows` effect is in force this frame (High): the grass then receives the sun shadow (GrassInput.receiveShadow) unless the `?acgl2grassshadow` knob says otherwise. */
   shadows: boolean;

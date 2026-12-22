@@ -25,10 +25,14 @@ import { retailDetailColor, type V4 } from '../../packages/acgl2/src/shaders/det
 import { cellDelayedObjectLight, cellShade, cellVertexLight, type MirrorLight, type Rgb } from '../../packages/acgl2/src/shaders/cellLightMirror.js';
 import { CellBakeCache, StaticLightPool } from '../../packages/acgl2/src/world/CellBake.js';
 import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
+import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
+import { buildTerrainGeometry, remapLayers } from '../../packages/acgl2/src/world/Terrain.js';
+import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
+import { retailBlockLod } from '../../packages/world-geom/src/LandblockMesh.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
 
@@ -621,6 +625,237 @@ function main(): unknown {
         results.push({ name: `grass shadow ${tag}: a blade under a caster is darker than the same blade unshadowed`, samples: [], ok: dark, note: `west blades mean ${west0.mean.toFixed(1)} -> ${westS.mean.toFixed(1)} (${westS.n} px)` });
       }
       plain.pass.dispose(); recv.pass.dispose(); plain.set.dispose(); recv.set.dispose();
+    }
+  }
+
+  // 8b3. Grass placement over the DRAWN ground, on the real GL (shaders/grassGround.ts): the grass programs read the land's own per-cell layer texture (RGBA32UI), alpha-map array and block-offset texture.
+  //      One block of flat land seen obliquely from the south: vertex columns 0..3 are Grassland, 4..8 BarrenRock, so cells 0..2 are grass, cells 4..7 are rock, and cell 3 (screen x 16..48 of 64) is a BLEND
+  //      cell (corners grass, rock, rock, grass) whose overlay is a rock layer laid over the grass base by the alpha map. The planner is the land's own (`buildTerrainGeometry` over a synthetic
+  //      TexMerge), the words are remapped to array layers as the World does, and the alpha map is made constant: opacity 1 (the cell is DRAWN as rock), 0 (drawn as grass), 0.5. The old placement
+  //      (the bilinear vertex densities: `grassBlockSlot` absent) grows blades across the whole blend cell whatever the alpha map says: the control that the scene can show the fault.
+  {
+    const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
+    const cam = [BX * 192 + 84, CAMY, BY * 192 + 96];
+    const type = (c: number): number => (c <= 3 ? 1 : 14);
+    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81);
+    for (let c = 0; c < 9; c++) for (let r = 0; r < 9; r++) terrain[c * 9 + r] = type(c) << 2;
+    const blockT: GrassBlockTerrain = { heights, terrain };
+    const idOfBlock = ((BX << 24) | (BY << 16) | 0xffff) >>> 0;
+    const texMerge = {
+      baseTexSize: 4,
+      terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05000001 } }, { terrainType: 14, terrainTex: { texGID: 0x05000002 } }],
+      cornerTerrainMaps: [{ tCode: 8, texGID: 0x05000010 }], sideTerrainMaps: [{ tCode: 9, texGID: 0x05000011 }], roadMaps: [],
+    } as never;
+    const built = buildTerrainGeometry({ landblockId: idOfBlock, heights, terrain }, retailBlockLod(0, 0), texMerge);
+    remapLayers(built.words, 64, new Map([[0x05000001, 1], [0x05000002, 2]]), new Map([[0x05000010, 1], [0x05000011, 2]]));
+    const blendCell = 3 * 8 + 4; // col 3, row 4: the cell under the camera
+    const header = built.words[blendCell * 8];
+    const hasOverlay = ((header >>> 6) & 7) !== 0;
+    const baseOf = (c: number): number => built.words[(c * 8 + 4) * 8] & 31;
+    results.push({ name: 'grass placement: control - the land\'s planner gives the blend cell a rock overlay over a grass base, and the plain cells their own type', samples: [], ok: hasOverlay && baseOf(3) === 1 && baseOf(1) === 1 && baseOf(5) === 14, note: `header 0x${header.toString(16)}, base types ${baseOf(1)} ${baseOf(3)} ${baseOf(5)}` });
+    // textures: the alpha-map array (2 layers of 4 x 4, alpha constant per frame), the cell-layer texture (slot 0), and the block-offset texture through the Frame update (side 8 in w)
+    const alphaTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTextureArray(4, alphaTex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 4, 4, 2);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const setAlpha = (alpha: number): void => { // the alpha channel the land reads as 1 - opacity
+      const img = new Uint8Array(4 * 4 * 2 * 4).fill(255);
+      for (let i = 0; i < 4 * 4 * 2; i++) img[i * 4 + 3] = alpha;
+      a.cache.unpackDefaults(); a.cache.bindTextureArray(4, alphaTex); gl.activeTexture(gl.TEXTURE0 + 4);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 4, 4, 2, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    };
+    const cellsTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTexture2D(5, cellsTex); gl.activeTexture(gl.TEXTURE0 + 5);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4); row.set(built.words);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, row);
+    e.err('grass placement: textures');
+    const withLand: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1, grassBlockSlot: (bx, by) => (bx === BX && by === BY ? 0 : -1) };
+    const oldWay: GrassTerrainSource = { grassTerrain: withLand.grassTerrain, grassBuildingCell: () => false, grassGeneration: () => 1 };
+    // 45 degrees from the south, orthographic: x east to screen x; screen y = SCALE * (z cos + y sin); depth k * (z sin - y cos) (a crossed card is vertical, so a straight-down view would not show it)
+    const C45 = Math.SQRT1_2, K = 1 / 40;
+    const VIEW = [SCALE, 0, 0, 0, 0, SCALE * C45, -K * C45, 0, 0, SCALE * C45, K * C45, 0, 0, 0, 0, 1];
+    const scene = { view: VIEW, proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    const regions = (b: Uint8Array): { west: number; blend: number; east: number } => {
+      const out = { west: 0, blend: 0, east: 0 };
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) { if (x < 16) out.west++; else if (x < 48) out.blend++; else out.east++; } }
+      return out;
+    };
+    for (const style of [0, 5]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
+      const progs = grassProgramsNeeded(input);
+      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
+      const fail = set.finish();
+      const tag = `style ${style} (${progs.join('+')})`;
+      results.push({ name: `grass placement ${tag}: the grass programs that read the land's textures link on this driver`, samples: [], ok: fail === null, note: fail ?? 'ok' });
+      if (fail !== null) { set.dispose(); continue; }
+      const draw = (src: GrassTerrainSource, alpha: number): { west: number; blend: number; east: number } => {
+        setAlpha(alpha);
+        const field = new GrassField();
+        const pass = new GrassPass({
+          gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
+          bindFrame: () => { a.ubos!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
+        });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState(); a.cache.resetFrame();
+        a.ubos!.update({ ...FRAME_DEFAULTS, ...scene } as never, [BX * 192, 0, BY * 192], 1, cam, [8]);
+        pass.stage(input, cam, src);
+        pass.draw(0);
+        e.err(`grass placement ${tag}: draw`);
+        const b = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        pass.dispose();
+        return regions(b);
+      };
+      const drawnRock = draw(withLand, 0);     // alpha 0 = opacity 1: the blend cell is DRAWN as rock
+      const drawnGrass = draw(withLand, 255);  // alpha 255 = opacity 0: the overlay is invisible, the blend cell is DRAWN as grass
+      const half = draw(withLand, 128);        // opacity about 0.5
+      const old = draw(oldWay, 0);             // no slot: the old bilinear vertex density, whatever the alpha map says
+      const note = `rock-drawn ${JSON.stringify(drawnRock)} grass-drawn ${JSON.stringify(drawnGrass)} half ${JSON.stringify(half)} old ${JSON.stringify(old)}`;
+      results.push({ name: `grass placement ${tag}: control - blades grow on the plain grass cells and the scene is not empty`, samples: [], ok: drawnRock.west > 40 && drawnGrass.west > 40, note });
+      results.push({ name: `grass placement ${tag}: no blade over the plain rock cells`, samples: [], ok: drawnRock.east === 0 && drawnGrass.east === 0, note });
+      results.push({ name: `grass placement ${tag}: no blade over a blend cell the land DRAWS as rock (alpha map opacity 1)`, samples: [], ok: drawnRock.blend === 0, note });
+      results.push({ name: `grass placement ${tag}: the same cell drawn as grass (opacity 0) grows blades, at least a third of the plain cells' density per pixel width`, samples: [], ok: drawnGrass.blend > (drawnGrass.west * 32) / 16 / 3, note });
+      results.push({ name: `grass placement ${tag}: a half-covered blend cell is thinned: between none and the drawn-as-grass count`, samples: [], ok: half.blend < drawnGrass.blend * 0.5 && half.blend >= 0, note });
+      results.push({ name: `grass placement ${tag}: positive control - the old placement (no slot) grows blades over the cell the land draws as rock`, samples: [], ok: old.blend > 20 && old.blend > drawnRock.blend, note });
+      set.dispose();
+    }
+  }
+
+  // 8b4. Grass placement against the land's OWN cell decode, a non-constant alpha map and every rotation (shaders/land.ts GLSL_LAND_LAYER_DECODE is shared by the land fragment and the grass).
+  //      One flat block of rock (plain cells: base type 14, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
+  //      blades over the whole cell), so only the words and the alpha map decide where blades grow: a rock base with a grass overlay in slot 0, 1 or 2 laid by a horizontal RAMP alpha map at rotations 0..3
+  //      (opacity 1 - u: grass on the side the rotation maps to low u), and a grass base with a road layer (slot 0) whose ramp leaves grass on the far side. The grass side is predicted on the CPU from the
+  //      same tables (landOverlayUvJs: LAND_UV / SW_C / SE_C / NW_C) and the ramp; the blades must be on that half and few on the opposite one. Control: the same cell with its rotation field changed by two
+  //      puts the blades on the OTHER half, so a wrong rotation, slot or table entry cannot pass.
+  {
+    const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
+    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(14 << 2);
+    const cells = [
+      { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0, axis: 0 },
+      { name: 'overlay slot 1 rot 1 (v ramp)', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1, axis: 1 },
+      { name: 'overlay slot 2 rot 2 (v ramp)', cx: 1, cy: 4, kind: 'overlay', slot: 2, rot: 2, axis: 1 },
+      { name: 'overlay slot 0 rot 3', cx: 4, cy: 4, kind: 'overlay', slot: 0, rot: 3, axis: 0 },
+      { name: 'road layer slot 0 rot 0', cx: 6, cy: 6, kind: 'road', slot: 0, rot: 0, axis: 0 },
+      { name: 'overlay slot 0 rot 1 (v ramp)', cx: 1, cy: 6, kind: 'overlay', slot: 0, rot: 1, axis: 1 },
+      { name: 'overlay slot 1 rot 3 (v ramp)', cx: 6, cy: 1, kind: 'overlay', slot: 1, rot: 3, axis: 1 },
+    ] as const;
+    for (const c of cells) { // three grass corners and one more (rock, or a second grass type for the road cell): not plain, and the old placement sees mostly grass
+      terrain[c.cx * 9 + c.cy] = 1 << 2; terrain[(c.cx + 1) * 9 + c.cy] = 1 << 2; terrain[c.cx * 9 + c.cy + 1] = 1 << 2;
+      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 14) << 2;
+    }
+    const blockT: GrassBlockTerrain = { heights, terrain };
+    const wordsFor = (flip: number): Uint32Array => {
+      const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4);
+      for (let i = 0; i < 64; i++) row[i * 8] = 14; // every cell: base type 14, nothing else
+      for (const c of cells) {
+        const o = (c.cx * 8 + c.cy) * 8;
+        const rot = (c.rot + flip) & 3;
+        if (c.kind === 'overlay') {
+          row[o] = 14 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
+          row[o + 1 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 2 << 16 : 2;   // overlay texture layer 2 (slot 0: t0.y low, 1: t0.y high, 2: t0.z low)
+          row[o + 3] = 1 | ((c.slot === 0 ? 1 : c.slot === 1 ? 1 << 5 : 1 << 10) << 16); // base layer 1; overlay terrain type 1 (grass) in the slot's 5 bits
+          row[o + 4 + (c.slot === 2 ? 1 : 0)] |= (c.axis + 1) << (c.slot === 1 ? 16 : 0);     // alpha-map layer + 1: layer 0 is the u ramp, layer 1 the v ramp: slot 0: t1.x low, 1: t1.x high, 2: t1.y low
+        } else {
+          row[o] = 1 | (1 << 9) | (rot << 18);       // grass base, road slot 0 used, its rotation
+          row[o + 2] = 3 << 16;                       // road texture layer 3 (t0.z high half)
+          row[o + 3] = 1;                             // base layer 1
+          row[o + 5] = (c.axis + 1) << 16;            // road alpha-map layer + 1 (t1.y high half): the ramp
+        }
+      }
+      return row;
+    };
+    const alphaTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTextureArray(4, alphaTex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, 16, 16, 2);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const ramp = (u: number): number => Math.round(255 * u);          // the alpha channel the land reads as 1 - opacity: alpha = u, so opacity = 1 - u
+    {
+      const img = new Uint8Array(16 * 16 * 2 * 4).fill(255);
+      for (let l = 0; l < 2; l++) for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) img[((l * 16 + y) * 16 + x) * 4 + 3] = ramp(((l === 0 ? x : y) + 0.5) / 16); // layer 0: alpha = u (varies with x), layer 1: alpha = v (varies with y)
+      a.cache.unpackDefaults(); a.cache.bindTextureArray(4, alphaTex); gl.activeTexture(gl.TEXTURE0 + 4);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 16, 16, 2, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    }
+    const cellsTex = gl.createTexture()!;
+    a.cache.unpackDefaults();
+    a.cache.bindTexture2D(5, cellsTex); gl.activeTexture(gl.TEXTURE0 + 5);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, CELL_TEXELS_PER_ROW, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    const upload = (flip: number): void => { a.cache.unpackDefaults(); a.cache.bindTexture2D(5, cellsTex); gl.activeTexture(gl.TEXTURE0 + 5); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, CELL_TEXELS_PER_ROW, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, wordsFor(flip)); };
+    e.err('grass placement ramp: textures');
+    const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1, grassBlockSlot: (bx, by) => (bx === BX && by === BY ? 0 : -1) };
+    const oldWay: GrassTerrainSource = { grassTerrain: src.grassTerrain, grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const C45 = Math.SQRT1_2, K = 1 / 40;
+    const VIEW = [SCALE, 0, 0, 0, 0, SCALE * C45, -K * C45, 0, 0, SCALE * C45, K * C45, 0, 0, 0, 0, 1];
+    const scene = { view: VIEW, proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    // The CPU opacity of the layer at a cell-fraction probe: the ramp's alpha at the rotated map coordinate (alpha = u), opacity = 1 - u; the grass COVER is the overlay's opacity (rock base, grass overlay)
+    // or one minus the road's opacity (grass base).
+    const coverAt = (kind: string, rot: number, axis: number, abx: number, aby: number): number => { const op = 1 - landOverlayUvJs(rot, abx, aby)[axis]!; return kind === 'road' ? 1 - op : op; };
+    const probes = { west: [0.25, 0.5], east: [0.75, 0.5], south: [0.5, 0.25], north: [0.5, 0.75] } as const;
+    type Half = keyof typeof probes;
+    const halfOf = (b: Uint8Array): Record<Half, number> => { // blade pixels per half of the centre cell (x 16..48, y about H / 2 +- 11), a 2 pixel band about each midline left out
+      const out: Record<Half, number> = { west: 0, east: 0, south: 0, north: 0 };
+      const cy = H / 2, hh = 11;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        if (b[i] + b[i + 1] + b[i + 2] === 0 || x < 16 || x >= 48 || y < cy - hh || y >= cy + hh) continue;
+        if (x < 30) out.west++; else if (x >= 34) out.east++;
+        if (y < cy - 2) out.south++; else if (y >= cy + 2) out.north++;
+      }
+      return out;
+    };
+    for (const style of [0, 5]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
+      const progs = grassProgramsNeeded(input);
+      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
+      const fail = set.finish();
+      const tag = `style ${style} (${progs.join('+')})`;
+      if (fail !== null) { results.push({ name: `grass placement ramp ${tag}: programs link`, samples: [], ok: false, note: fail }); set.dispose(); continue; }
+      const drawCell = (c: { cx: number; cy: number }, terr: GrassTerrainSource, flip: number): Record<Half, number> => {
+        upload(flip);
+        const cam = [BX * 192 + (c.cx + 0.5) * 24, CAMY, BY * 192 + (c.cy + 0.5) * 24];
+        const field = new GrassField();
+        const pass = new GrassPass({
+          gl, cache: a.cache, executor: inner.executor, field, program: (n = 'grass') => set.programs.get(n) ?? null,
+          bindFrame: () => { a.ubos!.bind(); a.cache.bindTextureArray(4, alphaTex); a.cache.bindTexture2D(5, cellsTex); },
+        });
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+        a.invalidateGlState(); a.cache.resetFrame();
+        a.ubos!.update({ ...FRAME_DEFAULTS, ...scene } as never, [BX * 192, 0, BY * 192], 1, cam, [8]);
+        pass.stage(input, cam, terr);
+        pass.draw(0);
+        e.err(`grass placement ramp ${tag}: draw`);
+        const b = new Uint8Array(W * H * 4);
+        gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+        pass.dispose();
+        return halfOf(b);
+      };
+      for (const c of cells) {
+        const cover = (Object.keys(probes) as Half[]).map((h) => [h, coverAt(c.kind, c.rot, c.axis, probes[h][0], probes[h][1])] as const);
+        const want = cover.reduce((p, q) => (q[1] > p[1] ? q : p))[0], far = cover.reduce((p, q) => (q[1] < p[1] ? q : p))[0];
+        const got = drawCell(c, src, 0);
+        const flipped = drawCell(c, src, 2); // the rotation field changed by two: the opposite half
+        const old = drawCell(c, oldWay, 0);
+        const note = `want ${want} (far ${far}) got ${JSON.stringify(got)} flipped ${JSON.stringify(flipped)} old ${JSON.stringify(old)}`;
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: blades on the half the CPU opacity says (${want}), few on the opposite (${far})`, samples: [], ok: got[want] > 40 && got[want] > 2 * got[far], note });
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: control - rotation field + 2 moves the blades to the ${far} half`, samples: [], ok: flipped[far] > 40 && flipped[far] > 2 * flipped[want], note });
+        results.push({ name: `grass placement ramp ${tag} ${c.name}: positive control - the old placement grows blades on both halves`, samples: [], ok: old[want] > 25 && old[far] > 25, note });
+      }
+      set.dispose();
     }
   }
 

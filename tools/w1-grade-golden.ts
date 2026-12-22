@@ -19,14 +19,16 @@ const PARAMS = { multiDraw: false } as never;
 
 export interface GradeGolden { programs: Record<string, { v: string; f: string; tf?: string }>; stage: string; core: string }
 
-export function goldenHashes(): GradeGolden {
+/** `fragmentOf` lets a caller hash a program's fragment after undoing a named, intentional edit (a test's pre-edit helper); default: the fragment as built. */
+export function goldenHashes(fragmentOf: (name: string, fragment: string) => string = (_n, f) => f): GradeGolden {
   const all = [
     ...programSources(PARAMS), ...multiProgramSources(PARAMS), ...fadeProgramSources(PARAMS, true, true),
     ...swayProgramSources(PARAMS, { single: true, multi: true, fadeSingle: true, fadeMulti: true }), ...waterProgramSources(PARAMS), ...waterLevel2ProgramSources(PARAMS),
   ];
   const programs: GradeGolden['programs'] = {};
   for (const s of all) {
-    programs[s.name] = { v: sha(s.vertex), f: sha(s.fragment), ...(hasGradeTwin(s.name) ? { tf: sha(gradeTwinFragment(s.fragment)) } : {}) };
+    const frag = fragmentOf(s.name, s.fragment);
+    programs[s.name] = { v: sha(s.vertex), f: sha(frag), ...(hasGradeTwin(s.name) ? { tf: sha(gradeTwinFragment(frag)) } : {}) };
   }
   return { programs, stage: sha(GRADE_FRAGMENT), core: sha(GLSL_GRADE_CORE) };
 }

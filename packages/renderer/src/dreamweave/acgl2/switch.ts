@@ -198,6 +198,11 @@ export interface Acgl2Knobs {
    * `__ac.acgl2.knobs.grassShadow` per arm. Only matters while grass is on.
    */
   grassShadow: boolean | null;
+  /**
+   * `false` places the passive grass as it was before it followed the drawn ground (the bilinear mix of the corner densities; acgl2 grass/contract.ts `GrassInput.ground`). A runtime knob only, set by the live
+   * tools (`__ac.acgl2.knobs.grassGround`; the cost A/B's old arm); absent or anything else is the shipped placement. Read every frame. Only matters while grass is on.
+   */
+  grassGround?: boolean | null;
 }
 
 /**

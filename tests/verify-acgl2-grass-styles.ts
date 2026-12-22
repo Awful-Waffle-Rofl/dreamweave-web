@@ -169,7 +169,7 @@ describe('GrassPass with a style: what the GL receives', () => {
   it('no style and style 0 draw the same: one strip of 7 vertices over the whole lattice with the `grass` program and NO styled uniform', () => {
     for (const style of [undefined, 0]) {
       const { p, log, asked, applied, STRIP } = rigPass();
-      const lat = latOf(6, 50);
+      const lat = latOf(GRASS_DEFAULTS.density, 50);
       expect(p.stage(inputOf(style), [10, 5, 20], src)).toBe(lat.side * lat.side);
       expect(p.draw()).toBe(1);
       expect(draws(log)).toEqual([[STRIP, 0, 7, lat.side * lat.side]]);

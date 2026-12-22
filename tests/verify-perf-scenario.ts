@@ -57,8 +57,8 @@ const FOREST = ['forest-34da-e', 'forest-34da-n', 'forest-34da-w'];
 const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
 /** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
 const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
-/** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road) and one flat open field on 0xA6B3; tests/verify-grass-scenes.ts pins them. */
-const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
+/** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road), one flat open field on 0xA6B3 and the placement investigation poses (rock, portal platforms, Eastham west lawn, the owner's saved and exact spots); tests/verify-grass-scenes.ts pins them. */
+const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat', 'grass-holtburg-rock', 'grass-holtburg-portal-net', 'grass-holtburg-portal-spire', 'grass-eastham-west', 'grass-holtburg-saved', 'grass-holtburg-owner', 'grass-holtburg-owner-n'];
 /** The Holtburg census spot turned to face closed doors (W3, 2026-12-19): the A/B of doorway.doorclose.off needs closed doors in view (eastham-square has none that shut anything). */
 const DOOR_CLOSE = ['a9b4-census-doorsview'];
 /** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */

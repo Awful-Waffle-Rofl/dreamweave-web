@@ -15,7 +15,14 @@
       "grass-holtburg-field",
       "grass-holtburg-edge",
       "grass-holtburg-road",
-      "grass-open-flat"
+      "grass-open-flat",
+      "grass-holtburg-rock",
+      "grass-holtburg-portal-net",
+      "grass-holtburg-portal-spire",
+      "grass-eastham-west",
+      "grass-holtburg-saved",
+      "grass-holtburg-owner",
+      "grass-holtburg-owner-n"
     ],
     "grass-shadow": [
       "grass-eastham-shade"

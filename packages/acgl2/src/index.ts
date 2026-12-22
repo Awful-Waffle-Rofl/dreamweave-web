@@ -1959,8 +1959,20 @@ export class Acgl2 {
     return new GrassPass({
       gl: this.gl, cache: this.cache, executor: this.executor, field,
       program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
-      bindFrame: () => { this.ubos?.bind(); },
+      bindFrame: () => { this.ubos?.bind(); this.bindGroundTextures(); },
     });
+  }
+
+  /**
+   * The textures the grass programs read the drawn ground from (shaders/grassGround.ts): the land's alpha-map array and per-cell layer texture, on the units the `land` program uses. They are bound
+   * since the world list ran; this binds them again through the state cache (a no-op when nothing moved them) so the grass never depends on what drew in between. The block-offset texture
+   * (TEX_UNIT_BLOCKS) is `ubos.bind()`'s. Allocates nothing.
+   */
+  private bindGroundTextures(): void {
+    const w = this.world, arrays = this.terrainArrays;
+    if (!w || !w.cellTex || !arrays) return;
+    this.cache.bindTextureArray(TEX_UNIT_ALPHA, arrays.alpha.texture(0));
+    this.cache.bindTexture2D(TEX_UNIT_CELLS, w.cellTex.texture);
   }
 
   /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */
