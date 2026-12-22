@@ -36,12 +36,19 @@ export const autoPressed = (page: Page): Promise<string | null> => ev(page, "(()
 export const zone = (page: Page): Promise<string | null> => ev(page, 'window.__ac.autoPlayZone ? String(window.__ac.autoPlayZone()) : null');
 export const autoRunHook = (page: Page, on: boolean): Promise<unknown> => ev(page, `window.__ac.autoPlayRun ? window.__ac.autoPlayRun(${on}, false) : 'no hook'`);
 
-/** The Connect Rynth row, with the Options panel's Config page opened if need be. */
+/** The Connect Rynth row that is on screen, with the Options panel's Config page opened if need be. */
 export async function settingsRow(page: Page) {
-  const row = page.locator('.dw-rynth-wrap').last();
-  if (!(await row.isVisible())) await ev(page, "window.__ac.gameUI.toggleOptionsPage('config')");
-  await sleep(page, 1000);
+  // Only a row that shows: an earlier build of the panel can leave a hidden one behind, which no longer updates.
+  const row = page.locator('.dw-rynth-wrap:visible').last();
+  for (let attempt = 0; attempt < 3 && !(await row.count()); attempt++) {
+    await ev(page, "window.__ac.gameUI.toggleOptionsPage('config')");
+    await sleep(page, 1500);
+  }
+  if (!(await row.count())) {
+    const state = await ev<string>(page, "JSON.stringify({ optionsPage: window.__ac.gameUI.optionsPanelPage, rows: document.querySelectorAll('.dw-rynth-wrap').length, setting: localStorage.getItem('dw.rynthLink') })");
+    throw new Error(`no Connect Rynth row on screen: ${state}`);
+  }
   await row.scrollIntoViewIfNeeded({ timeout: 5000 });
   return row;
 }
-export const rowStatus = (page: Page): Promise<string> => page.locator('.dw-rynth-status').last().textContent().then((t) => t ?? '');
+export const rowStatus = (page: Page): Promise<string> => page.locator('.dw-rynth-status:visible').last().textContent({ timeout: 5000 }).then((t) => t ?? '');
