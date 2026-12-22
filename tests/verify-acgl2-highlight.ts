@@ -17,7 +17,7 @@ import { GLSL_HIGHLIGHT_BLOCK } from '../packages/acgl2/src/shaders/common.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
-import { addChain, addMesh, makeRec, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, frame, makeRec, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 import { CONTROL_MIN_BYTES_PER_FRAME, allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const PARAMS = { partsPerRow: 64, surfacesPerRow: 64 };
@@ -253,15 +253,88 @@ describe('Acgl2.setHighlight on a real world: rows through DynamicParts.rowsOf, 
     const steady = allocPerFrame(() => { ubo.refresh(dyn); }, { frames: 1000 });
     expect(steady.bytesPerFrame, `refresh ${describeAlloc(steady)}`).toBeLessThan(5);
   });
-  it('the block is bound to its binding point when the core is built, before any frame: a viewport pass that draws first must find a buffer (the real-GL smoke caught INVALID_OPERATION without it)', () => {
+  const TARGET = { framebuffer: null, width: 640, height: 480 };
+  /** A full world frame (the host's order): forget our GL shadow, beginFrame, drawOpaque, drawAlpha. This is the `runWorldList` path; `drawFrame` above is `drawList`. */
+  const drawWorld = (r: Rig, invalidate = true): void => { if (invalidate) r.a.invalidateGlState(); r.a.beginFrame(frame([0, 0, 0])); r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET); };
+  const idx4 = (r: Rig): Array<{ args: unknown[] }> => r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[1] === units.UBO_BINDING_HIGHLIGHT);
+
+  it('the block is bound when the core is built (a viewport pass that draws first must find a buffer: the real-GL smoke caught INVALID_OPERATION without it) and by each world draw only after invalidateGlState', () => {
     const r = rig();
-    const binds = r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[1] === units.UBO_BINDING_HIGHLIGHT);
-    expect(binds.length).toBe(1);
-    expect(binds[0].args[2], 'a real buffer').toBeTruthy();
-    // and a frame adds no bind call of its own (the draw census counts per-frame GL calls)
-    const before = r.fake.log.length;
+    expect(idx4(r).length, 'the constructor\'s bind').toBe(1);
+    const buf = idx4(r)[0].args[2];
+    expect(buf, 'a real buffer').toBeTruthy();
+    drawWorld(r, false);
+    const afterFirst = idx4(r).length;
+    drawWorld(r, false); drawWorld(r, false);
+    expect(idx4(r).length, 'frames the cache already knows bind nothing').toBe(afterFirst);
+    drawWorld(r, true); // the host forgets our shadow before its passes
+    expect(idx4(r).length, 'one bind after an invalidate').toBe(afterFirst + 1);
+    expect(idx4(r).at(-1)!.args[2], 'the highlight buffer').toBe(buf);
     r.a.setHighlight(Int32Array.of(-1), 1, 1, 1, 1, 1, 1, 0);
-    expect(r.fake.log.slice(before).filter((c) => c.name === 'bindBufferBase')).toEqual([]);
+    expect(idx4(r).length, 'setHighlight itself binds nothing').toBe(afterFirst + 1);
+  });
+  it('foreign GL clobbers binding 4, the host invalidates, the next draw puts the highlight buffer back: through drawList AND through the world frame', () => {
+    for (const via of ['drawList', 'world'] as const) {
+      const r = rig();
+      const buf = idx4(r)[0].args[2];
+      r.fake.gl.bindBufferBase(r.fake.gl.UNIFORM_BUFFER, units.UBO_BINDING_HIGHLIGHT, null); // another library's pass
+      const clobbered = idx4(r).length;
+      r.a.invalidateGlState();
+      if (via === 'drawList') drawFrame(r); else drawWorld(r, false);
+      expect(idx4(r).length, via).toBeGreaterThan(clobbered);
+      expect(idx4(r).at(-1)!.args[2], `${via}: binding 4 is the highlight buffer again`).toBe(buf);
+    }
+  });
+  it('a context loss and restore keeps the held request: the new buffer is refilled at the first draw with the same 64 bytes, without another setHighlight call', () => {
+    const w = world([3, 2]);
+    const hs = Int32Array.of(w.handles[1], w.handles[0]);
+    w.r.a.setHighlight(hs, 2, 1, 1, 0.5, 0.25, 0.75, 2);
+    const first = subDataCalls(w.r).at(-1)!.ints.slice();
+    expect([...first.subarray(0, 4)]).toEqual([3, 5, 0, 3]);
+    const heldBefore = w.r.a.highlight;
+    w.r.a.restoreContext();
+    expect(w.r.a.finishPrograms()).toBeNull();
+    expect(w.r.a.highlight, 'a new UBO on the new context').not.toBe(heldBefore);
+    const uploadsBefore = subDataCalls(w.r).length;
+    expect(uploadsBefore, 'nothing is uploaded until a draw').toBe(1);
+    hs.fill(-1); // the host\'s scratch is long gone
+    drawWorld(w.r);
+    const calls = subDataCalls(w.r);
+    expect(calls.length, 'one upload at the first draw').toBe(2);
+    expect([...calls[1].ints]).toEqual([...first]);
+    drawWorld(w.r);
+    expect(subDataCalls(w.r).length, 'and none after').toBe(2);
+  });
+  it('the world frame (runWorldList, the main path) re-resolves too: setHighlight, removeObject, a full frame, and the range is gone with no new call', () => {
+    const w = world([3, 2]);
+    w.r.a.setHighlight(Int32Array.of(w.handles[0], w.handles[1]), 2, 1, 1, 1, 0, 1, 0);
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 4)]).toEqual([0, 3, 3, 5]);
+    drawWorld(w.r);
+    expect(w.r.a.highlight!.uploads, 'a steady frame uploads nothing').toBe(1);
+    expect(w.r.w.dyn!.removeObject(w.handles[0])).toBe(true);
+    drawWorld(w.r);
+    expect(w.r.a.highlight!.uploads).toBe(2);
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 4)]).toEqual([3, 5, 0, 0]);
+  });
+  it('nothing hovered and the zero block sent: a frame does not even resolve (no rowsOf, no pack); with a live request it does (control)', () => {
+    const fake = createFakeGl();
+    const ubo = new HighlightUbo(fake.gl, new GlStateCache(fake.gl));
+    let asked = 0;
+    const dyn: HighlightRows = { rowsOf(h, out) { asked++; out.first = h; out.count = 1; return true; } };
+    for (let i = 0; i < 50; i++) ubo.refresh(dyn); // never set: n = 0
+    expect(asked, 'never set').toBe(0);
+    ubo.set(dyn, Int32Array.of(5), 0, 1, 1, 1, 1, 1, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'n = 0').toBe(0);
+    ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'style 0').toBe(0);
+    ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 0, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'strength 0').toBe(0);
+    expect(ubo.uploads).toBe(0);
+    ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 1, 0); expect(asked, 'control: a live request resolves').toBe(1);
+    expect(ubo.uploads).toBe(1);
+    ubo.refresh(dyn); expect(asked, 'and keeps resolving every frame while hovered').toBe(2);
+    ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); // unhover: the zero block goes out once
+    expect(ubo.uploads).toBe(2);
+    const seen = asked; for (let i = 0; i < 50; i++) ubo.refresh(dyn);
+    expect(asked, 'after the zero block is sent the early-out holds').toBe(seen);
+    expect(ubo.uploads).toBe(2);
   });
   it('the Highlight block is asked for by name when the programs link, and the Frame block is too (control: the lookup path ran)', () => {
     const r = rig();

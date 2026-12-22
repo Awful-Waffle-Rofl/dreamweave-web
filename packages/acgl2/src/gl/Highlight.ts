@@ -71,6 +71,8 @@ export class HighlightUbo {
   private readonly block = new HighlightBlock();
   /** The words last sent (all zero at creation: the buffer is created zero-filled). */
   private readonly sent = new Int32Array(HIGHLIGHT_BYTES / 4);
+  /** `sent` is all zero (the creation state, and after the zero block has been uploaded): with an off request nothing needs packing or comparing. */
+  private sentZero = true;
   /** `bufferSubData` calls made: 0 while nothing has ever been highlighted (tests). */
   uploads = 0;
 
@@ -78,8 +80,8 @@ export class HighlightUbo {
     this.buffer = gl.createBuffer()!;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.buffer);
     gl.bufferData(gl.COPY_WRITE_BUFFER, HIGHLIGHT_BYTES, gl.DYNAMIC_DRAW); // zero-filled: style 0, no ranges
-    // Bound ONCE, here, and not per frame like the Lights block: a program that declares `Highlight` draws with INVALID_OPERATION when nothing is bound at the binding, and the first pass to draw may be a
-    // viewport (world/Viewports.ts), which runs before any world frame. The binding persists in the context (no other code uses UBO_BINDING_HIGHLIGHT), so a frame needs no per-frame bind call (the draw census stays put).
+    // Bound here AND by every world draw (`bind`, through the state cache, so a frame costs a call only after `invalidateGlState`): a program that declares `Highlight` draws with INVALID_OPERATION when nothing
+    // is bound at the binding, and the first pass to draw may be a viewport (world/Viewports.ts), which runs before any world frame, so the constructor's bind is what that pass finds.
     cache.bindBufferBase(UBO_BINDING_HIGHLIGHT, this.buffer);
     cache.note(3);
   }
@@ -100,10 +102,21 @@ export class HighlightUbo {
   }
 
   /**
+   * Carry the held request over from the UBO a context loss replaced (the host sends only on a CHANGE and keeps its state across a restore, so the new buffer must be refilled from here): copies the
+   * handles, count and look; the next `refresh` (the first draw) uploads them.
+   */
+  adoptRequest(from: HighlightUbo): void {
+    this.handles.set(from.handles);
+    this.n = from.n; this.style = from.style; this.r = from.r; this.g = from.g; this.b = from.b; this.strength = from.strength; this.pulseHz = from.pulseHz;
+  }
+
+  /**
    * Re-resolve the held handles to row ranges (at most four `rowsOf` calls; a handle whose object is gone drops out, one whose rows moved follows them) and upload when the packed bytes
    * differ from the last upload. Called every frame by the draw paths: a steady hover and nothing hovered make no GL call. Allocates nothing. Returns true when it uploaded.
    */
   refresh(dyn: HighlightRows): boolean {
+    // Nothing hovered (no handle, style 0 or NaN, no strength) packs to the zero block: when that is what the buffer holds there is nothing to resolve, pack or compare.
+    if (this.sentZero && (!(this.n > 0) || this.style === 0 || this.style !== this.style || !(this.strength > 0))) return false;
     const blk = this.block;
     blk.pack(dyn, this.handles, this.n, this.style, this.r, this.g, this.b, this.strength, this.pulseHz);
     const a = blk.ints, s = this.sent;
@@ -114,6 +127,9 @@ export class HighlightUbo {
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.buffer);
     gl.bufferSubData(gl.COPY_WRITE_BUFFER, 0, blk.ints);
     s.set(a);
+    let zero = true;
+    for (let i = 0; i < 16; i++) if (a[i] !== 0) { zero = false; break; }
+    this.sentZero = zero;
     this.uploads++;
     this.cache.note(2);
     return true;

@@ -1184,6 +1184,7 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
     this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const tex = this.textures;
     if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
@@ -2332,6 +2333,7 @@ export class Acgl2 {
     if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
     this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
@@ -2683,7 +2685,9 @@ export class Acgl2 {
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
-    mutable.highlight = new HighlightUbo(gl, this.cache); // a new zero-filled buffer (off): the host's next `setHighlight` call sees it differ from what it holds and writes the look back
+    const heldHighlight = this.highlight;
+    mutable.highlight = new HighlightUbo(gl, this.cache); // a new zero-filled buffer (off) ...
+    if (heldHighlight) mutable.highlight.adoptRequest(heldHighlight); // ... refilled from the request the old one held at the first draw: the host sends only on a change and keeps its state across a restore, so it will not send it again
     this.lights!.update(this.lightTable); // the CPU table survives the loss: put the last frame's lights back (an empty table uploads count 0)
     this.textures.contextLost();
     this.parts.tex.contextLost();
