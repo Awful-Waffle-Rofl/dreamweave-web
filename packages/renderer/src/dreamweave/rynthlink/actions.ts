@@ -208,6 +208,8 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
       case GameActionType.QueryHealth:
         r.u32();
         return raw(type, payload);
+      case GameActionType.TeleToLifestone: // no body: the client's own @lifestone sends it bare
+        return raw(type, payload);
       case GameActionType.PutItemInContainer: {
         const item = r.u32(), containerId = r.u32(), slot = r.i32();
         return placement(item, [item, containerId], { kind: 'put', containerId, placement: slot });
