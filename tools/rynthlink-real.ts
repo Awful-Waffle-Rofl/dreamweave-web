@@ -506,6 +506,12 @@ async function logOut(page: Page): Promise<void> {
   await ev(page, 'window.__ac.gameUI.callbacks.onLogout()');
   if (!(await waitForCharSelect(page, { timeoutMs: 60_000, reloadEveryMs: 0, pollMs: 500 }))) throw new Error('character select did not come back');
 }
+/** Rendered lines of the current chat log holding the connected line, and how many of them are in view. */
+const connectedShown = (page: Page): Promise<{ inLog: number; inView: number }> => ev(page, `(() => { const log = document.getElementById('chat-messages'); const box = log.getBoundingClientRect();
+  const found = [...log.children].filter((e) => e.getClientRects().length && e.textContent.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))}));
+  return { inLog: found.length, inView: found.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; }).length }; })()`);
+/** The connected line as it stood right after the last entry, before anything was typed. */
+let shownAtEntry: { inLog: number; inView: number } | null = null;
 /** Back to character select, where the connector links; then in again. Returns the sockets open before entering. */
 async function relink(page: Page): Promise<number> {
   if (aborted) throw new Error(`not relinking: ${aborted}`);
@@ -514,6 +520,7 @@ async function relink(page: Page): Promise<number> {
   const open = await openSockets(page);
   await enterAgain(page);
   await sleep(page, 2000);
+  shownAtEntry = await connectedShown(page);
   return open;
 }
 const rowNow = async (page: Page): Promise<string> => {
@@ -581,24 +588,20 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   try {
     await noManaStones(page);
     const before = { openSockets: await openSockets(page), row: await rowNow(page) };
-    /** Rendered lines of the current chat log holding the connected line, and how many of them are in view. */
-    const connectedShown = (): Promise<{ inLog: number; inView: number }> => ev(page, `(() => { const log = document.getElementById('chat-messages'); const box = log.getBoundingClientRect();
-      const found = [...log.children].filter((e) => e.getClientRects().length && e.textContent.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))}));
-      return { inLog: found.length, inView: found.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; }).length }; })()`);
-    const connectedBefore = (await connectedShown()).inLog;
+    const connectedBefore = (await connectedShown(page)).inLog;
     const added = (): Promise<Array<Record<string, unknown>>> => ev(page, `window.__rlChat.filter((c) => c.text.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).map((c) => ({
       atMs: c.at, linesInLogThen: c.linesThen, inWorldThen: c.inWorld, lineStillInItsLog: c.node.parentNode === c.log, logStillOnPage: c.log.isConnected,
       logIsTheChat: c.log === document.getElementById('chat-messages'), linesInChatNow: document.getElementById('chat-messages')?.children.length ?? 0, nowMs: Math.round(performance.now()) }))`);
     const addedBefore = (await added()).length;
     const up = await startAndLink();
     if (!up.ok) throw new Error(`Rynth did not start: ${up.reason}`);
-    const shown = await connectedShown();
+    const shown = await connectedShown(page);
     const connectedLines = shown.inLog - connectedBefore;
     const connectedAdded = (await added()).slice(addedBefore);
     const row = await rowNow(page);
     const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
     record('R1', 'the page links itself to the real Rynth', verdict, {
-      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesInViewNow: shown.inView, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
+      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesInViewNow: shown.inView, connectedAtEntry: shownAtEntry, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
     });
     record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
       optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName, manaTappingOff: up.manaTappingOff, packWeaponsListed: up.itemsListed,
@@ -893,7 +896,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const attackingOutside = before.hits > 0;
     // The dummies stay, so that there is something to swing at as the character goes in. The gem is refused in the middle
     // of a swing, so it is used just after one ends, again and again.
-    const refusals = (): Promise<number> => ev(page, `[...document.querySelectorAll('#chat-messages > *')].filter((e) => e.textContent.includes('while attacking')).length`);
+    const refusals = (): Promise<number> => ev(page, `[...document.querySelectorAll('#chat-messages > *')].filter((e) => /too busy|while attacking/.test(e.textContent)).length`);
     const refusedFrom = await refusals();
     let entered = false;
     let uses = 0;
