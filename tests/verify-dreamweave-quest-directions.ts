@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { landblockX, landblockY } from '@ac/shared';
-import { NavStore } from './helpers/navMessageStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import { type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { NavClearReason, NavStepFlag, parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';

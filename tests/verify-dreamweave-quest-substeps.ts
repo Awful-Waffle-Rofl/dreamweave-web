@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { qpDeps } from './_harness/questsPins.js';
-import { NavStore } from './helpers/navMessageStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import { type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import { parseNavRoute, type NavRouteMsg } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
