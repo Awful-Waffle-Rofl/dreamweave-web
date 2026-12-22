@@ -116,10 +116,11 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
 **Exit codes:** 0 at least one guide held and none failed | 1 a guide failed | 2 usage, setup, sha mismatch or an aborted batch | 3 wrong build | 4 guides were selected and none held (all skipped: nothing was verified; `summary.md` opens with a warning) | 10 preflight skip.
 
 - **Travel and pickups** (`--travel`, `--pickups`; both default off, so a plain run is exactly the Phase 1 run). `--travel`: every in-step `goto npc|step|set|loc|item`
-  becomes `/test navto <same args>` plus the agent following the route the server planned (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
+  becomes `/test navto <same args>` plus the agent asking for a route and walking it (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
   `packages/renderer/src/dreamweave/autoplay/travelController.ts` driven through the agent runtime). `timeoutMs` (the plan's travel action, 600 s) is the trip's CEILING, not its length: the follower
   cuts a step that makes no progress for 90 s (a step done, a replan, or a monotone move toward the goal, away from where the step began, or a teleport) and lets a trip that keeps progressing run to
-  the ceiling. A trip longer than the daemon's 240 s reply is JOINED: `ac_travel` follows a "still in progress" answer with `travel` + `join: true` until the outcome (or the ceiling + 30 s). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
+  the ceiling. The server answers a route request once and judges nothing: the client advances a step when a teleport lands where planned, asks again when the trip goes wrong (the follower waits for the new route), and arrives
+  when its own last walk reaches the target on the target's floor. A trip longer than the daemon's 240 s reply is JOINED: `ac_travel` follows a "still in progress" answer with `travel` + `join: true` until the outcome (or the ceiling + 30 s). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
   hasItem leaf with a known ground source is `locate item <wcid>`, then (a generator or linked item that is not on the ground) `regen item <wcid>` ONCE and a second walk to it, then
   the existing `ac_pick_up`; a stamp leaf also checks that its stamp appeared in the step's stamp diff (the server stamps only generator-spawned items). An `ifMissing` pickup is skipped,
   walk and all, when `assert item <wcid> >=1` already passes. **Every failure runs the action's fallback (the exact Phase 1 action) and the step is `wired`, never `pass`**: a navto ERR

@@ -8,6 +8,7 @@
  *    answer it is waiting for. A parse error keeps the state and is logged once per session. 'disconnected' ends the session.
  *  - startNav sends the request the watch asks for (false for a bad indicator, a repeat press while the same one is awaited, or a
  *    failed send). stopNav is local: nothing goes out.
+ *  - An Auto Play trip (startNav `autoPlay`, or takeOver) ends by its own walk: walkArrived and portalRefused are the follower's words.
  *  - landing / pinsChanged / trackerChanged: what the watch judges the trip by (wireNav.ts connects them).
  *  - While a trip is held the feed looks every POLL_MS at where the player is (`sample`) and at the watch's next deadline.
  *    A look that changes nothing allocates and publishes nothing.
@@ -92,13 +93,13 @@ export class NavFeed {
     return true;
   }
 
-  /** Whether a Start went out. */
-  startNav(indicator: number, from = 'unknown'): boolean {
+  /** Whether a Start went out. `autoPlay`: a follower walks this trip and says when it has arrived. */
+  startNav(indicator: number, from = 'unknown', autoPlay = false): boolean {
     if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
     const pin = this.deps.pinFor?.(indicator);
-    // autoPlay false for every trip for now: the follower still ends an agent trip on Cleared(Arrived), so the on-foot rule stays on.
-    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay: false, ...(pin !== undefined ? { pin } : {}), now: this.now() });
-    if (!r.send) { this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
+    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay, ...(pin !== undefined ? { pin } : {}), now: this.now() });
+    // A repeat press sends nothing, but the trip it joins takes the caller's way of arriving.
+    if (!r.send) { this.commit(r); this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
     const sent = this.sendRequest(r.send);
     this.report({ op: 'start', from, indicator, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
     // Nothing went out: nothing is kept.
@@ -112,6 +113,21 @@ export class NavFeed {
     this.report({ op: 'stop', from, indicator: null, sent: false, why: 'local' });
     this.dispatch({ type: 'stop', now: this.now() });
     return true;
+  }
+
+  /** The held route is a follower's from now on: it arrives by the follower's walk, not by where the player stands. */
+  takeOver(): void {
+    if (this.watch.trip) this.dispatch({ type: 'autoPlay', on: true, now: this.now() });
+  }
+
+  /** The follower's final walk succeeded. */
+  walkArrived(): void {
+    this.dispatch({ type: 'walkArrived', now: this.now() });
+  }
+
+  /** The follower's portal would not take. True: a new route was already asked for because of it, so the step has failed. */
+  portalRefused(): boolean {
+    return this.dispatch({ type: 'portalRefused', now: this.now() }).stepFailed;
   }
 
   /** The server's teleport message: its own full cell id and landblock-local point. */
@@ -192,7 +208,7 @@ export class NavFeed {
     if (at !== null && this.now() >= at) this.dispatch({ type: 'tick', now: this.now() });
   };
 
-  private dispatch(input: WatchInput): void {
+  private dispatch(input: WatchInput): WatchResult {
     const trip = this.watch.trip;
     const r = watchStep(this.watch, input);
     if (r.send) {
@@ -202,6 +218,7 @@ export class NavFeed {
     this.commit(r);
     // A vanished player pin takes its panel row with it, so the note has nowhere to show. An old server says it in chat itself.
     if (r.note === NOTE_TARGET_GONE && trip && trip.indicator > 0 && this.echoesIds) this.deps.say?.(r.note);
+    return r;
   }
 
   private commit(r: WatchResult): void {

@@ -1,16 +1,16 @@
 /**
  * DreamWeave fork, auto-travel: the route follower's executor (the Auto Fight controller's shape, for a Nav-to route).
  *
- * It walks a route the SERVER already planned (dreamweave/nav, contract Docs/WebClient/nav-route-v1.md in the ACE repo): walk legs,
- * portals, talk-to-teleport NPCs, recalls and held gems. What to do next is navFollow.ts's pure decision; this class owns what
- * that cannot: time, the in-flight action, the server's re-sent route, retries' bookkeeping and the typed outcome.
+ * It walks a route the server planned (dreamweave/nav): walk legs, portals, talk-to-teleport NPCs, recalls and held gems. What to
+ * do next is navFollow.ts's pure decision; this class owns what that cannot: time, the in-flight action, a new route arriving,
+ * retries' bookkeeping and the typed outcome. The server answers each request once; the trip watch (navWatch.ts, behind the
+ * store) advances the route on a landing and asks again when the trip goes wrong.
  *
  *  - `start(indicator)` sends the Nav Start (deps.startRoute) and follows the answer; `follow()` follows a route already held.
  *    Either resolves with ONE outcome, never throws: `arrived`, or `failed` with a typed reason (navFollow.ts TRAVEL_FAIL_REASONS).
- *  - The server re-sends the whole route whenever the current step advances and after a replan. A re-send of the step being
- *    acted on (same stepKey) leaves the action running; a different step, a Cleared, or a cleared store stops it (its
- *    ActionControl.alive() turns false) and the loop decides afresh. A Pending (a replan in flight) does not stop it.
- *  - Success is the SERVER's word: the step advancing, or Cleared/Arrived. A host reporting `ok` only starts a short wait for it.
+ *  - A change of step, a Cleared, or a cleared store stops the running action (its ActionControl.alive() turns false) and the
+ *    loop decides afresh. A Pending (a new route being asked for) does not stop it: the trip waits and goes on with the new route.
+ *  - Arrival is the trip's own: the final walk succeeding on the target's floor. A jump step is done when the route advances.
  *  - Time: each step has a deadline (a walk's by its distance, any other step's flat), the wait for a plan has one, and the whole
  *    trip has one (the caller's `budgetMs`, a HARD CEILING); an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
  *  - Progress: a trip is not cut at a fixed length, it is cut when it stops getting anywhere. Every completed route step, a replan
@@ -23,7 +23,7 @@
  *    CAVEAT: a walk's progress trusts the STRAIGHT-LINE distance to its goal. A detour that takes the character farther from the goal
  *    for longer than a whole window (a wall to go round for more than 90 s) is cut as no progress; the step's own deadline never
  *    gets the chance to matter. Widen `progressMs` for content like that.
- *  - Cancelling (`cancel()`, for a player taking over or a logout) ends the trip with `cancelled` and asks the server to drop the route.
+ *  - Cancelling (`cancel()`, for a player taking over or a logout) ends the trip with `cancelled` and drops the route (on the client).
  *
  * There is no player entry point: nothing in the UI constructs or calls this. It touches no agent global and imports nothing from
  * tools/. The host (travelHost.ts) is the only part that reaches the headless agent runtime.
@@ -31,7 +31,7 @@
 import { NavClearReason, NavStepKind, type NavStep } from '../nav/navWire.js';
 import type { NavState } from '../nav/navStore.js';
 import {
-  decideFollow, distanceTo, stepKey, stepPoint,
+  decideFollow, distanceTo, stepElevated, stepKey, stepPoint,
   type FollowAction, type FollowActionKind, type FollowLast, type FollowMe, type FollowResult, type TravelFailReason,
 } from '../nav/navFollow.js';
 
@@ -76,6 +76,8 @@ export interface TravelHost {
   groundZ?(x: number, y: number): number | null;
   /** Stops any movement; called when a trip ends. */
   halt?(): void;
+  /** False while the character is between places (portal space). Absent: taken as true. */
+  inWorld?(): boolean;
   /** The landblock id (the cell's top 16 bits, `0x01E2`) the character stands in, or null when unknown. Absent: a trip with `arriveIn` never ends inside a set. */
   landblock?(): number | null;
 }
@@ -83,7 +85,7 @@ export interface TravelHost {
 export interface TravelLimits {
   /** The whole trip. */
   routeMs: number;
-  /** How long to wait for the server's plan (Pending, no route yet, another indicator's route) before giving up. */
+  /** How long to wait for a route (being asked for, or not there yet) before giving up: a backstop behind the trip watch's own give-ups. */
   planWaitMs: number;
   /** A walk step: base plus per metre of its straight-line distance, capped. */
   walkBaseMs: number;
@@ -99,7 +101,8 @@ export interface TravelLimits {
 
 export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
   routeMs: 30 * 60_000,
-  planWaitMs: 20_000,
+  // The watch gives up on silence and on "not ready" after about 20 s each, and may see both in turn.
+  planWaitMs: 60_000,
   walkBaseMs: 60_000,
   walkPerMeterMs: 500,
   walkMaxMs: 15 * 60_000,
@@ -116,9 +119,9 @@ export const PROGRESS_POLL_MS = 1000;
 export const PROGRESS_MIN_M = 3;
 /** A move this long between two samples is a teleport (a portal, a recall): progress, and the walk's goal distance starts over. */
 export const PROGRESS_JUMP_M = 50;
-/** A Start follows the previous Start by at least this long (the server answers no more than 8 Starts per rolling 2 s). */
+/** A Start follows the previous Start by at least this long (the server takes no more than 8 per rolling 2 s). */
 export const START_GAP_MS = 250;
-/** How often a confirm-wait looks again (the wait is also woken by every store change). */
+/** How often a short wait looks again (it is also woken by every store change). */
 export const CONFIRM_POLL_MS = 250;
 
 /** A place a trip is for: a full cell id and the point in it (landblock-local metres). */
@@ -155,7 +158,7 @@ export type TravelOutcome =
 /** The facts a running trip can be asked for (a HUD, a runner's status). */
 export interface TravelProgress {
   indicator: number | null;
-  /** The step index the server says the character is on, and the route's length; null before any route landed. */
+  /** The step index the character is on, and the route's length; null before any route landed. */
   current: number | null;
   total: number | null;
   elapsedMs: number;
@@ -169,10 +172,16 @@ export interface TravelDeps {
   now(): number;
   /** Schedules `fn` after `ms`; returns the cancel. */
   after(fn: () => void, ms: number): () => void;
-  /** Sends the Nav Start for an indicator (navFeed.ts startNav); false: not sent. Without it only follow() works. */
+  /** Sends the Nav Start for an indicator, as a trip that arrives by its own walk (navFeed.ts startNav); false: nothing went out. Without it only follow() works. */
   startRoute?(indicator: number): boolean;
-  /** Asks the server to drop the route (navFeed.ts stopNav); called when a trip is cancelled. */
-  stopRoute?(): void;
+  /** Drops the held route, on the client only (navFeed.ts stopNav). */
+  clearRoute?(): void;
+  /** A held route started elsewhere is this trip's from now on (navFeed.ts takeOver). */
+  takeOver?(): void;
+  /** The final walk succeeded: the trip watch ends the route, or says why it is not over yet (navFeed.ts walkArrived). */
+  walkArrived?(): void;
+  /** The current step's portal would not take: the trip watch asks for a new route; true: it already did, so the step has failed (navFeed.ts portalRefused). */
+  portalRefused?(): boolean;
   log?(text: string): void;
   limits?: Partial<TravelLimits>;
 }
@@ -186,12 +195,8 @@ interface Inflight {
 
 interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number; final?: boolean }
 
-/**
- * Failures after which the server's route is already gone (it ended it, or no Start went out), so no Stop is sent. Every other
- * failed trip (cancelled, stuck, timeout, a step's own reason, ...) asks the server to drop the route it is still tracking
- * (deps.stopRoute); 'busy' is a refused second trip or a debounced Start, which must not stop the route that is running.
- */
-const SERVER_ENDED: ReadonlySet<TravelFailReason> = new Set<TravelFailReason>(['stopped', 'disabled', 'noroute', 'nothere', 'targetgone', 'otherrealm', 'busy']);
+/** What the store is taken to have held before a Start that joined a request already on its way. */
+const NONE: NavState = { kind: 'none' };
 
 class Finish extends Error {
   constructor(readonly outcome: TravelOutcome) { super('finish'); }
@@ -224,10 +229,8 @@ export class TravelController {
   private targetWalk = false;
   /** TripOptions.goal of the running trip, or null. */
   private goal: TripGoal | null = null;
-  /** The step being acted on is the goal walk: the server's Cleared(Arrived) (its own goal reached on the way) does not stop it. */
-  private goalWalking = false;
-  /** How the last goal walk ended when it did not arrive: the server's Cleared(Arrived) must not turn that into an arrival (its goal was somewhere else). */
-  private goalWalkFail: { reason: TravelFailReason; detail: string } | null = null;
+  /** The running trip's indicator. */
+  private indicator = -1;
   private readonly limits: TravelLimits;
   /** When the trip last made progress (a step completed, the character moved: see the header), and what the sampler last saw. */
   private progressAt = 0;
@@ -243,9 +246,6 @@ export class TravelController {
   private stallWhy = '';
   /** When the last Start went out (any trip), for the START_GAP_MS throttle. */
   private lastStartAt: number | null = null;
-  /** A Pending for this trip's indicator arrived after its Start went out (seen on the store change itself, so a Pending and the route right behind it in one tick are not merged away). */
-  private pendingSeen = false;
-
   /** The outcome of the most recent finished trip. */
   lastOutcome: TravelOutcome | null = null;
 
@@ -270,7 +270,7 @@ export class TravelController {
     return this.begin('follow', null, trip);
   }
 
-  /** Ends the running trip with `cancelled` and asks the server to drop the route. A no-op when idle. */
+  /** Ends the running trip with `cancelled` and drops the route. A no-op when idle. */
   cancel(): void {
     if (!this.active || this.cancelled) return;
     this.cancelled = true;
@@ -306,8 +306,6 @@ export class TravelController {
     this.inSetAt = null;
     this.justJumped = false;
     this.targetWalk = false;
-    this.goalWalking = false;
-    this.goalWalkFail = null;
     const g = trip.goal;
     this.goal = g !== undefined && [g.cell, g.x, g.y, g.z].every((n) => Number.isFinite(n)) && g.cell > 0 ? g : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
@@ -351,7 +349,19 @@ export class TravelController {
   private goalWalkAction(w: WalkAction, goal: TripGoal): WalkAction {
     const point = stepPoint({ cell: goal.cell, x: goal.x, y: goal.y, z: goal.z } as NavStep);
     const me = this.deps.host.position();
-    return { ...w, label: 'Walk to the trip goal', point, cell: goal.cell, within: goal.within ?? 3, indoor: (goal.cell & 0xffff) >= 0x100, elevated: false, distanceM: me ? distanceTo(me, point) : w.distanceM };
+    const indoor = (goal.cell & 0xffff) >= 0x100;
+    const { host } = this.deps;
+    const elevated = !indoor && host.groundZ !== undefined
+      && stepElevated({ cell: goal.cell, x: goal.x, y: goal.y, z: goal.z } as NavStep, (x, y) => host.groundZ!(x, y));
+    // A walk retried because it ended off the target's floor keeps carrying the height.
+    return { ...w, label: 'Walk to the trip goal', point, cell: goal.cell, within: goal.within ?? 3, indoor, elevated: elevated || (!indoor && w.elevated === true), distanceM: me ? distanceTo(me, point) : w.distanceM };
+  }
+
+  /** Drops this trip's route, if it is still the one held (another indicator's is somebody else's). */
+  private clearRoute(): void {
+    const st = this.deps.store.state;
+    if ((st.kind !== 'route' && st.kind !== 'pending') || st.indicator !== this.indicator) return;
+    try { this.deps.clearRoute?.(); } catch { /* best effort */ }
   }
 
   /** The landblock the character stands in when it is one of the trip's `arriveIn` set, else null. */
@@ -361,24 +371,20 @@ export class TravelController {
     return lb !== null && this.arriveIn.has(lb) ? lb : null;
   }
 
-  /** The trip's end when the character stands inside its set: the route the server still holds is dropped (the walk on to its spot is not wanted). */
+  /** The trip's end when the character stands inside its set: the held route is dropped (the walk on to its spot is not wanted). */
   private arrivedInSet(lb: number): Finish {
-    try { this.deps.stopRoute?.(); } catch { /* best effort */ }
+    this.clearRoute();
     return new Finish(this.outcome('arrived', null, `inside set (landblock 0x${lb.toString(16).toUpperCase().padStart(4, '0')})`, this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
   }
 
   private log(text: string): void { this.deps.log?.(`travel: ${text}`); }
 
   private onStoreChange = (): void => {
-    const now = this.deps.store.state;
-    if (now.kind === 'pending' && now.indicator === this.indicatorNow) this.pendingSeen = true;
     const f = this.inflight;
     if (f && !f.why) {
       const st = this.deps.store.state;
-      // A replan in flight (Pending) does not stop the step being walked; a different step, a Cleared or an empty store does.
-      // The goal walk goes on when the server clears the route as arrived (its own goal reached on the way): the trip's goal is elsewhere.
-      const serverArrived = this.goalWalking && st.kind === 'cleared' && st.reason === NavClearReason.Arrived;
-      if (st.kind !== 'pending' && !serverArrived && stepKey(st) !== f.key) f.trip('superseded');
+      // A new route being asked for (Pending) does not stop the step being walked; a different step, a Cleared or an empty store does.
+      if (st.kind !== 'pending' && stepKey(st) !== f.key) f.trip('superseded');
     }
     this.wake?.();
   };
@@ -393,9 +399,11 @@ export class TravelController {
         if (entry.kind === 'route' || entry.kind === 'pending') indicator = entry.indicator;
         else if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
         else throw this.fail('noroute', 'no route is held to follow');
+        this.indicator = indicator;
+        this.deps.takeOver?.();
       } else {
         if (entry.kind === 'disabled') throw this.fail('disabled', 'Nav is turned off');
-        // The server drops Starts past 8 per rolling 2 s without an answer: a Start follows the previous one by START_GAP_MS at least.
+        // The server refuses Starts past 8 per rolling 2 s: a Start follows the previous one by START_GAP_MS at least.
         // waitChange also returns on any store change, so wait in a loop until the gap has really elapsed (a route re-send during it must not cut it short).
         for (;;) {
           const gap = this.lastStartAt === null ? 0 : START_GAP_MS - (this.deps.now() - this.lastStartAt);
@@ -405,19 +413,22 @@ export class TravelController {
         }
         entry = store.state;
         this.lastStartAt = this.deps.now();
-        this.pendingSeen = false;
+        this.indicator = want ?? -1;
         if (!this.deps.startRoute) throw this.fail('noroute', 'no way to send a route request');
-        // Not sent: the feed debounces a repeat Start while the first one is still awaiting its answer (or the send failed).
-        if (!this.deps.startRoute(want ?? -1)) throw this.fail('busy', 'a Start for this indicator is still awaiting an answer');
+        if (!this.deps.startRoute(want ?? -1)) {
+          // Nothing went out. A request for this very target already on its way is as good as ours: the trip follows its answer.
+          const held: NavState = store.state;
+          if (held.kind !== 'pending' || held.indicator !== want) throw this.fail('busy', 'the route request did not go out');
+          entry = NONE;
+        }
       }
       this.indicatorNow = indicator;
       await this.loop(mode, indicator, entry);
       throw this.fail('noroute', 'unreachable');
     } catch (e) {
       const out = e instanceof Finish ? e.outcome : this.outcome('failed', 'unknown-step', `unexpected: ${e instanceof Error ? e.message : String(e)}`, this.maxCurrent, this.lastStep, this.deps.now() - this.t0);
-      if (out.result === 'failed' && !SERVER_ENDED.has(out.reason)) {
-        try { this.deps.stopRoute?.(); } catch { /* best effort */ }
-      }
+      // 'busy' is a refused second trip or a Start that did not go out: neither may drop a route somebody else holds.
+      if (out.result === 'failed' && out.reason !== 'busy') this.clearRoute();
       this.log(`${out.result}${out.reason ? ` (${out.reason})` : ''} after ${Math.round(out.elapsedMs / 1000)} s, ${out.stepsDone} step(s) done: ${out.detail}`);
       return out;
     } finally {
@@ -433,10 +444,6 @@ export class TravelController {
   private async loop(mode: 'start' | 'follow', indicator: number | null, entry: NavState): Promise<never> {
     const { store, now } = this.deps;
     let sawOwn = mode === 'follow';
-    // Restarting the indicator that is already routed: a route of that indicator is then the OLD route advancing or re-sent, so only a Pending announces the new one.
-    const restartsHeld = mode === 'start' && (entry.kind === 'route' || entry.kind === 'pending') && entry.indicator === indicator;
-    // The route held when the Start went out: a re-send of its very step is not the new route (a new one is announced by Pending).
-    const entryKey = mode === 'start' ? stepKey(entry) : null;
     let planWaitSince: number | null = null;
     let attempt: Attempt | null = null;
     for (;;) {
@@ -462,37 +469,48 @@ export class TravelController {
         this.seenCurrent = state.current;
         this.maxCurrent = Math.max(this.maxCurrent, state.current);
       }
-      if (restartsHeld && this.pendingSeen) sawOwn = true;
-      // After a Start, the held state stays the old one until the server answers; the old route's own end (Cleared, Stopped,
-      // for the same indicator) arrives first and is not this trip's answer.
+      // The state held before the Start is not this trip's answer (the feed publishes the new request as Pending at once).
       let action: FollowAction;
-      if (!sawOwn && (state === entry || (state.kind === 'cleared' && state.reason === NavClearReason.Stopped) || (entryKey !== null && stepKey(state) === entryKey) || (restartsHeld && state.kind === 'route' && state.indicator === indicator))) {
+      if (!sawOwn && state === entry) {
         action = { kind: 'wait', why: 'pending' };
       } else {
-        if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator && (state.kind === 'pending' || !restartsHeld)) sawOwn = true;
+        if ((state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator) sawOwn = true;
         const key = stepKey(state);
         const last: FollowLast | null = attempt && key !== null && attempt.key === key
           ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt, ...(attempt.final ? { final: true } : {}) }
           : null;
         const groundZ = this.deps.host.groundZ;
-        action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}) });
+        action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}),
+          ...(this.goal !== null ? { targetZ: this.goal.z } : {}) });
       }
-      // The trip's own goal replaces the server's end: the route's last walk step walks there.
-      this.goalWalking = false;
+      // The trip's own goal replaces the route's end: its last walk step walks there.
       if (this.goal !== null && action.kind === 'walk' && state.kind === 'route' && action.step === state.steps.length - 1) {
         action = this.goalWalkAction(action, this.goal);
-        this.goalWalking = true;
       }
 
       switch (action.kind) {
-        case 'done':
-          // The server called its own goal reached, but the walk to the trip's goal failed: the trip is not arrived (the floor still counts).
-          if (this.goalWalkFail !== null) throw this.failUnlessInSet(this.goalWalkFail.reason, this.goalWalkFail.detail);
-          throw this.arrived();
+        case 'done': {
+          if (state.kind !== 'route') throw this.arrived();
+          // The trip's own goal was reached: whatever the route still says.
+          if (this.goal !== null) {
+            this.clearRoute();
+            throw new Finish(this.outcome('arrived', null, 'arrived at the trip goal', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
+          }
+          this.deps.walkArrived?.();
+          const after: NavState = store.state;
+          if (!this.deps.walkArrived || (after.kind === 'cleared' && after.reason === NavClearReason.Arrived)) throw this.arrived();
+          // Not over (the pin moved, or it is in another realm): the watch is about to say what next.
+          const since: number = planWaitSince ?? now();
+          planWaitSince = since;
+          this.whereNow = 'walk done, the route not yet over';
+          if (now() - since >= this.limits.planWaitMs) throw this.failUnlessInSet('timeout', 'the final walk arrived but the trip did not end');
+          await this.waitChange(CONFIRM_POLL_MS);
+          break;
+        }
         case 'failed': throw this.failUnlessInSet(action.reason, action.detail);
         case 'wait': {
           this.whereNow = `waiting (${action.why}) after step ${this.lastStep ? this.lastStep.index + 1 : 0}${this.lastStep ? ` ${this.lastStep.kind}` : ''} of ${this.total ?? '?'}`;
-          if (action.why === 'confirm-arrival' || action.why === 'confirm-jump') {
+          if (action.why === 'confirm-jump') {
             planWaitSince = null;
             await this.waitChange(CONFIRM_POLL_MS);
             break;
@@ -501,35 +519,34 @@ export class TravelController {
           const since: number = planWaitSince ?? now();
           planWaitSince = since;
           const left = this.limits.planWaitMs - (now() - since);
-          if (left <= 0) throw this.failUnlessInSet('timeout', `no route from the server within ${Math.round(this.limits.planWaitMs / 1000)} s`);
+          if (left <= 0) throw this.failUnlessInSet('timeout', `no route within ${Math.round(this.limits.planWaitMs / 1000)} s`);
           await this.waitChange(Math.min(left, 1000));
           break;
         }
         default: {
+          // A landing advances the route while the world is still changing: nothing is done until the character is in it.
+          if (this.justJumped && this.deps.host.inWorld && !this.deps.host.inWorld()) {
+            await this.waitChange(CONFIRM_POLL_MS);
+            break;
+          }
           planWaitSince = null;
           const key = stepKey(state)!;
           const res = await this.execute(action, key);
-          // Even when the server moved the route on under the step ('superseded'): that is how a landing portal is usually seen.
+          // Even when the route moved on under the step ('superseded'): that is how a landing portal is usually seen.
           this.justJumped = action.kind !== 'walk';
-          // The goal walk got there: the trip's own target is reached, whatever the server's route still says.
-          if (this.goalWalking && typeof res === 'object' && res.result === 'ok') {
-            this.goalWalking = false;
-            try { this.deps.stopRoute?.(); } catch { /* best effort */ }
-            throw new Finish(this.outcome('arrived', null, 'arrived at the trip goal', this.total ?? this.maxCurrent, this.lastStep, this.deps.now() - this.t0));
-          }
           if (res === 'superseded') break;
           if (res === 'cancelled') throw this.fail('cancelled', 'cancelled');
           if (res === 'inset') throw this.arrivedInSet(this.inSetAt ?? this.insideSet() ?? 0);
           if (res === 'stalled') throw this.failUnlessInSet('timeout', this.stallWhy);
-          if (this.goalWalking) {
-            const why: Record<string, TravelFailReason> = { timeout: 'timeout', elevated: 'elevated-goal', attacked: 'attacked' };
-            this.goalWalkFail = { reason: why[res.result] ?? 'stuck', detail: `the walk to the trip goal ended ${res.result}: ${res.message.slice(0, 120)}` };
-          }
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
           attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now(), ...(res.final ? { final: true } : {}) };
           this.blocker = res.reason;
           this.log(`step ${action.step + 1} ${action.kind}: ${res.result} (${res.message})`);
           this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ended ${res.result}: ${res.message.slice(0, 120)}`;
+          // A portal that would not take: a new route once, then the step has failed.
+          if (action.kind === 'usePortal' && res.result === 'refused' && this.deps.portalRefused?.()) {
+            throw this.failUnlessInSet('portal', `step ${action.step + 1} was refused again after a new route: ${res.message.slice(0, 120)}`);
+          }
         }
       }
     }

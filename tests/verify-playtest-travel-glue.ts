@@ -38,7 +38,7 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown; hooks?: (h: AgentTravelHostHooks) => void } = {}) {
+function pageRig(o: { notOver?: boolean; lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown; hooks?: (h: AgentTravelHostHooks) => void } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
@@ -51,11 +51,15 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
     startNav: (i, from) => { tags.push(`start:${from}`); const sent = o.start ? o.start(i) : true; starts.push(i); feed.onSend?.({ op: 'start', from: from ?? 'unknown', indicator: i, sent }); return sent; },
     stopNav: (from) => { tags.push(`stop:${from}`); stops.push(1); feed.onSend?.({ op: 'stop', from: from ?? 'unknown', indicator: null, sent: true }); },
     onSend: null,
+    takeOver: () => {},
+    // What the trip watch does with a finished walk (the real one is exercised in verify-dreamweave-travel-trip.ts).
+    walkArrived: () => { if (!o.notOver) store.take({ kind: 'cleared', indicator: 0, reason: NavClearReason.Arrived }); },
+    portalRefused: () => false,
   };
   const nav: AgentTravelNav = { store, feed };
   const traced: TravelTraceEvent[] = [];
   const host: TravelHost = {
-    position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 0, realm: null }),
+    position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 12, realm: null }), // the golden walk's floor
     walk: (a, ctl) => {
       walks.push(`walk@${a.step}`);
       points.push(a.point);
@@ -198,8 +202,8 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(out.detail).not.toMatch(/cancelled \(cancelled/);
   });
 
-  it('a budget that cut off a trip waiting for the server to confirm a finished walk says so', async () => {
-    const t = pageRig({ walk: { result: 'ok', message: 'arrived' } });
+  it('a budget that cut off a trip whose finished walk did not end the route says so', async () => {
+    const t = pageRig({ walk: { result: 'ok', message: 'arrived' }, notOver: true });
     const p = t.travel(0, { timeoutMs: 5000 });
     await vi.advanceTimersByTimeAsync(0);
     t.store.apply(msg('pending', 0));
@@ -207,7 +211,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     await vi.advanceTimersByTimeAsync(6000);
     const out = await p;
     expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
-    expect(out.detail).toContain('waiting (confirm-arrival) after step 1 walk of 1');
+    expect(out.detail).toContain('walk done, the route not yet over');
   });
 
   it('the trip budget is passed to the controller: an action is told it has no more than that left', async () => {

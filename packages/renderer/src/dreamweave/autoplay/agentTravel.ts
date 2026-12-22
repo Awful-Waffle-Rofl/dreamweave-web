@@ -1,7 +1,7 @@
 /**
  * DreamWeave fork, agent TEST build only: `window.__acAgent.travel(indicator, opts)`, the route follower (travelController.ts) driven through the headless
  * agent runtime (travelHost.ts). The playtest executor (tools/playtest/executor.ts) sends the server verb `/test navto ...` first, which makes indicator 0
- * point at a test destination, then calls this to walk the route the server planned.
+ * point at a test destination, then calls this to ask for a route and walk it. The trip arrives by its own walk (navFeed.ts startNav `autoPlay`).
  *
  * Owner ruling: the follower has no player entry point. This module is imported by main.ts only inside the `DW_AGENT_BUILD && exposeApi` branch (the one
  * that assigns `window.__acAgent`), so a player bundle drops it; `agentTravelMarker` below is the literal tools/check-built-assets.mjs and
@@ -22,8 +22,11 @@ import { createAgentTravelHost } from './travelHost.js';
 export interface AgentTravelNav {
   store: { readonly state: NavState; subscribe(fn: () => void): () => void };
   feed: {
-    startNav(indicator: number, from?: string): boolean;
+    startNav(indicator: number, from?: string, autoPlay?: boolean): boolean;
     stopNav(from?: string): unknown;
+    takeOver(): void;
+    walkArrived(): void;
+    portalRefused(): boolean;
     /** The feed's send report (navFeed.ts NavFeed.onSend): the trace sets it for the length of a trip. Absent on a feed that has none. */
     onSend?: ((e: NavSendEvent) => void) | null;
   };
@@ -198,8 +201,11 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       store: nav.store,
       host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, trace: (ev) => { tripPut?.(ev); } }),
       now, after,
-      startRoute: (i) => nav.feed.startNav(i, 'travel'),
-      stopRoute: () => { nav.feed.stopNav('travel'); },
+      startRoute: (i) => nav.feed.startNav(i, 'travel', true),
+      clearRoute: () => { nav.feed.stopNav('travel'); },
+      takeOver: () => { nav.feed.takeOver(); },
+      walkArrived: () => { nav.feed.walkArrived(); },
+      portalRefused: () => nav.feed.portalRefused(),
       log: (t) => d.log?.(`[${agentTravelMarker}] ${t}`),
     });
     held = { store: nav.store, controller };

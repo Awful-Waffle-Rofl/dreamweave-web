@@ -9,7 +9,8 @@
  *  - recall: a typed command ("/dn") is said and the portal-space trip waited out; a spell goes through routeNodes.runRecall;
  *  - useGem: the carried gem is used by name and the trip waited out. A gem on cooldown is waited out first; a "too busy" or "used too recently" refusal is
  *    waited out and the gem used once more (GEM_COOLDOWN_*). A character moved by something else meanwhile (death, a recall) is `moved`: no use from there.
- * The server decides whether a step is done (the route advances); this host only says how its own action went.
+ * This host only says how its own action went: the trip watch (nav/navWatch.ts) advances the route on a landing, and the
+ * controller decides arrival.
  *
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
  */
@@ -458,6 +459,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   return {
     position: me,
     landblock,
+    inWorld: () => api.status().screen !== 'portal-space',
     groundZ: (x, y) => api.groundZAt?.(x, y) ?? null,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {

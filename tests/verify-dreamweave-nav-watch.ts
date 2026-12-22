@@ -857,3 +857,103 @@ describe('review 910', () => {
     expect([s.sent.length, s.route.kind]).toEqual([1, 'route']);
   });
 });
+
+describe('a refresh does not take a good route away', () => {
+  const gated = (): NavStep[] => [jump(portalAt, landing, NavStepKind.Portal, NavStepFlag.Locked), walk(target)];
+  /** A trip whose quest-gate refresh is on the wire. */
+  const refreshing = (opts: Parameters<Sim['start']>[0] = {}): Sim => {
+    const s = held(gated(), opts);
+    s.pass(3000);
+    s.feed({ type: 'tracker' });
+    expect(s.last.reason).toBe('quest-gate');
+    return s;
+  };
+
+  it('quest gate: the route stays held while the ask waits, and a new one replaces it', () => {
+    const s = refreshing();
+    expect([s.route.kind, s.current]).toEqual(['route', 0]);
+    s.snapshot([walk(target)]);
+    expect(s.route.kind === 'route' && s.route.steps.length).toBe(1);
+  });
+
+  it.each([NavClearReason.NoRoute, NavClearReason.NotReady, NavClearReason.GraphFailed])('quest gate: refusal %i keeps the old route and drops the ask', (reason) => {
+    const s = refreshing();
+    const before = s.route;
+    s.cleared(reason);
+    s.pass(60_000);
+    expect([s.route, asked(s), s.notes]).toEqual([before, 1, []]);
+  });
+
+  it('quest gate: no answer keeps the old route, quietly, after one resend', () => {
+    const s = refreshing();
+    const before = s.route;
+    s.pass(60_000);
+    expect([s.route, asked(s), s.last.reason, s.notes]).toEqual([before, 2, 'resend', []]);
+    // The route still works.
+    teleport(s, landing);
+    expect(s.current).toBe(1);
+  });
+
+  it('quest gate: a planned teleport while waiting advances the held route and asks again later', () => {
+    const s = refreshing();
+    const stale = s.last.requestId;
+    teleport(s, landing);
+    expect([s.route.kind, s.current]).toEqual(['route', 1]);
+    s.snapshot(gated(), stale);
+    expect(s.current).toBe(1);
+  });
+
+  it('quest gate: a real break while waiting still clears the route', () => {
+    for (const breaks of [(s: Sim) => teleport(s, elsewhere), (s: Sim) => s.feed({ type: 'portalRefused' })]) {
+      const s = refreshing({ autoPlay: true });
+      const stale = s.last.requestId;
+      breaks(s);
+      expect(s.route.kind).toBe('pending');
+      s.snapshot(gated(), stale);
+      expect(s.route.kind).toBe('pending');
+    }
+  });
+
+  const moved = (autoPlay = false): Sim => {
+    const s = held([walk(target)], { autoPlay, pin: pinAt(target) });
+    s.pass(5000);
+    s.pin(pinAt(outdoor(13100, 10000)));
+    s.pass(2000);
+    expect(s.last.reason).toBe('pin-moved');
+    return s;
+  };
+
+  it('moved pin: the old route stays drawn until the new one, and reaching its end is not arrival', () => {
+    for (const autoPlay of [false, true]) {
+      const s = moved(autoPlay);
+      s.position(target);
+      s.feed({ type: 'walkArrived' });
+      expect(s.route.kind).toBe('route');
+      s.snapshot([walk(outdoor(13100, 10000))]);
+      s.position(outdoor(13100, 10000));
+      s.feed({ type: 'walkArrived' });
+      expect(s.route.kind).toBe('cleared');
+    }
+  });
+
+  it('moved pin: a failed ask shows the reason and clears', () => {
+    const s = moved();
+    s.cleared(NavClearReason.NoRoute);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.NoRoute });
+  });
+
+  it('moved pin: not ready is retried with the old route still drawn, then clears with the reason', () => {
+    const s = moved();
+    for (let i = 0; i < 30 && s.route.kind === 'route'; i++) {
+      s.cleared(NavClearReason.NotReady);
+      s.pass(2000);
+    }
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.NotReady });
+  });
+
+  it('moved pin: no answer clears with the reason', () => {
+    const s = moved();
+    s.pass(25_000);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER });
+  });
+});

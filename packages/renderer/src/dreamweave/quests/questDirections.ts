@@ -135,10 +135,10 @@ export class QuestDirections {
   }
 
   /**
-   * Ends Directions; `stopRoute` also drops the quest's route when it is held OR its request has gone out and not been answered. Nothing is
+   * Ends Directions; `dropRoute` also drops the quest's route when it is held OR its request has gone out and not been answered. Nothing is
    * dropped while a trip runs (the route is the follower's).
    */
-  cancel(stopRoute: boolean): void {
+  cancel(dropRoute: boolean): void {
     const r = this.req;
     if (!r) return;
     const live = isQuestRoute(this.deps.nav());
@@ -146,7 +146,7 @@ export class QuestDirections {
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (!stopRoute || !(live || unanswered)) return;
+    if (!dropRoute || !(live || unanswered)) return;
     if (this.deps.tripRunning()) return;
     this.deps.stop();
   }
