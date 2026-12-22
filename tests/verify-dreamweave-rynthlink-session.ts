@@ -742,6 +742,19 @@ describe('the server name', () => {
 });
 
 describe('what a transport and onState can do re-entrantly', () => {
+  it('sends what is held, in order, when onState throws on linked, and later messages follow', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1));
+    r.open();
+    r.s.serverMessage(msg(2));
+    r.hooks.onState = (st) => { if (st === 'linked') throw new Error('onState'); };
+    expect(() => r.host.ack()).toThrow('onState');
+    expect(r.host.opcodes()).toEqual([CHARLIST, 1, 2]);
+    r.s.serverMessage(msg(3));
+    expect(r.host.opcodes()).toEqual([CHARLIST, 1, 2, 3]);
+  });
+
   it('HELLO_ACK delivered inside the HELLO send leaves the link linked', () => {
     const r = rig();
     r.login();

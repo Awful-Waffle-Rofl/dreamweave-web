@@ -227,6 +227,21 @@ describe('receiving', () => {
     expect(logs).toEqual(['rynthlink: a frame handler threw RangeError']);
   });
 
+  it('goes on delivering when the log throws too', async () => {
+    const socket = new FakeSocket();
+    const pending = openWebSocketTransport({ make: () => socket, schedule: fakeTimer().schedule, log: () => { throw new Error('no log'); } });
+    socket.open();
+    const transport = await pending;
+    const got: number[] = [];
+    transport.onFrame = (type) => {
+      got.push(type);
+      if (got.length === 1) throw new RangeError('x');
+    };
+    socket.binary(THREE);
+    socket.binary(frame(0x92));
+    expect(got).toEqual([0x83, 0x92, 0x93, 0x92]);
+  });
+
   it('does not nest when a handler replaces onFrame and another frame arrives', async () => {
     const { socket, transport } = await opened();
     const got: string[] = [];
@@ -249,15 +264,16 @@ describe('receiving', () => {
     expect(deepest).toBe(1);
   });
 
-  it('closes past 1024 kept frames, however small', async () => {
+  it('keeps 1024 frames and closes on the next, however small', async () => {
     const { socket, transport } = await opened();
     const closes: string[] = [];
     transport.onClose = (why) => { closes.push(why); };
     for (let i = 0; i < 1024; i++) socket.binary(frame(0x92));
     expect(closes).toEqual([]);
     socket.binary(frame(0x92));
-    socket.binary(frame(0x92));
     expect(closes).toEqual(['too much received with no handler']);
+    socket.binary(frame(0x92));
+    expect(closes.length).toBe(1);
   });
 
   it('closes on a message that is neither bytes nor text', async () => {

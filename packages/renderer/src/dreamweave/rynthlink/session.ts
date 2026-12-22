@@ -261,8 +261,8 @@ export class LinkSession {
     this.prefixes = prefixes;
     this.tracked = features.includes('action_results');
     this.flushing = true;
-    this.enter('linked');
-    if (this.transport === t) this.drain();
+    // What is held goes out even when onState throws: nothing else would send it.
+    try { this.enter('linked'); } finally { if (this.transport === t) this.drain(); }
   }
 
   /** Sends what a linked link is owed: the latest server time, aged, then the held messages in order. */

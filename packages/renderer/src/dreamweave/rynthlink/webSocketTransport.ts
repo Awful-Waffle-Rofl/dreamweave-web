@@ -183,7 +183,9 @@ class WebSocketTransport implements LinkTransport {
         this.frameHandler(type, body);
       } catch (error) {
         // The name only: a message or a stack can carry game text.
-        this.log(`rynthlink: a frame handler threw ${error instanceof Error ? error.name : typeof error}`);
+        const what = error instanceof Error ? error.name : typeof error;
+        // A log that throws must not stop the delivery either.
+        try { this.log(`rynthlink: a frame handler threw ${what}`); } catch { /* nowhere to say so */ }
       }
     }
     this.delivering = false;
