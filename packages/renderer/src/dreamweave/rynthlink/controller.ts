@@ -131,7 +131,18 @@ const PRINT_SPACES_MAX = 3;
 const ASCII_FOR: Readonly<Record<string, string>> = {
   '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
   '\u2022': '*', '\u2026': '...', '\u2190': '<-', '\u2192': '->',
+  '\u00b0': 'deg', '\u00b1': '+/-', '\u00b2': '^2', '\u00bd': '1/2', '\u00d7': 'x', '\u00f7': '/', '\u2264': '<=', '\u2265': '>=',
 };
+const BEYOND_ASCII = new RegExp(`[${Object.keys(ASCII_FOR).join('')}]`, 'g');
+const LONG_SPACES = new RegExp(` {${PRINT_SPACES_MAX + 1},}`, 'g');
+/** How much of one PRINT is looked at: a second's worth of the longest lines. It can be 16 MiB, so the rest is never read. */
+const PRINT_TEXT_MAX = PRINT_PER_SECOND * PRINT_MAX;
+/** The markers Rynth's plugins start their own lines with; a line with any other start is given `[Rynth]`. */
+const RYNTH_MARKERS: readonly string[] = [
+  '', 'Ai', 'Ai Craft', 'Ai Expr', 'Ai Item', 'Ai LAND', 'Ai LOS', 'Ai Meta', 'Ai RAYLAND', 'Ai combat', 'Ai dumpinv',
+  'Ai navstate', 'Ai salvstate', 'Chat', 'Core', 'Defective', 'Host', 'Inventory', 'Lua', 'Nav', 'Net', 'Oracle', 'Quest',
+  'Sort', 'Test', 'Tracker', 'Vision',
+].map((name) => `[Rynth${name}]`);
 
 /**
  * PRINT text is untrusted, and the chat panel wraps it: a long blank gap would put what follows alone at the start of a
@@ -139,25 +150,29 @@ const ASCII_FOR: Readonly<Record<string, string>> = {
  * no width, which would hide a gap's parts), every kind of space and invisible filler is a space, and runs of them are cut.
  */
 export function plainPrint(text: string): string {
-  return text.replace(/[\u2012-\u2015\u2018\u2019\u201c\u201d\u2022\u2026\u2190\u2192]/g, (c) => ASCII_FOR[c]!)
-    .normalize('NFKD')
+  return text.replace(/(\d)\u00bd/g, '$1 1/2').replace(BEYOND_ASCII, (c) => ASCII_FOR[c]!)
+    // NFD only, for the accents: NFKD makes one character into as many as 18.
+    .normalize('NFD')
     .replace(/[\s\u00ad\u115f\u1160\u2800\u3164\uffa0]/g, ' ')
     .replace(/[^ -~]/g, '')
-    .replace(new RegExp(` {${PRINT_SPACES_MAX + 1},}`, 'g'), ' '.repeat(PRINT_SPACES_MAX))
+    .replace(LONG_SPACES, ' '.repeat(PRINT_SPACES_MAX))
     .slice(0, PRINT_MAX);
 }
 
-/** The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out. */
-export function printLines(text: string): string[] {
+/**
+ * The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out.
+ * `cut`: there was more text than is looked at.
+ */
+export function printLines(text: string): { lines: string[]; cut: boolean } {
   const out: string[] = [];
   // Blank lines are passed over before the count, so they cannot push the rows after them out unsaid.
-  for (const [raw] of text.matchAll(/[^\r\n\u2028\u2029]+/g)) {
-    const line = plainPrint(raw);
+  for (const [raw] of text.slice(0, PRINT_TEXT_MAX).matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const line = plainPrint(raw.slice(0, PRINT_MAX));
     if (!line.trim()) continue;
-    out.push(line.startsWith('[Rynth') ? line : `[Rynth] ${line}`);
+    out.push(RYNTH_MARKERS.some((m) => line.startsWith(m)) ? line : `[Rynth] ${line}`);
     if (out.length > PRINT_PER_SECOND) break;
   }
-  return out;
+  return { lines: out, cut: text.length > PRINT_TEXT_MAX };
 }
 
 export interface RynthWorld {
@@ -477,14 +492,17 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
         case 'print': {
           const known = ChatMessageType[f.chatType] !== undefined;
           const type = known && !RESERVED_COLOURS.has(chatColorFor(f.chatType)) ? f.chatType : ChatMessageType.Broadcast;
-          for (const text of printLines(f.text)) {
+          const { lines, cut } = printLines(f.text);
+          const leftOut = (): void => { if (admitPrintCut()) say(RYNTH_COPY.printCut); };
+          for (const text of lines) {
             if (!admitPrint()) {
-              if (admitPrintCut()) say(RYNTH_COPY.printCut);
+              leftOut();
               return;
             }
             // PLAIN_SENDER: no coordinate or name link is made of it.
             d.chatLine(text, chatColorFor(type), type, PLAIN_SENDER);
           }
+          if (cut) leftOut();
           return;
         }
         default:

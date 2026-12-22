@@ -242,6 +242,45 @@ describe('a printed line in the wrapping chat panel', () => {
   });
 });
 
+describe('a printed text far too large', () => {
+  it('is cut before it is cleaned, and says that it left lines out', () => {
+    const rig = started();
+    const normalize = String.prototype.normalize;
+    let cleaned = 0;
+    String.prototype.normalize = function (this: string, form?: string) { cleaned++; return normalize.call(this, form); };
+    try {
+      rig.rynth.print(0, `${'\u0001\n'.repeat(200_001)}tail`);
+    } finally {
+      String.prototype.normalize = normalize;
+    }
+    expect(cleaned).toBeLessThanOrEqual(200_000);
+    expect(rig.lines().join('|')).not.toContain('tail');
+    expect(rig.lines().filter((l) => l.includes('left out'))).toHaveLength(1);
+  });
+
+  it('does not let one character grow into many', () => {
+    const rig = started();
+    rig.rynth.print(0, '\ufdfa'.repeat(10) + 'x');
+    expect(rig.lines()).toEqual(['[Rynth] x']);
+  });
+});
+
+describe('numbers and markers in a printed line', () => {
+  it('keeps what a number says', () => {
+    const rig = started();
+    rig.rynth.print(0, '1\u00bd 10\u00b2 \u00bd 3\u00d74 8\u00f72 \u00b15 \u22649 \u22657 90\u00b0');
+    expect(rig.lines()).toEqual(['[Rynth] 1 1/2 10^2 1/2 3x4 8/2 +/-5 <=9 >=7 90deg']);
+  });
+
+  it('takes only Rynth\'s own markers', () => {
+    const rig = started();
+    rig.rynth.print(0, '[Rynthia Stormborn] says\n[RynthAiX] y\n[Rynth says\n[RynthAi] a\n[RynthNav] b\n[RynthAi LOS] c\n[Rynth] d');
+    expect(rig.lines()).toEqual([
+      '[Rynth] [Rynthia Stormborn] says', '[Rynth] [RynthAiX] y', '[Rynth] [Rynth says', '[RynthAi] a', '[RynthNav] b', '[RynthAi LOS] c', '[Rynth] d',
+    ]);
+  });
+});
+
 describe('a waiting selection', () => {
   it('gives way to a target picked since it was asked', () => {
     const rig = started();
