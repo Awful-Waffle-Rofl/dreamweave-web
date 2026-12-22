@@ -651,6 +651,7 @@ import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from '
 import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
 import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.js';
+import { wireRynthPolicy } from './dreamweave/rynthlink/policy.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -7028,6 +7029,7 @@ async function main() {
     questTrackerSession.onTeardown(); // so does the quest tracker's
     questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false);
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
+    rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
     rynthWorld?.worldEnded(); // DreamWeave RynthLink: nothing of Rynth's stays applied
@@ -10306,6 +10308,8 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   aceConnection.on((e) => { if (autoPlayAllowed() && e.type === 'disconnected') threadZoneFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave RynthLink: the server's say on whether Rynth is allowed (dreamweave/rynthlink/policy.ts); inert with its switch off.
+  const rynthPolicy = wireRynthPolicy(rynthConnector(), aceConnection, (text) => console.warn(`[AC] ${text}`));
   // DreamWeave chat command suggestions: the server's command list (dreamweave/chat/commandList.ts), asked for once at LoginComplete.
   // Without an answer the popup lists the client's own commands only.
   const commandList = wireCommandList({
@@ -10407,7 +10411,8 @@ async function main() {
       if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (isDreamWeave()) navSession?.onLoginComplete();
       if (isDreamWeave()) windowSnapWiring?.onLoginComplete(); // window snap layout: asked again in case PlayerDescription's request was dropped
-      if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
+      // RynthLink's subscribe goes first: its "off" is then known before the zone answer lets Rynth act.
+      rynthPolicy.atLogin(() => { if (autoPlayAllowed()) threadZoneFeed.subscribeOnce(); });
       commandList.onLoginComplete();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
@@ -20556,6 +20561,7 @@ async function main() {
       inWorld: () => gameStarted,
       teleporting: () => teleportBusy.value || gameUI.worldHiddenByPortalSpace,
       zone: () => threadZoneFeed.state,
+      serverAllows: () => rynthConnector()?.serverAllows ?? true,
       dead: () => playerState.isDead || (animController?.dead ?? false),
       camera: cameraController,
       poseFrame: () => (gameStarted && movementSync ? movementSync.peekFrame(syncPositionNow()) : null),

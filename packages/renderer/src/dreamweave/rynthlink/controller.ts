@@ -71,6 +71,8 @@ export interface RynthWorldDeps {
   teleporting(): boolean;
   /** The auto-play Thread zone feed's state. */
   zone(): ThreadZoneState;
+  /** False while the server has Rynth turned off (connector.ts), which then says so: a close is no news of its own. */
+  serverAllows(): boolean;
   dead(): boolean;
   camera: RynthCamera;
   /** The pose as the client reports it to the server; null with no body. */
@@ -461,7 +463,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       pose = null;
       // At character select an attempt that never linked is tried again and again: no line for each.
       // "Disconnected" is only for a link that was made; in the world, why one was never made is still said.
-      const line = why ? closeLine(why) : null;
+      const line = why && d.serverAllows() ? closeLine(why) : null;
       if (line && (wasLinked || (d.inWorld() && line !== RYNTH_COPY.closed))) {
         const mine = ++news;
         say(line, () => mine === news && !linked());

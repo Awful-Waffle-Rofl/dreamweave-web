@@ -76,6 +76,8 @@ export function rynthWorldRig() {
     autoTarget: false, lastAttacker: 0, compass: 0,
     /** The chat panel throws. */
     chatThrows: false,
+    /** The server's switch, as main.ts reads it from the connector. */
+    serverAllows: (): boolean => true,
   };
   const chat: ChatLine[] = [];
   const logs: string[] = [];
@@ -202,6 +204,7 @@ export function rynthWorldRig() {
     inWorld: () => state.inWorld,
     teleporting: () => state.teleporting,
     zone: () => state.zone,
+    serverAllows: () => state.serverAllows(),
     dead: () => state.dead,
     camera,
     poseFrame: () => (state.inWorld ? { cellId: 0xa9b40019, x: state.poseX, y: 20, z: 94 } : null),

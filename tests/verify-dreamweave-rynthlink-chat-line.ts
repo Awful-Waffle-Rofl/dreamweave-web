@@ -74,6 +74,7 @@ async function page(o: { fight?: boolean } = {}) {
     inWorld: () => inWorld,
     teleporting: () => false,
     zone: () => 'outside',
+    serverAllows: () => true,
     selectedId: () => 0,
     camera: {} as RynthWorldDeps['camera'],
     attackRequest: () => null,
