@@ -64,7 +64,7 @@ describe('the fog origin upload allocates nothing per frame', () => {
       expect(on.bytesPerFrame, `on ${describeAlloc(on)} | off ${describeAlloc(off)}`).toBeLessThan(5);
       // the clamp branch: the character about 90 m below the camera (full zoom-out pitched down)
       (f.anchorChar as Float64Array)[1] = (f.cameraPos as Float64Array)[1] - 90;
-      const g = [0, 0, 0];
+      const g = new Float64Array(3); // a typed array like every real caller's: a plain array here would add a map to writeAnchorRel's store feedback and the probe would measure that
       once();
       writeAnchorRel(f.anchorChar, f.cameraPos, g, 0);
       expect(Math.hypot(g[0], g[1], g[2]), 'the probe really is in the clamp branch (offset 64 m, not the 90 m it was)').toBeCloseTo(64, 3);

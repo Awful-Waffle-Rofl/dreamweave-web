@@ -45,7 +45,7 @@ describe('anchored passive grass: nothing per frame', () => {
       for (const leg of LEGS) {
         walk = leg.moving; lift = leg.lift;
         step(); // place the camera for this leg, then check which branch of the anchor placement it is in
-        const g = [0, 0, 0];
+        const g = new Float64Array(3); // a typed array like every real caller's (a plain array would add a map to writeAnchorRel's store feedback and the probe would measure that)
         expect(writeAnchorRel(char, f.cameraPos, g, 0), `${leg.name}: the anchor counts`).toBe(true);
         if (leg.lift > 50) expect(Math.hypot(g[0], g[1], g[2]), `${leg.name}: the clamp branch (offset 64 m, not the 90 m it was)`).toBeCloseTo(64, 3);
         on[leg.name] = allocPerFrame(step, { frames: 500, warmup: 20000 });
