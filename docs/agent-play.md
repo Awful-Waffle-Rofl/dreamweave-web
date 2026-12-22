@@ -206,6 +206,20 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
   chain file, report) and `tests/verify-playtest-parallel.ts` (the split, the merged report against the serial run, logins, the DevTools port seam, the sampler, the
   daemon command, the bundle). Run them with `bash tools/sim-vitest.sh <files>` through the queue.
 
+### RynthLink live check
+
+`tools/rynthlink-live.ts` plays Rynth against a game server through the test build and checks the RynthLink client. It
+needs an admin account (it spawns and deletes what it uses) and runs only through the sim queue:
+
+```
+sim submit --class batch --no-page --mem 4 --budget 15m --source commit:<sha> --repo dreamweave-web --label rynthlink \
+  --pull verification/rynthlink -- env ACJS_AGENT_TEST_BUILD=1 bash tools/acgl2-live-twin.sh npx tsx tools/rynthlink-live.ts
+```
+
+When the build has the WebSocket connector, it also starts a stand-in bridge on 127.0.0.1:9191 and saves screenshots of
+the Settings row. `--only core` or `--only ws` runs half. It writes `verification/rynthlink/` (report and screenshots,
+not committed). Exit 0: nothing failed, 1: a step failed, 2: rig fault.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:
