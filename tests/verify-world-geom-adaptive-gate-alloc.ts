@@ -12,12 +12,13 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
   it('observe + setCameraQuat + decide + release over a camera that turns, stops and a character that crosses chunks (positive control: one array per frame is seen)', () => {
     const g = new AdaptiveGate();
     const q = new Float64Array([0, 0, 0, 1]);
-    let i = 0, t = 0, sink = 0;
+    let i = 0, sink = 0;
+    const st = g.input; // the clock lives in the gate's own typed array: a captured `let` double is a heap number and would read as an allocation of the test's own
     const step = (): void => {
-      i++; t += 16.7;
+      i++; st[0] += 16.7;
       const a = ((i % 900) < 450 ? i * 0.02 : 9) * 0.5; // turns for 450 frames, then holds still
       q[1] = Math.sin(a); q[3] = Math.cos(a);
-      g.input[0] = t; g.setCameraQuat(q);
+      g.setCameraQuat(q);
       g.observe(i % 3000 > 40, 1 + ((i / 700) | 0), 5 + ((i / 300) | 0) % 3, 7);
       if (g.decide(i % 5 === 0 ? 1 : -1)) sink++;
       if (i % 11 === 0) g.release();
@@ -37,11 +38,11 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
     const g = new AdaptiveGate();
     const c = new DegMulController();
     c.gate = g;
-    let i = 0, t = 0, yaw = 0;
+    let i = 0;
+    const st = g.input; // as above: no captured double
     const step = (): void => {
-      i++; t += 16.7;
-      if ((i % 1200) < 300) yaw += 1.8; // a turn now and then, so steps are denied
-      g.input[0] = t; g.input[1] = yaw;
+      i++; st[0] += 16.7;
+      if ((i % 1200) < 300) st[1] += 1.8; // a turn now and then, so steps are denied
       g.observe(true, 1, 5 + ((i / 2500) | 0) % 2, 5);
       c.tick((i % 2400) < 1200 ? 4 : 40, true); // very low, then very high frame rates: steps down, then up
     };
