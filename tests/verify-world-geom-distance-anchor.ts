@@ -237,6 +237,45 @@ describe('BlockAnchor: edge geometry table', () => {
   }
 });
 
+describe('BlockAnchor: the character is never more than one block from the anchor block', () => {
+  /** mulberry32: a small seeded stream, so a failure replays. */
+  const rng = (seed: number): (() => number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (const seed of [1, 7, 2026]) {
+    it(`seed ${seed}: 50000 random-walk steps of at most 15 m with teleports (1 to 5 blocks) keep the character's block within +/-1 of the anchor block per axis`, () => {
+      const r = rng(seed);
+      const a = new BlockAnchor();
+      let x = 5 * B + 100, z = -3 * B + 40; // negative blocks too
+      a.update(x, z);
+      let teleports = 0, apart = 0, worst = 0;
+      for (let i = 0; i < 50_000; i++) {
+        if (r() < 0.004) { // a teleport: 1..5 blocks away on each axis (some of them within the 2-block rule, some past it), either direction
+          x += (r() < 0.5 ? -1 : 1) * (1 + r() * 4) * B; z += (r() < 0.5 ? -1 : 1) * (1 + r() * 4) * B; teleports++;
+        } else {
+          const ang = r() * 2 * Math.PI, len = r() * 15;
+          x += Math.cos(ang) * len; z += Math.sin(ang) * len;
+        }
+        a.update(x, z);
+        const dx = Math.abs(Math.floor(x / B) - a.bx), dz = Math.abs(Math.floor(z / B) - a.by);
+        if (dx > worst) worst = dx;
+        if (dz > worst) worst = dz;
+        if (dx + dz > 0) apart++;
+        expect(dx <= 1 && dz <= 1, `step ${i} at (${x.toFixed(1)}, ${z.toFixed(1)}): character block off the anchor by (${dx}, ${dz})`).toBe(true);
+      }
+      // the walk really used the hysteresis, the moves and the resets (so the bound is not satisfied by a walk that never leaves a block)
+      expect(apart, 'the character spent steps in a block next to the anchor block').toBeGreaterThan(500);
+      expect(worst).toBe(1);
+      expect(a.moves).toBeGreaterThan(5);
+      expect(teleports).toBeGreaterThan(100);
+      expect(a.epoch).toBeGreaterThan(1);
+    });
+  }
+});
+
 describe('levelWithBand: odd previous levels', () => {
   const T = [100, 200, 300];
   it('NaN previous level takes the plain level for d, a fractional one is clamped and rounded', () => {

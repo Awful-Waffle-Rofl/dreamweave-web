@@ -12,7 +12,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FrameInput } from '../packages/acgl2/src/index.js';
 import { BlockAnchor, stepDistanceAnchor, ANCHOR_BLOCK_M, ANCHOR_HYSTERESIS_M } from '../packages/world-geom/src/distanceAnchor.js';
-import { farLodSideCells } from '../packages/world-geom/src/farLod.js';
+import { farLodSideCells, type FarLodScheme } from '../packages/world-geom/src/farLod.js';
 import type { LayerTexMerge } from '../packages/world-geom/src/index.js';
 import { frame, rig, blockId, type Rig } from './_harness/acgl2WorldRig.ts';
 
@@ -229,4 +229,40 @@ describe('terrain LOD rings: an anchor flip or a teleport re-plans from scratch'
       expect(s.r.w.terrainMesh(s.slots[i])!.side, `block ${dx},${dy}`).toBe(farLodSideCells('retail', Math.max(Math.abs(dx), Math.abs(dy))));
     }
   });
+});
+
+describe('terrain LOD rings: the block the character stands in is always drawn at full detail (8 cells per side)', () => {
+  const EX = (BX0 + 1) * B, EZ = (BY0 + 1) * B; // the lines between BX0 / BX0 + 1 and BY0 / BY0 + 1
+  const H = ANCHOR_HYSTERESIS_M - 1; // 47 m: the deepest the character gets before the anchor must follow
+  // [name, anchor placed at (x0, z0), the character then goes to (x1, z1), the anchor block that must result]
+  const rows: Array<[string, number, number, number, number, number, number]> = [
+    ['EDGE + 47 on x: the anchor holds block BX0, the character stands in BX0 + 1', EX - 100, BY0 * B + 96, EX + H, BY0 * B + 96, BX0, BY0],
+    ['EDGE - 47 on x: the anchor sits in BX0 + 1, the character stands in BX0', EX + 100, BY0 * B + 96, EX - H, BY0 * B + 96, BX0 + 1, BY0],
+    ['EDGE + 47 on z: the anchor holds block BY0, the character stands in BY0 + 1', BX0 * B + 96, EZ - 100, BX0 * B + 96, EZ + H, BX0, BY0],
+    ['the diagonal (+47, +47): the character stands in (BX0 + 1, BY0 + 1), the anchor holds (BX0, BY0)', EX - 100, EZ - 100, EX + H, EZ + H, BX0, BY0],
+    ['the diagonal (-47, -47): the character stands in (BX0, BY0), the anchor sits in (BX0 + 1, BY0 + 1)', EX + 100, EZ + 100, EX - H, EZ - H, BX0 + 1, BY0 + 1],
+    ['a 2-block hop east is followed at once, even only 10 m into the new block', BX0 * B + 96, BY0 * B + 96, (BX0 + 2) * B + 10, BY0 * B + 96, BX0 + 2, BY0],
+    ['a 2-block diagonal hop is followed on both axes', BX0 * B + 96, BY0 * B + 96, (BX0 - 2) * B + 180, (BY0 + 2) * B + 10, BX0 - 2, BY0 + 2],
+  ];
+  for (const scheme of ['retail', 'medium', 'high'] as FarLodScheme[]) {
+    for (const [name, x0, z0, x1, z1, abx, aby] of rows) {
+      it(`${scheme}: ${name}`, () => {
+        const s = scene();
+        const anchor = anchorAt(x0, z0);
+        const f0 = frameAt([x0, z0], 0, 10, anchor);
+        f0.farLodScheme = scheme;
+        settle(s, f0);
+        stepDistanceAnchor(anchor, { gameStarted: true, mapView: false, x: x1, z: z1, feetY: 3 });
+        expect([anchor.block[0], anchor.block[1]], 'the anchor block after the step').toEqual([abx, aby]);
+        const f1 = frameAt([x1, z1], 0, 10, anchor);
+        f1.farLodScheme = scheme;
+        settle(s, f1);
+        const cbx = Math.floor(x1 / B), cby = Math.floor(z1 / B);
+        const slot = s.r.w.slotOf(blockId(cbx, cby));
+        expect(slot, 'the character block has a slot').toBeGreaterThanOrEqual(0);
+        expect(s.r.w.terrainMesh(slot)!.side, `the block (${cbx}, ${cby}) the character stands in`).toBe(8);
+        expect(s.r.w.viewerBlock).toEqual({ x: abx, y: aby });
+      });
+    }
+  }
 });
