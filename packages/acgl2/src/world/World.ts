@@ -102,6 +102,8 @@ export interface FrameInputLike {
   view: Float64Array;
   proj: Float32Array;
   cameraPos: Float64Array;
+  /** The distance anchor's landblock [bx, by] (see FrameInput.anchorBlock): the terrain LOD rings centre on it. Absent: the camera's block. */
+  anchorBlock?: Int32Array;
   env: {
     sunDir: Float32Array; sunColor: Float32Array; ambient: Float32Array; objectAmbientScale: number;
     fog: { color: Float32Array; near: number; far: number } | null;
@@ -410,6 +412,8 @@ export class World implements GrassTerrainSource {
   private readonly camKey = new Float64Array(30);
   private viewerBX = -9999;
   private viewerBY = -9999;
+  /** The last plan centred on the distance anchor (true) or on the camera block (false): a flip re-plans from scratch (login, logout and Map View all flip it; a teleport moves the anchor block itself). */
+  private planAnchored = false;
   private lodDirty = true;
   private readonly activeSlots = new Int32Array(MAX_BLOCKS);
   private activeCount = 0;
@@ -1468,13 +1472,17 @@ export class World implements GrassTerrainSource {
     this.frustum.setFromViewProj(f.view, f.proj);
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
-    const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    // The terrain detail rings centre on the distance anchor's block (the character, in coarse blocks with hysteresis), so turning the camera on its boom never re-plans them;
+    // with no anchor (before login, after logout, Map View) they follow the camera's block. Int32 reads: no double crosses a call.
+    const ab = f.anchorBlock;
+    const anchored = ab !== undefined;
+    const vbx = anchored ? ab[0] : Math.floor(camX / BLOCK_SIZE), vby = anchored ? ab[1] : Math.floor(camZ / BLOCK_SIZE);
     const farShading = f.farShading === true;
     if (farShading !== this.fullResFarNormals) { this.fullResFarNormals = farShading; this.lodDirty = true; } // before any block is built below; the key carries the mode, so every reduced block re-plans
     const scheme = f.farLodScheme ?? 'retail';
     if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
-    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
-      this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
+    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY || anchored !== this.planAnchored) {
+      this.viewerBX = vbx; this.viewerBY = vby; this.planAnchored = anchored; this.lodDirty = false;
       this.planLods(vbx, vby);
     }
     if (this.lodCompNext < this.lodCompN) this.runLodPlan();

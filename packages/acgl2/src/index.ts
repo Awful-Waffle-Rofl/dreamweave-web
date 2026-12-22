@@ -161,7 +161,7 @@ export interface FrameInput {
    * Absent: no anchor was placed, and a consumer measures from `cameraPos`. Nothing reads it yet.
    */
   anchorPos?: Float64Array;
-  /** The anchor landblock as [bx, by] (the `anchorPos` block). Absent exactly when `anchorPos` is. Reused like `anchorPos`. */
+  /** The anchor landblock as [bx, by] (the `anchorPos` block). Absent exactly when `anchorPos` is. Reused like `anchorPos`. The terrain LOD rings (`World.planLods`) centre on it; absent, on the camera's block. */
   anchorBlock?: Int32Array;
   /**
    * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.

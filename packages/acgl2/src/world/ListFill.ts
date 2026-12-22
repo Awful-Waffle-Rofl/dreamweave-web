@@ -406,6 +406,7 @@ export class ListFill {
 
   private armLandscape(): void {
     const camX = this.cam[0], camZ = this.cam[1];
+    // The retail draw order stays on the CAMERA block on purpose: it orders the draw only and picks no LOD or seam (the terrain LOD rings centre on the distance anchor, World.cull).
     const vbx = Math.floor(camX / 192), vby = Math.floor(camZ / 192);
     let r = 0;
     for (let a = 0; a < this.usedBlockN; a++) {
