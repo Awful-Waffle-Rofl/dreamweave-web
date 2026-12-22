@@ -23,6 +23,7 @@ vi.mock('../tools/ac-agent/client.ts', async (importOriginal) => ({
 }));
 
 import { makeAgentPort } from '../tools/playtest/session.ts';
+import { TOOL_CALLER } from '../tools/ac-agent/tools.ts';
 
 const POINT = { cell: 0x72020274, x: 82, y: -30, z: 0 };
 
@@ -57,5 +58,24 @@ describe('session walkToPoint', () => {
     const r = await makeAgentPort('p').walkToPoint!(POINT, 3);
     expect(r.ok).toBe(true);
     expect(calls.map((c) => c.method)).toEqual(['walkTo']);
+  });
+});
+
+describe('session walkTo: the line of fire', () => {
+  /** The ac_walk_to tool runs against a caller the test hands it (the hosted connector's seam), which records the daemon call. */
+  const caller = { notice: null, call: async (method: string, args: unknown[] = []): Promise<unknown> => { calls.push({ method, args }); return answers[method]; } };
+  it('line: true reaches the daemon\'s walkTo options only when asked, and the daemon\'s noLine arrival is carried on the answer', async () => {
+    await TOOL_CALLER.run(caller as never, async () => {
+      answers = { walkTo: { ok: true, message: 'arrived (2.0 m from Prowler), but it can\'t be hit from here', noLine: true } };
+      const port = makeAgentPort('p');
+      const r = await port.walkTo('#abc', { within: 2, timeoutS: 30, line: true });
+      expect(r).toMatchObject({ ok: true, noLine: true });
+      expect((calls.find((c) => c.method === 'walkTo')!.args[1] as Record<string, unknown>).line).toBe(true);
+      calls.length = 0;
+      answers = { walkTo: { ok: true, message: 'arrived (1.0 m from Prowler)' } };
+      const plain = await port.walkTo('#abc', { within: 2, timeoutS: 30 });
+      expect(plain).not.toHaveProperty('noLine');
+      expect(calls.find((c) => c.method === 'walkTo')!.args[1]).not.toHaveProperty('line');
+    });
   });
 });

@@ -86,9 +86,9 @@ export const travelAnswer = (o: { text: string; isError?: boolean; data?: Record
 };
 
 /** ac_walk_to's output as the AgentPort answer: `agentAnswer`, plus the walk's structured stop (`reason`) when it ended stuck at a door. */
-export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason } => {
+export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean } => {
   const reason = stopReasonOf(o.data);
-  return { ...agentAnswer(o), ...(reason ? { reason } : {}) };
+  return { ...agentAnswer(o), ...(reason ? { reason } : {}), ...(o.data?.noLine === true ? { noLine: true } : {}) };
 };
 
 /** The doors of an observe answer (`filter: 'door'`) as the state of door `guid`: true open, false shut, null not listed (out of view) or no `open` flag. */
@@ -124,7 +124,7 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
-    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, profile }).then(walkAnswer),
+    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
@@ -222,6 +222,13 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!d) return null;
       const n = await new AgentClient(d).call<unknown>('dataOpenerDoors', [guids]);
       return typeof n === 'number' ? n : null;
+    },
+    // The strict run's bigger standing-search slice (AgentApi.setPlaytestSearchSlice). No daemon: nothing to tell. An error is thrown to the executor, which logs it.
+    playtestSearchSlice: async (on) => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      const r = await new AgentClient(d).call<unknown>('playtestSearchSlice', [on]);
+      return typeof r === 'boolean' ? r : null;
     },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),

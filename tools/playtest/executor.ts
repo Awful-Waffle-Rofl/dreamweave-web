@@ -601,10 +601,24 @@ class Attempt implements AttemptApi {
    */
   private async announceOpeners(): Promise<void> {
     await this.sendOpeners(this.gate !== null && this.o.leverDoors !== undefined ? openerDoorGuids(this.o.leverDoors) : null);
+    await this.sendSearchSlice(this.gate !== null);
   }
 
-  /** The attempt is over, however it ended: leave the page as it was found (no set). */
-  async clearOpeners(): Promise<void> { await this.sendOpeners(null); }
+  /** The attempt is over, however it ended: leave the page as it was found (no set, the normal-play search slice). */
+  async clearOpeners(): Promise<void> {
+    await this.sendOpeners(null);
+    await this.sendSearchSlice(false);
+  }
+
+  /**
+   * A strict run walks with the bigger standing-search slice (AgentApi.setPlaytestSearchSlice: the owner's ruling covers testing only, so a player's page never has it); any other run
+   * sends `false`, which clears what an earlier run left on a kept page. A failure is logged, never thrown: the walker then searches with the normal-play slice.
+   */
+  private async sendSearchSlice(on: boolean): Promise<void> {
+    const ag = this.ports.agent;
+    if (ag.playtestSearchSlice === undefined) return;
+    try { await ag.playtestSearchSlice(on); } catch (e) { this.log(`the page was not ${on ? 'given' : 'taken back'} the bigger search slice: ${e instanceof Error ? e.message : String(e)}`); }
+  }
 
   private async sendOpeners(set: number[] | null): Promise<void> {
     const ag = this.ports.agent;
@@ -1691,18 +1705,28 @@ class Attempt implements AttemptApi {
       }
       walkIns++;
       await pause();
-      let walked: { ok: boolean; text: string } | undefined;
+      let walked: { ok: boolean; text: string; noLine?: boolean } | undefined;
       let thrown: unknown;
       // Any error the walk throws ends the step the way an agent call's error does anywhere else (`agentCall` rethrows it; a lost daemon is an AbortBatch): only a walk that ANSWERS not-ok is a failed walk.
-      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()) })); } catch (e) { thrown = e; }
+      // `line: true` (this walk only): the walker keeps closing in until the line of fire to the creature is open, so "2 m from it" on the far side of a house wall is not an arrival.
+      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true })); } catch (e) { thrown = e; }
       // Auto Fight goes on whatever the walk did (a failed walk may still have come nearer, and a creature that woke up comes to the player), with a fresh engage window.
       try { await resume('after a walk-in'); } catch (e) { thrown ??= e; }
       if (thrown !== undefined) throw thrown;
       lastEngaged = this.now();
       progress.restart(this.now());
-      if (walked?.ok === true) {
+      // An arrival the walker marks `noLine` (within reach, the creature still cannot be hit from there) counts as walked in only when the page's engage rule, asked again now, accepts the creature.
+      let outsideLine = false;
+      if (walked?.ok === true && walked.noLine === true) {
+        const again = await this.engageVerdicts([near.guid]);
+        outsideLine = again === 'unread' || again[String(near.guid >>> 0)] !== null;
+      }
+      if (walked?.ok === true && !outsideLine) {
         const after = (await this.creaturesNamed(creature))[0];
         this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walked in (${after === undefined ? 'distance unread' : `${after.dist.toFixed(1)} m from it`})`);
+      } else if (outsideLine) {
+        lastWalkFail = `ended outside the line of fire: ${walked?.text ?? ''}`.slice(0, 200);
+        this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walk-in ended outside the line of fire: ${(walked?.text ?? '').slice(0, 200)}`);
       } else {
         lastWalkFail = (walked?.text ?? '').slice(0, 200);
         this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walk-in failed: ${lastWalkFail}`);
