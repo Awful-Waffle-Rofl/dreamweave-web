@@ -44,7 +44,7 @@ export interface WaterFrameInput {
   moon1?: number;
   /** Level 2 only: the UNWRAPPED cloud time in seconds (double). The ripple scroll, the foam scroll and the foam pulse are reduced from it here, per term, so they do not ride the water clock's wrap. */
   rawTime?: number;
-  /** Level 2 only: the foam's peak opacity multiplier, 0..1 (the Water block's `u_waFoam.z`). Absent or negative: WATER_LOOK2.foamStrength. */
+  /** Level 2 only: the foam's peak opacity multiplier, 0..1 (above 1 is written as 1; the Water block's `u_waFoam.z`). Absent or negative: WATER_LOOK2.foamStrength. */
   foamStrength?: number;
 }
 
@@ -210,7 +210,7 @@ export class WaterSystem {
     for (let i = 0; i < 4; i++) { const p = periods[i]; let x = (t * rates[i]) % p; if (x < 0) x += p; d[o.rip + i] = x; }
     for (let i = 0; i < 2; i++) { const p = periods[4 + i]; let x = (t * rates[4 + i]) % p; if (x < 0) x += p; d[o.foam + i] = x; }
     const fs = w.foamStrength;
-    d[o.foam + 2] = fs !== undefined && fs >= 0 ? fs : WATER_LOOK2.foamStrength; // the foam's peak opacity (a lane of the block, so it tunes live without a shader rebuild)
+    d[o.foam + 2] = fs !== undefined && fs >= 0 ? Math.min(fs, 1) : WATER_LOOK2.foamStrength; // the foam's peak opacity (a lane of the block, so it tunes live without a shader rebuild)
   }
 
   /** Create the texture on first use and upload the dirty rows of the field (all of them after a reallocation or a context loss). */

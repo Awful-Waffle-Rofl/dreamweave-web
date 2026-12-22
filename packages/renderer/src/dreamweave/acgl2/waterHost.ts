@@ -133,5 +133,5 @@ export const installWater: GfxFeatureInstaller = (rt) => {
   rt.pipeline.addFrameHook({ id: 'water', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   // The owner's tuning knob for the shore foam (debug pages only): `__ac.gfxDebug.set('waterFoamStrength', 0..1)`; a negative number restores the shipped default. Level 2 water (Medium and High) only.
   rt.debugValue?.('waterFoamStrength', (v) => { host.setFoamStrength(v); });
-  rt.debugInfo('water', () => ({ level: host.level, skyOk: host.skyOk, foamStrength: host.foamStrengthOverride }));
+  rt.debugInfo('water', () => ({ level: host.level, skyOk: host.skyOk, foamStrengthOverride: host.foamStrengthOverride }));
 };

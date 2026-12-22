@@ -697,7 +697,7 @@ describe('the host: the sun glint, the night weight and the moons (level 2 only)
 });
 
 
-describe('the foam strength (the owner\'s "Water edge could be toned down a bit": a peak opacity multiplier, default 0.2)', () => {
+describe('the foam strength (toned down; a peak opacity multiplier, default 0.2 picked in a live preview)', () => {
   const l2 = waterLevel2ProgramSources(PARAMS)[0].fragment;
   const shipped = (re: RegExp, what: string): RegExpMatchArray => { const m = l2.match(re); expect(m, `${what} is in the shipped level 2 fragment`).not.toBeNull(); return m!; };
   // The shipped dwWaFoamWeight, cut from the fragment itself (its noise is stubbed: a lattice value of 1 puts the break-up at full, so at the band centre with no distance fade the weight is exactly the strength).
@@ -742,6 +742,7 @@ describe('the foam strength lane of the Water block: the host writes the default
     sys.beginFrame(input(), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(WATER_LOOK2.foamStrength, 6); expect(lane(fake)).toBeCloseTo(0.2, 6);
     sys.beginFrame(input({ foamStrength: 0.7 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.7, 6);
     sys.beginFrame(input({ foamStrength: 0 }), [0, 0, 0]); expect(lane(fake)).toBe(0);
+    sys.beginFrame(input({ foamStrength: 7 }), [0, 0, 0]); expect(lane(fake)).toBe(1); // above 1 is written as 1
     sys.beginFrame(input({ foamStrength: -1 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.2, 6);
   });
   it('the other foam lanes are untouched: the scroll and pulse phases still sit at foam + 0 and foam + 1', () => {
@@ -781,7 +782,7 @@ describe('the foam strength lane of the Water block: the host writes the default
     try {
       values.waterFoamStrength(0.7);
       hook!.before(ctx({ water: true, waterdetail: true })); expect(waterRecord.foamStrength).toBeCloseTo(0.7, 9);
-      expect((infos.water() as { foamStrength: number }).foamStrength).toBeCloseTo(0.7, 9);
+      expect((infos.water() as { foamStrengthOverride: number }).foamStrengthOverride).toBeCloseTo(0.7, 9);
     } finally { values.waterFoamStrength(-1); hook!.before(ctx({ water: true, waterdetail: true })); hook!.after(); }
     expect(waterRecord.foamStrength).toBeLessThan(0);
   });

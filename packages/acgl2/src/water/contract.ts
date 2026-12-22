@@ -162,7 +162,7 @@ export const WATER_LOOK2 = Object.freeze({
   foamFade: Object.freeze([300, 450] as const),
   /**
    * The foam's peak opacity multiplier (1 = the foam colour at full weight, as before; 0 = no foam). The host may override it live (`gfxDebug.set('waterFoamStrength', n)`); a frame that carries none gets this.
-   * 0.2: the owner asked for "Water edge could be toned down a bit" (a night shore drew a bright, saturated band against dark ground) and picked this value in the preview, 2026-12-22.
+   * 0.2: the foam is toned down from full opacity (a night shore drew a bright, saturated band against dark ground); the default was picked in a live preview, 2026-12-22.
    */
   foamStrength: 0.2,
 });
@@ -217,7 +217,7 @@ export const WATER_TINTS_DISPLAY = Object.freeze({
  *   moon0  [24..27] xyz = unit direction toward Moon A, w = its glint strength (0 while hidden)
  *   moon1  [28..31] xyz = unit direction toward Moon B, w = its glint strength
  *   rip    [32..35] the two ripple octaves' scroll (x, y, x, y), each already reduced to its lattice (WATER_PHASE_RATES)
- *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi); zw unused
+ *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi), z = the foam strength (peak opacity multiplier, WATER_LOOK2.foamStrength); w unused
  *   anchor [40..43] xyz = the CHARACTER minus the camera, metres (zero with no anchor: `FrameInput.anchorChar` absent); w unused. The ripple's and the foam's distance fades measure from the character, not the camera
  *                   (the distance rule: turning the camera on its boom must not change what is drawn), so the shader takes the fade distance from `rel - anchor.xyz`
  */
