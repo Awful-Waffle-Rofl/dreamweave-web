@@ -13,11 +13,14 @@
  * - Reachable on foot: a spawn the page says no walk reaches (ROUTE_UNREACHABLE: both ends rooms of one landblock, a whole cell graph, no route: a part of a dungeon joined to the body's
  *   only by an in-dungeon portal) is dropped, and the server's navto, which knows the portal, handles it. A spawn whose route could not be measured is walked as a straight line only
  *   on the landscape (both ends outdoors); indoors "no verdict" is not "no walls", so it is left to the server too.
+ * - Live first (WaffleACE #2798): a spawn marked `eventOnly` exists only while a world event runs. Among all the listed wcids' spawns of the realm only the live ones are used
+ *   when any exists (even one outside the area: then the server's navto handles the trip); the event-only ones are the fallback when no live one exists at all, and the walk's
+ *   note says so (`spawnWalkNote`). `liveNavto` applies the same preference to the wcid list the server's own navto is asked.
  * - Which one: the shortest walking route on the cell graph (the page's `routeLengths`, cellPath.ts findRoute), the straight distance for a spawn it cannot measure. A spawn with a
  *   measured route always beats one without (no doorway route, or a landscape pair, which is a straight walk anyway), then the straight distance orders the rest.
  */
 import type { LeverPoint } from './lever-doors.ts';
-import type { PlaybookSpawn, SpawnMap } from './playbook.ts';
+import { isEventOnlySpawn, type PlaybookSpawn, type SpawnMap } from './playbook.ts';
 
 /** How far apart two landscape points may be and still count as one area: a landblock's width (192 m). */
 export const OUTDOOR_REACH_M = 192;
@@ -31,6 +34,8 @@ export const MAX_ROUTE_MEASURED = 12;
 export const UNMEASURED_DZ_M = 6;
 /** routeLengths' answer for a spawn no walk reaches (AgentApi.ROUTE_UNREACHABLE, the same value). */
 export const ROUTE_UNREACHABLE = -1;
+/** What a walk's note adds when the spawn walked to is event-only. */
+export const EVENT_ONLY_NOTE = ', event-only: no live spawn exists, it appears only while a world event runs';
 /** A spawn is walked to within this many metres (the same reach as ac_walk_to's default for a creature). */
 export const SPAWN_WITHIN_M = 3;
 
@@ -89,15 +94,43 @@ export function spawnPoint(s: PlaybookSpawn): CellPoint {
  */
 export function spawnsInArea(map: SpawnMap, wcids: readonly number[], body: CellPoint, limit = MAX_ROUTE_MEASURED): SpawnCandidate[] {
   const out: SpawnCandidate[] = [];
-  for (const wcid of wcids) {
-    for (const spawn of map[String(wcid)] ?? []) {
-      if (spawn.realm !== 0) continue;
-      const point = spawnPoint(spawn);
-      if (!inArea(body, point)) continue;
-      out.push({ wcid, spawn, point, straightM: straightM(body, point), routeM: null });
-    }
+  for (const { wcid, spawn } of spawnPool(map, wcids, 0)) {
+    const point = spawnPoint(spawn);
+    if (!inArea(body, point)) continue;
+    out.push({ wcid, spawn, point, straightM: straightM(body, point), routeM: null });
   }
   return out.sort((a, b) => a.straightM - b.straightM).slice(0, limit);
+}
+
+/**
+ * Every spawn of any of `wcids` in realm `realm`, in wcid then playbook order: the live ones only when at least one is live (a spawn with no `eventOnly: true`), else all of them
+ * (every one is event-only: it is all there is). Empty when none has a spawn in the realm. The one place a destination is chosen between live and event-only spawns.
+ */
+export function spawnPool(map: SpawnMap, wcids: readonly number[], realm: number): Array<{ wcid: number; spawn: PlaybookSpawn }> {
+  const all: Array<{ wcid: number; spawn: PlaybookSpawn }> = [];
+  for (const wcid of wcids) for (const spawn of map[String(wcid)] ?? []) if (spawn.realm === realm) all.push({ wcid, spawn });
+  return all.some((x) => !isEventOnlySpawn(x.spawn)) ? all.filter((x) => !isEventOnlySpawn(x.spawn)) : all;
+}
+
+/**
+ * The `navto npc` verb the server is asked, with the wcids that spawn only during an event left out when another listed wcid has a live spawn in the realm (the server picks by
+ * route alone and would send the body to a creature that is not there). A wcid with no spawn row stays (nothing is known against it), and so does one with any live row. Unchanged
+ * when no listed wcid is live or none is event-only, or the verb is not a `navto npc` list. `eventOnlyAll` is true when no listed wcid has a live spawn and at least one has an
+ * event-only one: whichever creature the server picks then exists only while a world event runs.
+ * WaffleACE #2798 applies the same rule live on the server; this client copy guards against an older server that still picks an event-only creature.
+ */
+export function liveNavto(verb: string, map: SpawnMap, realm: number): { verb: string; dropped: number[]; eventOnlyAll: boolean } {
+  const wcids = navtoNpcWcids(verb);
+  if (wcids === null) return { verb, dropped: [], eventOnlyAll: false };
+  const rows = (w: number): PlaybookSpawn[] => (map[String(w)] ?? []).filter((x) => x.realm === realm);
+  const isLive = (w: number): boolean => rows(w).some((x) => !isEventOnlySpawn(x));
+  const isEvent = (w: number): boolean => rows(w).length > 0 && !isLive(w);
+  const anyLive = wcids.some(isLive);
+  const anyEvent = wcids.some(isEvent);
+  if (!anyLive) return { verb, dropped: [], eventOnlyAll: anyEvent };
+  const dropped = wcids.filter(isEvent);
+  if (dropped.length === 0) return { verb, dropped: [], eventOnlyAll: false };
+  return { verb: `navto npc ${wcids.filter((w) => !isEvent(w)).join(',')}`, dropped, eventOnlyAll: false };
 }
 
 /**
@@ -114,10 +147,13 @@ export function rankByRoute(cands: readonly SpawnCandidate[], routes: ReadonlyAr
   });
 }
 
-/** `walked to baked spawn <wcid> at <cell> (<n> m by route)`, or `(<n> m straight)` when no route was measured. */
+/**
+ * `walked to baked spawn <wcid> at <cell> (<n> m by route)`, or `(<n> m straight)` when no route was measured. A spawn marked event-only (taken because no live one exists) adds
+ * `, event-only: no live spawn exists, it appears only while a world event runs`, so a later "absent" failure reads as event-gated.
+ */
 export function spawnWalkNote(c: SpawnCandidate): string {
   const cell = `0x${(c.point.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
-  return `walked to baked spawn ${c.wcid} at ${cell} (${c.routeM !== null ? `${c.routeM.toFixed(1)} m by route` : `${c.straightM.toFixed(1)} m straight`})`;
+  return `walked to baked spawn ${c.wcid} at ${cell} (${c.routeM !== null ? `${c.routeM.toFixed(1)} m by route` : `${c.straightM.toFixed(1)} m straight`})${isEventOnlySpawn(c.spawn) ? EVENT_ONLY_NOTE : ''}`;
 }
 
 /**

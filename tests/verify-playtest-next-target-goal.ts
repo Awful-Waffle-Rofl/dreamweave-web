@@ -108,6 +108,17 @@ describe('executor: the set trip goes straight to the next action\'s target', ()
     expect(r3.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
   });
 
+  it('live first: an event-only spawn of the next target inside the set is not the goal when another listed wcid has a live spawn elsewhere (all event-only: it still is)', async () => {
+    const eventOnly = (cell: string, x: number, y: number, z: number): PlaybookSpawn => ({ ...sp(cell, x, y, z), eventOnly: true });
+    const two = [shardAct('navto set G dungeon'), setTravel, wait1500, shardAct('navto npc 1273,1274'), npcTravel, use];
+    const r = rig();
+    await run(r, two, { '1273': [eventOnly('0x01E2012F', 77.68, -20.2, 5)], '1274': [sp('0x01E30101', 10, 10, 0)] });
+    expect(r.trips[0]).toEqual([600_000, [0x01e2]]);
+    const r2 = rig();
+    await run(r2, two, { '1273': [eventOnly('0x01E2012F', 77.68, -20.2, 5)], '1274': [eventOnly('0x01E30101', 10, 10, 0)] });
+    expect(r2.trips[0]).toEqual([600_000, [0x01e2], GOAL]);
+  });
+
   it('no next target: the pair is not followed by a navto npc pair, the call is the old shape', async () => {
     const r = rig();
     await run(r, [shardAct('navto set G dungeon'), setTravel, use], IN_SET);

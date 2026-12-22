@@ -61,6 +61,23 @@ describe('planner: an item inside a chest', () => {
     expect(lines(s)).toEqual(['shard navto npc 1304', 'agent travel (600000ms)', 'takeFrom 1304 "Chest" the item 1279 "Key"']);
   });
 
+  it('two chests hold the item: the one with a LIVE baked spawn is taken from, then one with any baked spawn, then the first listed (WaffleACE #2798 eventOnly)', () => {
+    const items = (a: number, b: number): Playbook['items'] => ({ [KEY2]: [{ kind: 'generated', source: a, where: 8 }, { kind: 'generated', source: b, where: 8 }] });
+    const live = spawn('0x01E20179');
+    const evt = { ...spawn('0x01E2017A'), eventOnly: true as const };
+    const chest = (pb: Playbook): number => { const a = planCell(pb).actions.find((x) => x.kind === 'takeFrom'); if (a === undefined || a.kind !== 'takeFrom') throw new Error('no takeFrom'); return a.container.wcid; };
+    // the event-only chest is listed first and would win the old "first with a spawn" pick
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: { [CHEST1]: [evt], [CHEST2]: [live] } }))).toBe(CHEST2);
+    // a chest with one live and one event-only row is live
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: { [CHEST1]: [evt], [CHEST2]: [evt, live] } }))).toBe(CHEST2);
+    // none live: the first with any row, not the first listed
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: { [CHEST2]: [evt] } }))).toBe(CHEST2);
+    // no rows at all: the first listed; no eventOnly key anywhere: the first with a row, as before
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: {} }))).toBe(CHEST1);
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: { [CHEST1]: [live], [CHEST2]: [live] } }))).toBe(CHEST1);
+    expect(chest(pbOf({ items: items(CHEST1, CHEST2), spawns: { [CHEST2]: [live] } }))).toBe(CHEST2);
+  });
+
   it('a ground generated source beats a chest source of the same item: the data decides per source', () => {
     const pb = pbOf({ items: { [KEY2]: [{ kind: 'generated', source: CHEST1, where: 8 }, { kind: 'generated', source: 1500 }] }, weenies: { '1500': { type: 1, name: 'Key Spawner' } } });
     expect(lines(planCell(pb))).toEqual(['shard navto item 1279', 'agent travel (600000ms)', 'agent pickUp 1279 "Key"']);

@@ -53,7 +53,7 @@
  * and the expanded sub-steps of a wrapper.
  */
 import { parseLandblockId } from '../ac-agent/landblockId.ts';
-import { isContainerSource, isGroundSource } from './playbook.ts';
+import { isContainerSource, isEventOnlySpawn, isGroundSource } from './playbook.ts';
 import type { Condition, ContainerLock, Guide, ItemSource, GuideStep, GuideTier, Pin, Playbook, Writer, WcidOrList } from './playbook.ts';
 
 // ----------------------------------------------------------------------------------------------------------------------------------- model
@@ -777,21 +777,29 @@ export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' 
 }
 
 /** The landblock ids (the top 16 bits of a spawn cell) where creature `wcid` spawns in realm `realm` (the guide's); empty when the playbook has no spawn for it there. */
-function spawnLandblocks(pb: Playbook, wcid: number, realm: number): Set<number> {
+function spawnLandblocks(pb: Playbook, wcid: number, realm: number, liveOnly = false): Set<number> {
   const out = new Set<number>();
   for (const sp of pb.spawns?.[String(wcid)] ?? []) {
     if (sp.realm !== realm) continue;
+    if (liveOnly && isEventOnlySpawn(sp)) continue;
     const m = /^0x([0-9a-fA-F]{8})$/.exec(sp.cell);
     if (m !== null) out.add(Number.parseInt(m[1].slice(0, 4), 16));
   }
   return out;
 }
 
+/** Whether creature `wcid` has at least one spawn in realm `realm` that is not event-only (the playbook's `eventOnly: true`: it exists only while a world event runs). */
+function hasLiveSpawn(pb: Playbook, wcid: number, realm: number): boolean {
+  return (pb.spawns?.[String(wcid)] ?? []).some((sp) => sp.realm === realm && !isEventOnlySpawn(sp));
+}
+
 /**
  * Strict: order the corpse-dropper candidates BEFORE `acquire` cuts them to MAX_NAVTO_WCIDS (the playbook order is a string sort, so the first 8 were arbitrary:
  * Dryreach kept two far Standard Bearers and dropped the Tumerok Major that spawns in the guide's own dungeon). Keys, strongest first, ties broken by wcid ascending:
+ *  0. the creature has a LIVE spawn in the guide's realm: one not marked `eventOnly` (it exists only while a world event runs). A creature whose realm spawns are all event-only
+ *     ranks after every creature with a live one, whatever the later keys say (Dryreach's Tumerok Guard, which spawns only in an event that is off);
  *  1. the creature has any `spawns` entry in the guide's realm (it exists in that world at all);
- *  2. one of its spawn landblocks is in one of the guide's `landblockSets` (any set of the guide whose sets the step reads);
+ *  2. one of its spawn landblocks (the live ones when it has any, else all) is in one of the guide's `landblockSets` (any set of the guide whose sets the step reads);
  *  3. the higher drop chance (a destination without the Treasure bit drops on every kill: 1).
  * Same members out as in; only the order changes.
  */
@@ -806,11 +814,12 @@ export function rankDroppers(ctx: Pick<Ctx, 'pb' | 'setsGuide'>, candidates: rea
     return typeof d.chance === 'number' && d.chance > 0 ? d.chance : 0;
   };
   const key = (c: LootCandidate) => {
-    const lbs = spawnLandblocks(ctx.pb, c.creature, realm);
-    return { placed: lbs.size > 0, inSet: [...lbs].some((lb) => inSet.has(lb)), chance: chanceOf(c.creature) };
+    const live = hasLiveSpawn(ctx.pb, c.creature, realm);
+    const lbs = spawnLandblocks(ctx.pb, c.creature, realm, live);
+    return { live, placed: lbs.size > 0, inSet: [...lbs].some((lb) => inSet.has(lb)), chance: chanceOf(c.creature) };
   };
   const keyed = candidates.map((c) => ({ c, k: key(c) }));
-  keyed.sort((a, b) => Number(b.k.placed) - Number(a.k.placed) || Number(b.k.inSet) - Number(a.k.inSet) || b.k.chance - a.k.chance || a.c.creature - b.c.creature);
+  keyed.sort((a, b) => Number(b.k.live) - Number(a.k.live) || Number(b.k.placed) - Number(a.k.placed) || Number(b.k.inSet) - Number(a.k.inSet) || b.k.chance - a.k.chance || a.c.creature - b.c.creature);
   return keyed.map((x) => x.c);
 }
 
@@ -880,10 +889,12 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   }
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   // No ground source, but a generator that creates the item INSIDE itself (a chest's contents): walk to the container, open it and take the item out. Which one when the data names
-  // several: the first with a baked spawn (the client can walk there on its own), else the first listed.
+  // several: the first with a LIVE baked spawn (the client can walk there on its own; a row marked `eventOnly` exists only while a world event runs), else the first with any baked spawn,
+  // else the first listed. No realm filter here (as before the eventOnly key), so a playbook without the key picks the same holder as ever.
   const holders = sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number');
   if (holders.length > 0) {
-    const holder = holders.find((w) => (ctx.pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? holders[0];
+    const rows = (w: number) => ctx.pb.spawns?.[String(w)] ?? [];
+    const holder = holders.find((w) => rows(w).some((r) => !isEventOnlySpawn(r))) ?? holders.find((w) => rows(w).length > 0) ?? holders[0];
     return strictTakeFrom(ctx, wcid, holder);
   }
   const giver = sources.find((s) => s.kind === 'give');

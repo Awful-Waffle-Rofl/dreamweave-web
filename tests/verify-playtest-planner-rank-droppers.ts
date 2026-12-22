@@ -14,7 +14,7 @@ const OUT_OF_SET = '0x1111';
 /** Ten droppers: wcids 2000..2009, two more than the navto takes. */
 const DROPPERS = Array.from({ length: 10 }, (_, i) => 2000 + i);
 
-const spawnIn = (lb: string, realm = 0): PlaybookSpawn => ({ cell: `${lb}0001`, x: 1, y: 2, z: 3, realm, via: 'direct' });
+const spawnIn = (lb: string, realm = 0, eventOnly = false): PlaybookSpawn => ({ cell: `${lb}0001`, x: 1, y: 2, z: 3, realm, via: 'direct', ...(eventOnly ? { eventOnly: true } : {}) });
 const step = (id: string, done: Condition): GuideStep => ({ id, text: `step ${id}`, done });
 const guideOf = (steps: GuideStep[], realm?: number): Guide => ({ ...(realm !== undefined ? { realm } : {}), id: 'G', title: 'G', tier: 'A', requires: [], landblockSets: { dungeon: [IN_SET] }, steps, complete: { allSteps: true } });
 const create = (source: number, chance: number): ItemSource => ({ kind: 'create', source, destination: 8, chance });
@@ -117,3 +117,58 @@ describe('the cut keeps the best droppers', () => {
     expect(keptOf(planned(pb))).toEqual(DROPPERS.slice(0, MAX_NAVTO_WCIDS));
   });
 });
+
+describe('live spawns outrank event-only ones (WaffleACE #2798 eventOnly)', () => {
+  const rank = (spawns: Record<string, PlaybookSpawn[]>, ids: number[], extra?: { guide?: Guide; chance?: Record<number, number> }): number[] =>
+    rankDroppers(
+      { pb: { ...pbOf({}), spawns }, setsGuide: extra?.guide ?? guideOf([]) },
+      ids.map((creature) => ({ creature, cap: 3 })),
+      ids.map((w) => create(w, extra?.chance?.[w] ?? 0.1)),
+    ).map((c) => c.creature);
+
+  it('a live candidate beats an event-only one that would otherwise rank first (in a guide set, higher chance, lower wcid)', () => {
+    const k = rank({ '2000': [spawnIn(IN_SET, 0, true)], '2001': [spawnIn(OUT_OF_SET)] }, [2000, 2001], { chance: { 2000: 1, 2001: 0.01 } });
+    expect(k).toEqual([2001, 2000]);
+  });
+
+  it('a candidate with one live and one event-only placement is live; the in-set key counts only its live landblocks', () => {
+    // 2002: live out of the set + event-only in the set -> not in set. 2003: live in the set. 2003 leads although its wcid is higher.
+    const k = rank({ '2002': [spawnIn(OUT_OF_SET), spawnIn(IN_SET, 0, true)], '2003': [spawnIn(IN_SET)] }, [2002, 2003], { guide: guideOf([]) });
+    expect(k).toEqual([2003, 2002]);
+  });
+
+  it('all candidates event-only: kept, ordered by the old keys (in-set, chance, wcid), and an event-only one still beats an unplaced one', () => {
+    const spawns = { '2000': [spawnIn(OUT_OF_SET, 0, true)], '2001': [spawnIn(IN_SET, 0, true)] };
+    expect(rank(spawns, [2000, 2001])).toEqual([2001, 2000]);
+    expect(rank(spawns, [2000, 2001, 2002])).toEqual([2001, 2000, 2002]);
+  });
+
+  it('an event-only spawn of another realm is not this realm\'s: the realm filter runs before the live test', () => {
+    const k = rank({ '2000': [spawnIn(OUT_OF_SET, 1, true), spawnIn(OUT_OF_SET, 0)], '2001': [spawnIn(OUT_OF_SET, 0, true)] }, [2001, 2000]);
+    expect(k).toEqual([2000, 2001]);
+  });
+
+  it('the cut: with more droppers than the navto takes, the event-only ones are cut before any live one', () => {
+    const k = keptOf(planned(pbWith({ 2000: true, 2001: true, 2002: true })));
+    // Seven live droppers take seven of the eight places; of the three event-only ones only the lowest wcid is kept.
+    expect(sorted(k)).toEqual([2000, 2003, 2004, 2005, 2006, 2007, 2008, 2009]);
+  });
+
+  it('a playbook with no eventOnly key ranks exactly as before: placed beats unplaced still decides the first key', () => {
+    const k = rank({ '2001': [spawnIn(OUT_OF_SET)] }, [2000, 2001]);
+    expect(k).toEqual([2001, 2000]);
+  });
+
+  it('a creature the guide step names is not ranked, event-only or not', () => {
+    const pb = pbWith({ 2000: true });
+    pb.guides.G.steps = [step('get', { allOf: [{ hasItem: ITEM, count: 1 }, { kill: [2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008], need: 1 }] })];
+    expect(keptOf(planned(pb))).toEqual([2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007]);
+  });
+});
+
+/** The ten-dropper fixture with the given creatures' spawns marked event-only. */
+function pbWith(eventOnly: Record<number, boolean>): Playbook {
+  const pb = pbOf({});
+  for (const w of Object.keys(eventOnly).map(Number)) pb.spawns![String(w)] = [spawnIn(OUT_OF_SET, 0, true)];
+  return pb;
+}

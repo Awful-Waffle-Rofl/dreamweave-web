@@ -15,6 +15,7 @@
  * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
  * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
  * after it died (generator delay plus regeneration interval); it is absent when unknown and when the creature never respawns, and absent means no wait.
+ * A spawn may carry `eventOnly: true` (WaffleACE #2798): it exists only while a world event runs and is in the file because its creature has no other spawn. A run prefers live spawns (planner.ts `rankDroppers`, spawn-walk.ts `spawnPool`, `liveNavto`) and walks to an event-only one only when no live one exists.
  * `containers` is optional (an older playbook has none): the lock of each container that holds an item, `{ "<wcid>": { "locked": true, "resistLockpick"?: 150, "keys"?: [<key wcid>] } }`. A container is the `source` of a
  * `generated` item source whose `"where"` has the Contain bit (8) and neither Specific (4) nor Scatter (2), ACE's order (the generator profile creates the item INSIDE it, a chest's contents); any other `generated` source is a ground item. The planner walks to the
  * container's `spawns` entry and takes the item out (`takeFrom`); the lock is a hint for the report, the server's answer decides.
@@ -184,8 +185,13 @@ export type LeverDoorMap = Record<string, LeverDoorEntry | LeverLeaf>;
  * One place a wcid appears in the world (WaffleACE #2734): `via: 'direct'` is a placement of the weenie itself, `'generator'` a spot of a generator (`gen` its wcid) that spawns it.
  * `cell` is the obj_Cell_Id as a hex string (`0x01E2012F`); `x`, `y`, `z` are landblock-local metres; `realm` the realm id the spawn lives in (0 = the base world).
  * `respawnS`: worst-case seconds until the creature is back once it died (generator delay plus regeneration interval); ABSENT when unknown or when it never respawns (never read as 0).
+ * `eventOnly` (WaffleACE #2798): the spawn exists only while some world event is running, and was kept because that creature has no other spawn. ABSENT means a live spawn (the old
+ * playbooks carry no key); only `true` marks one. A walk prefers live spawns and falls back to event-only ones when no live one exists.
  */
-export interface PlaybookSpawn { cell: string; x: number; y: number; z: number; realm: number; via: 'direct' | 'generator'; gen?: number; respawnS?: number }
+export interface PlaybookSpawn { cell: string; x: number; y: number; z: number; realm: number; via: 'direct' | 'generator'; gen?: number; respawnS?: number; eventOnly?: boolean }
+
+/** Whether this spawn exists only while a world event runs (`eventOnly: true`); absent or false is a live spawn. */
+export const isEventOnlySpawn = (s: PlaybookSpawn): boolean => s.eventOnly === true;
 
 /** The playbook's `spawns`: wcid (decimal string) -> its places. */
 export type SpawnMap = Record<string, PlaybookSpawn[]>;
@@ -412,6 +418,7 @@ function checkSpawns(m: unknown, out: string[]): void {
       if (sp.via !== 'direct' && sp.via !== 'generator') out.push(`${op}.via: must be "direct" or "generator"`);
       if (sp.gen !== undefined && !isPosInt(sp.gen)) out.push(`${op}.gen: a generator wcid (positive integer) is required`);
       if (sp.respawnS !== undefined && !(isFiniteNum(sp.respawnS) && sp.respawnS > 0)) out.push(`${op}.respawnS: a positive number of seconds is required when present`);
+      if (sp.eventOnly !== undefined && typeof sp.eventOnly !== 'boolean') out.push(`${op}.eventOnly: a boolean is required when present`);
     });
   }
 }
