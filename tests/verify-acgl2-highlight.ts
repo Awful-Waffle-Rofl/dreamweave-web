@@ -8,7 +8,7 @@
  * What this file cannot see: the one-line call site in `main` (the tint line) is pinned by `preHighlight`, which the program-text pins in verify-acgl2-detail-fade, -foliage-sway and -vivid-grade run, and
  * which fails when that line is missing or duplicated; the programs' compile and link are the GL smokes'.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as units from '../packages/acgl2/src/gl/Units.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
@@ -318,25 +318,29 @@ describe('Acgl2.setHighlight on a real world: rows through DynamicParts.rowsOf, 
     expect(w.r.a.highlight!.uploads).toBe(2);
     expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 4)]).toEqual([3, 5, 0, 0]);
   });
-  it('nothing hovered and the zero block sent: a frame does not even resolve (no rowsOf, no pack); with a live request it does (control)', () => {
+  it('nothing hovered and the zero block sent: a frame does not even pack (the packer is not called); with a live request it packs every frame (control)', () => {
     const fake = createFakeGl();
     const ubo = new HighlightUbo(fake.gl, new GlStateCache(fake.gl));
-    let asked = 0;
-    const dyn: HighlightRows = { rowsOf(h, out) { asked++; out.first = h; out.count = 1; return true; } };
-    for (let i = 0; i < 50; i++) ubo.refresh(dyn); // never set: n = 0
-    expect(asked, 'never set').toBe(0);
-    ubo.set(dyn, Int32Array.of(5), 0, 1, 1, 1, 1, 1, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'n = 0').toBe(0);
-    ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'style 0').toBe(0);
-    ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 0, 0); for (let i = 0; i < 50; i++) ubo.refresh(dyn); expect(asked, 'strength 0').toBe(0);
-    expect(ubo.uploads).toBe(0);
-    ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 1, 0); expect(asked, 'control: a live request resolves').toBe(1);
-    expect(ubo.uploads).toBe(1);
-    ubo.refresh(dyn); expect(asked, 'and keeps resolving every frame while hovered').toBe(2);
-    ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); // unhover: the zero block goes out once
-    expect(ubo.uploads).toBe(2);
-    const seen = asked; for (let i = 0; i < 50; i++) ubo.refresh(dyn);
-    expect(asked, 'after the zero block is sent the early-out holds').toBe(seen);
-    expect(ubo.uploads).toBe(2);
+    const dyn: HighlightRows = { rowsOf(h, out) { out.first = h; out.count = 1; return true; } };
+    const packs = vi.spyOn(HighlightBlock.prototype, 'pack');
+    try {
+      const frames = (n: number): number => { packs.mockClear(); for (let i = 0; i < n; i++) ubo.refresh(dyn); return packs.mock.calls.length; };
+      expect(frames(50), 'never set: n = 0').toBe(0);
+      ubo.set(dyn, Int32Array.of(5), 0, 1, 1, 1, 1, 1, 0); expect(frames(50), 'n = 0').toBe(0);
+      ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); expect(frames(50), 'style 0').toBe(0);
+      ubo.set(dyn, Int32Array.of(5), 1, NaN, 1, 1, 1, 1, 0); expect(frames(50), 'style NaN').toBe(0);
+      ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 0, 0); expect(frames(50), 'strength 0').toBe(0);
+      expect(ubo.uploads).toBe(0);
+      ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 1, 0);
+      expect(ubo.uploads).toBe(1);
+      expect(frames(50), 'control: a hovered request packs every frame').toBe(50);
+      ubo.set(dyn, Int32Array.of(5), 1, 0, 1, 1, 1, 1, 0); // unhover: the zero block goes out once (it must pack to find that out)
+      expect(ubo.uploads).toBe(2);
+      expect(frames(50), 'once the zero block is sent the early-out holds').toBe(0);
+      expect(ubo.uploads).toBe(2);
+      ubo.set(dyn, Int32Array.of(5), 1, 1, 1, 1, 1, 1, 0);
+      expect(ubo.uploads, 'and hovering again still uploads (the early-out is not stuck)').toBe(3);
+    } finally { packs.mockRestore(); }
   });
   it('the Highlight block is asked for by name when the programs link, and the Frame block is too (control: the lookup path ran)', () => {
     const r = rig();
