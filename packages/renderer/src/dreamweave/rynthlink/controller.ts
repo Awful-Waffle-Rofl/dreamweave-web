@@ -302,7 +302,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     const mine = ++news;
     const current = (): boolean => mine === news && !!linked();
     say(RYNTH_COPY.connected, current);
-    if (running) say(RYNTH_COPY.autoPlayStopped, current);
+    // It happened, whatever the link has done since.
+    if (running) say(RYNTH_COPY.autoPlayStopped, () => true);
   };
 
   const selectFor = (id: number): void => {

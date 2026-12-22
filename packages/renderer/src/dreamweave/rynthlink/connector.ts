@@ -68,7 +68,7 @@ export interface RynthStatus { kind: RynthStatusKind; text: string }
 /** Why there is no link. The words depend on where the player is. */
 type Problem = 'notFound' | 'unexpected' | 'late' | 'lost';
 
-/** Lines held for the next chat log; past this the oldest go (Rynth prints as much as it likes). */
+/** Lines held for the next chat log; past this the oldest printed one goes (Rynth prints as much as it likes). */
 export const HELD_MAX = 200;
 
 export interface RynthConnector {
@@ -83,7 +83,8 @@ export interface RynthConnector {
   chatLogBuilt(): void;
   /**
    * Every RynthLink line goes through here. In the world `write` runs at once. Otherwise the log on the page, if any,
-   * is one about to be thrown away: `write` waits for the next one, and is dropped if `still` is then false.
+   * is one about to be thrown away: `write` waits for the next one, and is dropped if `still` is then false. With no
+   * `still` (what Rynth printed) it belongs to its session: dropped once that has ended.
    */
   line(write: () => void, still?: () => boolean): void;
 }
@@ -113,8 +114,10 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let say: ((line: string) => void) | null = null;
   /** A world's chat log is up. From character select until the next one is built, lines are held. */
   let logBuilt = false;
-  let held: Array<{ write(): void; still(): boolean }> = [];
-  /** Moved on whenever a "not connected" line not yet said stops being about the present. */
+  let held: Array<{ write(): void; still(): boolean; printed: boolean }> = [];
+  /** Moved on when a session's lines stop being anyone's to read: the next one may be another account's. */
+  let session = 0;
+  /** Moved on with each world entry's end: a "not connected" line not yet said is then about a past one. */
   let entry = 0;
   const listeners = new Set<() => void>();
 
@@ -199,13 +202,16 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     hold(() => say?.(line), () => mine === entry && d.setting.get() && d.runtime.state !== 'linked');
   };
 
-  const hold = (write: () => void, still: () => boolean = () => true): void => {
+  const hold = (write: () => void, still?: () => boolean): void => {
     if (logBuilt) { write(); return; }
-    held.push({ write, still });
-    if (held.length > HELD_MAX) held.shift();
+    const mine = session;
+    held.push({ write, still: still ?? (() => mine === session), printed: !still });
+    if (held.length > HELD_MAX) held.splice(Math.max(0, held.findIndex((h) => h.printed)), 1);
   };
 
   const closed = (why: CloseReason): void => {
+    // Also what was printed between a disconnect and the list that named the other account.
+    if (why === 'account-changed') session++;
     const lost = wasLinked;
     wasLinked = false;
     // Our own close, or one after the game connection ended: nothing to report or to try at the login screen.
@@ -261,6 +267,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       inWorld = false;
       logBuilt = false;
       entry++;
+      session++;
       stopRetry();
       giveUp();
       problem = null;
@@ -274,7 +281,6 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     stopRetry();
     problem = null;
     lineAfterHandshake = false;
-    entry++;
     if (on) attempt();
     else {
       giveUp();
