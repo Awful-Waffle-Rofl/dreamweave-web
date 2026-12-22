@@ -92,5 +92,7 @@ describe('a tall sloped opening is slanted by the floor under its foot, or by th
 
   it('none under its foot and something flat higher up: not slanted', () => {
     expect(opening(graph([slab(2, 5, 0)], PAD)).slanted).toBeUndefined();
+    // Nor with the highest floor well under the bottom.
+    expect(opening(graph([slab(2, 5, -1)])).slanted).toBeUndefined();
   });
 });
