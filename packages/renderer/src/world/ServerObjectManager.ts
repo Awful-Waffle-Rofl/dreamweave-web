@@ -37,6 +37,7 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
+import { missileReachBound, type MissileShapeSetup } from '../dreamweave/perf/missileReach.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
 import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -4334,13 +4335,11 @@ export class ServerObjectManager {
    * intersects_sphere). AC world axes. Null when the Setup is not loaded
    * (the caller falls back to the Setup's bounding cylinder).
    */
-  private creatureMissileShapes(o: ServerObject): {
+  private creatureMissileShapes(o: ServerObject, setup = this.missileSetupOf(o)): {
     cylinders: Array<{ guid: number; x: number; y: number; z: number; radius: number; height: number }>;
     spheres: Array<{ guid: number; x: number; y: number; z: number; radius: number }>;
     reach: number;
   } | null {
-    let setup;
-    try { setup = this.setupModelRenderer.loadSetupModel(o.setupId); } catch { setup = undefined; }
     if (!setup) return null;
     const scale = o.record?.objScale || 1;
     // The record's quaternion is THREE's (x, y, z, w) = AC (−x, −z, −y, w).
@@ -4372,6 +4371,19 @@ export class ServerObjectManager {
     return { cylinders, spheres, reach };
   }
 
+  /** The Setup a creature's missile shapes come from; null when it is not loaded. */
+  private missileSetupOf(o: ServerObject): ReturnType<SetupModelRenderer['loadSetupModel']> {
+    try { return this.setupModelRenderer.loadSetupModel(o.setupId) ?? null; } catch { return null; }
+  }
+
+  /**
+   * DreamWeave: is a creature `d` m away (over the ground) past any reach its shapes could have? Asked before they are built; never true for one the exact
+   * test in {@link missileSweepFor} keeps (missileReachBound). A method of its own so a test or bench can turn it off on an instance.
+   */
+  private missileCreatureTooFar(o: ServerObject, setup: MissileShapeSetup, d: number, reach: number): boolean {
+    return d > reach + missileReachBound(setup, o.record!.objScale || 1, o.record!.quat);
+  }
+
   /**
    * The world + creatures a missile can hit this frame. Creatures are the
    * non-ethereal ones, by their Setup's CylSpheres / Spheres × scale
@@ -4393,7 +4405,9 @@ export class ServerObjectManager {
         const d = Math.hypot(o.worldX - from.x, o.worldZ - from.y);
         // A creature with a physics BSP collides by its parts, like any object (below).
         if ((o.itemType & ItemType.Creature) && !(o.physicsState & PhysicsState.HasPhysicsBSP)) {
-          const shapes = this.creatureMissileShapes(o);
+          const setup = this.missileSetupOf(o);
+          if (setup && this.missileCreatureTooFar(o, setup, d, reach)) continue;
+          const shapes = this.creatureMissileShapes(o, setup);
           if (!shapes) {
             // Setup not loaded: its bounding cylinder.
             if (o.collisionRadius <= 0 || o.collisionHeight <= 0) continue;
