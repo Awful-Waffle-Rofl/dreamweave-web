@@ -558,7 +558,7 @@ export interface AgentHost {
    * outside doorway), ending at `to`; null when there is no route
    * (cellPath.ts findRouteViaOutside over the cell DAT's EnvCell portals).
    */
-  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number; plane?: { x: number; y: number; nx: number; ny: number; half: number } }> | null;
+  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }>; useReach?: UseReach | null; bodyOnly?: boolean }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number; plane?: { x: number; y: number; nx: number; ny: number; half: number } }> | null;
   /**
    * Whether the landblock of `cell` has its whole cell graph (every EnvCell loaded): then a `route` of null means no walk joins the two rooms, and on a part-loaded graph it
    * means nothing. Unset: the host can't say, so routeLengths reports no verdict (null) for a null route.

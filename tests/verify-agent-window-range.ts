@@ -10,7 +10,7 @@
  */
 import { existsSync } from 'node:fs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, type AgentHostObject } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi, type AgentHost, type AgentHostObject } from '../packages/renderer/src/agent/AgentApi.ts';
 import { PathSearch, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
 import { counterSpot, findRouteViaOutside, loadCellGraph, type CellDoor, type CellGraph, type RouteOptions } from '../packages/renderer/src/agent/cellPath.ts';
 import { withinUseReach, type UseReach } from '../packages/renderer/src/agent/useReach.ts';
@@ -124,7 +124,9 @@ describe('the walk', () => {
   let host: FakeHost;
   let api: AgentApi;
   let lines: string[];
-  let plans: Array<{ closed: number; bodyOnly: boolean; useReach: boolean; result: string }>;
+  /** The options as the host's route declares them: what the walk hands the planner. */
+  type HostRouteOpts = NonNullable<Parameters<AgentHost['route']>[4]>;
+  let plans: Array<{ closed: number; bodyOnly: boolean; useReach: boolean; reach: HostRouteOpts['useReach']; result: string }>;
   beforeEach(() => {
     vi.useFakeTimers();
     host = new FakeHost();
@@ -145,7 +147,8 @@ describe('the walk', () => {
   function realRoute(g: CellGraph): void {
     host.route = ((fc: number, from: { x: number; y: number; z: number }, tc: number, to: { x: number; y: number; z: number }, o: RouteOptions) => {
       const r = findRouteViaOutside(g, fc, from, tc, to, o);
-      plans.push({ closed: o.closed?.length ?? 0, bodyOnly: !!o.bodyOnly, useReach: !!o.useReach, result: r ? (r.at(-1)!.across ? 'window' : r.some((p) => p.x === 76.5) ? 'door' : 'other') : 'none' });
+      const given: HostRouteOpts = o;
+      plans.push({ closed: o.closed?.length ?? 0, bodyOnly: !!given.bodyOnly, useReach: !!given.useReach, reach: given.useReach, result: r ? (r.at(-1)!.across ? 'window' : r.some((p) => p.x === 76.5) ? 'door' : 'other') : 'none' });
       return r;
     }) as unknown as typeof host.route;
   }
@@ -261,6 +264,9 @@ describe('the walk', () => {
     const r = await walk('Thing', 30_000);
     expect(r.message).not.toMatch(/at the counter/);
     expect(plans.some((p) => p.useReach || p.result === 'window')).toBe(false);
+    // Unknown is said to the planner as null, not left out: left out, it would not limit the spot.
+    expect(plans.length).toBeGreaterThan(0);
+    expect(plans.every((p) => p.reach === null)).toBe(true);
   });
 
   it('a map point takes the range of an object in view standing on it, and none when nothing stands there', () => {
