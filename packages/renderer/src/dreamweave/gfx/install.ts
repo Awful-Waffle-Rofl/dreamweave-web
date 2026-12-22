@@ -22,7 +22,6 @@ import { installShadows, installSunAim } from '../acgl2/shadowHost.js';
 import { installGlow } from '../acgl2/glowHost.js';
 import { installDetailFade } from '../acgl2/detailFadeHost.js';
 import { installContactShadows } from '../acgl2/contactShadowHost.js';
-import { installPlayerRing } from '../acgl2/playerRingHost.js';
 import { installMipChain } from '../acgl2/mipChainHost.js';
 import { installGrass } from '../acgl2/grassHost.js';
 import { installWater } from '../acgl2/waterHost.js';
@@ -101,7 +100,7 @@ export interface GfxDebugTools {
  * farState.fogGoalM and fogGoalRingM decide when a shed ring may hide (horizon/index.ts), which is why its shed check also
  * requires fogGoalRingM to be null (on the first shed frame it still holds last frame's ring).
  */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installGrade, installGodRays, installWater, installMipChain, installContactShadows, installDetailFade, installFogOrigin, installFoliage, installHazeColour, installSunGlare, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installPlayerRing, installGrass, installSoftGlow, installMultiPassAlpha, installHoverHighlight];
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installShadows, installSunAim, installGlow, installFarShading, installHemi, installGrade, installGodRays, installWater, installMipChain, installContactShadows, installDetailFade, installFogOrigin, installFoliage, installHazeColour, installSunGlare, installClouds, installSkyDetail, installSky, installClearNights, installHorizon, installHaze, installGrass, installSoftGlow, installMultiPassAlpha, installHoverHighlight];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

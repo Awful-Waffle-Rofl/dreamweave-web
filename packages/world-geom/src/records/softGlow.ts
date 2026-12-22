@@ -1,5 +1,5 @@
 /**
- * The soft glow record: whether acgl2 fades glows (particles, additive dat surfaces, the player ring's decal) where they sink into the opaque world, as three-free data.
+ * The soft glow record: whether acgl2 fades glows (particles, additive dat surfaces) where they sink into the opaque world, as three-free data.
  * The host's soft-glow hook (dreamweave/acgl2/softGlowHost.ts) WRITES it once per frame from the `softGlow` effect; acgl2's frame input (dreamweave/acgl2/frameInput.ts) READS it into
  * `FrameInput.softGlow`. See packages/acgl2/src/shaders/softDepth.ts for what the fade is.
  *

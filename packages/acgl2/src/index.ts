@@ -221,7 +221,7 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
-   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft (the player ring) fade out over this distance where
+   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft fade out over this distance where
    * they sink into the opaque world, so the glow does not stop on the hard line the depth test cuts. Absent or 0: off, and the frame takes no depth snapshot and draws exactly as before. Needs a perspective `proj`.
    */
   softGlow?: number;
@@ -2611,7 +2611,7 @@ export class Acgl2 {
     gt.begin(GPU_PASS.markers);
     try {
       if (m.active) this.bindTarget(t);
-      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade (the player ring).
+      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade.
       if (this.softDepth.fade[0] > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
       m.draw(this.frameCamera);
     } finally { this.softDepth.end(); gt.end(); }
