@@ -71,6 +71,7 @@ class Rig {
   t = 0;
   inventoryBusy = false;
   attackCharging = false;
+  attackKeyHeld = false;
   vendorGuid = VENDOR;
   dialog: Dialog | null = null;
   logs: string[] = [];
@@ -124,6 +125,7 @@ class Rig {
       prime: () => { this.call('prime'); },
       inventoryBusy: () => this.inventoryBusy,
       attackCharging: () => this.attackCharging,
+      attackKeyHeld: () => this.attackKeyHeld,
       stopSwing: () => { this.call('stopSwing'); },
       place: (item, r) => { this.call('place', item, r); return this.send(r.kind === 'merge' ? 0x0054 : r.kind === 'split' ? 0x0055 : 0x0019); },
       releaseGroundObject: () => { this.call('releaseGroundObject'); this.send(0x0195); },
@@ -427,6 +429,13 @@ describe('attack', () => {
     rig.host.pending = true; // the client still counts an unanswered request
     run(0x0008, at(RAT));
     expect(rig.calls.map((c) => c[0])).toEqual(['attack', 'stopSwing', 'cancelAttack', 'attack']);
+  });
+
+  it.each([0x0008, 0x000a])('answers attack 0x%s busy while the player holds an attack key, and swings nothing', (type) => {
+    rig.attackKeyHeld = true;
+    rig.attackCharging = true;
+    expect(run(type, at(RAT))).toEqual(BUSY);
+    expect(rig.calls.filter((c) => c[0] === 'attack')).toEqual([]);
   });
 
   it('a swing still charging on the power bar is pending though nothing went out', () => {

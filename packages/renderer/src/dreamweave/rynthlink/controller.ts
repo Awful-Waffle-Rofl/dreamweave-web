@@ -128,6 +128,11 @@ export interface RynthWorld {
   swung(): void;
   /** The player attacked by hand: what is being swung is theirs now. */
   playerAttacked(): void;
+  /**
+   * While linked, an attack key the player holds: a swing of Rynth's would take over its charge, and letting go of
+   * the key would then count as a hand attack with nothing sent. The host's delayed swing waits for it.
+   */
+  attackKeyHeld(): boolean;
   worldEnded(): void;
   /** True exactly while a link is linked. */
   blocksAutoPlay(): boolean;
@@ -245,6 +250,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       const a = d.attackRequest();
       return !!a && a.buildInProgress && !a.currentBuildIsAutomatic;
     },
+    attackKeyHeld: () => !!d.attackRequest()?.attackRequestInProgress,
     // Rynth's cancel only: what the attack key has not sent, then the swing behind a stance switch.
     stopSwing: () => {
       dropSwing();
@@ -322,6 +328,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
     swung() { if (linked()) rynthAttacked = true; },
     playerAttacked() { rynthAttacked = false; },
+    attackKeyHeld: () => !!linked() && !!d.attackRequest()?.attackRequestInProgress,
 
     worldEnded() {
       release();

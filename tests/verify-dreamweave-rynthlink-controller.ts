@@ -719,3 +719,90 @@ describe('the next game session and the next world', () => {
     expect(r.logs.join('\n')).not.toContain('secret game text');
   });
 });
+
+describe('Auto Target after a mode change leaves the armed use alone while linked', () => {
+  const CHANGE_MODE = 0x0053;
+  const peaceAndArmed = (r: RynthWorldRig): void => {
+    r.setStance(CombatMode.NonCombat);
+    r.state.armed = KIT;
+    r.state.autoTarget = true;
+  };
+
+  it.each([
+    ['the nearest compass item', (r: RynthWorldRig) => { r.state.compass = BAT; }],
+    ['the last attacker', (r: RynthWorldRig) => { r.state.lastAttacker = BAT; }],
+  ])('Rynth goes to melee and Auto Target picks %s', (_what, pick) => {
+    const r = started();
+    peaceAndArmed(r);
+    pick(r);
+    expect(r.ask(CHANGE_MODE, words(CombatMode.Melee))).toEqual({ status: ACCEPTED, code: 0 });
+    expect(r.state.selected).toBe(BAT);
+    expect(r.state.armed).toBe(KIT);
+    expect(r.sent).not.toContain(USE_WITH_TARGET);
+  });
+
+  it.each([
+    ['the nearest compass item', (r: RynthWorldRig) => { r.state.compass = BAT; }],
+    ['the last attacker', (r: RynthWorldRig) => { r.state.lastAttacker = BAT; }],
+  ])('with no link Auto Target picking %s spends it, as before', (_what, pick) => {
+    const r = rynthWorldRig();
+    r.state.armed = KIT;
+    r.state.autoTarget = true;
+    pick(r);
+    r.attack.onCombatModeSet();
+    expect(r.state.armed).toBe(0);
+    expect(r.sent).toContain(USE_WITH_TARGET);
+  });
+});
+
+describe('a held attack key is the player\'s attack', () => {
+  const heldOnRat = (): RynthWorldRig => { const r = started(); r.pressAttack(RAT); return r; };
+
+  it('Rynth\'s attack is answered busy, and the player\'s swing and its repeat go on after the link drops', () => {
+    const r = heldOnRat();
+    expect(r.ask(MELEE, attackPayload(BAT))?.status).toBe(BUSY);
+    expect(r.state.selected).toBe(RAT);
+    expect(r.attack.attackRequestInProgress).toBe(true);
+    r.releaseAttack();
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(0);
+    expect(r.attack.repeatAttacking).toBe(true);
+  });
+
+  it('the same target Rynth already swung at is busy too, not accepted', () => {
+    const r = started();
+    expect(r.ask(MELEE, attackPayload(RAT))?.status).toBe(ACCEPTED);
+    r.run(3000);
+    r.pressAttack(RAT);
+    r.frame();
+    expect(r.ask(MELEE, attackPayload(RAT))?.status).toBe(BUSY);
+  });
+
+  it('a key pressed before the delayed swing from peace: the swing does not take the player\'s charge', () => {
+    const r = started();
+    r.setStance(CombatMode.NonCombat);
+    expect(r.ask(MELEE, attackPayload(BAT))?.status).toBe(ACCEPTED);
+    r.pressAttack(RAT);
+    r.run(1100);
+    expect(r.state.selected).toBe(RAT);
+    expect(r.attack.attackRequestInProgress).toBe(true);
+    r.releaseAttack();
+    r.run(3000);
+    // Held past the slider, the client sends the release twice (its own retail rule); all of it is the player's.
+    expect(new Set(swings(r))).toEqual(new Set([RAT]));
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(0);
+  });
+
+  it('with no link the delayed swing goes out as before (Auto Fight)', () => {
+    const r = rynthWorldRig();
+    r.setStance(CombatMode.NonCombat);
+    r.hostAttack.attack(BAT, 0.8, 'medium');
+    r.pressAttack(RAT);
+    r.run(1100);
+    expect(r.state.selected).toBe(BAT);
+    expect(r.attack.attackRequestInProgress).toBe(false);
+  });
+});

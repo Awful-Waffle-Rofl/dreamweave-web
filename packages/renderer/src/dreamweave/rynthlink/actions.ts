@@ -34,6 +34,8 @@ export interface ActionDeps {
    * Nothing is sent until the bar is up, and host.attackPending() (attackChainPending) does not count it.
    */
   attackCharging(): boolean;
+  /** The player holds an attack key (AttackRequestController.attackRequestInProgress): Rynth's attack is answered busy. */
+  attackKeyHeld(): boolean;
   /**
    * Stop a swing not yet sent, which host.cancelAttack (the CancelAttack message alone) leaves running. main.ts wires
    * `attackRequest?.dropUnsent()` (the charging bar) plus createHostAttack's `cancel()` (the swing scheduled after a stance
@@ -118,6 +120,7 @@ const WIELD_SENDS = [
   GameActionType.GetAndWieldItem, GameActionType.StackableSplitToWield, GameActionType.PutItemInContainer,
   GameActionType.StackableMerge, GameActionType.StackableSplitToContainer,
 ];
+const ATTACK_TYPES: readonly number[] = [GameActionType.TargetedMeleeAttack, GameActionType.TargetedMissileAttack];
 const CAST_SENDS = [GameActionType.CastUntargetedSpell, GameActionType.CastTargetedSpell];
 const TRADE_ACTIONS: Partial<Record<number, 'close' | 'add' | 'accept' | 'decline' | 'reset'>> = {
   [GameActionType.CloseTradeNegotiations]: 'close', [GameActionType.AddToTrade]: 'add', [GameActionType.AcceptTrade]: 'accept',
@@ -368,6 +371,7 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         try { plan = parse(type, payload); } catch { return refused(); }
         if (!plan) return refused();
         if (isGatedInventoryAction(type) && deps.inventoryBusy()) return tooBusy();
+        if (ATTACK_TYPES.includes(type) && deps.attackKeyHeld()) return tooBusy();
         if (rateLimited()) return tooBusy();
         const outcome = perform(type, plan);
         if (outcome.status === RESULT.accepted) plan.accepted?.();

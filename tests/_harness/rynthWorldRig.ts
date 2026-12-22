@@ -70,6 +70,8 @@ export function rynthWorldRig() {
     gatherHangs: false,
     /** An armed "use item on..." (main.ts pendingUseWithTargetGuid), and the health target the client asked for. */
     armed: 0, healthQueried: 0,
+    /** Auto Target, the last attacker and the nearest compass item, as the attack controller reads them. */
+    autoTarget: false, lastAttacker: 0, compass: 0,
     /** The chat panel throws. */
     chatThrows: false,
   };
@@ -132,16 +134,20 @@ export function rynthWorldRig() {
     setPowerBarLevel: () => {},
     showError: (text) => { calls.push(['error', text]); },
     sendCancelAttack: () => { sendGameAction(0x01b7 as GameActionType, new Uint8Array(0)); },
-    autoTarget: () => false,
-    lastAttacker: () => 0,
+    autoTarget: () => state.autoTarget,
+    lastAttacker: () => state.lastAttacker,
     objectPresent: () => true,
-    selectObject: (g) => { state.selected = g; },
-    selectNextCompassItem: () => {},
+    // As main.ts: selectTarget for the last attacker, selectGuid for the nearest item.
+    selectObject: (g) => { if (g === 0) state.selected = 0; else selection.around(() => selectRaw(g)); },
+    selectNextCompassItem: () => { if (state.compass) selection.host(state.compass); },
   });
+  /** The client's mode change: main.ts runs onCombatModeSet on every one. */
+  const changeMode = (m: CombatMode): void => { stance = m; sendGameAction(0x0053 as GameActionType, words(m)); attack.onCombatModeSet(); };
   const hostAttack = createHostAttack({
     inAttackStance: () => stance === CombatMode.Melee,
     autoEnterPlan: () => ({ sendAttack: true, mode: CombatMode.Melee }),
-    changeCombatMode: (m) => { stance = m; sendGameAction(0x0053 as GameActionType, words(m)); },
+    changeCombatMode: (m) => changeMode(m),
+    busy: () => !!world?.attackKeyHeld(),
     swing: (guid, power, height: AttackHeightName) => {
       if (state.selected !== guid) { selection.host(guid); attack.onSelectionChanged(guid); }
       attack.setRequestedAttackHeight(height);
@@ -166,6 +172,7 @@ export function rynthWorldRig() {
     knownSpell: () => true, mode: () => CombatMode.Magic, selfGuid: () => ME, select: selection.host,
     selectedId: () => state.selected, prime: () => {}, press: (spell) => { calls.push(['cast', spell, state.selected]); sendGameAction(0x004a as GameActionType, words(state.selected, spell)); },
   });
+  host.setCombatMode = (m) => { changeMode(m === 'melee' ? CombatMode.Melee : CombatMode.NonCombat); };
   const agentHost: AgentHost = host;
 
   const camera = new CameraController();
