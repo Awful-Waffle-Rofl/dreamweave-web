@@ -90,6 +90,8 @@ export interface TravelLimits {
   routeMs: number;
   /** How long to wait for a route (being asked for, or not there yet) before giving up: a backstop behind the trip watch's own give-ups. */
   planWaitMs: number;
+  /** How long the character may stay out of the world after a jump before the trip gives up. */
+  portalWaitMs: number;
   /** A walk step: base plus per metre of its straight-line distance, capped. */
   walkBaseMs: number;
   walkPerMeterMs: number;
@@ -106,6 +108,10 @@ export const DEFAULT_TRAVEL_LIMITS: Readonly<TravelLimits> = {
   routeMs: 30 * 60_000,
   // The watch gives up on silence and on "not ready" after about 20 s each, and may see both in turn.
   planWaitMs: 60_000,
+  // Longer than the client itself can hold portal space over a load: the streaming gate's longest hold, 240 s
+  // (PortalSpaceGate.ts DEFAULT_GATE_MAX_HOLD_MS), then up to 30 s of warm hold (PortalSpaceModel.ts
+  // TELEPORT_ANIM_WARM_HOLD_MAX_TIME) and the tunnel's tail. The slowest gate measured is 21 s (docs/dat-streaming.md 6.7).
+  portalWaitMs: 280_000,
   walkBaseMs: 60_000,
   walkPerMeterMs: 500,
   walkMaxMs: 15 * 60_000,
@@ -452,6 +458,7 @@ export class TravelController {
     const { store, now } = this.deps;
     let sawOwn = mode === 'follow';
     let planWaitSince: number | null = null;
+    let portalSince: number | null = null;
     let attempt: Attempt | null = null;
     for (;;) {
       if (this.cancelled) throw this.fail('cancelled', 'cancelled');
@@ -459,6 +466,8 @@ export class TravelController {
       // An `arriveIn` trip is done the moment the character stands in its set (a portal landed there, or a walk entered it): before the next step is decided.
       // Not while the step to walk is the route's last, a walk to a known cell and point (that trip arrives at the point), unless a jump has just landed the body in the set.
       const state = store.state;
+      // Only a session that ended empties the store once this trip's route was asked for: nothing will fill it again.
+      if (sawOwn && state.kind === 'none') throw this.failUnlessInSet('stopped', 'the connection was lost: the session ended');
       // The latch follows the held route (this trip's indicator) and stays put through the Cleared that ends it, so the server's Arrived is not pre-empted by the set.
       if (state.kind === 'route' && (indicator === null || state.indicator === indicator)) this.targetWalk = this.isKnownTargetWalk(state.steps, state.current);
       const inSet = this.insideSet();
@@ -534,9 +543,12 @@ export class TravelController {
         default: {
           // A landing advances the route while the world is still changing: nothing is done until the character is in it.
           if (this.justJumped && this.deps.host.inWorld && !this.deps.host.inWorld()) {
+            portalSince ??= now();
+            if (now() - portalSince >= this.limits.portalWaitMs) throw this.failUnlessInSet('timeout', `still in portal space ${Math.round(this.limits.portalWaitMs / 1000)} s after a jump`);
             await this.waitChange(CONFIRM_POLL_MS);
             break;
           }
+          portalSince = null;
           planWaitSince = null;
           const key = stepKey(state)!;
           const res = await this.execute(action, key);
