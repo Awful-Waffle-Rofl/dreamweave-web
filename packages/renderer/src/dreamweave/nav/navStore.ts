@@ -1,13 +1,11 @@
 /**
  * Nav-to client store (see navWire.ts). Pure: no clock, no DOM.
  *
- * Holds the one current route state. In the client it is written by `take`, the trip watch's route (navWatch.ts, through
- * navFeed.ts); `apply` turns one wire message into a state. A Snapshot replaces whatever was held (only one route at a time),
- * Pending marks a plan in flight, Cleared keeps the reason until the next route, Disabled flags the feature off (the next route message
- * turns it back on), and clear() is the session end. `version` bumps on every change so a reader can cheaply tell
+ * Holds the one current route state, written by `take`: the trip watch's route (navWatch.ts, through navFeed.ts). Cleared
+ * keeps the reason until the next route, Disabled flags the feature off, and clear() is the session end. `version` bumps on every change so a reader can cheaply tell
  * whether to rebuild what it draws.
  */
-import type { NavRouteMsg, NavStep } from './navWire.js';
+import type { NavStep } from './navWire.js';
 
 export type NavState =
   | { readonly kind: 'none' }
@@ -68,30 +66,6 @@ export class NavStore {
     if (next === was) return;
     if (next.kind === was.kind && (next.kind === 'none' || next.kind === 'disabled' || (next.kind === 'pending' && next.indicator === (was as typeof next).indicator))) return;
     this.set(next);
-  }
-
-  apply(msg: NavRouteMsg): void {
-    switch (msg.kind) {
-      case 'snapshot':
-        // A snapshot with no steps carries no route; treat it as nothing to show.
-        if (msg.steps.length === 0) { this.clear(); return; }
-        this.set({ kind: 'route', indicator: msg.indicator, current: Math.min(msg.current, msg.steps.length - 1), steps: msg.steps.slice() });
-        return;
-      case 'pending':
-        this.set({ kind: 'pending', indicator: msg.indicator });
-        return;
-      case 'cleared': {
-        // A Cleared for an indicator other than the live one is stale (the old route's end arriving after a new Start).
-        const live = this.activeIndicator();
-        if (live !== null && live !== msg.indicator) return;
-        this.set({ kind: 'cleared', indicator: msg.indicator, reason: msg.reason });
-        return;
-      }
-      case 'disabled':
-        if (this.held.kind === 'disabled') return;
-        this.set({ kind: 'disabled' });
-        return;
-    }
   }
 
   /** The session ended: drop everything. A no-op (no bump) when already empty. */

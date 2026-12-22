@@ -10,6 +10,7 @@ import {
   NAV_REQUEST, NAV_ROUTE, NavClearReason, NavOp, NavStepFlag, NavStepKind, buildNavRequestMessage,
 } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
+import { TeleportHandoff } from '../packages/renderer/src/dreamweave/nav/navHost.js';
 import type { NavSendEvent } from '../packages/renderer/src/dreamweave/nav/navFeed.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
@@ -37,7 +38,7 @@ function rig(seams: { now?: () => number; after?: (fn: () => void, ms: number) =
   return { sent, logs, session, route, answer };
 }
 /** Nothing to judge the trip by: not in the world, no pins, no tracker. */
-const idle = () => ({ sample: () => false, pins: new PinStore(), tracker: new QuestTrackerStore(() => 0) });
+const idle = () => ({ body: { inWorld: () => false, movement: () => null, position: () => { throw new Error('not in the world'); } }, teleports: new TeleportHandoff(() => {}), pins: new PinStore(), tracker: new QuestTrackerStore(() => 0) });
 /** The golden refusal with this reason. */
 const refusal = (reason: number): Uint8Array => { const b = Uint8Array.from(GOLDEN.cleared_arrived); b[13] = reason; return b; };
 const idOf = (b: Uint8Array): number => b[10]! | (b[11]! << 8);
