@@ -27,6 +27,7 @@ import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import {
   answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, lineCount, objects, rowStatus, settingsRow, sleep, until, worn, zone,
+  allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
@@ -393,6 +394,8 @@ async function shootRow(page: Page, name: string): Promise<{ file: string; statu
 }
 
 async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
+  const granted = await allowLocalNetwork(page, pageUrl);
+  log(`browser permission for this computer: ${JSON.stringify(granted)}`);
   const bridge = new Bridge();
   const shots: Record<string, { file: string; status: string }> = {};
   const consoleSeen = new Map<string, number>();
@@ -472,8 +475,10 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       const linked = await helloAfter(count, 20_000);
       const seconds = round((Date.now() - from) / 1000, 1);
       await enterAgain(page);
-      record('12b', 'no bridge at first', verdictOf(/not found/.test(shots.notFound.status) && linked && seconds <= 7), {
-        rowStatus: shots.notFound.status, linkedAfterBridgeStart: linked, secondsToLink: seconds,
+      // The connector retries on its own only where the browser says the player allowed it.
+      const permission = await permissionStates(page);
+      record('12b', 'no bridge at first', verdictOf(Object.values(permission).includes('granted') && /not found/.test(shots.notFound.status) && linked && seconds <= 7), {
+        permission, rowStatus: shots.notFound.status, linkedAfterBridgeStart: linked, secondsToLink: seconds,
       });
     });
 
@@ -530,6 +535,40 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await freshPage(true);
       const onFirstEntry = await enterWatching();
       record('12e', 'the not-connected chat line', verdictOf(onRelog.onScreen > 0 && onFirstEntry.onScreen > 0), { onRelog, onFirstEntry });
+    });
+    await step('12g', 'permission not answered: one attempt, then the next tick of the box', async () => {
+      await bridge.stop();
+      await page.context().clearPermissions();
+      try {
+        let attempts = 0;
+        const counted = (ws: { url(): string }): void => { if (ws.url().includes(':9191')) attempts++; };
+        page.on('websocket', counted);
+        await freshPage(true);
+        await sleep(page, 20_000);
+        const attemptsAtSelect = attempts;
+        page.off('websocket', counted);
+        const permission = await permissionStates(page);
+        await enterAgain(page);
+        await sleep(page, 2000);
+        const before = await shootRow(page, 'row-no-answer');
+        await bridge.start();
+        const count = bridge.connections;
+        await (await settingsRow(page)).locator('input').uncheck();
+        await sleep(page, 1000);
+        await (await settingsRow(page)).locator('input').check();
+        await sleep(page, 2000);
+        await logOut(page);
+        const linked = await helloAfter(count, 20_000);
+        await enterAgain(page);
+        await sleep(page, 2000);
+        const after = await shootRow(page, 'row-after-tick');
+        record('12g', 'permission not answered: one attempt, then the next tick of the box', verdictOf(Object.values(permission).includes('prompt') && attemptsAtSelect === 1
+          && /^No answer from Rynth/.test(before.status) && linked && after.status === 'Connected.'), {
+          permission, attemptsAtSelectIn20s: attemptsAtSelect, rowBefore: before.status, linkedAfterTick: linked, rowAfter: after.status,
+        });
+      } finally {
+        await allowLocalNetwork(page, pageUrl);
+      }
     });
   } finally {
     // The browser profile is shared by later runs: the setting never stays on.

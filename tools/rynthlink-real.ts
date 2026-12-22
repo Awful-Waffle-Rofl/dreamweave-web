@@ -35,12 +35,12 @@ import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import { RynthProcess, portFree } from './lib/rynth-process.ts';
 import {
-  answered, autoPressed, autoRunHook, carried, chat as sendChat, chatCount, ev, objects, rowStatus, settingsRow, sleep, until, worn, zone,
+  allowLocalNetwork, answered, autoPressed, autoRunHook, carried, chat as sendChat, chatCount, ev, objects, rowStatus, settingsRow, sleep, until, worn, zone,
 } from './lib/rynthlink-page.ts';
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 
 const PORT = 9191;
@@ -81,6 +81,8 @@ const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 30);
 /** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
 const cleanupOnly = process.argv.includes('--cleanup-only');
+/** With --cleanup-only: first make one creature and one pack item, and name both as an earlier run's leftovers. */
+const plant = process.argv.includes('--plant');
 /** Guids of creatures an earlier run made (`createdCreatures` in its report): what --cleanup-only may delete. */
 const namedCreatures = (arg('--creatures') ?? '').split(',').map(Number).filter((g) => Number.isInteger(g) && g > 0);
 /** Guids of items an earlier run left in this character's pack: cleanup treats them as this run's. */
@@ -121,6 +123,16 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
       at: Math.round(performance.now()), linesThen: r.target.children.length, inWorld: !!(window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState()?.x > 0) }); } })
     .observe(document, { childList: true, subtree: true }); })()`;
 
+const rynthCounts: Array<{ t: number; kind: string; n: number }> = [];
+/** The highest rate of each limited thing since `from` (an index into the counts), beside the limits. */
+async function ratesSince(page: Page, from: number): Promise<Record<string, unknown>> {
+  const of = (kind: string) => rynthCounts.slice(from).filter((c) => c.kind === kind);
+  return {
+    peakPerSecond: { actions: peakPerSecond(of('actions')), keyPressesAtMost: peakPerSecond(of('keyPresses')), printLines: peakPerSecond(of('printLines')) },
+    limits: RYNTH_LIMITS, actionsAnsweredBusy: of('busyAnswers').length, printCutLines: await chatCount(page, 'Rynth printed more than is shown here'),
+    framesCounted: rynthCounts.length - from,
+  };
+}
 /** The client's own console lines about a Use: what it sent, what it kept back and why, and what the server answered. */
 const useLines: Array<{ at: number; line: string }> = [];
 const USE_LINE = /\[AC\] (Use (refused|suppressed)|UseDone: |ACE: Sent Use |ACE: Sent .*ChangeCombatMode)|\[WeenieError\] /;
@@ -142,7 +154,16 @@ function listen(page: Page): void {
   });
   page.on('pageerror', (e) => { pageErrors++; log(`page error: ${clean(e)}`); });
   page.on('websocket', (ws) => {
-    if (ws.url().includes(`:${PORT}`)) return;
+    if (ws.url().includes(`:${PORT}`)) {
+      // Counts only: no frame and no text is kept.
+      const count = (fromPage: boolean, payload: string | Buffer): void => {
+        const c = countRynthFrame(fromPage, Buffer.from(payload));
+        if (c) rynthCounts.push({ t: Date.now(), ...c });
+      };
+      ws.on('framereceived', (f) => count(false, f.payload));
+      ws.on('framesent', (f) => count(true, f.payload));
+      return;
+    }
     ws.on('framesent', (f) => { sentFrames?.push(Buffer.from(f.payload)); });
   });
 }
@@ -386,6 +407,23 @@ async function deleteThing(page: Page, self: number, guid: number, types: readon
 const selfGuid = (page: Page): Promise<number> =>
   ev(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
 
+/** A test aid for --cleanup-only: leaves a creature and an item behind for this same run's cleanup to be judged on. */
+async function plantLeftovers(page: Page): Promise<void> {
+  const creature = await spawnOne(page);
+  if (creature) namedCreatures.push(creature);
+  const held = new Set((await carried(page)).map((i) => i.guid));
+  await chat(page, `@ci ${PLANT_ITEM}`);
+  let item = 0;
+  await until(page, async () => !!(item = (await carried(page)).find((i) => !held.has(i.guid))?.guid ?? 0), 8000);
+  if (item) leftovers.push(item);
+  if (!creature || !item) throw new Error('the leftovers to be planted did not appear');
+  // The run that judges them must not count them as its own.
+  spawned.delete(creature);
+  log(`planted creature ${creature} and item ${item}`);
+}
+/** An apple: a food item, the kind an earlier run left behind. */
+const PLANT_ITEM = 258;
+
 /** Deletes what an earlier run left, before anything starts. What stays is tried again by cleanup. */
 async function removeLeftovers(page: Page): Promise<void> {
   if (!leftovers.length) return;
@@ -424,7 +462,7 @@ async function sweep(page: Page): Promise<void> {
     if (await deleteCreature(page, control)) controls.deleted++;
   }
   record('K', 'no named creature of an earlier run is left near the field', verdictOf(controls.made === SWEEP.length && controls.seen === controls.made
-    && controls.deleted === controls.made && deleted.size === found.size), {
+    && controls.deleted === controls.made && deleted.size === found.size && (!plant || found.size > 0)), {
     weenie: FOE.wcid, spots: SWEEP.length, controls, named: namedCreatures.length, namedFound: found.size, namedDeleted: deleted.size,
     othersOfTheWeenieLeftAlone: others.size,
   });
@@ -670,6 +708,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   let guidsBefore = new Set<number>();
 
   await step(page, 'R4', 'RynthAi kills without player input', async () => {
+    const countsFrom = rynthCounts.length;
     const name = 'RynthAi kills without player input';
     await goTo(page, FIELD);
     await ev(page, "window.acDebug.combatMode('peace')");
@@ -702,6 +741,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const own = [...foeCorpses].filter((c) => ownership.get(c)).length;
     const fought = hits - hitsFrom;
     record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, ownCorpses: own, attacks: fought + own, seconds }), {
+      rynthRates: await ratesSince(page, countsFrom),
       swingsWithoutError: fought,
       corpsesNamingThisCharacter: own,
       macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
@@ -751,6 +791,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   });
 
   await step(page, 'R7', 'a short route is walked to its end', async () => {
+    const countsFrom = rynthCounts.length;
     const name = 'a short route is walked to its end';
     for (const g of await alive(page)) await deleteCreature(page, g);
     await goTo(page, FIELD);
@@ -783,6 +824,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const server = parseMyLoc(await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${linesBefore}).map((e) => e.textContent)`));
     const serverEndFromLastPointM = server ? round(metres(server, last), 1) : -1;
     record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after, endFromLastPointM, frameErrorM, serverEndFromLastPointM: server ? serverEndFromLastPointM : Infinity }), {
+      rynthRates: await ratesSince(page, countsFrom),
       serverEndFromLastPointM,
       macroStarted, routeLoaded, frameErrorM, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM, after,
     });
@@ -829,6 +871,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   });
 
   await step(page, 'R10', 'five minutes of fighting', async () => {
+    const countsFrom = rynthCounts.length;
     const name = 'five minutes of fighting';
     const fps = (): Promise<number> => ev(page, `new Promise((done) => { let n = 0; const from = performance.now();
       const frame = () => { n++; const t = performance.now() - from; if (t < 5000) requestAnimationFrame(frame); else done(n / (t / 1000)); }; requestAnimationFrame(frame); })`);
@@ -882,6 +925,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: fights, linkOpen, lostLines }), {
+      rynthRates: await ratesSince(page, countsFrom),
       fightsPerMinute: round(fights / (seconds / 60), 1), swingsWithoutError: swings, lostLines,
       seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, unclaimedStanding, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
@@ -1005,12 +1049,13 @@ async function main(): Promise<number> {
 
   const rynth = new RynthProcess(script, PORT);
   let rigFault = false;
+  let permission: Record<string, string> = {};
   let cleanup: { deleted: number; left: string[] } | null = null;
   let finishing: Promise<void> | null = null;
   const writeReport = (): void => {
     mkdirSync(OUT, { recursive: true });
     writeFileSync(resolve(OUT, 'real-report.json'), JSON.stringify({
-      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, only: only ?? null, createdCreatures: [...spawned.keys()], steps, cleanup,
+      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, only: only ?? null, permission, createdCreatures: [...spawned.keys()], steps, cleanup,
     }, null, 2));
   };
   /** Rynth first, so that nothing acts while things are deleted; then the game; then the setting and the port. */
@@ -1040,6 +1085,8 @@ async function main(): Promise<number> {
   try {
     const stamp = await ev<string>(page, `document.querySelector('meta[name="acjs-agent"]')?.getAttribute('content') ?? ''`);
     if (stamp !== 'on') throw new Error('this page is not an agent test build, so it has no RynthLink: start the dev server with ACJS_AGENT_TEST_BUILD=1');
+    permission = await allowLocalNetwork(page, pageUrl);
+    log(`browser permission for this computer: ${JSON.stringify(permission)}`);
     listen(page);
     await page.addInitScript(WATCH_SOCKETS);
     // Out of the world before the reload, or the server still has the character in it.
@@ -1056,6 +1103,7 @@ async function main(): Promise<number> {
     if (!state.after.ok) throw new Error('the character is not in god mode');
     await goTo(page, FIELD);
     if (!(await inWorld(page))) throw new Error('not in the world: what the character has cannot be read');
+    if (cleanupOnly && plant) await plantLeftovers(page);
     const had = [...(await carried(page)).map((i) => i.guid), ...(await ev<number[]>(page, 'window.__ac.playerState.equipment.getAll().map((i) => i.id >>> 0)'))];
     for (const guid of leftovers) if (had.includes(guid)) made.set(guid, '');
     await removeLeftovers(page);

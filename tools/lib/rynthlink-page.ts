@@ -26,6 +26,17 @@ export async function answered(page: Page, command: string, answer: string): Pro
   return until(page, async () => (await lineCount(page, answer)) > before, 5000);
 }
 
+/** Chrome's names for a page reaching a program on this computer, newest first. */
+const NETWORK_PERMISSIONS = ['loopback-network', 'local-network-access'];
+/** What the browser says of each name for this page: granted, prompt, denied, or that it does not know the name. */
+export const permissionStates = (page: Page): Promise<Record<string, string>> => ev(page, `(async () => { const out = {};
+  for (const name of ${JSON.stringify(NETWORK_PERMISSIONS)}) { try { out[name] = (await navigator.permissions.query({ name })).state; } catch { out[name] = 'unknown name'; } }
+  return out; })()`);
+/** Gives this origin what a player who chose Allow has (the connector retries only then), and returns the browser's word. */
+export async function allowLocalNetwork(page: Page, pageUrl: string): Promise<Record<string, string>> {
+  await page.context().grantPermissions(['local-network-access'], { origin: new URL(pageUrl).origin });
+  return permissionStates(page);
+}
 export const objects = (page: Page): Promise<Array<{ guid: number; type: number; name: string }>> =>
   ev(page, 'window.acDebug.getObjects().map((o) => ({ guid: o.guid >>> 0, type: o.type, name: String(o.name) }))');
 export const carried = (page: Page): Promise<Array<{ guid: number; name: string }>> =>

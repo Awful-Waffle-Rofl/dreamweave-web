@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 
@@ -170,6 +170,24 @@ describe('real Rynth verdicts', () => {
       '[RynthAi]   Pose: cell=0xAAB2000F local=(36.10,155.00,104.50)', '[RynthAi] targets: total=9 ring=3 possible=0 losBlk=3  scanned=4',
       "[RynthAi]   closest: 'Some Name' @ 5.0yd",
     ])).toEqual({ cell: 0xaab2000f, x: 36.1, y: 155, z: 104.5, total: 9, ring: 3, possible: 0, losBlocked: 3, closestM: 4.6 });
+  });
+
+  it('counts what the connector limits, per second', () => {
+    const f = (...bytes: number[]) => new Uint8Array(bytes);
+    const print = (text: string) => f(0x83, 0, 0, 0, 0, ...new TextEncoder().encode(text));
+    expect(countRynthFrame(false, f(0x82, 1))).toEqual({ kind: 'actions', n: 1 });
+    expect(countRynthFrame(false, f(0xa0, 1))).toEqual({ kind: 'actions', n: 1 });
+    expect(countRynthFrame(false, f(0x90, 0, 0, 0, 0, 1, 1))).toEqual({ kind: 'keyPresses', n: 2 });
+    expect(countRynthFrame(false, f(0x90, 0, 0, 0, 0, 0, 1))).toBeNull();
+    expect(countRynthFrame(false, f(0x91, 1))).toEqual({ kind: 'keyPresses', n: 1 });
+    expect(countRynthFrame(false, print('one\r\ntwo\n\nthree'))).toEqual({ kind: 'printLines', n: 3 });
+    expect(countRynthFrame(false, f(0x92))).toBeNull();
+    expect(countRynthFrame(true, f(0x0c, 1, 0, 0, 0, 1, 0x1d, 0, 0, 0))).toEqual({ kind: 'busyAnswers', n: 1 });
+    expect(countRynthFrame(true, f(0x0c, 1, 0, 0, 0, 0, 0, 0, 0, 0))).toBeNull();
+    expect(countRynthFrame(true, f(0x82, 1))).toBeNull();
+    expect(peakPerSecond([])).toBe(0);
+    expect(peakPerSecond([{ t: 0, n: 2 }, { t: 999, n: 3 }, { t: 1000, n: 1 }, { t: 1999, n: 1 }])).toBe(5);
+    expect(RYNTH_LIMITS).toEqual({ actions: 50, keyPresses: 20, printLines: 200 });
   });
 
   it('sees a mana stone', () => {

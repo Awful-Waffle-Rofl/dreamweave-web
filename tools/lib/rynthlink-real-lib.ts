@@ -89,6 +89,38 @@ export function reachedInOrder(path: ReadonlyArray<{ x: number; y: number }>, po
   return n;
 }
 
+/** The connector's limits per second (PR 919 and 922): actions and selections, key presses, printed lines. */
+export const RYNTH_LIMITS = { actions: 50, keyPresses: 20, printLines: 200 };
+export type RynthCount = { kind: keyof typeof RYNTH_LIMITS | 'busyAnswers'; n: number };
+
+/**
+ * What one frame counts towards a limit. `fromPage` is the client's side: its only count is an action it answered as
+ * busy. A key frame presses its motion and may press the run modifier with it, so it counts as two presses at most.
+ */
+export function countRynthFrame(fromPage: boolean, b: Uint8Array): RynthCount | null {
+  if (fromPage) return b[0] === 0x0c && b[5] === 1 ? { kind: 'busyAnswers', n: 1 } : null;
+  if (b[0] === 0x82 || b[0] === 0x84 || b[0] === 0xa0) return { kind: 'actions', n: 1 };
+  if (b[0] === 0x90) return b[5] ? { kind: 'keyPresses', n: 2 } : null;
+  if (b[0] === 0x91) return b[1] ? { kind: 'keyPresses', n: 1 } : null;
+  if (b[0] === 0x94) return { kind: 'keyPresses', n: 3 };
+  if (b[0] !== 0x83) return null;
+  const n = new TextDecoder().decode(b.subarray(5)).split(/\r\n|[\r\n\u2028\u2029]/).filter((line) => line.trim()).length;
+  return n ? { kind: 'printLines', n } : null;
+}
+
+/** The most of one kind within any one second, the window the connector's own count uses. */
+export function peakPerSecond(events: ReadonlyArray<{ t: number; n: number }>): number {
+  let peak = 0;
+  let sum = 0;
+  let from = 0;
+  for (const e of events) {
+    sum += e.n;
+    while (e.t - events[from].t >= 1000) sum -= events[from++].n;
+    peak = Math.max(peak, sum);
+  }
+  return peak;
+}
+
 /** The server's own position for the character, from `@myloc`: "Location: 0x<cell> [x y z] ...". */
 export function parseMyLoc(lines: readonly string[]): { cell: number; x: number; y: number } | null {
   for (const line of lines) {
