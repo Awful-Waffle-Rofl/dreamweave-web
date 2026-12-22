@@ -58,7 +58,10 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
    into `cullMs` / `submitMs` (clock reads allocate, so they are off by default and both read 0 while off). `beginFrame`, `drawOpaque`
    and `drawAlpha` allocate nothing once the lists are at their working size and no terrain LOD plan is running (`tests/verify-acgl2-world.ts`
    measures the whole path, `tests/verify-acgl2-world-capacity.ts` the same with terrain loaded). Reading `stats` allocates.
-   A terrain LOD plan (the viewer crossed a block boundary) allocates once when it is made (bounded by the block count) and then only for
+   The terrain LOD rings (8/4/2/1 cells per side) centre on `FrameInput.anchorBlock` (the distance anchor: the character's block with 48 m hysteresis, so a camera that
+   swings on its boom never re-plans them) and on the camera's block when the frame carries no anchor (before login, after logout, Map View). A flip between the two re-plans from
+   scratch; `tests/verify-acgl2-terrain-lod-anchor.ts` pins it.
+   A terrain LOD plan (the anchor block changed) allocates once when it is made (bounded by the block count) and then only for
    the meshes it builds, `LOD_BUILDS_PER_FRAME` per frame, nearest blocks first; each group of touching changing blocks switches in one frame,
    so a switched block never sits next to a neighbour still on its old mesh (no seam). The switch waits for the group's builds: a few
    dozen frames on a long jump, during which the old meshes stay consistent with each other.
