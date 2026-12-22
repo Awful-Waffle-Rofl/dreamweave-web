@@ -87,8 +87,8 @@ export interface RynthConnector {
   readonly serverAllows: boolean;
   /** An update from the game server (policy.ts). */
   serverPolicy(allowed: boolean): void;
-  /** How to ask the server, for a box ticked in the world. */
-  bindPolicy(ask: () => void): void;
+  /** How to ask the server, for a box ticked in the world; true when a subscribe went out. */
+  bindPolicy(ask: () => boolean): void;
   status(): RynthStatus;
   /** Returns the unsubscribe. */
   onChange(fn: () => void): () => void;
@@ -133,7 +133,11 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let allowed = true;
   /** The "turned off" chat line has been said since this world was entered. */
   let offSaid = false;
-  let askPolicy: (() => void) | null = null;
+  let askPolicy: (() => boolean) | null = null;
+  /** The player ticked while turned off: the permission question that tick asks is still to be asked. */
+  let owesQuestion = false;
+  /** An "off" the player has been shown since the box was ticked: only then is "allowed again" news. */
+  let offSeen = false;
   let say: ((line: string) => void) | null = null;
   /** A world's chat log is up. From character select until the next one is built, lines are held. */
   let logBuilt = false;
@@ -345,9 +349,14 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     problem = null;
     lineAfterHandshake = false;
     if (on) {
-      if (inWorld) askPolicy?.();
+      // A subscribe sent only now means the "off" held is a remembered one, which its answer may overturn.
+      const sent = inWorld && askPolicy?.() === true;
+      offSeen = inWorld && !allowed && !sent;
+      owesQuestion = ask && !allowed;
       attempt(ask);
     } else {
+      offSeen = false;
+      owesQuestion = false;
       giveUp();
       d.runtime.close();
     }
@@ -364,17 +373,22 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       problem = null;
       lineAfterHandshake = false;
       d.runtime.close();
+      if (d.setting.get()) offSeen = true;
       if (d.setting.get() && inWorld && !offSaid) {
         offSaid = true;
         hold(() => say?.(RYNTH_COPY.serverOff), () => !allowed && d.setting.get());
       }
     } else if (!was) {
       offSaid = false;
+      const owed = owesQuestion;
+      owesQuestion = false;
       // In the world nothing links by itself: Rynth must see the login.
       if (inWorld && d.setting.get()) {
-        hold(() => say?.(RYNTH_COPY.serverOnAgain), () => allowed && d.setting.get() && d.runtime.state !== 'linked');
+        if (offSeen) hold(() => say?.(RYNTH_COPY.serverOnAgain), () => allowed && d.setting.get() && d.runtime.state !== 'linked');
+        // Only brings up the question: in the world the socket is closed as soon as it opens.
+        if (owed) attempt(true);
       } else {
-        attempt();
+        attempt(); // at character select this dials, and asks where the browser still has to
       }
     }
     publish();

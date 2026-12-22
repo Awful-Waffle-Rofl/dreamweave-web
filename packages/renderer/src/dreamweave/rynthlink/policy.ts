@@ -65,14 +65,16 @@ export function wireRynthPolicy(
   let errorLogged = false;
   const rearm = (): void => { subscribed = false; errorLogged = false; };
 
-  const subscribeOnce = (): void => {
-    if (subscribed) return;
+  /** Whether a subscribe went out now. */
+  const subscribeOnce = (): boolean => {
+    if (subscribed) return false;
     try {
       connection.sendMessage(buildPolicySubscribeMessage(), GameMessageGroup.UIQueue);
       subscribed = true;
     } catch (e) {
       log(`rynthlink policy: subscribe failed: ${e instanceof Error ? e.message : String(e)}`);
     }
+    return subscribed;
   };
   connector.bindPolicy(subscribeOnce);
 

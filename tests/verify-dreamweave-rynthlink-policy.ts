@@ -236,6 +236,16 @@ describe('the page remembers "off" across logout and login', () => {
     expect(r.lines().filter((l) => l.startsWith('Rynth is not connected'))).toEqual([]);
   });
 
+  it('says no "turned off" line when "on" follows it before the chat log is built', async () => {
+    const r = rig();
+    await r.select();
+    r.w.enterWorld();
+    r.server(false);
+    r.server(true);
+    r.connector.chatLogBuilt();
+    expect(r.lines()).not.toContain(RYNTH_COPY.serverOff);
+  });
+
   it('drops a held "not connected" line when "off" arrives before the chat log is built', () => {
     const r = rig({ permission: 'prompt' });
     r.w.login();
@@ -352,6 +362,89 @@ describe('the setting', () => {
     policy.atLogin(zone);
     policy.teardown();
     expect([on.mock.calls.length, sendMessage.mock.calls.length, zone.mock.calls.length]).toEqual([0, 0, 1]);
+  });
+});
+
+describe('a tick while "off" still owes the permission question', () => {
+  /** "Off" heard with the box unticked, turned on again unheard, then ticked in the world at the next login. */
+  const staleOff = () => {
+    const r = rig({ on: false, permission: 'prompt' });
+    r.w.login();
+    r.enter();
+    r.server(false);
+    r.logout();
+    r.w.login();
+    r.enter();
+    r.connector.setEnabled(true);
+    return r;
+  };
+
+  it('asks once when the answer says allowed, and does not say "allowed again" to someone who saw no "off"', () => {
+    const r = staleOff();
+    expect(r.attempts).toHaveLength(0);
+    r.server(true);
+    expect(r.attempts).toHaveLength(1);
+    expect(r.row()).toBe(RYNTH_COPY.asking);
+    expect(r.lines()).not.toContain(RYNTH_COPY.serverOnAgain);
+    r.server(false);
+    r.server(true);
+    expect(r.attempts).toHaveLength(1);
+  });
+
+  it('says it, and still asks, when the answer was "off" first', () => {
+    const r = staleOff();
+    r.server(false);
+    r.server(true);
+    expect(r.attempts).toHaveLength(1);
+    expect(r.count(RYNTH_COPY.serverOnAgain)).toBe(1);
+  });
+
+  it('owes it from a tick at character select too', () => {
+    const r = rig({ on: false, permission: 'prompt' });
+    r.server(false);
+    r.w.login();
+    r.connector.setEnabled(true);
+    r.enter();
+    expect(r.attempts).toHaveLength(0);
+    r.server(true);
+    expect(r.attempts).toHaveLength(1);
+  });
+
+  it('owes nothing once unticked', () => {
+    const r = staleOff();
+    r.connector.setEnabled(false);
+    r.server(true);
+    expect(r.attempts).toHaveLength(0);
+  });
+
+  it('says "allowed again" after a tick that showed an "off" already heard this login', async () => {
+    const r = rig();
+    await r.select();
+    r.enter();
+    r.connector.setEnabled(false);
+    r.server(false);
+    r.connector.setEnabled(true);
+    r.server(true);
+    expect(r.count(RYNTH_COPY.serverOnAgain)).toBe(1);
+  });
+});
+
+describe('a push at character select, the server keeping the subscription', () => {
+  it('"off" closes the link there with the row saying so, and "on" dials again', async () => {
+    const r = rig();
+    await r.select();
+    r.enter();
+    r.logout();
+    await r.select();
+    const peer = r.peer();
+    expect(r.w.runtime.state).toBe('linked');
+    r.server(false);
+    expect(peer.closed).toBe(true);
+    expect(r.row()).toBe(RYNTH_COPY.serverOff);
+    expect(r.timers).toHaveLength(0);
+    expect(r.lines()).not.toContain(RYNTH_COPY.closed);
+    r.server(true);
+    expect(r.attempts).toHaveLength(2);
   });
 });
 
