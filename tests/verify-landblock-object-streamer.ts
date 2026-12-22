@@ -1384,6 +1384,60 @@ describe('distance rule P2: the object ring loads and shows as today, and hides 
     expect(v.isShown(0x41, 0x32)).toBe(false);
   });
 
+  it('200 frames of walking inside one block, with no block changing its answer, write no visibility at all', () => {
+    const w = walker();
+    w.frame(LINE + 10, Z);
+    w.frame(LINE + 10, Z);
+    const applied = vi.spyOn(w.h.streamer as unknown as { applyVisibility(b: unknown): void }, 'applyVisibility');
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 200; i++) w.frame(LINE + 10 + i * 0.5, Z); // the viewer moves every frame, offset 10 m to 110 m of block 0x40
+    expect(applied).not.toHaveBeenCalled();
+    expect(w.h.shownLog.length).toBe(events);
+    // Positive control: a frame that does flip a block (the band lets go of 0x3f's neighbour behind) does apply its visibility.
+    w.frame(LINE + 10 + 200 * 0.5, Z);
+    w.frame(LINE + 400, Z); // a block change: the ring recentres and blocks change their answer
+    expect(applied).toHaveBeenCalled();
+    applied.mockRestore();
+  });
+
+  it('with the hide band off (Map View, anchor suspended) the ring is the plain one; turning it back on keeps what is shown', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    w.frame(LINE - 1, Z); // the band holds 0x41 (193 m away)
+    expect(w.isShown(0x41)).toBe(true);
+    w.h.streamer.setHideBand(false);
+    w.frame(LINE - 1, Z); // same position: the flag alone re-evaluates
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 10; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z); // plain: a column flips on every crossing
+    expect(w.h.shownLog.length - events).toBeGreaterThanOrEqual(6 * 9);
+    w.h.streamer.setHideBand(true);
+    w.frame(LINE - 47, Z);
+    expect(w.isShown(0x3e)).toBe(true); // in the plain ring
+  });
+
+  it('a draw-distance change (streamAround) keeps a block in the hide band shown; an arrival (forgetViewer, loadAround) starts from the plain ring', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    w.frame(LINE - 10, Z); // 0x41 is 202 m away: held by the band
+    expect(w.isShown(0x41)).toBe(true);
+    const events = w.h.shownLog.length;
+    w.h.streamer.streamAround(0x3f, 0x30);
+    expect(w.isShown(0x41)).toBe(true);
+    expect(w.h.shownLog.length).toBe(events);
+    w.h.streamer.forgetViewer();
+    w.h.streamer.streamAround(0x3f, 0x30);
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    const v = walker();
+    v.frame(LINE + 100, Z);
+    v.frame(LINE + 100, Z);
+    v.frame(LINE - 10, Z);
+    v.h.streamer.loadAround(0x3f, 0x30);
+    expect(column(0x41).some((k) => v.h.shown.has(k))).toBe(false);
+  });
+
   it('positive control: the plain ring (no viewer) flips a column on every crossing of the same jitter', () => {
     const w = walker({ plain: true });
     w.frame(LINE - 10, Z);

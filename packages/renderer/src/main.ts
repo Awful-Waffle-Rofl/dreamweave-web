@@ -2923,7 +2923,7 @@ async function main() {
   };
   // The held-arrival sites' terrain update: the streamer loads the data and logs the landblocks (the hub follows the log once per frame).
   const arrivalTerrainUpdate = (worldX: number, worldZ: number, feetY: number) => { const c = arrivalCentre(worldX, worldZ, feetY); terrainStreamer.update(c.x, c.z); };
-  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
+  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => { landblockObjects.forgetViewer(); arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed); };
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // Skybox
@@ -23425,6 +23425,7 @@ async function main() {
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
+        landblockObjects.setHideBand(distanceAnchor.placed && !distanceAnchor.suspended); // Map View (anchor suspended) keeps the plain ring
         arrivalRing.tick(performance.now());
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
       }

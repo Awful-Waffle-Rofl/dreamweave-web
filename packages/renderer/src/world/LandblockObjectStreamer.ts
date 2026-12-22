@@ -396,6 +396,9 @@ export class LandblockObjectStreamer {
   private center: { x: number; y: number } | null = null;
   /** The character's position as of the last pump with a viewer (owner distance rule P2: hiding hysteresis); unset until then, and again after an arrival. */
   private shownViewerSet = false;
+  /** The hide band is on (off while the host's distance anchor is suspended: Map View). A flip is re-applied at the next pump. */
+  private hideBand = true;
+  private shownDirty = false;
   private shownViewerX = 0;
   private shownViewerZ = 0;
   // BUG.sealed-interior-renders-outdoor-terrain — inside a sealed interior
@@ -673,7 +676,7 @@ export class LandblockObjectStreamer {
    * loader (blocks beyond the unload radius — the old region — retire now).
    */
   loadAround(cx: number, cy: number): void {
-    this.shownViewerSet = false; // an arrival: the old position says nothing about the new ring until the next pump brings a viewer
+    this.forgetViewer(); // an arrival: the old position says nothing about the new ring until the next pump brings a viewer
     this.recenter(cx, cy);
     const r = this.objectRadius;
     for (let dx = -r; dx <= r; dx++) {
@@ -693,8 +696,23 @@ export class LandblockObjectStreamer {
    * unload distant objects.
    */
   streamAround(cx: number, cy: number): void {
-    this.shownViewerSet = false;
+    // The viewer stays (a draw-distance change must not pop a block that is in the hide band); an arrival forgets it (`forgetViewer`, `loadAround`).
     this.recenter(cx, cy);
+  }
+
+  /** An arrival: forget the character's last position, so the ring is the plain one until the next pump brings a viewer (main.ts calls it before an arrival ring begins; `loadAround` does it itself). */
+  forgetViewer(): void {
+    this.shownViewerSet = false;
+  }
+
+  /**
+   * Owner distance rule P2: whether hiding has the 48 m band. The host turns it off while the distance anchor is suspended (Map View keeps the plain ring, as
+   * before the rule) and back on after; a change is applied at the next pump.
+   */
+  setHideBand(on: boolean): void {
+    if (this.hideBand === on) return;
+    this.hideBand = on;
+    this.shownDirty = true;
   }
 
   /**
@@ -708,14 +726,16 @@ export class LandblockObjectStreamer {
   pump(playerBlockX: number, playerBlockY: number, viewer?: LoadViewer | null, policy?: LoadPolicy): void {
     // Owner distance rule P2: with the character's position known, a block is hidden only once the character is
     // SHOW_HYSTERESIS_M past the ring's edge (`wantShown`); the viewer is set first so a recentre already reads it.
-    const moved = viewer !== undefined && viewer !== null && (!this.shownViewerSet || viewer.x !== this.shownViewerX || viewer.z !== this.shownViewerZ);
+    const moved = this.shownDirty || (viewer !== undefined && viewer !== null && (!this.shownViewerSet || viewer.x !== this.shownViewerX || viewer.z !== this.shownViewerZ));
+    this.shownDirty = false;
     if (viewer !== undefined && viewer !== null) {
       this.shownViewerX = viewer.x; this.shownViewerZ = viewer.z; this.shownViewerSet = true;
     }
     if (!this.center || this.center.x !== playerBlockX || this.center.y !== playerBlockY) {
       this.recenter(playerBlockX, playerBlockY);
     } else if (moved) {
-      for (const block of this.blocks.values()) this.setBlockShown(block, this.wantShown(block));
+      // Only a block whose answer changed is touched (setBlockShown re-applies every object's visibility, too much to do per block per frame).
+      for (const block of this.blocks.values()) { const w = this.wantShown(block); if (w !== block.shown) this.setBlockShown(block, w); }
     }
     // BUG.scenery-pop-in-order — budgeted loads go nearest-and-ahead first
     // from the player's exact position and facing (blockLoadScore).
@@ -742,7 +762,7 @@ export class LandblockObjectStreamer {
    * (arrivals, tests that pump without a viewer) it is the plain ring. Allocation-free.
    */
   private wantShown(block: ObjectBlock): boolean {
-    if (!this.shownViewerSet) return this.inRing(block.bx, block.by);
+    if (!this.shownViewerSet || !this.hideBand) return this.inRing(block.bx, block.by);
     const r = this.objectRadius * BLOCK_M;
     const x0 = block.bx * BLOCK_M, z0 = block.by * BLOCK_M;
     const x = this.shownViewerX, z = this.shownViewerZ;
