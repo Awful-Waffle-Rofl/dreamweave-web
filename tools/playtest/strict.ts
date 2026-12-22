@@ -10,7 +10,9 @@
  *   observe  any time: reads the world and changes nothing (`ping`, `assert *`, `snapshot *`, `locate item`).
  *   route    any time: asks the server for a real route the agent then walks (`navto *`).
  *   prep     allowed in both phases: restores the world and advances no quest (`reload lb`: setup reloads, and a kill step reloads the landblock when its target is dead at its spawn).
- *   setup    allowed in the setup phase only (`reset *`, `track`, `stamp set`, `stamp erase`, `give`, and ONE `goto`); refused once the phase is `play`.
+ *   setup    allowed in the setup phase only (`reset *`, `track`, `stamp set`, `stamp erase`, `give`, and ONE `goto`); refused once the phase is `play`. ONE exception: `give`
+ *            while a drop grant is open (`StrictGate.grantDrop`, owner ruling 2026-12-22: a probabilistic creature drop is given after a looted corpse without it; the kill and the loot are
+ *            what the test checks, not the dice). Nothing else is opened that way, and every grant is recorded in `StrictGate.granted`.
  *   skip     a shortcut: refused in both phases (`spawn`, `kill`, `regen item`).
  * "Skip verbs refused after setup" in the design is every class but observe and route: `isSkipVerb`.
  * A verb the table does not know is refused like a skip verb (deny by default): a new `/test` verb must be classified here before a strict run can send it.
@@ -98,6 +100,9 @@ export class StrictGate {
   private readonly uses = new Map<string, number>();
   /** Every line the gate refused, in order. */
   readonly refused: string[] = [];
+  /** Every `give` line a drop grant let through in the play phase, in order. */
+  readonly granted: string[] = [];
+  private grantOpen = false;
 
   get phase(): StrictPhase { return this.phaseNow; }
 
@@ -111,12 +116,22 @@ export class StrictGate {
     if (rule === null) return refuse('unclassified verb (add it to STRICT_VERBS before a strict run may send it)');
     if (rule.cls === 'observe' || rule.cls === 'route' || rule.cls === 'prep') return;
     if (rule.cls === 'skip') return refuse('skip verb');
-    if (this.phaseNow === 'play') return refuse('setup verb after setup');
+    if (this.phaseNow === 'play') {
+      // The one opening: a `give` inside `grantDrop`. Every other setup verb, and a `give` outside the window, is refused as ever.
+      if (this.grantOpen && rule.verb === 'give') { this.granted.push(line); return; }
+      return refuse('setup verb after setup');
+    }
     if (rule.maxUses !== undefined) {
       const n = (this.uses.get(rule.verb) ?? 0) + 1;
       if (n > rule.maxUses) return refuse(`only ${rule.maxUses} ${rule.verb} allowed in setup`);
       this.uses.set(rule.verb, n);
     }
+  }
+
+  /** Run `fn` with `give` allowed in the play phase (a probabilistic creature drop being granted). The window closes however `fn` ends. */
+  async grantDrop<T>(fn: () => Promise<T>): Promise<T> {
+    this.grantOpen = true;
+    try { return await fn(); } finally { this.grantOpen = false; }
   }
 
   wrap(control: GatedControl): GatedControl {

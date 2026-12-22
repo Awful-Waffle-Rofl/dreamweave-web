@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { loadPlaybookFile, type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Writer } from '../tools/playtest/playbook.ts';
-import { aceCorpseCreateRow, classifyGuide, describeAction, distinctSetupItems, isCorpseDrop, lootCap, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
+import { aceCorpseCreateRow, classifyGuide, describeAction, distinctSetupItems, isCorpseDrop, lootCap, planGuide, rolledChance, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 
 const FIXTURE_V2 = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'playtest', 'playbook-onboarding-v2.json');
 
@@ -66,6 +66,33 @@ describe('lootCap', () => {
   });
 });
 
+describe('rolledChance: which corpse drops are probabilistic (the split lootCap makes for the cap)', () => {
+  it('a Treasure-bit row with 0 < chance < 1 is probabilistic and returns its chance', () => {
+    for (const dest of [8, 9, 10, 12]) expect(rolledChance(create(601, dest, 0.2)), `dest ${dest}`).toBe(0.2);
+    expect(rolledChance(create(601, 9, 0.999))).toBe(0.999);
+  });
+
+  it('a row without the Treasure bit drops on every kill: never probabilistic, whatever its chance', () => {
+    for (const dest of [1, 3, 5, 7]) expect(rolledChance(create(601, dest, 0.2)), `dest ${dest}`).toBeUndefined();
+  });
+
+  it('chance 1 is a sure drop; an absent, zero, negative, percentage or non-number chance is unknown: none of them is probabilistic', () => {
+    expect(rolledChance(create(601, 9, 1))).toBeUndefined();
+    expect(rolledChance(create(601, 9))).toBeUndefined();
+    expect(rolledChance(create(601, 9, 0))).toBeUndefined();
+    expect(rolledChance(create(601, 9, -0.2))).toBeUndefined();
+    expect(rolledChance(create(601, 9, 20))).toBeUndefined();
+    expect(rolledChance({ kind: 'create', source: 601, destination: 9, chance: '0.2' })).toBeUndefined();
+  });
+
+  it('the plan carries the chance on a probabilistic fightLoot and no chance key on a guaranteed or unknown one', () => {
+    const CREATURE = { '601': { type: 10, name: 'Hoarder' } };
+    const fl = (src: ItemSource): Action => planS(pbOf([step('a', { hasItem: 700 })], { items: { '700': [src] }, weenies: CREATURE })).steps[0].actions.find((x) => x.kind === 'fightLoot')!;
+    expect(fl(create(601, 9, 0.2))).toEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 15, chance: 0.2 });
+    for (const sure of [create(601, 9, 1), create(601, 9), create(601, 1, 0.2), create(601, 9, 20)]) expect('chance' in fl(sure), JSON.stringify(sure)).toBe(false);
+  });
+});
+
 describe('strict TrainingAcademy golden plan', () => {
   const plan = planGuide(academy(), 'TrainingAcademy', KIT);
 
@@ -98,7 +125,7 @@ describe('strict TrainingAcademy golden plan', () => {
   it('wasps (optional): fightLoot 12704 for 13089, cap 12 (30% drop: max(12, ceil(3 / 0.3)))', () => {
     const s = byId(plan, 'wasps');
     expect(s.optional).toBe(true);
-    expect(s.actions).toContainEqual({ kind: 'fightLoot', creature: 12704, item: 13089, cap: 12 });
+    expect(s.actions).toContainEqual({ kind: 'fightLoot', creature: 12704, item: 13089, cap: 12, chance: 0.3 });
     expect(lines(s).filter((l) => l.startsWith('shard'))).toEqual(['shard navto npc 12704', 'shard navto npc 30995']);
   });
 
@@ -183,7 +210,7 @@ describe('strict acquire', () => {
   });
 
   it('create destinations 8, 9 and 10 are corpse drops; others are not', () => {
-    for (const dest of [8, 9, 10]) expect(hasItem({ '700': [create(601, dest, 0.5)] }).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+    for (const dest of [8, 9, 10]) expect(hasItem({ '700': [create(601, dest, 0.5)] }).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12, chance: 0.5 });
     // Any other source the planner cannot walk is a gap, not a setup give: the item has a real route the shard must not stand in for.
     for (const unwalkable of [create(601, 0, 0.5), create(601, 3, 1), { kind: 'treasure', source: 601, profile: 1 }, { kind: 'recipe', recipe: 5 }]) {
       const other = hasItem({ '700': [unwalkable] });
@@ -304,7 +331,7 @@ describe('strict acquire', () => {
       const p = plan(1, CREATURE, 1);
       expect(p.steps[0].mode).toBe('real');
       expect(lines(p.steps[0])).toEqual(['shard navto npc 601', 'agent travel (600000ms)', 'fightLoot 601 for 700 (cap 3)']);
-      expect(plan(12, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12 });
+      expect(plan(12, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 12, chance: 0.5 });
       expect(plan(3, CREATURE, 1).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
     });
 
@@ -356,8 +383,8 @@ describe('strict acquire', () => {
     it('a row without the Treasure bit ignores its chance: a dest-1 row at 0.01 caps at 3, while a Treasure row at 0.01 keeps its cap', () => {
       expect(plan(1, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
       expect(plan(3, CREATURE, 0.5).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 3 });
-      expect(plan(12, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
-      expect(plan(9, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300 });
+      expect(plan(12, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300, chance: 0.01 });
+      expect(plan(9, CREATURE, 0.01).steps[0].actions).toContainEqual({ kind: 'fightLoot', creature: 601, item: 700, cap: 300, chance: 0.01 });
     });
 
     it('a Wield-only or other non-corpse destination from a Creature stays a gap', () => {

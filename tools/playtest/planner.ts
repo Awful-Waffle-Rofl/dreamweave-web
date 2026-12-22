@@ -98,8 +98,11 @@ export type Action =
    * `candidates` (two or more, ABSENT for the usual one-source shape): the item has several corpse-drop creatures and the plan's `navto npc W1,W2,..` lets the
    * SERVER pick the one whose copy is closest by route (it replies `wcid=<picked>`). Here `creature` is only the first candidate and `cap` the largest cap (the
    * guide's time budget); the executor narrows both to the candidate the navto reply named, and fails the step when the reply names none.
+   * `chance` (ABSENT unless the drop is probabilistic, see `rolledChance`): the creature's drop chance, 0 < chance < 1. With it the executor may grant the item through the shard
+   * after a looted corpse that did not hold it (owner ruling 2026-12-22: the kill and the loot are what the step checks, not the dice). Without it (a guaranteed drop, or no known
+   * chance) nothing is ever granted. With `candidates` the chance is each candidate's own, and this field is absent.
    */
-  | { kind: 'fightLoot'; creature: number; item: number; cap: number; candidates?: LootCandidate[] }
+  | { kind: 'fightLoot'; creature: number; item: number; cap: number; candidates?: LootCandidate[]; chance?: number }
   /**
    * Strict only. Take `item` out of the container `container` (a chest: the playbook's generator that creates the item INSIDE itself), standing at it already (the plan puts
    * `navto npc <container>` + `travel` before it, so the baked spawn walk brings the body there). The executor finds the container beside the body, opens it (a locked one
@@ -109,10 +112,11 @@ export type Action =
   | { kind: 'takeFrom'; container: Target; item: Target; lock?: ContainerLock; expectStamp?: string }
   | { kind: 'wait'; ms: number };
 
-/** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance. */
+/** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance, and (probabilistic drops only) that chance. */
 export interface LootCandidate {
   creature: number;
   cap: number;
+  chance?: number;
 }
 
 export type Assertion =
@@ -283,7 +287,19 @@ export function hasSureGround(pb: Playbook, wcid: number): boolean {
 }
 
 /** A `create` row without the Treasure bit drops on every kill, so its `chance` (a shade there, not a probability) must not stretch the kill cap. */
-const dropCap = (d: ItemSource): number => lootCap(((d.destination as number) & 8) === 0 ? 1 : d.chance);
+const isRolledDrop = (d: ItemSource): boolean => ((d.destination as number) & 8) !== 0;
+const dropCap = (d: ItemSource): number => lootCap(isRolledDrop(d) ? d.chance : 1);
+
+/**
+ * Strict: the chance of a PROBABILISTIC corpse drop, else undefined. Probabilistic is the same split `dropCap` makes: a rolled row (the Treasure bit, 8) whose `chance` is a
+ * real probability, 0 < chance < 1. A Contain-only row drops on every kill; chance 1 is a sure drop; no chance, or one outside (0, 1] (a percentage, a typo) is unknown, and
+ * an unknown chance is never granted for. The executor grants a missing item only for a drop that has a chance here.
+ */
+export function rolledChance(d: ItemSource): number | undefined {
+  const c = d.chance;
+  return isRolledDrop(d) && typeof c === 'number' && c > 0 && c < 1 ? c : undefined;
+}
+const lootChance = (d: ItemSource): { chance: number } | Record<string, never> => { const c = rolledChance(d); return c === undefined ? {} : { chance: c }; };
 
 /**
  * Strict: the kill cap of a `fightLoot`. `chance === 1` (a sure drop): 3. Otherwise `max(12, ceil(3 / chance))`; LOOT_CAP_DEFAULT (12) when `chance` is
@@ -864,7 +880,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
   // first in playbook order, which can spawn only in landblocks far from the player (Bellows 12710, TrainingAcademy: 12703 only in 0x0363-0x0368).
   const candidates: LootCandidate[] = [];
-  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: dropCap(d) });
+  for (const d of drops) if (!candidates.some((c) => c.creature === d.source)) candidates.push({ creature: d.source as number, cap: dropCap(d), ...lootChance(d) });
   const notes: string[] = [];
   if (candidates.length > MAX_NAVTO_WCIDS && guided?.kind !== 'kill') {
     // The cut keeps the best droppers, not the first in playbook order; a creature the guide step names is never cut or ranked (the branch above).
@@ -885,7 +901,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   }
   if (drop !== undefined) {
     const creature = drop.source as number;
-    return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: dropCap(drop) }], held: false, gap: null };
+    return { actions: [...navtoTravel(`npc ${creature}`), { kind: 'fightLoot', creature, item: wcid, cap: dropCap(drop), ...lootChance(drop) }], held: false, gap: null };
   }
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   // No ground source, but a generator that creates the item INSIDE itself (a chest's contents): walk to the container, open it and take the item out. Which one when the data names

@@ -12,7 +12,7 @@
  *               a track refused as `locked`, a shard-only step whose post stayed FAIL, or an NPC wrote stamps the guide never reads
  *   content     the agent's action succeeded, no stamp the guide reads was written, and the post assertion stays FAIL; a kill credit that did not
  *               complete its step; the chain did not track the next guide
- *   runner      an exception, an agent tool error, stuck walking after a re-teleport, or the guide timeout
+ *   runner      an exception, an agent tool error, stuck walking after a re-teleport, or the guide timeout; a `fightLoot` grant (below) that failed or left the item unheld (`grant-failed`)
  *   strict      (strict runs only, tools/playtest/strict.ts) the gate refused a skip verb (`skip:<verb>`), a fallback would have run (`fallback:<why>`), a pickup's item
  *               never appeared (`notpresent`), a `fightLoot` ran out of kills without the item (`notdropped`) or never found or engaged the creature (`nodropper`);
  *               the failure message starts with that token. A fight where the character died is `content` (`died`); Auto Fight refusing to start for want of a weapon is `setup` (`no-weapon`).
@@ -25,6 +25,11 @@
  * (AgentPort.pickUp). Whatever fails runs the action's `fallback` (the exact Phase 1 action), and a step where any fallback ran makes the guide `wired`, never
  * `pass` (owner ruling). Each is recorded on the step (`travel`, `pickups`) and totalled in the report.
  *
+ * Granted drops (owner ruling 2026-12-22): a probabilistic creature drop (the `fightLoot` carries the creature's `chance`, planner `rolledChance`) is not left to the dice. After the first
+ * kill whose corpse was looted WITHOUT the item, the item is given through the shard (`give <wcid>`, the gate open for it alone: `StrictGate.grantDrop`), confirmed held, and the step
+ * goes on. A drop that cannot be shown to be probabilistic (a guaranteed row, chance 1, no known chance, an unknown creature) is never granted: it stays `notdropped`. Every grant is on
+ * the guide's record (`GuideRecord.granted`) and in summary.md, so a pass that used one is not read as a natural drop.
+ *
  * Soft deadlines: the guide timeout is checked between operations and cancels the shard polls; an agent tool that never returns is bounded by its own
  * tool timeout and the run deadline of the CLI, not by the guide timeout.
  */
@@ -35,7 +40,7 @@ import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
-import { recordKey, writeFailureFiles } from './report.ts';
+import { pct, recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, DOOR_UNOPENABLE_TEXT, openerDoorGuids, openLeverDoor, type LeverEnv } from './lever-doors.ts';
@@ -43,7 +48,7 @@ import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
-import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
+import type { Classification, FailureInfo, GrantedDrop, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
 
@@ -370,6 +375,7 @@ interface Outcome {
   ms: number;
   latchedBy: string | null;
   fallbackSteps: string[];
+  granted: GrantedDrop[];
 }
 
 interface Deferred {
@@ -410,6 +416,8 @@ class Attempt implements AttemptApi {
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
   readonly fallbackSteps: string[] = [];
+  /** The probabilistic creature drops this attempt granted through the shard (see `runFight`), for the guide's record. */
+  readonly granted: GrantedDrop[] = [];
   /** Index (in plan.steps) of the latest step that read done before its turn (an effect the planner does not model), and its id. */
   private latchedUpTo = -1;
   latchedBy: string | null = null;
@@ -1371,6 +1379,9 @@ class Attempt implements AttemptApi {
     return new GuideFailure(label, 'runner', `autofight-${r.stopReason ?? 'refused'}: Auto Fight stopped ${doing}${why ? `: ${why}` : ''}`);
   }
 
+  /** Run `fn` with the strict gate open for a creature-drop grant (a plain run has no gate: nothing to open). */
+  private withGrant<T>(fn: () => Promise<T>): Promise<T> { return this.gate === null ? fn() : this.gate.grantDrop(fn); }
+
   private async itemHeld(label: string, wcid: number): Promise<boolean> {
     const r = await this.shardCall(label, 'assert', ['item', String(wcid), '>=1']);
     if (r.status === 'PASS') return true;
@@ -1389,6 +1400,8 @@ class Attempt implements AttemptApi {
   private async runFight(a: Extract<Action, { kind: 'fight' | 'fightLoot' }>, label: string, rec: StepRecord): Promise<void> {
     let creatureWcid = a.creature;
     let cap = a.kind === 'fightLoot' ? a.cap : 0;
+    // The drop chance of the creature that is actually fought, only for a probabilistic drop (planner `rolledChance`); undefined means no grant, ever.
+    let dropChance: number | undefined = a.kind === 'fightLoot' ? a.chance : undefined;
     if (a.kind === 'fightLoot' && a.candidates !== undefined) {
       // Several corpse droppers: the plan's `navto npc W1,W2,..` let the server pick the closest by route, and its reply said which. No guess when it did not.
       const picked = this.navtoWcid;
@@ -1397,6 +1410,7 @@ class Attempt implements AttemptApi {
       if (hit === undefined) throw new GuideFailure(label, 'runner', `navto-wcid-unlisted: the navto reply named wcid=${picked}, which is not one of ${a.candidates.map((c) => c.creature).join(', ')}`);
       creatureWcid = hit.creature;
       cap = hit.cap;
+      dropChance = hit.chance;
       this.note(rec, `${describeAction(a)} => the server's navto picked ${creatureWcid} (cap ${cap})`);
     }
     const creature = this.weenieNameOf(creatureWcid, false, label, 'creature');
@@ -1497,6 +1511,30 @@ class Attempt implements AttemptApi {
       (rec.loots ??= []).push(lootRec);
       const line = (): string => `step ${label}: loot #${lootRec.corpse} kill ${lootRec.kill} ${r.ok ? 'ok' : 'FAILED'} via ${mode}: pause ${lootRec.pauseMs} ms, loot ${lootMs} ms${r.phases ? ` [page: ${lootPhasesText(r.phases)}]` : ''}${lootRec.resumeMs !== undefined ? `, resume ${lootRec.resumeMs} ms` : ''}; reply: ${lootRec.reply.replace(/\s+/g, ' ').slice(0, 160)}`;
       return { held, rec: lootRec, line };
+    };
+    /**
+     * A probabilistic drop and a corpse that was looted without the item (the caller has already returned for a held item): give the item through the shard (the same `give <wcid>` setup uses; the strict gate opens for it only here) and
+     * confirm it is held, so the step is done (owner ruling 2026-12-22: the kill and the loot are what the test checks, not the dice). False (nothing done) when the drop is not known to
+     * be probabilistic, or when the corpse could not be opened (it may have held the item: that stays the loot-failed path). A grant that fails or leaves the item unheld is a runner
+     * failure naming the grant, never a strict notdropped.
+     */
+    const grantAfterEmptyLoot = async (lc: { rec: LootRecord }, kills: number): Promise<boolean> => {
+      if (loot === null || dropChance === undefined || !lc.rec.ok) return false;
+      const verb = `give ${loot.wcid}`;
+      let r: ShardResult | null;
+      try {
+        r = await this.withGrant(() => this.shReply(verb, label));
+      } catch (e) {
+        if (e instanceof GuideFailure && e.classification === 'strict') throw new GuideFailure(label, 'runner', `grant-failed: ${verb} for ${loot.name} after ${kills} kill(s) of ${creature}: ${e.message}`);
+        throw e;
+      }
+      if (r === null) throw new GuideFailure(label, 'runner', `grant-failed: ${verb} for ${loot.name} after ${kills} kill(s) of ${creature}: no reply`);
+      if (r.status !== 'OK' && r.status !== 'PASS') throw new GuideFailure(label, 'runner', `grant-failed: ${verb} for ${loot.name} after ${kills} kill(s) of ${creature}: ${describeResult(r)}`);
+      if (!(await this.itemHeld(label, loot.wcid))) throw new GuideFailure(label, 'runner', `grant-failed: ${verb} for ${loot.name} answered ${describeResult(r)} but the item is still not held after ${kills} kill(s) of ${creature}`);
+      this.granted.push({ step: label, item: { wcid: loot.wcid, name: loot.name }, creature: { wcid: creatureWcid, name: creature }, chance: dropChance, kills });
+      this.note(rec, `${loot.name} (${loot.wcid}) granted by the test after ${kills} kill(s): drop chance ${pct(dropChance)}% from ${creature}`);
+      this.log(`step ${label}: ${loot.name} (${loot.wcid}) granted by the test after ${kills} kill(s): drop chance ${pct(dropChance)}% from ${creature}`);
+      return true;
     };
     // Creatures holding the body off the target (owner ruling 2026-12: a creature is never a route blocker, it is fought and killed, sleeping or not). When the target is selected
     // and nothing has moved for FIGHT_HELD_MS, the clearable creatures between the body and the target are fought one by one, nearest first: Auto Fight is re-aimed at each
@@ -1626,6 +1664,7 @@ class Attempt implements AttemptApi {
           const lc = await lootCorpse(guid, loot, this.now(), 'restart');
           this.log(lc.line());
           if (lc.held) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
+          if (await grantAfterEmptyLoot(lc, ownUnlooted.indexOf(guid) + 1)) { looted = true; return; }
         }
       }
       await start('at the start of the fight');
@@ -1682,6 +1721,7 @@ class Attempt implements AttemptApi {
             await pause();
             const lc = await lootCorpse(guid, loot, tPause, runHeld ? 'hold' : 'restart');
             if (lc.held) { this.log(lc.line()); looted = true; this.note(rec, `${describeAction(a)} => item held after ${tally.kills} kill(s)`); return; }
+            if (await grantAfterEmptyLoot(lc, tally.kills)) { this.log(lc.line()); looted = true; return; }
             const tResume = this.now();
             await resume();
             lc.rec.resumeMs = this.now() - tResume;
@@ -2052,7 +2092,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     const result: GuideResult = plan.mode === 'full' && a.latchedBy === null && a.fallbackSteps.length === 0 ? 'pass' : 'wired';
     log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}`);
     await saveAttemptFiles(ports, key, head(result, null, null), a.steps, mark);
-    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
+    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted] };
   } catch (e) {
     if (e instanceof AbortBatch) { await saveAttemptFiles(ports, key, head('aborted', e.kind, { reason: e.message }), a.steps, mark); throw e; }
     const f = e instanceof GuideFailure
@@ -2061,7 +2101,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
-    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
+    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted] };
   } finally {
     // However the attempt ended (a pass, a failure, an abort): the set the page was given is taken back.
     await a.clearOpeners();
@@ -2126,6 +2166,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
     if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;
+    if (out.granted.length > 0) rec.granted = out.granted;
     return rec;
   }
 }

@@ -88,6 +88,24 @@ describe('StrictGate', () => {
     expect(c.recentChat(1)).toEqual(['x']);
   });
 
+  it('grantDrop opens `give` and nothing else in the play phase, records it, and closes again however the callback ends', async () => {
+    const { sent, inner } = spy();
+    const g = new StrictGate();
+    const c = g.wrap(inner);
+    g.beginPlay();
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed before
+    await g.grantDrop(async () => {
+      await c.call('give', [5]);
+      for (const [v, a] of [['spawn', [5]], ['kill', [5]], ['regen', ['item', 5]], ['stamp', ['set', 'A', 1]], ['reset', ['inv']], ['track', ['G']], ['goto', ['npc', 1]]] as const) await expect(c.call(v, a), v).rejects.toBeInstanceOf(StrictViolation);
+    });
+    expect(sent).toEqual(['give 5']);
+    expect(g.granted).toEqual(['give 5']);
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed after
+    await expect(g.grantDrop(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed after a throw too
+    expect(sent).toEqual(['give 5']);
+  });
+
   it('an unclassified verb is refused in both phases', async () => {
     const { inner } = spy();
     const g = new StrictGate();
