@@ -162,9 +162,9 @@ export const WATER_LOOK2 = Object.freeze({
   foamFade: Object.freeze([300, 450] as const),
   /**
    * The foam's peak opacity multiplier (1 = the foam colour at full weight, as before; 0 = no foam). The host may override it live (`gfxDebug.set('waterFoamStrength', n)`); a frame that carries none gets this.
-   * 0.5 by the owner's request "Water edge could be toned down a bit" (a night shore drew a bright, saturated band against dark ground).
+   * 0.2: the owner asked for "Water edge could be toned down a bit" (a night shore drew a bright, saturated band against dark ground) and picked this value in the preview, 2026-12-22.
    */
-  foamStrength: 0.5,
+  foamStrength: 0.2,
 });
 /** The Fresnel reflection's cap. 95ea11c5 water/constants.ts:16. */
 export const WATER_FRESNEL_MAX = 0.3;

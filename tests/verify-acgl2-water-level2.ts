@@ -697,14 +697,14 @@ describe('the host: the sun glint, the night weight and the moons (level 2 only)
 });
 
 
-describe('the foam strength (the owner\'s "Water edge could be toned down a bit": a peak opacity multiplier, default 0.5)', () => {
+describe('the foam strength (the owner\'s "Water edge could be toned down a bit": a peak opacity multiplier, default 0.2)', () => {
   const l2 = waterLevel2ProgramSources(PARAMS)[0].fragment;
   const shipped = (re: RegExp, what: string): RegExpMatchArray => { const m = l2.match(re); expect(m, `${what} is in the shipped level 2 fragment`).not.toBeNull(); return m!; };
   // The shipped dwWaFoamWeight, cut from the fragment itself (its noise is stubbed: a lattice value of 1 puts the break-up at full, so at the band centre with no distance fade the weight is exactly the strength).
   const weightSrc = shipped(/float dwWaFoamWeight\([\s\S]*?\n\}/, 'dwWaFoamWeight')[0];
   // The shipped foam statement of retailColorWater2: `if ( <cond> ) c = mix( c, <foam>, dwWaFoamWeight( ... ) );`, run as `if ( <cond> ) { ... }`.
   const stmt = shipped(/if \( (fine && weight[^\n]*?) \) (c = mix\([^\n]*dwWaFoamWeight[^\n]*;)/, 'the foam statement');
-  const uFoam = [0, 0, 0.5, 0]; // x scroll, y pulse phase, z strength
+  const uFoam = [0, 0, 0.2, 0]; // x scroll, y pulse phase, z strength
   const names: Record<string, GVal> = { u_waFoam: uFoam, u_look: [1, 1, 1, 1] };
   const foamWeight = glslFunction(weightSrc, { names, fns: { dwWaNoised: () => [1, 0, 0], dwWaFoamBand: glslFunction(shipped(/float dwWaFoamBand\([\s\S]*?\n\}/, 'dwWaFoamBand')[0]) } });
   const step = glslFunction(`vec3 foamStep( vec3 c0, vec3 light, float weight, vec2 np, float distC, bool fine ) { vec3 c = c0; if ( ${stmt[1]} ) { ${stmt[2]} } return c; }`, { names, fns: { dwWaFoamWeight: (...a) => foamWeight(...a) } });
@@ -713,7 +713,7 @@ describe('the foam strength (the owner\'s "Water edge could be toned down a bit"
   const at = (strength: number, weight = 0.575, dist = 0): number[] => { uFoam[2] = strength; return step(plain, light, weight, [3.3, 7.1], dist, 1) as number[]; };
   const mixTo = (k: number): number[] => plain.map((c, i) => c + (foamLit[i] - c) * k);
 
-  it('the default is 0.5, in the look', () => { expect(WATER_LOOK2.foamStrength).toBe(0.5); });
+  it('the default is 0.2, in the look', () => { expect(WATER_LOOK2.foamStrength).toBe(0.2); });
   it('at a band-centre fragment the foam contribution scales with the strength: 0 is the plain water colour, 1 is the foam colour of before (positive control), 0.5 is half way', () => {
     near(at(0), plain); // no foam at all
     near(at(1), foamLit); // today's value: the foam colour at full weight
@@ -737,12 +737,12 @@ describe('the foam strength lane of the Water block: the host writes the default
     const bufs = fake.created('buffer'); const b = fake.bufferBytes(bufs[bufs.length - 1])!;
     return new Float32Array(b.buffer, b.byteOffset, b.byteLength / 4)[WATER_BLOCK2_OFFSET.foam + 2];
   };
-  it('a level 2 frame that names no strength gets the look default (0.5) in the block; an explicit strength is written as given; a negative one is the default', () => {
+  it('a level 2 frame that names no strength gets the look default (0.2) in the block; an explicit strength is written as given; a negative one is the default', () => {
     const { fake, sys } = mk();
-    sys.beginFrame(input(), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(WATER_LOOK2.foamStrength, 6); expect(lane(fake)).toBeCloseTo(0.5, 6);
-    sys.beginFrame(input({ foamStrength: 0.2 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.2, 6);
+    sys.beginFrame(input(), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(WATER_LOOK2.foamStrength, 6); expect(lane(fake)).toBeCloseTo(0.2, 6);
+    sys.beginFrame(input({ foamStrength: 0.7 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.7, 6);
     sys.beginFrame(input({ foamStrength: 0 }), [0, 0, 0]); expect(lane(fake)).toBe(0);
-    sys.beginFrame(input({ foamStrength: -1 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.5, 6);
+    sys.beginFrame(input({ foamStrength: -1 }), [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.2, 6);
   });
   it('the other foam lanes are untouched: the scroll and pulse phases still sit at foam + 0 and foam + 1', () => {
     const { fake, sys } = mk();
@@ -756,7 +756,7 @@ describe('the foam strength lane of the Water block: the host writes the default
     record.level = 2; record.time = 3; record.loadRadius = 5; record.skyOk = true;
     const b = new FrameInputBuilder({ camera: cameraRecordOf(), water: record, degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 });
     const { fake, sys } = mk();
-    sys.beginFrame(b.build(true).water!, [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.5, 6);
+    sys.beginFrame(b.build(true).water!, [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.2, 6);
     record.foamStrength = 0.35;
     const w = b.build(true).water!; expect(w.foamStrength).toBeCloseTo(0.35, 9);
     sys.beginFrame(w, [0, 0, 0]); expect(lane(fake)).toBeCloseTo(0.35, 6);
@@ -779,9 +779,9 @@ describe('the foam strength lane of the Water block: the host writes the default
     installWater({ pipeline: { addFrameHook: (h: never) => { hook = h; } }, debugInfo: (n: string, fn: () => unknown) => { infos[n] = fn; return () => {}; }, debugValue: (n: string, fn: (v: number) => void) => { values[n] = fn; return () => {}; } } as never);
     expect(typeof values.waterFoamStrength).toBe('function');
     try {
-      values.waterFoamStrength(0.2);
-      hook!.before(ctx({ water: true, waterdetail: true })); expect(waterRecord.foamStrength).toBeCloseTo(0.2, 9);
-      expect((infos.water() as { foamStrength: number }).foamStrength).toBeCloseTo(0.2, 9);
+      values.waterFoamStrength(0.7);
+      hook!.before(ctx({ water: true, waterdetail: true })); expect(waterRecord.foamStrength).toBeCloseTo(0.7, 9);
+      expect((infos.water() as { foamStrength: number }).foamStrength).toBeCloseTo(0.7, 9);
     } finally { values.waterFoamStrength(-1); hook!.before(ctx({ water: true, waterdetail: true })); hook!.after(); }
     expect(waterRecord.foamStrength).toBeLessThan(0);
   });
