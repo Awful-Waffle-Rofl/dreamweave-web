@@ -173,6 +173,12 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
     const w = input(); const char = new Float64Array([1010, 3, 2000]); const cam = new Float64Array([1000, 4.5, 1990]);
     let t = 0, anchored = false;
     const step = (): void => { t = (t + 0.016) % 10000; w.time = t; cam[0] = 1000 + Math.sin(t) * 10; cam[2] = 1990 + Math.cos(t) * 10; sys.beginFrame(w, cam, anchored ? char : undefined); };
+    { // the clamp branch is really the one the paired probe below runs: the camera 90 m over the character, read back with the fake GL not quiet (a quiet one keeps no buffer contents)
+      const c2 = new Float64Array([1000, char[1] + 90, 1990]);
+      sys.beginFrame(w, c2, char);
+      const lane = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(lane[0], lane[1], lane[2]), 'the clamp branch: offset 64 m, not the 90 m it was').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+    }
     fake.setQuiet(true);
     try {
       for (let i = 0; i < 8; i++) step();
@@ -185,8 +191,6 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
       // the clamp branch: the camera 90 m over the character (full zoom-out pitched down)
       cam[1] = char[1] + 90;
       for (let i = 0; i < 8; i++) step();
-      fake.setQuiet(false); step(); const lane = [...block(fake).subarray(A, A + 3)]; fake.setQuiet(true); // a quiet fake GL keeps no buffer contents: read the lane with it off
-      expect(Math.hypot(lane[0], lane[1], lane[2]), 'the probe really is in the clamp branch (offset 64 m, not the 90 m it was)').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
       const clamped = allocPerFrame(step, { frames: 500, warmup: 20000 });
       expect(clamped.bytesPerFrame - off.bytesPerFrame, `clamp branch ${describeAlloc(clamped)} vs ${describeAlloc(off)}`).toBeLessThan(8);
       const ctl = positiveControl({ frames: 500 });
