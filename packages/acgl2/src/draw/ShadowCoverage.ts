@@ -21,18 +21,13 @@ export const SHADOW_COVER_MIN_SUN_Y = 0.05;
  * bounds are within `SHADOW_CASTER_IN_M` of the CHARACTER; once in it stays in until `SHADOW_CASTER_OUT_M` (a 5 m band, so a character jittering on the line does not flip a shadow). The map is fitted to the same region
  * (world-geom `charRegionSphere`, out to the OUT distance), so no containment test is needed or used there: whether an on-screen object casts never depends on where the map happens to sit.
  * world-geom keeps the same numbers as `SH_REACH_M` and `SH_REACH_M + SH_CASTER_BAND_M`; a test pins them equal.
+ *
+ * Accepted trade for big objects: every object, big or small, is decided by its NEAREST point, so a big one near the out distance can throw part of its shadow past the edge of the map (fitted to the view within OUT of the
+ * character), and that part is cut. Measured in review on flat ground: a bounding radius of 10 m with its nearest point at 64 m loses about 1% of its footprint in 8% of placements, a radius of 20 m about 11% in 46%. The
+ * alternative (deciding a big object by its farthest point) was tried and dropped: it leaves a big building with no shadow until it is about 29 m from its surface, which the owner's rule does not allow.
  */
 export const SHADOW_CASTER_IN_M = 64;
 export const SHADOW_CASTER_OUT_M = 69;
-/**
- * Big objects cast whole or not at all. The anchored rule has no map-containment test, so a caster near the out distance can throw a shadow onto ground the map (fitted to the view within OUT of the character) does
- * not hold, and that shadow would be cut at the map's edge. Small casters hardly ever lose anything (a shadow tip a few texels long); a big one loses a real share of its footprint (measured in review on flat ground: radius 10 m at a
- * nearest point of 64 m loses about 1% of its footprint in 8% of placements, radius 20 m about 11% in 46%). So an object whose bounding radius is at least this many metres is decided by its FARTHEST point instead of its nearest:
- * it comes in when its whole sphere lies within SHADOW_CASTER_OUT_M of the character, and goes out only when the farthest point is past OUT plus the same 5 m band. The decision is still a function of the character's distance
- * alone, so it does not depend on the yaw. The pre-P8 rule already required the whole object's shadow to fit the map, so this does not take a shadow away that the rule before it kept. This is the single constant to change if
- * the owner picks another cut (set it huge to treat every object by its nearest point, 0 to hold every object whole).
- */
-export const SHADOW_CASTER_BIG_RADIUS_M = 8;
 
 /** Length of the prepared-terms array `shadowCoverPrepare` fills. */
 export const SHADOW_COVER_TERMS = 20;

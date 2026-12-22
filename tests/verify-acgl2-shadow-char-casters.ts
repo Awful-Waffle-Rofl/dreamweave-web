@@ -8,13 +8,13 @@
  *   2. no anchor (Map View, before login): the caster set equals the old whole-object rule's, object for object, at every yaw;
  *   3. a walk toward and away from an object: it comes in exactly where the 64 m rule says (not later), jitter inside the 5 m band changes nothing, and it goes out only past 69 m;
  *   4. an object out of frame casts only when its shadow falls into frame;
- *   4b. a BIG object (bounding radius at least SHADOW_CASTER_BIG_RADIUS_M) is decided by its farthest point: whole shadow or none, no yaw dependence, no flip at its threshold;
- *   4c. a held item is decided with its holder (the decision row), through the character's jitter in the band;
+ *   4b. a BIG object (radius 20) is decided by its nearest point like any other: on screen at nearest 40 m and 63 m it casts at every yaw (its far edge is past 69 m and that does not matter), and its band and yaw invariance hold;
+ *   4c. a held item is decided with its holder (the decision row), through the character's jitter in the band, for a small and for a big (radius 20) holder;
  *   5. no allocation per frame in the anchored pass (and the pass notices the rows it reuses).
  */
 import { describe, expect, it } from 'vitest';
 import { PIPE_MESH_OPAQUE, SURF_OPAQUE, partCasterBits, type FrameInput } from '../packages/acgl2/src/index.js';
-import { SHADOW_CASTER_BIG_RADIUS_M, SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
+import { SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
 import type { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
 import { REC_INTS } from '../packages/acgl2/src/draw/Executor.js';
 import { NearCascadeFit } from '@ac/world-geom/shadowFit.js';
@@ -290,78 +290,89 @@ describe('allocation', () => {
   });
 });
 
-describe('a big object casts whole or not at all', () => {
-  const OBJ = [CHAR[0] + 300, CHAR[1], CHAR[2]];
+describe('a big object is decided by its nearest point like every other object', () => {
   const BIG = 20;
-  const IN_FAR = SHADOW_CASTER_OUT_M, OUT_FAR = SHADOW_CASTER_OUT_M + (SHADOW_CASTER_OUT_M - SHADOW_CASTER_IN_M);
-  /** The records the pass drew for one object at each character distance `d` (to the object's centre), the character walking along x with the camera behind it. */
-  function walkBig(distances: number[]): { drawn: boolean[]; records: number[]; rad: number } {
-    const s = scene([OBJ], BIG);
-    const fit = new NearCascadeFit({ size: MAP_SIDE });
-    const rad = s.r.w.objRad[s.rows[0]];
-    expect(rad, 'the object is big').toBeGreaterThanOrEqual(SHADOW_CASTER_BIG_RADIUS_M);
-    const drawn: boolean[] = [], records: number[] = [];
-    for (const d of distances) {
-      const char = [OBJ[0] - d, CHAR[1], OBJ[2]];
-      drawn.push(draw(s, fit, chaseCam(char, 90, 10), char, HIGH_SUN, true).has(s.rows[0]));
-      records.push(s.sp.count);
-    }
-    return { drawn, records, rad };
-  }
-  const steps = (from: number, to: number, by: number): number[] => { const o: number[] = []; for (let d = from; by < 0 ? d >= to : d <= to; d += by) o.push(Math.round(d * 100) / 100); return o; };
-
-  it('walked in from 100 m (nearest point): no shadow until the WHOLE sphere is inside the out distance, then the whole shadow; walked out, it stays until the farthest point is past out + band', () => {
-    const inD = steps(120 + BIG, 30, -0.25); // centre distances: nearest point from 120 m down
-    const goingIn = walkBig(inD);
-    const r = goingIn.rad;
-    const first = goingIn.drawn.findIndex((v) => v);
-    expect(first, 'comes in').toBeGreaterThan(0);
-    expect(inD[first] + r, 'the first drawn step has its farthest point within the out distance').toBeLessThanOrEqual(IN_FAR);
-    expect(inD[first - 1] + r, 'the step before it did not').toBeGreaterThan(IN_FAR);
-    expect(inD[first] - r, 'and that is later than the nearest-point rule would have brought it in').toBeLessThan(SHADOW_CASTER_IN_M - 5);
-    expect(goingIn.drawn.slice(first).every((v) => v)).toBe(true);
-    const full = goingIn.records[first];
-    expect(full, 'drawn in full').toBeGreaterThan(0);
-    goingIn.records.forEach((n, i) => expect(n, `step ${i}: all or none`).toBe(goingIn.drawn[i] ? full : 0));
-    const outD = steps(30, 120 + BIG, 0.25);
-    const both = walkBig([...inD, ...outD]);
-    const dists = [...inD, ...outD];
-    const last = both.drawn.lastIndexOf(true);
-    expect(dists[last] + r, 'the last drawn step is within out + band').toBeLessThanOrEqual(OUT_FAR);
-    expect(dists[last + 1] + r, 'the next step is past it').toBeGreaterThan(OUT_FAR);
-  });
-
-  it('jitter at its threshold gives no flips: an object that was never in stays out, one that was in stays in', () => {
-    const rad = walkBig([300]).rad;
-    const jitter: number[] = [];
-    for (let i = 0; i < 40; i++) jitter.push((i % 2 === 0 ? IN_FAR + 0.5 : OUT_FAR - 0.5) - rad);
-    expect(walkBig([OUT_FAR + 10 - rad, ...jitter]).drawn.every((v) => !v), 'never in').toBe(true);
-    expect(walkBig([IN_FAR - 5 - rad, ...jitter]).drawn.every((v) => v), 'was in').toBe(true);
-  });
-
-  it('a yaw sweep: big objects on rings whose sphere is wholly inside (centre 45 m) or not (60 m) keep ONE decision over every yaw where they are on screen, in at 45 and out at 60', () => {
-    const pos: number[][] = [], ringD: number[] = [];
-    for (const d of [45, 60]) for (let b = 0; b < 360; b += 30) { const a = (b * Math.PI) / 180; pos.push([CHAR[0] + Math.sin(a) * d, CHAR[1], CHAR[2] + Math.cos(a) * d]); ringD.push(d); }
+  const OBJ = [CHAR[0] + 300, CHAR[1], CHAR[2]];
+  /** Which of `ringNearest` (nearest-point distances, 12 bearings each, centre at nearest + the object's radius) are drawn at each yaw where they are clearly on screen. */
+  function sweepRings(ringNearest: number[], sun: number[]): { seen: Map<number, Set<boolean>>; nearestOf: number[]; rad: number } {
+    const probe = scene([OBJ], BIG);
+    const rad = probe.r.w.objRad[probe.rows[0]];
+    expect(rad, 'the object is a big one (radius 20)').toBeGreaterThanOrEqual(BIG - 0.01);
+    const pos: number[][] = [], nearestOf: number[] = [];
+    for (const n of ringNearest) for (let b = 0; b < 360; b += 30) { const a = (b * Math.PI) / 180, d = n + rad; pos.push([CHAR[0] + Math.sin(a) * d, CHAR[1], CHAR[2] + Math.cos(a) * d]); nearestOf.push(n); }
     const s = scene(pos, BIG);
     const fit = new NearCascadeFit({ size: MAP_SIDE });
     const seen = new Map<number, Set<boolean>>();
     for (const boom of [2.9, 10]) {
       for (let yaw = 0; yaw < 360; yaw += 5) {
         const cam = chaseCam(CHAR, yaw, boom);
-        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, true);
+        const drawn = draw(s, fit, cam, CHAR, sun, true);
         s.rows.forEach((row, k) => { if (!clearlyOnScreen(cam, pos[k], 0.7, 3)) return; let d = seen.get(k); if (!d) seen.set(k, d = new Set<boolean>()); d.add(drawn.has(row)); });
       }
     }
-    expect(seen.size).toBeGreaterThan(8);
-    for (const [k, d] of seen) expect([...d], `object ${k} at ${ringD[k]} m`).toEqual([ringD[k] === 45]);
+    return { seen, nearestOf, rad };
+  }
+  /** The records the pass drew for the object at each nearest-point distance `n`, the character walking along x with the camera behind it. */
+  function walk(nearest: number[]): { drawn: boolean[]; records: number[] } {
+    const s = scene([OBJ], BIG);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const rad = s.r.w.objRad[s.rows[0]];
+    const drawn: boolean[] = [], records: number[] = [];
+    for (const n of nearest) {
+      const char = [OBJ[0] - (n + rad), CHAR[1], OBJ[2]];
+      drawn.push(draw(s, fit, chaseCam(char, 90, 10), char, HIGH_SUN, true).has(s.rows[0]));
+      records.push(s.sp.count);
+    }
+    return { drawn, records };
+  }
+  const steps = (from: number, to: number, by: number): number[] => { const o: number[] = []; for (let d = from; by < 0 ? d >= to : d <= to; d += by) o.push(Math.round(d * 100) / 100); return o; };
+
+  it('a radius-20 object on screen with its nearest point at 40 m and at 63 m is drawn at EVERY yaw, on both booms (its far edge is 80 m and 103 m out: the farthest point is not what counts)', () => {
+    const { seen, nearestOf, rad } = sweepRings([40, 63], LOW_SUN);
+    const counts = { 40: 0, 63: 0 } as Record<number, number>;
+    for (const [k, d] of seen) { expect([...d], `object ${k} at nearest ${nearestOf[k]} m`).toEqual([true]); counts[nearestOf[k]]++; }
+    expect(counts[40], 'positions of the 40 m ring seen on screen').toBeGreaterThan(4);
+    expect(counts[63], 'positions of the 63 m ring seen on screen').toBeGreaterThan(4);
+    expect(40 + 2 * rad, 'its far edge is well past the out distance').toBeGreaterThan(SHADOW_CASTER_OUT_M);
+  });
+
+  it('the band holds for a big object and its decision does not depend on the yaw: nearest 60 m in at every yaw, 75 m out at every yaw, 66.5 m (inside the band, never been in) out at every yaw', () => {
+    const { seen, nearestOf } = sweepRings([60, 66.5, 75], LOW_SUN);
+    const want: Record<number, boolean> = { 60: true, 66.5: false, 75: false };
+    const per = { 60: 0, 66.5: 0, 75: 0 } as Record<number, number>;
+    for (const [k, d] of seen) { expect([...d], `object ${k} at nearest ${nearestOf[k]} m`).toEqual([want[nearestOf[k]]]); per[nearestOf[k]]++; }
+    for (const n of [60, 66.5, 75]) expect(per[n], `positions of the ${n} m ring seen on screen`).toBeGreaterThan(3);
+  });
+
+  it('walked in from 100 m (nearest point) it comes in at 64 and no later, whole shadow from then on, and walked out it stays until past 69; jitter inside the band flips nothing', () => {
+    const inN = steps(100, 30, -0.25);
+    const goingIn = walk(inN);
+    const first = goingIn.drawn.findIndex((v) => v);
+    expect(first, 'comes in').toBeGreaterThan(0);
+    expect(inN[first], 'the first drawn step is at or inside 64 m').toBeLessThanOrEqual(SHADOW_CASTER_IN_M);
+    expect(inN[first - 1], 'the step before it was past 64 m').toBeGreaterThan(SHADOW_CASTER_IN_M);
+    expect(goingIn.drawn.slice(first).every((v) => v)).toBe(true);
+    const full = goingIn.records[first];
+    expect(full, 'drawn in full').toBeGreaterThan(0);
+    goingIn.records.forEach((n, i) => expect(n, `step ${i}: all or none`).toBe(goingIn.drawn[i] ? full : 0));
+    const outN = steps(30, 100, 0.25);
+    const both = walk([...inN, ...outN]);
+    const all = [...inN, ...outN];
+    const last = both.drawn.lastIndexOf(true);
+    expect(all[last], 'the last drawn step is within 69 m').toBeLessThanOrEqual(SHADOW_CASTER_OUT_M);
+    expect(all[last + 1], 'the next step is past it').toBeGreaterThan(SHADOW_CASTER_OUT_M);
+    const jitter: number[] = [];
+    for (let i = 0; i < 40; i++) jitter.push(i % 2 === 0 ? SHADOW_CASTER_IN_M + 0.5 : SHADOW_CASTER_OUT_M - 0.5);
+    expect(walk([SHADOW_CASTER_OUT_M + 10, ...jitter]).drawn.every((v) => !v), 'never in').toBe(true);
+    expect(walk([SHADOW_CASTER_IN_M - 5, ...jitter]).drawn.every((v) => v), 'was in').toBe(true);
   });
 });
 
 describe('a held item is decided with its holder', () => {
-  it('holder and item stand 5 m apart across the band; the item\'s decision row is the holder\'s; through the character\'s jitter both are always drawn together', () => {
+  for (const [label, meshR] of [['small', 2], ['big (radius 20)', 20]] as const) it(`${label} holder: holder and item stand 5 m apart across the band; the item\'s decision row is the holder\'s; through the character\'s jitter both are always drawn together`, () => {
     const HOLD = [CHAR[0] + 300, CHAR[1], CHAR[2]];
     const ITEM = [HOLD[0] + 5, HOLD[1], HOLD[2]]; // 5 m farther from a character who stands west of both
-    const s = scene([HOLD, ITEM]);
+    const s = scene([HOLD, ITEM], meshR);
     const [hRow, iRow] = s.rows;
     s.r.w.objRow[iRow] = hRow; // what DynamicParts.setObjectShadowAnchor does for a held item
     const fit = new NearCascadeFit({ size: MAP_SIDE });

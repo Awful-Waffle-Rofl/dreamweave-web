@@ -18,7 +18,7 @@ import { CASCADE_NEAR, SURF_CLIP, SURF_NO_CAST } from '../world/PartCaster.js';
 import type { World } from '../world/World.js';
 import { REC_INTS } from './Executor.js';
 import type { FrameInput } from '../index.js';
-import { SHADOW_CASTER_BIG_RADIUS_M, SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M, SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
+import { SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M, SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
 
 export interface ShadowReceiverInput {
@@ -337,12 +337,8 @@ export class ShadowPass {
           const ddx = ox - cx0, ddy = oy - cy0, ddz = oz - cz0;
           const cdist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
           if (shGen[g] !== partGen[g]) { shGen[g] = partGen[g]; shIn[g] = 0; }
-          // A big object (bounding radius at or past SHADOW_CASTER_BIG_RADIUS_M) casts whole or not at all: it comes in only when its WHOLE sphere lies inside the out distance (the farthest point, not the nearest, is
-          // the distance) and goes out only past the band beyond that, so its shadow is never cut at the map's edge and never pops on a turn. Everything else: the nearest point against 64, out past 69.
-          const big = rad >= SHADOW_CASTER_BIG_RADIUS_M;
-          const dist = big ? cdist + rad : cdist - rad;
-          const inD = big ? SHADOW_CASTER_OUT_M : SHADOW_CASTER_IN_M, outD = big ? SHADOW_CASTER_OUT_M + (SHADOW_CASTER_OUT_M - SHADOW_CASTER_IN_M) : SHADOW_CASTER_OUT_M;
-          const inBand = dist <= inD ? 1 : dist > outD ? 0 : shIn[g];
+          const dist = cdist - rad;
+          const inBand = dist <= SHADOW_CASTER_IN_M ? 1 : dist > SHADOW_CASTER_OUT_M ? 0 : shIn[g];
           shIn[g] = inBand;
           if (inBand === 0) { if (pass === 0) st.excluded++; continue; }
           // On screen: the object's sphere, or the sphere carried along the light to where its shadow meets the ground (the capsule's two ends), meets the camera frustum. An object out of frame whose shadow falls into the
