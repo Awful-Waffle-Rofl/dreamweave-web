@@ -11,7 +11,7 @@
  * main.ts its connection wrapped in DoorConnection, while the tap sits on the inner one. The sink attaches once and follows the
  * newest connection: an older one is ignored from the newer one's first event.
  *
- * The website sign-in code is dropped HERE, so no later code can see it. Nothing is logged but a sink's own error.
+ * The website sign-in code is dropped HERE, so no later code can see it. Nothing is logged but the name of an error a sink threw.
  */
 import { GameMessageOpcode, type ConnectionEvent, type GameMessage, type NetConnection } from '@ac/network';
 import { rynthLinkAllowed } from '../edition.js';
@@ -45,7 +45,8 @@ function mustNotCopyChat(payload: Uint8Array): boolean {
   if (payload.length < 2) return true;
   const length = payload[0] | (payload[1] << 8);
   if (payload.length < 2 + length) return true;
-  return length >= WEB_PREFIX.length && [...WEB_PREFIX].every((c, i) => payload[2 + i] === c.charCodeAt(0));
+  // The bytes, not the declared length: a length shorter than the text must not let the code through.
+  return payload.length >= 2 + WEB_PREFIX.length && [...WEB_PREFIX].every((c, i) => payload[2 + i] === c.charCodeAt(0));
 }
 
 /** The message as the server sent it, opcode first (deserializeMessage's inverse); null when it must not be copied. */
@@ -80,7 +81,8 @@ export function createRynthHub(deps: RynthHubDeps = {}): RynthHub {
     try { call(sink); } catch (err) {
       if (thrown.has(kind)) return;
       thrown.add(kind);
-      log(`[AC:Rynth] the ${kind} sink threw: ${String(err)}`);
+      // The name only: an error's text could carry what the message or action held.
+      log(`[AC:Rynth] the ${kind} sink threw: ${err instanceof Error ? err.name : typeof err}`);
     }
   };
 
@@ -141,11 +143,24 @@ export function createRynthHub(deps: RynthHubDeps = {}): RynthHub {
       if (!rynthLinkAllowed(build) || tapped.has(c)) return c;
       tapped.add(c);
       const connection = ++made;
-      c.on((e) => onEvent(connection, e));
+      // The page's own connection (no Worker) queues a send made before its handshake and later hands that same array to
+      // sendMessage again (ClientConnection.handleConnectRequest). Remembered until then, so it counts once, as whoever sent it first.
+      const early = new Set<Uint8Array>();
+      let handshaken = false;
+      c.on((e) => {
+        if (e.type === 'handshakeComplete') { handshaken = true; early.clear(); }
+        else if (e.type === 'connected') handshaken = false; // a new socket: its handshake is to come
+        else if (SESSION_END_EVENTS.has(e.type)) { handshaken = false; early.clear(); }
+        onEvent(connection, e);
+      });
       const send = c.sendMessage;
       // Every sender goes through sendMessage, DoorConnection included. A send that threw reports nothing.
       c.sendMessage = (bytes, queue) => {
         send.call(c, bytes, queue);
+        if (!handshaken) {
+          if (early.has(bytes)) return;
+          early.add(bytes);
+        }
         onSent(connection, bytes);
       };
       return c;

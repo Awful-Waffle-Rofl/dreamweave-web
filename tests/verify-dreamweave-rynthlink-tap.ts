@@ -19,8 +19,11 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 
 class FakeSocket {
   static readonly OPEN = 1;
+  static last: FakeSocket;
   readyState = 0;
   binaryType = '';
+  onopen: (() => void) | null = null;
+  constructor() { FakeSocket.last = this; }
   send(): void {}
   close(): void {}
 }
@@ -128,6 +131,15 @@ describe('the copy of server messages', () => {
     for (const type of [ChatMessageType.System, ChatMessageType.Broadcast, ChatMessageType.Magic, 0x1a, 9999]) arrive(conn, chatLine(issued, type));
     arrive(conn, chatLine('[WEB] ', ChatMessageType.System));
     arrive(conn, chatLine('[WEB] The website sign-in service is not available right now.', ChatMessageType.System));
+    expect(calls).toEqual([]);
+  });
+
+  it('does not copy a code line whose declared length is shorter than the code', () => {
+    const { conn, calls } = rig();
+    const text = [...'[WEB] Launch code: ABCD1234 (single use, expires in 60 seconds)'].map((c) => c.charCodeAt(0));
+    for (const declared of [0, 3, 5]) {
+      arrive(conn, serializeDirectMessage(GameMessageOpcode.ServerMessage, Uint8Array.of(declared, 0, ...text, ...words(ChatMessageType.System))));
+    }
     expect(calls).toEqual([]);
   });
 
@@ -255,6 +267,51 @@ describe("the player's own actions", () => {
     expect(calls).toEqual([['own', 0x36, []]]);
   });
 
+  it('counts a message the connection queued before its handshake once, as whoever sent it first', () => {
+    vi.useFakeTimers();
+    const hub = createRynthHub();
+    const r = recorder();
+    hub.tap.attach(r.sink);
+    const conn = new ClientConnection('ws://fake');
+    const sends = vi.spyOn(conn, 'sendMessage'); // calls through: the connection's own queue and flush
+    hub.connect(conn, true);
+    const typed = 'x'.repeat(8);
+    const logIn = (): void => {
+      conn.connect('aerin', typed);
+      FakeSocket.last.readyState = FakeSocket.OPEN;
+      FakeSocket.last.onopen?.();
+    };
+    const handshake = (): void => (conn as unknown as { handleConnectRequest(d: Uint8Array, at: number): void }).handleConnectRequest(new Uint8Array(32), 0);
+    const own = () => r.calls.flatMap((c) => (c[0] === 'own' ? [c[1]] : []));
+
+    logIn();
+    const used = action(0x0036, 1);
+    hub.tap.asRynth(() => conn.sendMessage(action(0x0035, 2)));
+    conn.sendMessage(used);
+    expect(own()).toEqual([0x36]);
+    handshake();
+    expect(sends).toHaveBeenCalledTimes(4); // both went through sendMessage a second time
+    expect(own()).toEqual([0x36]);
+    conn.sendMessage(used); // after the handshake the same array is a new action
+    expect(own()).toEqual([0x36, 0x36]);
+
+    logIn(); // a new socket over the live one
+    conn.sendMessage(action(0x0048, 3));
+    handshake();
+    expect(own()).toEqual([0x36, 0x36, 0x48]);
+
+    raise(conn, { type: 'disconnected', everOpened: true });
+    logIn();
+    const cast = action(0x004a, 4);
+    conn.sendMessage(cast);
+    raise(conn, { type: 'disconnected', everOpened: true }); // lost before the handshake: what was remembered goes with it
+    logIn();
+    conn.sendMessage(cast);
+    handshake();
+    expect(own()).toEqual([0x36, 0x36, 0x48, 0x4a, 0x4a]);
+    conn.disconnect();
+  });
+
   it('asRynth works with no sink attached', () => {
     const hub = createRynthHub();
     const { conn } = connection();
@@ -375,7 +432,8 @@ describe('a sink that throws', () => {
     const hub = createRynthHub({ log: (line) => lines.push(line) });
     const seen: string[] = [];
     const boom = (what: string) => () => { seen.push(what); throw new Error(`${what} broke`); };
-    hub.tap.attach({ serverMessage: boom('message'), serverTime: boom('time'), ownAction: boom('own'), sessionEnded: boom('ended') });
+    const thrownText = () => { seen.push('own'); throw 'own broke'; }; // not an Error
+    hub.tap.attach({ serverMessage: boom('message'), serverTime: boom('time'), ownAction: thrownText, sessionEnded: boom('ended') });
     const { conn, wire } = connection();
     hub.connect(conn, true);
     const after: string[] = [];
@@ -388,7 +446,9 @@ describe('a sink that throws', () => {
     }
     expect(seen).toEqual(['message', 'time', 'own', 'ended', 'message', 'time', 'own', 'ended']);
     expect(lines).toHaveLength(4);
-    expect(lines.join('\n')).toContain('serverMessage');
+    expect(lines).toContain('[AC:Rynth] the serverMessage sink threw: Error');
+    expect(lines).toContain('[AC:Rynth] the ownAction sink threw: string');
+    expect(lines.join('\n')).not.toContain('broke'); // the text could carry what a message held
     expect(after).toEqual(['message', 'timeSync', 'disconnected', 'message', 'timeSync', 'disconnected']);
     expect(wire).toHaveLength(2);
     expect(console.error).not.toHaveBeenCalled(); // nothing escaped into the connection's own listener guard
