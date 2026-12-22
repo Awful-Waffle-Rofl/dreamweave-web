@@ -39,8 +39,8 @@ const decide = (state: NavState, over: Partial<{ indicator: number | null; me: F
 const last = (over: Partial<FollowLast>): FollowLast => ({ step: 1, action: 'usePortal', result: 'ok', tries: 1, waitedMs: 0, ...over });
 const clearedState = (reason: number, indicator = 2): NavState => {
   const s = new NavStore();
-  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, steps: GOLDEN.steps });
-  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, steps: [] });
+  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, requestId: 0, steps: GOLDEN.steps });
+  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, requestId: 0, steps: [] });
   return s.state;
 };
 const failedReason = (a: FollowAction): string => (a.kind === 'failed' ? a.reason : `(${a.kind})`);

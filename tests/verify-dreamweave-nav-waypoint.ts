@@ -91,7 +91,7 @@ describe('nav waypoint: the next waypoint position', () => {
     expect(nextWaypoint(store(GOLDEN, 0).state)).toBeNull();
     expect(nextWaypoint(new NavStore().state)).toBeNull();
     const pending = new NavStore();
-    pending.apply({ kind: 'pending', indicator: 0, serverNowUnix: 0, current: 0, reason: 0, steps: [] });
+    pending.apply({ kind: 'pending', indicator: 0, serverNowUnix: 0, current: 0, reason: 0, requestId: 0, steps: [] });
     expect(nextWaypoint(pending.state)).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { qpDeps } from './_harness/questsPins.js';
-import { NAV_ROUTE, NavClearReason, NavOp, buildNavRequestMessage, parseNavRoute } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { NAV_ROUTE, NavClearReason, NavOp, buildNavRequestMessage } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
