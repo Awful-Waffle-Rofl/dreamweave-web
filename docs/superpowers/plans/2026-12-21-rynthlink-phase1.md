@@ -104,6 +104,7 @@ export interface LinkSessionDeps {
   now(): number;                                   // ms
   client: string;
   capabilities: readonly string[];
+  accountOf(bytes: Uint8Array): string | null;     // a CharacterList (opcode first); null: unreadable
   onFrame(f: RynthFrame): void;                    // linked only; never helloAck or unknown
   onState(s: LinkState, why: CloseReason | null): void;
   log(line: string): void;
@@ -115,7 +116,6 @@ export class LinkSession {
   readonly tracksResults: boolean;                 // features has 'action_results'
   open(transport: LinkTransport, token: string): void;
   close(): void;                                   // reason 'local'
-  setAccount(name: string): void;
   enteredWorld(): void;
   serverMessage(bytes: Uint8Array): void;
   serverTime(ticks: number): void;
@@ -133,16 +133,20 @@ export class LinkSession {
 
 - Capabilities are passed in, not fixed here; HELLO has no `datDir` and no `plugins` key.
 - States: `idle` (no transport), `waiting` (transport, no account yet), `handshake` (HELLO sent), `linked`.
-- With no transport and not in the world, messages are kept, at most 256 KiB in total. Past that, or at
-  `enteredWorld()`, the buffer is dropped and the session is marked late. `open()` while late closes the transport with
-  `late`. A CharacterList message (opcode `0xF658`) arriving while late clears the mark and starts a new buffer with it.
+- Messages from the last CharacterList (opcode `0xF658`), or from the start of the session before the first one, are
+  kept for the next link, at most 256 KiB, linked or not, and sent on the next `open()`. Past that, or at
+  `enteredWorld()`, they are dropped and the session is late. `open()` while late closes the transport with `late`.
+  A new CharacterList starts a new record and so ends the lateness.
+- The session reads the account from every CharacterList with `accountOf`, before that message is kept or sent.
+  `session.ts` exports `accountFromCharacterList` for it. Names compare case-insensitively. Another account than the
+  open link's closes it with `account-changed` first. Null keeps the current account and is logged once.
 - From `open()` to HELLO_ACK, at most 4 MiB, 8,000 messages and 15 s from `open()`; past one: `overflow` or `timeout`.
 - On HELLO_ACK: `onState('linked')`, then the latest SERVER_TIME, then the held messages in order, then live traffic.
 - `protocol` other than 1: `protocol`. A HELLO_ACK that is not the documented JSON: `bad-ack`.
-- `send` returning false, or `bufferedBytes` over 4 MiB: `backpressure`. The transport's own `onClose`: `remote`.
-- After any close, messages missed count as late, unless the character is not in the world and no message was dropped.
-- `setAccount` with another name while a transport is open: `account-changed`, before any later message is sent.
-- `sessionEnded()` keeps a linked transport open, clears buffers, the late mark and the in-world flag.
+- `send` returning false, or `bufferedBytes` over 8 MiB: `backpressure`. The transport's own `onClose`: `remote`.
+- A close changes nothing that is kept: a link lost at character select gets the list again, one lost in the world is
+  late.
+- `sessionEnded()` keeps a linked transport open and clears what is held and kept, the server time and the lateness.
 - Frames other than HELLO_ACK that arrive before it are ignored. `malformed` ones reach `onFrame` (P6 answers refused).
 - `decodeRynthFrame` ignores extra trailing bytes; short bodies and non-finite numbers are `malformed`; `print` text is
   decoded as UTF-8 with replacement; `extent` is clamped to 0..1.
@@ -152,8 +156,9 @@ export class LinkSession {
 
 **Tests that must exist:** every encoder against bytes written out by hand from the protocol table; every decoder,
 its short-body case and its NaN case; HELLO waits for the account; order across the ACK; each cap at the limit and one
-past it; late, then a new CharacterList, then a successful link; account change; session end while linked; timeout with
-an injected clock.
+past it; late, then a new CharacterList, then a successful link; account change, also as the first message after a
+session end; link, drop, link again at character select; a flush of just under 4 MiB; session end while linked;
+timeout with an injected clock.
 
 ### Task P2: the agent host without auto-play
 
