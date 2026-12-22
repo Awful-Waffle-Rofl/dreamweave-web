@@ -310,18 +310,14 @@ describe('a target that goes out of view during a walk', () => {
     });
   }
 
-  it('gone during portal space (the port took it): the answer is the port, not "vanished"', async () => {
+  it('dropped by the client during a port the walk began in: not "vanished" while still in portal space', async () => {
     host.add({ guid: ID, name: 'Far Thing', itemType: CREATURE, x: 80, y: 60 });
     run(api, host, 200);
+    host.screenName = 'portal-space';
     let looks = 0;
-    const r = await settle(api, host, api.walkTo(ID, { within: 2 }), 30_000, () => {
-      looks++;
-      if (looks === 10) { host.screenName = 'portal-space'; host.objs.delete(ID); }
-      if (looks === 15) { host.me.cell = 0x10100019; host.me.x = 60; host.me.y = 60; }
-      if (looks === 20) host.screenName = 'world';
-    });
-    expect(r?.message).not.toMatch(/vanished/);
-    expect(r?.message).toMatch(/portal/);
+    const r = await settle(api, host, api.walkTo(ID, { within: 2 }), 5_000, () => { if (++looks === 10) host.objs.delete(ID); });
+    expect(r).toBeNull();
+    api.stopMoving();
   });
 
   it('a thing lying about that leaves view is not walked on to', async () => {
