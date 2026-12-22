@@ -25,6 +25,7 @@ import {
 import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 import { cellPortalGraph, type CellPortalData, type ClipRect } from '@ac/world-geom/portalFlood.js';
 import { floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { allocPerFrame } from './_harness/allocProbe.ts';
 import { cellArraysOf, floodFromCamera } from './_harness/indoorFlood.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
@@ -652,17 +653,10 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
 });
 
 describe('Acgl2CellFeedHub: no per-frame allocation', () => {
-  /** A gc function for this process (the runner is not started with --expose-gc). */
-  function gcAvailable(): () => void { return gcFn(); }
-
-  /** Bytes of heap growth per call of `fn`: the sum of positive `heapUsed` steps between calls after a forced gc (a scavenge shows as a negative step and is skipped). */
+  /** Bytes of young-generation growth per call of `fn`, measured with the shared probe (tests/_harness/allocProbe.ts): windows that scavenged are discarded, an empty-body control is subtracted, warm-up is adaptive. The call counter stays a small integer. */
   function heapGrowthPerCall(fn: (i: number) => void, n: number): number {
-    const gc = gcAvailable();
-    for (let i = 0; i < 50; i++) fn(i);
-    gc();
-    let prev = process.memoryUsage().heapUsed, sum = 0;
-    for (let i = 0; i < n; i++) { fn(i); const h = process.memoryUsage().heapUsed; if (h > prev) sum += h - prev; prev = h; }
-    return sum / n;
+    let i = 0;
+    return allocPerFrame(() => { fn(i); i = (i + 1) & 0xfffff; }, { frames: n / 2 }).bytesPerFrame;
   }
 
   function busyWorld(cells: number): World {
