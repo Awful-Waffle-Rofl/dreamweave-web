@@ -166,6 +166,8 @@ export interface FrameInput {
   /**
    * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
    * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
+   * Read by: the passive grass (lattice centre, draw radius, edge fade and terrain window centre) and the level 2 water (ripple and foam distance fades), through `writeAnchorRel` (anchorRel.ts), which ignores it
+   * when it is more than ANCHOR_REL_MAX_M from `cameraPos` (a frame mismatch).
    */
   anchorChar?: Float64Array;
   env: {
@@ -1958,7 +1960,7 @@ export class Acgl2 {
       if (this.grassProgState !== 'ready') return;
       if (this.grassPass === null) this.grassPass = this.makeGrassPass();
       // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
-      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w, f.anchorChar); // lattice, radius, fade and window measure from the character when the frame has an anchor
     } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
@@ -2059,7 +2061,7 @@ export class Acgl2 {
       if (level2) this.water2Frame(f); else if (this.water2Progs !== null || this.waterProbe !== null) this.water2Release();
       // the sky reflection's weight: the probe's cube once all six faces exist, and not while a server environs override owns the sky (the old build faded it out then)
       sys.skyOn = this.waterProbe !== null && this.waterProbe.ready && !(f.sky?.fogOverrideActive === true) ? 1 : 0;
-      sys.beginFrame(wf, f.cameraPos);
+      sys.beginFrame(wf, f.cameraPos, f.anchorChar); // the ripple and foam fades measure from the character when the frame has an anchor
       if (this.waterProgState === 'none') {
         this.waterProgs = this.newSet(waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';

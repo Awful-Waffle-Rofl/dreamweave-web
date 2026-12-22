@@ -213,10 +213,12 @@ export const WATER_TINTS_DISPLAY = Object.freeze({
  *   moon1  [28..31] xyz = unit direction toward Moon B, w = its glint strength
  *   rip    [32..35] the two ripple octaves' scroll (x, y, x, y), each already reduced to its lattice (WATER_PHASE_RATES)
  *   foam   [36..39] x = the foam lattice's scroll, y = the foam pulse phase (radians, reduced to 2 pi); zw unused
+ *   anchor [40..43] xyz = the CHARACTER minus the camera, metres (zero with no anchor: `FrameInput.anchorChar` absent); w unused. The ripple's and the foam's distance fades measure from the character, not the camera
+ *                   (the distance rule: turning the camera on its boom must not change what is drawn), so the shader takes the fade distance from `rel - anchor.xyz`
  */
-export const WATER_BLOCK2_FLOATS = 40;
+export const WATER_BLOCK2_FLOATS = 44;
 export const WATER_BLOCK2_BYTES = WATER_BLOCK2_FLOATS * 4;
-export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, moon0: 24, moon1: 28, rip: 32, foam: 36 } as const;
+export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, moon0: 24, moon1: 28, rip: 32, foam: 36, anchor: 40 } as const;
 /**
  * The level 2 time terms, written by the host side of the block from the UNWRAPPED cloud time in doubles, each reduced to its own period before it becomes a Float32: the ripple octaves' scroll
  * (x and y of octave 0, then of octave 1; period = that octave's lattice, in noise cells), the foam's lattice scroll (its lattice) and the foam pulse phase (2 pi). The shader adds them as they

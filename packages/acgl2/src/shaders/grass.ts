@@ -11,11 +11,12 @@
  * and every position here is camera-relative.
  *
  * ---- Uniforms (all set per frame by GrassPass; the window block is uploaded only when the field repacks) ----------------------------------------
- *   uniform ivec4 u_gI      x, y = the camera's lattice tile (world index: floor(world / spacing)); z = lattice side N (the instance count is N * N); w = (N - 1) / 2.
- *   uniform vec4  u_g[4]    [0] = (camera fraction in tiles x, z, spacing m, radius m)
- *                           [1] = (window SW vertex minus camera x, z in metres, camera height m, clock s)
+ *   uniform ivec4 u_gI      x, y = the lattice centre's tile (world index: floor(world / spacing)); z = lattice side N (the instance count is N * N); w = (N - 1) / 2.
+ *   uniform vec4  u_g[4]    [0] = (centre fraction in tiles x, z, spacing m, radius m)
+ *                           [1] = (window SW vertex minus the lattice centre x, z in metres, camera height m, clock s)
  *                           [2] = (blade height m, blade width m, far density 0..1, wind gain)
- *                           [3] = (edge fade fraction of the radius, 0, 0, 0)
+ *                           [3] = (edge fade fraction of the radius, lattice centre minus camera x, z in metres, 0)
+ *                           The lattice CENTRE is the character (FrameInput.anchorChar), or the camera with no anchor: radius, thinning, fade and window are measured from it, so turning the camera on its boom changes none of them.
  *   block Grass (binding UBO_BINDING_GRASS, std140)   g_vtx[81], g_cell[64]: see grass/contract.ts for the layout.
  *
  * ---- What a point does -----------------------------------------------------------------------------------------------------------------------------
@@ -104,7 +105,7 @@ export const GRASS_U = {
   fracX: 0, fracZ: 1, spacing: 2, radius: 3,
   winX: 4, winZ: 5, camY: 6, time: 7,
   height: 8, width: 9, farDensity: 10, wind: 11,
-  fade: 12,
+  fade: 12, anchorX: 13, anchorZ: 14,
 } as const;
 /** The components of `uniform ivec4 u_gI`. */
 export const GRASS_I = { tileX: 0, tileZ: 1, side: 2, half: 3 } as const;
@@ -159,11 +160,12 @@ void main() {
   int dj = gl_InstanceID / side - u_gI.${COMP[GRASS_I.half]};
   float spacing = ${gu(GRASS_U.spacing)}, radius = ${gu(GRASS_U.radius)};
   uint h0 = gHash2(u_gI.${COMP[GRASS_I.tileX]}${COMP[GRASS_I.tileZ]} + ivec2(di, dj));
-  // The point: its tile's lower corner plus a jitter inside the tile, camera-relative metres (east, north).
+  // The point: its tile's lower corner plus a jitter inside the tile, relative to the lattice centre (the character; the camera with no anchor), metres (east, north).
   vec2 rel = (vec2(float(di), float(dj)) + vec2(u01(h0), u01(gHash(h0 ^ 0x68bc21ebu))) - ${grassSlot2(GRASS_U.fracX)}) * spacing;
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
-  // The window: the 8 x 8 cell block of terrain data around the camera.
+  vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
+  // The window: the block of terrain data around the lattice centre.
   vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
   vec2 cf = wl / ${f(GRASS_CELL_M)};
@@ -196,12 +198,12 @@ void main() {
   float sideSign = (k & 1) == 0 ? -1.0 : 1.0;
   vec2 right = vec2(cos(yaw), sin(yaw));
   vec2 leanDir = vec2(cos(leanYaw), sin(leanYaw));
-  vec2 horiz = rel + right * (sideSign * 0.5 * bladeW * (1.0 - t)) + leanDir * (lean * t * t);
+  vec2 horiz = relCam + right * (sideSign * 0.5 * bladeW * (1.0 - t)) + leanDir * (lean * t * t);
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
   pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
-  v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(rel.x, gy - ' + gu(GRASS_U.camY) + ', rel.y), nrm))' : 'vertexLight(nrm)'};
+  v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(relCam.x, gy - ' + gu(GRASS_U.camY) + ', relCam.y), nrm))' : 'vertexLight(nrm)'};
   v_rel = pos;
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
@@ -257,8 +259,8 @@ export function grassPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, 
  * (col, row) the cell, (fx, fz) the fraction in it, `comp` 1 for the density, 2 for the road weight.
  */
 export function grassBilinear(data: ArrayLike<number>, col: number, row: number, fx: number, fz: number, comp: number): number {
-  const vi = col + row * 9;
-  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + 9) * 4 + comp], ne = data[(vi + 10) * 4 + comp];
+  const vi = col + row * GRASS_WIN_VERTS;
+  const sw = data[vi * 4 + comp], se = data[(vi + 1) * 4 + comp], nw = data[(vi + GRASS_WIN_VERTS) * 4 + comp], ne = data[(vi + GRASS_WIN_VERTS + 1) * 4 + comp];
   const s = sw + (se - sw) * fx, n = nw + (ne - nw) * fx;
   return s + (n - s) * fz;
 }

@@ -1,6 +1,6 @@
 /**
- * Passive grass window (PoC): pure data, no GL, no three. Packs the `Grass` uniform block (contract.ts) from the terrain the World already holds: an 9 x 9 vertex / 8 x 8 cell window whose
- * south-west cell is the camera's cell minus GRASS_WIN_BACK on each axis. Rewritten only when the camera's cell, the source or the source's generation changes; update() allocates nothing.
+ * Passive grass window (PoC): pure data, no GL, no three. Packs the `Grass` uniform block (contract.ts) from the terrain the World already holds: a 10 x 10 vertex / 9 x 9 cell window whose
+ * south-west cell is the window centre cell minus GRASS_WIN_BACK on each axis (GrassPass picks the centre cell: the character's, with a cell of hysteresis). Rewritten only when the centre cell, the source or the source's generation changes; update() allocates nothing.
  *
  * World vertex (vx, vz) is (blockX * 8 + col, blockY * 8 + row) in 24 m units (the mapping WaterField.addBlock uses), the terrain byte is type in bits 2-6 and road in bits 0-1, and a
  * block's vertex (col, row) is at `col * 9 + row`. A vertex on a block edge exists in both neighbours (col/row 8 of one is 0 of the next): it is read from whichever is loaded.
@@ -36,11 +36,11 @@ export class GrassField implements GrassFieldApi {
   /** The last repack packed block slots (the ground knob was not off). */
   get groundArmed(): boolean { return this.packedGround; }
 
-  update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
-    return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
+  update(x: number, z: number, src: GrassTerrainSource): boolean {
+    return this.updateCell(Math.floor(x / GRASS_CELL_M), Math.floor(z / GRASS_CELL_M), src);
   }
 
-  /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
+  /** `update` for a window centre whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
   updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
     if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround) return false;

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassTerrainSource,
+  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, GRASS_WIN_BACK, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassTerrainSource,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GRASS_MIN_DENSITY, GrassPass, grassLattice, type GrassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE, grassHash, grassHash2, grassPlacement, grassU01 } from '../packages/acgl2/src/shaders/grass.js';
@@ -123,8 +123,9 @@ describe('a frame that asks', () => {
     expect(u[1]).toBeGreaterThanOrEqual(0); expect(u[1]).toBeLessThan(1);
     // lattice side and half side: radius 40 at spacing 0.5 is 80 points each way
     expect(ints[3]).toBe(80); expect(ints[2]).toBe(161);
-    // the window: camera cell (4, 9), its south-west cell is 3 back: vertex (1, 6) -> (24, 144) m, camera (101.7, 233.4)
-    expect(u[4]).toBeCloseTo(24 - 101.7, 4); expect(u[5]).toBeCloseTo(144 - 233.4, 4);
+    // the window: camera cell (4, 9), its south-west cell is GRASS_WIN_BACK back: vertex (4 - BACK, 9 - BACK) -> (24 * (4 - BACK), 24 * (9 - BACK)) m, camera (101.7, 233.4)
+    expect(u[4]).toBeCloseTo(24 * (4 - GRASS_WIN_BACK) - 101.7, 4); expect(u[5]).toBeCloseTo(24 * (9 - GRASS_WIN_BACK) - 233.4, 4);
+    expect(u[13]).toBe(0); expect(u[14]).toBe(0); // no anchor: the lattice centre is the camera
     expect(u[6]).toBeCloseTo(12, 6); expect(u[7]).toBeCloseTo(77.25, 6);
     expect(u[8]).toBeCloseTo(0.55, 6); expect(u[9]).toBeCloseTo(0.09, 6); expect(u[10]).toBe(0.5); expect(u[11]).toBe(2);
     expect(u[12]).toBeCloseTo(0.3, 6);
@@ -275,6 +276,21 @@ describe('GrassPass on its own', () => {
     expect(grassLattice(NaN, NaN, out)).toMatchObject({ radius: 1 });
     expect(out.spacing).toBeCloseTo(1 / Math.sqrt(GRASS_MIN_DENSITY), 9);
     expect(grassLattice(-3, 5000, out).radius).toBe(GRASS_MAX_RADIUS_M);
+  });
+  it('the lattice the pass stages is grassLattice of the frame\'s density and radius, for every pair (junk, the cap and the clamps included)', () => {
+    const out: GrassLattice = { spacing: 0, half: 0, side: 0, radius: 0 };
+    for (const [d, r] of [[6, 50], [4, 40], [1e6, 70], [500, 70], [26, 50], [NaN, NaN], [-3, 5000], [0.2, 2]] as const) {
+      const { run } = session();
+      const g = input({ density: d, radiusM: r });
+      run({ grass: g }, [101.7, 12, 233.4]);
+      const calls = run({ grass: g }, [101.7, 12, 233.4]);
+      const ints = lastUniform(calls, 'uniform4iv'), u = lastUniform(calls, 'uniform4fv');
+      const want = grassLattice(d, r, out);
+      expect(u[2], `${d} ${r} spacing`).toBe(Math.fround(want.spacing));
+      expect(u[3], `${d} ${r} radius`).toBe(Math.fround(want.radius));
+      expect(ints[2], `${d} ${r} side`).toBe(want.side);
+      expect(ints[3], `${d} ${r} half`).toBe(want.half);
+    }
   });
   it('dispose unbinds the Grass binding before the buffer is deleted and frees both objects', () => {
     const s = stub(); const unbound: unknown[] = [];
