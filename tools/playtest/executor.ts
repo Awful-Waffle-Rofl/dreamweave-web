@@ -2358,11 +2358,25 @@ export function withGateErases(setup: Action[], names: readonly string[]): Actio
   return [...setup.slice(0, at + 1), ...erases, ...setup.slice(at + 1)];
 }
 
+/** The report record of a parked guide (`Plan.parked`): skipped, never attempted. */
+export function parkedRecord(plan: Plan, repeat?: number): GuideRecord {
+  const rec: GuideRecord = {
+    id: plan.guideId, tier: plan.tier, mode: plan.mode, attempt: 0, result: 'skipped', flaky: false, classification: null, ms: 0, steps: [], failure: { step: 'plan', reason: plan.parked ?? '', dumpDir: null }, parked: true,
+  };
+  if (repeat !== undefined && repeat > 1) rec.repeat = repeat;
+  return rec;
+}
+
 /**
  * Run one plan: the attempt, and after a `fail` (not `skipped`, not guide-data, which a rerun cannot change) up to `retries` full retries with the
  * plan's own fresh setup. A guide that holds on a retry is `flaky`. Throws AbortBatch when the batch cannot go on.
  */
 export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {}): Promise<GuideRecord> {
+  // A parked guide is recorded and left alone: no setup, no shard command, no agent call.
+  if (plan.parked !== undefined) {
+    ports.log(redactSecrets(`[run] ${plan.guideId} SKIPPED: ${plan.parked}`));
+    return parkedRecord(plan, o.repeat);
+  }
   const retries = o.retries ?? 1;
   let first: FailureInfo | undefined;
   let total = 0;

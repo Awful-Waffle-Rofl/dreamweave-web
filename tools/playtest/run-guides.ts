@@ -58,7 +58,7 @@ import { join, resolve } from 'node:path';
 import { findDaemon } from '../ac-agent/client.ts';
 import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
-import { defaultGuideTimeoutMs, exitFor, runBatch, runChain, type BatchOptions, type BatchResult, type ExecPorts } from './executor.ts';
+import { defaultGuideTimeoutMs, exitFor, parkedRecord, runBatch, runChain, type BatchOptions, type BatchResult, type ExecPorts } from './executor.ts';
 import { openAllSessions, sessionTag } from './parallel-open.ts';
 import {
   effectiveSessions, effectiveViewport, initialPending, maskLogins, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
@@ -394,6 +394,8 @@ async function main(): Promise<number> {
     for (const l of formatCoverage(plans.map((p) => coverageRowFor(p, planOptions(args))))) console.log(l);
     return EXIT.PASS;
   }
+  // Nothing but parked guides: the run is over before any browser, login or character. (A chain stops at its parked link, in runChain.)
+  if (chainSpec === null && plans.every((p) => p.parked !== undefined)) return reportParked(args, pb, plans);
   // Parallel: never more sessions than there is work to share (guides, or the rounds of a chain).
   const n = effectiveSessions(args.sessions, chainSpec !== null ? args.repeat : plans.length);
   if (n < args.sessions) console.log(`[run] --sessions ${args.sessions}: only ${n} session${n === 1 ? '' : 's'} opened, there is no work for more`);
@@ -432,7 +434,7 @@ async function main(): Promise<number> {
 
   const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS, strict: args.strict }));
   const runMs = (args.runTimeoutS ?? Math.min(8 * 3600, Math.max(...perSessionS) + 300 * (n - 1))) * 1000;
-  const runDir = args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
+  const runDir = runDirOf(args);
   const startedAt = new Date().toISOString();
   const viewport = effectiveViewport(args.viewport, n);
   const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character, ...(args.strict ? { strict: true } : {}) };
@@ -493,7 +495,7 @@ async function main(): Promise<number> {
       const kits: Array<ReturnType<typeof kitOptions> | null> = opened.map(() => null);
       if (args.strict) {
         for (let i = 0; i < opened.length; i++) {
-          const d = decideKit(sheetReads[i], specs[i].plans.some(planHasFight));
+          const d = decideKit(sheetReads[i], specs[i].plans.some((p) => p.parked === undefined && planHasFight(p)));
           if (d.fail !== null) { console.error(mask(`${tag(specs[i].k)} cannot run its fights: ${d.fail}`)); return EXIT.SETUP; }
           if (d.warn !== null) console.warn(mask(`${tag(specs[i].k)} WARNING: ${d.warn}`));
           if (d.kit !== null) { kits[i] = kitOptions(d.kit); console.log(mask(`${tag(specs[i].k)} kit: ${d.kit.items.map((k) => `${k.name} (${k.wcid})`).join(', ')} for ${d.kit.skill}`)); }
@@ -604,6 +606,25 @@ async function main(): Promise<number> {
     }
   };
   return runLive(() => body());
+}
+
+/** The run directory `--out` names, else a new one under verification/playtest. */
+function runDirOf(args: RunArgs): string {
+  return args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
+}
+
+/** The report of a selection that is parked in full: every guide skipped with its reason, no session opened. Exit as for any run where everything was skipped. */
+function reportParked(args: RunArgs, pb: Playbook, plans: readonly Plan[]): number {
+  const rounds = Math.max(1, args.repeat);
+  const guides = Array.from({ length: rounds }, (_, r) => plans.map((p) => parkedRecord(p, rounds > 1 ? r + 1 : undefined))).flat();
+  const startedAt = new Date().toISOString();
+  const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character: args.character ?? '', ...(args.strict ? { strict: true } : {}) };
+  const report = buildReport(header, guides, null, []);
+  const runDir = runDirOf(args);
+  writeReport(runDir, report);
+  for (const l of renderSummary(report)) console.log(l);
+  console.log(`[run] report: ${join(runDir, 'report.json')}`);
+  return exitFor(guides, null);
 }
 
 if (process.argv[1] && /run-guides\.ts$/.test(process.argv[1])) {
