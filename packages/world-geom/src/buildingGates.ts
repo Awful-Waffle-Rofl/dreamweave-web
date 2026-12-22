@@ -179,6 +179,8 @@ export interface BuildingInteriorLod {
   levelHasPortals: readonly boolean[];
   /** Part 0's degrade chain, handed back to SurfaceView.interiorLevel. */
   chain: DegradeChain;
+  /** The degrade level the far-interior rule last settled on (the band's history, set only by `interiorLodShown`). Absent: none yet. */
+  lastLevel?: number;
   /** The last pass's answer, so the building's several gates share one level pick per pass (memoShown in applySurfaceCellVisibility). */
   memoPass?: number;
   memoShown?: boolean;
@@ -205,6 +207,16 @@ export interface SurfaceView {
    */
   interiorLevel?: (chain: DegradeChain, distance: number) => number;
   /**
+   * The point the far-interior rule measures its distance from, AC world coordinates: the character, when the distance anchor is placed (`gateDistanceOrigin`). Only the DISTANCE moves to it;
+   * which side of a doorway a viewpoint is on, and the frustum, stay the camera's (`viewpoints`). Absent (no anchor: before login, Map View): the camera, as before.
+   */
+  distanceOrigin?: Vec3;
+  /**
+   * The level pick the far-interior rule uses with `distanceOrigin`: `interiorLevel` with a band (`DegradeLod.levelForBanded`): `distance` is already divided by the part's scale, `invScale` is
+   * that 1 / scale, `prevLevel` the level the building last had (NaN: none). Absent: `distanceOrigin` is ignored and the camera decides, as before.
+   */
+  interiorLevelBanded?: (chain: DegradeChain, distance: number, invScale: number, prevLevel: number) => number;
+  /**
    * The closed-door rule (closedDoorGates.ts DoorTracker.blocked): gates whose doorway is filled by closed, opaque doors. A blocked gate still opens (its punch shows, the door draws) but
    * contributes only its `entryCells`. Absent leaves the rule off.
    */
@@ -224,7 +236,8 @@ export const closedDoorStats = { narrowedGates: 0, droppedCells: 0 };
 
 /**
  * Whether a building's current degrade level keeps its doorway polygons (true when the rule is off, the gate
- * carries no record, or the view has no viewpoint). The viewpoint is the camera, as retail's viewer_pos.
+ * carries no record, or the view has no viewpoint). The viewpoint is the camera, as retail's viewer_pos; the DISTANCE is measured from `view.distanceOrigin` (the character, with a band, see
+ * `selectDegradeLevelBandedIn`) when the host sets it, because the doorway side and the frustum need the eye but a distance threshold must not move when the camera swings on its boom.
  */
 /** One count per applySurfaceCellVisibility pass: a record's memo is valid only inside the pass that made it. */
 let interiorLodPass = 0;
@@ -232,12 +245,16 @@ let interiorLodPass = 0;
 export function interiorLodShown(lod: BuildingInteriorLod | null | undefined, view: SurfaceView): boolean {
   const pick = view.interiorLevel;
   if (!lod || !pick) return true;
-  const vp = view.viewpoints[0];
+  const origin = view.distanceOrigin, banded = view.interiorLevelBanded;
+  const vp = origin !== undefined && banded !== undefined ? origin : view.viewpoints[0];
   if (!vp) return true;
   const dx = lod.cx - vp.x, dy = lod.cy - vp.y, dz = lod.cz - vp.z;
   // The sum runs in the pool's order (three x, three y = AC z, three z = AC y): the building exterior's pick
   // (SceneryInstancePool.selectLevel, partDistanceOnly) is then the same double, so the two never straddle a threshold.
-  const level = pick(lod.chain, Math.sqrt(dx * dx + dz * dz + dy * dy) * lod.invScale);
+  const distance = Math.sqrt(dx * dx + dz * dz + dy * dy) * lod.invScale;
+  // From the character (the exterior shell's measure, acgl2 World.bandedLevel): the same band, so the doorway and the shell are one level. The plain pick keeps the history current for an anchor that appears later.
+  const level = vp === origin && banded !== undefined ? banded(lod.chain, distance, lod.invScale, lod.lastLevel ?? NaN) : pick(lod.chain, distance);
+  lod.lastLevel = level;
   return lod.levelHasPortals[level] === true;
 }
 

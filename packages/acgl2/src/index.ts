@@ -166,6 +166,7 @@ export interface FrameInput {
   /**
    * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
    * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
+   * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
   env: {

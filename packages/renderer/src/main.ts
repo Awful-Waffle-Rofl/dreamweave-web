@@ -59,7 +59,7 @@ import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type S
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
-import { cameraGateView } from './scene/cameraGateView.js';
+import { cameraGateView, gateDistanceOrigin } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
 import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
@@ -3080,6 +3080,7 @@ async function main() {
   // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
+  const farInteriorLevelBanded: NonNullable<SurfaceView['interiorLevelBanded']> = (chain, distance, invScale, prevLevel) => degradeLod.levelForBanded(chain, distance, invScale, prevLevel);
   // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
   // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
   let closedDoorDebug: boolean | null = null;
@@ -3163,7 +3164,10 @@ async function main() {
     // and a viewpoint is on its enterable side. Gate data is in AC world
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     cameraGateView(sceneManager.cameraRecord, surfaceView);
-    surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
+    gateDistanceOrigin(distanceAnchor, surfaceView); // the far-interior distance is the character's (the doorway side and the frustum stay the camera's)
+    const farInteriorWanted = farInteriorDebug ?? farInteriorOn();
+    surfaceView.interiorLevel = farInteriorWanted ? farInteriorLevel : undefined;
+    surfaceView.interiorLevelBanded = farInteriorWanted ? farInteriorLevelBanded : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;

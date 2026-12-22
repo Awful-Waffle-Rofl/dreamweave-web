@@ -35,11 +35,13 @@ import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY
 import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
+import { cellBaseTerrainType, selectDegradeLevel, selectDegradeLevelBandedIn, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
 const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6, FV_TIME = 7;
+/** The point detail decisions measure from: the distance anchor's character position, or the camera when the frame carries none (FV_VIEW_X = 8, then y, z). The camera slots above stay the camera (sort key, view geometry). */
+const FV_VIEW_X = 8;
 
 /** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
 export const DEFAULT_DEGRADE_DISTANCE = 50;
@@ -104,6 +106,8 @@ export interface FrameInputLike {
   cameraPos: Float64Array;
   /** The distance anchor's landblock [bx, by] (see FrameInput.anchorBlock): the terrain LOD rings centre on it. Absent: the camera's block. */
   anchorBlock?: Int32Array;
+  /** The character's position [x, feet y, z] (see FrameInput.anchorChar): every detail decision (degrade level, billboard level, which point a distance is measured to) measures from it. Absent: from the camera. */
+  anchorChar?: Float64Array;
   env: {
     sunDir: Float32Array; sunColor: Float32Array; ambient: Float32Array; objectAmbientScale: number;
     fog: { color: Float32Array; near: number; far: number } | null;
@@ -366,6 +370,15 @@ export class World implements GrassTerrainSource {
    * the level it is cross-fading FROM (255 = not fading), when that fade began and when the part was last visited (frame time, s). Written only while `FrameInput.detailFade` is on.
    */
   private lastLvl: Uint8Array = new Uint8Array(0);
+  /**
+   * The degrade level each part's detail pick last settled on (255 = none), kept whether or not the detail fade is on and written for a part the pick hides too (`lastLvl` is only the
+   * last DRAWN level, and only under the fade). It is the band's history: with the distance anchor a part turns finer where today's rule does and coarser only a band past it
+   * (`selectDegradeLevelBandedIn`). Written by the visit and the billboard pass alike (idempotent: the same distance gives the same answer again).
+   */
+  private bandLvl: Uint8Array = new Uint8Array(0);
+  /** This frame: the offset in `fv` of the point detail decisions measure from (`FV_VIEW_X` with the distance anchor, 0 = the camera: today's rule). */
+  private viewOff = 0;
+  private readonly bandIn = new Float64Array(4);
   private fadeFrom: Uint8Array = new Uint8Array(0);
   private fadeT0: Float64Array = new Float64Array(0);
   private lastSeen: Float64Array = new Float64Array(0);
@@ -409,7 +422,7 @@ export class World implements GrassTerrainSource {
   wideDrawn = 0;
   wideNoCell = 0;
   private camGen = 1;
-  private readonly camKey = new Float64Array(30);
+  private readonly camKey = new Float64Array(33);
   private viewerBX = -9999;
   private viewerBY = -9999;
   /** The last plan centred on the distance anchor (true) or on the camera block (false): a flip re-plans from scratch (login, logout and Map View all flip it; a teleport moves the anchor block itself). */
@@ -650,6 +663,7 @@ export class World implements GrassTerrainSource {
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
     { const g = new Uint8Array(cap).fill(255); g.set(this.lastLvl); this.lastLvl = g; }
+    { const g = new Uint8Array(cap).fill(255); g.set(this.bandLvl); this.bandLvl = g; }
     { const g = new Uint8Array(cap).fill(255); g.set(this.fadeFrom); this.fadeFrom = g; }
     { const g = new Float64Array(cap); g.set(this.fadeT0); this.fadeT0 = g; }
     { const g = new Float64Array(cap).fill(-1e30); g.set(this.lastSeen); this.lastSeen = g; }
@@ -1503,6 +1517,11 @@ export class World implements GrassTerrainSource {
     // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd; fv[FV_TIME] = f.timeSec ?? 0;
+    // Detail decisions (degrade level, the level that hides a part, the billboard level, which point a distance is measured to) measure from the CHARACTER when the host feeds the distance anchor, so turning
+    // the camera on its boom changes none of them; the camera slots above stay for what is view geometry (the frustum, the sort key, the billboard heading). No anchor (before login, Map View): the camera.
+    const ac = f.anchorChar;
+    if (ac !== undefined) { fv[FV_VIEW_X] = ac[0]; fv[FV_VIEW_X + 1] = ac[1]; fv[FV_VIEW_X + 2] = ac[2]; this.viewOff = FV_VIEW_X; }
+    else { fv[FV_VIEW_X] = camX; fv[FV_VIEW_X + 1] = camY; fv[FV_VIEW_X + 2] = camZ; this.viewOff = 0; }
     // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
     // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
     if (this.reuseStatic) this.noteCameraState();
@@ -1533,13 +1552,15 @@ export class World implements GrassTerrainSource {
     if (!this.frustum.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) { fill.markHidden(i); return false; }
     const lib = this.store;
     const chain = lib.chains[this.chainOf[i]];
-    this.distanceOf(i);
-    const raw = fv[FV_RAW];
+    this.distanceOf(i, this.viewOff);
     const deg = chain.degrades;
     // selectDegradeLevel (degrade.ts) with no forced level, written out here: called from this depth it is past V8's inlining budget, and a call that is not inlined boxes
     // its double arguments (a heap number each, per part per frame). `pickLevel` below still calls the shared function; a test pins the two to the same level.
     let level = 0;
     if (deg && (this.flags[i] & PART_NO_DEGRADE) === 0) { // PART_NO_DEGRADE: the local player's own parts stay at level 0 (CPhysicsPart::UpdateViewerDistance @ 0050e030)
+      if (this.viewOff !== 0) level = this.bandedLevel(i, deg); // measured from the character, with the band (`bandedLevel`); the walk below is today's rule for a frame without an anchor
+      else {
+      const raw = fv[FV_RAW];
       const n = deg.length, bias = fv[FV_DEG_MUL];
       const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
       const d = shifted >= 0 ? shifted : 0;
@@ -1548,6 +1569,8 @@ export class World implements GrassTerrainSource {
         for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
       } else {
         for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
+      }
+      this.bandLvl[i] = level; // the band's history stays current while there is no anchor, so an anchor that appears (login, Map View closing) continues from the level the part has
       }
     }
     const mi = chain.levelMesh[level];
@@ -1566,7 +1589,9 @@ export class World implements GrassTerrainSource {
     if (i < this.dynCap) this.dyn!.noteDrawnLevel(i, level); // A5.3: what a pick may hit is what this frame drew, at this level
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
-    fill.key[0] = raw; // by array: a double argument would be boxed
+    // It orders the draw list, which is view geometry: it always measures from the camera, whatever point the level pick measured from.
+    if (this.viewOff !== 0) this.distanceOf(i, 0);
+    fill.key[0] = fv[FV_RAW]; // by array: a double argument would be boxed
     fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
     if (fadeFrom >= 0) { const old = lib.meshes[fadeFrom]; fill.setFade(i, lib.batches, old.batchStart, old.batchEnd, this.fadeStepOut); this.fadingParts++; }
     return true;
@@ -1574,7 +1599,7 @@ export class World implements GrassTerrainSource {
 
   /** V4: forget a row's level history (a new part, or a recycled dynamic row: DynamicParts.addObject), so the next object on it starts with no fade. */
   resetFadeState(i: number): void {
-    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30;
+    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30; this.bandLvl[i] = 255;
   }
 
   private fadeStepOut = 0;
@@ -1627,7 +1652,7 @@ export class World implements GrassTerrainSource {
   }
   private ownSlot = 0;
   /** The frame's doubles (see `cull`) and the last part distance. */
-  private readonly fv = new Float64Array(8);
+  private readonly fv = new Float64Array(12);
   private ownCell = 0;
 
   /** H12: does this frame's camera state (the six frustum planes and the frame's degrade doubles) equal the last frame's? If not, a new `camGen` (no part's last visit counts any more). */
@@ -1636,6 +1661,7 @@ export class World implements GrassTerrainSource {
     let same = true;
     for (let a = 0; a < 24; a++) if (k[a] !== pl[a]) { same = false; k[a] = pl[a]; }
     for (let a = 0; a < 6; a++) if (k[24 + a] !== fv[a]) { same = false; k[24 + a] = fv[a]; }
+    for (let a = 0; a < 3; a++) if (k[30 + a] !== fv[FV_VIEW_X + a]) { same = false; k[30 + a] = fv[FV_VIEW_X + a]; } // the detail pick's viewpoint: the character moves, the camera may not
     if (same) return;
     if (++this.camGen > 0x3fffffff) { this.reuseGen.fill(0); this.camGen = 1; }
   }
@@ -2044,8 +2070,11 @@ export class World implements GrassTerrainSource {
     for (let b = 0; b < this.billCount; b++) {
       const i = this.billPart[b];
       if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
-      const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
       const degrades = chains[this.chainOf[i]].degrades;
+      let level: number;
+      if (this.viewOff === 0) level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
+      else if (!degrades || (this.flags[i] & PART_NO_DEGRADE) !== 0) level = 0;
+      else { this.distanceOf(i, this.viewOff); level = this.bandedLevel(i, degrades); } // from the character, with the band: the level (and the heading source `pickSrc`) the walk will take
       const mode = degrades !== null && level < degrades.length ? degrades[level].degradeMode : 1;
       const slot = this.blockOf[i];
       org[0] = this.blockOrigins[slot * 3]; org[1] = this.blockOrigins[slot * 3 + 1]; org[2] = this.blockOrigins[slot * 3 + 2];
@@ -2088,9 +2117,9 @@ export class World implements GrassTerrainSource {
    * building part its own sort-centre distance; any other part the viewer's 2-D distance to its land cell's centre when that is beyond
    * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq, else the part's sort centre.
    */
-  private distanceOf(i: number): void {
+  private distanceOf(i: number, at: number): void {
     const fv = this.fv;
-    const camX = fv[FV_CAM_X], camY = fv[FV_CAM_Y], camZ = fv[FV_CAM_Z];
+    const camX = fv[at], camY = fv[at + 1], camZ = fv[at + 2]; // the viewer: the camera (`at` 0) or the character (`FV_VIEW_X`)
     let d: number;
     this.pickSrc = 0; // where the distance was measured from (see `orientBillboards`): 0 the sort centre, 1 the object origin, 2 the land cell's centre
     if (this.flags[i] & PART_BUILDING) {
@@ -2122,7 +2151,7 @@ export class World implements GrassTerrainSource {
   private viewerDistance(i: number, camX: number, camY: number, camZ: number, objDist2dSq: number): number {
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_OBJ_DIST2] = objDist2dSq;
-    this.distanceOf(i);
+    this.distanceOf(i, 0);
     return fv[FV_RAW];
   }
 
@@ -2132,6 +2161,21 @@ export class World implements GrassTerrainSource {
     if (!deg || (this.flags[i] & PART_NO_DEGRADE) !== 0) return 0;
     return selectDegradeLevel(deg, this.viewerDistance(i, camX, camY, camZ, objDist2dSq) * this.invScale[i], degradeDistance, degMul);
   }
+
+  /**
+   * Part `i`'s degrade level from the character with the band (`selectDegradeLevelBandedIn`): the distance `distanceOf` left in `fv[FV_RAW]` (measured from the character), the frame's degrade
+   * distance and bias from `fv`, the part's own last level as the history. Records the answer as the new history. Allocation free: the doubles go through `bandIn`, not arguments.
+   */
+  private bandedLevel(i: number, deg: NonNullable<ChainRec['degrades']>): number {
+    const fv = this.fv, p = this.bandIn, inv = this.invScale[i];
+    p[0] = fv[FV_RAW] * inv; p[1] = fv[FV_DEGRADE_DIST]; p[2] = fv[FV_DEG_MUL]; p[3] = inv;
+    const level = selectDegradeLevelBandedIn(deg, p, this.bandLvl[i]);
+    this.bandLvl[i] = level;
+    return level;
+  }
+
+  /** The level the degrade band last settled on for part `i` (255: none yet): tests and diagnostics. */
+  bandLevelOf(i: number): number { return this.bandLvl[i]; }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
