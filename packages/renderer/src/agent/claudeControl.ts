@@ -14,9 +14,14 @@
  */
 export type Control = 'claude' | 'player';
 
-/** Agent-surface methods that only read: answered even while the player has control. */
+/**
+ * Agent-surface methods that only read: answered even while the player has control.
+ * One exception, 'dataOpenerDoors': a synchronous setter of the walker's door data (AgentApi.setDataOpenerDoors), kept here on purpose. A playtest announces it before a
+ * walk and CLEARS it when its attempt ends; the clear must reach the page even while a player has taken control (an acting call would be refused then, and the set would
+ * outlive its run), and a plain assignment cannot tear a walk in progress (the walker reads it at each plan).
+ */
 export const READ_METHODS = new Set([
-  'version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'inventory', 'packSlots', 'spells', 'characterSheet', 'corpses', 'allegiance', 'map', 'probe', 'where', 'routeLengths', 'engageVerdicts', 'approachState', 'dwZoneState',
+  'version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'inventory', 'packSlots', 'spells', 'characterSheet', 'corpses', 'allegiance', 'map', 'probe', 'where', 'routeLengths', 'engageVerdicts', 'approachState', 'dwZoneState', 'dataOpenerDoors',
   'itemPalettes', 'keys', 'vendor', 'trace', 'status', 'goal', 'routineStats', 'routineStatus', 'routineDryRun', 'routinesLoad',
   // Not game actions: the screenshot, the journal and the routine store.
   'screenshot', 'journalLoad', 'journalSave', 'routinesSave',

@@ -1728,6 +1728,17 @@ here, not having to hardcode behavior").
   reference/ac1999 modules.csv). A routine's OpenDoors (`routeNodes.openDoorOnTheWay`) skips such a door too, and
   `ac_loot` stops at a container's refusal (ACE Chest "The Chest is locked", Corpse "You do not yet have the right to
   loot …", "… is already in use by …") instead of a second Use and a 20 s wait.
+- **Doors a lever opens, in a strict playtest (data openers).** The executor tells the page which doors the playbook's `leverDoors` names an
+  opener for (`dataOpenerDoors`, `AgentApi.setDataOpenerDoors`; at the start of the guide and of each reach, only in a strict run with the
+  map; absent, the walker is exactly as above). With the set, a shut not-by-hand door NOT in it is a wall: never planned through, and a walk
+  whose only way is through one ends at once `reason: lever-only` naming it (the executor reports the guide's `data-gap door-unopenable` for a
+  door absent from the data; a door the data lists with only traps ends `stuck:onlytraps`, as before). The page is sent the set at the start
+  of the guide and of each reach and sent `null` when the attempt ends, so it never outlives its run. A non-walk caller of `planRoute`
+  (approach, the line-of-fire check, the attack run-up) reads a wall as "no route" (a straight try into the door), not as a walk's end.
+  One IN it is soft: gone round while a way avoids it and every wall, the only way through otherwise, and a soft door met on the way ends the
+  walk lever-only AT it (never gone round onto a door nothing opens) for the executor's lever step. Only doors the client has in its object
+  list count: a sealed dungeon keeps only the cells in view loaded (`world/ObjectMaint.ts`), so a door in a far room is not known at plan
+  time and is met on the way. Colier Mine: the first fix walled both doors and the walk planned through the dead end.
 - **Purse.** Above level 5 a death takes half your coins and trade notes aren't coins (ACE
   `Player_Death.GetNumCoinsDropped`; with ACE's default `corpse_destroy_pyreals` they are destroyed, not left on the
   corpse); observe says "half are lost if you die" beside a purse of 1,000 or more. 412 vendors sell trade notes. On

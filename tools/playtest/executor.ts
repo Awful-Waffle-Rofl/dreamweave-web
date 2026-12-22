@@ -38,7 +38,7 @@ import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './
 import { recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
 import { StrictGate, StrictViolation } from './strict.ts';
-import { doorText, DOOR_UNOPENABLE_TEXT, openLeverDoor, type LeverEnv } from './lever-doors.ts';
+import { doorText, DOOR_UNOPENABLE_TEXT, openerDoorGuids, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
@@ -584,6 +584,31 @@ class Attempt implements AttemptApi {
     return `${what}: the agent reported a failure, the shard confirms the step is done`;
   }
 
+  /**
+   * Tell the page which doors the playbook's `leverDoors` names an opener for (AgentApi.setDataOpenerDoors), so its walker treats a shut door that won't open by hand and has
+   * none as a wall and one that has as the lever step's door. A strict run with the map sends the set; any other run sends `null`, which clears what an earlier run left on a
+   * kept page (attach mode), so normal play is never walled by a set that outlived its run. Sent at the start of the guide and of each reach (a reloaded page forgets it), and
+   * cleared when the attempt ends (`clearOpeners`). The count the page answers is logged; a failure is logged, never silent (a strict run without the set walks as #874 does,
+   * which walls both Colier doors).
+   */
+  private async announceOpeners(): Promise<void> {
+    await this.sendOpeners(this.gate !== null && this.o.leverDoors !== undefined ? openerDoorGuids(this.o.leverDoors) : null);
+  }
+
+  /** The attempt is over, however it ended: leave the page as it was found (no set). */
+  async clearOpeners(): Promise<void> { await this.sendOpeners(null); }
+
+  private async sendOpeners(set: number[] | null): Promise<void> {
+    const ag = this.ports.agent;
+    if (ag.dataOpenerDoors === undefined) return;
+    try {
+      const n = await ag.dataOpenerDoors(set);
+      if (set !== null) this.log(typeof n === 'number' ? `told the page ${n} door(s) with an opener in the data` : `told the page ${set.length} door(s) with an opener in the data (no count answered)`);
+    } catch (e) {
+      this.log(`the page was not ${set === null ? 'cleared of' : 'told'} the doors with an opener in the data: ${e instanceof Error ? e.message : String(e)}${set === null ? '' : '; its walker is as in normal play, so a lever door nothing in the data opens is not a wall'}`);
+    }
+  }
+
   /** A lever step applies: a strict run, the playbook's map, and a walk that ended stuck behind a door no Use opens. */
   private leverApplies(reason: WalkStopReason | undefined): boolean {
     return this.gate !== null && this.o.leverDoors !== undefined && reason?.kind === 'lever-only' && reason.doors.length > 0;
@@ -640,6 +665,7 @@ class Attempt implements AttemptApi {
     let failedWalks = 0;
     let last = '';
     const leverPasses = new Map<number, number>();
+    await this.announceOpeners();
     // The first failed act: a later try often fails for a different reason (the first act's side effect, say a teleport, moved the player), so `last` alone hides the cause.
     let firstActFailure = '';
     // Was the step's post assertion already true before this reach's first act? Read once, just before that act. Only a step that was NOT done then can be credited to
@@ -1941,6 +1967,7 @@ class Attempt implements AttemptApi {
       await this.equipKit(setupRec);
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
     this.gate?.beginPlay();
+    await this.announceOpeners();
     // The setup record is kept only in the log: the report's steps are the plan's steps.
     this.log(`setup ok: ${setupRec.actions.length} actions`);
     for (const step of plan.steps) await this.runStep(step);
@@ -2029,6 +2056,9 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
     return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
+  } finally {
+    // However the attempt ended (a pass, a failure, an abort): the set the page was given is taken back.
+    await a.clearOpeners();
   }
 }
 
