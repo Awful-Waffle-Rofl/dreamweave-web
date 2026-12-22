@@ -14,6 +14,7 @@ import { AgentApi, type AgentHostObject } from '../packages/renderer/src/agent/A
 import { PathSearch, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
 import { counterSpot, findRouteViaOutside, loadCellGraph, type CellDoor, type CellGraph, type RouteOptions } from '../packages/renderer/src/agent/cellPath.ts';
 import { withinUseReach, type UseReach } from '../packages/renderer/src/agent/useReach.ts';
+import { cellGraphLegDeps } from '../packages/renderer/src/dreamweave/autoplay/legPlan.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
@@ -63,7 +64,52 @@ describe('the window spot is limited by the target\'s use range', () => {
   });
 
   it('unknown range: no spot', () => {
-    expect(routeTo(g, NEAR_WINDOW, { closed: SHUT })).toBeNull();
+    expect(routeTo(g, NEAR_WINDOW, { closed: SHUT, useReach: null })).toBeNull();
+  });
+
+  it('refused, there is no climb through the window either: a house whose one door is shut', () => {
+    // No shed here, so the pass after the spot has nothing but the window to go in by; with the range left unlimited it is there to take.
+    const one = house();
+    expect(routeTo(one, NEAR_WINDOW, { closed: SHUT })).not.toBeNull();
+    expect(routeTo(one, NEAR_WINDOW, { closed: SHUT, useReach: reach(NEAR_WINDOW, 0.6) })).toBeNull();
+    expect(routeTo(one, NEAR_WINDOW, { closed: SHUT, useReach: null })).toBeNull();
+  });
+
+  it('a house whose only way in is 1.6 m high is walked into, whatever the range: no door of this landblock is shut', () => {
+    const low = house();
+    low.doors.set(ROOM, [low.doors.get(ROOM)![1]]);
+    for (const useReach of [undefined, null, reach(NEAR_WINDOW, 0.6), reach(NEAR_WINDOW, 30)]) {
+      const r = routeTo(low, NEAR_WINDOW, { useReach })!;
+      expect(r, String(useReach?.range ?? useReach)).not.toBeNull();
+      expect(r.map((p) => p.x)).toContain(83.5);
+      expect(r.at(-1)).toMatchObject({ x: NEAR_WINDOW.x });
+      expect(r.some((p) => p.across)).toBe(false);
+    }
+  });
+
+  it('a caller that passes no range (the route ribbon, a spawn ranking) is not limited: the spot, as before', () => {
+    // A hall behind a door, the goal's room behind a 1.6 m portal off it, and a window in the hall.
+    const HALL = 0xa9b40107, BACK = 0xa9b40108;
+    const portal = (a: number, b: number): CellDoor => ({ a, b, at: { x: 90, y: 40, z: 94.8 }, normal: { x: 1, y: 0, z: 0 }, height: 1.6, bottom: 94 });
+    const two: CellGraph = {
+      landblock: LB, complete: true,
+      doors: new Map([[HALL, [door(HALL, 76.5, 40, 2.5, 94), door(HALL, 83.5, 43, 1.5, 95), portal(HALL, BACK)]], [BACK, [portal(BACK, HALL)]]]),
+      centers: new Map([[HALL, { x: 80, y: 40, z: 95.5 }], [BACK, { x: 93, y: 40, z: 95.5 }]]),
+    } as CellGraph;
+    const goal = { x: 93, y: 40, z: 94 };
+    const hint = findRouteViaOutside(two, OUT, START, BACK, goal, { maxDrop: 0 })!;
+    expect(hint.at(-1)).toMatchObject({ across: true });
+    expect(findRouteViaOutside(two, OUT, START, BACK, goal, { maxDrop: 0, useReach: null })).toBeNull();
+    expect(cellGraphLegDeps(two).route(OUT, START, BACK, goal)).toEqual(hint);
+  });
+
+  it('the range counts height, as the server\'s cylinder distance does', () => {
+    const from = { x: 0, y: 0, z: 0 };
+    // 3 m up: out, however near across the floor.
+    expect(withinUseReach(from, reach({ x: 0.6, y: 0, z: 3 }, 0.6))).toBe(false);
+    // 1.5 m up, inside your own height: the distance is between the bodies' radii, in three dimensions.
+    expect(withinUseReach(from, reach({ x: 0.9, y: 0, z: 1.5 }, 1.2))).toBe(true);
+    expect(withinUseReach(from, reach({ x: 0.9, y: 0, z: 1.5 }, 1.1))).toBe(false);
   });
 
   it('body-sized only (a doorway set aside): no spot even in range, and no climb through the window of a one-door house', () => {
@@ -110,14 +156,15 @@ describe('the walk', () => {
     host.add({ guid: 0x7a9b4001, cell: ROOM, radius: 0.1, height: 0.5, ...NEAR_WINDOW, ...goal });
   }
   /** The leg's capped first search finds nothing (as the live one did at 700 points); every other search runs. */
-  function capFirstSearch(): { capped: number; full: number } {
+  function capFirstSearch(most = Infinity): { capped: number; full: number } {
     const n = { capped: 0, full: 0 };
     const step = PathSearch.prototype.step;
     const seen = new WeakSet<PathSearch>();
+    const cut = new WeakSet<PathSearch>();
     vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
       const max = (this as unknown as { maxNodes: number }).maxNodes;
-      if (!seen.has(this)) { seen.add(this); if (max === AgentApi.LEG_SEARCH_POINTS) n.capped++; else if (max === 4000) n.full++; }
-      if (max === AgentApi.LEG_SEARCH_POINTS) return { status: 'none', expanded: AgentApi.LEG_SEARCH_POINTS + 1, nearest: null, boxed: false, enclosed: false, area: 0 };
+      if (!seen.has(this)) { seen.add(this); if (max === AgentApi.LEG_SEARCH_POINTS) { if (n.capped++ < most) cut.add(this); } else if (max === 4000) n.full++; }
+      if (cut.has(this)) return { status: 'none', expanded: AgentApi.LEG_SEARCH_POINTS + 1, nearest: null, boxed: false, enclosed: false, area: 0 };
       return step.apply(this, a);
     });
     return n;
@@ -221,6 +268,9 @@ describe('the walk', () => {
     const of = (x: number): UseReach | null => (api as unknown as { useReachOf(o: AgentHostObject): UseReach | null }).useReachOf({ guid: 0, name: 'point', itemType: 0, objectDescFlags: 0, cell: ROOM, x, y: 40, z: 94 });
     expect(of(82.4)).toMatchObject({ range: 3, radius: 0.1, height: 0.5 });
     expect(of(79)).toBeNull();
+    // The same spot a storey up or down is not where the object stands.
+    host.objs.get(0x7a9b4001)!.z = 100;
+    expect(of(82.4)).toBeNull();
   });
 
   it('near the spot but out of range there is not "arrived at the counter"', async () => {
@@ -230,6 +280,96 @@ describe('the walk', () => {
     const p = api.walkTo('Renald', { within: 0.5, timeoutMs: 20_000 });
     run(api, host, 25_000);
     expect((await p).message).not.toMatch(/at the counter/);
+  });
+
+  it('a remembered target out of view is judged by the use range remembered of it', async () => {
+    realRoute(booth());
+    setup({ name: 'Keeper', itemType: 0x10, objectDescFlags: 0x200, useRadius: 3 });
+    api.tick();
+    api.look();
+    host.objs.delete(0x7a9b4001);
+    const p = api.walkTo(0x7a9b4001, { within: 1.2, timeoutMs: 10_000 });
+    run(api, host, 12_000);
+    await p;
+    expect(plans[0], lines.join('\n')).toMatchObject({ useReach: true, result: 'window' });
+  });
+
+  it('a walk that ends at the spot never drops it as passed: it is walked until the target is in range', async () => {
+    // Already within the 0.3 m at which a doorway point counts as passed, and still a little out of range.
+    host.me.x = 80; host.me.y = 38.45;
+    // In range only within a few centimetres of the spot (2.4 m between the middles, less 0.3 and 0.48).
+    host.add({ guid: 0x7a9b4001, name: 'Keeper', itemType: 0x10, cell: ROOM, x: 80, y: 41, z: 94, radius: 0.3, height: 1.8, useRadius: 1.65 });
+    host.wall = (x, y) => inBand(y, 39.5, 0.2) && inBand(x, 80, 3); // the counter
+    // The route is given once: a walk that dropped the spot could not get it back from a re-plan.
+    let given = false;
+    host.route = () => { const r = given ? null : [{ x: 80, y: 38.6, z: 94, across: true }]; given = true; return r as never; };
+    const p = api.walkTo('Keeper', { within: 0.5, timeoutMs: 20_000 });
+    run(api, host, 25_000);
+    expect((await p).message, lines.join('\n')).toMatch(/^arrived at the counter/);
+  });
+
+  /** A spot walled in on every side: no search gets into it. */
+  const ring = (x: number, y: number, cx: number, cy: number): boolean => { const d = Math.max(Math.abs(x - cx), Math.abs(y - cy)); return d > 0.6 && d < 1.2; };
+  type Pt = { x: number; y: number; z: number };
+  type Shut = Array<{ x: number; y: number }>;
+  const shutAt = (closed: Shut | undefined, x: number, y: number): boolean => !!closed?.some((c) => Math.hypot(c.x - x, c.y - y) < 0.5);
+
+  it('the loop guard tells a doorway over the one left out from the same doorway', async () => {
+    host.me.x = 60; host.me.y = 40;
+    host.add({ guid: 0x7a9b4001, name: 'Thing', cell: ROOM, ...NEAR_WINDOW });
+    host.wall = (x, y) => ring(x, y, 72, 40) || ring(x, y, NEAR_WINDOW.x, NEAR_WINDOW.y);
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: Pt, o: { closed?: Array<Pt> }) =>
+      [{ x: 72, y: 40, z: o.closed?.length ? 100 : 94 }, to]) as unknown as typeof host.route;
+    void api.walkTo('Thing', { within: 1.2, timeoutMs: 30_000 });
+    run(api, host, 20_000);
+    expect(said(/walk: no way into the doorway at .*routing round it, 1 doorway/), lines.join('\n')).toBeGreaterThanOrEqual(1);
+  });
+
+  it('the plan that asks whether a lever door blocks the way does not count a doorway only set aside as shut', async () => {
+    host.me.x = 60; host.me.y = 40;
+    host.add({ guid: 0x8000004b, name: 'Thing', cell: ROOM, ...NEAR_WINDOW });
+    // Doorway A (walled in, its capped search finds nothing) is set aside; the way round is doorway B, with a door in it
+    // that refuses a Use as a lever door does.
+    const A = { x: 72, y: 40 }, B = { x: 66, y: 46 };
+    host.add({ guid: 0x70000001, name: 'Door', objectDescFlags: 0x1000, physicsState: 0, x: B.x, y: B.y + 0.6 });
+    host.wall = (x, y) => ring(x, y, A.x, A.y);
+    const asked: Shut[] = [];
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: Pt, o: { closed?: Array<Pt> }) => {
+      asked.push(o.closed ?? []);
+      if (!shutAt(o.closed, A.x, A.y)) return [{ ...A, z: 94 }, to];
+      return shutAt(o.closed, B.x, B.y + 0.6) ? null : [{ ...B, z: 94 }, to];
+    }) as unknown as typeof host.route;
+    capFirstSearch();
+    const use = host.use;
+    host.use = (g: number) => { if (g === 0x70000001) api.pushChat("You can't open or close this Door that way", 0x1a); return use(g); };
+    void api.walkTo('Thing', { within: 1.2, timeoutMs: 60_000 });
+    run(api, host, 30_000);
+    const query = asked.find((c) => shutAt(c, B.x, B.y + 0.6));
+    expect(query, lines.join('\n')).toBeDefined();
+    expect(shutAt(query, A.x, A.y)).toBe(false);
+  });
+
+  it('a set-aside doorway the body then stands in is no longer set aside: the next plan is not limited to body-sized ways', async () => {
+    host.me.x = 60; host.me.y = 40;
+    host.add({ guid: 0x8000004b, name: 'Thing', cell: ROOM, ...NEAR_WINDOW });
+    // Doorway A a metre off behind a thin screen; the way round is doorway B, and the body is held still, so the walk stalls
+    // on the way to B where it stands, at A.
+    const A = { x: 61.2, y: 40 }, B = { x: 60, y: 46 };
+    host.wall = (x, y) => inBand(x, 60.7, 0.15) && inBand(y, 40, 1);
+    host.physics = () => {};
+    const asked: Array<{ closed: Shut; bodyOnly: boolean; at: number }> = [];
+    host.route = ((_fc: number, _f: unknown, _tc: number, to: Pt, o: { closed?: Array<Pt>; bodyOnly?: boolean }) => {
+      asked.push({ closed: o.closed ?? [], bodyOnly: !!o.bodyOnly, at: lines.length });
+      return [{ ...(shutAt(o.closed, A.x, A.y) ? B : A), z: 94 }, to];
+    }) as unknown as typeof host.route;
+    capFirstSearch(1);
+    void api.walkTo('Thing', { within: 1.2, timeoutMs: 60_000 });
+    run(api, host, 30_000);
+    const i = lines.findIndex((l) => /you stand in it now/.test(l));
+    expect(i, lines.join('\n')).toBeGreaterThanOrEqual(0);
+    expect(asked.find((a) => a.bodyOnly), 'control: A was set aside, and planned body-only').toBeDefined();
+    // The plan made for that line is the last one asked before it.
+    expect(asked.filter((a) => a.at <= i).at(-1)).toMatchObject({ closed: [], bodyOnly: false });
   });
 
   it('a re-plan that keeps returning the spot just set aside ends the walk\'s re-planning (no ten-a-second loop)', async () => {

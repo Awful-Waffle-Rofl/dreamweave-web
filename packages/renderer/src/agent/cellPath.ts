@@ -1122,8 +1122,11 @@ export interface RouteOptions {
   avoid?: Vec3[];
   /** Only openings a body walks through (no window or counter as a last resort). */
   bodyOnly?: boolean;
-  /** findRouteViaOutside: the goal object's use range, which limits the window / counter spot. Unset: range unknown, no spot. */
-  useReach?: UseReach;
+  /**
+   * findRouteViaOutside: the goal object's use range, which limits the window / counter spot. Null: the range is unknown, so
+   * no spot (the walker). Unset: the caller does not limit it (a hint: the route ribbon, a spawn ranking).
+   */
+  useReach?: UseReach | null;
   /**
    * The widest gap (metres, seen from above) the player's running jump crosses with room to land: a route may go
    * across a floorless cell from one wall doorway to another at the same height (LEAP_RISE_M) no farther apart.
@@ -1836,7 +1839,7 @@ export function findRouteViaOutside(g: CellGraph, fromCell: number, from: Vec3, 
     if (spot) {
       // The spot is a route only when a body standing on it is within the goal's use range (unknown range: it is not).
       // Refused, there is no route: not a climb through that window or counter either (the pass below).
-      if (!opts.useReach || !withinUseReach(spot.at, opts.useReach)) return null;
+      if (opts.useReach !== undefined && !(opts.useReach && withinUseReach(spot.at, opts.useReach))) return null;
       const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true }, meter);
       if (there) r = [...there.slice(0, -1), { ...spot.at, across: true }];
     }
@@ -1981,7 +1984,8 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
   const doors = all.filter(walkableExit);
   // A building with no door-sized opening: any way out beats none. Not body-sized only, though: with the doorway shut that
   // "any way" is a climb through a window, which no body-sized route is (findRouteViaOutside's first pass, and a walk with a doorway set aside).
-  const exits = doors.length ? doors : opts.bodyOnly ? [] : all;
+  // So only a landblock whose door-sized openings are all shut has none: one with no door-sized opening at all is entered by its low ones.
+  const exits = doors.length ? doors : opts.bodyOnly && [...g.doors.values()].some((l) => l.some((d) => d.b === 0xFFFF && walkableExit(d))) ? [] : all;
   // A doorway the landscape walks up to, or one whose porch the outdoor end already stands on, before a door on a
   // ledge no stair reaches: Nanto's scriveners' hall has four doors 5 m up and one up a ramp (2026-10-11). With
   // none of those giving a route, any doorway (the walk's jumps may still get there).

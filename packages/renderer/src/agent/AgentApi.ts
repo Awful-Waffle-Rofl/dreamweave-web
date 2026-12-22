@@ -1075,7 +1075,7 @@ const PLACE_KINDS = new Set<AgentObjectKind>(['npc', 'vendor', 'portal', 'lifest
  * after one read "last seen 0s ago" (2026-10-10). Records saved before that carry only `t` (page ms): their
  * age is unknown.
  */
-interface PlaceRecord { name: string; kind: AgentObjectKind; cell: number; x: number; y: number; z: number; t?: number; at?: number }
+interface PlaceRecord { name: string; kind: AgentObjectKind; cell: number; x: number; y: number; z: number; t?: number; at?: number; useRadius?: number; radius?: number; height?: number }
 /** A remembered place as read back from browser storage: only one with every field the per-look readers use. */
 export function isPlaceRecord(v: unknown): v is PlaceRecord {
   if (!v || typeof v !== 'object') return false;
@@ -7421,9 +7421,14 @@ export class AgentApi {
     return !!this.known && !this.known.has(o.guid);
   }
 
+  /** What a use is judged by (useReachOf), kept with a remembered place so a target out of view still has its range. */
+  private static useBody(o: { useRadius?: number; radius?: number; height?: number }): { useRadius?: number; radius?: number; height?: number } {
+    return o.useRadius === undefined ? {} : { useRadius: o.useRadius, ...(o.radius !== undefined ? { radius: o.radius } : {}), ...(o.height !== undefined ? { height: o.height } : {}) };
+  }
+
   private remembered(guid: number): AgentHostObject | null {
     const p = this.places.get(guid);
-    return p ? { guid, name: p.name, itemType: 0, objectDescFlags: 0, cell: p.cell, x: p.x, y: p.y, z: p.z } : null;
+    return p ? { guid, name: p.name, itemType: 0, objectDescFlags: 0, cell: p.cell, x: p.x, y: p.y, z: p.z, ...AgentApi.useBody(p) } : null;
   }
 
   /** Buffs you know (the highest level of each) that aren't on you now: self-only spells first. */
@@ -14869,7 +14874,6 @@ export class AgentApi {
             planLegs(); best = Infinity; bestAt = now;
             return null;
           }
-          doorsShut.splice(doorsShut.indexOf(stoodIn), 1);
           release();
           return standerResult(d, stander);
         }
@@ -15671,7 +15675,8 @@ export class AgentApi {
   private useReachOf(goal: AgentHostObject | null): UseReach | null {
     if (!goal) return null;
     let o: AgentHostObject | null = null;
-    if (goal.guid) o = this.host.object(goal.guid);
+    // An object goal out of view (a remembered place) is judged by what was remembered of it.
+    if (goal.guid) o = this.host.object(goal.guid) ?? goal;
     else if (goal.cell) {
       const p = toGlobal(goal.cell, goal.x, goal.y), me = this.host.self()?.guid;
       let best: number = AgentApi.STANDS_AT_GOAL_M;
@@ -15681,7 +15686,7 @@ export class AgentApi {
         if (d <= best && Math.abs(c.z - goal.z) < AgentApi.FLOOR_APART_M) { best = d; o = c; }
       }
     }
-    if (!o || o.lost || !o.cell || o.useRadius === undefined) return null;
+    if (!o || !o.cell || o.useRadius === undefined) return null;
     return {
       at: { ...toGlobal(o.cell, o.x, o.y), z: o.z }, range: o.useRadius, radius: o.radius ?? 0, height: o.height ?? 0,
       selfRadius: BODY_RADIUS_M, selfHeight: this.host.bodyHeights?.(o.guid)?.self ?? BODY_HEIGHT_M,
@@ -15754,8 +15759,9 @@ export class AgentApi {
     const noLeap = jumpAcross > 0 ? [...this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })), ...alsoNoLeap.map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z ?? s.z }))] : [];
     // The goal object's use range: what limits a window / counter spot (cellPath.findRouteViaOutside).
     const use = this.useReachOf(o);
-    const useReach = use ? { ...use, at: local(use.at) } : undefined;
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, ...(useReach ? { useReach } : {}), ...(bodyOnly ? { bodyOnly } : {}), ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    // Null, not left out, when unknown: the walk limits the spot either way (cellPath RouteOptions.useReach).
+    const useReach = use ? { ...use, at: local(use.at) } : null;
+    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, useReach, ...(bodyOnly ? { bodyOnly } : {}), ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const planWith = (cl: Array<{ x: number; y: number; z: number }>) => (noDropFirst && maxDrop > 0 ? routeWith(cl, 0) : null) ?? routeWith(cl);
@@ -18464,7 +18470,7 @@ export class AgentApi {
               if (g !== o.guid && p.name === o.name && (p.cell & 0xffff0000) >>> 0 === lb && Math.hypot(p.x - o.x, p.y - o.y) < 3) this.places.delete(g);
             }
           }
-          this.places.set(o.guid, { name: o.name, kind, cell: o.cell, x: o.x, y: o.y, z: o.z, at: this.wallNow() });
+          this.places.set(o.guid, { name: o.name, kind, cell: o.cell, x: o.x, y: o.y, z: o.z, at: this.wallNow(), ...AgentApi.useBody(o) });
         }
       }
       if (this.places.has(o.guid)) this.placesInView.set(o.guid, !!o.lost);
