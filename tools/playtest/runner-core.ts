@@ -106,6 +106,8 @@ export interface AgentPort {
    * sends `true` where it tells the page its door data and `false` when the attempt ends, so the bigger slice never outlives its run on a kept page or reaches a player.
    */
   playtestSearchSlice?(on: boolean): Promise<boolean | null | void>;
+  /** At the start of each attempt: the page forgets what earlier attempts taught its walker (AgentApi.forgetWalkerMemory). */
+  forgetWalkerMemory?(): Promise<boolean | null | void>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**

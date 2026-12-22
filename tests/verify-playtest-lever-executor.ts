@@ -453,6 +453,16 @@ describe('the page is told which doors the data has an opener for (AgentApi.setD
     expect(told.filter((t) => t.on).length).toBeGreaterThan(0);
   });
 
+  it('WALKER MEMORY: each attempt tells the page to forget what earlier attempts taught it, once, before any walk', async () => {
+    const { shard, ports, world } = rig();
+    shard.required = ['s0'];
+    const told: number[] = [];
+    (ports.agent as unknown as Record<string, unknown>).forgetWalkerMemory = async () => { told.push(world.acts.length); return true; };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('pass');
+    expect(told).toEqual([0]);
+  });
+
   it('SEARCH SLICE: the clear (off) also runs when the attempt ends by a throw', async () => {
     const { shard, ports, agent, told } = sliceRig();
     shard.required = ['s0'];

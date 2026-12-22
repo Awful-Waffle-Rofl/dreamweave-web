@@ -802,6 +802,22 @@ describe('travel controller: the budget scales with progress (a trip that keeps 
     expect((trip.out as TravelOutcome).detail).toContain('step 3 of 4 usePortal made no progress');
   });
 
+  it('a walk whose host sees its doorway route get shorter keeps its window and its deadline, and fails a window after the last gain', async () => {
+    // A walk's own deadline of one minute, so it is the gains that keep it.
+    const t = setup({ limits: { walkPerMeterMs: 0, walkIndoorExtraMs: 0 } });
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    const g = t.calls[0]!.point!;
+    t.me.x = g.x + 100; t.me.y = g.y; t.me.z = g.z;
+    for (let s = 0; s < 420; s++) { t.me.x += 1; if (s % 30 === 0) t.calls[0]!.ctl.gained!(); await t.tick(S); }
+    expect(trip.out).toBeNull();
+    expect(t.calls[0]!.ctl.alive()).toBe(true);
+    await t.tick(WINDOW + 2 * S);
+    await t.tick(ABORT_GRACE_MS);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+
   it('a walk that moves AWAY from its goal is not progress (only getting closer is): it fails at its window', async () => {
     const t = setup();
     t.store.apply(snap([WALK], 0));

@@ -232,6 +232,12 @@ export function makeAgentPort(profile: string): AgentPort {
       const r = await new AgentClient(d).call<unknown>('playtestSearchSlice', [on]);
       return typeof r === 'boolean' ? r : null;
     },
+    forgetWalkerMemory: async () => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      const r = await new AgentClient(d).call<unknown>('forgetWalkerMemory', []);
+      return typeof r === 'boolean' ? r : null;
+    },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
     autoplay: async (opts) => {
