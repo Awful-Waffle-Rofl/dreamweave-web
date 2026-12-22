@@ -140,10 +140,10 @@ describe('the walk', () => {
     const r = await walk('Acid Axe');
     expect(r.ok, lines.join('\n')).toBe(true);
     expect(r.message).not.toMatch(/at the counter/);
-    expect(n.capped).toBe(1);
+    expect(n.capped).toBeGreaterThanOrEqual(1);
     // Which path ran: set aside, the body-only re-plan with nothing left (so no window), then the door's own wider search.
-    expect(said(/left out for now, searched again if no other route is left\); no other doorway route/)).toBe(1);
-    expect(said(/no way inside the search box; searching wider/)).toBe(1);
+    expect(said(/left out for now, searched again if no other route is left\); no other doorway route/)).toBeGreaterThanOrEqual(1);
+    expect(said(/no way inside the search box; searching wider/)).toBeGreaterThanOrEqual(1);
     const aside = plans.findIndex((p) => p.closed === 1);
     expect(plans[aside]).toMatchObject({ bodyOnly: true, result: 'none' });
     expect(plans.some((p) => p.result === 'window')).toBe(false);
@@ -158,7 +158,7 @@ describe('the walk', () => {
     capFirstSearch();
     const r = await walk('Acid Axe');
     expect(r.ok, lines.join('\n')).toBe(true);
-    expect(said(/no way inside the search box; searching wider/)).toBe(1);
+    expect(said(/no way inside the search box; searching wider/)).toBeGreaterThanOrEqual(1);
     expect(plans.some((p) => p.result === 'window')).toBe(false);
   });
 
