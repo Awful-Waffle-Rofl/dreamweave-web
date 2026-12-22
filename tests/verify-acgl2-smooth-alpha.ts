@@ -12,11 +12,13 @@
 import { describe, expect, it } from 'vitest';
 import { REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
 import { PIPELINE_COUNT, PIPE_CELL_CLIP, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
-import { GLSL_A2C_COVERAGE, PASS_CLIP_A2C, PASS_CLIP_A2C_SMOOTH } from '../packages/acgl2/src/shaders/common.js';
+import { A2C_SMOOTH_TAPS, GLSL_A2C_COVERAGE, PASS_CLIP_A2C, PASS_CLIP_A2C_SMOOTH } from '../packages/acgl2/src/shaders/common.js';
 import { retailDetailColor } from '../packages/acgl2/src/shaders/detailMirror.js';
 import { createFoliageRecord } from '../packages/world-geom/src/records/foliage.js';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
+import { MultiPassAlphaHost } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
+import { createGfxSettings, GFX_STORAGE_KEY } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -51,6 +53,65 @@ describe('the smoothed coverage (shipped GLSL, run numerically)', () => {
     expect(steps).toEqual([0, 0.25, 0.5, 0.75, 1]);
     expect(ramp(1, REF, 0)).toBe(1); // control: one tap alone is all or nothing
     expect(ramp(0, REF, 0)).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 1b. the taps: the geometry, and the shipped `a2cSmoothCoverage` run against a stub sampler
+
+describe('the four taps', () => {
+  const between = (a: string, b: string): string => GLSL_A2C_COVERAGE.slice(GLSL_A2C_COVERAGE.indexOf(a), b ? GLSL_A2C_COVERAGE.indexOf(b) : undefined);
+  const ramp = glslFunction(between('float a2cRamp', 'float a2cCoverage'));
+  const mean = glslFunction(between('float a2cSmoothMean', 'float a2cSmoothCoverage'), { fns: { a2cRamp: ramp } });
+
+  it('are the tuned rotated grid, their mean is the fragment\'s own uv (zero on both axes), each lies within half a pixel of it, and no two share a row or a column', () => {
+    expect(A2C_SMOOTH_TAPS).toEqual([[-0.375, -0.125], [0.125, -0.375], [0.375, 0.125], [-0.125, 0.375]]);
+    expect(A2C_SMOOTH_TAPS.reduce((a, t) => a + t[0], 0)).toBeCloseTo(0, 12);
+    expect(A2C_SMOOTH_TAPS.reduce((a, t) => a + t[1], 0)).toBeCloseTo(0, 12);
+    for (const t of A2C_SMOOTH_TAPS) { expect(Math.abs(t[0])).toBeLessThanOrEqual(0.5); expect(Math.abs(t[1])).toBeLessThanOrEqual(0.5); }
+    expect(new Set(A2C_SMOOTH_TAPS.map((t) => t[0])).size).toBe(4);
+    expect(new Set(A2C_SMOOTH_TAPS.map((t) => t[1])).size).toBe(4);
+  });
+
+  // The shipped GLSL function, with the texture read, the derivatives and fwidth as stubs. One uv step per pixel is DX in x and DY in y (different, so an x/y mix-up shows).
+  const DX = 0.01, DY = 0.02, U0 = 0.5, V0 = 0.25, LAYER = 3, BIAS = 1.5;
+  const alphaAt = (u: number, v: number): number => 0.6 + 10 * (u - U0) + 10 * (v - V0); // a linear ramp through the fragment's own uv
+  const run = (ref: number, width: (a: number) => number): { cov: number; calls: Array<{ p: number[]; bias: number; tex: number }> } => {
+    const calls: Array<{ p: number[]; bias: number; tex: number }> = [];
+    const fn = glslFunction(between('float a2cSmoothCoverage', ''), {
+      fns: {
+        dFdx: () => [DX, 0], dFdy: () => [0, DY],
+        texture: (tex, p, bias) => { calls.push({ tex: tex as number, p: [...(p as number[])], bias: bias as number }); return [0, 0, 0, alphaAt((p as number[])[0], (p as number[])[1])]; },
+        fwidth: (a) => width(a as number),
+        a2cSmoothMean: mean,
+      },
+    });
+    return { cov: fn(7, [U0, V0], LAYER, BIAS, ref) as number, calls };
+  };
+
+  it('reads the four taps in order at uv + x * dFdx + y * dFdy, on the given layer and with the given bias (a swapped offset component, layer or bias argument fails here)', () => {
+    const { calls } = run(0.6, () => 0.3);
+    expect(calls).toHaveLength(4);
+    calls.forEach((c, i) => {
+      const t = A2C_SMOOTH_TAPS[i];
+      expect(c.p[0]).toBeCloseTo(U0 + t[0] * DX, 12);
+      expect(c.p[1]).toBeCloseTo(V0 + t[1] * DY, 12);
+      expect(c.p[2]).toBe(LAYER);
+      expect(c.bias).toBe(BIAS);
+      expect(c.tex).toBe(7);
+    });
+  });
+
+  it('a straight edge through the fragment\'s own alpha gets half coverage (a linear alpha ramp, the reference its own value at the centre, no tap clipped)', () => {
+    expect(run(alphaAt(U0, V0), () => 0.3).cov).toBeCloseTo(0.5, 12);
+  });
+
+  it('equals the mean of the ramp over the four taps, each with its own fwidth (the width of a tap follows that tap\'s alpha), for a reference off the centre', () => {
+    const w = (a: number): number => 0.02 + 0.5 * a;
+    const ref = alphaAt(U0, V0) + 0.04;
+    const want = A2C_SMOOTH_TAPS.map((t) => { const a = alphaAt(U0 + t[0] * DX, V0 + t[1] * DY); return Math.min(1, Math.max(0, (a - ref) / Math.max(w(a), 1e-4) + 0.5)); }).reduce((x, y) => x + y, 0) / 4;
+    expect(want).toBeGreaterThan(0.05); expect(want).toBeLessThan(0.95); // not a saturated case: the widths matter
+    expect(run(ref, w).cov).toBeCloseTo(want, 12);
   });
 });
 
@@ -182,6 +243,27 @@ describe('the real frame path', () => {
     expect(o.r.a.textures!.coverageMips).toBe(true);
   });
 
+  it('a stored High with a multiPassAlpha override, through the settings store, the two hosts and the frame input: both effects reach the frame and the MPA table is the one drawn (no pass 4, no alpha-to-coverage)', () => {
+    class Mem { m = new Map<string, string>(); get length() { return this.m.size; } clear() { this.m.clear(); } getItem(k: string) { return this.m.get(k) ?? null; } key(i: number) { return [...this.m.keys()][i] ?? null; } removeItem(k: string) { this.m.delete(k); } setItem(k: string, v: string) { this.m.set(k, v); } }
+    const st = new Mem();
+    st.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { multiPassAlpha: true } }));
+    const effects = createGfxSettings({ storage: st as unknown as Storage, url: 'https://dw.example/play?gfx' }).get().effects;
+    expect([effects.smoothAlphaTest, effects.multiPassAlpha]).toEqual([true, true]);
+    const fol = new FoliageHost(), mpa = new MultiPassAlphaHost();
+    const ctx = { effects } as never;
+    fol.frame(ctx); mpa.frame(ctx);
+    const fi = new FrameInputBuilder({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1 }).build(true);
+    fol.endFrame(); mpa.endFrame();
+    expect([fi.smoothAlphaTest, fi.multiPassAlpha, fi.foliageA2c]).toEqual([true, true, true]);
+    const o = drawFrame({ foliage: fi.foliageA2c, smooth: fi.smoothAlphaTest, mpa: fi.multiPassAlpha });
+    expect(o.r.a.multiPassAlphaStats.lists).toBe(1);
+    expect(o.passes.has(PASS_CLIP_A2C_SMOOTH)).toBe(false);
+    expect(o.passes.has(PASS_CLIP_A2C)).toBe(false);
+    expect(o.a2c).not.toContain('enable');
+    const without = drawFrame({ foliage: true, smooth: true, mpa: false }); // control: the same frame without the override draws the smoothed pass
+    expect(without.passes.has(PASS_CLIP_A2C_SMOOTH)).toBe(true);
+  });
+
   it('the smoothed table is built once and reused frame to frame', () => {
     const r = worldRig({});
     r.fake.setOptions({ framebufferSamples: 4 });
@@ -210,8 +292,7 @@ describe('preSmoothAlpha: the helper those pins read the program text through', 
   it('the shipped mesh and cell fragments carry the pass 4 branch, the helper takes exactly that out, and the pass 3 and pass 1 lines stay', () => {
     expect(progs.map((x) => x.name).sort()).toEqual(['cell', 'mesh']);
     for (const p of progs) {
-      expect(p.fragment, p.name).toMatch(/u_pass == 4 && s0\.z > 0\.0/);
-      expect(p.fragment, p.name).toContain('a2cSmoothCoverage(u_tex, v_uv, s0.y, u_sunColor.w, s0.z)');
+      expect(p.fragment, p.name).toMatch(/if \(u_pass == 4\) \{ float cov = a2cSmoothCoverage\(u_tex, v_uv, s0\.y, u_sunColor\.w, s0\.z\); if \(s0\.z > 0\.0\) \{ if \(cov == 0\.0\) discard;/);
       const pre = preSmoothAlpha(p.fragment);
       expect(pre, p.name).not.toMatch(/a2cSmooth|u_pass == 4|pass != 4/);
       expect(pre, p.name).toContain('if (u_pass == 3 && s0.z > 0.0)');
@@ -227,7 +308,7 @@ describe('preSmoothAlpha: the helper those pins read the program text through', 
     const edited = f.replace('if (u_pass == 1 && texel.a < s0.z) discard;', 'if (u_pass == 1 && texel.a < s0.z + 0.001) discard;');
     expect(edited).not.toBe(f);
     expect(preSmoothAlpha(edited)).not.toBe(pre);
-    const twice = f.replace('if (u_pass == 3 && s0.z > 0.0)', 'if (u_pass == 4 && s0.z > 0.0) { discard; }\n  if (u_pass == 3 && s0.z > 0.0)');
+    const twice = f.replace('if (u_pass == 3 && s0.z > 0.0)', 'if (u_pass == 4) { discard; }\n  if (u_pass == 3 && s0.z > 0.0)');
     expect(() => preSmoothAlpha(twice)).toThrow();
   });
 });

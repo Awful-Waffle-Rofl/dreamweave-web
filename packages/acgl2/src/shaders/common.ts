@@ -152,14 +152,23 @@ export const GLSL_DRAW_SLOT = `int drawSlot() { return u_draw.y & 16777215; }
 `;
 
 /**
+ * The four alpha taps of the `smoothAlphaTest` effect (u_pass 4), each an offset in PIXELS: x along the screen derivative of the uv in x (`dFdx`), y along that in y (`dFdy`). A rotated grid, so no two
+ * taps share a row or a column of the pixel and the four cover the pixel in both directions. The offsets sum to zero on both axes (the mean tap is the fragment's own uv, so the averaged coverage of a
+ * straight edge through the pixel centre stays half) and none is more than half a pixel from the centre (every tap lies inside the pixel). `GLSL_A2C_COVERAGE` is built from this list.
+ */
+export const A2C_SMOOTH_TAPS: ReadonlyArray<readonly [number, number]> = [[-0.375, -0.125], [0.125, -0.375], [0.375, 0.125], [-0.125, 0.375]];
+const glf = (n: number): string => (Number.isInteger(n) ? n.toFixed(1) : String(n));
+
+/**
  * The `foliage` effect's clip variant (u_pass 3, `PASS_CLIP_A2C`): the coverage a cut-out edge texel gets under alpha-to-coverage, the old build's CENTRED ramp
  * (foliage/ramp.ts:31 `CENTERED_A2C_RAMP` at 95ea11c5): `clamp((a - ref) / max(fwidth(a), 1e-4) + 0.5, 0, 1)`, half coverage at the reference, so the antialiased edge sits where the
  * hard alpha test puts it (three's own ramp starts AT the reference and eats half a pixel of every edge). The caller discards where it is 0 and writes it as the fragment alpha, which GL
  * turns into the sample mask. The derivative is taken under a branch on the uniform `u_pass`, so it is never divergent.
  *
- * The `smoothAlphaTest` effect's variant (u_pass 4, `PASS_CLIP_A2C_SMOOTH`) takes that same ramp at four texture taps (a rotated grid at 1/8 .. 3/8 of a pixel round the fragment, along the screen
+ * The `smoothAlphaTest` effect's variant (u_pass 4, `PASS_CLIP_A2C_SMOOTH`) takes that same ramp at four texture taps (`A2C_SMOOTH_TAPS`: a rotated grid at 1/8 .. 3/8 of a pixel round the fragment, along the screen
  * derivatives of the uv) and averages the four coverages, so the cut-out edge is placed from four sub-pixel alpha reads instead of one. `a2cSmoothMean` is the pure part (the ramp of each tap with that
- * tap's own fwidth, averaged); `a2cSmoothCoverage` does the taps and the derivatives.
+ * tap's own fwidth, averaged); `a2cSmoothCoverage` does the taps and the derivatives; the caller runs it under the uniform `u_pass` alone and applies the per-surface reference test to its result, so the implicit-LOD
+ * reads and the derivatives are never taken under a per-surface condition.
  */
 export const GLSL_A2C_COVERAGE = `float a2cRamp( float a, float ref, float w ) {
   return clamp( ( a - ref ) / max( w, 1e-4 ) + 0.5, 0.0, 1.0 );
@@ -171,11 +180,9 @@ float a2cSmoothMean( float a0, float a1, float a2, float a3, float w0, float w1,
   return 0.25 * ( a2cRamp( a0, ref, w0 ) + a2cRamp( a1, ref, w1 ) + a2cRamp( a2, ref, w2 ) + a2cRamp( a3, ref, w3 ) );
 }
 float a2cSmoothCoverage( sampler2DArray tex, vec2 uv, float layer, float bias, float ref ) {
-  vec2 dx = dFdx( uv ), dy = dFdy( uv );
-  float a0 = texture( tex, vec3( uv + -0.375 * dx + -0.125 * dy, layer ), bias ).a;
-  float a1 = texture( tex, vec3( uv + 0.125 * dx + -0.375 * dy, layer ), bias ).a;
-  float a2 = texture( tex, vec3( uv + 0.375 * dx + 0.125 * dy, layer ), bias ).a;
-  float a3 = texture( tex, vec3( uv + -0.125 * dx + 0.375 * dy, layer ), bias ).a;
+  vec2 dx = dFdx( uv );
+  vec2 dy = dFdy( uv );
+${A2C_SMOOTH_TAPS.map((t, i) => `  float a${i} = texture( tex, vec3( uv + ${glf(t[0])} * dx + ${glf(t[1])} * dy, layer ), bias ).a;`).join('\n')}
   return a2cSmoothMean( a0, a1, a2, a3, fwidth( a0 ), fwidth( a1 ), fwidth( a2 ), fwidth( a3 ), ref );
 }
 `;

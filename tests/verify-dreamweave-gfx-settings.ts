@@ -53,6 +53,16 @@ describe('presets', () => {
     c.setEffects({ smoothAlphaTest: false }, { persist: false });
     expect([c.get().effects.smoothAlphaTest, c.get().effects.multiPassAlpha]).toEqual([false, true]);
   });
+  it('a stored High with a multiPassAlpha override (a player who chose it before the preset change) comes back with BOTH effects on, and a stored High without one has only smoothAlphaTest', () => {
+    const s = new MemStorage();
+    s.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { multiPassAlpha: true } }));
+    const c = createGfxSettings({ storage: s, url: GFX_URL });
+    expect([c.get().chosen, c.get().effects.smoothAlphaTest, c.get().effects.multiPassAlpha]).toEqual(['high', true, true]);
+    const t = new MemStorage();
+    t.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: {} }));
+    const d = createGfxSettings({ storage: t, url: GFX_URL });
+    expect([d.get().effects.smoothAlphaTest, d.get().effects.multiPassAlpha]).toEqual([true, false]);
+  });
   it('farShading is off in Classic and NO_EFFECTS, on from Low up', () => {
     expect(NO_EFFECTS.farShading).toBe(false);
     expect(presetEffects('classic').farShading).toBe(false);

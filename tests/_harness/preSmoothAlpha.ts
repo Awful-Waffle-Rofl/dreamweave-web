@@ -15,7 +15,7 @@ export const preSmoothAlpha = (fragment: string): string => {
   expect(at, 'the smooth coverage functions are in GLSL_A2C_COVERAGE').toBeGreaterThan(0);
   const smoothFns = GLSL_A2C_COVERAGE.slice(at);
   once(fragment, smoothFns, 'the a2cSmooth functions');
-  const lines = fragment.match(/ {2}if \(u_pass == 4 && s0\.z > 0\.0\) \{[^\n]*\n/g) ?? [];
+  const lines = fragment.match(/ {2}if \(u_pass == 4\) \{[^\n]*\n/g) ?? [];
   expect(lines.length, 'exactly one u_pass == 4 line').toBe(1);
   let f = fragment.replace(smoothFns, '').replace(lines[0]!, '');
   const withFour = '( pass != 1 && pass != 3 && pass != 4 )';
