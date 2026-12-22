@@ -499,7 +499,9 @@ describe('GameUI drives it (happy-dom)', () => {
     warmHold = true;
     try {
       ui.noteLogOffRequested(false);
-      const t1 = performance.now() / 1000 + 4; // past the request's 3 s delay
+      // Past the request's 3 s delay, on a whole second: the steps below are exactly the 1 s fade, and from a fractional
+      // start t1, (t1 + 1.0) - t1 or (t1 + 2.0) - (t1 + 1.0) can round to just under 1, so a fade did not end.
+      const t1 = Math.ceil(performance.now() / 1000) + 4;
       expect(ui.pollLogOffRequest(t1)).toBe(true);
       expect(ui.portalSpaceState).toBe(TeleportAnimState.WorldFadeOut);
       ui.teleportTick(t1 + 1.0); // WorldFadeOut -> TunnelFadeIn
