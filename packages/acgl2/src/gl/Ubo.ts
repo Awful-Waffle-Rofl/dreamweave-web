@@ -19,7 +19,8 @@
  *                                   z = the picture's width, w = its height while the inline colour grade is on (0 otherwise; read only by the grade twins, shaders/gradeInline.ts) (the land program never reads a detail member: retail's EoL forces landscape detail off)
  *   vec4  look            [40..43]  x = hemisphere ambient tint on (1) / off (0), read by `hemiTint` (shaders/common.ts);
  *                                   y = the HDR light ceiling (PR #730, E5; 1 = retail's clamp: NOT a flag, never read as one; the E5 HDR ceiling lifts it, read by the `land` and `mesh` programs only: `retailColorCeil`, `vertexLight` with `hdr`),
- *                                   z = haze colour tint strength (HAZE_K x the host's fade, 0 = off: the fog mix is exactly what it was), read by `acFogColor` (shaders/common.ts); w unused
+ *                                   z = haze colour tint strength (HAZE_K x the host's fade, 0 = off: the fog mix is exactly what it was), read by `acFogColor` (shaders/common.ts);
+ *                                   w = the Multiple Pass Alpha depth cut (`FrameInput.multiPassAlphaDepthCut`; 0 = off, only the clip rows' own alpha-test reference applies), read by the clip test of the `mesh` and `cell` programs (`u_pass` 1)
  *   vec4  fogOrigin       [44..47]  the distance rule's fog origin: xyz = the CHARACTER minus the camera (f64 subtraction, f32 store), w = 1 while the frame fogs per PIXEL from the character (an Enhanced
  *                                   preset with an anchor), 0 = retail's per-vertex fog from the eye (Classic, Map View, before login, any other viewport): then xyz is 0 and every program takes today's path
  *   vec4  gradeA          [48..51]  the vivid grade (W1, vividGrade): xyz = exposure, saturation, S-curve strength; w = 1 while it is on (the grade twins then call acGradeVivid), 0 = off (all four 0)
@@ -43,7 +44,7 @@ export const BLOCKS_BYTES = BLOCKS_FLOATS * 4;
 /** Float offsets of every Frame member (std140). */
 export const FRAME_OFFSET = {
   viewProj: 0, sunDir: 16, sunColor: 20, ambient: 24, objectAmbientScale: 27, fogColor: 28, fogEnabled: 31,
-  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, hdrCeiling: 41, haze: 42, gradeWidth: 38, gradeHeight: 39, fogOrigin: 44, gradeA: 48, gradeB: 52,
+  fogNear: 32, fogFar: 33, outputSrgb: 34, time: 35, landTexScale: 19, mipBias: 23, detailBuilding: 36, detailEnvironment: 37, hemi: 40, hdrCeiling: 41, haze: 42, mpaDepthCut: 43, gradeWidth: 38, gradeHeight: 39, fogOrigin: 44, gradeA: 48, gradeB: 52,
 } as const;
 
 export interface FrameUboInput {
@@ -71,6 +72,8 @@ export interface FrameUboInput {
   haze?: number;
   /** The light ceiling the `land` and `mesh` programs clamp a lit surface to (Frame.look.y); 1 (retail's clamp) when omitted. Never below 1. */
   hdrCeiling?: number;
+  /** The Multiple Pass Alpha depth cut (Frame.look.w): the clip test of a `u_pass` 1 draw also discards a texel below it; 0 (or omitted) leaves the surface's own reference alone. */
+  mpaDepthCut?: number;
   /** The fog origin (Frame.fogOrigin): [x, y, z, w] with xyz = the character minus the camera and w = 1 for per-pixel fog from the character; absent or null = 0 (retail's per-vertex fog from the eye). */
   fogOrigin?: ArrayLike<number> | null;
   /** The grade is applied inline by the programs' grade twins over a `gradeWidth` x `gradeHeight` picture (Frame.detail.zw, the vignette's size). Off (0, 0) when omitted. */
@@ -114,6 +117,7 @@ export function packFrame(out: Float32Array, f: FrameUboInput): void {
   out[FRAME_OFFSET.hemi] = f.hemi ? 1 : 0;
   out[FRAME_OFFSET.haze] = f.haze ?? 0;
   out[FRAME_OFFSET.hdrCeiling] = f.hdrCeiling !== undefined && f.hdrCeiling > 1 ? f.hdrCeiling : 1;
+  out[FRAME_OFFSET.mpaDepthCut] = f.mpaDepthCut !== undefined && f.mpaDepthCut > 0 ? Math.min(f.mpaDepthCut, 1) : 0;
   const gradeOn = f.gradeInline === true && f.gradeWidth !== undefined && f.gradeHeight !== undefined && f.gradeWidth >= 1 && f.gradeHeight >= 1;
   out[FRAME_OFFSET.gradeWidth] = gradeOn ? f.gradeWidth! : 0;
   out[FRAME_OFFSET.gradeHeight] = gradeOn ? f.gradeHeight! : 0;

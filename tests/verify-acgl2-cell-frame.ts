@@ -1604,13 +1604,41 @@ describe('Multiple Pass Alpha in the indoor split: the depth-only redraw runs on
     expect(recs.slice(split).some((x) => x.pipeline === PIPE_CELL_CLIP)).toBe(true);
   });
 
-  it('on: the landscape\'s clip records are drawn blended then redrawn depth only BEFORE the depth clear, the cells\' AFTER it; one redraw per clip record, none crossing the clear', () => {
+  it('on (depth first, the default): the landscape\'s clip records are drawn depth only then blended BEFORE the depth clear, the cells\' AFTER it; one of each per clip record, none crossing the clear', () => {
     const r = rig(withClip());
     r.cl.loadCell(CELL_A);
     addOutdoorClip(r);
     r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
     r.a.invalidateGlState();
     r.a.beginFrame({ ...frameInput(CAM), multiPassAlpha: true });
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    const landClip = recs.slice(0, split).filter((x) => x.pipeline === PIPE_MESH_CLIP).length;
+    const cellClip = recs.slice(split).filter((x) => x.pipeline === PIPE_CELL_CLIP).length;
+    expect(landClip).toBeGreaterThan(0);
+    expect(cellClip).toBeGreaterThan(0);
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const ev = events(r.fake.since(from));
+    const at = ev.indexOf('clear');
+    expect(ev.filter((e) => e === 'clear')).toHaveLength(1);
+    const before = ev.slice(0, at), after = ev.slice(at + 1);
+    expect(before.filter((e) => e === 'depth')).toHaveLength(landClip);
+    expect(after.filter((e) => e === 'depth')).toHaveLength(cellClip);
+    expect(before.filter((e) => e === 'blended')).toHaveLength(landClip);
+    expect(after.filter((e) => e === 'blended')).toHaveLength(cellClip);
+    // each span: its blended draws come after its last depth-only draw
+    expect(before.lastIndexOf('depth')).toBeLessThan(before.indexOf('blended'));
+    expect(after.lastIndexOf('depth')).toBeLessThan(after.indexOf('blended'));
+    expect(r.a.multiPassAlphaStats.depthPasses).toBe(2); // one per span
+  });
+
+  it('legacy order (mpaDepthFirst off): the landscape\'s clip records are drawn blended then redrawn depth only BEFORE the depth clear, the cells\' AFTER it; one redraw per clip record, none crossing the clear', () => {
+    const r = rig(withClip());
+    r.cl.loadCell(CELL_A);
+    addOutdoorClip(r);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame({ ...frameInput(CAM), multiPassAlpha: true, multiPassAlphaDepthFirst: false });
     const recs = opaqueRecords(r), split = r.w.opaqueSplit;
     const landClip = recs.slice(0, split).filter((x) => x.pipeline === PIPE_MESH_CLIP).length;
     const cellClip = recs.slice(split).filter((x) => x.pipeline === PIPE_CELL_CLIP).length;

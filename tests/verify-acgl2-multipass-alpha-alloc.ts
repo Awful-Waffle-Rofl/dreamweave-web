@@ -8,8 +8,13 @@ import { PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE } from '../packages/a
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { addChain, addMesh, blockId, frame, matrix, rig } from './_harness/acgl2WorldRig.ts';
 
+const ORDERS: Array<{ name: string; depthFirst: boolean; cut: number }> = [
+  { name: 'depth first with a depth cut', depthFirst: true, cut: 0.6 },
+  { name: 'legacy order (mpaDepthFirst off)', depthFirst: false, cut: 0 },
+];
+
 describe('the multi-pass alpha frame allocates nothing per frame once its pipeline table exists', () => {
-  it('beginFrame + drawOpaque + drawAlpha with the effect on adds under the probe ceiling over the same frame with it off, with a positive control and a check the blended table really ran', () => {
+  for (const order of ORDERS) it(`beginFrame + drawOpaque + drawAlpha with the effect on (${order.name}) adds under the probe ceiling over the same frame with it off, with a positive control and a check the blended table really ran`, () => {
     // Worst case on every machine (as verify-acgl2-soft-glow-alloc.ts): no inlining, so a double passed to a call is boxed wherever it is passed.
     v8.setFlagsFromString('--no-turbo-inlining');
     try {
@@ -22,8 +27,8 @@ describe('the multi-pass alpha frame allocates nothing per frame once its pipeli
       const target = { framebuffer: null, width: 640, height: 480 };
       const f = frame([96, 30, -250]);
       // Both frame objects have ONE shape (the host's frame input always carries `multiPassAlpha`): two shapes through beginFrame read a constant bytes/frame high on the one that differs.
-      const fOff = { ...f, multiPassAlpha: false };
-      const fOn = { ...f, multiPassAlpha: true };
+      const fOff = { ...f, multiPassAlpha: false, multiPassAlphaDepthFirst: order.depthFirst, multiPassAlphaDepthCut: order.cut };
+      const fOn = { ...f, multiPassAlpha: true, multiPassAlphaDepthFirst: order.depthFirst, multiPassAlphaDepthCut: order.cut };
       const stepOn = (): void => { r.a.beginFrame(fOn); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       const stepOff = (): void => { r.a.beginFrame(fOff); r.a.drawOpaque(target); r.a.drawAlpha(target); };
       for (let i = 0; i < 5; i++) stepOn(); // builds the blended table

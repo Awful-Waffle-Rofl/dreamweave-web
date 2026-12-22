@@ -255,6 +255,8 @@ export class FrameInputBuilder {
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
     // The retail Options row (Render.MultiPassAlpha) OR the `multiPassAlpha` effect: either draws the clip list blended (acgl2 draw/Pipelines.ts makeMultiPassAlphaPipelines). `||` short-circuits: no call when the effect is on.
     this.out.multiPassAlpha = this.multiPassAlphaRec.on || (src.multiPassAlpha ? src.multiPassAlpha() : false);
+    this.out.multiPassAlphaDepthFirst = this.multiPassAlphaRec.depthFirst; // the `mpaDepthFirst` debug switch (default true); acgl2 only reads it while Multiple Pass Alpha is on
+    this.out.multiPassAlphaDepthCut = this.multiPassAlphaRec.depthCut; // the `mpaDepthCut` debug value (default 0)
     if (src.timeSec) this.out.timeSec = src.timeSec();
     this.out.grass = src.grass ? src.grass(this.out.timeSec ?? 0) : null;
     this.out.sky = sky && src.sky ? src.sky() : undefined;

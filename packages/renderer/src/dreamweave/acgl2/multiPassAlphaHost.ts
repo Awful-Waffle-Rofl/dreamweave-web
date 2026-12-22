@@ -19,6 +19,11 @@ export interface MultiPassAlphaHostOptions {
   record?: MultiPassAlphaRecord;
 }
 
+/** `__ac.gfxDebug.set(MPA_DEPTH_FIRST_DEBUG_SWITCH, false)`: the order #871 shipped (blended first, depth-only redraw after); true (the default) draws the clip rows depth only first. */
+export const MPA_DEPTH_FIRST_DEBUG_SWITCH = 'mpaDepthFirst';
+/** `__ac.gfxDebug.set(MPA_DEPTH_CUT_DEBUG_VALUE, 0.6)`: the alpha a texel needs to write depth in the depth-only pass (0 = the surface's own alpha-test reference). */
+export const MPA_DEPTH_CUT_DEBUG_VALUE = 'mpaDepthCut';
+
 export class MultiPassAlphaHost {
   private readonly record: MultiPassAlphaRecord;
 
@@ -28,6 +33,14 @@ export class MultiPassAlphaHost {
 
   /** The effect is on in the frame last written. */
   get on(): boolean { return this.record.on; }
+
+  /** The depth-first order (the default) is selected. */
+  get depthFirst(): boolean { return this.record.depthFirst; }
+  /** The depth pass's alpha cut (0 = the surface's own reference). */
+  get depthCut(): number { return this.record.depthCut; }
+  setDepthFirst(on: boolean): void { this.record.depthFirst = on; }
+  /** A finite value in [0, 1] sets the cut; anything else clamps into it (a debug value, never a throw). */
+  setDepthCut(v: number): void { this.record.depthCut = Number.isFinite(v) ? Math.min(Math.max(v, 0), 1) : 0; }
 
   /** The frame hook's `before`: write this frame's switch. */
   frame(ctx: Pick<GfxFrameContext, 'effects'>): void { this.record.on = ctx.effects.multiPassAlpha === true; }
@@ -39,6 +52,9 @@ export class MultiPassAlphaHost {
 export const installMultiPassAlpha: GfxFeatureInstaller = (rt) => {
   const host = new MultiPassAlphaHost();
   // Not `rendersWithThree`: the switch is data acgl2 reads.
+  // The live A/B (`__ac.gfxDebug.set('mpaDepthFirst', false)` is the order #871 shipped; `set('mpaDepthCut', 0.6)` raises the depth pass's alpha cut; 0 = the surface's own reference).
+  rt.debugSwitch(MPA_DEPTH_FIRST_DEBUG_SWITCH, (on) => { host.setDepthFirst(on); });
+  rt.debugValue?.(MPA_DEPTH_CUT_DEBUG_VALUE, (v) => { host.setDepthCut(v); });
   rt.pipeline.addFrameHook({ id: 'multiPassAlpha', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
-  rt.debugInfo('multiPassAlpha', () => ({ on: host.on }));
+  rt.debugInfo('multiPassAlpha', () => ({ on: host.on, depthFirst: host.depthFirst, depthCut: host.depthCut }));
 };
