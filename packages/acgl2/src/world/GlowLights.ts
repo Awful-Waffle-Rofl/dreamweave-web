@@ -155,10 +155,10 @@ export class GlowIndex {
   }
 
   /** `si` = the static light's index in `state` (-1: a weapon light, which has no memory). */
-  private offerPick(a: Float64Array, src: number, o: number, cx: number, cy: number, cz: number, si: number): void {
+  private offerPick(a: Float64Array, src: number, o: number, from: ArrayLike<number>, si: number): void { // the viewpoint travels as an array: three computed doubles passed to a call V8 does not inline are boxed (packages/acgl2/README.md "Allocation rules"; 48 bytes a frame here before)
     const range = a[o + 6];
     if (!(range > 0)) return;
-    const dx = a[o] - cx, dy = a[o + 1] - cy, dz = a[o + 2] - cz;
+    const dx = a[o] - from[0], dy = a[o + 1] - from[1], dz = a[o + 2] - from[2];
     const d2 = dx * dx + dy * dy + dz * dz;
     const band = this.anchored && si >= 0 ? FX_GAP_M : 0; // the edge band: static lights only, and only with a character anchor
     const reach = MAX_EDGE_DISTANCE + band + range;
@@ -197,15 +197,14 @@ export class GlowIndex {
     const statics = gain > 0, weapons = this.extN > 0;
     if (!statics && !weapons) return 0;
     const from = anchor !== undefined ? anchor : camera;
-    const cx = from[0], cy = from[1], cz = from[2];
     this.anchored = anchor !== undefined;
     this.pickN = 0;
     if (statics) {
       this.rebuild();
       const n = this.n;
-      for (let i = 0; i < n; i++) this.offerPick(this.flat, 0, i * GLOW_FLOATS, cx, cy, cz, i);
+      for (let i = 0; i < n; i++) this.offerPick(this.flat, 0, i * GLOW_FLOATS, from, i);
     }
-    if (weapons) for (let i = 0, n = this.extN; i < n; i++) this.offerPick(this.ext, 1, i * GLOW_FLOATS, cx, cy, cz, -1);
+    if (weapons) for (let i = 0, n = this.extN; i < n; i++) this.offerPick(this.ext, 1, i * GLOW_FLOATS, from, -1);
     if (this.anchored && statics) { // who holds a slot now: the next frame's incumbents
       const st = this.state, n = this.n;
       for (let i = 0; i < n; i++) st[i] &= 1;

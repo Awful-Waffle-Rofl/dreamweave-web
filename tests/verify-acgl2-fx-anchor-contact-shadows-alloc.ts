@@ -22,11 +22,16 @@ describe('the anchored contact shadow ranking and fade allocate nothing per fram
       records.push({ record: r, setupId: 1, itemType: ItemType.Creature, wielderId: 0 });
     }
     const cam = cameraRecordOf({ position: [0, 5, 0] });
-    const env: ContactShadowEnv = { serverObjects: () => records as never, loadSetupModel: () => ({ radius: 1, cylSpheres: [] }) as never, cameraRecord: () => cam, selfShadowSubject: () => null, groundHeight: () => 0 };
+    // `loadSetupModel` answers null (a Setup not loaded yet), so `emit` returns before it builds an instance: what is measured is the ranking and the incumbent memory this PR adds, not the per-shadow
+    // emit (pre-existing, it allocates about 64 bytes a shadow through its boxed-double helper calls and is not what this change touches). The fade is measured on its own list below.
+    const env: ContactShadowEnv = { serverObjects: () => records as never, loadSetupModel: () => null as never, cameraRecord: () => cam, selfShadowSubject: () => null, groundHeight: () => 0 };
     const anchor = new BlockAnchor(), rec = new ContactShadowRecord();
     const host = new ContactShadowHost({ record: rec, anchor });
     const pass = new ContactShadowPass({ gl: createFakeGl().gl, cache: {} as never, executor: {} as never, program: () => null, bindFrame: () => {} });
     const ch = new Float64Array(3);
+    const rows = new Float64Array(64 * 10);
+    for (let i = 0; i < 64; i++) { rows.set([1000 + i, 3, 1000 + 40 + (i % 30), 1, 0, 0, 0, 0, 1, 0.4], i * 10); } // 64 shadows across the fade zone (42 .. 60 m from the character)
+    const list = { count: 64, data: rows };
     let n = 0;
     const once = (): void => {
       n++;
@@ -35,10 +40,12 @@ describe('the anchored contact shadow ranking and fade allocate nothing per fram
       ch[0] = 1000 + j; ch[1] = 3; ch[2] = 1000 - j;
       cam.pos[0] = ch[0] - Math.sin(yaw) * 10; cam.pos[1] = 4.5; cam.pos[2] = ch[2] - Math.cos(yaw) * 10;
       host.write(true, env);
-      pass.stage(rec, cam.pos, 60, ch);
+      pass.stage(list, cam.pos, 60, ch);
     };
     for (let i = 0; i < 20; i++) once();
-    expect(rec.count).toBe(64);
+    expect(host.written).toBe(0); // no instance built: see above
+    expect(pass.stats.listed).toBe(64);
+    expect(pass.stats.drawn).toBeGreaterThan(10);
     const got = allocPerFrame(once, { frames: 1000, warmup: 10000 });
     console.log(`anchored contact shadows: ${describeAlloc(got)}`);
     expect(got.bytesPerFrame, describeAlloc(got)).toBeGreaterThan(-1);

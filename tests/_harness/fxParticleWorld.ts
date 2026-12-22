@@ -7,7 +7,7 @@
  * distance (get_max_degrade_distance: the second-to-last level's max_dist) is 60 m. Particle distance (the 2-D switch to the emitter's own distance) is out of reach, so every particle
  * reads its own distance unless a test asks otherwise.
  */
-import { Particles, particleHostOf, PIPE_MESH_ALPHA, type ModelLib } from '../../packages/acgl2/src/index.js';
+import { Particles, particleHostOf, PIPE_MESH_ALPHA, type ModelLib, type ParticleFrameInput } from '../../packages/acgl2/src/index.js';
 import type { ParticleEmitterInfo } from '../../packages/dat-parser/src/file-types/ParticleEmitterInfo.js';
 import type { ParticleFrameSource, ParticleView } from '../../packages/renderer/src/effects/ParticleSystem.js';
 import { fallbackParticleGfx } from '../../packages/renderer/src/effects/ParticleGfx.js';
@@ -76,12 +76,14 @@ export function particleWorld(emitters: ReadonlyArray<readonly [number, number, 
     const drawn = p.stats.instances > 0; // read it with ONE emitter in the world: a skipped emitter's run counts are not cleared
     return { drawn, level: drawn ? s.count.findIndex((c) => c > 0) : -1 };
   };
+  const frameIn: ParticleFrameInput = { cameraPos: camPos, degMul: 0, degradeDistance: 0, particleDistance2dSq: pd }; // one object, rewritten per frame: a literal per frame would be the harness's allocation
   const lay = (char: readonly [number, number, number] | null, cam: readonly [number, number, number]): void => {
     camPos[0] = cam[0]; camPos[1] = cam[1]; camPos[2] = cam[2];
     view.viewer.x = cam[0]; view.viewer.y = cam[1]; view.viewer.z = cam[2];
     if (char) { charPos[0] = char[0]; charPos[1] = char[1]; charPos[2] = char[2]; view.anchor = charPos; } else view.anchor = undefined;
     adopter.frame(p);
-    p.beginFrame({ cameraPos: camPos, degMul: 0, degradeDistance: 0, particleDistance2dSq: pd, anchorChar: char ? charPos : undefined });
+    frameIn.anchorChar = char ? charPos : undefined;
+    p.beginFrame(frameIn);
   };
   const step: ParticleWorld['step'] = (char, cam, which = 0) => {
     // the host's order: the view is written, the simulation updates against it, then the adopter and acgl2 lay out
