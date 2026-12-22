@@ -24,6 +24,7 @@ import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { TerrainCollision } from '@ac/shared';
 import { placementFrameOf } from '../models/SetupModelGroup.js';
 import { BODY_RADIUS_M } from './portalAvoid.js';
+import { withinUseReach, type UseReach } from './useReach.js';
 import { buildSurfaceGraph, lineOnSurfaces, lineStoreyGap, surfaceRoute, type SurfaceGraph } from './surfaceGraph.js';
 
 export interface Vec3 { x: number; y: number; z: number }
@@ -1121,6 +1122,8 @@ export interface RouteOptions {
   avoid?: Vec3[];
   /** Only openings a body walks through (no window or counter as a last resort). */
   bodyOnly?: boolean;
+  /** findRouteViaOutside: the goal object's use range, which limits the window / counter spot. Unset: range unknown, no spot. */
+  useReach?: UseReach;
   /**
    * The widest gap (metres, seen from above) the player's running jump crosses with room to land: a route may go
    * across a floorless cell from one wall doorway to another at the same height (LEAP_RISE_M) no farther apart.
@@ -1824,16 +1827,22 @@ export function findRouteViaOutside(g: CellGraph, fromCell: number, from: Vec3, 
   // to deal with it, across the counter. The route used to climb through the counter as "any opening beats none"
   // and the walk stood at it for 45 s (Renald the Elder, behind Holtburg's street window 0xA9B4014F, 2026-10-12).
   const meter = newWalkMeter(); // one allowance for all the passes below
-  let r = isInterior(toCell) && !opts.bodyOnly ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }, meter) : null;
+  const tidy = (r: RoutePoint[] | null): RoutePoint[] | null => r && r.filter((p, i) => i === 0 || !samePoint(p, r[i - 1]));
+  // Body-sized doorways only (a walk with a doorway set aside on a capped search): no window spot, no climb through a low opening.
+  if (opts.bodyOnly) return tidy(routeViaOutside(g, fromCell, from, toCell, to, opts, meter));
+  let r = isInterior(toCell) ? routeViaOutside(g, fromCell, from, toCell, to, { ...opts, bodyOnly: true }, meter) : null;
   if (!r && isInterior(toCell)) {
     const spot = counterSpot(g, toCell, to);
     if (spot) {
+      // The spot is a route only when a body standing on it is within the goal's use range (unknown range: it is not).
+      // Refused, there is no route: not a climb through that window or counter either (the pass below).
+      if (!opts.useReach || !withinUseReach(spot.at, opts.useReach)) return null;
       const there = spot.cell === toCell ? null : routeViaOutside(g, fromCell, from, spot.cell, spot.at, { ...opts, bodyOnly: true }, meter);
       if (there) r = [...there.slice(0, -1), { ...spot.at, across: true }];
     }
   }
   r ??= routeViaOutside(g, fromCell, from, toCell, to, opts, meter);
-  return r && r.filter((p, i) => i === 0 || !samePoint(p, r![i - 1]));
+  return tidy(r);
 }
 
 /** How far beyond a counter or window's plane a body stands to deal across it (its radius, 0.48 m, and a margin). */
@@ -1970,7 +1979,9 @@ function routeViaOutside(g: CellGraph, fromCell: number, from: Vec3, toCell: num
   const all: CellDoor[] = [];
   for (const list of g.doors.values()) for (const d of list) if (d.b === 0xFFFF && !shutIn(d, opts.closed)) all.push(d);
   const doors = all.filter(walkableExit);
-  const exits = doors.length ? doors : all; // a building with no door-sized opening: any way out beats none
+  // A building with no door-sized opening: any way out beats none. Not body-sized only, though: with the doorway shut that
+  // "any way" is a climb through a window, which no body-sized route is (findRouteViaOutside's first pass, and a walk with a doorway set aside).
+  const exits = doors.length ? doors : opts.bodyOnly ? [] : all;
   // A doorway the landscape walks up to, or one whose porch the outdoor end already stands on, before a door on a
   // ledge no stair reaches: Nanto's scriveners' hall has four doors 5 m up and one up a ramp (2026-10-11). With
   // none of those giving a route, any doorway (the walk's jumps may still get there).
