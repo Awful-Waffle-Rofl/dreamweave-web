@@ -5,7 +5,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, SKY_DEPTH_EPS, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget, skyClearPlane } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
 describe('fog reach math', () => {
@@ -71,6 +72,26 @@ describe('fog reach math', () => {
     expect(farPlaneFor(6000, 4000)).toBe(6192);
     expect(farPlaneFor(6000, 7000)).toBe(7000); // a camera whose own plane is further never comes in
     expect(farPlaneFor(0, 4000)).toBe(4000);
+  });
+  it('a horizon ring never reads as sky to the god rays: the plane clears the ring reach and the sky depth threshold', () => {
+    // The depth the GL stores (24 bits) for a surface z metres down the view axis, near n, far f: the god rays call a texel sky at or above GODRAYS_SKY_DEPTH.
+    const stored = (z: number, n: number, f: number): number => Math.floor(((f / (f - n)) * (1 - n / z)) * (2 ** 24 - 1)) / (2 ** 24 - 1);
+    expect(SKY_DEPTH_EPS).toBeCloseTo(1 - GODRAYS_SKY_DEPTH, 12); // the two constants cannot drift apart
+    const reach = 6384 + 2 * MARGIN_M, near = 0.1;
+    const old = farPlaneFor(6000, 4000); // no ring: the plane at the fog end + MARGIN_M (6192)
+    expect(old).toBe(6192);
+    // The defect: with that plane the ring's far peaks (6006 m and beyond along the view axis) store a depth the god rays call sky.
+    expect(stored(6384, near, old)).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+    expect(stored(6100, near, old)).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+    const plane = farPlaneFor(6000, 4000, { reachM: reach, near });
+    expect(plane).toBeGreaterThan(reach); // no planar cut through the ring either
+    for (const z of [3000, 5900, 6006, 6192, 6384, reach]) expect(stored(z, near, plane)).toBeLessThan(GODRAYS_SKY_DEPTH);
+    expect(skyClearPlane(reach, near)).toBeLessThanOrEqual(plane);
+  });
+  it('the ring-aware plane never moves a plane that already clears: a far camera and a no-ring frame keep their old values', () => {
+    expect(farPlaneFor(6000, 20000, { reachM: 6768, near: 0.1 })).toBe(20000);
+    expect(farPlaneFor(2400, 4000, undefined)).toBe(4000);
+    expect(skyClearPlane(1e9, 0.1)).toBe(1e9); // a reach past near / eps has no finite plane: the reach itself
   });
   it('FogEase moves linearly and clamps at the target', () => {
     const e = new FogEase(1.0);
@@ -321,6 +342,20 @@ describe('installHaze', () => {
   }
 
   beforeEach(() => { farState.ringOuterM = null; farState.fogEndM = 2400; });
+
+  it('mountain flicker: with the horizon ring drawn the world camera far plane clears the ring (no cut through its far peaks, no god-ray sky read), and it falls back when the ring is dropped', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384; farState.ringDrawnM = 6384;
+    try {
+      r.enable();
+      r.frames(1.5);
+      expect(r.camera.far).toBeGreaterThanOrEqual(skyClearPlane(6384 + 2 * MARGIN_M, r.camera.near));
+      expect(r.camera.far).toBeGreaterThan(6384 + 2 * MARGIN_M);
+      farState.ringDrawnM = null; farState.ringOuterM = null;
+      r.frames(3);
+      expect(r.camera.far).toBeLessThan(6384); // no ring: back to the fog end plus the margin
+    } finally { farState.ringDrawnM = null; farState.ringOuterM = null; }
+  });
 
   it('F5 (#677 review): the far plane haze writes is in the record, with its projection, in the SAME frame, and the drop back to retail too', async () => {
     const r = await rig();

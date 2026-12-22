@@ -18,7 +18,7 @@ import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
-import { FogEase, HAZE_FOG_TARGET_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
+import { FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
 
 export const HAZE_HOOK_ID = 'haze';
 export const HAZE_DEBUG_INFO = 'haze';
@@ -82,7 +82,9 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     const setPlane = (fogEnd: number | null): void => {
       const rec = camera();
       if (!rec || retailPlane === null) return;
-      const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane);
+      // The ring's reach: its drawn outer radius plus the two-block slack the horizon books call `reach` (a block's far corner, the anchor's hysteresis).
+      const ring = farState.ringDrawnM !== null ? { reachM: farState.ringDrawnM + 2 * MARGIN_M, near: rec.near } : undefined;
+      const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane, ring);
       if (rec.far === far) return;
       rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
       rec.update();
