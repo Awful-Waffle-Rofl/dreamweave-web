@@ -38,7 +38,6 @@ const INSTALL_FAR_JS = `(() => {
   return !!h;
 })()`;
 const SET_ARM_JS = (far: number | null, noRing: boolean, noCull: boolean): string => `(() => { window.__mfNoRing = ${noRing}; window.__mfNoCull = ${noCull}; window.__mfFarAbs = ${far === null ? 'null' : far}; const r = window.__ac.sceneManager.cameraRecord; r.setLens(r.fovDeg, r.aspect, r.near, r.far); r.update(); return r.far; })()`;
-const _unusedSetFar = (abs: number | null): string => `(() => { window.__mfFarAbs = ${abs === null ? 'null' : abs}; const r = window.__ac.sceneManager.cameraRecord; r.setLens(r.fovDeg, r.aspect, r.near, r.far); r.update(); return r.far; })()`;
 const SHOT_JS = (look: { az: number; alt: number; hfov: number }): string => `(() => {
   ${AIM_CAMERA_JS}
   const sm = window.__ac.sceneManager, gl = sm.renderer.getContext();
@@ -218,7 +217,12 @@ async function main(argv: string[]): Promise<number> {
       const q = (xs: number[], f: number): number => { const t = [...xs].sort((a, b) => a - b); return t[Math.min(t.length - 1, Math.floor(f * t.length))]!; };
       const costs: Array<Record<string, unknown>> = [];
       for (const name of names) {
-        if (name !== scenario) { const sc2 = deps.loadScenario(name); const w2 = await deps.goto(pp, { ...sc2, name: `mountain-cost-${name}`, measure: { ...sc2.measure, settleMs: 8000 } }); if (!w2.arrived) throw new Error(`${name}: the teleport did not arrive`); await pinWorldLook(bp, 2500, { timeOfDay: DUSK_TOD, dayGroup: DUSK_DAY_GROUP }); await page.waitForTimeout(6000); }
+        const sc2 = deps.loadScenario(name);
+        if (name !== scenario) { const w2 = await deps.goto(pp, { ...sc2, name: `mountain-cost-${name}`, measure: { ...sc2.measure, settleMs: 8000 } }); if (!w2.arrived) throw new Error(`${name}: the teleport did not arrive`); }
+        // The scene's own look (time of day, day group: night and rain have short fog), not the dusk the other modes pin.
+        await pinWorldLook(bp, 2500, { timeOfDay: Number(sc2.pins.timeOfDay), dayGroup: sc2.pins.dayGroup as number | string });
+        await page.evaluate(HIDE_SKY_PARTICLES_JS);
+        await page.waitForTimeout(6000);
         const acc: Record<string, { dt: number[]; fm: number[] }> = { before: { dt: [], fm: [] }, after: { dt: [], fm: [] } };
         const farSeen: Record<string, number> = {};
         for (let c = 0; c < chunks; c++) {

@@ -33,7 +33,9 @@
     ],
     "mountain": [
       "mountain-owner",
-      "mountain-owner-adapt"
+      "mountain-owner-adapt",
+      "mountain-owner-night",
+      "mountain-owner-rain"
     ],
     "crowd": [
       "crowd-npcs"

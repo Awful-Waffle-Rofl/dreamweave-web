@@ -64,8 +64,8 @@ const DOOR_CLOSE = ['a9b4-census-doorsview'];
 /** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */
 const GRASS_SHADE = ['grass-eastham-shade'];
 const SHADOW_DIST = ['shadow-dist-eastham', 'shadow-dist-holtburg'];
-/** The owner's Holtburg pose for the distant-mountain flicker probe (tools/acgl2-mountain-live.ts): High, draw distance 15, Adaptive Degrade off and on. */
-const MOUNTAIN_OWNER = ['mountain-owner', 'mountain-owner-adapt'];
+/** The owner's Holtburg pose for the distant-mountain flicker probe (tools/acgl2-mountain-live.ts): High, draw distance 15, Adaptive Degrade off and on, plus the night and rain twins (short fog) of the far-plane cost A/B. */
+const MOUNTAIN_OWNER = ['mountain-owner', 'mountain-owner-adapt', 'mountain-owner-night', 'mountain-owner-rain'];
 const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...GRASS_SHADE, ...SHADOW_DIST, ...MOUNTAIN_OWNER, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...FOREST, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
