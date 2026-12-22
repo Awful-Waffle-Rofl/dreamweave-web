@@ -540,6 +540,8 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await bridge.stop();
       await page.context().clearPermissions();
       try {
+        // Logging out makes the page with the box ticked try once: unticked first, so that only the fresh page is counted.
+        await freshPage(false);
         let attempts = 0;
         const counted = (ws: { url(): string }): void => { if (ws.url().includes(':9191')) attempts++; };
         page.on('websocket', counted);
@@ -971,7 +973,8 @@ async function main(): Promise<number> {
       await ev(page, 'window.acDebug.cancelAttack()');
       await ev(page, "window.acDebug.combatMode('peace')");
       record('10', 'query health keeps the target bar', queryHealthVerdict({ queries, before, queriedSinceFirstQuery, selectedAfter: after.selected, stillSelected: selected === a }), {
-        control, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, queries, healthUpdatesIn12sBefore: before,
+        control, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, selectedAtEnd: selected,
+        selectedCreatureStillSeen: (await objects(page)).some((o) => o.guid === a), queries, healthUpdatesIn12sBefore: before,
         queriedHealthUpdatesSinceTheFirstQuery: queriedSinceFirstQuery, healthUpdatesIn12sAfter: after, healthUpdatesAfterPlayerHitsSelected: afterHit,
         playerActionsFromTheQueriesOn: link.ownActions(own).map(hex),
       });
