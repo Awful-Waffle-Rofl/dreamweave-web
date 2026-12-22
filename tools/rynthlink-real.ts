@@ -36,7 +36,7 @@ import {
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 
 const PORT = 9191;
@@ -54,9 +54,12 @@ const CORPSE = `Corpse of ${FOE.name}`;
 const DUMMY = { wcid: 1000300, name: 'Ironhide Target Drudge' };
 const GEAR = [{ wcid: 352, name: 'Short Sword', type: 'MeleeWeapon', wield: true }, { wcid: 2472, name: 'Wand', type: 'Caster', wield: false }];
 const ITEMS_FILL = '/ra items fill';
+/** Records the body's place in its landblock ten times a second: the frame the route is written in (MovementSync.frameOf). */
+const SAMPLE_PATH = `(() => { window.__rlPath = []; clearInterval(window.__rlPathTimer); window.__rlPathTimer = setInterval(() => {
+  const c = window.acDebug.collisionState(); window.__rlPath.push({ x: c.x - Math.floor(c.x / 192) * 192, y: c.z - Math.floor(c.z / 192) * 192 }); }, 100); })()`;
 const LINE = {
   connected: 'Rynth is connected. Type /ra help for its commands.',
-  lost: 'Rynth disconnected. Log out to character select to connect again.',
+  lost: 'Rynth disconnected.',
   blocked: 'Auto Fight and Patrol are off while Rynth is connected.',
   thread: 'Rynth is off inside Threads.',
   compsOff: 'You can now cast spells without components.',
@@ -107,7 +110,8 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
 function listen(page: Page): void {
   page.on('console', (m) => {
     const text = m.text();
-    if (/\[CommenceAttack\]/.test(text)) attacks++;
+    // A swing: ACE ends each one with AttackDone, and sends CommenceAttack for repeat swings only (Player_Melee.cs).
+    if (/\[AttackDone\] errorType=0x0\b/.test(text)) attacks++;
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
@@ -237,6 +241,14 @@ async function spawnOne(page: Page, foe: { wcid: number; name: string } = FOE): 
   return picked.guid;
 }
 const spawn = async (page: Page, n: number, foe = FOE): Promise<number[]> => { const out: number[] = []; for (let i = 0; i < n; i++) out.push(await spawnOne(page, foe)); return out; };
+const creatures = async (page: Page, name: string): Promise<number[]> => (await objects(page)).filter((o) => (o.type & 0x10) !== 0 && o.name === name).map((o) => o.guid);
+/** Creates one without waiting to see it, which a fight may prevent; whatever of that name is new is the run's. */
+async function createLoose(page: Page, foe: { wcid: number; name: string }, before: ReadonlySet<number>): Promise<void> {
+  if (aborted) throw new Error(`not spawning: ${aborted}`);
+  await chat(page, `@create ${foe.wcid}`);
+  await sleep(page, 700);
+  for (const guid of await creatures(page, foe.name)) if (!before.has(guid)) spawned.set(guid, foe.name);
+}
 /** At least `n` of that creature alive. */
 const ensureFoes = async (page: Page, n: number, foe = FOE): Promise<void> => { const have = (await alive(page, foe.name)).length; if (have < n) await spawn(page, n - have, foe); };
 
@@ -630,20 +642,26 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const at = (p: { x: number; y: number }) => ({ cell: FIELD_CELL, x: p.x, y: p.y });
     const startFromEndM = round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1);
     const loadedBefore = await chatCount(page, 'Loaded walk');
+    await ev(page, SAMPLE_PATH);
+    const path = (): Promise<Array<{ x: number; y: number }>> => ev(page, 'window.__rlPath');
+    // Standing still, the sampled place and the position the server was told agree; this is the check of the frame.
+    await sleep(page, 500);
+    const frameErrorM = round(metres({ cell: FIELD_CELL, ...(await path()).at(-1)! }, await position(page)), 1);
     const macroStarted = await startRynthAi(cmds.routeStart);
     const routeLoaded = (await chatCount(page, 'Loaded walk')) > loadedBefore;
     let reached = 0;
     const from = Date.now();
     while (Date.now() - from < 90_000 && reached < ROUTE_POINTS.length) {
       await sleep(page, 400);
-      if (metres(await position(page), at(ROUTE_POINTS[reached])) <= 3) reached++;
+      reached = reachedInOrder(await path(), ROUTE_POINTS, 3);
     }
+    await ev(page, 'clearInterval(window.__rlPathTimer)');
     const seconds = round((Date.now() - from) / 1000, 1);
     await typeAll(page, cmds.routeStop);
     await sleep(page, 5000);
     const after = activity(await watch(page, 10_000));
     record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after }), {
-      macroStarted, routeLoaded, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM: round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1), after,
+      macroStarted, routeLoaded, frameErrorM, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM: round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1), after,
     });
   });
 
@@ -693,7 +711,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       const frame = () => { n++; const t = performance.now() - from; if (t < 5000) requestAnimationFrame(frame); else done(n / (t / 1000)); }; requestAnimationFrame(frame); })`);
     const heap = (): Promise<number> => ev(page, '(performance.memory?.usedJSHeapSize ?? 0) / 1048576');
     await goTo(page, FIELD);
-    await ensureFoes(page, 4);
+    // Two dummies keep the swings coming; a creature every ten seconds gives kills without filling the field with corpses.
+    await ensureFoes(page, 2, DUMMY);
+    const notMine = new Set(await creatures(page, FOE.name));
+    await noteCorpses(page);
+    const corpsesBefore = foeCorpses.size;
     const before = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
     const errorsFrom = pageErrors;
     const attacksFrom = attacks;
@@ -703,15 +725,13 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const waiting: number[] = [];
     const samples: Array<Sample & { kills: number }> = [];
     let kills = 0;
-    let living = new Set(await alive(page));
+    let created = 0;
     while (Date.now() - from < 300_000) {
       await sleep(page, 2000);
-      const now = new Set(await alive(page));
-      kills += [...living].filter((g) => !now.has(g)).length;
-      if (now.size < 2) await spawn(page, 3);
+      if (Date.now() - from >= created * 10_000) { await createLoose(page, FOE, notMine); created++; }
       await noteCorpses(page);
+      kills = foeCorpses.size - corpsesBefore;
       await noManaStones(page);
-      living = new Set(await alive(page));
       waiting.push(await waitingBytes(page));
       samples.push({ ...(await position(page)), kills });
     }
@@ -721,11 +741,14 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const lostLines = (await chatCount(page, LINE.lost)) - lostFrom;
     const started = attacks - attacksFrom;
     await stopRynthAi();
+    await sleep(page, 2000);
+    for (const g of await creatures(page, FOE.name)) if (!notMine.has(g)) spawned.set(g, FOE.name);
+    await removeDummies();
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: started, linkOpen, lostLines }), {
       attacksPerMinute: round(started / (seconds / 60), 1), lostLines,
-      seconds, pageErrors: errors, before, after, kills, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
+      seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
     });
   });
@@ -741,12 +764,21 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     made.set(gem, ''); // Its type comes from its item type, as for loot.
     const { before } = await startFight();
     const attackingOutside = before.attacks > 0;
+    // RynthAi stays on; only what it swings at goes, so that the gem is not used in the middle of an attack.
+    await removeDummies();
+    await sleep(page, 4000);
+    const linesBefore = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
     let entered = false;
     for (let attempt = 0; attempt < 3 && !entered; attempt++) {
       await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
       entered = await until(page, async () => (await zone(page)) === 'inside', 15_000);
     }
-    if (!entered) { await stopRynthAi(); record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside }); return; }
+    if (!entered) {
+      const said = await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${linesBefore}).slice(-8).map((e) => e.textContent.slice(0, 160))`);
+      await stopRynthAi();
+      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, chatAfterUse: said });
+      return;
+    }
     await sleep(page, 6000);
     // Something Rynth's monster rules name, so that doing nothing means something: the Thread's own are ignored by them.
     const insideFoes = await spawn(page, 2).catch((e) => { log(`no creature inside: ${clean(e)}`); return [] as number[]; });
@@ -759,7 +791,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     let left = await until(page, async () => (await zone(page)) === 'outside', 90_000);
     if (!left) { await chat(page, FIELD); left = await until(page, async () => (await zone(page)) === 'outside', 20_000); }
     await sleep(page, 6000);
-    await ensureFoes(page, 2);
+    await ensureFoes(page, 2, DUMMY);
     const after = activity(await watch(page, 15_000));
     record('R11', name, threadVerdict({ attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after }), {
       attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,

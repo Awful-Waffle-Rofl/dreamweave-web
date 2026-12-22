@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 
@@ -125,8 +125,10 @@ describe('real Rynth verdicts', () => {
   });
 
   it('names a type for every delete, and never one a creature, a player or a corpse has', () => {
-    expect(deleteTypes(0x1)).toEqual(['MeleeWeapon']);
-    expect(deleteTypes(0x40)).toEqual(['Coin', 'Stackable']);
+    expect(deleteTypes(0x1)).toEqual(['MeleeWeapon', 'Generic', 'Stackable']);
+    expect(deleteTypes(0x40)).toEqual(['Coin', 'Stackable', 'Generic']);
+    // A thrown item can be plain Generic (a plate).
+    expect(deleteTypes(0x100)).toContain('Generic');
     for (const itemType of [0, 0x1, 0x2, 0x8, 0x80, 0x100, 0x800, 0x2000, 0x40000000]) {
       const types = deleteTypes(itemType);
       expect(types.length).toBeGreaterThan(0);
@@ -142,6 +144,13 @@ describe('real Rynth verdicts', () => {
     expect(isOwnKill('Killed by Other.', 'Sim Bee')).toBe(false);
     expect(isOwnKill('', 'Sim Bee')).toBe(false);
     expect(isOwnKill('Killed by .', '')).toBe(false);
+  });
+
+  it('counts route points only in the route order', () => {
+    const points = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+    expect(reachedInOrder([{ x: 1, y: 0 }, { x: 5, y: 0 }, { x: 9, y: 1 }, { x: 10, y: 9 }], points, 3)).toBe(3);
+    expect(reachedInOrder([{ x: 10, y: 9 }, { x: 10, y: 0 }, { x: 1, y: 0 }], points, 3)).toBe(1);
+    expect(reachedInOrder([], points, 3)).toBe(0);
   });
 
   it('sees a mana stone', () => {

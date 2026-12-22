@@ -82,6 +82,13 @@ export function monsterRules(...monsters: string[]): string {
   return `${JSON.stringify([rule('Default', 0), ...monsters.map((m) => rule(m, 1))], null, 2)}\n`;
 }
 
+/** How many of the route's points the path passed within `within` metres of, in the route's order. */
+export function reachedInOrder(path: ReadonlyArray<{ x: number; y: number }>, points: ReadonlyArray<{ x: number; y: number }>, within: number): number {
+  let n = 0;
+  for (const at of path) if (n < points.length && Math.hypot(at.x - points[n].x, at.y - points[n].y) <= within) n++;
+  return n;
+}
+
 /** Whether a corpse's description names `character` as the killer (ACE: "Killed by <name>.", an admin's name with a +). */
 export function isOwnKill(description: string, character: string): boolean {
   const name = character.replace(/^\+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -102,7 +109,7 @@ const DELETE_TYPES: ReadonlyArray<[number, string[]]> = [
  */
 export function deleteTypes(itemType: number): string[] {
   const found = DELETE_TYPES.filter(([flag]) => (itemType & flag) !== 0).flatMap(([, types]) => types);
-  return [...new Set(found.length ? found : ['Generic', 'Stackable', 'PetDevice', 'CraftTool', 'Healer', 'Lockpick'])];
+  return [...new Set([...(found.length ? found : ['PetDevice', 'CraftTool', 'Healer', 'Lockpick']), 'Generic', 'Stackable'])];
 }
 
 /**
