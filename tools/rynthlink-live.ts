@@ -393,6 +393,9 @@ async function shootRow(page: Page, name: string): Promise<{ file: string; statu
   return { file: `verification/rynthlink/${name}.png`, status: await rowStatus(page) };
 }
 
+const COUNT_ATTEMPTS = `(() => { const Real = window.WebSocket; window.__rlAttempts = 0; window.WebSocket = class extends Real {
+  constructor(url, protocols) { if (String(url).includes(':9191')) window.__rlAttempts++; super(url, protocols); } }; })()`;
+
 async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
   const granted = await allowLocalNetwork(page, pageUrl);
   log(`browser permission for this computer: ${JSON.stringify(granted)}`);
@@ -542,13 +545,12 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       try {
         // Logging out makes the page with the box ticked try once: unticked first, so that only the fresh page is counted.
         await freshPage(false);
-        let attempts = 0;
-        const counted = (ws: { url(): string }): void => { if (ws.url().includes(':9191')) attempts++; };
-        page.on('websocket', counted);
+        // Counted where the page asks for a socket: Playwright reports one only once a handshake goes out, so a refused
+        // attempt never appears in its `websocket` event.
+        await page.addInitScript(COUNT_ATTEMPTS);
         await freshPage(true);
         await sleep(page, 20_000);
-        const attemptsAtSelect = attempts;
-        page.off('websocket', counted);
+        const attemptsAtSelect = await ev<number>(page, 'window.__rlAttempts');
         const permission = await permissionStates(page);
         await enterAgain(page);
         await sleep(page, 2000);
