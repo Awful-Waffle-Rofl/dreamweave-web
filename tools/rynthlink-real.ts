@@ -110,8 +110,9 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
 function listen(page: Page): void {
   page.on('console', (m) => {
     const text = m.text();
-    // A swing: ACE ends each one with AttackDone, and sends CommenceAttack for repeat swings only (Player_Melee.cs).
-    if (/\[AttackDone\] errorType=0x0\b/.test(text)) attacks++;
+    // A swing, of any outcome: ACE sends CommenceAttack for repeat swings only. A swing that ends the attack (a kill) is
+    // reported by AttackDone with ActionCancelled, one inside a repeat with no error (Player_Melee.cs).
+    if (/\[AttackDone\] /.test(text)) attacks++;
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
