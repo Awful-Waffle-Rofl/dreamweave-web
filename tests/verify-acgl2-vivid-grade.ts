@@ -19,6 +19,7 @@ import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { preHighlight } from './_harness/preHighlight.ts';
+import { preMpaDepthCut } from './_harness/preMpaDepthCut.ts';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
 import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
@@ -361,7 +362,7 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
   // The land family's fragment is hashed with the grass placement PR's shared-decode edits undone (tests/_harness/preSharedLandFragment.ts): any OTHER land change still fails.
   // The level 2 water fragment also has the distance-rule PR's anchor lane undone (tests/_harness/preAnchorWater.ts), and the foam strength factor (tests/_harness/preFoamStrength.ts).
   // Every program also has the hover highlight PR's edits undone first (tests/_harness/preHighlight.ts: the Highlight block, v_hl and the hl* helpers), then the distance-rule fog PR's (tests/_harness/preDistanceFog.ts: the Frame block's fogOrigin, v_fogRel and fragFog).
-  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(preHighlight(fragment)); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(preFoamStrength(f))) : f; }, (_name, vertex) => preDistanceFog(preHighlight(vertex)));
+  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(preHighlight(preMpaDepthCut(fragment))); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(preFoamStrength(f))) : f; }, (_name, vertex) => preDistanceFog(preHighlight(preMpaDepthCut(vertex))));
   it('the fixture is the full program set: some 20 programs with twins, and a vertex, fragment and (when graded) twin hash each', () => {
     expect(Object.keys(golden.programs).length).toBeGreaterThan(20);
     expect(Object.values(golden.programs).filter((x) => x.tf !== undefined).length).toBeGreaterThanOrEqual(20);
