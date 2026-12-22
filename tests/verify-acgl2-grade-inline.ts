@@ -31,8 +31,8 @@ describe('the grade-off programs are the programs they were', () => {
       expect(s.vertex, s.name).not.toContain('acGradeCore');
     }
   });
-  it('the Frame BUFFER holds 52 floats (the picture size rides in the unused detail.zw; W1 added the two vivid-grade vec4s at 44..51, which only the vivid variants declare)', () => {
-    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
+  it('the Frame BUFFER holds 56 floats (the picture size rides in the unused detail.zw; the distance-rule fog origin took 44..47 and W1\'s two vivid-grade vec4s moved to 48..55, which only the vivid variants declare)', () => {
+    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([56, 224]);
     expect(FRAME_OFFSET.gradeWidth).toBe(38);
     expect(FRAME_OFFSET.gradeHeight).toBe(39);
   });

@@ -171,6 +171,12 @@ export interface FrameInput {
    * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
+  /**
+   * Distance rule (fog): the fog factor of this frame is measured PER PIXEL from the character (`anchorChar`) instead of retail's per-vertex fog from the eye. The host sets it on every Enhanced preset and leaves it
+   * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor within a boom of the camera (`writeAnchorRel`) and fog on; with no anchor (Map View, before login) the frame fogs
+   * from the eye exactly as before. Same near, far, ramp and colour as the per-vertex fog; only the origin and the per-pixel evaluation change (`Frame.fogOrigin`, shaders/common.ts `fragFog`).
+   */
+  fogFromCharacter?: boolean;
   env: {
     sunDir: Float32Array;
     sunColor: Float32Array;

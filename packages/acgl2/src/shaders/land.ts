@@ -22,7 +22,7 @@ import { CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } 
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import { GLSL_WATER_FRAGMENT, GLSL_WATER_FRAGMENT_L2 } from './water.js';
 import {
-  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
+  GLSL_BLOCKS, GLSL_BLOCK_OFFSETS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, encodeFunc, reencode, texelSample, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, surfaceFetch, vertexLight, type ShaderParams,
 } from './common.js';
 
 /**
@@ -81,7 +81,7 @@ void main() {
   vec4 bo = blockOffset(blk);
   vec3 rel = a_pos + bo.xyz;
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(length(rel), gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w); v_fogRel = vec4(rel, 1.0);
   v_sh = shadowCoord(rel, normalize(a_normal));
   v_sunShare = sunShareD(normalize(a_normal), 1.0);
   v_light = vertexLight(normalize(a_normal));
@@ -114,7 +114,7 @@ export function landFragment(p: ShaderParams): string {
   const wBlend = w ? '    wW = mix(wW, dwWaIsWater((bTypes >> uint(5 * i)) & 31u) ? 1.0 : 0.0, a);\n' : '';
   const wRoadFull = w ? '      wW = 0.0;\n' : '';
   const wRoad = w ? '        wW = mix(wW, 0.0, a);\n' : '';
-  const finalColor = w2 ? 'retailColorWater2(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW, v_side == 8)' : w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)' : 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)';
+  const finalColor = w2 ? 'retailColorWater2(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW, v_side == 8)' : w ? 'retailColorWater(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW)' : 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)';
   return `${GLSL_VERSION}${GLSL_PRECISION}precision highp usampler2D;
 ${GLSL_BLOCKS}${GLSL_LIGHTS_BLOCK}${GLSL_GLOW}${surfaceFetch(p)}${GLSL_SHADOW_FRAGMENT}uniform sampler2DArray u_tex;
 uniform sampler2DArray u_terr;
@@ -126,7 +126,7 @@ in vec3 v_light;
 in vec3 v_rel;
 in vec3 v_nrm;
 in vec2 v_fog;
-flat in int v_block;
+${GLSL_FRAGMENT_FOG}flat in int v_block;
 flat in int v_side;
 flat in int v_slot;
 out vec4 o_color;
@@ -157,7 +157,7 @@ ${wDecl}void main() {
     ivec2 st = surfaceTexel(v_slot);
     vec4 s0 = texelFetch(u_surfaces, st, 0);
     vec4 texel0 = texture(u_tex, vec3(v_uv, s0.y), u_sunColor.w);
-${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false, u_look.y), 1.0);
+${reencode(p, 'texel0')}    o_color = vec4(retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, fragFog(v_fog, v_fogRel), false, u_look.y), 1.0);
     return;
   }
   float side = float(v_side);

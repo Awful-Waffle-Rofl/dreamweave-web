@@ -33,7 +33,7 @@
  * light the way the `land` fragment applies it, so a blade in shade matches the shadowed ground; compiled out (the source is byte-identical to the one before this) when the frame does not ask. The pipeline is opaque: depth test and write, no cull, no blend.
  */
 import {
-  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_VERSION, vertexLight,
+  GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
@@ -202,7 +202,7 @@ void main() {
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
   pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
-  v_fog = vertexFog(length(pos), gl_Position.w);
+  v_fog = vertexFog(length(pos), gl_Position.w); v_fogRel = vec4(pos, 1.0);
   v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(relCam.x, gy - ' + gu(GRASS_U.camY) + ', relCam.y), nrm))' : 'vertexLight(nrm)'};
   v_rel = pos;
   // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
@@ -218,12 +218,12 @@ export function grassFragment(): string {
 in vec3 v_light;
 in vec3 v_rel;
 in vec2 v_fog;
-flat in float v_fade;
+${GLSL_FRAGMENT_FOG}flat in float v_fade;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLSL_DETAIL_FADE}void main() {
   g_hazeRel = v_rel; // the haze tint's view ray (GLSL_FOG_COLOR_HAZE)
   if (v_fade < 1.0 && bayer8(ivec2(gl_FragCoord.xy)) >= v_fade) discard;
-  o_color = vec4(retailColorCeil(v_col, v_light, 0.0, v_fog, false, u_look.y), 1.0);
+  o_color = vec4(retailColorCeil(v_col, v_light, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y), 1.0);
 }
 `;
 }

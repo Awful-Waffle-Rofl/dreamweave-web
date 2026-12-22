@@ -15,7 +15,7 @@
  */
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_VERTEX } from './shadow.js';
 import {
-  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, partUvFetch, surfaceFetch, vertexLight,
+  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_MESH, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_GLOW, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, encodeFunc, reencode, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, multiDrawHeader, partFetch, partSwayFetch, partUvFetch, surfaceFetch, vertexLight,
   type ShaderParams,
 } from './common.js';
 
@@ -37,7 +37,7 @@ void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
 ${p.sway ? '  rel += partSway(); // V5: foliage wind sway (the sway variant only; 0 unless the part carries a sway record); the shadow caster applies the same offset\n' : ''}  gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(length(rel), gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w); v_fogRel = vec4(rel, 1.0);
   v_sh = shadowCoord(rel, n);
   v_sunShare = sunShareD(n, partDiffuse());
   v_rel = rel;
@@ -63,7 +63,7 @@ in vec3 v_light;
 in vec3 v_rel;
 in vec3 v_nrm;
 in vec2 v_fog;
-flat in int v_slot;
+${GLSL_FRAGMENT_FOG}flat in int v_slot;
 flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
@@ -83,8 +83,8 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, lit, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, u_look.y);
-  else rgb = retailColorCeil(texel.rgb, lit, emissive, v_fog, additive, u_look.y);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, lit, emissive, fragFog(v_fog, v_fogRel), additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, u_look.y);
+  else rgb = retailColorCeil(texel.rgb, lit, emissive, fragFog(v_fog, v_fogRel), additive, u_look.y);
   o_color = vec4(rgb, alpha);
 }
 `;

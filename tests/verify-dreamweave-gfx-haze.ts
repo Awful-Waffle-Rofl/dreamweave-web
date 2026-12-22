@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 import { RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
-import { BASE_NEAR_M, FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, RING_REACH_PAD_M, SKY_DEPTH_EPS, effectiveFogEnd, farPlaneFor, farState, ringReachM, scaledFogNear, scaledTarget, skyClearPlane } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { BASE_NEAR_M, FOG_ORIGIN_MAX_OFFSET_M, FogEase, farPlaneFogSlackM, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, RING_REACH_PAD_M, SKY_DEPTH_EPS, effectiveFogEnd, farPlaneFor, farState, ringReachM, scaledFogNear, scaledTarget, skyClearPlane } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
+import { HORIZON_HYSTERESIS_BLOCKS, HORIZON_REACH_INFLATE_M } from '../packages/renderer/src/dreamweave/gfx/horizon/index.js';
 import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
@@ -795,5 +797,27 @@ import { installHaze } from '../packages/renderer/src/dreamweave/gfx/haze/index.
 describe('haze install order', () => {
   it('haze installs after the sky layers and the horizon ring', () => {
     expect(GFX_FEATURES.indexOf(installHaze)).toBeGreaterThan(GFX_FEATURES.indexOf(installSky));
+  });
+});
+
+describe('fog measured from the character (distance rule): the margins that assumed camera-measured fog still hold', () => {
+  it('the fog origin is never farther from the camera than the core allows (FOG_ORIGIN_MAX_OFFSET_M = ANCHOR_REL_MAX_M)', () => {
+    expect(FOG_ORIGIN_MAX_OFFSET_M).toBe(ANCHOR_REL_MAX_M);
+  });
+  it('far plane: with the origin at its worst offset the plane is still past the fog end by at least MARGIN_M minus that offset, for every tier and with a ring', () => {
+    for (const fogEnd of [400, 2400, 3000, 4500, 6000]) {
+      expect(farPlaneFogSlackM(farPlaneFor(fogEnd, 4000), fogEnd), `fog end ${fogEnd}`).toBeGreaterThanOrEqual(MARGIN_M - FOG_ORIGIN_MAX_OFFSET_M);
+      expect(farPlaneFogSlackM(farPlaneFor(fogEnd, 4000, { reachM: ringReachM(fogEnd + 2 * MARGIN_M), near: 0.1 }), fogEnd), `ring, fog end ${fogEnd}`).toBeGreaterThanOrEqual(MARGIN_M - FOG_ORIGIN_MAX_OFFSET_M);
+    }
+    // positive control: an origin as far as the longest boom (about 100 m) would eat a margin smaller than that, and the helper says so
+    expect(farPlaneFogSlackM(6000 + 50, 6000)).toBeLessThan(0);
+  });
+  it('ring coverage: the circle the fog shows (centred on the character, up to the hysteresis diagonal + the camera\'s half-block diagonal + the origin offset from the ring anchor) lies inside the ring the inflation draws; one origin offset of the full 100 m boom would not', () => {
+    const hysteresisDiag = HORIZON_HYSTERESIS_BLOCKS * 192 * Math.SQRT2; // 543 m
+    const inBlock = 96 * Math.SQRT2; // 136 m
+    const needed = (offset: number): number => hysteresisDiag + inBlock + offset - 2 * MARGIN_M; // the published fog end sits 2 x MARGIN_M inside the published radius (horizon/index.ts)
+    expect(needed(0)).toBeLessThan(HORIZON_REACH_INFLATE_M); // the margin as written, camera-measured fog (the old 295 m)
+    expect(needed(FOG_ORIGIN_MAX_OFFSET_M)).toBeLessThanOrEqual(HORIZON_REACH_INFLATE_M);
+    expect(needed(100), 'positive control: a 100 m offset overruns the inflation, which is why the origin is capped').toBeGreaterThan(HORIZON_REACH_INFLATE_M);
   });
 });
