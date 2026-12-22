@@ -11447,9 +11447,12 @@ export class AgentApi {
     } else {
       const g0 = this.need(target, 'world', 'object', false, true);
       if (typeof g0 !== 'number') return Promise.resolve(g0);
-      // The portal your last trip went by (or one on its spot): you are through it, as use says, whether the client still
-      // holds it or not. After an outdoor trip the walk would otherwise head back to the far side.
-      const came = this.cameThroughNote(g0);
+      // The portal your last trip went by (or one on its spot) that is out of view (released or gone) or in another space:
+      // you are through it, as use says (after an outdoor trip the walk would head back to the far side). One in view in
+      // the space you stand in is walked to.
+      const o0 = this.host.object(g0), at = this.liveMe()?.s.cell;
+      const beyond = !o0?.cell || this.released(o0) || (!!at && !!this.otherSpace(at, o0.cell));
+      const came = beyond ? this.cameThroughNote(g0) : null;
       if (came) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(g0)}: ${came}. No walk goes back to it from here; to go back out, use the way out on this side (ac_observe filter=portal)` });
       // An id nothing answers to (it died, left, or was never seen): say so now, not "target vanished" on the first tick.
       if (!this.host.object(g0)) return Promise.resolve({ ok: false, message: `no object #${g0.toString(16)} in view (it died, left, or was never seen here; ac_observe lists what is). A cell id (0xXXYYCCCC) works for a room or an outdoor cell of any landblock.` });
@@ -17575,7 +17578,8 @@ export class AgentApi {
     // The server walks you to it in a straight line: round a wall (a corpse over a fence, beyond a building's corner)
     // the planner's way first, as ac_use does (Arwic, 2026-10-15). Likewise to another floor; once walked, a corpse
     // still a floor away is not used from here. Within its use range neither applies: the Use is sent from here.
-    const lying = this.host.object(guid);
+    // A carried pack is where you are: no walk to an old position of it.
+    const lying = this.carried(guid) ? null : this.host.object(guid);
     if (lying && this.host.openContainer()?.guid !== guid && !this.inUseRange(lying)) {
       const apart = this.floorApart(lying);
       if (opts.walked) {

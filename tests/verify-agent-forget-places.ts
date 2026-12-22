@@ -106,6 +106,16 @@ describe('a carried item is used where you stand', () => {
     expect(host.sent).toContain(`pickup ${GEM.toString(16)}`);
   });
 
+  it('loot of its number: no walk to the old position', async () => {
+    carry(GEM, 'Sack', 'pack', {});
+    run(api, host, 200);
+    const asked = walks();
+    const r = await settle(api, host, api.loot(GEM, null), 60_000);
+    expect(asked.n()).toBe(0);
+    expectStoodStill();
+    expect(r?.message ?? '').not.toContain("couldn't reach");
+  });
+
   it('no server walk is waited out for it: an old position takes the use no longer than none does', async () => {
     const took = async (): Promise<number> => {
       const from = host.t;
@@ -280,6 +290,32 @@ describe('after an outdoor to outdoor trip, while the client still holds the por
     expect(r?.message).not.toContain('you came through');
     expect(host.me.y).toBeGreaterThan(75);
   });
+});
+
+describe('after a short hop to the next landblock, with the portal still in view', () => {
+  const PORTAL = 0x7a9b4080;
+  const NAME = 'Portal to Town Network';
+  beforeEach(() => {
+    host.wall = null;
+    host.add({ guid: PORTAL, name: NAME, itemType: 0x10000, objectDescFlags: PORTAL_FLAG, x: 80, y: 30 });
+    host.me.x = 80; host.me.y = 28.5;
+    run(api, host, 200);
+    host.screenName = 'portal-space';
+    run(api, host, 500);
+    // The landblock to the south, 52 m from the portal.
+    host.me.cell = 0xa9b30020; host.me.x = 80; host.me.y = 170;
+    host.screenName = 'world';
+    run(api, host, 2500);
+  });
+
+  // The last is a route's portal step (agent/routeNodes.ts).
+  for (const [how, target, opts] of [['name', NAME, {}], ['number', PORTAL, {}], ['number, into it', PORTAL, { within: 0.5, enterPortal: true }]] as const) {
+    it(`walk_to by ${how} walks to it`, async () => {
+      const r = await settle(api, host, api.walkTo(target, opts), 30_000);
+      expect(r?.message).not.toContain('you came through');
+      expect(host.me.y).toBeGreaterThan(200);
+    });
+  }
 });
 
 function expectStoodStill_at(x: number, y: number): void {

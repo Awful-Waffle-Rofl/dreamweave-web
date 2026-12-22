@@ -2101,7 +2101,8 @@ provide.**
 **No memory of places (2026-12-22).** The API keeps no list of NPCs, vendors, portals or lifestones it has seen: it
 was saved by object number, the server gives a number out again, and a carried portal gem walked 9.4 km to the old
 place of its number. `walk_to` / `use` find what is in view, what you carry, and the portal your last trip went by
-("you are through"); for anywhere else give coordinates or a cell. A walk under way to an NPC, vendor, portal or
+("you are through"; `walk_to` says so only when that portal is out of view or in another space, and walks to it
+when you can see it); for anywhere else give coordinates or a cell. A walk under way to an NPC, vendor, portal or
 lifestone that goes out of view still goes where it last saw it. A thing you carry or wear is never walked to: `walk_to` its number says you carry it. A list
 saved by an older build (`acAgent.places.<character>`) is deleted at the first tick. Older entries below that speak of
 a place out of view describe the client as it was then.
