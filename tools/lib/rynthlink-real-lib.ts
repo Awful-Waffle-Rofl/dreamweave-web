@@ -161,10 +161,12 @@ export function activity(all: readonly Sample[], fromT = -Infinity): { samples: 
 export const quiet = (a: { samples: number; attacks: number; movedM: number }, minSamples = 5): boolean => a.samples >= minSamples && a.attacks === 0 && a.movedM < 0.5;
 
 /** The longest stretch, in seconds, with no attack, no movement of half a metre and no kill. */
-export function longestStill(all: ReadonlyArray<Sample & { kills: number }>): number {
+export function longestStill(all: ReadonlyArray<Sample & { kills: number; returns?: number }>): number {
   let since = all[0];
   let longest = 0;
   for (const s of all) {
+    // A return to the field moves the character without it doing anything: the place is new, the clock runs on.
+    if (s.returns !== since.returns) since = { ...s, t: since.t };
     if (s.attacks !== since.attacks || s.kills !== since.kills || metres(since, s) >= 0.5) since = s;
     else longest = Math.max(longest, (s.t - since.t) / 1000);
   }

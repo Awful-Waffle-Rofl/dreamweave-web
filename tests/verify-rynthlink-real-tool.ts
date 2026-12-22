@@ -155,6 +155,11 @@ describe('real Rynth verdicts', () => {
     expect(reachedInOrder([], points, 3)).toBe(0);
   });
 
+  it('keeps counting a stall across a return to the field', () => {
+    const at = (t: number, y: number, returns: number) => ({ t, cell: 0xaab10027, x: 96, y, attacks: 1, kills: 1, returns });
+    expect(longestStill([at(0, 144, 0), at(20_000, 144, 0), at(22_000, 100, 1), at(40_000, 100, 1)])).toBe(40);
+  });
+
   it('sees a mana stone', () => {
     expect(hasManaStone(['Short Sword', 'Lesser Mana Stone'])).toBe(true);
     expect(hasManaStone(['Short Sword', 'Mana Scarab'])).toBe(false);

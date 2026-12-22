@@ -15,6 +15,7 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
+ * `--cleanup-only` does only that and removes this tool's creatures near the field; Rynth is not started.
  * The job budget must be well over `--max-minutes` (default 30): past it no further step starts and the run cleans up
  * in its own time. A signal leaves only the sender's grace (the queue's is 30 s), so then cleanup is cut to what
  * matters most and the rest is reported as left.
@@ -53,6 +54,9 @@ const CORPSE = `Corpse of ${FOE.name}`;
 /** A practice dummy: it stands still, never fights back and does not die. R6 and R8 attack it. */
 const DUMMY = { wcid: 1000300, name: 'Ironhide Target Drudge' };
 const GEAR = [{ wcid: 352, name: 'Short Sword', type: 'MeleeWeapon', wield: true }, { wcid: 2472, name: 'Wand', type: 'Caster', wield: false }];
+const HOME = { cell: FIELD_CELL, x: 96, y: 144 };
+/** Where the soak's drift has been: the field, and the cells north of it in the next landblock. */
+const SWEEP = [FIELD, '@teleloc 0xAAB20021 [96 12 126] 1 0 0 0', '@teleloc 0xAAB2000C [36 84 126] 1 0 0 0', '@teleloc 0xAAB2000F [36 156 126] 1 0 0 0'];
 const ITEMS_FILL = '/ra items fill';
 /** Records the body's place in its landblock ten times a second: the frame the route is written in (MovementSync.frameOf). */
 const SAMPLE_PATH = `(() => { window.__rlPath = []; clearInterval(window.__rlPathTimer); window.__rlPathTimer = setInterval(() => {
@@ -70,6 +74,8 @@ const arg = (name: string): string | undefined => { const i = process.argv.index
 const script = arg('--real');
 const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 30);
+/** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
+const cleanupOnly = process.argv.includes('--cleanup-only');
 /** Guids of items an earlier run left in this character's pack: cleanup treats them as this run's. */
 const leftovers = (arg('--leftovers') ?? '').split(',').map(Number).filter((g) => Number.isInteger(g) && g > 0);
 const wanted = (id: string): boolean => !only || only.includes(id);
@@ -242,13 +248,30 @@ async function spawnOne(page: Page, foe: { wcid: number; name: string } = FOE): 
   return picked.guid;
 }
 const spawn = async (page: Page, n: number, foe = FOE): Promise<number[]> => { const out: number[] = []; for (let i = 0; i < n; i++) out.push(await spawnOne(page, foe)); return out; };
-const creatures = async (page: Page, name: string): Promise<number[]> => (await objects(page)).filter((o) => (o.type & 0x10) !== 0 && o.name === name).map((o) => o.guid);
-/** Creates one without waiting to see it, which a fight may prevent; whatever of that name is new is the run's. */
+const creatures = (page: Page, wcid: number): Promise<number[]> => ev(page, `(() => { const out = [];
+  window.__ac.serverObjectManager.getAllObjects().forEach((o, guid) => { if (o.weenieClassId === ${wcid} && (o.itemType & 0x10)) out.push(guid >>> 0); });
+  return out; })()`);
+/** Creates one without waiting to see it, which a fight may prevent; whatever of that weenie is new is the run's. */
 async function createLoose(page: Page, foe: { wcid: number; name: string }, before: ReadonlySet<number>): Promise<void> {
   if (aborted) throw new Error(`not spawning: ${aborted}`);
   await chat(page, `@create ${foe.wcid}`);
   await sleep(page, 700);
-  for (const guid of await creatures(page, foe.name)) if (!before.has(guid)) spawned.set(guid, foe.name);
+  for (const guid of await creatures(page, foe.wcid)) if (!before.has(guid)) spawned.set(guid, foe.name);
+}
+/**
+ * Where the client has the character and the run's creatures, and what RynthAi says it sees (`/ra targets`): a position
+ * of ours that differs from the distance Rynth works with would be our fault.
+ */
+async function whatStandsAround(page: Page, notMine: ReadonlySet<number>): Promise<Record<string, unknown>> {
+  const lines = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
+  const client = await ev<{ me: unknown; foes: unknown[] }>(page, `(() => { const c = window.acDebug.collisionState();
+    const mine = new Set(${JSON.stringify([...spawned.keys()].filter((g) => !notMine.has(g)))});
+    const foes = []; window.__ac.serverObjectManager.getAllObjects().forEach((o, guid) => { if (mine.has(guid >>> 0) && o.record) foes.push({ guid: guid >>> 0, pos: Array.from(o.record.pos) }); });
+    return { me: { x: c.x, y: c.y, z: c.z, cell: window.__ac.movementSync?.lastSentCellId ?? 0 }, foes }; })()`);
+  await typeLine(page, '/ra targets');
+  await sleep(page, 2000);
+  const rynthSays = await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${lines}).map((e) => e.textContent).filter((t) => t.includes('[RynthAi]')).slice(0, 8).map((t) => t.slice(0, 160))`);
+  return { ...client, rynthSays };
 }
 /** At least `n` of that creature alive. */
 const ensureFoes = async (page: Page, n: number, foe = FOE): Promise<void> => { const have = (await alive(page, foe.name)).length; if (have < n) await spawn(page, n - have, foe); };
@@ -328,6 +351,31 @@ async function removeLeftovers(page: Page): Promise<void> {
     if (await deleteThing(page, self, item.guid, deleteTypes(item.type), gone)) deleted++;
   }
   log(`leftovers: ${deleted} of ${leftovers.length} deleted`);
+}
+
+/** K. No creature of the run's weenie is left near the field. One is made first, so that finding none means something. */
+async function sweep(page: Page): Promise<void> {
+  await goTo(page, FIELD);
+  const control = await spawnOne(page);
+  const seenControl = (await creatures(page, FOE.wcid)).includes(control);
+  const found = new Set<number>();
+  const deleted = new Set<number>();
+  const namesakes = new Set<number>();
+  for (const spot of SWEEP) {
+    await goTo(page, spot);
+    await sleep(page, 4000);
+    const mine = await creatures(page, FOE.wcid);
+    for (const o of await objects(page)) if (o.name === FOE.name && (o.type & 0x10) && !mine.includes(o.guid)) namesakes.add(o.guid);
+    for (const guid of mine) {
+      found.add(guid);
+      spawned.set(guid, FOE.name);
+      if (await deleteCreature(page, guid)) deleted.add(guid);
+    }
+  }
+  record('K', 'no creature of the run is left near the field', verdictOf(seenControl && found.size > 0 && deleted.size === found.size), {
+    weenie: FOE.wcid, controlSeen: seenControl, foundIncludingTheControl: found.size, deleted: deleted.size, spots: SWEEP.length,
+    otherWeeniesOfThatNameLeftAlone: namesakes.size,
+  });
 }
 
 /**
@@ -713,7 +761,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const heap = (): Promise<number> => ev(page, '(performance.memory?.usedJSHeapSize ?? 0) / 1048576');
     await goTo(page, FIELD);
     // A creature every four seconds keeps it busy. No dummies: RynthAi keeps a target until it dies, so it would kill nothing.
-    const notMine = new Set(await creatures(page, FOE.name));
+    const notMine = new Set(await creatures(page, FOE.wcid));
     await noteCorpses(page);
     const corpsesBefore = foeCorpses.size;
     const before = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
@@ -723,17 +771,31 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await startRynthAi(cmds.fightStart);
     const from = Date.now();
     const waiting: number[] = [];
-    const samples: Array<Sample & { kills: number }> = [];
+    const samples: Array<Sample & { kills: number; returns: number }> = [];
     let kills = 0;
+    let returns = 0;
+    let lastActive = Date.now();
+    let activeAt = '';
+    let stall: Record<string, unknown> | null = null;
     let created = 0;
     while (Date.now() - from < 300_000) {
       await sleep(page, 2000);
-      if (Date.now() - from >= created * 4_000) { await createLoose(page, FOE, notMine); created++; }
+      if (Date.now() - from >= created * 4_000) {
+        // Each kill is a step toward where the next one appears, so the fight walks off the field. Back, between kills
+        // only: with one still alive the character stays, or a stall would be carried away from its cause.
+        const living = (await creatures(page, FOE.wcid)).filter((g) => !notMine.has(g));
+        if (!living.length && metres(await position(page), HOME) > 25) { await goTo(page, FIELD); returns++; }
+        await createLoose(page, FOE, notMine);
+        created++;
+      }
       await noteCorpses(page);
       kills = foeCorpses.size - corpsesBefore;
       await noManaStones(page);
       waiting.push(await waitingBytes(page));
-      samples.push({ ...(await position(page)), kills });
+      samples.push({ ...(await position(page)), kills, returns });
+      const active = `${attacks}/${kills}`;
+      if (active !== activeAt) { activeAt = active; lastActive = Date.now(); }
+      else if (!stall && Date.now() - lastActive > 20_000) stall = await whatStandsAround(page, notMine);
     }
     const seconds = round((Date.now() - from) / 1000, 0);
     const after = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
@@ -742,12 +804,12 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const started = attacks - attacksFrom;
     await stopRynthAi();
     await sleep(page, 2000);
-    for (const g of await creatures(page, FOE.name)) if (!notMine.has(g)) spawned.set(g, FOE.name);
+    for (const g of await creatures(page, FOE.wcid)) if (!notMine.has(g)) spawned.set(g, FOE.name);
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: started, linkOpen, lostLines }), {
       attacksPerMinute: round(started / (seconds / 60), 1), lostLines,
-      seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
+      seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
     });
   });
@@ -883,28 +945,34 @@ async function main(): Promise<number> {
     for (const guid of leftovers) if (had.includes(guid)) made.set(guid, '');
     await removeLeftovers(page);
     snapshot = { pack: new Set(had.filter((g) => !leftovers.includes(g))), corpses: new Set((await objects(page)).filter((o) => o.name === CORPSE).map((o) => o.guid)) };
-    for (const gear of GEAR) {
-      await chat(page, `@ci ${gear.wcid}`);
-      let got = 0;
-      await until(page, async () => !!(got = (await carried(page)).find((i) => i.name === gear.name && !snapshot!.pack.has(i.guid))?.guid ?? 0), 8000);
-      if (got) made.set(got, gear.type);
-      if (gear.wield) await ev(page, `window.acDebug.wieldByName(${JSON.stringify(gear.name)})`);
-      await sleep(page, 2000);
-    }
-    log(`worn: ${(await worn(page)).includes(GEAR[0].name) ? 'the sword' : 'no sword'}`);
-    for (const id of cmds.spells) {
-      if (await ev<boolean>(page, `window.__ac.magicController.knownSpells.some((s) => (s.id >>> 0) === ${id})`)) continue;
-      taught.push(id);
-      await chat(page, `@addspell ${id}`);
-      await sleep(page, 700);
-    }
-    // Pool characters carry no spell components; "on" is the server's default and what cleanup restores.
-    // Noted before it is sent, so that cleanup restores it even if the answer is missed.
-    compsSwitchedOff = true;
-    if (!(await answered(page, '@requirecomps off', LINE.compsOff))) log('no answer to @requirecomps off');
+    if (cleanupOnly) {
+      const stillThere = (await carried(page)).filter((i) => leftovers.includes(i.guid)).map((i) => i.guid);
+      record('F', 'what earlier runs left in the pack is gone', verdictOf(leftovers.length > 0 && stillThere.length === 0), { named: leftovers.length, stillThere });
+      await sweep(page);
+    } else {
+      for (const gear of GEAR) {
+        await chat(page, `@ci ${gear.wcid}`);
+        let got = 0;
+        await until(page, async () => !!(got = (await carried(page)).find((i) => i.name === gear.name && !snapshot!.pack.has(i.guid))?.guid ?? 0), 8000);
+        if (got) made.set(got, gear.type);
+        if (gear.wield) await ev(page, `window.acDebug.wieldByName(${JSON.stringify(gear.name)})`);
+        await sleep(page, 2000);
+      }
+      log(`worn: ${(await worn(page)).includes(GEAR[0].name) ? 'the sword' : 'no sword'}`);
+      for (const id of cmds.spells) {
+        if (await ev<boolean>(page, `window.__ac.magicController.knownSpells.some((s) => (s.id >>> 0) === ${id})`)) continue;
+        taught.push(id);
+        await chat(page, `@addspell ${id}`);
+        await sleep(page, 700);
+      }
+      // Pool characters carry no spell components; "on" is the server's default and what cleanup restores.
+      // Noted before it is sent, so that cleanup restores it even if the answer is missed.
+      compsSwitchedOff = true;
+      if (!(await answered(page, '@requirecomps off', LINE.compsOff))) log('no answer to @requirecomps off');
 
-    runDeadline = Date.now() + maxMinutes * 60_000;
-    await steps_(page, cmds, rynth, new URL(pageUrl).origin);
+      runDeadline = Date.now() + maxMinutes * 60_000;
+      await steps_(page, cmds, rynth, new URL(pageUrl).origin);
+    }
   } catch (e) {
     rigFault = true;
     console.error(`[rl-real] rig fault: ${scrub(String((e as Error)?.stack ?? e)).slice(0, 900)}`);
