@@ -92,7 +92,12 @@ let sentFrames: Buffer[] | null = null;
 
 /** Installed before the page loads: the page's own sockets to the Rynth bridge, to read their state and waiting bytes. */
 const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSockets = [];
-  window.WebSocket = class extends Real { constructor(url, protocols) { super(url, protocols); if (String(url).includes(':${PORT}')) window.__rlSockets.push(this); } }; })()`;
+  window.WebSocket = class extends Real { constructor(url, protocols) { super(url, protocols); if (String(url).includes(':${PORT}')) window.__rlSockets.push(this); } };
+  // Every Rynth line as it is added to the chat, so that one that was shown and then removed can be told from one never added.
+  window.__rlChat = [];
+  new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) {
+    if (r.target.id === 'chat-messages' && (n.textContent || '').includes('Rynth')) window.__rlChat.push(n.textContent); } })
+    .observe(document, { childList: true, subtree: true }); })()`;
 
 function listen(page: Page): void {
   page.on('console', (m) => {
@@ -404,16 +409,22 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await noManaStones(page);
     const before = { openSockets: await openSockets(page), row: await rowNow(page) };
     const connectedBefore = await chatCount(page, LINE.connected);
+    const added = (): Promise<number> => ev(page, `window.__rlChat.filter((t) => t.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).length`);
+    const addedBefore = await added();
     const up = await startAndLink();
     if (!up.ok) throw new Error(`Rynth did not start: ${up.reason}`);
     const connectedLines = (await chatCount(page, LINE.connected)) - connectedBefore;
+    const connectedAdded = (await added()) - addedBefore;
     const row = await rowNow(page);
     const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
-    record('R1', 'the page links itself to the real Rynth', verdict, { before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines });
+    record('R1', 'the page links itself to the real Rynth', verdict, {
+      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesEverAdded: connectedAdded,
+    });
     record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
       optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName,
     });
-    linked = verdict === 'PASS' && up.confirmed === up.asked;
+    // What the later steps stand on is the link and the lock-down; a missing chat line fails R1 alone.
+    linked = up.openAtSelect === 1 && row === 'Connected.' && up.asked > 0 && up.confirmed === up.asked;
   } catch (e) { record('R1', 'the page links itself to the real Rynth', 'FAIL', { error: clean(e) }); }
   if (!linked) throw new Error('not linked and locked down: no later step would mean anything');
 
