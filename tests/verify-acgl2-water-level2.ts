@@ -14,6 +14,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PIPE_LAND, PIPE_MESH_CLIP, type FrameInput } from '../packages/acgl2/src/index.js';
 import { PASS_CLIP_A2C } from '../packages/acgl2/src/shaders/common.js';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { REC_INTS } from '../packages/acgl2/src/draw/Executor.js';
 import { TEX_UNIT_WATER, WATER_SKY_CUBE_UNIT } from '../packages/acgl2/src/gl/Units.js';
 import { programSources, waterLevel2ProgramSources, waterProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import {
@@ -32,7 +33,8 @@ import { WaterHost, installWater } from '../packages/renderer/src/dreamweave/acg
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
-import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, blockId, frame, matrix, rig } from './_harness/acgl2WorldRig.ts';
+import type { LayerTexMerge } from '../packages/world-geom/src/index.js';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
 
 const PARAMS = { partsPerRow: 256, surfacesPerRow: 512 };
@@ -590,6 +592,104 @@ describe('Acgl2 frame path: level 2 on, level 1, and off', () => {
     frames(r, water({ level: 2 }), 3);
     expect(r.a.water2Drawing).toBe(true);
   });
+});
+
+// Multiple Pass Alpha's depth-first pass draws the whole opaque span through its own copy of the STANDARD table, and `waterSwapIn` edits only the table in force: without the land slot carried over, every
+// land record drew with the plain `land` program while the water was fully set up (`water2Drawing` true). So these read the program bound at each land drawElements, on the real frame path.
+describe('Acgl2 frame path: Multiple Pass Alpha (depth first) and the water - the land records draw with the program of the table in force', () => {
+  const target = { framebuffer: null, width: 640, height: 480 };
+  const MERGE = { terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05001401, texTiling: 1 } }] as LayerTexMerge['terrainDesc'], cornerTerrainMaps: [], sideTerrainMaps: [], roadMaps: [] } as LayerTexMerge;
+  const water = (level: number): NonNullable<FrameInput['water']> => ({ level, time: 3, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9], skyOk: true });
+  const noCells = { mode: 1, frameNo: 1, landscape: true, drawn: { ids: new Uint32Array(0), count: 0 }, rects: { ids: new Uint32Array(0), vals: new Float64Array(0), count: 0 },
+    openGate: { ids: new Uint32Array(0), count: 0 }, pool: { ids: new Uint32Array(0), count: 0 } } as never;
+
+  /** Four terrain blocks in front of the camera and one part with a clip batch (so the clip rows' second pass runs too). */
+  function world(indoorSplit: boolean) {
+    const r = rig();
+    r.w.setTerrainTextures({ terrainLayer: new Map(), alphaLayer: new Map() } as never, { setRow() {}, clearRow() {}, markLost() {} } as never, MERGE);
+    const slots: number[] = [];
+    for (const [bx, by] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
+      const id = blockId(bx, by), slot = r.w.addBlock(id);
+      r.w.setBlockTerrain(slot, { landblockId: id, heights: new Array(81).fill(0), terrain: new Array(81).fill(0) });
+      slots.push(slot);
+    }
+    const o = (i: number, axis: number): number => (r.w as unknown as { blockOrigins: ArrayLike<number> }).blockOrigins[slots[i]! * 3 + axis]!;
+    const xs = slots.map((_, i) => o(i, 0)), zs = slots.map((_, i) => o(i, 2));
+    const cam: [number, number, number] = [(Math.min(...xs) + Math.max(...xs) + 192) / 2, 80, Math.min(...zs) - 150];
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_CLIP], { radius: 2 })]);
+    const m = matrix(cam[0], 2, Math.min(...zs) + 96);
+    r.w.addPart(slots[0]!, chain, m, m[12]!, m[13]!, m[14]!);
+    if (indoorSplit) r.a.setCellFrame(noCells);
+    return { r, cam };
+  }
+
+  /** One frame; the program bound at each drawElements that used one of the three land programs, and where the depth clear fell. */
+  function draw(t: ReturnType<typeof world>, level: number, extra: Partial<FrameInput>, indoorSplit: boolean) {
+    const { r, cam } = t;
+    r.a.beginFrame({ ...frame(cam), water: level > 0 ? water(level) : undefined, ...extra });
+    if (indoorSplit) {
+      // The rig has no env cells: force the split after the frame's CPU half, between the first land record and the rest, so each span draws land.
+      Object.defineProperty(r.w, 'opaqueSplit', { value: 1, configurable: true, writable: true });
+      expect([r.w.opaqueList[0], r.w.opaqueList[REC_INTS]], 'control: land on both sides of the split').toEqual([PIPE_LAND, PIPE_LAND]);
+    }
+    const from = r.fake.log.length;
+    r.a.drawOpaque(target);
+    const priv = r.a as unknown as { waterProgs: { get(n: string): { handle: unknown } } | null; water2Progs: { get(n: string): { handle: unknown } } | null };
+    const names = new Map<unknown, string>([[(r.a.standardPipelines()![PIPE_LAND]!.program as unknown as { handle: unknown }).handle, 'land']]);
+    if (priv.waterProgs && r.a.waterDrawing) names.set(priv.waterProgs.get('landWater').handle, 'landWater');
+    if (priv.water2Progs && r.a.water2Drawing) names.set(priv.water2Progs.get('landWater2').handle, 'landWater2');
+    let program: unknown = null, cleared = false;
+    const spans: [string[], string[]] = [[], []];
+    for (const c of r.fake.since(from)) {
+      if (c.name === 'useProgram') program = c.args[0];
+      else if (c.name === 'clear' && c.args[0] === r.fake.gl.DEPTH_BUFFER_BIT) cleared = true;
+      else if ((c.name === 'drawElements' || c.name === 'drawElementsInstanced') && names.has(program)) spans[cleared ? 1 : 0].push(names.get(program)!);
+    }
+    return { spans, cleared, land: [...spans[0], ...spans[1]] };
+  }
+
+  for (const indoorSplit of [false, true]) {
+    const where = indoorSplit ? 'the indoor split (both spans)' : 'the outdoor list';
+    const check = (got: ReturnType<typeof draw>, want: string): void => {
+      expect(got.cleared, 'control: the split was taken or not').toBe(indoorSplit);
+      expect(got.spans[0].length, 'control: land drew').toBeGreaterThan(0);
+      if (indoorSplit) expect(got.spans[1].length, 'control: land drew after the depth clear').toBeGreaterThan(0);
+      else expect(got.land.length).toBeGreaterThanOrEqual(2);
+      expect(got.land).toEqual(got.land.map(() => want));
+    };
+    for (const [level, want] of [[2, 'landWater2'], [1, 'landWater'], [0, 'land']] as const) {
+      it(`${where}: water level ${level} draws the land with ${want}`, () => {
+        const t = world(indoorSplit);
+        const mpa = { multiPassAlpha: true };
+        for (let i = 0; i < 4; i++) draw(t, level, mpa, indoorSplit);
+        expect(t.r.a.waterDrawing).toBe(level > 0);
+        expect(t.r.a.water2Drawing).toBe(level === 2);
+        const before = t.r.a.multiPassAlphaStats.depthPasses;
+        const got = draw(t, level, mpa, indoorSplit);
+        expect(t.r.a.multiPassAlphaStats.depthPasses, 'control: the depth-first order ran (its second pass counted)').toBeGreaterThan(before);
+        check(got, want);
+      });
+    }
+    it(`${where}: water turned off after frames with it on goes back to the plain land, and back on to the water again`, () => {
+      const t = world(indoorSplit);
+      const mpa = { multiPassAlpha: true };
+      for (let i = 0; i < 4; i++) draw(t, 2, mpa, indoorSplit);
+      check(draw(t, 2, mpa, indoorSplit), 'landWater2');
+      check(draw(t, 0, mpa, indoorSplit), 'land'); // the depth table still holds last frame's water entry until this frame writes it
+      for (let i = 0; i < 4; i++) draw(t, 2, mpa, indoorSplit);
+      check(draw(t, 2, mpa, indoorSplit), 'landWater2');
+    });
+    it(`${where}: with a context restore between, the land draws with the new programs`, () => {
+      const t = world(indoorSplit);
+      const mpa = { multiPassAlpha: true };
+      for (let i = 0; i < 4; i++) draw(t, 2, mpa, indoorSplit);
+      t.r.a.restoreContext();
+      t.r.a.finishPrograms();
+      check(draw(t, 2, mpa, indoorSplit), 'land'); // recompiling
+      for (let i = 0; i < 4; i++) draw(t, 2, mpa, indoorSplit);
+      check(draw(t, 2, mpa, indoorSplit), 'landWater2');
+    });
+  }
 });
 
 describe('the host: the sun glint, the night weight and the moons (level 2 only)', () => {

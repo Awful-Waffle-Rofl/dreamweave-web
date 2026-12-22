@@ -199,8 +199,8 @@ export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: rea
  * The depth-only twin of the `multiPassAlpha` clip draw: the standard table with the two CLIP pipelines (mesh and cell) set to write DEPTH ONLY, through the same alpha test (`u_pass` 1, the
  * same programs, so the same cut-out shape), colour off, depth write on, depth func LEQUAL. Retail's delayed clip entries write no depth (`SetSurface @ 0059c4d0`, see
  * `makeMultiPassAlphaPipelines`), but acgl2's post stages read the world's depth buffer where retail has no such stage: the god rays' sky mask (`post/godRays.ts`), the sun glare's occlusion
- * test, the soft-glow depth snapshot. By default `Acgl2.runWorldList` runs a span of the opaque list through THIS table first (the opaque rows draw in colour as always, the clip rows only write
- * depth), then draws the clip ranges again through the blended table (`makeMultiPassAlphaPipelines`, LEQUAL, depth write off). Two reasons for the order: the blend then shows only the nearest
+ * test, the soft-glow depth snapshot. By default `Acgl2.runWorldList` runs a span of the opaque list through THIS table first (the opaque rows draw in colour, the clip rows only write
+ * depth; the land slot is overwritten with the one in force before each such span, because `waterSwapIn` edits the other table and not this copy of the standard one), then draws the clip ranges again through the blended table (`makeMultiPassAlphaPipelines`, LEQUAL, depth write off). Two reasons for the order: the blend then shows only the nearest
  * surviving card of each pixel (sharp, with the alpha test's soft edge: a deliberate deviation from retail, which layers every card), and the world depth buffer keeps the canopy for the post
  * stages that read it where retail has none. LEQUAL, not LESS: the blended draw of the card that wrote a pixel's depth must pass against its own depth. With `mpaDepthFirst` off the same table
  * is drawn AFTER the blended pass (clip ranges only), as #871 did.
