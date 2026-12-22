@@ -16028,7 +16028,8 @@ async function main() {
           return;
         }
         const obj = serverObjectManager?.getObject(guid);
-        if (obj) selectTarget(obj);
+        // DreamWeave RynthLink: Auto Target must not spend an armed use after Rynth's mode change.
+        if (obj) rynthSelection.around(() => selectTarget(obj));
       },
       selectedId: () => selectedObjectId(),
       attackTarget: () => getAttackTarget(selectedObjectId(), {
@@ -16042,7 +16043,7 @@ async function main() {
         const inputs = selectNextInputs();
         if (!inputs) return;
         const guid = selectNextCompassItem(inputs.candidates, inputs.ctx);
-        if (guid) selectGuid(guid);
+        if (guid) rynthSelection.host(guid);
       },
       // GAP.client-busy-cursor-count — HandleCommenceAttackEvent / HandleAttackDoneEvent.
       incrementBusyCount: () => busyCount.increment(),
@@ -19395,7 +19396,8 @@ async function main() {
         schedule: (fn, ms) => { setTimeout(fn, ms); },
         canSwing: (guid) => { const o = serverObjectManager?.getObject(guid); return !!o && !serverObjectManager!.isDying(guid) && isObjectAttackable(o, serverObjectManager?.playerDescFlags ?? 0); },
         // The agent host's own busy rule (agentHost.busy below), so the stance switch's delayed swing waits as the loop does.
-        busy: () => busyCount.busy || inventoryRequests.pending !== null || teleportBusy.value,
+        // DreamWeave RynthLink: nor over an attack key the player holds (linked only; Auto Fight is unchanged).
+        busy: () => busyCount.busy || inventoryRequests.pending !== null || teleportBusy.value || !!rynthWorld?.attackKeyHeld(),
         // In the air (a jump, a walk's drop): ACE refuses the swing; the agent's loop sends it once landed.
         inAir: () => isPlayerAirborne,
       });
@@ -21910,6 +21912,7 @@ async function main() {
     }
   };
   gameUI.callbacks.onCombatAttackRelease = (height) => { rynthWorld?.playerAttacked(); attackRequest?.endAttackRequest(height); };
+  gameUI.callbacks.onCombatAttackReleasedOutside = () => { rynthWorld?.abandonHeldAttack(); };
   // gmUIElement_MiniGameIndicator: BeginGame → state 1 (lit, clickable),
   // EndGame → 0xd (dark, inert).
   gameUI.onMiniGameIndicatorChange = (enabled: boolean) => gameUI.setIndicatorActive('minigame', enabled);
@@ -22036,6 +22039,7 @@ async function main() {
     cameraController.releaseAllKeys();
     cameraController.stopHeldActions();
     cameraController.setMouseLook(false);
+    rynthWorld?.abandonHeldAttack(); // DreamWeave RynthLink: the attack key's release is lost with the others
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
   }, isShimDragEvent);

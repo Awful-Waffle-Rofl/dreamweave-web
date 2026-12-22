@@ -73,7 +73,7 @@ export interface RynthWorldDeps {
   /** Builds the agent host on the first call. */
   host(): RynthHostParts;
   /** The attack key's request controller; null before the world has one. */
-  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'attackRequestInProgress' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
+  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'abandonHeld' | 'attackRequestInProgress' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
   sendGameAction: ActionDeps['sendGameAction'];
   inventoryBusy: ActionDeps['inventoryBusy'];
   place: ActionDeps['place'];
@@ -128,6 +128,16 @@ export interface RynthWorld {
   swung(): void;
   /** The player attacked by hand: what is being swung is theirs now. */
   playerAttacked(): void;
+  /**
+   * While linked, an attack key the player holds: a swing of Rynth's would take over its charge, and letting go of
+   * the key would then count as a hand attack with nothing sent. The host's delayed swing waits for it.
+   */
+  attackKeyHeld(): boolean;
+  /**
+   * An attack key or button may have been let go unheard (focus lost, a release off the button): while linked the
+   * request is dropped, or it would answer every attack of Rynth's busy.
+   */
+  abandonHeldAttack(): void;
   worldEnded(): void;
   /** True exactly while a link is linked. */
   blocksAutoPlay(): boolean;
@@ -247,6 +257,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       const a = d.attackRequest();
       return !!a && a.buildInProgress && !a.currentBuildIsAutomatic;
     },
+    attackKeyHeld: () => !!d.attackRequest()?.attackRequestInProgress,
     // Rynth's cancel only: what the attack key has not sent, then the swing behind a stance switch.
     stopSwing: () => {
       dropSwing();
@@ -276,6 +287,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   const onLinked = (p: RynthLinkPort): void => {
     pose = newPose(p);
     wasLinked = true;
+    // A request stranded before now cannot be told from a held key: it goes, and a player who is holding presses again.
+    d.attackRequest()?.abandonHeld();
     // Stopped before anything is said: a chat fault must not leave both running.
     const auto = d.autoPlay();
     const running = !!auto && (auto.state.fight || auto.state.patrol);
@@ -325,6 +338,9 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
     swung() { if (linked()) rynthAttacked = true; },
     playerAttacked() { rynthAttacked = false; },
+    attackKeyHeld: () => !!linked() && !!d.attackRequest()?.attackRequestInProgress,
+
+    abandonHeldAttack() { if (linked()) d.attackRequest()?.abandonHeld(); },
 
     worldEnded() {
       release();

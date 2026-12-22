@@ -18,7 +18,9 @@ import { createRynthRuntime, type RynthRuntime } from '../../packages/renderer/s
 import { createRynthSelection } from '../../packages/renderer/src/dreamweave/rynthlink/selection.js';
 import { createRynthHub } from '../../packages/renderer/src/dreamweave/rynthlink/tap.js';
 import type { ChatSender } from '../../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
+import { bindHeldInputRelease } from '../../packages/renderer/src/input/HeldInputRelease.js';
 import type { PlacementResult } from '../../packages/renderer/src/inventory/ItemHolderPlacement.js';
+import { watchReleaseOutside } from '../../packages/renderer/src/ui/releaseOutside.js';
 import { CameraController } from '../../packages/renderer/src/scene/CameraController.js';
 import { FakeHost } from './agentFake.js';
 import { FakeRynth } from './fakeRynth.js';
@@ -70,6 +72,8 @@ export function rynthWorldRig() {
     gatherHangs: false,
     /** An armed "use item on..." (main.ts pendingUseWithTargetGuid), and the health target the client asked for. */
     armed: 0, healthQueried: 0,
+    /** Auto Target, the last attacker and the nearest compass item, as the attack controller reads them. */
+    autoTarget: false, lastAttacker: 0, compass: 0,
     /** The chat panel throws. */
     chatThrows: false,
   };
@@ -132,16 +136,20 @@ export function rynthWorldRig() {
     setPowerBarLevel: () => {},
     showError: (text) => { calls.push(['error', text]); },
     sendCancelAttack: () => { sendGameAction(0x01b7 as GameActionType, new Uint8Array(0)); },
-    autoTarget: () => false,
-    lastAttacker: () => 0,
+    autoTarget: () => state.autoTarget,
+    lastAttacker: () => state.lastAttacker,
     objectPresent: () => true,
-    selectObject: (g) => { state.selected = g; },
-    selectNextCompassItem: () => {},
+    // As main.ts: selectTarget for the last attacker, selectGuid for the nearest item.
+    selectObject: (g) => { if (g === 0) state.selected = 0; else selection.around(() => selectRaw(g)); },
+    selectNextCompassItem: () => { if (state.compass) selection.host(state.compass); },
   });
+  /** The client's mode change: main.ts runs onCombatModeSet on every one. */
+  const changeMode = (m: CombatMode): void => { stance = m; sendGameAction(0x0053 as GameActionType, words(m)); attack.onCombatModeSet(); };
   const hostAttack = createHostAttack({
     inAttackStance: () => stance === CombatMode.Melee,
     autoEnterPlan: () => ({ sendAttack: true, mode: CombatMode.Melee }),
-    changeCombatMode: (m) => { stance = m; sendGameAction(0x0053 as GameActionType, words(m)); },
+    changeCombatMode: (m) => changeMode(m),
+    busy: () => !!world?.attackKeyHeld(),
     swing: (guid, power, height: AttackHeightName) => {
       if (state.selected !== guid) { selection.host(guid); attack.onSelectionChanged(guid); }
       attack.setRequestedAttackHeight(height);
@@ -166,6 +174,7 @@ export function rynthWorldRig() {
     knownSpell: () => true, mode: () => CombatMode.Magic, selfGuid: () => ME, select: selection.host,
     selectedId: () => state.selected, prime: () => {}, press: (spell) => { calls.push(['cast', spell, state.selected]); sendGameAction(0x004a as GameActionType, words(state.selected, spell)); },
   });
+  host.setCombatMode = (m) => { changeMode(m === 'melee' ? CombatMode.Melee : CombatMode.NonCombat); };
   const agentHost: AgentHost = host;
 
   const camera = new CameraController();
@@ -222,6 +231,12 @@ export function rynthWorldRig() {
   world = builtWorld;
   camera.onMovementEvent = () => builtWorld.noteSource(camera.recentMovementEventSources.at(-1)!);
 
+  /** main.ts: the held input release (focus lost) and the attack button's release outside it. */
+  const focus = { window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) };
+  bindHeldInputRelease(focus, () => builtWorld.abandonHeldAttack());
+  const pointer = new EventTarget();
+  const button = { inside: false, contains: (): boolean => button.inside };
+
   const rynth = new FakeRynth();
   /** The server sends a message: the connection's own dispatch. */
   const arrive = (bytes: Uint8Array): void => (connection as unknown as { processMessage(b: Uint8Array): void }).processMessage(bytes);
@@ -240,12 +255,23 @@ export function rynthWorldRig() {
 
   const rig = {
     at, state, chat, logs, sent, healthAsked, calls, intervals, connection, hub, runtime, world: builtWorld, host, attack, hostAttack,
-    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction, selection,
+    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction, selection, focus,
     /** The attack key held down by the player, as main.ts wires it. */
     pressAttack(target: number): void {
       builtWorld.playerAttacked();
       if (state.selected !== target) { selectRaw(target); attack.onSelectionChanged(target); }
       attack.setRequestedAttackHeight('medium');
+    },
+    /** The HUD's attack button pressed; GameUI watches for a release outside it. */
+    pressAttackButton(target: number): void {
+      rig.pressAttack(target);
+      watchReleaseOutside(pointer, button, () => builtWorld.abandonHeldAttack());
+    },
+    /** The mouse button comes up, on the attack button (its click then releases) or off it. */
+    mouseUp(onButton: boolean): void {
+      button.inside = onButton;
+      pointer.dispatchEvent(Object.assign(new Event('mouseup'), { button: 0 }));
+      if (onButton) rig.releaseAttack();
     },
     releaseAttack(): void { builtWorld.playerAttacked(); attack.endAttackRequest('medium'); },
     autoStops: () => autoStops,

@@ -548,6 +548,17 @@ export class AttackRequestController {
     this.hidePowerBar();
   }
 
+  /**
+   * A request whose release will never come (the key or button was let go unheard) ends without swinging. The bar it
+   * was building goes too: left to run it would reach full power and swing. Unlike dropUnsent, a repeat the server is
+   * running is kept.
+   */
+  abandonHeld(): void {
+    if (!this.attackRequestInProgress) return;
+    this.attackRequestInProgress = false;
+    if (this.buildInProgress && !this.currentBuildIsAutomatic) this.hidePowerBar();
+  }
+
   /** ExecuteAttack @ 0056bb70. */
   private executeAttack(height: AttackHeightName, keepPending: boolean): void {
     this.buildInProgress = false;

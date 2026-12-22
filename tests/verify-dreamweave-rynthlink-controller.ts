@@ -767,3 +767,175 @@ describe('the next game session and the next world', () => {
     expect(r.logs.join('\n')).not.toContain('secret game text');
   });
 });
+
+describe('Auto Target after a mode change leaves the armed use alone while linked', () => {
+  const CHANGE_MODE = 0x0053;
+  const peaceAndArmed = (r: RynthWorldRig): void => {
+    r.setStance(CombatMode.NonCombat);
+    r.state.armed = KIT;
+    r.state.autoTarget = true;
+  };
+
+  it.each([
+    ['the nearest compass item', (r: RynthWorldRig) => { r.state.compass = BAT; }],
+    ['the last attacker', (r: RynthWorldRig) => { r.state.lastAttacker = BAT; }],
+  ])('Rynth goes to melee and Auto Target picks %s', (_what, pick) => {
+    const r = started();
+    peaceAndArmed(r);
+    pick(r);
+    expect(r.ask(CHANGE_MODE, words(CombatMode.Melee))).toEqual({ status: ACCEPTED, code: 0 });
+    expect(r.state.selected).toBe(BAT);
+    expect(r.state.armed).toBe(KIT);
+    expect(r.sent).not.toContain(USE_WITH_TARGET);
+  });
+
+  it.each([
+    ['the nearest compass item', (r: RynthWorldRig) => { r.state.compass = BAT; }],
+    ['the last attacker', (r: RynthWorldRig) => { r.state.lastAttacker = BAT; }],
+  ])('with no link Auto Target picking %s spends it, as before', (_what, pick) => {
+    const r = rynthWorldRig();
+    r.state.armed = KIT;
+    r.state.autoTarget = true;
+    pick(r);
+    r.attack.onCombatModeSet();
+    expect(r.state.armed).toBe(0);
+    expect(r.sent).toContain(USE_WITH_TARGET);
+  });
+});
+
+describe('a held attack key is the player\'s attack', () => {
+  const heldOnRat = (): RynthWorldRig => { const r = started(); r.pressAttack(RAT); return r; };
+
+  it('Rynth\'s attack is answered busy, and the player\'s swing and its repeat go on after the link drops', () => {
+    const r = heldOnRat();
+    expect(r.ask(MELEE, attackPayload(BAT))?.status).toBe(BUSY);
+    expect(r.state.selected).toBe(RAT);
+    expect(r.attack.attackRequestInProgress).toBe(true);
+    r.releaseAttack();
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(0);
+    expect(r.attack.repeatAttacking).toBe(true);
+  });
+
+  it('the same target Rynth already swung at is busy too, not accepted', () => {
+    const r = started();
+    expect(r.ask(MELEE, attackPayload(RAT))?.status).toBe(ACCEPTED);
+    r.run(3000);
+    r.pressAttack(RAT);
+    r.frame();
+    expect(r.ask(MELEE, attackPayload(RAT))?.status).toBe(BUSY);
+  });
+
+  it('a key pressed before the delayed swing from peace: the swing does not take the player\'s charge', () => {
+    const r = started();
+    r.setStance(CombatMode.NonCombat);
+    expect(r.ask(MELEE, attackPayload(BAT))?.status).toBe(ACCEPTED);
+    r.pressAttack(RAT);
+    r.run(1100);
+    expect(r.state.selected).toBe(RAT);
+    expect(r.attack.attackRequestInProgress).toBe(true);
+    r.releaseAttack();
+    r.run(3000);
+    // Held past the slider, the client sends the release twice (its own retail rule); all of it is the player's.
+    expect(new Set(swings(r))).toEqual(new Set([RAT]));
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(0);
+  });
+
+  it('with no link the delayed swing goes out as before (Auto Fight)', () => {
+    const r = rynthWorldRig();
+    r.setStance(CombatMode.NonCombat);
+    r.hostAttack.attack(BAT, 0.8, 'medium');
+    r.pressAttack(RAT);
+    r.run(1100);
+    expect(r.state.selected).toBe(BAT);
+    expect(r.attack.attackRequestInProgress).toBe(false);
+  });
+});
+
+describe('an attack request left with no key held is dropped while linked', () => {
+  /** The player holds an attack on the rat, and the release never comes. */
+  const stranded: Array<[string, (r: RynthWorldRig) => void]> = [
+    ['the window loses focus with the key held', (r) => { r.pressAttack(RAT); r.run(100); r.focus.window.dispatchEvent(new Event('blur')); }],
+    ['the page is hidden with the key held', (r) => {
+      r.pressAttack(RAT); r.run(100);
+      r.focus.document.visibilityState = 'hidden';
+      r.focus.document.dispatchEvent(new Event('visibilitychange'));
+    }],
+    ['the attack button is let go off the button', (r) => { r.pressAttackButton(RAT); r.run(100); r.mouseUp(false); }],
+  ];
+
+  it.each(stranded)('%s: the abandoned charge never swings, and Rynth\'s attack then swings once', (_how, strand) => {
+    const r = started();
+    strand(r);
+    expect(r.attack.attackRequestInProgress).toBe(false);
+    r.run(3000);
+    expect(swings(r)).toEqual([]);
+    expect(r.ask(MELEE, attackPayload(BAT))).toEqual({ status: ACCEPTED, code: 0 });
+    r.run(3000);
+    expect(swings(r)).toEqual([BAT]);
+  });
+
+  it.each(stranded)('%s with no link: nothing is abandoned', (_how, strand) => {
+    const r = rynthWorldRig();
+    strand(r);
+    expect(r.attack.attackRequestInProgress).toBe(true);
+  });
+
+  it('the button let go on the button swings, as before', () => {
+    const r = started();
+    r.pressAttackButton(RAT);
+    r.run(100);
+    r.mouseUp(true);
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+  });
+
+  it('a key held and let go with the window in focus swings, as before', () => {
+    const r = started();
+    r.pressAttack(RAT);
+    r.run(100);
+    r.releaseAttack();
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+  });
+
+  it.each([
+    ['the link is accepted', (r: RynthWorldRig) => { r.runtime.bindWorld(r.world); r.login(); r.open(); r.rynth.ack(); }],
+    ['the world is bound to a link already accepted', (r: RynthWorldRig) => { r.login(); r.open(); r.rynth.ack(); r.runtime.bindWorld(r.world); }],
+  ])('a request stranded before %s is dropped then', (_when, link) => {
+    const r = rynthWorldRig();
+    r.pressAttack(RAT);
+    link(r);
+    expect(r.attack.attackRequestInProgress).toBe(false);
+    r.run(3000);
+    expect(swings(r)).toEqual([]);
+  });
+
+  it('abandonHeld leaves a bar that builds by itself', () => {
+    const r = started();
+    r.pressAttack(RAT);
+    r.attack.currentBuildIsAutomatic = true; // no client path reaches this with a request held: the method's own rule
+    r.attack.abandonHeld();
+    expect(r.attack.attackRequestInProgress).toBe(false);
+    expect(r.attack.buildInProgress).toBe(true);
+  });
+
+  it('a repeat the server is running is kept', () => {
+    const r = started();
+    r.pressAttack(RAT);
+    r.releaseAttack();
+    r.run(3000);
+    r.attack.handleAttackDone(0); // the server repeats: the next bar builds by itself
+    r.run(100);
+    r.focus.window.dispatchEvent(new Event('blur'));
+    expect(r.attack.buildInProgress).toBe(true);
+    expect(r.attack.repeatAttacking).toBe(true);
+    r.pressAttack(RAT);
+    r.focus.window.dispatchEvent(new Event('blur'));
+    expect(r.attack.repeatAttacking).toBe(true);
+    expect(count(r, CANCEL)).toBe(0);
+  });
+});
