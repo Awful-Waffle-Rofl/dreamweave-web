@@ -14,11 +14,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getClientRunRate } from '@ac/shared';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
-import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
-import { TravelController } from '../packages/renderer/src/dreamweave/autoplay/travelController.ts';
-import { NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.ts';
 import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
-import { NavStore } from './_harness/navMessageStore.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 
 /** guid, cell, x, y, z, quat w x y z, Setup, PhysicsState. */
