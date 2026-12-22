@@ -419,7 +419,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
    * Rynth started and linked: READY, then this run's monster rules and route (the script wipes its suite folder at
    * every start), then out to character select and in again, then the lock-down before anything else is typed.
    */
-  const startAndLink = async (): Promise<{ ok: boolean; reason: string; seconds: number; openAtSelect: number; asked: number; confirmed: number }> => {
+  const startAndLink = async (): Promise<{ ok: boolean; reason: string; seconds: number; openAtSelect: number; asked: number; confirmed: number; itemsListed: boolean; manaTappingOff: boolean }> => {
     await goTo(page, FIELD);
     const who = await ev<string>(page, 'String(window.__ac.playerState.name)');
     const z = await ev<number>(page, 'window.__ac.movementSync?.lastSentFrame?.z ?? 126');
