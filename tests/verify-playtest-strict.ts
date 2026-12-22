@@ -88,6 +88,45 @@ describe('StrictGate', () => {
     expect(c.recentChat(1)).toEqual(['x']);
   });
 
+  it('grantDrop opens `give` and nothing else in the play phase, records it, and closes again however the callback ends', async () => {
+    const { sent, inner } = spy();
+    const g = new StrictGate();
+    const c = g.wrap(inner);
+    g.beginPlay();
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed before
+    await g.grantDrop(5, async () => {
+      await c.call('give', [5]);
+      for (const [v, a] of [['spawn', [5]], ['kill', [5]], ['regen', ['item', 5]], ['stamp', ['set', 'A', 1]], ['reset', ['inv']], ['track', ['G']], ['goto', ['npc', 1]]] as const) await expect(c.call(v, a), v).rejects.toBeInstanceOf(StrictViolation);
+    });
+    expect(sent).toEqual(['give 5']);
+    expect(g.granted).toEqual(['give 5']);
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed after
+    await expect(g.grantDrop(5, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    await expect(c.call('give', [5])).rejects.toMatchObject({ reason: 'skip:give' }); // closed after a throw too
+    expect(sent).toEqual(['give 5']);
+  });
+
+  it('a grant window admits exactly one `give <wcid>` of ITS wcid: another wcid, a count, a second give and a string-spelled other wcid are refused', async () => {
+    const { sent, inner } = spy();
+    const g = new StrictGate();
+    const c = g.wrap(inner);
+    g.beginPlay();
+    await g.grantDrop(5, async () => {
+      await expect(c.call('give', [6]), 'another wcid').rejects.toMatchObject({ reason: 'skip:give' });
+      await expect(c.call('give', [5, 2]), 'a count').rejects.toMatchObject({ reason: 'skip:give' });
+      await expect(c.call('give', ['55']), 'a longer wcid').rejects.toMatchObject({ reason: 'skip:give' });
+      await expect(c.call('give', []), 'no wcid').rejects.toMatchObject({ reason: 'skip:give' });
+      await c.call('give', ['5']); // the wcid, spelled as the executor sends it
+      await expect(c.call('give', [5]), 'a second give of the same wcid').rejects.toMatchObject({ reason: 'skip:give' });
+      await expect(c.call('give', [6]), 'another wcid after the first').rejects.toMatchObject({ reason: 'skip:give' });
+    });
+    expect(sent).toEqual(['give 5']);
+    expect(g.granted).toEqual(['give 5']);
+    // A new window opens a new single give.
+    await g.grantDrop(6, async () => { await c.call('give', [6]); });
+    expect(sent).toEqual(['give 5', 'give 6']);
+  });
+
   it('an unclassified verb is refused in both phases', async () => {
     const { inner } = spy();
     const g = new StrictGate();

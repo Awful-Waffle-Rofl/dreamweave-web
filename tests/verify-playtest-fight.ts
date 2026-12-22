@@ -11,6 +11,7 @@ import {
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { SenderUnavailable, ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
 import { sceneOf } from '../tools/playtest/session.ts';
+import { buildReport, renderSummary } from '../tools/playtest/report.ts';
 
 const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv: Record<string, string> = {}): ShardResult => ({ seq: 'g1', verb, status, reason, kv, lines: [] });
 
@@ -29,13 +30,20 @@ class World {
   reloads: string[] = [];
   onReload: (() => void) | null = null;
   reloadReply: ShardResult = res('reload', 'OK');
+  /** How `give` answers: it puts the item in the pack (`ok`), is refused (`err`), or says OK and gives nothing (`noop`). */
+  giveMode: 'ok' | 'err' | 'noop' = 'ok';
   call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
     this.sent.push([verb, ...args].join(' '));
     const a = args.map(String);
     switch (verb) {
       case 'reset': this.done.clear(); return res('reset', 'OK');
       case 'track': case 'goto': case 'navto': return res(verb, 'OK');
-      case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
+      case 'give':
+        if (this.giveMode === 'err') return res('give', 'ERR', 'noweenie');
+        if (this.giveMode === 'noop') return res('give', 'OK');
+        this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1));
+        if (a[0] === String(ITEM)) this.done.add('s0'); // the step's hasItem leaf is true once the item is in the pack
+        return res('give', 'OK');
       case 'reload': this.reloads.push(a.join(' ')); this.onReload?.(); return this.reloadReply;
       case 'snapshot': return res('snapshot', 'OK', null, { stamps: '' });
       case 'assert':
@@ -116,7 +124,7 @@ class Agent {
     if (!this.running) { this.running = true; this.startedAt = this.w.now; }
     return { ok: true, targetDied: this.died(), ...(this.blows ? { blows: this.blows(this.w.now) } : {}) };
   };
-  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
+  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; unnamed?: number; notTried?: string[] }> => {
     this.calls.push(`loot ${container} ${match}`);
     this.loots.push({ container, match });
     if (this.lootThrows) throw new Error('loot exploded');
@@ -1207,6 +1215,185 @@ describe('a kill target dead at its spawn: the landblock is reloaded before any 
     const { w, rec } = await run(true);
     expect(w.reloads).toHaveLength(1);
     expect(notes(rec)).not.toMatch(/skip:/);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ granted drops (owner ruling 2026-12-22)
+
+describe('a probabilistic creature drop is granted after a looted corpse without the item', () => {
+  const G = 0x80001;
+  const grantLoot = (cap = 12, chance = 0.2): Action => ({ kind: 'fightLoot', creature: GOLEM, item: ITEM, cap, chance });
+  const gives = (w: World): string[] => afterSetup(w).filter((l) => l.startsWith('give '));
+  const NOTE = `${TOKEN_NAME} (${ITEM}) granted by the test after 1 kill(s): drop chance 20% from ${GOLEM_NAME}`;
+
+  it('the first looted kill without the item: the shard gives it, the step passes, and the note and the guide record name the grant', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G }, { at: 12_000, guid: 2 }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', classification: null, failure: null });
+    expect(agent.loots.map((l) => l.container)).toEqual([G]); // one kill, one looted corpse: the second kill is never waited for
+    expect(gives(w)).toEqual([`give ${ITEM}`]);
+    expect(w.inv.get(String(ITEM))).toBe(1);
+    expect(rec.steps[0].actions.join('\n')).toContain(NOTE);
+    expect(rec.granted).toEqual([{ step: 's0', item: { wcid: ITEM, name: TOKEN_NAME }, creature: { wcid: GOLEM, name: GOLEM_NAME }, chance: 0.2, kills: 1 }]);
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('report.json carries the granted list and summary.md says a drop was granted, so the pass is not read as a natural drop', async () => {
+    const { agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    const report = buildReport({ runId: 'r', label: 'l', startedAt: 't', guidesSha: 'a'.repeat(16), playbookSha: 'a'.repeat(16), clientSha: 'c', character: 'Ch', strict: true }, [rec], null, []);
+    expect(JSON.parse(JSON.stringify(report)).guides[0].granted).toEqual(rec.granted);
+    const text = renderSummary(report).join('\n');
+    expect(text).toContain(`creature drops granted by the test`);
+    expect(text).toContain(`G: ${TOKEN_NAME} (${ITEM}) at s0 from ${GOLEM_NAME} (${GOLEM}), chance 20%, after 1 kill(s)`);
+    expect(text).toContain('(test granted 1 drop)');
+    expect(text).toMatch(/\| G \| A \| full \| pass \(test granted 1 drop\) \|/); // still a pass: the exit code does not change
+  });
+
+  it('the item dropping naturally on kill 1 wins: no give, no grant record', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G, drops: true }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'pass', failure: null });
+    expect(gives(w)).toEqual([]);
+    expect(rec.granted).toBeUndefined();
+    expect(rec.steps[0].actions.join('\n')).toMatch(/item held after 1 kill\(s\)/);
+    expect(rec.steps[0].actions.join('\n')).not.toMatch(/granted by the test/);
+  });
+
+  it('a guaranteed drop (no chance on the action) that does not drop is still strict:notdropped, and nothing is given', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 1 }, { at: 12_000, guid: 2 }, { at: 20_000, guid: 3 }];
+    const rec = await runPlan(planOf([fightLoot(2)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^notdropped: 2 kill\(s\) of Sparring Golem \(cap 2\)/);
+    expect(gives(w)).toEqual([]);
+    expect(rec.granted).toBeUndefined();
+  });
+
+  it('a failed grant (the shard refuses the give) is runner:grant-failed, not strict:notdropped, and nothing is recorded as granted', async () => {
+    const { w, agent, ports } = rig();
+    w.giveMode = 'err';
+    agent.kills = [{ at: 4000, guid: G }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^grant-failed: give 12709 for Academy Token after 1 kill\(s\) of Sparring Golem: /);
+    expect(rec.failure?.reason).toContain('noweenie');
+    expect(rec.granted).toBeUndefined();
+    expect(lastAutoplay(agent)).toEqual({ attack: false, nav: false });
+  });
+
+  it('a give the shard answers OK but that leaves the item unheld is also runner:grant-failed', async () => {
+    const { w, agent, ports } = rig();
+    w.giveMode = 'noop';
+    agent.kills = [{ at: 4000, guid: G }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^grant-failed: give 12709 .* still not held after 1 kill\(s\)/);
+    expect(rec.granted).toBeUndefined();
+  });
+
+  it('no grant happens before a kill: nothing engaged is nodropper with no give', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^nodropper: /);
+    expect(gives(w)).toEqual([]);
+    expect(rec.granted).toBeUndefined();
+  });
+
+  it('a corpse that was already there is not this fight\'s kill: no loot of it and no grant', async () => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    agent.oldCorpses = [{ guid: 0x77, name: corpseName(GOLEM_NAME) }];
+    const rec = await runPlan(planOf([grantLoot()]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^nodropper: /);
+    expect(agent.loots).toEqual([]);
+    expect(gives(w)).toEqual([]);
+  });
+
+  it('a loot read that was not clean (a name left unresolved, or an item left untried) may have missed the item: no grant, the cap ends as strict:notdropped as before', async () => {
+    for (const reply of [{ unnamed: 1 }, { notTried: ['Academy Token'] }]) {
+      const { w, agent, ports } = rig();
+      agent.kills = [{ at: 4000, guid: 0x10 }];
+      agent.loot = async (c, m) => (agent.loots.push({ container: c, match: m }), { ok: true, taken: [], ...reply });
+      const rec = await runPlan(planOf([grantLoot(1)]), ports, OPTS);
+      expect(rec, JSON.stringify(reply)).toMatchObject({ result: 'fail', classification: 'strict' });
+      expect(rec.failure?.reason).toMatch(/^notdropped: 1 kill\(s\)/);
+      expect(gives(w), JSON.stringify(reply)).toEqual([]);
+      expect(rec.granted).toBeUndefined();
+    }
+    // Control: the same stub with a clean read (unnamed 0, nothing untried) is granted.
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x10 }];
+    agent.loot = async (c, m) => (agent.loots.push({ container: c, match: m }), { ok: true, taken: [], unnamed: 0, notTried: [] });
+    const rec = await runPlan(planOf([grantLoot(1)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(gives(w)).toEqual([`give ${ITEM}`]);
+  });
+
+  it('the [run] result line marks a granted pass, and a natural pass is unmarked', async () => {
+    const lines: string[] = [];
+    const a = rig();
+    a.ports.log = (l) => { lines.push(l); };
+    a.agent.kills = [{ at: 4000, guid: G }];
+    await runPlan(planOf([grantLoot()]), a.ports, OPTS);
+    expect(lines).toContain('[run] G PASS (test granted 1 drop)');
+    lines.length = 0;
+    const b = rig();
+    b.ports.log = (l) => { lines.push(l); };
+    b.agent.kills = [{ at: 4000, guid: G, drops: true }];
+    await runPlan(planOf([grantLoot()]), b.ports, OPTS);
+    expect(lines).toContain('[run] G PASS');
+  });
+
+  it('the STRICT banner says the test gave drops when it did, and keeps its old claim when it did not', async () => {
+    const hdr = { runId: 'r', label: 'l', startedAt: 't', guidesSha: 'a'.repeat(16), playbookSha: 'a'.repeat(16), clientSha: 'c', character: 'Ch', strict: true };
+    const a = rig();
+    a.agent.kills = [{ at: 4000, guid: G }];
+    const granted = await runPlan(planOf([grantLoot()]), a.ports, OPTS);
+    const withGrant = renderSummary(buildReport(hdr, [granted], null, [])).join('\n');
+    expect(withGrant).toMatch(/STRICT RUN\*\*: .* EXCEPT 1 probabilistic creature drop the test gave after a looted corpse without the item/);
+    expect(withGrant).not.toContain('a pass here means the guide was played for real');
+    const b = rig();
+    b.agent.kills = [{ at: 4000, guid: G, drops: true }];
+    const natural = await runPlan(planOf([grantLoot()]), b.ports, OPTS);
+    const plain = renderSummary(buildReport(hdr, [natural], null, [])).join('\n');
+    expect(plain).toContain('a pass here means the guide was played for real.');
+    expect(plain).not.toContain('EXCEPT');
+  });
+
+  it('a corpse that could not be opened may have held the item: no grant, the cap ends as runner:loot-failed', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x10 }];
+    agent.loot = async (c, m) => (agent.loots.push({ container: c, match: m }), { ok: false, message: 'too far' });
+    const rec = await runPlan(planOf([grantLoot(1)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'runner' });
+    expect(rec.failure?.reason).toMatch(/^loot-failed: /);
+    expect(gives(w)).toEqual([]);
+    expect(rec.granted).toBeUndefined();
+  });
+
+  it('the corpse an earlier fight step made is looted first, and an empty one grants after "1 kill"', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G }];
+    const rec = await runPlan(planOf([fight(1), grantLoot()]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', failure: null });
+    expect(agent.loots.map((l) => l.container)).toEqual([G]);
+    expect(gives(w)).toEqual([`give ${ITEM}`]);
+    expect(rec.granted).toEqual([{ step: 's0', item: { wcid: ITEM, name: TOKEN_NAME }, creature: { wcid: GOLEM, name: GOLEM_NAME }, chance: 0.2, kills: 1 }]);
+  });
+
+  it('the gate stays shut for everything else: the grant opens `give` only inside its own window, and the very next give is refused', async () => {
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: G }];
+    const rec = await runPlan(planOf([grantLoot(), shard(`give ${ITEM}`)]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^skip:give: /);
+    expect(gives(w)).toEqual([`give ${ITEM}`]); // the grant's; the planned one never reached the shard
   });
 });
 

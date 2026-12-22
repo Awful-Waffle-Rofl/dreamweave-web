@@ -117,6 +117,18 @@ export interface FailureInfo {
   dumpDir: string | null;
 }
 
+/** A creature drop the test GRANTED through the shard (executor runFight): the kill and the loot were played, the dice were not. Only a probabilistic drop is ever granted. */
+export interface GrantedDrop {
+  /** The plan step the fight belongs to. */
+  step: string;
+  item: { wcid: number; name: string };
+  creature: { wcid: number; name: string };
+  /** The creature's drop chance for the item, 0 < chance < 1. */
+  chance: number;
+  /** Kills this fight had made when the item was given (the corpse of the last one was looted without it). */
+  kills: number;
+}
+
 export interface GuideRecord {
   id: string;
   /** 1-based round, present only when the run repeats the selection (`--repeat N` with N > 1). */
@@ -140,6 +152,8 @@ export interface GuideRecord {
   fallbackSteps?: string[];
   /** Items the plan's setup gave (from `Plan.setupItems`, strict plans); present only when there were some, so a pass with setup-given items is visible. */
   setupItems?: SetupItem[];
+  /** Probabilistic creature drops the test granted after a looted corpse without the item (owner ruling 2026-12-22); present only when there were some, so a pass with a grant is not read as a natural drop. */
+  granted?: GrantedDrop[];
   /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
   session?: number;
 }
@@ -299,6 +313,24 @@ function setupItemLines(guides: readonly GuideRecord[]): string[] {
   return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name ?? i.wcid} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
 }
 
+/** The STRICT banner. When a guide had a grant it says so: the claim "no give was allowed after setup" is then false for those guides, and a pass there did not earn the item by the drop roll. */
+function strictBanner(guides: readonly GuideRecord[]): string {
+  const n = guides.reduce((k, g) => k + (g.granted?.length ?? 0), 0);
+  const base = '**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran';
+  if (n === 0) return `${base}; a pass here means the guide was played for real.`;
+  return `${base}, EXCEPT ${n} probabilistic creature drop${n === 1 ? '' : 's'} the test gave after a looted corpse without the item (listed below): the kill and the loot were played, the drop roll was not.`;
+}
+
+/** The header's list of drops the test granted, per guide; nothing when no guide had one. */
+function grantedLines(guides: readonly GuideRecord[]): string[] {
+  const rows = guides.filter((g) => g.granted !== undefined && g.granted.length > 0);
+  if (rows.length === 0) return [];
+  return ['- creature drops granted by the test after a looted corpse without them (a pass here did not earn the item by the drop roll): ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.granted!.map((d) => `${d.item.name} (${d.item.wcid}) at ${d.step} from ${d.creature.name} (${d.creature.wcid}), chance ${pct(d.chance)}%, after ${d.kills} kill(s)`).join(', ')}`).join('; '), ''];
+}
+
+/** A drop chance as a percentage without float noise: 0.2 -> 20, 0.075 -> 7.5. */
+export const pct = (chance: number): string => String(Math.round(chance * 10000) / 100);
+
 /** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
 export function renderSummary(r: Report): string[] {
   return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
@@ -310,8 +342,9 @@ function renderSummaryRaw(r: Report): string[] {
     `# Playtest run ${r.runId}`,
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
-    ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
+    ...(r.strict ? [strictBanner(r.guides), ''] : []),
     ...(r.strict ? setupItemLines(r.guides) : []),
+    ...(r.strict ? grantedLines(r.guides) : []),
     `- character: ${r.character}${r.characterLevel !== undefined ? ` (level ${r.characterLevel})` : ''}`,
     ...(r.sessions ? [`- sessions: ${r.sessions.length} (${r.sessions.map((s) => `${s.session}: ${s.character ?? '?'}${s.level != null ? ` L${s.level}` : ''}`).join(', ')})`] : []),
     `- client: ${r.clientSha}`,
@@ -338,7 +371,7 @@ function renderSummaryRaw(r: Report): string[] {
   for (const g of r.guides) {
     const f = g.failure ?? g.firstFailure;
     const detail = f ? `${f.step}: ${f.reason}${g.flaky ? ' (first try)' : ''}` : '';
-    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''}${g.setupItems && g.setupItems.length > 0 ? ` (setup gave ${g.setupItems.length} item${g.setupItems.length === 1 ? '' : 's'})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
+    out.push(`| ${cell(recordKey(g.id, g.repeat))} |${bySession ? ` ${g.session ?? '-'} |` : ''} ${g.tier} | ${g.mode} | ${g.result}${g.flaky ? ' (flaky)' : ''}${g.latchedBy ? ` (latched by ${g.latchedBy})` : ''}${g.setupItems && g.setupItems.length > 0 ? ` (setup gave ${g.setupItems.length} item${g.setupItems.length === 1 ? '' : 's'})` : ''}${g.granted && g.granted.length > 0 ? ` (test granted ${g.granted.length} drop${g.granted.length === 1 ? '' : 's'})` : ''} | ${g.classification ?? '-'} | ${g.attempt} | ${sec(g.ms)} | ${cell(detail.slice(0, 200))} |`);
   }
   const gaps = r.guides.filter((g) => g.failure !== null && g.result === 'data-gap');
   if (gaps.length > 0) {

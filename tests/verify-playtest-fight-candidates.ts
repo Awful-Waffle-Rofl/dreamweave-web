@@ -48,7 +48,7 @@ describe('planner: an item with several corpse droppers', () => {
     expect(fightPart(plan)).toEqual([
       { kind: 'shard', verb: `navto npc ${MOSSWART},${THRUNGUS}` },
       { kind: 'agent', op: 'travel', timeoutMs: 600000 },
-      { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 12, candidates: [{ creature: MOSSWART, cap: 3 }, { creature: THRUNGUS, cap: 12 }] },
+      { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 12, candidates: [{ creature: MOSSWART, cap: 3 }, { creature: THRUNGUS, cap: 12, chance: 0.3 }] },
     ]);
     expect(bellows(plan).mode).toBe('real');
     expect(plan.setupItems ?? []).toEqual([{ wcid: 5084, name: 'Calling Stone', step: 'greet' }]); // 12710 is no longer setup-given: it has a source
@@ -77,7 +77,7 @@ describe('planner: an item with several corpse droppers', () => {
   it('the one-source form carries no candidates key at all (existing golden plans hold)', () => {
     const p = planGuide(academy([create(THRUNGUS, 9, 0.3)]), 'TrainingAcademy', KIT);
     const fl = bellows(p).actions.find((a) => a.kind === 'fightLoot')!;
-    expect(fl).toEqual({ kind: 'fightLoot', creature: THRUNGUS, item: BELLOWS, cap: 12 });
+    expect(fl).toEqual({ kind: 'fightLoot', creature: THRUNGUS, item: BELLOWS, cap: 12, chance: 0.3 }); // the 30% row is probabilistic: it carries its chance
     expect('candidates' in fl).toBe(false);
     expect(bellows(p).actions[0]).toEqual({ kind: 'shard', verb: `navto npc ${THRUNGUS}` });
   });
@@ -118,7 +118,10 @@ class World {
       case 'reset': this.done.clear(); return res('reset', 'OK');
       case 'track': case 'goto': return res(verb, 'OK');
       case 'navto': return res('navto', 'OK', null, this.navtoKv);
-      case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
+      case 'give':
+        this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1));
+        if (a[0] === String(BELLOWS)) this.done.add('s0'); // the step's hasItem leaf is true once the item is in the pack
+        return res('give', 'OK');
       case 'snapshot': return res('snapshot', 'OK', null, { stamps: '' });
       case 'assert':
         if (a[0] === 'step') return res('assert-step', this.done.has(a[2]) === (a[3] === 'done') ? 'PASS' : 'FAIL');
@@ -282,5 +285,45 @@ describe('executor: fightLoot with candidates', () => {
     const rec = await runPlan(planOf([shard(`navto npc ${THRUNGUS}`), TRAVEL, { kind: 'fightLoot', creature: THRUNGUS, item: BELLOWS, cap: 3 }]), ports, OPTS);
     expect(rec).toMatchObject({ result: 'pass', failure: null });
     expect(agent.autoplays[0].questTarget).toEqual([THRUNGUS]);
+  });
+});
+
+describe('executor: a grant uses the PICKED candidate\'s own chance', () => {
+  // THRUNGUS is a 30% drop, MOSSWART a sure one (the planner gives a candidate a chance only for a probabilistic row).
+  const ROLLED: Action = { kind: 'fightLoot', creature: MOSSWART, item: BELLOWS, cap: 12, candidates: [{ creature: MOSSWART, cap: 3 }, { creature: THRUNGUS, cap: 12, chance: 0.3 }] };
+  const gives = (w: World): string[] => w.sent.slice(w.sent.indexOf('goto step G s0') + 1).filter((l) => l.startsWith('give '));
+  const planRolled = (): Plan => planOf([shard(`navto npc ${MOSSWART},${THRUNGUS}`), TRAVEL, ROLLED]);
+
+  it('the navto picked the 30% creature: its first looted kill without the item is granted, and the report names that creature and chance', async () => {
+    const { w, agent, ports } = rig();
+    w.navtoKv = { wcid: String(THRUNGUS) };
+    agent.fighting = THRUNGUS;
+    agent.kills = [{ at: 4000, guid: 1 }];
+    const rec = await runPlan(planRolled(), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', failure: null });
+    expect(gives(w)).toEqual([`give ${BELLOWS}`]);
+    expect(rec.granted).toEqual([{ step: 's0', item: { wcid: BELLOWS, name: 'Bellows' }, creature: { wcid: THRUNGUS, name: 'Thieving Thrungus' }, chance: 0.3, kills: 1 }]);
+    expect(rec.steps[0].actions.join('\n')).toContain('Bellows (12710) granted by the test after 1 kill(s): drop chance 30% from Thieving Thrungus');
+  });
+
+  it('the navto picked the creature with no chance (a sure drop): nothing is granted, and it ends strict:notdropped at ITS cap', async () => {
+    const { w, agent, ports } = rig();
+    w.navtoKv = { wcid: String(MOSSWART) };
+    agent.fighting = MOSSWART;
+    agent.kills = [{ at: 4000, guid: 1 }, { at: 12_000, guid: 2 }, { at: 20_000, guid: 3 }];
+    const rec = await runPlan(planRolled(), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^notdropped: 3 kill\(s\) of Thieving Mosswart \(cap 3\)/);
+    expect(gives(w)).toEqual([]);
+    expect(rec.granted).toBeUndefined();
+  });
+
+  it('a navto reply naming a creature the plan does not list grants nothing (the step fails before any fight)', async () => {
+    const { w, agent, ports } = rig();
+    w.navtoKv = { wcid: '555' };
+    agent.kills = [{ at: 4000, guid: 1 }];
+    const rec = await runPlan(planRolled(), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^navto-wcid-unlisted/);
+    expect(gives(w)).toEqual([]);
   });
 });
