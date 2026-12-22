@@ -8,12 +8,14 @@
  */
 import { BinaryWriter, ClientConnection, GameMessageGroup, GameMessageOpcode, serializeDirectMessage, serializeGameAction, type GameActionType } from '@ac/network';
 import { CombatMode } from '@ac/shared';
+import { agentHostCast } from '../../packages/renderer/src/agent/agentHostCast.js';
 import { createHostAttack } from '../../packages/renderer/src/agent/hostAttack.js';
 import type { AgentHost } from '../../packages/renderer/src/agent/AgentApi.js';
 import { AttackRequestController, type AttackHeightName } from '../../packages/renderer/src/controllers/AttackRequest.js';
 import { AutoPlayController, type AutoPlayDeps } from '../../packages/renderer/src/dreamweave/autoplay/controller.js';
 import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from '../../packages/renderer/src/dreamweave/rynthlink/controller.js';
 import { createRynthRuntime, type RynthRuntime } from '../../packages/renderer/src/dreamweave/rynthlink/runtime.js';
+import { createRynthSelection } from '../../packages/renderer/src/dreamweave/rynthlink/selection.js';
 import { createRynthHub } from '../../packages/renderer/src/dreamweave/rynthlink/tap.js';
 import type { ChatSender } from '../../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
 import type { PlacementResult } from '../../packages/renderer/src/inventory/ItemHolderPlacement.js';
@@ -66,17 +68,27 @@ export function rynthWorldRig() {
     vendorOpen: false, hostBuilds: 0, poseX: 10,
     /** A Fight's loadout gather never answers; otherwise it fails at once, which a Nav-only run passes over. */
     gatherHangs: false,
+    /** An armed "use item on..." (main.ts pendingUseWithTargetGuid), and the health target the client asked for. */
+    armed: 0, healthQueried: 0,
+    /** The chat panel throws. */
+    chatThrows: false,
   };
   const chat: ChatLine[] = [];
   const logs: string[] = [];
   /** Game action types that reached the wire, in order. */
   const sent: number[] = [];
+  /** The creature of each QueryHealth that reached the wire. */
+  const healthAsked: number[] = [];
   const calls: unknown[][] = [];
   const timers: Array<{ at: number; fn: () => void }> = [];
   const intervals = new Set<() => void>();
 
   const connection = new ClientConnection('ws://fake');
-  connection.sendMessage = (bytes: Uint8Array) => { sent.push(new DataView(bytes.buffer, bytes.byteOffset).getUint32(8, true)); };
+  connection.sendMessage = (bytes: Uint8Array) => {
+    const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    sent.push(v.getUint32(8, true));
+    if (v.getUint32(8, true) === 0x01bf) healthAsked.push(v.getUint32(12, true));
+  };
   const hub = createRynthHub({ now: () => at.t, log: (l) => logs.push(l) });
   const runtime: RynthRuntime = createRynthRuntime({
     tap: hub.tap,
@@ -98,6 +110,15 @@ export function rynthWorldRig() {
 
   let stance = CombatMode.Melee;
   let slider = 1;
+  let world: RynthWorld | null = null;
+  /** main.ts selectGuid: the selection spends an armed use first (consumePendingUseWithTarget). */
+  const selectRaw = (g: number): void => {
+    if (state.armed) { sendGameAction(0x0035 as GameActionType, words(state.armed, g)); state.armed = 0; }
+    state.selected = g;
+  };
+  const selection = createRynthSelection({
+    armed: () => state.armed, setArmed: (g) => { state.armed = g; }, select: selectRaw, linked: () => !!world?.blocksAutoPlay(),
+  });
   const attack = new AttackRequestController({
     now: () => at.t / 1000,
     getTarget: () => state.selected,
@@ -122,10 +143,11 @@ export function rynthWorldRig() {
     autoEnterPlan: () => ({ sendAttack: true, mode: CombatMode.Melee }),
     changeCombatMode: (m) => { stance = m; sendGameAction(0x0053 as GameActionType, words(m)); },
     swing: (guid, power, height: AttackHeightName) => {
-      if (state.selected !== guid) { state.selected = guid; attack.onSelectionChanged(guid); }
+      if (state.selected !== guid) { selection.host(guid); attack.onSelectionChanged(guid); }
       attack.setRequestedAttackHeight(height);
       attack.startAttackRequest();
       attack.endAttackRequest(height, power);
+      world?.swung();
     },
     setSliderPower: (p) => { slider = p; },
     requestPending: () => attack.attackChainPending(),
@@ -140,6 +162,10 @@ export function rynthWorldRig() {
   const jumpState: AgentHost['jumpState'] = (now) => { calls.push(['jumpState', now]); return { charging, standing: false, power: 0, airborne: false, body: { x: 0, y: 0, z: 0 }, launch: null, touchdown: null, chargeEnd: null }; };
   const cancelJumpCharge = (): void => { calls.push(['cancelJumpCharge']); charging = false; };
   Object.defineProperties(host, { jumpState: { value: jumpState }, cancelJumpCharge: { value: cancelJumpCharge } });
+  host.cast = agentHostCast({
+    knownSpell: () => true, mode: () => CombatMode.Magic, selfGuid: () => ME, select: selection.host,
+    selectedId: () => state.selected, prime: () => {}, press: (spell) => { calls.push(['cast', spell, state.selected]); sendGameAction(0x004a as GameActionType, words(state.selected, spell)); },
+  });
   const agentHost: AgentHost = host;
 
   const camera = new CameraController();
@@ -149,7 +175,6 @@ export function rynthWorldRig() {
     start: () => ({ ok: true }), stop: () => { autoStops++; }, setHold: () => {}, forgetMacroAttack: () => {},
     status: () => ({}), skipped: () => null, onLifecycle: null, onReport: null,
   };
-  let world: RynthWorld | null = null;
   const autoPlay = new AutoPlayController({
     startRuntime: () => {},
     routine: () => routine as unknown as ReturnType<AutoPlayDeps['routine']>,
@@ -173,7 +198,8 @@ export function rynthWorldRig() {
     poseFrame: () => (state.inWorld ? { cellId: 0xa9b40019, x: state.poseX, y: 20, z: 94 } : null),
     onGround: () => true,
     selectedId: () => state.selected,
-    select: (g) => { calls.push(['select', g]); state.selected = g; },
+    select: (g) => { calls.push(['select', g]); selection.rynth(g); },
+    healthQueried: () => state.healthQueried,
     clearSelection: () => { calls.push(['clearSelection']); state.selected = 0; },
     host: () => {
       state.hostBuilds++;
@@ -187,7 +213,10 @@ export function rynthWorldRig() {
     vendorOpen: () => state.vendorOpen,
     vendorGuid: () => CHEST,
     autoPlay: () => autoPlay,
-    chatLine: (text, color, type, sender) => chat.push({ text, color, type, sender }),
+    chatLine: (text, color, type, sender) => {
+      if (state.chatThrows) throw new TypeError('secret game text');
+      chat.push({ text, color, type, sender });
+    },
     log: (l) => logs.push(l),
   });
   world = builtWorld;
@@ -210,8 +239,15 @@ export function rynthWorldRig() {
   };
 
   const rig = {
-    at, state, chat, logs, sent, calls, intervals, connection, hub, runtime, world: builtWorld, host, attack, hostAttack,
-    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction,
+    at, state, chat, logs, sent, healthAsked, calls, intervals, connection, hub, runtime, world: builtWorld, host, attack, hostAttack,
+    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction, selection,
+    /** The attack key held down by the player, as main.ts wires it. */
+    pressAttack(target: number): void {
+      builtWorld.playerAttacked();
+      if (state.selected !== target) { selectRaw(target); attack.onSelectionChanged(target); }
+      attack.setRequestedAttackHeight('medium');
+    },
+    releaseAttack(): void { builtWorld.playerAttacked(); attack.endAttackRequest('medium'); },
     autoStops: () => autoStops,
     setStance: (mode: CombatMode) => { stance = mode; },
     setCharging: (on: boolean) => { charging = on; },

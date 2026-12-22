@@ -648,6 +648,7 @@ import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLo
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from './dreamweave/rynthlink/controller.js';
 import { rynthConnection, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
+import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -4847,6 +4848,12 @@ async function main() {
     // pressed inside the same frame).
     selectionHistory.select(selectedObjectId());
   }
+
+  /** DreamWeave RynthLink: a selection made for Rynth leaves an armed use-with-target for the player's own pick. */
+  const rynthSelection = createRynthSelection({
+    armed: () => pendingUseWithTargetGuid, setArmed: (guid) => { pendingUseWithTargetGuid = guid; },
+    select: (guid) => selectGuid(guid), linked: () => !!rynthWorld?.blocksAutoPlay(),
+  });
 
   /** ACCWeenieObject::m_openedCorpses — SetCorpseOpened @ 0058e670 / SetCorpseDeleted @ 0058e6c0. */
   const openedCorpses = new Set<number>();
@@ -15974,6 +15981,7 @@ async function main() {
 
     // Expose attack action to outer scope (acDebug.attack)
     sendAttackAction = (targetGuid: number) => {
+      rynthWorld?.playerAttacked();
       initiateMeleeAttack(targetGuid);
     };
 
@@ -19372,11 +19380,12 @@ async function main() {
         autoEnterPlan: () => getAutoEnterAttackPlan(playerState.equipment.getAll()),
         changeCombatMode: (mode) => sendChangeCombatMode(mode),
         swing: (guid, power, height) => {
-          if (selectedObjectId() !== guid) selectGuid(guid);
-          if (!attackRequest) { initiateMeleeAttack(guid, power, height); return; }
+          if (selectedObjectId() !== guid) rynthSelection.host(guid);
+          if (!attackRequest) { initiateMeleeAttack(guid, power, height); rynthWorld?.swung(); return; }
           attackRequest.setRequestedAttackHeight(height);
           attackRequest.startAttackRequest();
           attackRequest.endAttackRequest(height, power);
+          rynthWorld?.swung(); // DreamWeave RynthLink: after the calls; from peace this runs a second after the request
         },
         // The combat bar's slider to the swing's power, as a player sets it (BUG.ac1999-melee-never-swings).
         setSliderPower: (p) => { const cur = gameUI.getCombatPowerLevel(); if (Math.abs(cur - p) > 0.001) gameUI.adjustCombatPowerLevel(p - cur); },
@@ -19730,7 +19739,7 @@ async function main() {
           knownSpell: (id) => magicController.knownSpells.some((s) => s.id === id),
           mode: () => combatController.mode,
           selfGuid: () => myPlayerGuid ?? aceCharGuid ?? 0,
-          select: (guid) => selectGuid(guid),
+          select: (guid) => rynthSelection.host(guid),
           selectedId: () => selectedObjectId(),
           prime: () => agentPrimeMoveState(),
           press: (id) => castPresses.during('agent', () => gameUI['spellCallbacks'].onCastSpell?.(id)),
@@ -20531,7 +20540,8 @@ async function main() {
       poseFrame: () => (gameStarted && movementSync ? movementSync.peekFrame(syncPositionNow()) : null),
       onGround: () => !isPlayerAirborne,
       selectedId: () => selectedObjectId(),
-      select: (guid) => selectGuid(guid),
+      select: (guid) => rynthSelection.rynth(guid),
+      healthQueried: () => healthQueriedGuid,
       // As Escape: willingly lost first, so Auto Target picks nothing in its place.
       clearSelection: () => { attackRequest?.setSelectionWillinglyLost(); currentTargetGuid = null; selectionLighting.clear(); gameUI.hudState.target = null; },
       host: () => ensureAgentHost(),
@@ -21774,6 +21784,7 @@ async function main() {
     pressAttackHeight: (height) => {
       gameUI.setCombatAttackHeight(height);
       if (combatController.mode === CombatMode.Melee || combatController.mode === CombatMode.Missile) {
+        rynthWorld?.playerAttacked();
         attackRequest?.setRequestedAttackHeight(height);
       }
     },
@@ -21893,10 +21904,11 @@ async function main() {
   };
   gameUI.callbacks.onCombatAttackPress = (height) => {
     if (combatController.mode === CombatMode.Melee || combatController.mode === CombatMode.Missile) {
+      rynthWorld?.playerAttacked();
       attackRequest?.setRequestedAttackHeight(height);
     }
   };
-  gameUI.callbacks.onCombatAttackRelease = (height) => { attackRequest?.endAttackRequest(height); };
+  gameUI.callbacks.onCombatAttackRelease = (height) => { rynthWorld?.playerAttacked(); attackRequest?.endAttackRequest(height); };
   // gmUIElement_MiniGameIndicator: BeginGame → state 1 (lit, clickable),
   // EndGame → 0xd (dark, inert).
   gameUI.onMiniGameIndicatorChange = (enabled: boolean) => gameUI.setIndicatorActive('minigame', enabled);
@@ -21980,6 +21992,7 @@ async function main() {
     // BUG.combat-attack-charge-build — HandleCombatAction's !m_fStart arm:
     // EndAttackRequest(requestedAttackHeight, USE_POWER_BAR_LEVEL).
     if (id != null && attackHeightForAction(id)) {
+      rynthWorld?.playerAttacked();
       attackRequest?.endAttackRequest();
     } else if (id === ACT.ZoomCameraIn || id === ACT.ZoomCameraOut) {
       cameraController.stopZoom();

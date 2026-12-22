@@ -136,6 +136,17 @@ describe('Auto Fight and Patrol never run while Rynth is linked', () => {
     expect(r.world.blocksAutoPlay()).toBe(true);
   });
 
+  it('the run is stopped even when saying so fails', async () => {
+    const r = rynthWorldRig();
+    r.runtime.bindWorld(r.world);
+    r.login();
+    r.open();
+    await r.autoPlay.setRun(false, true);
+    r.state.chatThrows = true;
+    r.rynth.ack();
+    expect(r.autoPlay.state).toEqual({ fight: false, patrol: false });
+  });
+
   it('a run going when the link opens is stopped, and may start again after the link closes', async () => {
     const r = rynthWorldRig();
     r.runtime.bindWorld(r.world);

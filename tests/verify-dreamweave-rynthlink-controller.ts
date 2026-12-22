@@ -3,6 +3,7 @@
  * parts (tests/_harness/rynthWorldRig.ts). Numbers on the wire are written here, not taken from frames.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serializeDirectMessage, type GameMessageOpcode } from '@ac/network';
 import { ChatMessageType, CombatMode, chatColorFor } from '@ac/shared';
 import { createHostAttack } from '../packages/renderer/src/agent/hostAttack.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
@@ -520,5 +521,197 @@ describe('Rynth\'s cancel stops what has not been sent, and only that (real atta
     t += 1000;
     scheduled[1]();
     expect(done).toEqual([BAT]);
+  });
+});
+
+const QUERY_HEALTH = 0x01bf;
+const USE_WITH_TARGET = 0x0035;
+const CAST_TARGETED = 0x004a;
+const KIT = 0x80009999;
+const SERVER_TEXT = 0xf7e0;
+const count = (r: RynthWorldRig, type: number): number => r.sent.filter((t) => t === type).length;
+const ownActions = (r: RynthWorldRig): Array<number | undefined> => r.rynth.received.filter((f) => f.type === OWN_ACTION).map((f) => f.id);
+const started = (): RynthWorldRig => { const r = rynthWorldRig(); r.start(); return r; };
+
+describe('a selection made for Rynth leaves the player\'s armed use alone', () => {
+  const armed = (): RynthWorldRig => { const r = started(); r.state.armed = KIT; return r; };
+  const untouched = (r: RynthWorldRig, selected: number): void => {
+    expect(r.state.selected).toBe(selected);
+    expect(r.state.armed).toBe(KIT);
+    expect(r.sent).not.toContain(USE_WITH_TARGET);
+  };
+
+  it('SELECT', () => {
+    const r = armed();
+    r.rynth.select(RAT);
+    untouched(r, RAT);
+  });
+
+  it('the swing of an attack', () => {
+    const r = armed();
+    expect(r.ask(MELEE, attackPayload(RAT))).toEqual({ status: ACCEPTED, code: 0 });
+    untouched(r, RAT);
+  });
+
+  it('the swing a second later, from peace', () => {
+    const r = armed();
+    r.setStance(CombatMode.NonCombat);
+    expect(r.ask(MELEE, attackPayload(RAT))).toEqual({ status: ACCEPTED, code: 0 });
+    expect(r.state.selected).toBe(0);
+    r.run(1100);
+    untouched(r, RAT);
+  });
+
+  it('a targeted cast', () => {
+    const r = armed();
+    r.setStance(CombatMode.Magic);
+    r.ask(CAST_TARGETED, words(BAT, 1));
+    expect(r.calls.filter((c) => c[0] === 'cast')).toEqual([['cast', 1, BAT]]);
+    untouched(r, BAT);
+  });
+
+  it('with no link the agent host\'s selection spends it, as the player\'s own pick does', () => {
+    const r = rynthWorldRig();
+    r.state.armed = KIT;
+    r.selection.host(RAT);
+    expect(r.state.armed).toBe(0);
+    expect(r.sent).toContain(USE_WITH_TARGET);
+  });
+});
+
+describe('a release stops the attack that was Rynth\'s', () => {
+  const swingOut = (stance = CombatMode.Melee): RynthWorldRig => {
+    const r = started();
+    r.setStance(stance);
+    expect(r.ask(MELEE, attackPayload(RAT))).toEqual({ status: ACCEPTED, code: 0 });
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+    expect(r.attack.repeatAttacking).toBe(true);
+    return r;
+  };
+
+  it('a lost link, after the delayed swing from peace: CancelAttack, and no repeat', () => {
+    const r = swingOut(CombatMode.NonCombat);
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(1);
+    expect(r.attack.repeatAttacking).toBe(false);
+    r.attack.handleAttackDone(0);
+    r.run(2000);
+    expect(swings(r)).toEqual([RAT]);
+  });
+
+  it('a bar still charging is dropped', () => {
+    const r = started();
+    expect(r.ask(MELEE, attackPayload(RAT))).toEqual({ status: ACCEPTED, code: 0 });
+    r.run(100);
+    r.runtime.close();
+    r.run(2000);
+    expect(swings(r)).toEqual([]);
+    expect(count(r, CANCEL)).toBe(1);
+  });
+
+  it('a Thread: the CancelAttack is not told to Rynth as the player\'s, and a second release sends no other', () => {
+    const r = swingOut();
+    r.state.zone = 'inside';
+    r.frame();
+    expect(count(r, CANCEL)).toBe(1);
+    expect(ownActions(r)).not.toContain(CANCEL);
+    r.runtime.close();
+    r.world.worldEnded();
+    expect(count(r, CANCEL)).toBe(1);
+  });
+
+  it('not after the player has attacked by hand', () => {
+    const r = swingOut();
+    r.pressAttack(RAT);
+    r.releaseAttack();
+    r.runtime.close();
+    expect(count(r, CANCEL)).toBe(0);
+    expect(r.attack.repeatAttacking).toBe(true);
+  });
+
+  it('not a swing made with no link', () => {
+    const r = rynthWorldRig();
+    r.state.selected = RAT;
+    r.hostAttack.attack(RAT, 0.8, 'medium');
+    r.world.worldEnded();
+    expect(count(r, CANCEL)).toBe(0);
+  });
+
+  it('an attack key the player is holding stays held', () => {
+    const r = swingOut();
+    r.attack.setRequestedAttackHeight('medium'); // held, with no word to Rynth's world
+    r.runtime.close();
+    expect(r.attack.attackRequestInProgress).toBe(true);
+  });
+
+  it('Rynth\'s own cancel leaves a held key too, and its release swings', () => {
+    const r = started();
+    r.pressAttack(RAT);
+    expect(r.ask(CANCEL, NONE)).toEqual({ status: ACCEPTED, code: 0 });
+    expect(r.attack.attackRequestInProgress).toBe(true);
+    r.releaseAttack();
+    r.run(3000);
+    expect(swings(r)).toEqual([RAT]);
+  });
+});
+
+describe('the player\'s target bar after Rynth asks about another creature', () => {
+  const selecting = (selected: number, asked: number): RynthWorldRig => {
+    const r = started();
+    r.state.selected = selected;
+    r.state.healthQueried = asked;
+    return r;
+  };
+
+  it.each([
+    ['another creature', RAT, RAT, BAT, [BAT, RAT]],
+    ['none (0)', RAT, RAT, 0, [0, RAT]],
+    ['the selected one: no second query', RAT, RAT, RAT, [RAT]],
+    ['with nothing selected: nothing more', 0, 0, BAT, [BAT]],
+    ['with a chest selected, which the client asked nothing about', CHEST, 0, BAT, [BAT]],
+    ['with a selection the client has not asked about yet', RAT, BAT, CHEST, [CHEST]],
+  ])('%s', (_what, selected, clientAsked, asked, wire) => {
+    const r = selecting(selected, clientAsked);
+    expect(r.ask(QUERY_HEALTH, words(asked))).toEqual({ status: ACCEPTED, code: 0 });
+    expect(r.healthAsked).toEqual(wire);
+    expect(ownActions(r)).toEqual([]);
+  });
+
+  it('nothing is sent for a query that was refused', () => {
+    const r = selecting(RAT, RAT);
+    r.state.teleporting = true;
+    r.frame();
+    expect(r.ask(QUERY_HEALTH, words(BAT))?.status).not.toBe(ACCEPTED);
+    expect(r.healthAsked).toEqual([]);
+  });
+});
+
+describe('the next game session and the next world', () => {
+  it('a disconnect holds what follows back, and a second account closes the link with nothing of it sent', () => {
+    const r = started();
+    const before = r.rynth.received.length;
+    (r.connection as unknown as { emit(e: { type: string }): void }).emit({ type: 'disconnected' });
+    r.arrive(serializeDirectMessage(SERVER_TEXT as GameMessageOpcode, words(0)));
+    r.login('bravo');
+    expect(r.rynth.received.slice(before).filter((f) => f.type === SERVER_MESSAGE)).toEqual([]);
+    expect(r.runtime.state).toBe('idle');
+  });
+
+  it('a dialog open when the world ended cannot be answered in the next one', () => {
+    const r = started();
+    r.confirm(5, 0x77);
+    r.world.worldEnded();
+    r.frame();
+    expect(r.ask(0x0275, words(5, 0x77, 1))).toEqual({ status: REFUSED, code: 0 });
+    expect(r.dialogs.answers).toEqual([]);
+  });
+
+  it('a fault in the world is logged by its name only', () => {
+    const r = started();
+    r.state.chatThrows = true;
+    r.rynth.print(ChatMessageType.Tell, 'x');
+    expect(r.logs).toContain('rynthlink: the world threw: TypeError');
+    expect(r.logs.join('\n')).not.toContain('secret game text');
   });
 });
