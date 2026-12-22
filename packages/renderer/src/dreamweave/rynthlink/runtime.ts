@@ -73,7 +73,7 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   /** A fault in the world must not stop the session half way through a state change. */
   const toWorld = (call: (w: RynthWorld) => void): void => {
     if (!world) return;
-    try { call(world); } catch (err) { deps.log(`rynthlink: the world threw: ${String(err)}`); }
+    try { call(world); } catch (err) { deps.log(`rynthlink: the world threw: ${err instanceof Error ? err.name : typeof err}`); }
   };
 
   const session: LinkSession = new LinkSession({

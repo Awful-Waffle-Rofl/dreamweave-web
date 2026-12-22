@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
-  corpseName, decideKit, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
+  corpseName, decideKit, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_WITHIN_M, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_OFF_RETRY_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STUCK_MS, FIGHT_STUCK_NEAR_M, FightProgress, itemMatch, planHasFight, KIT_TABLE, kitGiveVerbs, kitOptions, KillTally, parseTrainedSkills, pickKit, type FightScene,
 } from '../tools/playtest/fight.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
 import { SenderUnavailable, ShardTimeout, type ReplyStatus, type ShardResult } from '../tools/playtest/shard-control.ts';
@@ -928,7 +928,7 @@ describe('F23 review: a creature that is present is not absent, and the wait fol
   const navOn = (a: Agent): boolean => a.autoplays.some((o) => o.nav);
   const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
 
-  it('present but not engaged at the decision: no respawn wait, Attack plus Nav goes to it (control: the same scene without the creature waits)', async () => {
+  it('present but not engaged at the decision: no respawn wait, the old Attack plus Nav escalation still runs when no verdict can be read (control: the same scene without the creature waits)', async () => {
     const here = rig();
     here.agent.targetFrom = null;
     here.agent.near = () => [NEAR];
@@ -943,7 +943,7 @@ describe('F23 review: a creature that is present is not absent, and the wait fol
     expect(notes(rec2)).toMatch(/waiting up to 30 s for a respawn/);
   });
 
-  it('a creaturesNear read that fails is unknown, not absent: no respawn wait, Nav goes to look (at the decision and in the middle of a wait)', async () => {
+  it('a creaturesNear read that fails is unknown, not absent: no respawn wait, the escalation to Attack plus Nav still runs (at the decision and in the middle of a wait)', async () => {
     const a = rig();
     a.agent.targetFrom = null;
     a.agent.near = () => { throw new Error('observe timed out'); };
@@ -960,7 +960,7 @@ describe('F23 review: a creature that is present is not absent, and the wait fol
     expect(navOn(b.agent)).toBe(true);
   });
 
-  it('a creature that shows up during the wait without being engaged ends the wait, and Nav goes to it', async () => {
+  it('a creature that shows up during the wait without being engaged ends the wait, and the escalation to Attack plus Nav runs', async () => {
     const { w, agent, ports } = rig();
     agent.targetFrom = null;
     agent.near = (now) => (now >= 40_000 ? [NEAR] : []);
@@ -1207,5 +1207,300 @@ describe('a kill target dead at its spawn: the landblock is reloaded before any 
     const { w, rec } = await run(true);
     expect(w.reloads).toHaveLength(1);
     expect(notes(rec)).not.toMatch(/skip:/);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------ the walk-in
+
+describe('walk-in: a creature that stands there but that Auto Fight\'s engage rule refuses is walked to by the runner', () => {
+  const LOS = 'no line of fire (blocked 2 m along it by a wall)';
+  const RANGE = 'out of range (12 m, reach 8 m)';
+  const TARGET = 0x500;
+  const NEAR = { name: GOLEM_NAME, kind: 'monster' };
+  const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
+  interface Walk { target: string; within?: number; timeoutS?: number; at: number }
+
+  /**
+   * A scene with the golem standing 6 m off, never engaged by Auto Fight. `verdict(now)` is the page's engage verdict for it (a refusal text, or null for "would engage"). A walk to it
+   * (recorded in `walks` and, in order with the Auto Fight calls, in `agent.calls`) takes 4 s, brings it to 1.5 m, and lets Auto Fight kill it 3 s later (the item drops), unless `failText`.
+   */
+  const scene = (verdict: (now: number, guid: number) => string | null, o: { failText?: string; throwText?: string; hold?: boolean; objects?: (walked: boolean) => Array<Record<string, unknown>>; noVerdictPort?: boolean; wholeNull?: boolean } = {}) => {
+    const { w, agent, ports } = rig();
+    agent.targetFrom = null;
+    agent.near = () => [NEAR]; // creaturesNear: present, for the respawn decision
+    const a = agent as unknown as Record<string, unknown>;
+    let walked = false;
+    const walks: Walk[] = [];
+    const asked: number[][] = [];
+    /** The page has an engage rule to ask only while a run is installed: stopped by the fallback pause (`autoplay off`), it answers null for the whole call (AgentApi.engageVerdicts). A `hold` pause keeps it. */
+    const runOff = (): boolean => [...agent.calls].reverse().find((c) => c.startsWith('autoplay '))?.startsWith('autoplay off') === true;
+    if (o.hold) a.hold = async (mode: 'pause' | 'resume') => { agent.calls.push(`hold ${mode}`); return { ok: true, held: mode === 'pause' }; };
+    a.objectsNear = async () => (o.objects ? o.objects(walked) : [{ guid: TARGET, name: GOLEM_NAME, kind: 'monster', dist: walked ? 1.5 : 6 }]);
+    if (!o.noVerdictPort) {
+      a.engageVerdicts = async (g: number[]) => { asked.push(g); return o.wholeNull || runOff() ? null : Object.fromEntries(g.map((x) => [String(x), verdict(w.now, x)])); };
+    }
+    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number }) => {
+      agent.calls.push(`walk ${target}`);
+      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), at: w.now });
+      w.now += 4000;
+      if (o.throwText !== undefined) throw new Error(o.throwText);
+      if (o.failText !== undefined) return { ok: false, text: o.failText };
+      walked = true;
+      agent.targetFrom = w.now;
+      agent.kills = [...agent.kills, { at: w.now + 3000, guid: 0x80001, drops: true }];
+      return { ok: true, text: 'arrived' };
+    };
+    return { w, agent, ports, walks, asked };
+  };
+  const navOn = (a: Agent): boolean => a.autoplays.some((o) => o.nav);
+
+  it('a line-of-fire refusal at the first status poll walks in at once (before the engage window), Auto Fight paused during the walk and resumed after, and the kill then proceeds', async () => {
+    const { agent, ports, walks, asked } = scene(() => LOS);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass', classification: null });
+    expect(walks).toHaveLength(1);
+    expect(walks[0].target).toBe(`#${TARGET.toString(16)}`);
+    expect(walks[0].within).toBe(FIGHT_WALKIN_WITHIN_M);
+    expect(FIGHT_WALKIN_WITHIN_M).toBe(2);
+    expect(walks[0].at).toBeGreaterThanOrEqual(10_000); // the first status poll
+    expect(walks[0].at).toBeLessThan(FIGHT_ENGAGE_MS); // not the window
+    expect(asked).toEqual([[TARGET]]);
+    const i = agent.calls.indexOf(`walk #${TARGET.toString(16)}`);
+    expect(agent.calls[i - 1]).toBe('autoplay off'); // paused for the walk
+    expect(agent.calls[i + 1]).toBe('autoplay attack'); // resumed after it
+    expect(agent.autoplays.filter((o) => o.attack).every((o) => !o.nav)).toBe(true); // no escalation
+    expect(notes(rec)).toMatch(/Sparring Golem is present but not engaged: no line of fire \(blocked 2 m along it by a wall\); walked in \(1\.5 m from it\)/);
+  });
+
+  it('an out-of-range refusal at the start does not walk in until the engage window expires, then does', async () => {
+    const { w, ports, walks } = scene(() => RANGE);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toHaveLength(1);
+    expect(walks[0].at).toBeGreaterThan(FIGHT_ENGAGE_MS); // the 10 s poll saw the refusal and waited
+    expect(walks[0].at).toBeLessThan(FIGHT_ENGAGE_MS + 5000);
+    expect(notes(rec)).toMatch(/is present but not engaged: out of range \(12 m, reach 8 m\); walked in/);
+    expect(w.now).toBeGreaterThan(FIGHT_ENGAGE_MS);
+  });
+
+  it('at the window the walk-in does not depend on the playbook naming a respawnS (a respawning spawn row and none), and it replaces the old Nav escalation', async () => {
+    const spawns = { ...OPTS, spawns: { [String(GOLEM)]: [{ cell: '0x01E20010', x: 1, y: 10, z: 0, realm: 0, via: 'direct' as const, respawnS: 30 }] } };
+    for (const o of [OPTS, spawns]) {
+      // The first poll (10 s) sees no refusal; the refusal comes later, so only the window can walk.
+      const { ports, walks, agent } = scene((now) => (now < 15_000 ? null : LOS));
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, o);
+      expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+      expect(walks).toHaveLength(1);
+      expect(walks[0].at).toBeGreaterThan(FIGHT_ENGAGE_MS);
+      expect(navOn(agent)).toBe(false);
+      expect(notes(rec)).not.toMatch(/waiting up to/);
+    }
+  });
+
+  it('a null verdict (the rule would engage it) never walks: the old escalation runs and the failure says what the rule said', async () => {
+    const { ports, walks, agent } = scene(() => null);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(walks).toEqual([]);
+    expect(navOn(agent)).toBe(true);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toMatch(/^nodropper: no Sparring Golem found or engaged within 80 s with Attack plus Nav \(0 kill\(s\) so far\); Sparring Golem was there, last engage verdict: none \(its engage rule would accept it\)$/);
+  });
+
+  it('an "other" refusal (another player\'s pet, not in view, not a target) is noted and never walked to', async () => {
+    for (const why of ['another player\'s pet', 'not in view', 'not a target']) {
+      const { ports, walks, asked } = scene(() => why);
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(asked.length, why).toBeGreaterThan(0); // the verdict WAS read (the positive control: only the classification stops the walk)
+      expect(walks, why).toEqual([]);
+      expect(notes(rec), why).toContain(`Sparring Golem is present but not engaged: ${why}; not walking in`);
+      expect(rec.failure?.reason, why).toContain(`last engage verdict: ${why}`);
+    }
+  });
+
+  it('a failed walk carries the walker\'s text in the note and in the final failure, Auto Fight is resumed after it, and at most FIGHT_WALKIN_MAX walk-ins are made however long the refusal lasts', async () => {
+    const text = 'stopped: a door only a lever opens (the Hall Door)';
+    const { ports, walks, agent } = scene(() => LOS, { failText: text });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(FIGHT_WALKIN_MAX).toBe(2);
+    expect(walks).toHaveLength(2); // the first poll, then the window; the escalated window's end finds the cap
+    expect(notes(rec)).toContain(`is present but not engaged: ${LOS}; walk-in failed: ${text}`);
+    expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+    expect(rec.failure?.reason).toContain(`last engage verdict: ${LOS} (2 walk-in(s), the last failed: ${text})`);
+    for (const g of walks.map((x) => agent.calls.indexOf(`walk ${x.target}`))) expect(agent.calls[g - 1]).toBe('autoplay off');
+    expect(agent.calls.filter((c) => c.startsWith('walk ')).length).toBe(2);
+    // Each walk was followed by a resume (an `autoplay attack` call straight after it).
+    agent.calls.forEach((c, i) => { if (c.startsWith('walk ')) expect(agent.calls[i + 1]).toBe('autoplay attack'); });
+    expect(navOn(agent)).toBe(true); // the old escalation still runs after the walk-ins
+  });
+
+  it('the creature is the nearest live one of that name: another name, a dying one and a corpse nearer are ignored, and the first poll asks for every live one of that name, nearest first', async () => {
+    const objects = () => [
+      { guid: 0x401, name: 'Someone Else', kind: 'monster', dist: 1 },
+      { guid: 0x402, name: GOLEM_NAME, kind: 'monster', dist: 2, dying: true },
+      { guid: 0x403, name: GOLEM_NAME, kind: 'corpse', dist: 3 },
+      { guid: 0x501, name: GOLEM_NAME, kind: 'monster', dist: 9 },
+      { guid: TARGET, name: GOLEM_NAME, kind: 'monster', dist: 6 },
+    ];
+    const { ports, walks, asked } = scene(() => LOS, { objects });
+    await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(asked[0]).toEqual([TARGET, 0x501]); // the first poll asks for every one of that name, nearest first
+    expect(walks[0].target).toBe(`#${TARGET.toString(16)}`);
+  });
+
+  it('no verdict to read (a port without engageVerdicts, or a page with no run going) means no walk-in and no change to the failure text', async () => {
+    for (const o of [{ noVerdictPort: true }, { wholeNull: true }]) {
+      const { ports, walks, agent } = scene(() => LOS, o);
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(walks).toEqual([]);
+      expect(navOn(agent)).toBe(true);
+      expect(rec.failure?.reason).toBe(`nodropper: no ${GOLEM_NAME} found or engaged within ${(FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000} s with Attack plus Nav (0 kill(s) so far)`);
+    }
+  });
+
+  it('an ABSENT creature keeps today\'s behaviour exactly: the landblock reload, then the respawn wait, no verdict asked, no walk, and the failure text has no walk-in tail', async () => {
+    const { w, agent, ports, walks, asked } = scene(() => LOS, { objects: () => [] });
+    agent.near = () => [];
+    const a = agent as unknown as Record<string, unknown>;
+    a.bodyAt = async () => ({ cell: 0x01E20010, x: 1, y: 10, z: 0 });
+    a.walkToPoint = async () => ({ ok: true, text: 'arrived' });
+    const spawns = { ...OPTS, spawns: { [String(GOLEM)]: [{ cell: '0x01E20010', x: 1, y: 10, z: 0, realm: 0, via: 'direct' as const, respawnS: 30 }] } };
+    const rec = await runPlan(planOf([shard('navto npc 12698'), { kind: 'agent', op: 'travel', timeoutMs: 60_000 }, fightLoot(3)]), ports, spawns);
+    expect(w.reloads).toEqual(['lb 01E2']);
+    expect(notes(rec)).toMatch(/shard reload lb 01E2 => /);
+    expect(notes(rec)).toMatch(/still absent after the landblock reload: the respawn wait applies/);
+    expect(notes(rec)).toMatch(/waiting up to 30 s for a respawn/);
+    expect(asked).toEqual([]);
+    expect(walks).toEqual([]);
+    expect(rec.failure?.reason).toMatch(/^nodropper: .*; waited 30 s for a respawn first$/);
+  });
+
+  // ---- review of #887 (F1 to F5)
+
+  it('F1: `no line of fire known` (the client cannot say yet) does not walk at the first poll; the window does', async () => {
+    const { ports, walks } = scene(() => 'no line of fire known');
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toHaveLength(1);
+    expect(walks[0].at).toBeGreaterThan(FIGHT_ENGAGE_MS);
+  });
+
+  it('F1: the first poll walks only when EVERY creature of that name is refused: one that Auto Fight would fight (null) stops the walk, the window still walks to the nearest', async () => {
+    const objects = () => [{ guid: TARGET, name: GOLEM_NAME, kind: 'monster', dist: 6 }, { guid: 0x501, name: GOLEM_NAME, kind: 'monster', dist: 9 }];
+    const { ports, walks, asked } = scene((_now, guid) => (guid === TARGET ? LOS : null), { objects });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(asked[0]).toEqual([TARGET, 0x501]); // the poll asked about both
+    expect(walks).toHaveLength(1);
+    expect(walks[0].at).toBeGreaterThan(FIGHT_ENGAGE_MS); // not at the poll
+    expect(asked[asked.length - 1]).toEqual([TARGET]); // the window asks the nearest only, as before
+    // control: when both are refused the poll walks.
+    const both = scene(() => LOS, { objects });
+    await runPlan(planOf([fightLoot(3)]), both.ports, OPTS);
+    expect(both.walks[0].at).toBeLessThan(FIGHT_ENGAGE_MS);
+  });
+
+  it('F1: a fight that is going is not interrupted at the first poll (target engaged, its health changing): no walk even with the nearest of that name refused', async () => {
+    const { agent, ports, walks } = scene(() => LOS);
+    agent.targetFrom = 0;
+    agent.targetHealth = (now) => 1 - now / 100_000;
+    agent.kills = [{ at: 25_000, guid: 0x80002, drops: true }];
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toEqual([]);
+  });
+
+  it('F1: after a kill of this action the first poll does not walk (the next one is walked to at the window, if still refused)', async () => {
+    const { agent, ports, walks } = scene(() => LOS);
+    agent.kills = [{ at: 2000, guid: 0x80003 }]; // a kill with no drop: the fight goes on
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toHaveLength(1);
+    expect(walks[0].at).toBeGreaterThan(FIGHT_ENGAGE_MS);
+  });
+
+  it('F1: blows landing (Auto Fight is fighting something) stop the window walk-in too: the escalation runs as it did, and no walk is made', async () => {
+    const { agent, ports, walks } = scene(() => LOS);
+    agent.blows = (now) => Math.floor(now / 2000);
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, { ...OPTS, guideTimeoutMs: 300_000 });
+    expect(walks).toEqual([]);
+    expect(navOn(agent)).toBe(true);
+    expect(rec.failure?.reason ?? '').not.toMatch(/walk-in/);
+  });
+
+  it('F2: with less than 20 s of the step\'s budget left a walk-in is not started; with the budget it is (control)', async () => {
+    const verdict = (now: number): string | null => (now < 15_000 ? null : LOS); // only the window can walk
+    const tight = scene(verdict);
+    await runPlan(planOf([fightLoot(3)]), tight.ports, { ...OPTS, guideTimeoutMs: 30_000 });
+    expect(tight.walks).toEqual([]);
+    const roomy = scene(verdict);
+    const rec = await runPlan(planOf([fightLoot(3)]), roomy.ports, { ...OPTS, guideTimeoutMs: 120_000 });
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(roomy.walks).toHaveLength(1);
+  });
+
+  it('F2: the walk\'s timeout is the 60 s default, and is capped to the step\'s remaining time less 5 s', async () => {
+    const verdict = (now: number): string | null => (now < 15_000 ? null : LOS);
+    const roomy = scene(verdict);
+    await runPlan(planOf([fightLoot(3)]), roomy.ports, { ...OPTS, guideTimeoutMs: 600_000 });
+    expect(roomy.walks[0].timeoutS).toBe(60);
+    const capped = scene(verdict);
+    await runPlan(planOf([fightLoot(3)]), capped.ports, { ...OPTS, guideTimeoutMs: 50_000 });
+    const at = capped.walks[0].at;
+    expect(capped.walks[0].timeoutS).toBe(Math.floor((50_000 - at) / 1000) - 5);
+    expect(capped.walks[0].timeoutS).toBeLessThan(60);
+  });
+
+  it('F3: the verdicts are read before Auto Fight is paused: on a port without `hold` the page has no engage rule once the run is stopped (the fake then answers null), and the walk still happens', async () => {
+    const { agent, ports, walks, asked } = scene(() => LOS); // the default fake agent has no `hold`: the pause is `autoplay off`
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+    const i = agent.calls.indexOf(`walk #${TARGET.toString(16)}`);
+    expect(agent.calls[i - 1]).toBe('autoplay off');
+  });
+
+  it('F3: on a port WITH `hold` the pause and resume are the hold calls, and the verdict is still readable while held', async () => {
+    const { agent, ports, walks } = scene(() => LOS, { hold: true });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(rec, JSON.stringify(rec.failure)).toMatchObject({ result: 'pass' });
+    expect(walks).toHaveLength(1);
+    const i = agent.calls.indexOf(`walk #${TARGET.toString(16)}`);
+    expect(agent.calls[i - 1]).toBe('hold pause');
+    expect(agent.calls[i + 1]).toBe('hold resume');
+  });
+
+  it('F4: after a walk-in the failure does not claim "within 80 s": it says the elapsed time, the engage windows and the walk-ins', async () => {
+    const { ports } = scene(() => LOS, { failText: 'stopped: a door only a lever opens' });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    const reason = rec.failure?.reason ?? '';
+    expect(reason).not.toMatch(/within 80 s/);
+    const m = /^nodropper: no Sparring Golem found or engaged in (\d+) s \(the 80 s of engage windows plus 2 walk-in\(s\)\) with Attack plus Nav/.exec(reason);
+    expect(m, reason).not.toBeNull();
+    expect(Number(m![1])).toBeGreaterThan(80); // the two 4 s walks and the 10 s poll's lead are in it
+  });
+
+  it('F5: an error the walk THROWS ends the step like any agent-call error (a failed step, the message kept, no "walk-in failed" note), with Auto Fight resumed once and ended off; only a not-ok answer is a failed walk', async () => {
+    const { agent, ports, walks } = scene(() => LOS, { throwText: 'the walker exploded' });
+    const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+    expect(walks).toHaveLength(1);
+    expect(rec.result).toBe('fail');
+    expect(JSON.stringify(rec.failure)).toContain('the walker exploded');
+    expect(notes(rec)).not.toMatch(/walk-in failed/);
+    const i = agent.calls.indexOf(`walk #${TARGET.toString(16)}`);
+    expect(agent.calls[i + 1]).toBe('autoplay attack'); // the resume was still tried
+    expect(agent.calls[agent.calls.length - 1]).toBe('autoplay off');
+  });
+
+  it('engageRefusal classifies every reason the engage rule can give: line of fire and range walk, everything else does not', () => {
+    expect(engageRefusal('no line of fire (blocked 2 m along it by a wall)')).toBe('line');
+    expect(engageRefusal('no line of fire (blocked 6 m along it)')).toBe('line');
+    expect(engageRefusal('no line of fire known')).toBe('line');
+    expect(engageRefusal('out of range (12 m, reach 8 m)')).toBe('range');
+    expect(engageRefusal('another player\'s pet')).toBe('other');
+    expect(engageRefusal('not in view')).toBe('other');
+    expect(engageRefusal('not a target')).toBe('other');
+    expect(engageRefusal('not the quest target')).toBe('other');
+    expect(engageRefusal('something the page says tomorrow')).toBe('other');
   });
 });

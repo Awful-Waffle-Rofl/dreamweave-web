@@ -12,6 +12,7 @@
  * The agent host is built by whoever asks first (main.ts ensureAgentHost), so it is asked for only when a linked Rynth
  * needs it: never at construction, never without a link.
  */
+import { GameActionType } from '@ac/network';
 import { ChatMessageType, chatColorFor } from '@ac/shared';
 import type { AgentHost } from '../../agent/AgentApi.js';
 import type { AttackRequestController } from '../../controllers/AttackRequest.js';
@@ -65,12 +66,14 @@ export interface RynthWorldDeps {
   onGround(): boolean;
   /** The player's selection, 0 for none. */
   selectedId(): number;
+  /** The creature the client itself has asked the server's health updates for (main.ts healthQueriedGuid); 0: none. */
+  healthQueried(): number;
   select(guid: number): void;
   clearSelection(): void;
   /** Builds the agent host on the first call. */
   host(): RynthHostParts;
   /** The attack key's request controller; null before the world has one. */
-  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
+  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'attackRequestInProgress' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
   sendGameAction: ActionDeps['sendGameAction'];
   inventoryBusy: ActionDeps['inventoryBusy'];
   place: ActionDeps['place'];
@@ -121,6 +124,10 @@ export interface RynthWorld {
   noteSource(s: MovementEventSource): void;
   confirmationOpened(type: number, context: number, dialog: ServerDialog): void;
   confirmationClosed(): void;
+  /** The agent host's swing has gone out (main.ts, after its attack-key calls; from peace a second after the request). */
+  swung(): void;
+  /** The player attacked by hand: what is being swung is theirs now. */
+  playerAttacked(): void;
   worldEnded(): void;
   /** True exactly while a link is linked. */
   blocksAutoPlay(): boolean;
@@ -146,6 +153,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   let wasDead = false;
   /** The link had reached `linked`, so its closing is news wherever the player is. */
   let wasLinked = false;
+  /** The last swing was Rynth's, so a release stops it. */
+  let rynthAttacked = false;
 
   const linked = (): RynthLinkPort | null => (port?.state === 'linked' ? port : null);
   const host = (): RynthHostParts => (parts ??= d.host());
@@ -170,10 +179,38 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     onFaced: () => pose?.sendNow(),
   });
 
+  /**
+   * Drops what the attack controller has not sent. Rynth's swing presses and releases in one call, so a request still in
+   * progress is a key the player holds: it is left alone.
+   */
+  const dropSwing = (): void => {
+    const a = d.attackRequest();
+    if (a && !a.attackRequestInProgress) a.dropUnsent();
+  };
+
   /** Lets go of everything of Rynth's that would go on by itself. */
   const release = (): void => {
     movement.releaseAll();
     parts?.agentHostAttack.cancel();
+    if (!rynthAttacked) return;
+    // Once per attack: a later release must not cancel the player's or Auto Fight's.
+    rynthAttacked = false;
+    dropSwing();
+    // The server repeats a swing until it is told to stop. Inside asRynth: it is not the player's action.
+    port?.asRynth(() => d.sendGameAction(GameActionType.CancelAttack, new Uint8Array(0)));
+  };
+
+  /**
+   * The server keeps one health target per player (ACE Player.cs HandleActionQueryHealth): Rynth's query for anything
+   * else freezes the player's target bar, so the client's own query for the selection is sent again.
+   */
+  const restoreHealthQuery = (p: RynthLinkPort, payload: Uint8Array): void => {
+    const asked = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true);
+    const selected = d.selectedId();
+    if (!selected || asked === selected || d.healthQueried() !== selected) return;
+    const own = new Uint8Array(4);
+    new DataView(own.buffer).setUint32(0, selected, true);
+    p.asRynth(() => d.sendGameAction(GameActionType.QueryHealth, own));
   };
 
   const newGate = (): Gate => {
@@ -212,7 +249,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     },
     // Rynth's cancel only: what the attack key has not sent, then the swing behind a stance switch.
     stopSwing: () => {
-      d.attackRequest()?.dropUnsent();
+      dropSwing();
       host().agentHostAttack.cancel();
     },
     place: (itemId, r) => d.place(itemId, r),
@@ -239,12 +276,12 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   const onLinked = (p: RynthLinkPort): void => {
     pose = newPose(p);
     wasLinked = true;
-    say(RYNTH_COPY.connected);
+    // Stopped before anything is said: a chat fault must not leave both running.
     const auto = d.autoPlay();
-    if (auto && (auto.state.fight || auto.state.patrol)) {
-      void auto.setRun(false, false);
-      say(RYNTH_COPY.autoPlayStopped);
-    }
+    const running = !!auto && (auto.state.fight || auto.state.patrol);
+    if (auto && running) void auto.setRun(false, false);
+    say(RYNTH_COPY.connected);
+    if (running) say(RYNTH_COPY.autoPlayStopped);
   };
 
   const selectFor = (id: number): void => {
@@ -285,6 +322,9 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
     confirmationOpened(type, context, shown) { dialog = { type, context, dialog: shown }; },
     confirmationClosed() { dialog = null; },
+
+    swung() { if (linked()) rynthAttacked = true; },
+    playerAttacked() { rynthAttacked = false; },
 
     worldEnded() {
       release();
@@ -331,6 +371,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
         case 'sendAction': {
           const outcome = table(p).run(f.type, f.payload);
           if (f.id !== null) p.actionResult(f.id, outcome);
+          if (f.type === GameActionType.QueryHealth && outcome.status === RESULT.accepted) restoreHealthQuery(p, f.payload);
           return;
         }
         case 'malformed':
