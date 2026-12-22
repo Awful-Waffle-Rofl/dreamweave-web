@@ -49,6 +49,9 @@ export function indoorShadowSkip(enabled: boolean, outdoorSurfacesInView: () => 
   return enabled && !outdoorSurfacesInView();
 }
 
+/** The gfxDebug switch that turns the character anchor off for the shadow (the A arm of the distance-rule A/B): the camera slice and the map-containment rule, as before P8. */
+export const SHADOW_CHAR_ANCHOR_DEBUG_SWITCH = 'shadowCharAnchor';
+
 /** The gfxDebug switch that puts the pre-change fit back (the A arm of the shadow-distance A/B). */
 export const SHADOW_LEGACY_FIT_DEBUG_SWITCH = 'shadowLegacyFit';
 
@@ -97,6 +100,8 @@ export class ShadowHost implements SunAimSource {
   aimEnabled = true;
   /** Replace the fit's map side, reach and pullback (the debug A/B; the next frame fits with them). */
   setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; }
+  /** The `shadowCharAnchor` debug switch: false puts the camera slice and the containment rule back for a live A/B (null and true: the anchor decides). */
+  charAnchorDebug: boolean | null = null;
   /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
   indoorSkipDebug: boolean | null = null;
   /** Frames the indoor skip turned an otherwise live gate off. */
@@ -190,7 +195,7 @@ export class ShadowHost implements SunAimSource {
     this.fit.sizeCap = rec.sizeCap; // acgl2 fell back from the wanted side (a GPU limit, a failed framebuffer): fit for the side it really has
     // The character-anchored fit goes with the whole-object caster rule (the legacy fit keeps the old rule, so it keeps the camera slice too).
     const an = this.anchor;
-    const char = this.fit.wholeObjects && an.placed && !an.suspended ? an.char : null;
+    const char = this.fit.wholeObjects && this.charAnchorDebug !== false && an.placed && !an.suspended ? an.char : null;
     if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr, char)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
@@ -223,6 +228,7 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   // Not `rendersWithThree`: the fit is data acgl2 reads, and three renders nothing in the frame.
   rt.pipeline.addFrameHook({ id: 'shadows', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   rt.debugSwitch(SHADOW_INDOOR_SKIP_DEBUG_SWITCH, (on) => { host.indoorSkipDebug = on; });
+  rt.debugSwitch(SHADOW_CHAR_ANCHOR_DEBUG_SWITCH, (on) => { host.charAnchorDebug = on; });
   // The live A/B and tuning hooks (gfxDebug.set): `shadowLegacyFit` true = the fit from before the shadow-distance change (an 18 m slice in a 2048 map, a fixed pullback), false = the shipped one;
   // `shadowReach` = the view depth (m) the map covers, `shadowMapSize` = its side in texels (the map is reallocated on a change).
   rt.debugSwitch(SHADOW_LEGACY_FIT_DEBUG_SWITCH, (on) => { host.setFit(on ? SH_LEGACY_FIT : SH_DEFAULT_FIT); });

@@ -58,17 +58,17 @@ function draw(s: Scene, fit: NearCascadeFit, cam: Cam, char: number[], sun: numb
   expect(fit.anchored).toBe(anchored);
   const f = frameOf(cam, char, anchored);
   s.r.a.beginFrame(f);
-  const n = s.r.a.drawShadowCasters(fit.size, fit.map, true);
+  const n = s.r.a.drawShadowCasters(fit.size, fit.map, true, anchored);
   expect(n).toBeGreaterThanOrEqual(0);
   const list = s.sp.list, out = new Set<number>();
   for (let k = 0; k < s.sp.count; k++) out.add(list[k * REC_INTS + 2]);
   return out;
 }
 
-/** Objects on rings around the character: bearings every 30 degrees, centre distances 15, 35, 55 and 62 m (their nearest points 13..60 m away), and rings at 85 and 100 m (never in). */
+/** Objects on rings around the character: bearings every 30 degrees, centre distances 15, 35, 55 and 62 m (their nearest points 13..60 m away), and rings at 85..135 m (never in; the far ones are where the camera slice's sphere ends, so the old rule draws them only near the middle of the screen). */
 function ringPositions(): { pos: number[][]; ring: number[] } {
   const pos: number[][] = [], ring: number[] = [];
-  for (const d of [15, 35, 55, 62, 85, 100]) {
+  for (const d of [15, 35, 55, 62, 85, 100, 115, 125, 135]) {
     for (let b = 0; b < 360; b += 30) {
       const a = (b * Math.PI) / 180;
       pos.push([CHAR[0] + Math.sin(a) * d, CHAR[1], CHAR[2] + Math.cos(a) * d]); ring.push(d);
@@ -118,7 +118,7 @@ describe('a yaw sweep at a fixed character position', () => {
     return seen;
   }
 
-  it('with the anchor, every object has ONE decision over all the yaws where it is on screen (the rings out to 100 m, both booms)', () => {
+  it('with the anchor, every object has ONE decision over all the yaws where it is on screen (the rings out to 135 m, both booms)', () => {
     const seen = decisionsWhileOnScreen(true);
     expect(seen.size, 'every object was on screen at some yaw').toBe(pos.length);
     const varied = [...seen].filter(([, d]) => d.size > 1).map(([k]) => k);
@@ -164,6 +164,22 @@ describe('no anchor: the old rule, object for object', () => {
     const st = s.r.a.shadowStats!;
     expect(st.offScreen, 'no anchored accounting in the legacy pass').toBe(0);
     expect(st.inBox).toBeGreaterThan(0);
+  });
+});
+
+describe('the host says which rule: a frame that carries anchorChar but is not told "anchored" keeps the old one', () => {
+  it('the debug switch off (anchored false, anchorChar present) gives the old whole-object set, object for object', () => {
+    const { pos } = ringPositions();
+    const s = scene(pos);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const cam = chaseCam(CHAR, 70, 10);
+    expect(fit.fit(cam.view, cam.proj, cam.pos, LOW_SUN, null)).toBe(true);
+    s.r.a.beginFrame(frameOf(cam, CHAR, true)); // the frame HAS anchorChar
+    s.r.a.drawShadowCasters(fit.size, fit.map, true, false);
+    expect(s.r.a.shadowStats!.offScreen).toBe(0);
+    const drawn = new Set<number>();
+    for (let k = 0; k < s.sp.count; k++) drawn.add(s.sp.list[k * REC_INTS + 2]);
+    s.rows.forEach((row, k) => { expect(drawn.has(row), `object ${k}`).toBe(shadowWholeInMap(fit.map, pos[k][0], pos[k][1], pos[k][2], s.r.w.objRad[row], s.r.w.objH[row])); });
   });
 });
 

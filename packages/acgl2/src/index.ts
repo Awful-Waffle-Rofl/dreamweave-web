@@ -1007,19 +1007,20 @@ export class Acgl2 {
    * packages/world-geom/src/shadowFit.ts). The caller's GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was
    * cleared and nothing is in the light box), or -1 when it did NOT clear and draw (the world or programs are not ready, acgl2 is unhealthy, no frame has begun, or the map could not
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
+   * `anchored` (the host's fit is the character-anchored region, `ShadowRecord.charAnchored`) with `whole`: a caster is decided by its distance from the character (`FrameInput.anchorChar`) and the camera frustum, not by whether its shadow fits the map (draw/ShadowPass.ts).
    */
-  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false): number {
+  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false, anchored = false): number {
     const t = this.gpuTimer;
     t.begin(GPU_PASS.shadow);
-    try { return this.drawShadowCastersBody(size, map, whole); } finally { t.end(); }
+    try { return this.drawShadowCastersBody(size, map, whole, anchored); } finally { t.end(); }
   }
 
-  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean): number {
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean, anchored: boolean): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
-    const n = sp.build(w, map, this.frameCamera, whole, this.lastFrame);
+    const n = sp.build(w, map, this.frameCamera, whole, anchored ? this.lastFrame : null);
     w.stats.shadowCasters = n;
     // The map is cleared here, every frame: nothing else writes it.
     this.cache.bindDrawFramebuffer(sp.mapFramebuffer);

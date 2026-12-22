@@ -192,6 +192,19 @@ describe('the host fits the region only while the anchor is on', () => {
     expect(a.host.report().radius).not.toBe(unplaced.host.report().radius);
   });
 
+  it('the record carries the fit\'s choice to acgl2 (charAnchored), and the shadowCharAnchor debug switch off puts the camera slice back', () => {
+    const placed = new BlockAnchor(); stepDistanceAnchor(placed, { gameStarted: true, mapView: false, x: CHAR[0], z: CHAR[2], feetY: CHAR[1] });
+    const a = hostWith(placed);
+    a.host.frame(ctx(1));
+    expect([a.rec.charAnchored, a.host.report().anchored]).toEqual([true, true]);
+    a.host.charAnchorDebug = false; a.host.frame(ctx(2));
+    expect([a.rec.charAnchored, a.host.report().anchored]).toEqual([false, false]);
+    a.host.charAnchorDebug = true; a.host.frame(ctx(3));
+    expect(a.rec.charAnchored).toBe(true);
+    a.rec.reset();
+    expect(a.rec.charAnchored).toBe(false);
+  });
+
   it('the legacy fit (whole-object rule off) keeps the camera slice even with the anchor on', () => {
     const placed = new BlockAnchor(); stepDistanceAnchor(placed, { gameStarted: true, mapView: false, x: CHAR[0], z: CHAR[2], feetY: CHAR[1] });
     const a = hostWith(placed); a.host.fit.wholeObjects = false; a.host.frame(ctx(1));

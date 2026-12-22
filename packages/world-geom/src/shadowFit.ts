@@ -382,7 +382,7 @@ export class NearCascadeFit {
   publishMap(rec: ShadowRecord, strength: number): void {
     rec.map.set(this.map);
     rec.sx = this.sunQ[0]; rec.sy = this.sunQ[1]; rec.sz = this.sunQ[2];
-    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = (this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects;
+    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = (this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects; rec.charAnchored = this.anchored;
     rec.valid = true;
   }
 }
