@@ -6,7 +6,11 @@
  * the sun direction. Nothing here knows three.
  *
  * - The cascade bounds a slice of the view frustum (view depth camera.near .. the reach, SH_REACH_M by default) with a sphere. Its radius depends only on the lens, so the map's world extent never
- *   changes as the camera turns.
+ *   changes as the camera turns. That is the camera-anchored fit, and it is still what a frame without a distance anchor (Map View, before login) gets.
+ * - With the distance anchor on (`fit`'s `char` argument: the character's position), the cascade bounds instead the part of the view frustum that lies within the reach PLUS the caster band
+ *   (SH_REACH_M + SH_CASTER_BAND_M) of the CHARACTER (`charRegionSphere`): the map covers exactly the on-screen ground a caster within the band can shadow. The chase camera sits on a boom up to 10 m
+ *   behind the character, so the camera-based slice reached only ~54 m past the character and moved with the boom; the character-based region does not. Its radius depends on the lens and on where
+ *   the character sits in the view (the boom), not on the yaw, and is rounded up to SH_REGION_STEP_M so a pitch wobble does not change the texel every frame.
  * - The light basis depends only on the QUANTIZED sun direction (SH_SUN_STEP_DEG in azimuth and elevation, with a hysteresis so a sun hovering on a step boundary does not flip
  *   the basis every frame). The sphere centre is projected into it and snapped to whole texels, so a fixed world point keeps its fractional texel position as the camera moves:
  *   shadow edges do not shimmer.
@@ -26,6 +30,16 @@ export const SH_FAR_END_M = 120;
  * depth, and one at the screen corner exactly out to it). A building's shadow is whole wherever the building and the ground it falls on are inside the sphere.
  */
 export const SH_REACH_M = 64;
+/**
+ * The caster band (m): a sun-shadow caster comes in at SH_REACH_M from the CHARACTER and goes out only SH_CASTER_BAND_M further (the owner's "chunky" rule, 5 m for shadow casters), and the anchored
+ * fit covers the frustum out to SH_REACH_M + SH_CASTER_BAND_M so every caster that is in has its on-screen ground inside the map. acgl2 keeps the same two numbers (`SHADOW_CASTER_IN_M` / `_OUT_M`, draw/ShadowCoverage.ts);
+ * a test pins them equal.
+ */
+export const SH_CASTER_BAND_M = 5;
+/** The anchored fit rounds its sphere radius up to a multiple of this (m), so a small change of pitch or boom does not change the texel (and re-snap the map) every frame. */
+export const SH_REGION_STEP_M = 0.5;
+/** Added to the anchored fit's radius (m) for the sampling of the region's far surface (13 x 13 rays, about 8 degrees apart: the sphere through the samples is short of the true one by well under this). */
+export const SH_REGION_SLACK_M = 0.5;
 /** The floor of how far (m) the depth range reaches toward the sun beyond the sphere, so tall casters outside the slice still cast. */
 export const SH_PULLBACK_M = 150;
 /** The tallest caster (m) whose shadow must reach the map from beyond the pullback floor: a building at a low sun casts `height / sunY` metres along the light, so the pullback grows as the sun sinks. */
@@ -105,6 +119,79 @@ export function shadowPullback(sunY: number, casterHeightM: number): number {
   if (!(casterHeightM > 0)) return SH_PULLBACK_M;
   const reach = casterHeightM / Math.max(sunY, 0.01);
   return Math.min(SH_PULLBACK_MAX_M, Math.max(SH_PULLBACK_M, reach));
+}
+
+/** What `charRegionSphere` reads (`rangeM`, `farDepth`) and writes (`centerDepth`, `radius`). */
+export interface RegionQuery { rangeM: number; farDepth: number; centerDepth: number; radius: number }
+
+const REGION_GRID = 13;
+const REGION_PTS = new Float64Array(3 * (REGION_GRID * REGION_GRID + 1));
+
+/**
+ * The bounding sphere (centre on the view axis, `centerDepth` ahead of the camera) of the part of the view frustum that lies within `io.rangeM` of the character, out to view depth `io.farDepth`. Written to
+ * `io.centerDepth` and `io.radius` (the numbers travel in one object, so none is boxed across the call); false (and `io` untouched) when the frustum holds none of that ball.
+ *
+ * The region is the cone of the view from the camera, cut by the ball around the character: seen from the camera apex it is star-shaped, so its boundary is the apex plus, for every ray of the view, the
+ * point where the ray leaves the ball (or reaches `farDepth`). 13 x 13 rays across the view stand for the surface; the smallest axis-centred sphere holding those points is found by ternary search (the
+ * largest distance to a point is convex in the centre's depth), and the radius is rounded up with a slack for the gaps between rays. Everything is in the camera's own frame (the character as seen from
+ * the camera: `view` is orthonormal, its mirror only flips the lateral axis), so the answer depends on the lens and on the character's place in the view, never on where in the world the camera is or which way it turns about the vertical.
+ */
+export function charRegionSphere(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, char: ArrayLike<number>, io: RegionQuery): boolean {
+  const rangeM = io.rangeM, farDepth = io.farDepth;
+  const p0 = proj[0], p5 = proj[5];
+  if (!(p0 !== 0 && p5 !== 0) || !Number.isFinite(p0) || !Number.isFinite(p5) || !(rangeM > 0) || !(farDepth > 0)) return false;
+  const tx = 1 / Math.abs(p0), ty = 1 / Math.abs(p5);
+  const wx = char[0] - pos[0], wy = char[1] - pos[1], wz = char[2] - pos[2];
+  // The character in the camera's frame: x along row 0, y along row 1, z along the forward (minus row 2); each row is a unit vector for the host's view.
+  const l0 = Math.sqrt(view[0] * view[0] + view[4] * view[4] + view[8] * view[8]) || 1;
+  const l1 = Math.sqrt(view[1] * view[1] + view[5] * view[5] + view[9] * view[9]) || 1;
+  const l2 = Math.sqrt(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]) || 1;
+  const qx = (view[0] * wx + view[4] * wy + view[8] * wz) / l0;
+  const qy = (view[1] * wx + view[5] * wy + view[9] * wz) / l1;
+  const qz = -(view[2] * wx + view[6] * wy + view[10] * wz) / l2;
+  const qq = qx * qx + qy * qy + qz * qz, rr = rangeM * rangeM;
+  const P = REGION_PTS;
+  let n = 1; // the apex (the camera) is the first point: P[0..2] = 0
+  P[0] = 0; P[1] = 0; P[2] = 0;
+  for (let i = 0; i < REGION_GRID; i++) {
+    const sx = (-1 + (2 * i) / (REGION_GRID - 1)) * tx;
+    for (let j = 0; j < REGION_GRID; j++) {
+      const sy = (-1 + (2 * j) / (REGION_GRID - 1)) * ty;
+      const inv = 1 / Math.sqrt(sx * sx + sy * sy + 1);
+      const ux = sx * inv, uy = sy * inv, uz = inv;
+      const b = ux * qx + uy * qy + uz * qz;
+      const disc = b * b - qq + rr;
+      if (!(disc >= 0)) continue; // this ray misses the ball
+      let t = b + Math.sqrt(disc);
+      if (!(t > 0)) continue; // the ball is behind this ray
+      if (t * uz > farDepth) t = farDepth / uz;
+      P[n * 3] = ux * t; P[n * 3 + 1] = uy * t; P[n * 3 + 2] = uz * t;
+      n++;
+    }
+  }
+  if (n < 2) return false;
+  // The farthest point from the axis point at depth c, squared: max over points of (x^2 + y^2) + (z - c)^2.
+  let lo = 0, hi = farDepth;
+  for (let it = 0; it < 40; it++) {
+    const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+    let g1 = 0, g2 = 0;
+    for (let k = 0; k < n; k++) {
+      const r2 = P[k * 3] * P[k * 3] + P[k * 3 + 1] * P[k * 3 + 1], z = P[k * 3 + 2];
+      const a = r2 + (z - m1) * (z - m1), c = r2 + (z - m2) * (z - m2);
+      if (a > g1) g1 = a;
+      if (c > g2) g2 = c;
+    }
+    if (g1 < g2) hi = m2; else lo = m1;
+  }
+  const c = (lo + hi) / 2;
+  let g = 0;
+  for (let k = 0; k < n; k++) {
+    const d = P[k * 3] * P[k * 3] + P[k * 3 + 1] * P[k * 3 + 1] + (P[k * 3 + 2] - c) * (P[k * 3 + 2] - c);
+    if (d > g) g = d;
+  }
+  io.centerDepth = c;
+  io.radius = Math.ceil((Math.sqrt(g) + SH_REGION_SLACK_M) / SH_REGION_STEP_M) * SH_REGION_STEP_M;
+  return true;
 }
 
 /** What a fit is made of: the map's side in texels, the reach in view depth (m) and the caster height that sets the pullback. */
@@ -193,10 +280,13 @@ export class NearCascadeFit {
   sizeCap = 0;
   /** The slice sphere's view depth. */
   centerDepth = 0;
+  /** Whether the last fit was the character-anchored one (`fit` was given a character position and it held part of the view). */
+  anchored = false;
   /** World -> [0,1]^3 (column-major). */
   readonly map = new Float64Array(16);
   private readonly lens: ProjLens = { k2: 0, near: 0, far: 0 };
   private readonly sphere: SliceSphere = { centerDepth: 0, radius: 0 };
+  private readonly region: RegionQuery = { rangeM: 0, farDepth: 0, centerDepth: 0, radius: 0 };
   private readonly fwd = new Float64Array(3);
 
   /** The map's side in texels (the wanted one); the texel snap follows `mapSide`. */
@@ -229,8 +319,11 @@ export class NearCascadeFit {
    * Fit the cascade for this frame. `view` and `proj` are the FrameInput's (the mirror carried in the view, a plain perspective projection), `pos` the camera's world position
    * and `sun` the unit direction toward the sun the shadow follows (the host's aimed or retail direction). False, with nothing changed but the sun key, when `proj` is not a usable
    * perspective projection.
+   *
+   * `char` (the character's world position: the distance anchor's) switches the fit to the character-anchored region (`charRegionSphere`, out to reachM + SH_CASTER_BAND_M from the character); absent or
+   * not finite, or when that region is empty, the camera slice as before (Map View, a frame before login).
    */
-  fit(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, sun: ArrayLike<number>): boolean {
+  fit(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, sun: ArrayLike<number>, char: ArrayLike<number> | null = null): boolean {
     const q = this.sunQ;
     // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG.
     if (Number.isNaN(this.sunKey) || sunAngle(sun, q) > (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180) {
@@ -240,7 +333,11 @@ export class NearCascadeFit {
     const lens = this.lens;
     if (!readProjLens(proj, lens)) return false;
     const farEnd = Math.min(SH_FAR_END_M, lens.far);
-    const sp = sliceSphere(lens.k2, lens.near, Math.min(this.reachM, farEnd), this.sphere);
+    const sp = this.sphere;
+    const rg = this.region;
+    rg.rangeM = this.reachM + SH_CASTER_BAND_M; rg.farDepth = farEnd;
+    this.anchored = char !== null && Number.isFinite(char[0] + char[1] + char[2]) && charRegionSphere(view, proj, pos, char, rg);
+    if (this.anchored) { sp.centerDepth = rg.centerDepth; sp.radius = rg.radius; } else sliceSphere(lens.k2, lens.near, Math.min(this.reachM, farEnd), sp);
     this.centerDepth = sp.centerDepth;
     // The camera looks down its local -Z: the world forward is minus row 2 of the view (the mirror only negates row 0).
     const f = this.fwd;

@@ -16,6 +16,15 @@ export const SHADOW_COVER_SLACK_M = 2;
 /** The lowest sun height (y of the unit direction) the reach is worked out with: below it the reach is capped (the strength has faded out there anyway). */
 export const SHADOW_COVER_MIN_SUN_Y = 0.05;
 
+/**
+ * The character-anchored caster rule (distance rule P8; `ShadowPass.build` with a frame that carries `anchorChar`): an object casts when it is ON SCREEN (its bounds, or the shadow it throws, meet the camera frustum) and its
+ * bounds are within `SHADOW_CASTER_IN_M` of the CHARACTER; once in it stays in until `SHADOW_CASTER_OUT_M` (a 5 m band, so a character jittering on the line does not flip a shadow). The map is fitted to the same region
+ * (world-geom `charRegionSphere`, out to the OUT distance), so no containment test is needed or used there: whether an on-screen object casts never depends on where the map happens to sit.
+ * world-geom keeps the same numbers as `SH_REACH_M` and `SH_REACH_M + SH_CASTER_BAND_M`; a test pins them equal.
+ */
+export const SHADOW_CASTER_IN_M = 64;
+export const SHADOW_CASTER_OUT_M = 69;
+
 /** Length of the prepared-terms array `shadowCoverPrepare` fills. */
 export const SHADOW_COVER_TERMS = 20;
 // Layout of the prepared terms: the map's rows u, v, w (4 each, the matrix's row r is m[r], m[4 + r], m[8 + r], m[12 + r]), the two axis scales, the light's step per metre in map space, and 1 / sun height.

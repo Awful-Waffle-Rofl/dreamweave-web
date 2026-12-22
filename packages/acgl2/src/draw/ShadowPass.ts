@@ -17,7 +17,8 @@ import { Frustum } from '../world/Frustum.js';
 import { CASCADE_NEAR, SURF_CLIP, SURF_NO_CAST } from '../world/PartCaster.js';
 import type { World } from '../world/World.js';
 import { REC_INTS } from './Executor.js';
-import { SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
+import type { FrameInput } from '../index.js';
+import { SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, SHADOW_COVER_MIN_SUN_Y, SHADOW_COVER_SLACK_M, SHADOW_COVER_TERMS, shadowCoverPrepare, shadowWholeIn } from './ShadowCoverage.js';
 import { PIPE_SHADOW, PIPE_SHADOW_CLIP } from './Pipelines.js';
 
 export interface ShadowReceiverInput {
@@ -33,8 +34,11 @@ export interface ShadowReceiverInput {
   bias: number;
 }
 
-/** `excluded`: caster parts left out because their OBJECT's shadow does not fit the map whole (whole-object mode); `inBox` counts the ones drawn. */
-export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number; excluded: number }
+/**
+ * `excluded`: caster parts left out because their OBJECT's shadow does not fit the map whole (whole-object mode), or, in the character-anchored mode, because the object is past the caster band of the character;
+ * `offScreen`: (anchored mode) in the band but neither the object nor its shadow meets the camera frustum; `inBox` counts the ones drawn.
+ */
+export interface ShadowStats { casters: number; inBox: number; records: number; clipRecords: number; recordsGrown: number; excluded: number; offScreen: number }
 
 /**
  * The programs that sample the shadow map (the land and mesh fragment shaders; `mesh` is also built in a multi-draw variant, which keeps its own name). `landWater` and `landWater2` are `land` with the Enhanced water
@@ -53,12 +57,22 @@ interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocatio
 export class ShadowPass {
   list = new Int32Array(REC_INTS * 2048);
   count = 0;
-  readonly stats: ShadowStats = { casters: 0, inBox: 0, records: 0, clipRecords: 0, recordsGrown: 0, excluded: 0 };
+  readonly stats: ShadowStats = { casters: 0, inBox: 0, records: 0, clipRecords: 0, recordsGrown: 0, excluded: 0, offScreen: 0 };
   private readonly frustum = new Frustum();
   private readonly lightVP = new Float64Array(16);
   private readonly rel = new Float32Array(16);
   /** The map's whole-object terms (`shadowCoverPrepare`), filled once per `build`. */
   private readonly cover = new Float64Array(SHADOW_COVER_TERMS);
+  /** The camera's frustum, for the character-anchored caster rule. */
+  private readonly camFrustum = new Frustum();
+  /** The unit direction toward the sun (x, y, z) and the character (x, y, z), read once per anchored `build`: typed storage so no double crosses a call. */
+  private readonly sunDir = new Float64Array(3);
+  /**
+   * The character-anchored caster band, per decision row (`World.objRow`): 1 = the object is in (within `SHADOW_CASTER_IN_M` of the character, or within `SHADOW_CASTER_OUT_M` and was in last time); `shGen` is the row's
+   * `partGen` when that was written, so a row reused by another object starts out (a row freed and re-made has a new generation).
+   */
+  private shIn = new Uint8Array(0);
+  private shGen = new Uint32Array(0);
   private readonly recvMat = new Float32Array(16);
   private readonly recvA = new Float32Array(4);
   private readonly recvSun = new Float32Array(3);
@@ -287,9 +301,12 @@ export class ShadowPass {
    * Build the caster draw list for the near cascade: opaque batches first, then the clip ones. `map` is world -> [0,1]^3, `cam` the camera position. `whole` (the host's record turns it on; default off): a caster is drawn only when its whole OBJECT's shadow fits the map (draw/ShadowCoverage.ts), so no object casts a part; false is the old per-part box test. Records go into
    * `list` / `count`; `u_lightVP` is set on the shadow program. Returns the record count.
    */
-  build(w: World, map: ArrayLike<number>, cam: ArrayLike<number>, whole = false): number {
+  build(w: World, map: ArrayLike<number>, cam: ArrayLike<number>, whole = false, f: FrameInput | null = null): number {
     const st = this.stats;
-    st.casters = 0; st.inBox = 0; st.clipRecords = 0; st.excluded = 0;
+    st.casters = 0; st.inBox = 0; st.clipRecords = 0; st.excluded = 0; st.offScreen = 0;
+    // The character-anchored rule (a whole-object frame whose input carries `anchorChar`; Map View, before login and the legacy fit have none and keep the map-containment rule below).
+    const char = whole && f !== null && f.anchorChar !== undefined ? f.anchorChar : null;
+    if (char !== null && f !== null) this.prepareAnchored(w, map, f);
     // clip = 2 * map.xyz - 1 (the map matrix is the ortho projection with the 0.5 bias folded in, w stays 1).
     const v = this.lightVP;
     for (let c = 0; c < 4; c++) {
@@ -304,12 +321,37 @@ export class ShadowPass {
     this.count = 0;
     if (!caster) { st.records = 0; return 0; }
     const cur = w.casters, fr = this.frustum, cover = this.cover;
-    if (whole) shadowCoverPrepare(map, cover);
+    if (whole && char === null) shadowCoverPrepare(map, cover);
+    const cf = this.camFrustum.planes, sunDir = this.sunDir, shIn = this.shIn, shGen = this.shGen, partGen = w.partGen;
+    const cx0 = char !== null ? char[0] : 0, cy0 = char !== null ? char[1] : 0, cz0 = char !== null ? char[2] : 0;
+    const sunX = sunDir[0], sunY = sunDir[1], sunZ = sunDir[2];
     for (let pass = 0; pass < 2; pass++) {
       cur.begin(CASCADE_NEAR);
       for (let i = cur.next(); i >= 0; i = cur.next()) {
         if (pass === 0) st.casters++;
-        if (whole) {
+        if (char !== null) {
+          // Distance rule P8: the object's bounds within the band of the CHARACTER, and on screen. Everything is read from the object's decision row, so every part of an object (and a held item with its holder) gets one answer.
+          const g = w.objRow[i];
+          const own = w.objRad[g] > 0;
+          const ox = own ? w.ox[g] : w.cx[g], oy = own ? w.oy[g] : w.cy[g], oz = own ? w.oz[g] : w.cz[g], rad = own ? w.objRad[g] : w.rad[g];
+          const ddx = ox - cx0, ddy = oy - cy0, ddz = oz - cz0;
+          const dist = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz) - rad;
+          if (shGen[g] !== partGen[g]) { shGen[g] = partGen[g]; shIn[g] = 0; }
+          const inBand = dist <= SHADOW_CASTER_IN_M ? 1 : dist > SHADOW_CASTER_OUT_M ? 0 : shIn[g];
+          shIn[g] = inBand;
+          if (inBand === 0) { if (pass === 0) st.excluded++; continue; }
+          // On screen: the object's sphere, or the sphere carried along the light to where its shadow meets the ground (the capsule's two ends), meets the camera frustum. An object out of frame whose shadow falls into the
+          // frame still casts it (what the pass always did for a caster in the map); an object that is on screen always passes, whatever the yaw.
+          const h = own && w.objH[g] > 0 ? w.objH[g] : rad;
+          const len = (h + SHADOW_COVER_SLACK_M) / Math.max(sunY, SHADOW_COVER_MIN_SUN_Y);
+          const ex = ox - sunX * len, ey = oy - sunY * len, ez = oz - sunZ * len;
+          let vis = true;
+          for (let k = 0; k < 24; k += 4) {
+            const a = cf[k], b = cf[k + 1], c = cf[k + 2], d = cf[k + 3];
+            if (a * ox + b * oy + c * oz + d < -rad && a * ex + b * ey + c * ez + d < -rad) { vis = false; break; }
+          }
+          if (!vis) { if (pass === 0) st.offScreen++; continue; }
+        } else if (whole) {
           // All or nothing per OBJECT: every part of an object carries the object's own sphere (`objRad`), read at the object's decision row (`objRow`: its own, or the holder's for a held item, so a creature and
           // its weapon stand or fall together); a part with none (a bare addPart) stands for itself.
           const g = w.objRow[i];
@@ -331,6 +373,20 @@ export class ShadowPass {
     }
     st.records = this.count;
     return this.count;
+  }
+
+  /** Once per anchored build: the camera's frustum, the unit direction toward the sun read off the map matrix, and the band arrays sized to the world's rows (grown with the old values kept). */
+  private prepareAnchored(w: World, map: ArrayLike<number>, f: FrameInput): void {
+    this.camFrustum.setFromViewProj(f.view, f.proj);
+    const kw = Math.sqrt(map[2] * map[2] + map[6] * map[6] + map[10] * map[10]) || 1;
+    const s = this.sunDir;
+    s[0] = -map[2] / kw; s[1] = -map[6] / kw; s[2] = -map[10] / kw;
+    const n = w.partGen.length;
+    if (this.shIn.length !== n) {
+      const a = new Uint8Array(n), b = new Uint32Array(n);
+      a.set(this.shIn.subarray(0, Math.min(n, this.shIn.length))); b.set(this.shGen.subarray(0, Math.min(n, this.shGen.length)));
+      this.shIn = a; this.shGen = b;
+    }
   }
 
   private push(pipeline: number, bucket: number, part: number, slot: number, first: number, count: number): void {

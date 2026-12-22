@@ -1019,7 +1019,7 @@ export class Acgl2 {
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
-    const n = sp.build(w, map, this.frameCamera, whole);
+    const n = sp.build(w, map, this.frameCamera, whole, this.lastFrame);
     w.stats.shadowCasters = n;
     // The map is cleared here, every frame: nothing else writes it.
     this.cache.bindDrawFramebuffer(sp.mapFramebuffer);

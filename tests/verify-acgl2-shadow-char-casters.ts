@@ -1,0 +1,244 @@
+/**
+ * Distance rule P8, the caster half: a sun-shadow caster is decided by the CHARACTER, not by where the camera or the map happens to sit (draw/ShadowPass.ts `build` on a frame that carries `anchorChar`):
+ * an object casts when its bounds are within 64 m of the character (in at 64, out only past 69) and it is on screen, or the shadow it throws is.
+ * Every test runs the real caster pass (`Acgl2.drawShadowCasters` over the fake GL, no dats) with the map a real `NearCascadeFit` makes for the same frame.
+ *
+ *   1. a yaw sweep, character fixed, camera on a 2.9 m and a 10 m boom, 0..355 degrees in 5 degree steps: every object that is clearly on screen and within the band casts at EVERY yaw; none beyond the out distance ever does;
+ *      the control: the same sweep with no anchor (the camera slice and the map-containment rule of before) loses the shadow of an object that stays on screen at some yaw;
+ *   2. no anchor (Map View, before login): the caster set equals the old whole-object rule's, object for object, at every yaw;
+ *   3. a walk toward and away from an object: it comes in exactly where the 64 m rule says (not later), jitter inside the 5 m band changes nothing, and it goes out only past 69 m;
+ *   4. an object out of frame casts only when its shadow falls into frame;
+ *   5. no allocation per frame in the anchored pass (and the pass notices the rows it reuses).
+ */
+import { describe, expect, it } from 'vitest';
+import { PIPE_MESH_OPAQUE, SURF_OPAQUE, partCasterBits, type FrameInput } from '../packages/acgl2/src/index.js';
+import { SHADOW_CASTER_IN_M, SHADOW_CASTER_OUT_M, shadowWholeInMap } from '../packages/acgl2/src/draw/ShadowCoverage.js';
+import type { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
+import { REC_INTS } from '../packages/acgl2/src/draw/Executor.js';
+import { NearCascadeFit } from '@ac/world-geom/shadowFit.js';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { chaseCam, clearlyOnScreen, type Cam } from './_harness/chaseCam.ts';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+
+const CHAR = [96, 5, 96];
+/** A low-ish sun (about 7 degrees up): long shadows, so the old whole-object rule has something to lose at the map's edge. */
+const LOW_SUN = [0.8, 0.12, 0.58];
+const HIGH_SUN = [0.3, 0.85, 0.2];
+const MAP_SIDE = 1024;
+
+interface Scene { r: Rig; rows: number[]; pos: number[][]; sp: ShadowPass }
+
+function scene(positions: number[][]): Scene {
+  const r = rig();
+  const st = r.w.store as { casterBits?: (c: number, ch: boolean) => number; batchCaster?: (row: number) => number };
+  st.casterBits = (chain, character) => { const m = r.meshes[r.chains[chain].levelMesh[0]]; return partCasterBits(m.batchEnd - m.batchStart, () => SURF_OPAQUE, m.radius, character); };
+  st.batchCaster = () => SURF_OPAQUE;
+  const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]);
+  const slot = r.w.addBlock(blockId(0, 0));
+  const rows: number[] = [];
+  positions.forEach((p, k) => {
+    expect(r.w.addObject(slot, makeRec(5000 + k, [chain]), matrix(p[0], p[1], p[2]))).toBe(1);
+    for (let i = 0; i < r.w.alive.length; i++) if (r.w.alive[i] && r.w.objOf[i] === 5000 + k) rows.push(i);
+  });
+  expect(rows.length).toBe(positions.length);
+  r.a.beginFrame(frame([0, 0, 0]));
+  r.a.drawShadowCasters(MAP_SIDE, new NearCascadeFit({ size: MAP_SIDE }).map, true); // builds the pass
+  return { r, rows, pos: positions, sp: (r.a as unknown as { shadowPass: ShadowPass }).shadowPass };
+}
+
+/** The frame the host would make for this camera: the camera's own matrices, and (when `anchored`) the character as `anchorChar`. */
+function frameOf(cam: Cam, char: number[], anchored: boolean): FrameInput {
+  const f = frame([cam.pos[0], cam.pos[1], cam.pos[2]]);
+  return { ...f, view: cam.view, proj: cam.proj, cameraPos: Float64Array.from(cam.pos), anchorChar: anchored ? Float64Array.from(char) : undefined };
+}
+
+/** One caster pass on a frame; the rows whose records were drawn. `fit` is kept by the caller across frames, as the host's is. */
+function draw(s: Scene, fit: NearCascadeFit, cam: Cam, char: number[], sun: number[], anchored: boolean): Set<number> {
+  expect(fit.fit(cam.view, cam.proj, cam.pos, sun, anchored ? char : null)).toBe(true);
+  expect(fit.anchored).toBe(anchored);
+  const f = frameOf(cam, char, anchored);
+  s.r.a.beginFrame(f);
+  const n = s.r.a.drawShadowCasters(fit.size, fit.map, true);
+  expect(n).toBeGreaterThanOrEqual(0);
+  const list = s.sp.list, out = new Set<number>();
+  for (let k = 0; k < s.sp.count; k++) out.add(list[k * REC_INTS + 2]);
+  return out;
+}
+
+/** Objects on rings around the character: bearings every 30 degrees, centre distances 15, 35, 55 and 62 m (their nearest points 13..60 m away), and a ring at 85 m (nearest point 83 m: never in). */
+function ringPositions(): { pos: number[][]; ring: number[] } {
+  const pos: number[][] = [], ring: number[] = [];
+  for (const d of [15, 35, 55, 62, 85]) {
+    for (let b = 0; b < 360; b += 30) {
+      const a = (b * Math.PI) / 180;
+      pos.push([CHAR[0] + Math.sin(a) * d, CHAR[1], CHAR[2] + Math.cos(a) * d]); ring.push(d);
+    }
+  }
+  return { pos, ring };
+}
+
+describe('a yaw sweep at a fixed character position', () => {
+  const { pos, ring } = ringPositions();
+  for (const boom of [2.9, 10]) {
+    it(`boom ${boom} m: an object that is clearly on screen and within the band casts at every yaw, and nothing past the out distance ever does`, () => {
+      const s = scene(pos);
+      const fit = new NearCascadeFit({ size: MAP_SIDE });
+      let checked = 0, outDrawn = 0;
+      for (let yaw = 0; yaw < 360; yaw += 5) {
+        const cam = chaseCam(CHAR, yaw, boom);
+        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, true);
+        s.rows.forEach((row, k) => {
+          const radius = s.r.w.objRad[row];
+          const nearest = Math.hypot(pos[k][0] - CHAR[0], pos[k][1] - CHAR[1], pos[k][2] - CHAR[2]) - radius;
+          if (nearest > SHADOW_CASTER_OUT_M) { if (drawn.has(row)) outDrawn++; return; }
+          if (nearest <= SHADOW_CASTER_IN_M && clearlyOnScreen(cam, pos[k])) { checked++; expect(drawn.has(row), `yaw ${yaw}: object ${k} at ${ring[k]} m (nearest ${nearest.toFixed(1)}) is on screen and in`).toBe(true); }
+        });
+      }
+      expect(outDrawn, 'objects past the out distance drawn').toBe(0);
+      expect(checked, 'the sweep looked at a real number of on-screen objects').toBeGreaterThan(600);
+    });
+  }
+
+  it('control: with no anchor (the camera slice and the old whole-object rule) an object that stays on screen near the character loses its shadow at some yaw', () => {
+    const s = scene(pos);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const lost = new Set<number>(), kept = new Set<number>();
+    for (const boom of [2.9, 10]) {
+      for (let yaw = 0; yaw < 360; yaw += 5) {
+        const cam = chaseCam(CHAR, yaw, boom);
+        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, false);
+        s.rows.forEach((row, k) => {
+          const nearest = Math.hypot(pos[k][0] - CHAR[0], pos[k][1] - CHAR[1], pos[k][2] - CHAR[2]) - s.r.w.objRad[row];
+          if (nearest > SHADOW_CASTER_IN_M || !clearlyOnScreen(cam, pos[k])) return;
+          if (drawn.has(row)) kept.add(k); else lost.add(k);
+        });
+      }
+    }
+    const flips = [...lost].filter((k) => kept.has(k));
+    expect(flips.length, `objects that were drawn at one yaw and not at another while on screen and in range (of ${kept.size} ever drawn)`).toBeGreaterThan(0);
+  });
+});
+
+describe('no anchor: the old rule, object for object', () => {
+  it('the caster set of a frame without anchorChar equals the whole-object test on the camera-slice map, at every yaw and both booms', () => {
+    const { pos } = ringPositions();
+    const s = scene(pos);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    let drawnTotal = 0, leftOut = 0;
+    for (const boom of [2.9, 10]) {
+      for (let yaw = 0; yaw < 360; yaw += 15) {
+        const cam = chaseCam(CHAR, yaw, boom);
+        const drawn = draw(s, fit, cam, CHAR, LOW_SUN, false);
+        s.rows.forEach((row, k) => {
+          const want = shadowWholeInMap(fit.map, pos[k][0], pos[k][1], pos[k][2], s.r.w.objRad[row], s.r.w.objH[row]);
+          expect(drawn.has(row), `yaw ${yaw}, object ${k}`).toBe(want);
+          if (want) drawnTotal++; else leftOut++;
+        });
+      }
+    }
+    expect(drawnTotal).toBeGreaterThan(100);
+    expect(leftOut).toBeGreaterThan(100);
+  });
+
+  it('whole-object mode off (the legacy A/B arm) ignores the anchor too: the per-part box test', () => {
+    const { pos } = ringPositions();
+    const s = scene(pos);
+    const fit = new NearCascadeFit({ size: MAP_SIDE, wholeObjects: false });
+    const cam = chaseCam(CHAR, 40, 10);
+    expect(fit.fit(cam.view, cam.proj, cam.pos, LOW_SUN, null)).toBe(true);
+    s.r.a.beginFrame(frameOf(cam, CHAR, true));
+    s.r.a.drawShadowCasters(fit.size, fit.map, false);
+    const st = s.r.a.shadowStats!;
+    expect(st.offScreen, 'no anchored accounting in the legacy pass').toBe(0);
+    expect(st.inBox).toBeGreaterThan(0);
+  });
+});
+
+describe('a walk toward and away from an object, camera on a 10 m boom looking along the walk', () => {
+  const OBJ = [CHAR[0] + 200, CHAR[1], CHAR[2]]; // fixed; the character walks along x
+  function walk(distances: number[]): boolean[] {
+    const s = scene([OBJ]);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const rad = s.r.w.objRad[s.rows[0]];
+    expect(rad).toBeGreaterThan(0);
+    return distances.map((d) => {
+      // The character stands `d` metres (to the object's centre) short of it, on its -x side; the camera is behind the character on the same line, looking at it, so the object is dead ahead.
+      const char = [OBJ[0] - d, CHAR[1], OBJ[2]];
+      const cam = chaseCam(char, 90, 10); // yaw 90: the boom points to -x, the view to +x
+      return draw(s, fit, cam, char, HIGH_SUN, true).has(s.rows[0]);
+    });
+  }
+  const steps = (from: number, to: number, by: number): number[] => { const o: number[] = []; for (let d = from; by < 0 ? d >= to : d <= to; d += by) o.push(Math.round(d * 100) / 100); return o; };
+
+  it('walking in: out until the nearest point is within 64 m, in from the first step that is (not later than the plain rule); walking out: in until the nearest point is past 69 m', () => {
+    const s = scene([OBJ]); const rad = s.r.w.objRad[s.rows[0]];
+    const rIn = SHADOW_CASTER_IN_M + rad, rOut = SHADOW_CASTER_OUT_M + rad;
+    const inD = steps(rOut + 12, rIn - 12, -0.25), outD = steps(rIn - 12, rOut + 12, 0.25);
+    const goingIn = walk(inD);
+    const firstIn = goingIn.findIndex((v) => v);
+    expect(firstIn, 'comes in').toBeGreaterThan(0);
+    expect(inD[firstIn], 'the first step drawn is the first one within the in distance').toBeLessThanOrEqual(rIn);
+    expect(inD[firstIn - 1], 'the step before it was beyond it').toBeGreaterThan(rIn);
+    expect(goingIn.slice(firstIn).every((v) => v), 'once in, stays in while walking in').toBe(true);
+    expect(goingIn.slice(0, firstIn).every((v) => !v)).toBe(true);
+    // Walk in and then out in ONE pass of the same object, so the band's memory carries.
+    const both = walk([...inD, ...outD]);
+    const lastIn = both.length - 1 - [...both].reverse().findIndex((v) => v);
+    const dists = [...inD, ...outD];
+    expect(dists[lastIn], 'the last step drawn is within the out distance').toBeLessThanOrEqual(rOut);
+    expect(dists[lastIn + 1], 'the step after it is past it').toBeGreaterThan(rOut);
+    const cameIn = both.findIndex((v) => v);
+    expect(both.slice(cameIn, lastIn + 1).every((v) => v), 'no gap between coming in and going out').toBe(true);
+  });
+
+  it('jitter inside the band changes nothing: an object that has been in stays in, and one that was never in stays out', () => {
+    const s = scene([OBJ]); const rad = s.r.w.objRad[s.rows[0]];
+    const rIn = SHADOW_CASTER_IN_M + rad, rOut = SHADOW_CASTER_OUT_M + rad;
+    const jitter: number[] = [];
+    for (let i = 0; i < 40; i++) jitter.push(i % 2 === 0 ? rIn + 0.5 : rOut - 0.5);
+    const never = walk([rOut + 10, ...jitter]);
+    expect(never.every((v) => !v), 'never in: the jitter does not bring it in').toBe(true);
+    const was = walk([rIn - 5, ...jitter]);
+    expect(was.every((v) => v), 'was in: the jitter does not take it out').toBe(true);
+    const flips = (a: boolean[]): number => a.reduce((n, v, i) => n + (i > 0 && v !== a[i - 1] ? 1 : 0), 0);
+    expect(flips(was) + flips(never)).toBe(0);
+  });
+});
+
+describe('an object out of frame', () => {
+  it('casts only when the shadow it throws falls into the frame: an object 30 m behind the camera, a sun in front of it (shadow runs away) is left out, a sun behind it (shadow runs toward the view) is drawn', () => {
+    // Camera yaw 0: looking +z. The object is 36 m behind the character (26 m behind the camera). A sun low in the SOUTH (toward the sun = -z) throws shadows toward +z, into the view.
+    const behind = [CHAR[0], CHAR[1], CHAR[2] - 36];
+    const s = scene([behind]);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const cam = chaseCam(CHAR, 0, 10);
+    expect(clearlyOnScreen(cam, behind)).toBe(false);
+    const sunBehind = [0, 0.07, -1], sunAhead = [0, 0.07, 1];
+    const into = draw(s, fit, cam, CHAR, sunBehind, true).has(s.rows[0]);
+    const away = draw(s, fit, cam, CHAR, sunAhead, true).has(s.rows[0]);
+    expect([into, away]).toEqual([true, false]);
+  });
+});
+
+describe('allocation', () => {
+  it('ShadowPass.build on an anchored frame (some objects in, some out of the band, some off screen) reads 0 bytes a frame', () => {
+    const { pos } = ringPositions();
+    const s = scene(pos);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const cam = chaseCam(CHAR, 123, 10);
+    const f = frameOf(cam, CHAR, true);
+    expect(fit.fit(cam.view, cam.proj, cam.pos, LOW_SUN, CHAR)).toBe(true);
+    s.r.a.beginFrame(f);
+    const camPos = Float64Array.from(cam.pos);
+    s.sp.build(s.r.w, fit.map, camPos, true, f);
+    const st = { ...s.sp.stats };
+    expect(st.inBox, 'some drawn').toBeGreaterThan(20);
+    expect(st.excluded, 'some past the band').toBeGreaterThan(20);
+    expect(st.offScreen, 'some off screen').toBeGreaterThan(20);
+    const step = (): void => { s.sp.build(s.r.w, fit.map, camPos, true, f); };
+    const res = allocPerFrame(step, { frames: 500 });
+    const ctl = positiveControl({ frames: 500 });
+    expect(ctl.bytesPerFrame, 'the probe must see a real allocation').toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    expect(Math.abs(res.bytesPerFrame), describeAlloc(res)).toBeLessThan(1);
+  });
+});

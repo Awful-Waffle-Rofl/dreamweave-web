@@ -10,6 +10,9 @@
  *   The fit (`frame`, the frame hook's `before`): only when the acgl2 install asks (`record.takeover`: the knob and acgl2 drawing this frame) and the gate is open. It reads the camera the way
  *     the FrameInput does (the camera record's `cellCamera`: view, projection and position) and fits the near cascade (world-geom `NearCascadeFit`), publishes the near volume, runs the safety net
  *     (`record.onFit`, before any object is posed into acgl2), then publishes the map. A frame that fits nothing leaves `record.valid` false: it is a frame without a shadow.
+ *   The distance anchor (distance rule P8): with the anchor placed and not suspended (the same test the FrameInput applies to `anchorChar`), the fit is the CHARACTER-anchored region (world-geom `charRegionSphere`:
+ *     the part of the view within 64 + 5 m of the character), and acgl2 casts an object when it is on screen and within the same band of the character (draw/ShadowPass.ts). Map View and a page before login have no anchor and
+ *     keep the camera slice and the map-containment rule exactly as before.
  *   The indoor skip (perf/indoor-shadow-skip): a frame whose indoor view draws no landscape backdrop has no receiver, so no map is fitted or drawn for it. The DreamWeave edition's default is ON
  *     (`?shadowindoorskip=0` off; `gfxDebug.set('shadowIndoorSkip', false)` for a live A/B; config.json `"shadowIndoorSkip": false` turns it off for a whole deployment).
  *
@@ -25,6 +28,7 @@ import { addSunAimHook, blendAim, SUN_AIM_DEBUG_SWITCH, sunAimFor, type SunAimSo
 import { shadowIndoorSkipConfigOff } from '../edition.js';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
+import { distanceAnchor, type DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
 
 export const SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT = true;
 const shadowIndoorSkipPage = pagePerfSwitch('shadowindoorskip', SHADOW_INDOOR_SKIP_DREAMWEAVE_DEFAULT);
@@ -67,6 +71,8 @@ export interface ShadowReport {
   radius: number;
   texel: number;
   pullback: number;
+  /** The last fit was the character-anchored region (distance anchor present), not the camera slice. */
+  anchored: boolean;
   /** Half the map's world extent (m), the snapped centre of the map (world) and the map matrix (world -> [0,1]^3, column-major): what the live evidence tool projects a building and its shadow tip through. */
   half: number;
   center: number[];
@@ -80,6 +86,8 @@ export interface ShadowHostOptions {
   indoorSkipPage?: () => boolean;
   /** The world camera record the fit reads (tests inject). Default: the one the gfx env hands the frame (`env.cameraRecord()`); none, no shadow. */
   camera?: () => CameraRecord | null;
+  /** The distance anchor the fit reads (tests inject). Default: the shared one. */
+  anchor?: DistanceAnchorView;
 }
 
 export class ShadowHost implements SunAimSource {
@@ -95,6 +103,7 @@ export class ShadowHost implements SunAimSource {
   indoorSkipped = 0;
   private readonly indoorSkipPage: () => boolean;
   private readonly cameraOf: ((ctx: GfxFrameContext) => CameraRecord | null);
+  private readonly anchor: DistanceAnchorView;
   private readonly sunRaw = new Vec3();
   /** The fully aimed direction sunAimFor wrote this frame (blended into sunRaw by its weight). */
   private readonly aimDir = new Vec3();
@@ -109,6 +118,7 @@ export class ShadowHost implements SunAimSource {
   constructor(opts: ShadowHostOptions = {}) {
     this.record = opts.record ?? shadowRecord;
     this.indoorSkipPage = opts.indoorSkipPage ?? shadowIndoorSkipOn;
+    this.anchor = opts.anchor ?? distanceAnchor;
     const injected = opts.camera;
     this.cameraOf = injected ? () => injected() : (ctx) => ctx.env.cameraRecord?.() ?? null;
   }
@@ -178,7 +188,10 @@ export class ShadowHost implements SunAimSource {
     const cc = cam.cellCamera;
     this.sunArr[0] = this.sunRaw.x; this.sunArr[1] = this.sunRaw.y; this.sunArr[2] = this.sunRaw.z;
     this.fit.sizeCap = rec.sizeCap; // acgl2 fell back from the wanted side (a GPU limit, a failed framebuffer): fit for the side it really has
-    if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr)) return;
+    // The character-anchored fit goes with the whole-object caster rule (the legacy fit keeps the old rule, so it keeps the camera slice too).
+    const an = this.anchor;
+    const char = this.fit.wholeObjects && an.placed && !an.suspended ? an.char : null;
+    if (!this.fit.fit(cc.view, cc.proj, cc.cameraPos, this.sunArr, char)) return;
     this.fit.publishVolume(rec);
     // The offscreen-objects safety net: it wakes a suppressed creature inside the volume just fitted, before the object feed poses anything into acgl2. A throwing listener is logged and dropped.
     const hook = rec.onFit;
@@ -197,7 +210,7 @@ export class ShadowHost implements SunAimSource {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, anchored: this.fit.anchored, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
   }
 }
 
