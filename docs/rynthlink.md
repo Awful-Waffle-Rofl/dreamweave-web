@@ -21,7 +21,7 @@ Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
 1. Start Rynth and its browser bridge. The bridge must be started with our page's origin,
    `https://play.acdreamweave.com`, as its allowed origin.
 2. In the game, open Settings and tick **Connect Rynth**.
-3. Chrome and Edge ask whether this site may access apps and services on this device: choose **Allow**. With Rynth
+3. Chrome asks whether this site may access apps and services on this device: choose **Allow**. With Rynth
    running, Chrome asks right then and remembers your answer. With Rynth not running it does not ask.
 4. Log out to character select. Rynth connects there, so that it sees your login.
 
