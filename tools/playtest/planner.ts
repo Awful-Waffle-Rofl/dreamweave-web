@@ -161,12 +161,12 @@ export interface Plan {
   notes: string[];
   /** Strict only: the items setup hands over because nothing in the playbook sources them (one entry per need), and the step that needs each. */
   setupItems?: SetupItem[];
-  /** Strict only: why the guide is left out of automatic runs (`parkedReason`): a step's only way on is to walk to a creature the playbook lists in `randomSpawns`. */
+  /** Strict only: why the guide is left out of automatic runs (`parkedReason`): a step's plan walks only to targets the playbook lists in `randomSpawns`. */
   parked?: string;
 }
 
-/** The reason a parked guide is skipped with; `name` is the creature's. */
-export const parkedReason = (name: string): string => `parked: hunts a creature that spawns at random spots (${name})`;
+/** The reason a parked guide is skipped with; `name` is the target's (a creature or an object). */
+export const parkedReason = (name: string): string => `parked: needs something that spawns only at random spots (${name})`;
 
 /** `plan.setupItems` once per item (the first step that needs it): the count a report shows. Setup still gives one copy per need. */
 export function distinctSetupItems(plan: Pick<Plan, 'setupItems'>): SetupItem[] {
@@ -555,7 +555,7 @@ interface Leaf {
   effects: Effect[];
   /** Strict: items the setup must give for this leaf. */
   setupItems: SetupItem[];
-  /** Strict: the creature that spawns only at random spots, when walking to it is this leaf's only way on (`huntOnly`). */
+  /** Strict: the target that spawns only at random spots, when this leaf's plan walks to no target with a fixed place (`huntOnly`). */
   hunts?: number;
 }
 
@@ -1153,29 +1153,27 @@ function planEnter(ctx: Ctx, key: string): Leaf {
 }
 
 /**
- * The creature of `pb.randomSpawns` (no fixed place: only an `encounter` spot spawns it) that `actions` walk to with no other way on, or undefined. A `navto|goto npc`
- * list counts when it, together with `listed` (the guide's own alternatives for the same walk: a `kill` / `talk` / `npc` list, of which a plan may walk only the first),
- * names such a creature and no creature with a fixed place (`pb.spawns`).
+ * The target of `pb.randomSpawns` (no fixed place: only an `encounter` spot spawns it) that `actions` walk to with no walked target that has one, or undefined. It
+ * judges what the plan DOES, one `navto|goto npc|item` walk at a time: the guide may accept something else with a fixed place, which this plan does not walk to.
+ * A walked list counts when it names such a target and no target with a fixed place (`pb.spawns`); a target that spawns nowhere at all is no way on either.
  */
-function huntOnly(pb: Playbook, actions: readonly Action[], listed: WcidOrList | undefined): number | undefined {
+function huntOnly(pb: Playbook, actions: readonly Action[]): number | undefined {
   const random = new Set(pb.randomSpawns ?? []);
-  const list = listed === undefined ? [] : Array.isArray(listed) ? listed : [listed];
   for (const a of actions) {
-    const m = a.kind === 'shard' ? /^(?:navto|goto) npc ([\d,]+)$/.exec(a.verb) : null;
+    const m = a.kind === 'shard' ? /^(?:navto|goto) (?:npc|item) ([\d,]+)$/.exec(a.verb) : null;
     if (m === null) continue;
     const walked = m[1].split(',').map(Number);
-    const all = list.includes(walked[0]) ? [...walked, ...list] : walked;
-    const hunted = all.find((w) => random.has(w));
-    if (hunted !== undefined && !all.some((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0)) return hunted;
+    const hunted = walked.find((w) => random.has(w));
+    if (hunted !== undefined && !walked.some((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0)) return hunted;
   }
   return undefined;
 }
 
-/** `planLeaf`, plus the strict `hunts` mark of a single condition (`allOf` / `anyOf` combine their parts' marks in `planLeaf`). */
+/** `planLeaf`, plus the strict `hunts` mark of a single condition (`allOf` combines its parts' marks and `anyOf` keeps its chosen part's, in `planLeaf`). */
 function planCondition(ctx: Ctx, c: Condition): Leaf {
   const l = planLeaf(ctx, c);
   if (ctx.opts.strict !== true || 'allOf' in c || 'anyOf' in c) return l;
-  const hunts = huntOnly(ctx.pb, l.actions, 'kill' in c ? c.kill : 'talk' in c ? c.talk : 'handIn' in c ? c.npc : undefined);
+  const hunts = huntOnly(ctx.pb, l.actions);
   return hunts === undefined ? l : { ...l, hunts };
 }
 
@@ -1243,8 +1241,6 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
   const leaves = c.anyOf.map((x) => planCondition(ctx, x));
   let best = leaves[0];
   for (const l of leaves.slice(1)) if (leafBetter(ctx.pb, l, best)) best = l;
-  // Another alternative that is a real way on: walking to the random creature is not the only one.
-  if (best.hunts !== undefined && leaves.some((l) => l.hunts === undefined && l.mode !== 'gap' && l.mode !== 'skip')) return { ...best, hunts: undefined };
   return best;
 }
 

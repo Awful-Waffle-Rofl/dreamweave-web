@@ -1,5 +1,5 @@
 /**
- * tools/playtest: a strict plan whose only way on is to walk to a creature that spawns at random spots (the playbook's `randomSpawns`) is PARKED. A run records
+ * tools/playtest: a strict plan that walks only to targets that spawn at random spots (the playbook's `randomSpawns`) is PARKED. A run records
  * it `skipped` with the reason and never touches the character. A playbook without the key plans as before. Pure except the CLI cases, which run the real
  * run-guides.ts on a selection it can finish without a browser (every selected guide parked).
  */
@@ -19,7 +19,7 @@ const RANDOM_TWO = 101;
 const NOWHERE = 300;
 const ITEM = 900;
 const NPC = 400;
-const REASON = 'parked: hunts a creature that spawns at random spots (Wisp)';
+const REASON = 'parked: needs something that spawns only at random spots (Wisp)';
 
 const spawn: PlaybookSpawn = { cell: '0x01010001', x: 1, y: 2, z: 3, realm: 0, via: 'direct' };
 const guideOf = (id: string, dones: Condition[]): Guide => ({
@@ -46,22 +46,30 @@ describe('which strict plans are parked', () => {
     expect(parkedOf({ kill: RANDOM_TWO, need: 1 })).toBe(parkedReason(`wcid ${RANDOM_TWO}`));
   });
 
-  it('a creature with a fixed place as well is not parked, whatever the list says', () => {
+  it('a plan that walks to at least one target with a fixed place is not parked', () => {
     expect(parkedOf({ kill: RANDOM, need: 1 }, { randomSpawns: [] })).toBeUndefined();
     expect(parkedOf({ kill: FIXED, need: 1 })).toBeUndefined();
+    expect(parkedOf({ kill: [FIXED, RANDOM], need: 1 })).toBeUndefined();   // a kill walks to its first creature
+    expect(parkedOf({ hasItem: ITEM }, drops(RANDOM, FIXED))).toBeUndefined();   // a drop walks to all of them
+    expect(parkedOf({ anyOf: [{ kill: FIXED, need: 1 }, { kill: RANDOM, need: 1 }] })).toBeUndefined();
   });
 
-  it('several creatures of which one has a fixed place: not parked', () => {
-    expect(parkedOf({ kill: [RANDOM, FIXED], need: 1 })).toBeUndefined();   // the plan walks to the first only; the guide names another way
-    expect(parkedOf({ talk: [RANDOM, FIXED] })).toBeUndefined();
-    expect(parkedOf({ hasItem: ITEM }, drops(RANDOM, FIXED))).toBeUndefined();
-    expect(parkedOf({ anyOf: [{ kill: RANDOM, need: 1 }, { kill: FIXED, need: 1 }] })).toBeUndefined();
+  it('it judges the walk the plan makes: another accepted target with a fixed place does not unpark it', () => {
+    expect(parkedOf({ kill: [RANDOM, FIXED], need: 1 })).toBe(REASON);
+    expect(parkedOf({ talk: [RANDOM, FIXED] })).toBe(REASON);
+    expect(parkedOf({ anyOf: [{ kill: RANDOM, need: 1 }, { kill: FIXED, need: 1 }] })).toBe(REASON);
   });
 
-  it('several creatures none of which has a fixed place: parked, naming a random one', () => {
-    expect(parkedOf({ kill: [NOWHERE, RANDOM], need: 1 })).toBe(REASON);
+  it('a walked list with no fixed place is parked, naming a random one', () => {
+    expect(parkedOf({ hasItem: ITEM }, drops(NOWHERE, RANDOM))).toBe(REASON);
     expect(parkedOf({ hasItem: ITEM }, drops(RANDOM, RANDOM_TWO))).toBe(REASON);
     expect(parkedOf({ anyOf: [{ kill: RANDOM, need: 1 }, { kill: RANDOM_TWO, need: 1 }] })).toBe(REASON);
+  });
+
+  it('an object is a target like a creature: the walk to a ground item parks too', () => {
+    const ground: Partial<Playbook> = { items: { [String(ITEM)]: [{ kind: 'placed', landblock: '0101' }] }, randomSpawns: [ITEM] };
+    expect(parkedOf({ hasItem: ITEM }, ground)).toBe(parkedReason(`wcid ${ITEM}`));
+    expect(parkedOf({ hasItem: ITEM }, { ...ground, randomSpawns: [] })).toBeUndefined();
   });
 
   it('a needed part parks the whole: a later step, an allOf part, a wrapped guide step', () => {

@@ -12,7 +12,7 @@
  *     | { "leafOf": <parent door guid> } },
  *     "spawns": { "<wcid>": [ { "cell": "0x01E2012F", "x", "y", "z", "realm", "via": "direct"|"generator", "gen"?: <generator wcid>, "respawnS"?: <seconds> } ] } }
  *
- * `randomSpawns` is optional (an older playbook has none): the creature wcids with no fixed place, spawned only by a world `encounter` spot that rolls one of several. A strict
+ * `randomSpawns` is optional (an older playbook has none): the wcids (creatures and objects) with no fixed place, spawned only by a world `encounter` spot that rolls one of several. A strict
  * plan whose only way on is to walk to one is `parked` (planner.ts `huntOnly`) and a run records it skipped.
  * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
  * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
@@ -146,7 +146,7 @@ export interface Playbook {
    * target walks to it with the client's own walker instead of asking the server's `navto` (spawn-walk.ts); a creature absent at its spawn waits for a respawn of `respawnS` seconds.
    */
   spawns?: SpawnMap;
-  /** Schema 2, optional: creature wcids that only an `encounter` spot spawns (no fixed place). Absent in an older playbook. */
+  /** Schema 2, optional: wcids that only an `encounter` spot spawns (no fixed place). Absent in an older playbook. */
   randomSpawns?: number[];
   /**
    * Optional (absent in an older playbook, which then has no container locks): the lock of each container (wcid) that holds an item, i.e. the `source` of a `generated` item source with
