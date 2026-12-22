@@ -151,7 +151,7 @@ export function planItemWcids(pb: Playbook, guideId: string, plan: Plan | undefi
   const action = (a: Action | undefined): void => {
     if (!a) return;
     if (a.kind === 'fightLoot') out.add(a.item);
-    else if (a.kind === 'takeFrom') out.add(a.item.wcid);
+    else if (a.kind === 'takeFrom' || a.kind === 'buy') out.add(a.item.wcid);
     else if (a.kind === 'agent' && a.op !== 'travel') {
       if (a.op === 'pickUp' || a.op === 'useItem') out.add(a.target.wcid);
       if (a.op === 'give' && a.item) out.add(a.item.wcid);

@@ -20,7 +20,7 @@ import { waitSettled } from './spawn-walk.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
-import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity } from './runner-core.ts';
+import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity, type ShopView } from './runner-core.ts';
 import { PortBusyError } from './bundle.ts';
 import type { FightScene, LootPhases } from './fight.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
@@ -261,6 +261,16 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return [];
       return containersOf(await callerFor(profile).call<ObservationSlice>('observe', [{ radius: SCENE_RADIUS_M, max: SCENE_MAX_OBJECTS, filter: 'container' }]));
     },
+    openShop: async (target) => {
+      const o = await tool('ac_vendor', { target });
+      if (!o.ok) return o;
+      const c = callerFor(profile);
+      const shop = await c.call<ShopView | null>('vendorData', []);
+      if (!shop) return { ok: false, text: `the shop window of ${target} is not open: ${o.text}` };
+      const purse = (await c.call<{ me?: { pyreals?: number } } | null>('observe', [{ radius: 1, max: 1 }]))?.me?.pyreals;
+      return { ...o, shop, ...(typeof purse === 'number' ? { purse } : {}) };
+    },
+    buy: (item, amount, vendor) => tool('ac_buy', { item, amount, vendor }),
     equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
     characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
   };
