@@ -1,9 +1,9 @@
 /**
- * Owner distance rule P2 (world-geom/distanceStreaming.ts): the terrain grid and the object ring are centred on the character's distance anchor, in coarse
+ * Owner distance rule P2 (world-geom/distanceStreaming.ts): the terrain grid is centred on the character's distance anchor, in coarse
  * chunks with hysteresis, never on the camera; Map View streams around the raw player position as before. Driven with the real BlockAnchor and a real
- * TerrainManager (fake cell DB), counting the loads and unloads the terrain really does and the calls the object ring gets.
+ * TerrainManager (fake cell DB), counting the loads and unloads the terrain really does and the centre block of each streaming.
  *
- * The object ring's show/hide is walked in verify-landblock-object-streamer.ts ("distance rule P2").
+ * The object ring is NOT centred on the anchor (loading must not come later than before); its hiding hysteresis is walked in verify-landblock-object-streamer.ts ("distance rule P2").
  */
 import { describe, expect, it } from 'vitest';
 import { BlockAnchor, stepDistanceAnchor } from '../packages/world-geom/src/distanceAnchor.js';
@@ -24,13 +24,13 @@ function rig(opts: { mapView?: boolean } = {}) {
     { read: () => ({ heights: Array(81).fill(1), terrain: Array(81).fill(0) }) },
   );
   const anchor = new BlockAnchor();
-  const log = { loaded: 0, unloaded: 0, terrainCalls: 0, objectCalls: [] as Array<[number, number]>, terrainAt: [] as Array<[number, number]> };
+  const log = { loaded: 0, unloaded: 0, terrainCalls: 0, gridBlocks: [] as Array<[number, number]>, terrainAt: [] as Array<[number, number]> };
   const step = new StreamingStep({
     terrain: (x, z) => {
       const r = tm.update(x, z);
       log.loaded += r.loaded.length; log.unloaded += r.unloaded.length; log.terrainCalls++; log.terrainAt.push([x, z]);
+      log.gridBlocks.push([step.centre.bx, step.centre.by]); // the centre block the grid was streamed on (the step resolves it before it streams)
     },
-    objects: (bx, by) => { log.objectCalls.push([bx, by]); },
   });
   let mapView = opts.mapView ?? false;
   /** One host frame at (x, z): the anchor step, then the streaming step (main.ts order). */
@@ -38,7 +38,7 @@ function rig(opts: { mapView?: boolean } = {}) {
     stepDistanceAnchor(anchor, { gameStarted: true, mapView, x, feetY: 0, z });
     return step.frame(anchor, x, z);
   };
-  const clear = () => { log.loaded = 0; log.unloaded = 0; log.terrainCalls = 0; log.objectCalls.length = 0; log.terrainAt.length = 0; };
+  const clear = () => { log.loaded = 0; log.unloaded = 0; log.terrainCalls = 0; log.gridBlocks.length = 0; log.terrainAt.length = 0; };
   return { tm, anchor, step, log, frame, clear, setMapView: (v: boolean) => { mapView = v; } };
 }
 
@@ -58,11 +58,11 @@ function rawChurn(positions: ReadonlyArray<readonly [number, number]>): { loaded
 describe('distance rule P2: the terrain grid follows the character anchor', () => {
   const LINE = 100 * B; // the block line between blocks 99 and 100 (x axis)
 
-  it('the first frame streams the grid around the character block, and the object ring gets the same block', () => {
+  it('the first frame streams the grid around the character block', () => {
     const r = rig();
     expect(r.frame(LINE - 10, Z)).toBe(true);
     expect(r.log.loaded).toBe(GRID);
-    expect(r.log.objectCalls).toEqual([[99, 40]]);
+    expect(r.log.gridBlocks).toEqual([[99, 40]]);
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 99, blockY: 40 });
     expect(r.step.centre).toMatchObject({ bx: 99, by: 40, anchored: true });
   });
@@ -77,7 +77,7 @@ describe('distance rule P2: the terrain grid follows the character anchor', () =
     expect(r.log.loaded).toBe(0);
     expect(r.log.unloaded).toBe(0);
     expect(r.log.terrainCalls).toBe(0);
-    expect(r.log.objectCalls).toEqual([]);
+    expect(r.log.gridBlocks).toEqual([]);
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 99, blockY: 40 });
     const churn = rawChurn(walk);
     expect(churn.loaded).toBeGreaterThan(0); // control: without the anchor every crossing reloads and unloads an edge column
@@ -93,11 +93,11 @@ describe('distance rule P2: the terrain grid follows the character anchor', () =
     expect(r.log.terrainCalls).toBe(0);
     r.frame(LINE + 49, Z);
     expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls]).toEqual([COLUMN, COLUMN, 1]);
-    expect(r.log.objectCalls).toEqual([[100, 40]]);
+    expect(r.log.gridBlocks).toEqual([[100, 40]]);
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 100, blockY: 40 });
     r.clear();
     for (let i = 0; i < 400; i++) r.frame(LINE + (i % 2 === 0 ? 47 : -47), Z); // the same oscillation, now from the far side: still nothing
-    expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls, r.log.objectCalls.length]).toEqual([0, 0, 0, 0]);
+    expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls, r.log.gridBlocks.length]).toEqual([0, 0, 0, 0]);
     r.frame(LINE - 49, Z);
     expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls]).toEqual([COLUMN, COLUMN, 1]);
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 99, blockY: 40 });
@@ -132,7 +132,7 @@ describe('distance rule P2: the terrain grid follows the character anchor', () =
 });
 
 describe('distance rule P2: a teleport resets the anchor and streams once', () => {
-  it('a jump of more than 2 blocks re-centres the grid and the object ring in one step, then the destination is quiet', () => {
+  it('a jump of more than 2 blocks re-centres the grid in one step, then the destination is quiet', () => {
     const r = rig();
     r.frame(50 * B + 96, 60 * B + 96);
     const epoch = r.anchor.epoch;
@@ -140,11 +140,11 @@ describe('distance rule P2: a teleport resets the anchor and streams once', () =
     expect(r.frame(10 * B + 96, 20 * B + 96)).toBe(true);
     expect(r.anchor.epoch).toBe(epoch + 1);
     expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls]).toEqual([GRID, GRID, 1]);
-    expect(r.log.objectCalls).toEqual([[10, 20]]);
+    expect(r.log.gridBlocks).toEqual([[10, 20]]);
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 10, blockY: 20 });
     r.clear();
     for (let i = 0; i < 100; i++) r.frame(10 * B + 96 + (i % 2 === 0 ? 30 : -30), 20 * B + 96);
-    expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls, r.log.objectCalls.length]).toEqual([0, 0, 0, 0]);
+    expect([r.log.loaded, r.log.unloaded, r.log.terrainCalls, r.log.gridBlocks.length]).toEqual([0, 0, 0, 0]);
   });
 
   it('an arrival that streams itself (centreNow, as the host does at world entry and teleport) is not streamed a second time by the next frame', () => {
@@ -159,7 +159,7 @@ describe('distance rule P2: a teleport resets the anchor and streams once', () =
     expect(r.tm.getLoadedCentre()).toEqual({ blockX: 10, blockY: 20 });
     expect(r.frame(10 * B + 96, 20 * B + 96)).toBe(false);
     expect(r.log.terrainCalls).toBe(0);
-    expect(r.log.objectCalls).toEqual([]);
+    expect(r.log.gridBlocks).toEqual([]);
   });
 
   it('a short teleport inside the hysteresis keeps the anchor block (the arrival centre is the anchor, not the raw block)', () => {
@@ -192,11 +192,11 @@ describe('distance rule P2: Map View follows the raw player position as before',
     // x = 19205 + 10 i: due at the first frame; at 19305 (100 m, > 96); at 19395 (block 101 entered); at 19495 (100 m); at 19585 (block 102 entered); at 19685 (100 m) ...
     expect(fired.slice(0, 5)).toEqual([0, 10, 19, 29, 38]);
     expect(r.log.terrainAt[2]).toEqual([x0 + 190, Z]); // the raw position, not an anchor block centre
-    expect(r.log.objectCalls[2]).toEqual([101, 40]); // the raw block
+    expect(r.log.gridBlocks[2]).toEqual([101, 40]); // the raw block
     expect(r.step.centre.anchored).toBe(false);
   });
 
-  it('the raw block is the pump centre on every frame, streamed or not (the object ring follows the player block each frame in Map View, as before)', () => {
+  it('the raw block is the resolved centre on every frame, streamed or not, in Map View', () => {
     const r = rig({ mapView: true });
     r.frame(100 * B + 5, Z);
     r.frame(100 * B + 191, Z);
@@ -211,12 +211,12 @@ describe('distance rule P2: Map View follows the raw player position as before',
     r.clear();
     r.setMapView(true);
     expect(r.frame(100 * B + 20, Z)).toBe(true); // raw block 100
-    expect(r.log.objectCalls).toEqual([[100, 40]]);
+    expect(r.log.gridBlocks).toEqual([[100, 40]]);
     expect(r.step.centre.anchored).toBe(false);
     r.clear();
     r.setMapView(false);
     expect(r.frame(100 * B + 20, Z)).toBe(true); // back on the anchor: block 99 (20 m is under H)
-    expect(r.log.objectCalls).toEqual([[99, 40]]);
+    expect(r.log.gridBlocks).toEqual([[99, 40]]);
     expect(r.step.centre.anchored).toBe(true);
     r.clear();
     expect(r.frame(100 * B + 21, Z)).toBe(false);
@@ -228,5 +228,31 @@ describe('distance rule P2: Map View follows the raw player position as before',
     const got = r.step.frame(r.anchor, 77 * B + 10, 12 * B + 10);
     expect(got).toBe(true);
     expect(r.step.centre).toMatchObject({ bx: 77, by: 12, anchored: false });
+  });
+});
+
+describe('distance rule P2: the centre block is masked to 8 bits as TerrainManager.worldToBlock does', () => {
+  it('an anchor at block (300, -5) (a dungeon stream-offset frame) gives centre block (300 & 0xff, -5 & 0xff), and the terrain is asked for that same block', () => {
+    const asked: Array<[number, number]> = [];
+    const step = new StreamingStep({ terrain: (x, z) => { asked.push([x, z]); } });
+    const anchor = new BlockAnchor();
+    anchor.update(300 * B + 96, -5 * B + 96);
+    expect([anchor.bx, anchor.by]).toEqual([300, -5]);
+    step.frame(anchor, 300 * B + 96, -5 * B + 96);
+    expect([step.centre.bx, step.centre.by]).toEqual([300 & 0xff, -5 & 0xff]);
+    expect([step.centre.bx, step.centre.by]).toEqual([44, 251]);
+    const c = step.centreNow(anchor, 300 * B + 96, -5 * B + 96);
+    expect([c.bx, c.by]).toEqual([44, 251]);
+    // The world position it streams maps to the same masked block TerrainManager derives.
+    const tb = TerrainManager.worldToBlock(asked[0][0], asked[0][1]);
+    expect([tb.blockX, tb.blockY]).toEqual([step.centre.bx, step.centre.by]);
+  });
+
+  it('the raw (Map View) centre is masked the same way', () => {
+    const step = new StreamingStep({ terrain: () => {} });
+    const anchor = new BlockAnchor();
+    anchor.suspended = true;
+    step.frame(anchor, 300 * B + 10, -5 * B + 10);
+    expect([step.centre.bx, step.centre.by, step.centre.anchored]).toEqual([44, 251, false]);
   });
 });

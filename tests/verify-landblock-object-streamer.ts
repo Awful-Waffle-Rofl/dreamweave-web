@@ -43,8 +43,6 @@ import { StaticAnchor, StaticAnchorRecords, type AnchorGroup } from '../packages
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
-import { BlockAnchor, stepDistanceAnchor } from '../packages/world-geom/src/distanceAnchor.js';
-import { StreamingStep } from '../packages/world-geom/src/distanceStreaming.js';
 
 const POOLED_STATIC = 0x01000001;   // a GfxObj static: no node (C3-sc)
 const FALLBACK_STATIC = 0x02000002; // a Setup static with no script and no animation: no node
@@ -1280,52 +1278,104 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
   });
 });
 
-describe('distance rule P2: the object ring shows and hides by the character anchor, not the raw block', () => {
+describe('distance rule P2: the object ring loads and shows as today, and hides only 48 m past its edge', () => {
   const B = 192;
   const LINE = 0x40 * B; // the line between blocks 0x3f and 0x40
   const Z = 0x30 * B + 96;
+  const key = (bx: number, by: number) => (bx << 8) | by;
+  const column = (bx: number, ys: readonly number[] = [0x2f, 0x30, 0x31]) => ys.map((by) => key(bx, by));
 
-  /** main.ts's per-frame streaming for objects: the anchor step, the streaming step (streamAround when due), then the pump on the step's centre block. */
-  function walker(opts: { raw?: boolean } = {}) {
-    const h = makeStreamer({ loadRadius: 8 });
-    const anchor = new BlockAnchor();
-    const step = new StreamingStep({ terrain: () => {}, objects: (bx, by) => h.streamer.streamAround(bx, by) });
+  /** main.ts's per-frame object pump: the CHARACTER's block as the centre, the exact position as the viewer. */
+  function walker(opts: { plain?: boolean } = {}) {
+    const h = makeStreamer({ loadRadius: 8, scenery: true });
     const frame = (x: number, z: number) => {
-      stepDistanceAnchor(anchor, { gameStarted: true, mapView: false, x, feetY: 0, z });
-      if (opts.raw) { // the pre-anchor wiring: the raw player block, every frame
-        const bx = Math.floor(x / B), by = Math.floor(z / B);
-        h.streamer.streamAround(bx, by);
-        h.streamer.pump(bx, by);
-        return;
-      }
-      step.frame(anchor, x, z);
-      h.streamer.pump(step.centre.bx, step.centre.by);
+      const bx = Math.floor(x / B), by = Math.floor(z / B);
+      h.streamer.pump(bx, by, opts.plain ? undefined : { x, z, dirX: 0, dirZ: -1 });
     };
-    return { h, anchor, step, frame };
+    const isShown = (bx: number, by = 0x30) => h.shown.has(key(bx, by));
+    return { h, frame, isShown };
   }
 
-  it('walking back and forth across a block line within 47 m shows, hides and loads nothing once settled; 49 m past is exactly one ring step (3 hidden, 3 shown)', () => {
+  it('walking back and forth across a block line within 47 m shows, hides and builds nothing once settled', () => {
     const w = walker();
     w.frame(LINE - 10, Z);
-    w.frame(LINE - 10, Z); // the pump finishes the first ring
+    w.frame(LINE - 10, Z);
     expect(w.h.streamer.objectRadius).toBe(1);
-    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40].flatMap((bx) => [0x2f, 0x30, 0x31].map((by) => (bx << 8) | by)).sort());
+    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40].flatMap((bx) => column(bx)).sort());
+    w.frame(LINE + 47, Z); // the first excursion shows the column ahead...
+    w.frame(LINE - 47, Z); // ...and the column behind stays (footprint 239 m away, under the 240 m edge)
     const events = w.h.shownLog.length, built = w.h.sceneryCalls.length;
     for (let i = 0; i < 400; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
     expect(w.h.shownLog.length).toBe(events);
     expect(w.h.sceneryCalls.length).toBe(built);
-    for (let i = 0; i < 4; i++) w.frame(LINE + 49, Z); // 49 m in: the anchor block moves once; further frames are quiet
-    const stepEvents = w.h.shownLog.slice(events);
-    expect(stepEvents.filter((e) => e.endsWith(' true'))).toHaveLength(3);
-    expect(stepEvents.filter((e) => e.endsWith(' false'))).toHaveLength(3);
-    expect(stepEvents.filter((e) => e.endsWith(' true')).map((e) => parseInt(e, 16) >> 8)).toEqual([0x41, 0x41, 0x41]);
-    const after = w.h.shownLog.length;
-    for (let i = 0; i < 400; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
-    expect(w.h.shownLog.length).toBe(after);
+    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40, 0x41].flatMap((bx) => column(bx)).sort());
   });
 
-  it('positive control: the raw player block flips the ring on every crossing of the same walk', () => {
-    const w = walker({ raw: true });
+  it('the block 2 ahead is shown as soon as the character is 1 m past the line (a lead of at least 192 m, as without the band) and not before', () => {
+    const w = walker();
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 1, Z);
+    expect(w.isShown(0x41)).toBe(false);
+    w.frame(LINE + 1, Z);
+    expect(column(0x41).every((k) => w.h.shown.has(k))).toBe(true);
+  });
+
+  it('walking back over the line, the block left behind stays shown until 48 m and hides at 49 m', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    expect(w.isShown(0x41)).toBe(true);
+    expect(w.isShown(0x3e)).toBe(false);
+    w.frame(LINE - 1, Z); // back in block 0x3f: the plain ring would hide 0x41 now and show 0x3e
+    expect(column(0x3e).every((k) => w.h.shown.has(k))).toBe(true);
+    expect(w.isShown(0x41)).toBe(true);
+    w.frame(LINE - 48, Z); // 0x41's footprint is exactly 240 m away: not past the edge
+    expect(w.isShown(0x41)).toBe(true);
+    w.frame(LINE - 49, Z);
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    expect(column(0x40).every((k) => w.h.shown.has(k))).toBe(true);
+  });
+
+  it('a block is shown whenever the plain ring (no viewer) shows it, over a walk forward, back and across a corner', () => {
+    const banded = walker(), plain = walker();
+    const cz = 0x31 * B;
+    const path: Array<[number, number]> = [];
+    for (let x = LINE - 150; x <= LINE + 150; x += 7) path.push([x, Z]);
+    for (let x = LINE + 150; x >= LINE - 150; x -= 7) path.push([x, Z]);
+    for (let i = 0; i <= 120; i++) path.push([LINE - 60 + i, cz - 60 + i]);
+    for (let i = 120; i >= 0; i--) path.push([LINE - 60 + i, cz - 60 + i]);
+    let hiddenByBandOnly = 0;
+    for (const [x, z] of path) {
+      banded.frame(x, z); plain.frame(x, z);
+      for (const k of plain.h.shown) expect(banded.h.shown.has(k), `${x},${z} block ${k.toString(16)}`).toBe(true);
+      hiddenByBandOnly += banded.h.shown.size - plain.h.shown.size;
+    }
+    expect(hiddenByBandOnly).toBeGreaterThan(0); // the band keeps blocks the plain ring dropped: the walk exercises it
+  });
+
+  it('a corner crossing within 47 m on both axes shows and hides nothing once settled; the diagonal block is shown 1 m past; one axis 49 m out hides the block behind', () => {
+    const w = walker();
+    const cz = 0x31 * B;
+    w.frame(LINE - 1, cz - 1);
+    w.frame(LINE + 47, cz + 47);
+    w.frame(LINE - 47, cz - 47);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 400; i++) { const o = i % 2 === 0 ? 47 : -47; w.frame(LINE + o, cz + o); }
+    expect(w.h.shownLog.length).toBe(events);
+    const v = walker();
+    v.frame(LINE + 1, cz + 1);
+    v.frame(LINE + 1, cz + 1);
+    expect(v.isShown(0x41, 0x32)).toBe(true); // the diagonal block ahead
+    expect(v.isShown(0x3e, 0x30)).toBe(false); // never entered the ring from here
+    v.frame(LINE - 1, cz - 1); // back: the corner block behind (0x3e, 0x30) joins the plain ring, the one ahead stays by the band
+    expect(v.isShown(0x3e, 0x2f)).toBe(true);
+    expect(v.isShown(0x41, 0x32)).toBe(true);
+    v.frame(LINE + 1, cz - 1 - 48); // z 49 m back, x forward: (0x41, 0x32) is 240 m + from z, past on ONE axis only
+    expect(v.isShown(0x41, 0x32)).toBe(false);
+  });
+
+  it('positive control: the plain ring (no viewer) flips a column on every crossing of the same jitter', () => {
+    const w = walker({ plain: true });
     w.frame(LINE - 10, Z);
     w.frame(LINE - 10, Z);
     const events = w.h.shownLog.length;

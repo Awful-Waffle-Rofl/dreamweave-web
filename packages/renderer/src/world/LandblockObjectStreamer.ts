@@ -49,6 +49,7 @@ import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import { DungeonCollision, collisionKey, type CollisionKey } from './DungeonCollision.js';
 import { addObjectCollision, type ObjectPhysicsModel } from './ObjectCollision.js';
+import { ANCHOR_BLOCK_M as BLOCK_M, ANCHOR_HYSTERESIS_M as SHOW_HYSTERESIS_M, band } from '@ac/world-geom/distanceAnchor.js';
 import { LandblockLoadScheduler, DEFAULT_LANDBLOCK_BUDGET_MS, type LoadPolicy, type LoadViewer } from './LandblockLoadScheduler.js';
 import { objectUnloadRadius, objectRingRadius, OBJECT_PREFETCH_RINGS } from './LandscapeDrawDistance.js';
 import {
@@ -393,6 +394,10 @@ export class LandblockObjectStreamer {
   private readonly blocks = new Map<number, ObjectBlock>(); // blockKey → completed block
   /** The player's block the ring is centred on (null until the first stream/load). */
   private center: { x: number; y: number } | null = null;
+  /** The character's position as of the last pump with a viewer (owner distance rule P2: hiding hysteresis); unset until then, and again after an arrival. */
+  private shownViewerSet = false;
+  private shownViewerX = 0;
+  private shownViewerZ = 0;
   // BUG.sealed-interior-renders-outdoor-terrain — inside a sealed interior
   // (EnvCell SeenOutside unset) the outdoor world must not be drawn at all:
   // the Holtburg starter cottage floor sits within meters of the host
@@ -668,6 +673,7 @@ export class LandblockObjectStreamer {
    * loader (blocks beyond the unload radius — the old region — retire now).
    */
   loadAround(cx: number, cy: number): void {
+    this.shownViewerSet = false; // an arrival: the old position says nothing about the new ring until the next pump brings a viewer
     this.recenter(cx, cy);
     const r = this.objectRadius;
     for (let dx = -r; dx <= r; dx++) {
@@ -687,21 +693,29 @@ export class LandblockObjectStreamer {
    * unload distant objects.
    */
   streamAround(cx: number, cy: number): void {
+    this.shownViewerSet = false;
     this.recenter(cx, cy);
   }
 
   /**
    * Run this frame's share of queued loads (pumped every frame by main.ts).
    * PERF.5 — retail re-grids on every block change (LScape::update_loadpoint
-   * @ 00506cd0 → update_block), so the ring follows the centre block here,
-   * not only on main.ts's 96 m terrain-refresh cadence. The centre block is
-   * the host's streaming centre (owner distance rule P2: the character's
-   * distance-anchor block, which moves only 48 m inside the next landblock,
-   * so show/hide (`inRing`) has that hysteresis; Map View: the raw player block).
+   * @ 00506cd0 → update_block), so the ring follows the player's block here,
+   * not only on main.ts's 96 m terrain-refresh cadence. The centre stays the
+   * CHARACTER's block so objects load no later than the ring says; with a
+   * `viewer`, HIDING a block has hysteresis (owner distance rule P2, `wantShown`).
    */
   pump(playerBlockX: number, playerBlockY: number, viewer?: LoadViewer | null, policy?: LoadPolicy): void {
+    // Owner distance rule P2: with the character's position known, a block is hidden only once the character is
+    // SHOW_HYSTERESIS_M past the ring's edge (`wantShown`); the viewer is set first so a recentre already reads it.
+    const moved = viewer !== undefined && viewer !== null && (!this.shownViewerSet || viewer.x !== this.shownViewerX || viewer.z !== this.shownViewerZ);
+    if (viewer !== undefined && viewer !== null) {
+      this.shownViewerX = viewer.x; this.shownViewerZ = viewer.z; this.shownViewerSet = true;
+    }
     if (!this.center || this.center.x !== playerBlockX || this.center.y !== playerBlockY) {
       this.recenter(playerBlockX, playerBlockY);
+    } else if (moved) {
+      for (const block of this.blocks.values()) this.setBlockShown(block, this.wantShown(block));
     }
     // BUG.scenery-pop-in-order — budgeted loads go nearest-and-ahead first
     // from the player's exact position and facing (blockLoadScore).
@@ -714,10 +728,28 @@ export class LandblockObjectStreamer {
     this.scheduler.cancelOutside(cx, cy, prefetch);
     this.scheduler.request(cx, cy, prefetch);
     this.unloadDistant(cx, cy);
-    for (const block of this.blocks.values()) this.setBlockShown(block, this.inRing(block.bx, block.by));
+    for (const block of this.blocks.values()) this.setBlockShown(block, this.wantShown(block));
     // BUG.scenery-pop-in-order — blocks still waiting for their files that
     // the ring just reached are fetched ahead of everything non-critical.
     for (const key of this.awaitingData) this.promoteIfInRing((key >> 8) & 0xff, key & 0xff);
+  }
+
+  /**
+   * Owner distance rule P2: should this block's objects be shown now. Loading stays on `inRing` (the character's block +/- the object radius), so
+   * nothing loads later than before. SHOWING follows the same ring, but a shown block is HIDDEN only once the character is more than
+   * `SHOW_HYSTERESIS_M` past the ring's edge, measured per axis from the character to the block's footprint (Chebyshev): a ring block's footprint
+   * distance is under `objectRadius * 192` m, so a character jittering 47 m over a block line shows and hides nothing. Without a character position
+   * (arrivals, tests that pump without a viewer) it is the plain ring. Allocation-free.
+   */
+  private wantShown(block: ObjectBlock): boolean {
+    if (!this.shownViewerSet) return this.inRing(block.bx, block.by);
+    const r = this.objectRadius * BLOCK_M;
+    const x0 = block.bx * BLOCK_M, z0 = block.by * BLOCK_M;
+    const x = this.shownViewerX, z = this.shownViewerZ;
+    const ex = x < x0 ? x0 - x : x > x0 + BLOCK_M ? x - (x0 + BLOCK_M) : 0;
+    const ez = z < z0 ? z0 - z : z > z0 + BLOCK_M ? z - (z0 + BLOCK_M) : 0;
+    // In while the footprint is strictly inside the ring (the plain ring's edge is exactly `r`, so a hair under it), out only past `r + SHOW_HYSTERESIS_M`.
+    return band(block.shown, ex > ez ? ex : ez, r - 1e-6, r + SHOW_HYSTERESIS_M);
   }
 
   private inRing(bx: number, by: number): boolean {
@@ -1011,7 +1043,7 @@ export class LandblockObjectStreamer {
     }
     // Joins the pools / surface registry when inside the ring; otherwise
     // stays built but hidden (prefetch / hysteresis band).
-    this.setBlockShown(block, this.inRing(blockX, blockY));
+    this.setBlockShown(block, this.wantShown(block));
   }
 
   /**
@@ -1037,7 +1069,7 @@ export class LandblockObjectStreamer {
       if (this.blocks.get(block.key) === block && block.visualsPending) {
         block.visualsPending = false;
         block.deferredCells = undefined;
-        this.setBlockShown(block, this.inRing(block.bx, block.by));
+        this.setBlockShown(block, this.wantShown(block));
       }
     }
   }

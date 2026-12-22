@@ -1,10 +1,14 @@
 /**
- * What the world streams around, decided by the CHARACTER and not the camera (owner distance rule, P2): the terrain grid and the object ring
- * are centred on the distance anchor's block (distanceAnchor.ts), so a character walking back and forth over a landblock line streams nothing
- * until it is `ANCHOR_HYSTERESIS_M` inside the next block, and then once. Map View is the exception: the anchor is suspended there and the
- * centre is the raw player position, with the cadence the streaming had before the anchor (every 96 m or block crossing).
+ * What the terrain grid streams around, decided by the CHARACTER and not the camera (owner distance rule, P2): the grid is centred on the distance
+ * anchor's block (distanceAnchor.ts), so a character walking back and forth over a landblock line streams nothing until it is `ANCHOR_HYSTERESIS_M`
+ * inside the next block, and then once. The trade: the grid's lead ahead of the character is up to 48 m shorter than centring on the raw block
+ * (528 m at radius 3, not 576 m). Map View is the exception: the anchor is suspended there and the centre is the raw player position, with the
+ * cadence the streaming had before the anchor (every 96 m or block crossing).
  *
- * Pure and three-free: the host hands in the two things it streams (`StreamingTargets`), so the walk can be driven without a world.
+ * The OBJECT ring is not centred here: loading objects must never come later than before, so it stays on the character's block and only its
+ * hiding has hysteresis (LandblockObjectStreamer, keyed on the character position).
+ *
+ * Pure and three-free: the host hands in what it streams (`StreamingTargets`), so the walk can be driven without a world.
  */
 import type { DistanceAnchorView } from './distanceAnchor.js';
 
@@ -13,7 +17,7 @@ const BLOCK_M = 192;
 /** Raw (Map View / no anchor) cadence: the terrain was refreshed after this many metres, or on every block crossing. */
 export const RAW_STREAM_REFRESH_M = 96;
 
-/** What a streaming centre is: the world position the terrain grid is built around, and its landblock (masked to 8 bits, as `TerrainManager.worldToBlock`). */
+/** The terrain grid's streaming centre: the world position it is built around, and its landblock (masked to 8 bits, as `TerrainManager.worldToBlock`). */
 export interface StreamCentre {
   x: number;
   z: number;
@@ -27,15 +31,13 @@ export interface StreamCentre {
 export interface StreamingTargets {
   /** Load and unload the terrain grid around this world position. */
   terrain(worldX: number, worldZ: number): void;
-  /** Re-centre the object ring (show/hide, queue, unload) on this block. */
-  objects(bx: number, by: number): void;
 }
 
 const NONE = 0, ANCHOR = 1, RAW = 2;
 
 /**
  * The per-frame streaming decision. `frame` resolves this frame's centre and streams when it is due; the host reads `centre` afterwards for
- * anything else that follows the same block (the per-frame object pump). `centreNow` is for a caller that streams right away itself (an
+ * anything else that follows the same grid centre. `centreNow` is for a caller that streams right away itself (an
  * arrival, a draw-distance change): it resolves the centre and records it as streamed, so the next `frame` does not stream it again.
  */
 export class StreamingStep {
@@ -49,7 +51,7 @@ export class StreamingStep {
 
   constructor(private readonly targets: StreamingTargets) {}
 
-  /** One frame: true when the terrain and the object ring were (re)streamed. In anchor mode that is a change of anchor block (or epoch); otherwise the raw 96 m / block-crossing rule. */
+  /** One frame: true when the terrain grid was (re)streamed. In anchor mode that is a change of anchor block (or epoch); otherwise the raw 96 m / block-crossing rule. */
   frame(anchor: DistanceAnchorView, px: number, pz: number): boolean {
     const c = this.centre;
     let due: boolean;
@@ -67,7 +69,6 @@ export class StreamingStep {
     if (!due) return false;
     this.record(anchor, px, pz);
     this.targets.terrain(c.x, c.z);
-    this.targets.objects(c.bx, c.by);
     return true;
   }
 

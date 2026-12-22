@@ -343,12 +343,11 @@ export class ArrivalRing {
    * With `?firstpumpskip=` the first call after `begin` returns the same
    * policy with budgetMs 0 (the mandatory step still runs), once.
    */
-  pumpPolicy(playerX: number, playerZ: number, centreBx?: number, centreBy?: number): LoadPolicy | undefined {
+  pumpPolicy(playerX: number, playerZ: number): LoadPolicy | undefined {
     const skip = this.firstPumpPending;
     this.firstPumpPending = false;
     if (this.pending.size === 0) return undefined;
-    // The ring's centre block: the streamer's (the distance anchor's, owner distance rule P2); the player's own block when the caller gives none.
-    const pbx = centreBx ?? Math.floor(playerX / BLOCK_M), pby = centreBy ?? Math.floor(playerZ / BLOCK_M);
+    const pbx = Math.floor(playerX / BLOCK_M), pby = Math.floor(playerZ / BLOCK_M);
     const r = this.streamer.objectRadius;
     for (const [key, [x, y]] of this.pending) {
       if (Math.abs(x - pbx) > r || Math.abs(y - pby) > r) this.pending.delete(key);
