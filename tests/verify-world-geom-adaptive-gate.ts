@@ -125,6 +125,18 @@ describe('AdaptiveGate: a proposal held for 5 s commits', () => {
     expect(at - from).toBe(ADAPTIVE_HOLD_MS); // a fresh hold from the first proposal after the gap
   });
 
+  it('a gap of exactly ADAPTIVE_STALL_MS + 1 is a stall: 3 s proposed, one observe 1001 ms later, the hold restarts (the stall bound is the named constant, not a looser one)', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < 3000; ms += FRAME_MS) expect(r.propose(-1)).toBe(false);
+    r.frame(0, ADAPTIVE_STALL_MS + 1);
+    expect(r.propose(-1)).toBe(false);
+    const from = r.t;
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1)) at = r.t;
+    expect(at - from).toBe(ADAPTIVE_HOLD_MS); // 5 s from the first proposal after the gap, not 2 s from the 3 s already held
+  });
+
   it('a gap just under ADAPTIVE_STALL_MS is not a stall: the hold goes on', () => {
     const r = new Rig();
     r.frame();
