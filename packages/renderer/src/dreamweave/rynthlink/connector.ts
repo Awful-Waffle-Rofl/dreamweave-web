@@ -62,6 +62,9 @@ export function createRynthSetting(
 export type RynthStatusKind = 'off' | 'waiting' | 'connecting' | 'connected' | 'problem';
 export interface RynthStatus { kind: RynthStatusKind; text: string }
 
+/** Why there is no link. The words depend on where the player is. */
+type Problem = 'notFound' | 'unexpected' | 'late' | 'lost';
+
 export interface RynthConnector {
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
@@ -88,7 +91,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let attempting: AbortController | null = null;
   let cancelRetry: (() => void) | null = null;
   /** Why there is no link, while it matters. */
-  let problem: string | null = null;
+  let problem: Problem | null = null;
   let wasLinked = false;
   /** The chat line of this login has been said. */
   let told = false;
@@ -98,10 +101,16 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let unsaid: string | null = null;
   const listeners = new Set<() => void>();
 
+  const problemText = (p: Problem): string => {
+    if (p === 'notFound') return inWorld ? RYNTH_COPY.notFoundWorld : RYNTH_COPY.notFound;
+    if (p === 'unexpected') return inWorld ? RYNTH_COPY.unexpectedWorld : RYNTH_COPY.unexpected;
+    return p === 'late' ? RYNTH_COPY.late : RYNTH_COPY.lost;
+  };
+
   const status = (): RynthStatus => {
     if (!d.setting.get()) return { kind: 'off', text: RYNTH_COPY.statusOff };
     if (d.runtime.state === 'linked') return { kind: 'connected', text: RYNTH_COPY.statusConnected };
-    if (problem !== null) return { kind: 'problem', text: problem };
+    if (problem !== null) return { kind: 'problem', text: problemText(problem) };
     if (attempting || cancelRetry || d.runtime.state !== 'idle') return { kind: 'connecting', text: RYNTH_COPY.statusConnecting };
     return { kind: 'waiting', text: RYNTH_COPY.statusWaiting };
   };
@@ -156,7 +165,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       () => {
         if (attempting !== mine) return;
         attempting = null;
-        problem = RYNTH_COPY.notFound;
+        problem = 'notFound';
         retryLater();
         publish();
       },
@@ -167,7 +176,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     lineAfterHandshake = false;
     if (told) return;
     told = true;
-    const line = problem === RYNTH_COPY.unexpected ? RYNTH_COPY.notConnectedUnexpected : RYNTH_COPY.notConnected;
+    const line = problem === 'unexpected' ? RYNTH_COPY.notConnectedUnexpected
+      : problem === 'late' ? RYNTH_COPY.late : RYNTH_COPY.notConnected;
     if (say) say(line);
     else unsaid = line;
   };
@@ -179,13 +189,14 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     if (!d.setting.get() || why === 'local' || !d.runtime.accountKnown) return;
     const unexpected = why === 'bad-ack' || why === 'protocol' || why === 'timeout';
     if (inWorld) {
-      problem = lost ? RYNTH_COPY.lost : unexpected ? RYNTH_COPY.unexpected : RYNTH_COPY.notFound;
+      const late = why === 'late' || why === 'overflow';
+      problem = lost ? 'lost' : unexpected ? 'unexpected' : late ? 'late' : 'notFound';
       if (lineAfterHandshake) notConnected();
       return;
     }
     if (why === 'account-changed' || why === 'late' || why === 'overflow') return;
-    if (unexpected) problem = RYNTH_COPY.unexpected;
-    else if (!lost) problem = RYNTH_COPY.notFound;
+    if (unexpected) problem = 'unexpected';
+    else if (!lost) problem = 'notFound';
     retryLater();
   };
 

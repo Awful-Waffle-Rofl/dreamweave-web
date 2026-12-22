@@ -360,7 +360,9 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       release();
       pose = null;
       // At character select an attempt that never linked is tried again and again: no line for each.
-      if (why && (wasLinked || d.inWorld())) say(closeLine(why));
+      // "Disconnected" is only for a link that was made; in the world, why one was never made is still said.
+      const line = why ? closeLine(why) : null;
+      if (line && (wasLinked || (d.inWorld() && line !== RYNTH_COPY.closed))) say(line);
       wasLinked = false;
     },
 

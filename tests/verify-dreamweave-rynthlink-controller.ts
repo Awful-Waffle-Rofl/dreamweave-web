@@ -154,6 +154,23 @@ describe('every way a link closes says its line once', () => {
     expect(r.lines()).toEqual([]);
   });
 
+  it('says nothing when the setting goes off during a handshake in the world', () => {
+    const r = opening();
+    r.runtime.close();
+    expect(r.lines()).toEqual([]);
+  });
+
+  it('forgets that a link was made once it has closed', () => {
+    const r = selecting();
+    r.rynth.ack();
+    r.rynth.close();
+    r.chat.length = 0;
+    const host = new FakeRynth();
+    r.open(host);
+    host.close();
+    expect(r.lines()).toEqual([]);
+  });
+
   it('says that a link which had been made closed, also at character select', () => {
     const r = selecting();
     r.rynth.ack();
@@ -181,14 +198,14 @@ describe('every way a link closes says its line once', () => {
     const r = opening();
     r.at.t += 15_001;
     for (const tick of [...r.intervals]) tick();
-    expect(r.lines()).toEqual([RYNTH_COPY.unexpected]);
+    expect(r.lines()).toEqual([RYNTH_COPY.unexpectedWorld]);
     expect(r.intervals.size).toBe(0);
   });
 
   it.each([['protocol', { protocol: 2 }], ['bad-ack', 'not json']] as const)('%s', (_why, ack) => {
     const r = opening();
     r.rynth.ack(ack);
-    expect(r.lines()).toEqual([RYNTH_COPY.unexpected]);
+    expect(r.lines()).toEqual([RYNTH_COPY.unexpectedWorld]);
   });
 
   it('account-changed', () => {

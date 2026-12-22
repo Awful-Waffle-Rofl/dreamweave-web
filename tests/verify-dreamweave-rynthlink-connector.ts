@@ -372,8 +372,8 @@ describe('in the world', () => {
   });
 
   it.each([
-    ['not found', async (r: ReturnType<typeof rig>) => { await r.fail(); }, RYNTH_COPY.notFound, RYNTH_COPY.notConnected],
-    ['unexpected', async (r: ReturnType<typeof rig>) => { await r.open(); r.last().host.ack({ protocol: 2 }); }, RYNTH_COPY.unexpected, RYNTH_COPY.notConnectedUnexpected],
+    ['not found', async (r: ReturnType<typeof rig>) => { await r.fail(); }, RYNTH_COPY.notFoundWorld, RYNTH_COPY.notConnected],
+    ['unexpected', async (r: ReturnType<typeof rig>) => { await r.open(); r.last().host.ack({ protocol: 2 }); }, RYNTH_COPY.unexpectedWorld, RYNTH_COPY.notConnectedUnexpected],
   ])('keeps the reason (%s) through world entry, for the row and the chat line', async (_what, act, status, line) => {
     const r = rig();
     r.list();
@@ -443,6 +443,74 @@ describe('in the world', () => {
     s.last().host.close();
     expect(s.chat).toEqual([RYNTH_COPY.notConnected]);
     expect(s.clock.pending).toEqual([]);
+  });
+
+  it('an overflow there is the too-late line, for the row and the chat', async () => {
+    const r = rig();
+    r.list();
+    await r.open();
+    r.enter();
+    r.flood();
+    expect(r.connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.late });
+    expect(r.chat).toEqual([RYNTH_COPY.late]);
+  });
+
+  it('a log out on the same connection tries again, and retries a failure', async () => {
+    const r = rig();
+    await r.link();
+    r.enter();
+    r.last().host.close();
+    r.list(); // no disconnect: the same game connection
+    expect(r.attempts.length).toBe(2);
+    expect(r.connector.status()).toEqual({ kind: 'connecting', text: RYNTH_COPY.statusConnecting });
+    await r.fail();
+    expect(r.connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.notFound });
+    expect(r.clock.pending.map((t) => t.ms)).toEqual([5000]);
+  });
+
+  it('a link lost once does not excuse the next one that is never made', async () => {
+    const r = rig();
+    await r.link();
+    r.last().host.close();
+    r.clock.fire();
+    await r.open();
+    r.last().host.close();
+    expect(r.connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.notFound });
+  });
+
+  it('a link that succeeds clears the problem before it', async () => {
+    const r = rig();
+    r.list();
+    await r.fail();
+    r.clock.fire();
+    await r.open();
+    r.last().host.ack();
+    r.last().host.close();
+    expect(r.connector.status().kind).toBe('connecting');
+  });
+
+  it('the end of the game connection clears the problem', async () => {
+    const r = rig();
+    r.list();
+    await r.fail();
+    r.logout();
+    expect(r.connector.status()).toEqual({ kind: 'waiting', text: RYNTH_COPY.statusWaiting });
+  });
+
+  it('follows a whole storage cleared in another tab', () => {
+    const r = rig();
+    r.storage.setItem(RYNTH_LINK_KEY, '0');
+    r.events.fire(null);
+    expect(r.connector.enabled).toBe(false);
+  });
+
+  it('does nothing for a storage event that leaves the value as it was', async () => {
+    const r = rig();
+    r.list();
+    await r.fail();
+    r.events.fire(RYNTH_LINK_KEY);
+    expect(r.clock.pending.length).toBe(1);
+    expect(r.connector.status().kind).toBe('problem');
   });
 
   it('a lost link is a problem until the next character select', async () => {
