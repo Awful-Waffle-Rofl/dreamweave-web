@@ -11,6 +11,7 @@ import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/ed
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
 import { autoPlayBlock } from '../packages/renderer/src/dreamweave/rynthlink/controller.js';
 import { rynthConnection, rynthRuntime, rynthTestConnector } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
+import { RYNTH_BRIDGE_URL } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.js';
 import { charList, rynthWorldRig, words, CHEST, type RynthWorldRig } from './_harness/rynthWorldRig.js';
 
 const dreamweave = (): void => setEdition({ edition: 'dreamweave', features: { automation: false } });
@@ -31,8 +32,8 @@ const testSurface = (): unknown => (globalThis as { __acRynth?: unknown }).__acR
 describe('with the switch off', () => {
   it('creates nothing: the connection is untouched, there is no runtime, no world and no test surface', () => {
     const make = vi.fn();
-    for (const [edition, build] of [['dreamweave', false], ['dreamweave', undefined], ['webac', true]] as const) {
-      setEdition({ edition, features: { automation: false } });
+    for (const build of [true, false, undefined]) {
+      setEdition({ edition: 'webac', features: { automation: false } });
       const c = new ClientConnection('ws://fake');
       const on = vi.spyOn(c, 'on');
       const send = c.sendMessage;
@@ -74,6 +75,32 @@ describe('the page\'s runtime', () => {
     expect(got).toEqual([0x01]); // HELLO at once: the character list was heard before any link
     page!.close();
     expect(testSurface()).toBeUndefined();
+  });
+
+  it('in a player bundle opens a socket only with the setting on, and never gives window.__acRynth', async () => {
+    vi.useFakeTimers();
+    const dialled: string[] = [];
+    vi.stubGlobal('WebSocket', class {
+      readyState = 0;
+      constructor(url: string) { dialled.push(url); }
+      send(): void {}
+      close(): void {}
+    });
+    vi.stubGlobal('__acRynth', undefined);
+    try {
+      for (const [stored, expected] of [[null, []], ['0', []], ['1', [RYNTH_BRIDGE_URL]]] as const) {
+        dialled.length = 0;
+        vi.stubGlobal('localStorage', { getItem: () => stored, setItem: () => {} });
+        const m = await fresh(false); // no __DW_AGENT__, and no `build` below: the switch as a player has it
+        const c = new ClientConnection('ws://fake');
+        m.rynthConnection(c);
+        expect(m.rynthRuntime()).not.toBeNull();
+        (c as unknown as { processMessage(b: Uint8Array): void }).processMessage(charList('alpha'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dialled, `stored ${stored}`).toEqual(expected);
+        expect(testSurface()).toBeUndefined();
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it('gives a test build window.__acRynth', async () => {

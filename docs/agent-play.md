@@ -257,7 +257,39 @@ runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no R
 beyond the control it makes at each spot. `--plant` makes one creature and one item first, so that both deletions have
 something to be judged on.
 Both live checks give their dev server's origin the browser's permission to reach this computer, as a player who chose
-Allow has, and print the state they run with. Past `--max-minutes` (default 30) no further step starts, so keep
+Allow has, and print the state they run with.
+
+Step W of the real check (`--only W`, and part of a full run) turns the server's switch `web_rynth_enabled` off and on
+and watches the client: off in a fight, off across a relog, on again, and a fresh page while off. It needs an Admin
+account. It is SKIPPED, and the run says why, where the client or the server has no switch, where the account may not
+read it, where it is already off, or where other characters are in the world (asked again before every off;
+`--others-ok` overrides that: the server cannot say which of them play with the web client). A run of `--only W` that
+skipped any part of W does not exit 0.
+
+`--second-admin <account>` (password: `RL_SECOND_PASSWORD`, else `AC_PASSWORD_2` where the queue granted it
+as the job's second `--account`, else the account name) opens a second session with another
+Admin account on the same server and keeps it in the world. It puts the switch back when the tested page cannot, and
+flips it in W4 while that page is at character select; without it W4 is skipped. The account is made once at the ACE
+server console (`accountcreate <name> <password> 5`).
+
+A switch left off is off for everybody, so before the first off the run writes a marker file
+(`~/.cache/dreamweave-web/rynth-switch-off.json`, or `RL_SWITCH_MARKER`) with the server, the time, the process and the
+run, and prints the command that restores by hand: `@modifybool web_rynth_enabled true` from an Admin, or
+`modifybool web_rynth_enabled true` at the server console, then delete the marker file. The restore goes by the tested
+page, then the second session, then the tested page reloaded, and reads the value back. Signals, a hang-up and crashes
+end through it. A run that is killed outright leaves the marker, and the next start of either live check on that
+computer acts on it:
+
+- It restores by itself only where the marker is about this server (address, port and world name) and less than 2
+  hours old. Otherwise it prints the marker, changes nothing and stops: somebody may have turned the switch off on
+  purpose since.
+- While the run that wrote the marker is still running, it does not start.
+- It sends no change to a server that does not have the setting. Do not type the command on one either: such a server
+  stores the name as false, and the switch is then off once the server learns it (read in ACE's source).
+
+The second account must not be the tested one. Others in the world are waited for up to 10 minutes. Each fight of step W
+gets new target dummies: in the live runs RynthAi did not attack dummies that had been standing for a while, with no
+change of the switch or of the link, and where that comes from is not settled. Past `--max-minutes` (default 30) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)

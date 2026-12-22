@@ -1,8 +1,8 @@
 /**
  * missileReach - how far a creature's missile collision shapes can reach from its origin, without building them.
  *
- * ServerObjectManager.missileSweepFor turns and scales every creature's CylSpheres / Spheres (creatureMissileShapes) before it can tell that the creature is too far away to be hit.
- * This is an upper bound on the `reach` that gives: the largest |shape origin| + radius of the Setup, times the object's scale. Turning a shape about the object's origin cannot take
+ * ServerObjectManager has to turn and scale a creature's CylSpheres / Spheres (creatureMissileShapes) to test exactly whether a missile can reach it. missileTargetsNow asks this first.
+ * It is an upper bound on the `reach` that gives: the largest |shape origin| + radius of the Setup, times the object's scale. Turning a shape about the object's origin cannot take
  * it further out than its full 3-D origin length, so the bound holds for every heading and tilt, and a creature beyond it is one the exact test drops too.
  */
 

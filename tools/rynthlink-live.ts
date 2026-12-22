@@ -29,6 +29,8 @@ import {
   answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, lineCount, objects, rowStatus, settingsRow, sleep, until, worn, zone,
   allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
+import { markerPath, recoverMarker, startCheck, switchRoutes } from './lib/rynthlink-restore-lib.ts';
+import { pageOps, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
@@ -298,7 +300,7 @@ async function cleanUp(page: Page, deadline = Infinity, progress: () => void = (
 
 /** One step's body; a thrown fault fails that step and the run goes on. */
 async function step(id: string, name: string, body: () => Promise<void>): Promise<void> {
-  if (aborting) return;
+  if (aborting || (only === 'health' && id !== '10')) return;
   try { await body(); } catch (e) { record(id, name, 'FAIL', { error: clean(e) }); }
 }
 
@@ -391,6 +393,49 @@ async function shootRow(page: Page, name: string): Promise<{ file: string; statu
   const row = await settingsRow(page);
   await row.screenshot({ path: resolve(OUT, `${name}.png`) });
   return { file: `verification/rynthlink/${name}.png`, status: await rowStatus(page) };
+}
+
+/**
+ * The client's selection from inside the page. `bar #g` is a change of what the target bar shows, with the callers that
+ * set it; `target #g` is a change of the selected object seen by a poll, which also catches one that bypasses the bar;
+ * `query health #g` is a QueryHealth in what the client sends (object 0 ends one). `#g` is an object id.
+ */
+const TRACE_START = `(() => { const out = window.__rlTrace = [];
+  const note = (what) => out.push({ t: performance.now(), what });
+  const hud = window.__ac.gameUI.hudState;
+  if (!hud.__rlTrapped) { hud.__rlTrapped = true; let held = hud.target;
+    Object.defineProperty(hud, 'target', { configurable: true, enumerable: true, get: () => held, set: (next) => {
+      const was = (held && held.id) >>> 0, now = (next && next.id) >>> 0; held = next;
+      if (was !== now && window.__rlNote) window.__rlNote('bar #' + now + ' from #' + was + ' by ' + new Error().stack.split('\\n').slice(2, 6)
+        .map((l) => l.trim().replace(/^at /, '').replace(/\\(?https?:\\/\\/[^/]+\\//, '(')).join(' < ')); } }); }
+  window.__rlNote = note;
+  if (!window.__rlSend) { window.__rlSend = WebSocket.prototype.send; WebSocket.prototype.send = function (data) {
+    const b = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+    if (b && window.__rlNote) for (let i = 0; i + 16 <= b.length; i++) if (b[i] === 0xb1 && b[i + 1] === 0xf7 && !b[i + 2] && !b[i + 3] && b[i + 8] === 0xbf && b[i + 9] === 1 && !b[i + 10] && !b[i + 11])
+      window.__rlNote('query health #' + new DataView(b.buffer, b.byteOffset + i + 12, 4).getUint32(0, true));
+    return window.__rlSend.call(this, data); }; }
+  let last = null;
+  window.__rlTick = setInterval(() => { const g = (window.acDebug.getTarget() ?? 0) >>> 0; if (g !== last) { last = g; note('target #' + g); } }, 50);
+  window.__rlLog = console.log; console.log = (...args) => { const line = String(args[0]);
+    if (/\\[AC\\] Sent |select|UseDone|AttackDone/i.test(line)) note('client: ' + line.slice(0, 110));
+    return window.__rlLog.apply(console, args); }; })()`;
+const TRACE_STOP = `(() => { clearInterval(window.__rlTick); if (window.__rlLog) console.log = window.__rlLog; window.__rlLog = null; window.__rlNote = null;
+  if (window.__rlSend) { WebSocket.prototype.send = window.__rlSend; window.__rlSend = null; }
+  const hud = window.__ac.gameUI.hudState;
+  if (hud.__rlTrapped) { const held = hud.target; delete hud.target; hud.target = held; hud.__rlTrapped = false; }
+  return window.__rlTrace ?? []; })()`;
+
+/** Deletes one of this run's dummies; one that cannot be is left for cleanup to report. */
+async function removeDummy(page: Page, guid: number): Promise<void> {
+  const present = async (): Promise<boolean> => (await objects(page)).some((o) => o.guid === guid);
+  if (!(await present())) return;
+  await page.keyboard.press('Escape');
+  await sleep(page, 400);
+  await ev(page, `window.acDebug.select(${guid})`);
+  await sleep(page, 700);
+  if ((await ev<number>(page, '(window.acDebug.getTarget() ?? 0) >>> 0')) !== guid) return;
+  await chat(page, '@delete Creature');
+  if (await until(page, async () => !(await present()), 5000)) spawned.delete(guid);
 }
 
 const COUNT_ATTEMPTS = `(() => { const Real = window.WebSocket; window.__rlAttempts = 0; window.WebSocket = class extends Real {
@@ -584,6 +629,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
 }
 
 async function main(): Promise<number> {
+  // Said before anything logs in.
+  const busy = startCheck(markerPath(), log);
+  if (busy) { console.error(`[rl-check] ${busy}`); return 2; }
   const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
   // Admin commands go to whatever server the URL names, so anything else than the local one ends here, with no browser.
   assertLocalTarget('rl-check', url);
@@ -600,7 +648,7 @@ async function main(): Promise<number> {
   let session;
   try {
     session = await enterWorld({
-      ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
+      ...sessionArgs(), url, needsStaff: true, initScript: WORLD_SCRIPT, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
       consoleFilter: /rynthlink|Rynth action|the world threw|sink threw/i,
       onPoll: async (page) => {
         if (pressed || !(await isTrue(page, `${AT_CHAR_SELECT_JS} && typeof window.__acRynth === 'function'`))) return;
@@ -621,6 +669,14 @@ async function main(): Promise<number> {
   // And what the page really connected to, before the first admin command.
   try { await assertLocalCrowdPage(page); } catch (e) {
     console.error(`[rl-check] ${clean(e)}`);
+    await browser.close().catch(() => {});
+    return 2;
+  }
+  // A marker means a run of rynthlink-real.ts left the server's switch off: put back before anything else.
+  const found = await recoverMarker(markerPath(), {
+    here: () => serverHere(page, pageUrl), routesFor: (original) => switchRoutes(original, pageOps(page, pageUrl, null)), say: log,
+  });
+  if (found === 'left-off' || found === 'refused') {
     await browser.close().catch(() => {});
     return 2;
   }
@@ -942,9 +998,25 @@ async function main(): Promise<number> {
       await sleep(page, 2500);
     });
 
+    // `--only health`: step 10 ten times, each round with two dummies of its own (a made one rots after five minutes).
+    for (let round10 = 1; round10 <= (only === 'health' ? 10 : 1); round10++) {
+    if (only === 'health') {
+      await goTo(page, FIELD);
+      await link.send((f) => f.face(0));
+      await sleep(page, 500);
+      a = await create(page, DUMMY_A);
+      await link.send((f) => f.face(90));
+      await sleep(page, 800);
+      b = await create(page, DUMMY_B);
+      await sleep(page, 1000);
+    }
     await step('10', 'query health keeps the target bar', async () => {
       if (!a || !b) { record('10', 'query health keeps the target bar', 'SKIPPED', { reason: 'no two creatures' }); return; }
       // The other one first, so the second select is a new selection and asks the server for A's health.
+      // The trace wraps the page's own functions, so only the run that is after the trace has it.
+      if (only === 'health') await ev(page, TRACE_START);
+      const framesFrom = link.frames.length;
+      const asked: Array<{ t: number; what: string }> = [];
       await ev(page, `window.acDebug.select(${b})`);
       await sleep(page, 700);
       await ev(page, `window.acDebug.select(${a})`);
@@ -956,7 +1028,8 @@ async function main(): Promise<number> {
       const queries: Array<{ ok: boolean; status: number | null }> = [];
       const m1 = link.messages.length;
       for (let i = 0; i < 3; i++) {
-        const id = 200 + i;
+        const id = 200 + (round10 - 1) * 10 + i;
+        asked.push({ t: await ev<number>(page, 'performance.now()'), what: `Rynth asks the health of B (action ${id})` });
         await link.send((f) => f.sendAction(control ? A.unknown : A.health, payload(['u32', b]), id));
         await sleep(page, 1600);
         const r = oneResult(link.results(), id, 0);
@@ -974,14 +1047,32 @@ async function main(): Promise<number> {
       const afterHit = { selected: link.healthUpdates(a, m3), queried: link.healthUpdates(b, m3) };
       await ev(page, 'window.acDebug.cancelAttack()');
       await ev(page, "window.acDebug.combatMode('peace')");
-      record('10', 'query health keeps the target bar', queryHealthVerdict({ queries, before, queriedSinceFirstQuery, selectedAfter: after.selected, stillSelected: selected === a }), {
-        control, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, selectedAtEnd: selected,
+      const seen = await ev<Array<{ t: number; what: string }>>(page, TRACE_STOP);
+      const who = (g: number): string => (g === a ? 'A' : g === b ? 'B' : g === 0 ? 'nothing' : 'another object');
+      const named = (what: string): string => what.replace(/#(\d+)/g, (_, g) => who(Number(g)));
+      const t0 = asked[0]?.t ?? 0;
+      const at = (t: number): number => Math.round(t - t0);
+      // Every change of the client's selection with who made it, and every health query the client sent, kept for each round.
+      const selectionChanges = seen.filter((e) => /^(bar|target) /.test(e.what)).map((e) => `${at(e.t)} ms ${named(e.what)}`);
+      const clientHealthQueries = seen.filter((e) => e.what.startsWith('query ')).map((e) => `${at(e.t)} ms ${named(e.what)}`);
+      const trace = [...asked, ...seen.map((e) => ({ t: e.t, what: named(e.what) })),
+        ...link.frames.slice(framesFrom).flatMap((f) => {
+          if (f.r.type === 0x06) return [{ t: f.t, what: `client reports an own action ${hex(f.r.id!)}` }];
+          if (f.r.type === 0x0c) return [{ t: f.t, what: `client answers action ${f.r.id} status ${f.r.status}` }];
+          const of = f.r.type === 0x02 ? readServerMessage(f.r.body).healthOf : undefined;
+          return of === a || of === b ? [{ t: f.t, what: `server sends the health of ${who(of!)}` }] : [];
+        })].sort((x, y) => x.t - y.t).map((e) => `${at(e.t)} ms ${e.what}`);
+      if (selected !== a) log(`step 10 lost the target:\n${trace.join('\n')}`);
+      record('10', `query health keeps the target bar${only === 'health' ? ` (round ${round10})` : ''}`, queryHealthVerdict({ queries, before, queriedSinceFirstQuery, selectedAfter: after.selected, stillSelected: selected === a }), {
+        control, selectionChanges, clientHealthQueries, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, selectedAtEnd: selected,
         selectedCreatureStillSeen: (await objects(page)).some((o) => o.guid === a), queries, healthUpdatesIn12sBefore: before,
         queriedHealthUpdatesSinceTheFirstQuery: queriedSinceFirstQuery, healthUpdatesIn12sAfter: after, healthUpdatesAfterPlayerHitsSelected: afterHit,
         playerActionsFromTheQueriesOn: link.ownActions(own).map(hex),
       });
       await sleep(page, 2000);
     });
+    if (only === 'health') for (const guid of [a, b]) await removeDummy(page, guid);
+    }
 
     const cursor = (): Promise<string> => ev(page, 'String(window.acDebug.cursorState().name)');
     const target = (): Promise<number> => ev(page, '(window.acDebug.getTarget() ?? 0) >>> 0');
@@ -1276,7 +1367,7 @@ async function main(): Promise<number> {
       try { await core(); } catch (e) { rig(e); }
       await finishCleanup();
     }
-    if (only !== 'core' && !aborting) {
+    if (only !== 'core' && only !== 'health' && !aborting) {
       if (existsSync(resolve(REPO, 'packages/renderer/src/dreamweave/rynthlink/connector.ts'))) await connectionSteps(page, pageUrl);
       else record('12', 'the real connection', 'SKIPPED', { reason: 'this build has no connector' });
     }

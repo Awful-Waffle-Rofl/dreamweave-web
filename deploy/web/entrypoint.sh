@@ -169,10 +169,12 @@ ERA_ORIGINS="$(printf '%s %s' "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" | gre
 CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS"
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: exactly 'self', the relay's wss origin, mega, archive.org (the fallback copy of the game-file
-  # zip), and the character catalog's origin when it is on
-  # another host (tools/lib/web-release.mjs dreamweaveConnect lists the same hosts for the static release;
-  # tests/verify-dreamweave-edition.ts pins both).
-  CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://archive.org"
+  # zip), ws://127.0.0.1:9191, and the character catalog's origin when it is on another host. Nothing else, ever.
+  # ws://127.0.0.1:9191 is the player's own PC, not a host: the RynthLink bridge to the player's own Rynth program,
+  # dialled only with the "Connect Rynth" setting on. No wildcard, no other port, not localhost.
+  # (tools/lib/web-release.mjs dreamweaveConnect lists the same entries for the static release;
+  # tests/verify-dreamweave-edition.ts pins both.)
+  CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://archive.org ws://127.0.0.1:9191"
   CHARGEN_ORIGIN="$(origin_of "$CHARGEN_CATALOG_URL")"
   [ -z "$CHARGEN_ORIGIN" ] || CONNECT="$CONNECT $CHARGEN_ORIGIN"
 fi
