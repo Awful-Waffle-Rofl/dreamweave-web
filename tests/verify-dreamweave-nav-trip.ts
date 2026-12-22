@@ -278,6 +278,18 @@ describe('nav trip: what the client judges by', () => {
     expect(r.said).toEqual(['Target is gone.']);
   });
 
+  it('a pin that clears itself 10 m out is arrival, not "target gone": the pin input carries the last place looked at', () => {
+    const r = rig();
+    r.setPins(pinEntry(target));
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.go({ ...target, x: target.x + 10 });
+    r.pass(1000);
+    r.setPins();
+    expect(r.state).toEqual({ kind: 'cleared', indicator: 2, reason: NavClearReason.Arrived });
+    expect(r.said).toEqual([]);
+  });
+
   it('the quest pin that vanishes is told by the panel alone', () => {
     const r = rig();
     r.tracker.apply(trackerMsg(questPin(target)));

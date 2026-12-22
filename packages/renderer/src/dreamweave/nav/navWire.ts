@@ -23,6 +23,10 @@ export enum NavClearReason {
   /** Over the rate limit, or a plan is already running: ask again. */
   TooSoon = 10,
 }
+/** Cleared reasons the client's trip watch gives itself, never on the wire: high in the byte so a new server reason cannot collide soon. */
+export const CLIENT_ROUTE_LOST = 200;
+/** As above: the request and its resend both went unanswered. */
+export const CLIENT_NO_ANSWER = 201;
 export enum NavRouteKind { Snapshot = 0, Cleared = 1, Disabled = 2, Pending = 3 }
 export enum NavOp { Subscribe = 0, Start = 1, Stop = 2 }
 

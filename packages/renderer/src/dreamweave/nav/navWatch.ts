@@ -15,12 +15,9 @@
  */
 import { ELEVATED_GOAL_M, LANDBLOCK_M } from './navFollow.js';
 import type { NavState } from './navStore.js';
-import { NavClearReason, NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from './navWire.js';
+import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NavClearReason, NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from './navWire.js';
 
-/** Cleared reasons the watch itself gives, never on the wire: high in the byte so a new server reason cannot collide soon. */
-export const CLIENT_ROUTE_LOST = 200;
-/** As above: the request and its resend both went unanswered. */
-export const CLIENT_NO_ANSWER = 201;
+export { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST };
 
 /** A hand walker is at the target within this many metres on the map (owner decision 1; wider than the walker's 3 m, short of the next room). */
 export const HAND_ARRIVE_M = 5;
@@ -89,7 +86,8 @@ export interface WatchRequest { indicator: number; requestId: number; reason: As
 
 export type WatchInput =
   /** The player pressed Directions, or an agent trip began. `pin` absent: not known yet. */
-  | { type: 'start'; indicator: number; autoPlay: boolean; pin?: WatchPin | null; now: number }
+  /** `testTarget`: the route goes to a target of the caller's own (`/test navto`), so no pin describes this trip. */
+  | { type: 'start'; indicator: number; autoPlay: boolean; testTarget?: boolean; pin?: WatchPin | null; now: number }
   /** An Auto Play trip took over the held one (true) or let go of it (false). */
   | { type: 'autoPlay'; on: boolean; now: number }
   /** The trip was cancelled. */
@@ -110,6 +108,8 @@ export type WatchInput =
   | { type: 'tick'; now: number };
 
 interface Trip {
+  /** Judged by the route alone: no pin is read for this trip. Lives and dies with it. */
+  testTarget: boolean;
   indicator: number;
   autoPlay: boolean;
   /** The request awaiting its answer. */
@@ -130,6 +130,11 @@ interface Trip {
   landedAt: number | null;
   /** When the route's last jump landed; null until then. */
   lastJumpAt: number | null;
+  /**
+   * The waiting (or retried) request only improves a route that is still being followed: that route stays held until a new one
+   * arrives. A real break (teleport, portal refused, wrong realm) drops it instead.
+   */
+  refresh: 'quest-gate' | 'pin-moved' | null;
   /** A tracker change no request has been planned after. */
   gatePending: boolean;
   /** When a tracker change last asked. */
@@ -204,6 +209,8 @@ const copyPin = (p: WatchPin): WatchPin => ({ cell: p.cell, x: p.x, y: p.y, z: p
 const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
 /** The pin is no longer where the last request was planned to: the held route leads to the old place. */
 const pinMoved = (t: Trip): boolean => !!t.pin && !!t.askedPin && !samePlace(t.pin, t.askedPin);
+/** The held route leads to where the pin was: from the move until a new route arrives, reaching its end is not arrival. */
+const routeIsOld = (t: Trip): boolean => t.refresh === 'pin-moved' || pinMoved(t);
 
 function gatedAhead(route: NavState): boolean {
   if (route.kind !== 'route') return false;
@@ -216,7 +223,7 @@ export function positionMatters(state: WatchState, me: WatchPos): boolean {
   if (state.inPortal) return true;
   const t = state.trip;
   const route = state.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || pinMoved(t)) return false;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
   return reachesTarget(me, route.steps[route.steps.length - 1]!);
 }
 
@@ -282,7 +289,7 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
     case 'portalRefused': portalRefused(s, out); return;
     case 'walkArrived':
       // A walk to where the pin was is not arrival: the ask for its new place goes out.
-      if (!t || s.route.kind !== 'route' || s.route.current !== s.route.steps.length - 1 || pinMoved(t)) return;
+      if (!t || s.route.kind !== 'route' || s.route.current !== s.route.steps.length - 1 || routeIsOld(t)) return;
       if (!t.pin?.otherRealm) { arrived(s); return; }
       // A flag from before the landing says nothing until the pin feed has had its time: the walker's next report, or the tick, decides.
       if (t.landedAt !== null && t.pinAt < t.landedAt && input.now - t.landedAt < REALM_SETTLE_MS) return;
@@ -308,19 +315,28 @@ function askAgain(s: WatchState, reason: AskReason, drop: boolean): void {
   t.queued = reason;
   t.retry = null;
   t.lastJumpAt = null;
-  if (drop) s.route = { kind: 'pending', indicator: t.indicator };
+  if (drop) {
+    // A break: an answer to a refresh still on its way was planned from a place or a route that no longer holds.
+    t.waiting = null;
+    t.refresh = null;
+    s.route = { kind: 'pending', indicator: t.indicator };
+  }
 }
 
 function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'start' }>): void {
   // A repeat press while the same target's answer is awaited is a double click.
   if (s.trip && s.trip.indicator === input.indicator && s.trip.waiting) {
     s.trip.autoPlay = input.autoPlay;
+    s.trip.testTarget = input.testTarget === true;
+    if (s.trip.testTarget) s.trip.pin = s.trip.askedPin = undefined;
     return;
   }
+  const testTarget = input.testTarget === true;
+  const pin = testTarget ? undefined : input.pin;
   s.trip = {
-    indicator: input.indicator, autoPlay: input.autoPlay, waiting: null, queued: null, retry: null,
-    pin: input.pin && copyPin(input.pin), askedPin: input.pin && copyPin(input.pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
-    lastJumpAt: null, gatePending: false, gateAskedAt: null, refused: '',
+    indicator: input.indicator, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
+    pin: pin && copyPin(pin), askedPin: pin && copyPin(pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
+    lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '',
   };
   // A person asking again starts the automatic count over.
   s.autoAsks = [];
@@ -337,10 +353,15 @@ function send(s: WatchState, out: Out, reason: AskReason, now: number): void {
   // This request is planned from the pin as it is now.
   t.askedPin = t.pin;
   t.pinSettleAt = null;
-  t.lastJumpAt = null;
   t.gatePending = false;
   s.lastSentAt = now;
-  s.route = { kind: 'pending', indicator: t.indicator };
+  const soft = reason === 'quest-gate' || reason === 'pin-moved' ? reason : reason === 'retry' ? t.refresh : null;
+  t.refresh = s.route.kind === 'route' ? soft : null;
+  // A held route being refreshed still has its last jump to be judged.
+  if (!t.refresh) {
+    t.lastJumpAt = null;
+    s.route = { kind: 'pending', indicator: t.indicator };
+  }
   out.send = { indicator: t.indicator, requestId, reason };
 }
 
@@ -354,8 +375,11 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
 
   if (msg.kind === 'snapshot') {
     if (requestId === 0 && msg.current !== 0) return;
+    if (msg.steps.length === 0 && keptOldRoute(t)) return;
     t.waiting = null;
     t.retry = null;
+    t.refresh = null;
+    t.lastJumpAt = null;
     if (msg.steps.length === 0) { end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.NoRoute }); return; }
     s.route = { kind: 'route', indicator: t.indicator, current: 0, steps: msg.steps.slice() };
     return;
@@ -363,6 +387,7 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
 
   // Stopped and Arrived are an old server's verdicts on the trip, which are no longer its to give.
   if (msg.reason === NavClearReason.Stopped || msg.reason === NavClearReason.Arrived) return;
+  if (keptOldRoute(t)) return;
   t.waiting = null;
   if (msg.reason === NavClearReason.NotReady || msg.reason === NavClearReason.TooSoon) {
     const since = t.retry?.since ?? now;
@@ -377,6 +402,15 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
   end(s, { kind: 'cleared', indicator: t.indicator, reason: msg.reason });
 }
 
+/** A quest-gate refresh that came to nothing (refused, not ready, unanswered): the route was good, so it stays and the ask is dropped. */
+function keptOldRoute(t: Trip): boolean {
+  if (t.refresh !== 'quest-gate') return false;
+  t.waiting = null;
+  t.retry = null;
+  t.refresh = null;
+  return true;
+}
+
 function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number): void {
   s.me = at;
   s.inPortal = true;
@@ -386,8 +420,13 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
   // The answer on its way was planned from the old place.
   if (t.waiting) {
     t.waiting = null;
-    askAgain(s, 'teleport', true);
-    return;
+    if (!t.refresh) {
+      askAgain(s, 'teleport', true);
+      return;
+    }
+    // A refresh: the held route is judged against this landing as usual, and the refresh is asked again from the new place.
+    if (t.refresh === 'pin-moved') t.queued = 'pin-moved';
+    else { t.gatePending = true; t.gateAskedAt = null; }
   }
   const route = s.route;
   if (route.kind !== 'route') return;
@@ -410,7 +449,7 @@ function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number
 function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
   const t = s.trip;
   const route = s.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || pinMoved(t)) return false;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || routeIsOld(t)) return false;
   const target = route.steps[route.steps.length - 1]!;
   if (!reachesTarget(me, target)) return false;
   arrived(s);
@@ -419,6 +458,7 @@ function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
 
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
   const t = s.trip!;
+  if (t.testTarget) return;
   const before = t.pin;
   t.pin = pin && copyPin(pin);
   t.pinAt = now;
@@ -484,6 +524,7 @@ function pump(s: WatchState, out: Out, now: number): void {
       out.send = { indicator: t.indicator, requestId: w.requestId, reason: 'resend' };
       return;
     }
+    if (keptOldRoute(t)) return;
     out.note = NOTE_NO_ANSWER;
     end(s, { kind: 'cleared', indicator: t.indicator, reason: CLIENT_NO_ANSWER });
     return;
