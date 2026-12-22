@@ -78,6 +78,9 @@ export class HighlightUbo {
     this.buffer = gl.createBuffer()!;
     gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.buffer);
     gl.bufferData(gl.COPY_WRITE_BUFFER, HIGHLIGHT_BYTES, gl.DYNAMIC_DRAW); // zero-filled: style 0, no ranges
+    // Bound ONCE, here, and not per frame like the Lights block: a program that declares `Highlight` draws with INVALID_OPERATION when nothing is bound at the binding, and the first pass to draw may be a
+    // viewport (world/Viewports.ts), which runs before any world frame. The binding persists in the context (no other code uses UBO_BINDING_HIGHLIGHT), so a frame needs no per-frame bind call (the draw census stays put).
+    cache.bindBufferBase(UBO_BINDING_HIGHLIGHT, this.buffer);
     cache.note(3);
   }
 
@@ -95,7 +98,6 @@ export class HighlightUbo {
     s.set(a);
     this.uploads++;
     this.cache.note(2);
-    this.bind();
     return true;
   }
 

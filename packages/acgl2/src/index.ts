@@ -1176,7 +1176,6 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
-    this.highlight?.bind();
     const tex = this.textures;
     if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
     try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
@@ -2324,7 +2323,6 @@ export class Acgl2 {
     if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
-    this.highlight?.bind();
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
     this.shadowPass?.enterWorld();

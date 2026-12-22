@@ -187,6 +187,16 @@ describe('Acgl2.setHighlight on a real world: rows through DynamicParts.rowsOf, 
     expect(a.highlight!.uploads - before, 'the changing look really uploaded every call').toBeGreaterThan(1000);
     expect(changing.bytesPerFrame, `changing ${describeAlloc(changing)}`).toBeLessThan(5);
   });
+  it('the block is bound to its binding point when the core is built, before any frame: a viewport pass that draws first must find a buffer (the real-GL smoke caught INVALID_OPERATION without it)', () => {
+    const r = rig();
+    const binds = r.fake.log.filter((c) => c.name === 'bindBufferBase' && c.args[1] === units.UBO_BINDING_HIGHLIGHT);
+    expect(binds.length).toBe(1);
+    expect(binds[0].args[2], 'a real buffer').toBeTruthy();
+    // and a frame adds no bind call of its own (the draw census counts per-frame GL calls)
+    const before = r.fake.log.length;
+    r.a.setHighlight(Int32Array.of(-1), 1, 1, 1, 1, 1, 1, 0);
+    expect(r.fake.log.slice(before).filter((c) => c.name === 'bindBufferBase')).toEqual([]);
+  });
   it('the Highlight block is asked for by name when the programs link, and the Frame block is too (control: the lookup path ran)', () => {
     const r = rig();
     const asked = (name: string): number => r.fake.log.filter((c) => c.name === 'getUniformBlockIndex' && c.args[1] === name).length;
