@@ -10,6 +10,7 @@
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
 // scrollbar's active width); ATTRIBUTE_MAX is no longer read here.
+import { watchReleaseOutside } from './releaseOutside.js';
 import { fellowshipUpdateLine, fellowAddedLine, fellowQuitLine, fellowDismissedLine, fellowshipDisbandedLine } from './fellowshipChatLines.js';
 import { defaultChargenSkillClasses, chargenTotalNumSkills } from './chargenSkillDefaults.js';
 import { computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice } from '@ac/shared';
@@ -1321,6 +1322,8 @@ export interface GameUICallbacks {
    *  SetRequestedAttackHeight, its click (message 1) EndAttackRequest. */
   onCombatAttackPress?: (height: 'high' | 'medium' | 'low') => void;
   onCombatAttackRelease?: (height: 'high' | 'medium' | 'low') => void;
+  /** DreamWeave: a pressed attack button was let go off the button, so no click (and no release) follows. */
+  onCombatAttackReleasedOutside?: () => void;
   /** FAITHFUL.270 — fires whenever any chat line lands in the chat panel
    *  (both `addChatMessage` and `addSystemMessage`). main.ts subscribes
    *  to drive client-side `/logging` chat-log dumps when enabled. */
@@ -34346,6 +34349,7 @@ export class GameUI {
               if (e.button !== 0) return;
               handle.setState(btnSlots[i], isActive ? 8 /* highlight_pressed */ : 3 /* normal_pressed */);
               this.callbacks.onCombatAttackPress?.(heights[i]);
+              watchReleaseOutside(window, slotEl, () => this.callbacks.onCombatAttackReleasedOutside?.());
             });
             const release = (): void => {
               handle.setState(btnSlots[i], isActive ? UIState.Selected : UIState.Normal);

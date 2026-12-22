@@ -18,7 +18,9 @@ import { createRynthRuntime, type RynthRuntime } from '../../packages/renderer/s
 import { createRynthSelection } from '../../packages/renderer/src/dreamweave/rynthlink/selection.js';
 import { createRynthHub } from '../../packages/renderer/src/dreamweave/rynthlink/tap.js';
 import type { ChatSender } from '../../packages/renderer/src/dreamweave/ui/chatTextLayer.js';
+import { bindHeldInputRelease } from '../../packages/renderer/src/input/HeldInputRelease.js';
 import type { PlacementResult } from '../../packages/renderer/src/inventory/ItemHolderPlacement.js';
+import { watchReleaseOutside } from '../../packages/renderer/src/ui/releaseOutside.js';
 import { CameraController } from '../../packages/renderer/src/scene/CameraController.js';
 import { FakeHost } from './agentFake.js';
 import { FakeRynth } from './fakeRynth.js';
@@ -229,6 +231,12 @@ export function rynthWorldRig() {
   world = builtWorld;
   camera.onMovementEvent = () => builtWorld.noteSource(camera.recentMovementEventSources.at(-1)!);
 
+  /** main.ts: the held input release (focus lost) and the attack button's release outside it. */
+  const focus = { window: new EventTarget(), document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) };
+  bindHeldInputRelease(focus, () => builtWorld.abandonHeldAttack());
+  const pointer = new EventTarget();
+  const button = { inside: false, contains: (): boolean => button.inside };
+
   const rynth = new FakeRynth();
   /** The server sends a message: the connection's own dispatch. */
   const arrive = (bytes: Uint8Array): void => (connection as unknown as { processMessage(b: Uint8Array): void }).processMessage(bytes);
@@ -247,12 +255,23 @@ export function rynthWorldRig() {
 
   const rig = {
     at, state, chat, logs, sent, healthAsked, calls, intervals, connection, hub, runtime, world: builtWorld, host, attack, hostAttack,
-    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction, selection,
+    camera, rynth, arrive, autoPlay, autoSaid, dialogs, confirm, sendGameAction, selection, focus,
     /** The attack key held down by the player, as main.ts wires it. */
     pressAttack(target: number): void {
       builtWorld.playerAttacked();
       if (state.selected !== target) { selectRaw(target); attack.onSelectionChanged(target); }
       attack.setRequestedAttackHeight('medium');
+    },
+    /** The HUD's attack button pressed; GameUI watches for a release outside it. */
+    pressAttackButton(target: number): void {
+      rig.pressAttack(target);
+      watchReleaseOutside(pointer, button, () => builtWorld.abandonHeldAttack());
+    },
+    /** The mouse button comes up, on the attack button (its click then releases) or off it. */
+    mouseUp(onButton: boolean): void {
+      button.inside = onButton;
+      pointer.dispatchEvent(Object.assign(new Event('mouseup'), { button: 0 }));
+      if (onButton) rig.releaseAttack();
     },
     releaseAttack(): void { builtWorld.playerAttacked(); attack.endAttackRequest('medium'); },
     autoStops: () => autoStops,

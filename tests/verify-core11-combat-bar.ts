@@ -397,6 +397,24 @@ describe.skipIf(!hasDats)('CORE.11: renderCombatBar (behavioral, requires happy-
     delete ui.callbacks.onCombatAttackRelease;
   });
 
+  it('a press let go off the button reports it; let go on the button it does not (its click releases)', () => {
+    let outside = 0;
+    ui.callbacks.onCombatAttackReleasedOutside = () => { outside++; };
+    ui.renderCombatBar();
+    const high = ui.combatBar.querySelector('[data-element-id="0x10000057"]') as HTMLElement;
+    const mouse = (type: string) => new domWindow.MouseEvent(type, { bubbles: true, button: 0 });
+    expect(domWindow.document.contains(high)).toBe(true); // else the release never reaches the window
+    high.dispatchEvent(mouse('mousedown'));
+    high.dispatchEvent(mouse('mouseup'));
+    expect(outside).toBe(0);
+    domWindow.document.body.dispatchEvent(mouse('mouseup')); // the watch ended with the release
+    expect(outside).toBe(0);
+    high.dispatchEvent(mouse('mousedown'));
+    domWindow.document.body.dispatchEvent(mouse('mouseup'));
+    expect(outside).toBe(1);
+    delete ui.callbacks.onCombatAttackReleasedOutside;
+  });
+
   it('buttons carry a single DAT-string label (no stacked hand-built text)', () => {
     for (const id of ['0x10000057', '0x10000058', '0x10000059']) {
       const el = ui.combatBar.querySelector(`[data-element-id="${id}"]`) as HTMLElement;

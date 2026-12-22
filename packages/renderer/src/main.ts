@@ -21911,6 +21911,7 @@ async function main() {
     }
   };
   gameUI.callbacks.onCombatAttackRelease = (height) => { rynthWorld?.playerAttacked(); attackRequest?.endAttackRequest(height); };
+  gameUI.callbacks.onCombatAttackReleasedOutside = () => { rynthWorld?.abandonHeldAttack(); };
   // gmUIElement_MiniGameIndicator: BeginGame → state 1 (lit, clickable),
   // EndGame → 0xd (dark, inert).
   gameUI.onMiniGameIndicatorChange = (enabled: boolean) => gameUI.setIndicatorActive('minigame', enabled);
@@ -22037,6 +22038,7 @@ async function main() {
     cameraController.releaseAllKeys();
     cameraController.stopHeldActions();
     cameraController.setMouseLook(false);
+    rynthWorld?.abandonHeldAttack(); // DreamWeave RynthLink: the attack key's release is lost with the others
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
   }, isShimDragEvent);
