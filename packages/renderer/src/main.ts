@@ -214,6 +214,9 @@ import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
 import { MarkerAdopter } from './dreamweave/acgl2/markerAdopter.js';
 import { NO_MISSILES, OwnEquipmentEffects, WeaponGlowAdopter } from './dreamweave/acgl2/weaponGlow.js';
+import { HoverHighlightAdopter } from './dreamweave/acgl2/hoverHighlightAdopter.js';
+import { hoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
+import { hoverHighlightGuid } from './dreamweave/hover/hoverTarget.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
@@ -5287,6 +5290,7 @@ async function main() {
   function runHoverFind(): void {
     const req = hoverFind.frame(gameUI.hudDragInProgress());
     if (req) hoverWorldAt(req.x, req.y, req.dragging);
+    else hoverHighlightRecord.guid = 0; // the pointer left the view: nothing is under it (lastHoverFoundGuid keeps its old value, as before)
   }
   function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
     if (!gameStarted || !sceneManager.renderer) return;
@@ -5304,6 +5308,7 @@ async function main() {
       const hit = found && 'ownGuid' in found ? { guid: found.ownGuid, name: found.name } : found;
       const foundChanged = (hit?.guid ?? 0) !== lastHoverFoundGuid;
       lastHoverFoundGuid = hit?.guid ?? 0;
+      hoverHighlightRecord.guid = hoverHighlightGuid(found, { mouseLooking: cameraController.isMouseLookActive, hasPointer: hoverFind.hasPointer });
       // sr_MouseOver (1): never lights, but a find of a different object (or
       // of nothing) restores the one still blinking — retail's wrapper re-finds
       // under the mouse every frame (Global_Loop) and RecvNotice restores on
@@ -24079,6 +24084,8 @@ async function main() {
           liveProjectiles: () => (serverObjectManager === null || serverObjectManager === undefined ? NO_MISSILES : serverObjectManager.liveProjectileObjects()),
         });
       })(),
+      // The hover highlight: the object under the pointer (the hover find writes the record's guid), marked in acgl2.
+      hoverHighlight: new HoverHighlightAdopter(),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),

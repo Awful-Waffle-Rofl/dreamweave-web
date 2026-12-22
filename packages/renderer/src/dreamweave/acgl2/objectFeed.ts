@@ -535,6 +535,14 @@ export class Acgl2ObjectFeed {
     this.recs.forEach(this.walkHeld);
     this.heldVisit = null;
   }
+  /** The held copies ONE object carries (a creature's weapon and shield): the layer's handle and the item's guid. A copy that is not attached is skipped. The hover highlight's `withHeld`. */
+  forEachHeldCopyOf(holderGuid: number, visit: (h: number, itemGuid: number) => void): void {
+    const s = this.selfRec;
+    const rec = s !== null && s.selfGuid === holderGuid ? s : this.recs.get(holderGuid);
+    if (rec === undefined) return;
+    const list = rec.held;
+    for (let i = 0; i < list.length; i++) { const hr = list[i]!; if (hr.h >= 0) visit(hr.h, hr.guid as number); }
+  }
   /** The visitor of the walk in progress and the walk itself, bound once: `forEachHeldCopy` runs every 15 frames and builds no closure. */
   private heldVisit: ((h: number, itemGuid: number) => void) | null = null;
   private readonly walkHeld = (rec: ObjRec): void => {
