@@ -70,3 +70,6 @@ verification/text-zoom/
 
 # tests/verify-geo-route-replay.ts output (latest.json)
 verification/geo-replay/
+
+# tools/rynthlink-live.ts output (report.json, screenshots)
+verification/rynthlink/
