@@ -7415,6 +7415,23 @@ export class AgentApi {
     return !end || Math.hypot(end.x - g.x, end.y - g.y) > reach;
   }
 
+  /**
+   * Whether `o` lies a floor or more above or below you: out of reach however near it is on the map. straightStopsShort
+   * measures across the ground only, so from a stair landing an item 9 m overhead read as 1 m off and the pick-up went
+   * from below, with no answer from the server (strict playtest, 2026-12-22). The plain height gap, not floorsApply: a
+   * tower top can be an outdoor cell, like the street under it.
+   */
+  private floorApart(o: AgentHostObject): boolean {
+    const me = this.liveMe();
+    return !!me && !!o.cell && Math.abs(o.z - me.s.z) >= AgentApi.FLOOR_APART_M;
+  }
+
+  /** The answer for an item or corpse still a floor away after the walk to it: nothing is sent from there. */
+  private otherFloor(name: string, o: AgentHostObject): AgentResult {
+    const dz = o.z - (this.liveMe()?.s.z ?? o.z);
+    return { ok: false, message: `couldn't reach ${name}: it is ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above' : 'below'} you, on another floor` };
+  }
+
   /** A corpse that appeared since the last few ticks (not one lying there from before). */
   private isNearbyNew(o: AgentHostObject): boolean {
     return !!this.known && !this.known.has(o.guid);
@@ -9333,11 +9350,13 @@ export class AgentApi {
     const g = this.need(t, 'world', 'item');
     if (typeof g !== 'number') return g;
     const name = this.nameOf(g);
-    // The server walks you to it in a straight line: round a wall, the planner's way first (as ac_use does).
+    // The server walks you to it in a straight line: round a wall or to another floor, the planner's way first.
     const lying = this.host.object(g);
-    if (lying && this.straightStopsShort(lying, 1.5)) {
+    if (lying && (this.floorApart(lying) || this.straightStopsShort(lying, 1.5))) {
       const w = await this.walkTo(g, { within: 1.5 });
       if (!w.ok) return { ok: false, message: `couldn't reach ${name}: ${w.message}` };
+      const there = this.host.object(g) ?? lying;
+      if (this.floorApart(there)) return this.otherFloor(name, there);
     }
     const broke = await this.breakOffAttack(`${name} not picked up`);
     if (broke && 'ok' in broke) return broke;
@@ -17456,10 +17475,15 @@ export class AgentApi {
       });
     }
     // The server walks you to it in a straight line: round a wall (a corpse over a fence, beyond a building's corner)
-    // the planner's way first, as ac_use does (Arwic, 2026-10-15).
+    // the planner's way first, as ac_use does (Arwic, 2026-10-15). Likewise to another floor; once walked, a corpse
+    // still a floor away is not used from here.
     const lying = this.host.object(guid);
-    if (!opts.walked && lying && this.host.openContainer()?.guid !== guid && this.straightStopsShort(lying, 2)) {
-      return this.walkTo(guid, { within: 2 }).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, message: `couldn't reach ${name}: ${w.message}` }));
+    if (lying && this.host.openContainer()?.guid !== guid) {
+      if (opts.walked) {
+        if (this.floorApart(lying)) return Promise.resolve(this.otherFloor(name, lying));
+      } else if (this.floorApart(lying) || this.straightStopsShort(lying, 2)) {
+        return this.walkTo(guid, { within: 2 }).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, message: `couldn't reach ${name}: ${w.message}` }));
+      }
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
