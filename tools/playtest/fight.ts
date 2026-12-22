@@ -64,6 +64,28 @@ export const FIGHT_STUCK_MS = 90_000;
 /** Nearer the target than the best distance so far by this much (m) is progress. */
 export const FIGHT_STUCK_NEAR_M = 1;
 
+/** The most walk-ins (the runner walking to a present, refused creature itself) one fight action makes, at the start and at the engage window's end together. */
+export const FIGHT_WALKIN_MAX = 2;
+/**
+ * How near (m) a walk-in goes to the creature: the page's melee reach is the target's own reach plus the character's 0.48 m plus the server's 0.6 m
+ * (AgentApi.meleeReachM, about 1.6 m for a small body), and AgentApi.walkTo's own default `within` is 2 m, so 2 m puts the character inside a small creature's
+ * reach and inside Auto Fight's 8 m engage range (MELEE_ENGAGE_M) with room to spare, and the walker takes a bigger target's reach into it.
+ */
+export const FIGHT_WALKIN_WITHIN_M = 2;
+
+/**
+ * What Auto Fight's engage rule refused a creature for (the page's `engageVerdicts` text; AgentApi.engageVerdicts wraps engage.ts createEngageFilter's `why`):
+ *  - `line`: `no line of fire (blocked N m along it by X)` and `no line of fire known`. A wall or door between: the runner walks in.
+ *  - `range`: `out of range (N m, reach M m)`. Too far for the weapon: the runner walks in (at the start it waits for the window first, monsters come to the player).
+ *  - `other`: `another player's pet`, `not in view` (the client does not show the guid), `not a target` (the filter's fallback) and any text not listed: noted, never walked to.
+ */
+export type EngageRefusal = 'line' | 'range' | 'other';
+export function engageRefusal(verdict: string): EngageRefusal {
+  if (/^no line of fire/.test(verdict)) return 'line';
+  if (/^out of range/.test(verdict)) return 'range';
+  return 'other';
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------ blockers
 
 /**

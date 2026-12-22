@@ -124,7 +124,7 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
-    walkTo: (target) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: 3, timeout_s: 60, profile }).then(walkAnswer),
+    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: 60, profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
@@ -193,6 +193,11 @@ export function makeAgentPort(profile: string): AgentPort {
       let verdicts: unknown = null;
       try { verdicts = await caller.call<unknown>('engageVerdicts', [ids]); } catch { verdicts = null; }
       return withEngage(objs, verdicts);
+    },
+    // Auto Fight's engage rule for these guids (AgentApi.engageVerdicts). A page without the call (an older build) or with no run going answers null: no verdict.
+    engageVerdicts: async (guids) => {
+      if (!TOOL_CALLER.getStore() && !findDaemon(profile)) return null;
+      return engageVerdictsOf(await callerFor(profile).call<unknown>('engageVerdicts', [guids]));
     },
     // The page's own reading of the melee approach (a structured value). A page without the call, or a daemon that cannot answer, says nothing: the held clock alone decides.
     approachState: async () => {
@@ -296,6 +301,14 @@ export function approachStateOf(raw: unknown): { guid: number; dist: number; inR
   const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
   if (!num(r.guid) || !num(r.dist) || typeof r.inReach !== 'boolean' || !num(r.stuckMs) || !num(r.stalls)) return null;
   return { guid: r.guid, dist: r.dist, inReach: r.inReach, stuckMs: r.stuckMs, stalls: r.stalls };
+}
+
+/** The page's `engageVerdicts` answer as a record of guid to null (engages) or the reason; anything else (null for no run going, an older page's error text) is no verdict. */
+export function engageVerdictsOf(raw: unknown): Record<string, string | null> | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, string | null> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (v === null || typeof v === 'string') out[k] = v;
+  return out;
 }
 
 /**
