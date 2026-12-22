@@ -322,13 +322,9 @@ describe("the player's own actions", () => {
 
 describe('the switch', () => {
   it('off: the connection comes back with no listener added and its own sendMessage', () => {
-    const off: Array<[string, () => void, boolean | undefined]> = [
-      ['a player build', () => {}, false],
-      ["this bundle's default", () => {}, undefined],
-      ['the upstream edition', () => setEdition({ edition: 'webac', features: { automation: true } }), true],
-    ];
-    for (const [what, arrange, build] of off) {
-      arrange();
+    setEdition({ edition: 'webac', features: { automation: true } });
+    for (const build of [true, false, undefined]) {
+      const what = `the upstream edition, build ${build}`;
       const conn = new ClientConnection('ws://fake');
       const on = vi.spyOn(conn, 'on');
       const r = recorder();
@@ -482,7 +478,7 @@ describe("the door's own connection", () => {
     expect(await signInAndSend(true)).toEqual([['own', 0x36, []]]);
   }, 30000);
 
-  it('is left alone in a player build', async () => {
-    expect(await signInAndSend(false)).toEqual([]);
+  it('is tapped in a player build too', async () => {
+    expect(await signInAndSend(false)).toEqual([['own', 0x36, []]]);
   }, 30000);
 });

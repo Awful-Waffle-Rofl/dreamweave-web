@@ -4,8 +4,8 @@
  * - deploy/web/env/dreamweave(-stage).json name no external game-data host, resolve to datSet null,
  *   point sourceUrl at the fork and switch automation off.
  * - The DreamWeave CSP connect-src is exactly 'self', the relay's wss origin, the two mega hosts, archive.org (the
- *   fallback copy of the game-file zip) and (step F4) the character catalog's origin, from BOTH implementations (the Caddy image's entrypoint.sh and the static
- *   release's buildCsp).
+ *   fallback copy of the game-file zip), ws://127.0.0.1:9191 (RynthLink, the player's own PC) and (step F4) the character
+ *   catalog's origin, from BOTH implementations (the Caddy image's entrypoint.sh and the static release's buildCsp).
  * - The launcher lists DreamWeave only, without probing a bridge, and has no Custom... entry.
  * - With features.automation off, the agent API, the plugin commands (/ub, /vt, /mt, /goarrow,
  *   /automation) and the plugin windows are unavailable; with it on, upstream's behaviour holds.
@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path';
 import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH, WORLD_MAP_PATH as RELEASE_WORLD_MAP } from '../tools/lib/web-release.mjs';
 import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH, WORLD_MAP_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, rynthLinkAllowed, setEdition, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
+import { RYNTH_BRIDGE_URL } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.js';
 import { brandKit } from '../packages/renderer/src/dreamweave/brandKit.js';
 import { DREAMWEAVE_WORLD_NAME, dreamweaveDirectory, loadDirectoryFor } from '../packages/renderer/src/dreamweave/world.js';
 import { agentApiEnabled, automationUiEnabled } from '../packages/renderer/src/agent/AgentApi.js';
@@ -42,22 +43,21 @@ const ENVS = [
   { file: 'deploy/web/env/dreamweave-stage.json', relay: 'wss://web-stage.acdreamweave.com/relay', catalog: 'https://www-stage.acdreamweave.com/api/web/chargen' },
 ] as const;
 const FORK = 'https://github.com/Awful-Waffle-Rofl/dreamweave-web';
-const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', new URL(catalog).origin];
+const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', 'ws://127.0.0.1:9191', new URL(catalog).origin];
 const connectOf = (csp: string) => /connect-src ([^;]+);/.exec(csp)![1].split(' ');
 const frameOf = (csp: string) => /frame-src ([^;]+)/.exec(csp)?.[1] ?? null;
 
 afterEach(() => resetEdition());
 
 describe('rynthLinkAllowed', () => {
-  it('is on only in the DreamWeave edition of the agent test build, whatever the config says', () => {
+  it('is on in every DreamWeave build, a player bundle included, and never upstream, whatever the config says', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
+    expect(rynthLinkAllowed()).toBe(true); // the build define is absent here, as in a player bundle
+    expect(rynthLinkAllowed(false)).toBe(true);
     expect(rynthLinkAllowed(true)).toBe(true);
-    expect(rynthLinkAllowed(false)).toBe(false);
-    expect(rynthLinkAllowed()).toBe(false); // the build define is absent here, as in a player bundle
     expect(automationAllowed()).toBe(false);
-    setEdition({ edition: 'dreamweave', features: { automation: true } });
-    expect(rynthLinkAllowed(false)).toBe(false);
     setEdition({ edition: 'webac', features: { automation: true } });
+    expect(rynthLinkAllowed()).toBe(false);
     expect(rynthLinkAllowed(true)).toBe(false);
   });
 });
@@ -132,13 +132,14 @@ describe('the DreamWeave CSP', () => {
     });
   }
 
-  it('the mega hosts and archive.org are the constants the config module exports', () => {
-    expect(DREAMWEAVE_CONNECT_EXTRA).toEqual(['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
+  it('the mega hosts, archive.org and the player\'s own PC are the constants the config module exports', () => {
+    expect(DREAMWEAVE_CONNECT_EXTRA).toEqual(['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', 'ws://127.0.0.1:9191']);
   });
 
   it('upstream\'s CSP is unchanged (still lists the DAT host and wss:)', () => {
     const csp: string = buildCsp(buildConfig(readJson('deploy/web/env/production.json')));
     expect(connectOf(csp)).toEqual(["'self'", 'wss:', 'wss://bridge.playwebac.com', 'https://bridge.playwebac.com', 'https://dats.playwebac.com']);
+    expect(csp).not.toContain('127.0.0.1');
     expect(csp).not.toContain('frame-src');
   });
 
@@ -158,6 +159,13 @@ describe('the DreamWeave CSP', () => {
       execFileSync('sh', [ep], { env: { PATH: process.env.PATH ?? '', ACJS_ENV_DIR: resolve(ROOT, 'deploy/web/env'), ...extra }, stdio: 'pipe' });
       return { csp: readFileSync(join(srv, 'csp.txt'), 'utf8'), config: JSON.parse(readFileSync(join(srv, 'config.json'), 'utf8')), raw: readFileSync(join(srv, 'config.json'), 'utf8') };
     };
+
+    it('the only address on the player\'s PC, in both copies, is the one the RynthLink socket dials', () => {
+      // The socket (webSocketTransport.ts), the static release (web-release.mjs) and the container (entrypoint.sh) must agree.
+      const onThisPc = (list: string[]) => list.filter((s) => /^(ws|wss|http|https):\/\/(127\.|localhost|\[)/.test(s));
+      expect(onThisPc(DREAMWEAVE_CONNECT_EXTRA)).toEqual([RYNTH_BRIDGE_URL]);
+      expect(onThisPc(connectOf(run({ ACJS_ENV: 'dreamweave' }).csp))).toEqual([RYNTH_BRIDGE_URL]);
+    });
 
     for (const { file, relay, catalog } of ENVS) {
       const name = file.replace(/^.*\/|\.json$/g, '');
@@ -184,7 +192,7 @@ describe('the DreamWeave CSP', () => {
 
     it('step F4: a same-origin catalog path adds no origin; a non-https or protocol-relative catalog URL is refused', () => {
       const same = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: '/api/web/chargen' });
-      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://play.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org']);
+      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://play.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', 'https://archive.org', 'ws://127.0.0.1:9191']);
       expect(frameOf(same.csp)).toBeNull(); // a same-origin catalog needs no frame-src
       expect(same.config.chargenCatalogUrl).toBe('/api/web/chargen');
       for (const bad of CATALOG_REFUSED) {
