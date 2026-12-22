@@ -3,6 +3,7 @@
  * against a fake shard and a fake agent on a fake clock. No browser, no server, no daemon. Each test pins one rule of the loop: where the item drops, what the cap
  * does, how a death and a missing weapon are classified, that Auto Fight is turned off on every way out, and that Auto Fight's kill count is summed across pauses.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runPlan, defaultGuideTimeoutMs, TRAVEL_BUDGET_CAP_S, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import {
@@ -1218,13 +1219,13 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
   const TARGET = 0x500;
   const NEAR = { name: GOLEM_NAME, kind: 'monster' };
   const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
-  interface Walk { target: string; within?: number; timeoutS?: number; at: number }
+  interface Walk { target: string; within?: number; timeoutS?: number; line?: boolean; at: number }
 
   /**
    * A scene with the golem standing 6 m off, never engaged by Auto Fight. `verdict(now)` is the page's engage verdict for it (a refusal text, or null for "would engage"). A walk to it
    * (recorded in `walks` and, in order with the Auto Fight calls, in `agent.calls`) takes 4 s, brings it to 1.5 m, and lets Auto Fight kill it 3 s later (the item drops), unless `failText`.
    */
-  const scene = (verdict: (now: number, guid: number) => string | null, o: { failText?: string; throwText?: string; hold?: boolean; objects?: (walked: boolean) => Array<Record<string, unknown>>; noVerdictPort?: boolean; wholeNull?: boolean } = {}) => {
+  const scene = (verdict: (now: number, guid: number) => string | null, o: { failText?: string; throwText?: string; hold?: boolean; objects?: (walked: boolean) => Array<Record<string, unknown>>; noVerdictPort?: boolean; wholeNull?: boolean; noLineText?: string; onWalk?: () => void } = {}) => {
     const { w, agent, ports } = rig();
     agent.targetFrom = null;
     agent.near = () => [NEAR]; // creaturesNear: present, for the respawn decision
@@ -1239,12 +1240,15 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
     if (!o.noVerdictPort) {
       a.engageVerdicts = async (g: number[]) => { asked.push(g); return o.wholeNull || runOff() ? null : Object.fromEntries(g.map((x) => [String(x), verdict(w.now, x)])); };
     }
-    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number }) => {
+    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number; line?: boolean }) => {
       agent.calls.push(`walk ${target}`);
-      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), at: w.now });
+      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), ...(opts?.line !== undefined ? { line: opts.line } : {}), at: w.now });
       w.now += 4000;
       if (o.throwText !== undefined) throw new Error(o.throwText);
       if (o.failText !== undefined) return { ok: false, text: o.failText };
+      o.onWalk?.();
+      // The walker arrived within reach (ok) but the creature still cannot be hit from there (a house wall between): it did not come nearer for the fight, so no kill follows.
+      if (o.noLineText !== undefined) return { ok: true, noLine: true, text: o.noLineText };
       walked = true;
       agent.targetFrom = w.now;
       agent.kills = [...agent.kills, { at: w.now + 3000, guid: 0x80001, drops: true }];
@@ -1331,6 +1335,44 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
     // Each walk was followed by a resume (an `autoplay attack` call straight after it).
     agent.calls.forEach((c, i) => { if (c.startsWith('walk ')) expect(agent.calls[i + 1]).toBe('autoplay attack'); });
     expect(navOn(agent)).toBe(true); // the old escalation still runs after the walk-ins
+  });
+
+  describe('the walk-in asks for the line of fire and does not count an arrival outside it (strict FacilityHubColier run 7)', () => {
+    const OUTSIDE = 'arrived (2.0 m from Heavy Drudge Prowler), but it can\'t be hit from here; no line of fire to it (blocked 1 m along it by a wall)';
+
+    it('the walk-in passes line: true (and nothing else of the kind: the other walks of the runner carry no line)', async () => {
+      const { ports, walks } = scene(() => LOS);
+      await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(walks[0].line).toBe(true);
+      // The runner's other walkTo calls (executor.ts: a guide's walk, the lever doors, the npc walk) pass no options at all, so no `line`.
+      const src = readFileSync(new URL('../tools/playtest/executor.ts', import.meta.url), 'utf8');
+      const withLine = src.split('\n').filter((l) => /walkTo\(/.test(l) && /line:\s*true/.test(l));
+      expect(withLine).toHaveLength(1);
+      expect(withLine[0]).toContain('FIGHT_WALKIN_WITHIN_M');
+    });
+
+    it('an arrival the walker marks noLine whose engage verdict is still a refusal is NOT walked in: the note and the final failure say it ended outside the line of fire, and the cap of 2 still applies', async () => {
+      const { ports, walks, agent } = scene(() => LOS, { noLineText: OUTSIDE });
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(walks).toHaveLength(FIGHT_WALKIN_MAX);
+      expect(notes(rec)).toContain(`is present but not engaged: ${LOS}; walk-in ended outside the line of fire: ${OUTSIDE}`);
+      expect(notes(rec)).not.toMatch(/walked in \(/);
+      expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
+      expect(rec.failure?.reason).toContain(`last engage verdict: ${LOS} (2 walk-in(s), the last failed: ended outside the line of fire: ${OUTSIDE.slice(0, 120)}`);
+      agent.calls.forEach((c, i) => { if (c.startsWith('walk ')) expect(agent.calls[i + 1]).toBe('autoplay attack'); });
+    });
+
+    it('a noLine arrival counts as walked in when the engage verdict read after the walk has cleared (the page\'s own rule accepts the creature now)', async () => {
+      let cleared = false;
+      const { ports, walks, asked } = scene(() => (cleared ? null : LOS), { noLineText: OUTSIDE, onWalk: () => { cleared = true; } });
+      const rec = await runPlan(planOf([fightLoot(3)]), ports, OPTS);
+      expect(notes(rec)).toMatch(/is present but not engaged: no line of fire \(blocked 2 m along it by a wall\); walked in \(/);
+      expect(notes(rec)).not.toContain('ended outside the line of fire');
+      expect(walks).toHaveLength(1);
+      // The first read (before the pause) and the re-read after the walk.
+      expect(asked.length).toBeGreaterThanOrEqual(2);
+      void rec;
+    });
   });
 
   it('the creature is the nearest live one of that name: another name, a dying one and a corpse nearer are ignored, and the first poll asks for every live one of that name, nearest first', async () => {

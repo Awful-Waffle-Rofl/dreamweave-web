@@ -1651,18 +1651,28 @@ class Attempt implements AttemptApi {
       }
       walkIns++;
       await pause();
-      let walked: { ok: boolean; text: string } | undefined;
+      let walked: { ok: boolean; text: string; noLine?: boolean } | undefined;
       let thrown: unknown;
       // Any error the walk throws ends the step the way an agent call's error does anywhere else (`agentCall` rethrows it; a lost daemon is an AbortBatch): only a walk that ANSWERS not-ok is a failed walk.
-      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()) })); } catch (e) { thrown = e; }
+      // `line: true` (this walk only): the walker keeps closing in until the line of fire to the creature is open, so "2 m from it" on the far side of a house wall is not an arrival.
+      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true })); } catch (e) { thrown = e; }
       // Auto Fight goes on whatever the walk did (a failed walk may still have come nearer, and a creature that woke up comes to the player), with a fresh engage window.
       try { await resume('after a walk-in'); } catch (e) { thrown ??= e; }
       if (thrown !== undefined) throw thrown;
       lastEngaged = this.now();
       progress.restart(this.now());
-      if (walked?.ok === true) {
+      // An arrival the walker marks `noLine` (within reach, the creature still cannot be hit from there) counts as walked in only when the page's engage rule, asked again now, accepts the creature.
+      let outsideLine = false;
+      if (walked?.ok === true && walked.noLine === true) {
+        const again = await this.engageVerdicts([near.guid]);
+        outsideLine = again === 'unread' || again[String(near.guid >>> 0)] !== null;
+      }
+      if (walked?.ok === true && !outsideLine) {
         const after = (await this.creaturesNamed(creature))[0];
         this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walked in (${after === undefined ? 'distance unread' : `${after.dist.toFixed(1)} m from it`})`);
+      } else if (outsideLine) {
+        lastWalkFail = `ended outside the line of fire: ${walked?.text ?? ''}`.slice(0, 200);
+        this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walk-in ended outside the line of fire: ${(walked?.text ?? '').slice(0, 200)}`);
       } else {
         lastWalkFail = (walked?.text ?? '').slice(0, 200);
         this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walk-in failed: ${lastWalkFail}`);

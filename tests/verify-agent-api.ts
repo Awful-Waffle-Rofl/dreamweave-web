@@ -330,7 +330,25 @@ describe('AgentApi', () => {
     run(api, host, 2000); // 100 ms frames
     step.mockRestore();
     expect(budgets.length).toBeGreaterThan(0);
-    expect(budgets.every((b) => b === 25)).toBe(true); // 40% of 100 ms, capped at 25
+    // 70% of 100 ms, capped at 50 (it was 40% and 25 ms: the same doorway search that found its way in 5.5 s in one strict run was cut at 6.1 s
+    // in the next, on a slower page, 1,597 points against 1,967; the standing body gives up nothing for a bigger slice).
+    expect(budgets.every((b) => b === 50)).toBe(true);
+    expect(AgentApi.SEARCH_FRAME_SHARE).toBe(0.7);
+    expect(AgentApi.SEARCH_FRAME_MAX_MS).toBe(50);
+  });
+
+  it('a standing search\'s slice follows the frame: 70% of a 30 ms frame, and never under the 6 ms floor', () => {
+    host.wall = (x, y) => Math.abs(y - 30) < 0.4;
+    host.add({ guid: 0x80000045, name: 'Beyond', x: 80, y: 40 });
+    const budgets: number[] = [];
+    const step = vi.spyOn(PathSearch.prototype, 'step').mockImplementation((ms?: number) => { budgets.push(ms ?? 0); return null; });
+    void api.walkTo('Beyond', { timeoutMs: 5_000 });
+    for (let i = 0; i < 60; i++) { host.t += 30; vi.advanceTimersByTime(30); api.tick(); }
+    step.mockRestore();
+    expect(budgets.length).toBeGreaterThan(0);
+    // The first step after the plan sees the walk's own first frame; every later one a 30 ms frame.
+    expect(budgets.slice(2).every((b) => Math.abs(b - 21) < 1e-9), JSON.stringify(budgets.slice(0, 8))).toBe(true);
+    expect(Math.min(...budgets)).toBeGreaterThanOrEqual(AgentApi.SEARCH_FRAME_MIN_MS);
   });
 
   it('walkTo never stands searching longer than SEARCH_WALL_MS a search, nor past its timeout by more than SEARCH_CREDIT_MS', async () => {

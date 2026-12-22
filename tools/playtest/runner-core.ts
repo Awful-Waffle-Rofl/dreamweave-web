@@ -37,8 +37,10 @@ export interface AgentPort {
   /**
    * `target` is a name, a place or a guid as `#hex` (lever-doors `guidTarget`); `opts.within` is how near (m) the walk ends, unset: the port's own default (3 m); `opts.timeoutS` is the walk's timeout, unset: 60 s.
    * `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`).
+   * `opts.line`: the walk keeps going until the line of fire to the target is open (the walker's `line`); the fight walk-in asks for it, every other walk does not.
+   * `noLine` on the answer: the walk arrived (`ok`) but the target still cannot be hit from there (a wall between), as the walker says on arrival.
    */
-  walkTo(target: string, opts?: { within?: number; timeoutS?: number }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  walkTo(target: string, opts?: { within?: number; timeoutS?: number; line?: boolean }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
   appraise?(target: string): Promise<{ ok: boolean; text: string }>;

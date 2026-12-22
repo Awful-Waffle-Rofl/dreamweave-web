@@ -80,11 +80,12 @@ export const result = (r: AgentResult): ToolOutput => {
   // `reason`: a walk that ended stuck at a door says which and why as data (the text names the same door); the playtest runner reads it, a player build has no use for it.
   const reason = isStopReason(r.reason) ? r.reason : undefined;
   // `locked`: a chest that stayed shut because no key or lockpick in the pack opened it (ac_loot, asked with unlock); the playtest runner reads it.
+  // `noLine`: a walk that arrived but with the target still behind a wall (AgentApi.walkTo's arrival reply); the playtest runner's fight walk-in reads it.
   // `phases`: where a loot's time went (AgentApi.loot): the strict runner records it, a player build ignores it.
   const phases = r.phases !== null && typeof r.phases === 'object' ? r.phases : undefined;
   // ac_loot's structured answer (AgentApi.loot): what the container listed, how many names were still missing, what was not tried.
   const listing = typeof r.listed === 'number' ? { listed: r.listed, ...(typeof r.unnamed === 'number' ? { unnamed: r.unnamed } : {}), ...(Array.isArray(r.notTried) ? { notTried: r.notTried } : {}) } : {};
-  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}) };
+  const data = { ...(Array.isArray(r.taken) ? { taken: r.taken } : {}), ...listing, ...(reason ? { reason } : {}), ...(phases ? { phases } : {}), ...(r.locked === true ? { locked: true } : {}), ...(r.noLine === true ? { noLine: true } : {}) };
   return { text: r.message, isError: !r.ok && !r.targetGone, ...(r.targetGone ? { targetGone: true } : {}), ...(Object.keys(data).length > 0 ? { data } : {}) };
 };
 
