@@ -738,7 +738,7 @@ export class LandblockObjectStreamer {
    * Owner distance rule P2: should this block's objects be shown now. Loading stays on `inRing` (the character's block +/- the object radius), so
    * nothing loads later than before. SHOWING follows the same ring, but a shown block is HIDDEN only once the character is more than
    * `SHOW_HYSTERESIS_M` past the ring's edge, measured per axis from the character to the block's footprint (Chebyshev): a ring block's footprint
-   * distance is under `objectRadius * 192` m, so a character jittering 47 m over a block line shows and hides nothing. Without a character position
+   * distance is at most `objectRadius * 192` m, so a character jittering 47 m over a block line shows and hides nothing. Without a character position
    * (arrivals, tests that pump without a viewer) it is the plain ring. Allocation-free.
    */
   private wantShown(block: ObjectBlock): boolean {
@@ -748,8 +748,9 @@ export class LandblockObjectStreamer {
     const x = this.shownViewerX, z = this.shownViewerZ;
     const ex = x < x0 ? x0 - x : x > x0 + BLOCK_M ? x - (x0 + BLOCK_M) : 0;
     const ez = z < z0 ? z0 - z : z > z0 + BLOCK_M ? z - (z0 + BLOCK_M) : 0;
-    // In while the footprint is strictly inside the ring (the plain ring's edge is exactly `r`, so a hair under it), out only past `r + SHOW_HYSTERESIS_M`.
-    return band(block.shown, ex > ez ? ex : ez, r - 1e-6, r + SHOW_HYSTERESIS_M);
+    // In while the footprint is within `r` (a block AHEAD of a character exactly on a line is exactly `r` away and is in the plain ring; the block
+    // behind it, also exactly `r` away, is not, and is shown one position early: never later than the plain ring), out only past `r + SHOW_HYSTERESIS_M`.
+    return band(block.shown, ex > ez ? ex : ez, r, r + SHOW_HYSTERESIS_M);
   }
 
   private inRing(bx: number, by: number): boolean {

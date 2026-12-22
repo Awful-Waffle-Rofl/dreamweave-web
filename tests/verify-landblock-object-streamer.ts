@@ -1353,6 +1353,16 @@ describe('distance rule P2: the object ring loads and shows as today, and hides 
     expect(hiddenByBandOnly).toBeGreaterThan(0); // the band keeps blocks the plain ring dropped: the walk exercises it
   });
 
+  it('a character exactly on a block line has the block ahead shown on both axes, as the plain ring has it', () => {
+    const cz = 0x31 * B;
+    const banded = walker(), plain = walker({ plain: true });
+    banded.frame(LINE, cz); banded.frame(LINE, cz);
+    plain.frame(LINE, cz); plain.frame(LINE, cz);
+    expect(column(0x41, [0x30, 0x31, 0x32]).every((k) => banded.h.shown.has(k))).toBe(true); // x ahead, exactly 192 m from the character
+    expect(key(0x3f, 0x32)).toSatisfy((k: number) => banded.h.shown.has(k) && plain.h.shown.has(k)); // z ahead
+    for (const k of plain.h.shown) expect(banded.h.shown.has(k), `block ${k.toString(16)}`).toBe(true);
+  });
+
   it('a corner crossing within 47 m on both axes shows and hides nothing once settled; the diagonal block is shown 1 m past; one axis 49 m out hides the block behind', () => {
     const w = walker();
     const cz = 0x31 * B;
