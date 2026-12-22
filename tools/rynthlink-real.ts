@@ -53,10 +53,10 @@ import {
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
-  switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
+  parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
 } from './lib/rynthlink-switch-lib.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, readMarker, recoverMarker, recoverThenOpen, restoreByRoutes, restoreCommand, secondPassword, serialized, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
-import { fetchSwitch, pageOps, population } from './lib/rynthlink-switch-page.ts';
+import { ask, fetchSwitch, pageOps, population } from './lib/rynthlink-switch-page.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
 const PORT = 9191;
@@ -1168,12 +1168,17 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     });
     // Looked for again before every off.
     const othersNow = async (asker: Page, mine: number): Promise<string | null> => othersRefusal({ population: await asking(() => population(asker)), own: mine, othersOk });
-    const flip = (value: boolean, on: Page = page): Promise<void> => flips.run(async () => {
+    /** Resolves when the server has answered, which is when it has the value: before any client hears of it. */
+    const flip = (value: boolean, on: Page = page): Promise<'changed' | 'already' | null> => flips.run(async () => {
       if (aborted) throw new Error(`not flipping: ${aborted}`);
-      const type = (): Promise<void> => sendChat(on, `@modifybool ${SWITCH_KEY} ${value}`);
-      if (value) return type();
-      switchOriginal = true;
-      await flipAway(MARKER, true, log, type);
+      let answer: 'changed' | 'already' | null = null;
+      const type = async (): Promise<void> => { answer = await ask(on, `@modifybool ${SWITCH_KEY} ${value}`, parseChange); };
+      if (value) await type();
+      else {
+        switchOriginal = true;
+        await flipAway(MARKER, true, log, type);
+      }
+      return answer;
     });
     // Out of the world and a reload are stopped by an abort, so that neither takes the page from under a restore.
     const leave = async (): Promise<void> => {
@@ -1197,7 +1202,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       if (others) { switchNotRun = others; skip('W1', 'off in the middle of a fight', others); return; }
       const openAtFlip = await openSockets(page);
       const t0 = Date.now();
-      await flip(false);
+      const offAnswer = await flip(false);
       const closedMs = await closedWithin(t0);
       await sleep(page, Math.max(0, t0 + 2000 - Date.now()));
       const after = activity(await watch(page, 10_000));
@@ -1212,7 +1217,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
       const w1 = { fought, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
         lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
-      record('W1', 'off in the middle of a fight', offVerdict(w1), w1);
+      record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer });
 
       // W2
       const madeBefore = await socketsMade();
@@ -1226,7 +1231,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       // W3
       const onBefore = await chatCount(page, LINE.serverOnAgain);
       const inWorldFrom = await socketsMade();
-      await flip(true);
+      const onAnswer = await flip(true);
       await sleep(page, 8000);
       const onLines = (await chatCount(page, LINE.serverOnAgain)) - onBefore;
       const socketsInWorld = (await socketsMade()) - inWorldFrom;
@@ -1236,7 +1241,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await lockDown();
       const foughtAgain = await fights();
       const w3 = { onLines, socketsInWorld, openAtSelect, row: await rowNow(page), foughtAgain };
-      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), w3);
+      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer });
       await stopRynthAi();
 
       // W4: this page cannot type at character select, so the second Admin session flips the switch there.
@@ -1249,9 +1254,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         if (inTheWay) skip('W4', 'off and on at character select', inTheWay);
         else {
           const openBefore = await openSockets(page);
-          await flip(false, other);
           // The 2 s start when the server has the new value, not when the command was typed.
-          const serverHasIt = await until(other, async () => (await asking(() => fetchSwitch(other))) === false, 10_000);
+          const serverHasIt = (await flip(false, other)) === 'changed';
           const closedMs4 = serverHasIt ? await closedWithin(Date.now()) : null;
           await flip(true, other);
           const reopened = await until(page, async () => (await openSockets(page)) === 1, 20_000);
@@ -1271,7 +1275,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const fought5 = await fights();
       const inTheWay = await othersNow(page, own());
       if (inTheWay) { skip('W5', 'a fresh page with the switch off', inTheWay); return; }
-      await flip(false);
+      const offAnswer5 = await flip(false);
       await closedWithin(Date.now());
       await leave();
       const framesFrom = rynthFrames.length;
@@ -1297,6 +1301,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       };
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {
         ...w5,
+        offAnswer: offAnswer5,
         socketOpenMs: sockets.map((x) => (x.openedAt && x.closedAt ? Math.round(x.closedAt - x.openedAt) : null)),
         toRynthBeforeTheClose: byType(true), fromRynthBeforeTheClose: byType(false),
       });

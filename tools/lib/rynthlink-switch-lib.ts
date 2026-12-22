@@ -42,6 +42,18 @@ export function parseSwitch(lines: readonly string[]): boolean | null {
   return null;
 }
 
+/**
+ * What `@modifybool` answered. Setting the value the switch already has sends nothing to any client, so only 'changed'
+ * means that an update is on its way.
+ */
+export function parseChange(lines: readonly string[]): 'changed' | 'already' | null {
+  for (const line of lines) {
+    if (/Bool property successfully updated!/.test(line)) return 'changed';
+    if (new RegExp(`Bool property is already (True|False) for ${SWITCH_KEY}!`).test(line)) return 'already';
+  }
+  return null;
+}
+
 /** `@pop` answers "Current world population: N". */
 export function parsePopulation(lines: readonly string[]): number | null {
   for (const line of lines) {
