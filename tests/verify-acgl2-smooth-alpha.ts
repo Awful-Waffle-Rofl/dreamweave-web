@@ -35,8 +35,8 @@ describe('the smoothed coverage (shipped GLSL, run numerically)', () => {
 
   it('is the mean of the ramp at the four taps, each tap with its own width (hand-worked: 0.5, 0.75, 1, 0 over a width of 0.1 is 0.5625)', () => {
     expect(mean(REF, REF + 0.025, REF + 0.3, REF - 0.3, 0.1, 0.1, 0.1, 0.1, REF)).toBeCloseTo(0.5625, 9);
-    // per-tap widths: tap 0 sits 0.05 above the reference over a width of 0.2 (0.75), tap 1 on it over 0.05 (0.5), tap 2 0.02 below over 0.01 (0), tap 3 0.01 above over 0.01 (1)
-    expect(mean(REF + 0.05, REF, REF - 0.02, REF + 0.01, 0.2, 0.05, 0.01, 0.01, REF)).toBeCloseTo((0.75 + 0.5 + 0 + 1) / 4, 9);
+    // per-tap widths, every tap off the reference by its own amount over its own width: 0.75, 0.1, 0.75, 0.2 (a width taken from the wrong tap changes the mean)
+    expect(mean(REF + 0.05, REF - 0.02, REF + 0.01, REF - 0.03, 0.2, 0.05, 0.04, 0.1, REF)).toBeCloseTo((0.75 + 0.1 + 0.75 + 0.2) / 4, 9);
   });
 
   it('is 1 where all four taps are solid, 0 where none passes, and a flat quad (width 0) is a step at the reference through the ramp\'s floor', () => {
