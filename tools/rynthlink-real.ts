@@ -2,8 +2,10 @@
  * The live check of RynthLink with the real Rynth. Unlike tools/rynthlink-live.ts, nothing here plays Rynth: the script
  * named by `--real` runs Rynth and its browser bridge, and the page's own connector links to it. No test hook and no
  * scripted frames. Every verdict comes from what the page shows and what the server sends, never from Rynth's word.
+ * Rynth is a third-party program: DreamWeave does not ship it, and the script is not in this repository. Whoever runs
+ * the check provides it for their own copy; its contract is in docs/agent-play.md.
  *
- *   npx tsx tools/rynthlink-real.ts --real <run-rynth.sh> [--commands <json>] [--only R3,R4]
+ *   node --import tsx tools/rynthlink-real.ts --real <script> [--commands <json>] [--only R3,R4]
  *
  * The script is started with `--origin <page origin>`, prints `READY ...` when a page can connect, stays in the
  * foreground and stops everything on SIGTERM. It wipes `suite/` beside it at every start, so the monster rules and the
