@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { DegMulController } from '../packages/renderer/src/models/DegradeLod.js';
-import { DynamicResolution, EVAL_MS, VSYNC_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
+import { DynamicResolution, EVAL_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, AdaptiveGate } from '../packages/world-geom/src/adaptiveGate.js';
 
 const FRAME_MS = 16;
@@ -19,7 +19,8 @@ class Scene {
   constructor(readonly gate: AdaptiveGate) {}
   advance(ms: number, turnDegPerS: number): void {
     this.t += ms; this.yaw += turnDegPerS * ms / 1000;
-    this.gate.observe(this.t, this.active, this.epoch, this.bx, this.by, this.yaw);
+    this.gate.input[0] = this.t; this.gate.input[1] = this.yaw;
+    this.gate.observe(this.active, this.epoch, this.bx, this.by);
   }
 }
 
@@ -112,7 +113,7 @@ describe('Adaptive Degrade (DegMulController) goes through the gate', () => {
 
 describe('dynamic resolution\'s draw-distance steps go through the gate', () => {
   type Model = (ratio: number, steps: number) => { cpu: number; gpu: number };
-  /** The vsync-paced machine of verify-dynamic-resolution-cpu-bound: each interval is the next refresh after the slower of CPU and GPU, the host reports the CPU part. */
+  /** A machine whose frame interval is the slower of its CPU and GPU time (not snapped to a refresh, so a fill-bound one steps down smoothly); the host reports the CPU part. */
   function rig(gated: boolean, start = 0.5) {
     const gate = new AdaptiveGate();
     const s = new Scene(gate);
@@ -125,7 +126,7 @@ describe('dynamic resolution\'s draw-distance steps go through the gate', () => 
     const run = (ms: number, model: Model, turn: number): void => {
       for (const end = s.t + ms; s.t < end;) {
         const { cpu, gpu } = model(ctrl.ratio, ctrl.distanceSteps);
-        s.advance(Math.ceil(Math.max(cpu, gpu) / VSYNC_MS - 1e-9) * VSYNC_MS, turn);
+        s.advance(Math.max(cpu, gpu), turn);
         ctrl.frame(s.t, true, cpu);
         if (firstWindowAt < 0 && ctrl.lastWindowMedianMs !== null) firstWindowAt = s.t;
       }
@@ -134,7 +135,7 @@ describe('dynamic resolution\'s draw-distance steps go through the gate', () => 
     return { ctrl, s, steps, run, distanceChanges, firstWindowAt: () => firstWindowAt };
   }
   const cpuBound: Model = () => ({ cpu: 45, gpu: 10 });
-  const fillBound: Model = (r) => ({ cpu: 10, gpu: 20 + 70 * r * r });
+  const fillBound: Model = (r) => ({ cpu: 10, gpu: 30 + 70 * r * r });
   const fast: Model = () => ({ cpu: 5, gpu: 5 });
 
   it('control: ungated, a CPU-bound window at the pixel floor takes a draw-distance step at the first evaluation', () => {

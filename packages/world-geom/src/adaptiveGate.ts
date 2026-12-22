@@ -1,6 +1,10 @@
 /**
  * The adaptive gate: the one rule a frame-time driven system (adaptive draw distance, Adaptive Degrade) routes its proposed changes through, so that what is drawn
- * does not change while the player turns the camera. Pure, three-free and allocation-free per call; the clock is the `nowMs` the caller passes (a test passes a fake one).
+ * does not change while the player turns the camera. Pure, three-free and allocation-free per call; the clock is `input[0]`, which the caller writes (a test writes a fake one).
+ *
+ * The frame's doubles (the clock and the camera heading) go in through the typed array `input`, never as call arguments: a computed double handed to a call V8 did
+ * not inline is boxed (16 B), and `observe` runs every frame (packages/acgl2/README.md, allocation). The gate's own clock is the `input[0]` of the last `observe`,
+ * and `decide` reads it, so both systems and the host share one time base.
  *
  * A system proposes a step, up (+1) or down (-1), each time it would take one. The gate answers whether to take it NOW:
  *  - yes, at once, when the character moved a chunk (the distance anchor's block or epoch changed) within the last ADAPTIVE_HOLD_MS: a move is the one thing the owner
@@ -27,6 +31,8 @@ export const ADAPTIVE_TURN_RATE_DEG_S = 20;
 export const ADAPTIVE_TURN_QUIET_MS = 1000;
 
 export class AdaptiveGate {
+  /** The host's per-frame doubles: [0] the clock, ms; [1] the camera heading, degrees (any range; the turn is measured the short way round; NaN keeps the last one). */
+  readonly input = new Float64Array(2);
   private t = 0;
   private active = false;
   private haveBlock = false;
@@ -44,14 +50,24 @@ export class AdaptiveGate {
   /** Steps let through (a test reads it). */
   commits = 0;
 
-  /** The time of the last `observe`: the clock a caller without its own passes to `decide`. */
-  get now(): number { return this.t; }
+  /**
+   * Write the camera heading from its orientation quaternion [x, y, z, w] into `input[1]`: the direction of the view's forward axis (-z, `Object3D.lookAt`'s convention)
+   * on the ground plane, atan2(x, z). Only changes in it are read (the gate measures a rate), so the zero direction does not matter. A camera looking straight up or
+   * down has no horizontal direction: the last heading stays.
+   */
+  setCameraQuat(q: ArrayLike<number>): void {
+    const x = q[0], y = q[1], z = q[2], w = q[3];
+    const fx = -2 * (x * z + w * y);
+    const fz = -(1 - 2 * (x * x + y * y));
+    if (fx * fx + fz * fz >= 1e-6) this.input[1] = Math.atan2(fx, fz) * (180 / Math.PI);
+  }
 
   /**
-   * Once per frame, after the camera is final. `active`: the distance anchor is in use (placed and not suspended by Map View). `epoch`, `bx`, `by`: the anchor's.
-   * `yawDeg`: the world camera's heading, degrees (any range; the turn is measured the short way round).
+   * Once per frame, after the camera is final and `input` holds this frame's clock and heading. `active`: the distance anchor is in use (placed and not suspended
+   * by Map View). `epoch`, `bx`, `by`: the anchor's.
    */
-  observe(nowMs: number, active: boolean, epoch: number, bx: number, by: number, yawDeg: number): void {
+  observe(active: boolean, epoch: number, bx: number, by: number): void {
+    const nowMs = this.input[0], yawDeg = this.input[1];
     const dt = nowMs - this.t;
     if (this.haveYaw && dt > 0) {
       let d = yawDeg - this.yaw;
@@ -69,10 +85,11 @@ export class AdaptiveGate {
   /** A tick on which the system proposed nothing: a hold in progress starts over. */
   release(): void { this.dir = 0; }
 
-  /** Whether a proposed step, `dir` > 0 up or < 0 down (0 is no proposal and returns false), is taken at `nowMs`. A true answer is a commit: the caller takes the step. */
-  decide(dir: number, nowMs: number): boolean {
+  /** Whether a proposed step, `dir` > 0 up or < 0 down (0 is no proposal and returns false), is taken now (the time of the last `observe`). A true answer is a commit: the caller takes the step. */
+  decide(dir: number): boolean {
     if (!(dir > 0 || dir < 0)) { this.release(); return false; }
     if (!this.active) { this.commits++; return true; }
+    const nowMs = this.t;
     const d = dir > 0 ? 1 : -1;
     if (d !== this.dir) { this.dir = d; this.since = nowMs; }
     if (nowMs - this.moveAt < ADAPTIVE_HOLD_MS) { this.moveAt = -Infinity; return this.commit(); }
@@ -85,17 +102,4 @@ export class AdaptiveGate {
     this.commits++;
     return true;
   }
-}
-
-/**
- * The camera's heading in degrees, from its orientation quaternion `q` = [x, y, z, w]: the direction of the view's forward axis (-z, `Object3D.lookAt`'s convention)
- * on the ground plane, atan2(x, z). Only changes in it are read (the gate measures a rate), so the zero direction does not matter. Looking straight up or down leaves no
- * horizontal direction: NaN, which `AdaptiveGate.observe` takes as "no new reading".
- */
-export function cameraYawDeg(q: ArrayLike<number>): number {
-  const x = q[0], y = q[1], z = q[2], w = q[3];
-  const fx = -2 * (x * z + w * y);
-  const fz = -(1 - 2 * (x * x + y * y));
-  if (fx * fx + fz * fz < 1e-6) return NaN;
-  return Math.atan2(fx, fz) * (180 / Math.PI);
 }

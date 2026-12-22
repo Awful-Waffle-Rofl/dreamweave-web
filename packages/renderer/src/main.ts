@@ -58,7 +58,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
-import { AdaptiveGate, cameraYawDeg } from '@ac/world-geom/adaptiveGate.js';
+import { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -3923,6 +3923,7 @@ async function main() {
   /** Distance rule P10: Adaptive Degrade's deg_mul steps go through this gate (world-geom/adaptiveGate.ts); dynamic resolution's draw-distance steps go through `sceneManager.distanceStepGate`. */
   const degMulGate = new AdaptiveGate();
   degradeLod.controller.gate = degMulGate;
+  const adaptiveGates: readonly AdaptiveGate[] = [degMulGate, sceneManager.distanceStepGate]; // both systems see the same facts each frame
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -23635,9 +23636,13 @@ async function main() {
     // every registered per-object part (Render::viewer_pos = the camera).
     // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final: whether the anchor is in use, its block, and the camera's heading.
     {
-      const aActive = distanceAnchor.placed && !distanceAnchor.suspended, aYaw = cameraYawDeg(sceneManager.cameraRecord.quat);
-      degMulGate.observe(now, aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by, aYaw);
-      sceneManager.distanceStepGate.observe(now, aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by, aYaw);
+      const aActive = distanceAnchor.placed && !distanceAnchor.suspended;
+      for (let gi = 0; gi < adaptiveGates.length; gi++) {
+        const gate = adaptiveGates[gi];
+        gate.input[0] = now;
+        gate.setCameraQuat(sceneManager.cameraRecord.quat);
+        gate.observe(aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by);
+      }
     }
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the

@@ -291,10 +291,10 @@ export class DynamicResolution {
     if (!this.proposed) this.gate?.release();
   }
 
-  /** The gate's answer for a draw-distance step (+1 up, -1 down) at `now`; true without a gate. */
-  private distanceStepAllowed(dir: number, now: number): boolean {
+  /** The gate's answer for a draw-distance step (+1 up, -1 down); true without a gate. The gate reads the clock the host fed it (the same `now` this frame's `frame` got). */
+  private distanceStepAllowed(dir: number): boolean {
     this.proposed = true;
-    return this.gate === undefined || this.gate.decide(dir, now);
+    return this.gate === undefined || this.gate.decide(dir);
   }
 
   private evaluateWindow(now: number): void {
@@ -349,7 +349,7 @@ export class DynamicResolution {
     if (med > DOWN_MS) {
       // CPU-set frames: fewer draw calls first; the ratio only once there is no distance left.
       if (cpuExplained && this._distanceSteps < this.maxDistanceSteps) {
-        if (!this.distanceStepAllowed(-1, now)) return;
+        if (!this.distanceStepAllowed(-1)) return;
         this.down(now);
         this.apply(this._ratio, this._distanceSteps + 1, now);
         return;
@@ -375,7 +375,7 @@ export class DynamicResolution {
           return;
         }
       }
-      if (this._distanceSteps < this.maxDistanceSteps && this.distanceStepAllowed(-1, now)) {
+      if (this._distanceSteps < this.maxDistanceSteps && this.distanceStepAllowed(-1)) {
         this.down(now);
         this.apply(this._ratio, this._distanceSteps + 1, now);
       }
@@ -403,7 +403,7 @@ export class DynamicResolution {
         if (q > this._ratio + 1e-9) next = q;
       }
       let steps = Math.max(0, this._distanceSteps - 1);
-      if (steps !== this._distanceSteps && !this.distanceStepAllowed(1, now)) steps = this._distanceSteps;
+      if (steps !== this._distanceSteps && !this.distanceStepAllowed(1)) steps = this._distanceSteps;
       if (next > this._ratio || steps !== this._distanceSteps) {
         this.lastUpAt = now;
         this.apply(next, steps, now);

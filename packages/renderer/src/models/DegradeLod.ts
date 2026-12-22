@@ -163,7 +163,7 @@ export class DegMulController {
       }
       if (recent) this.gate?.release();
       else if (next === this._degMul) this.set(next); // no change to hold back
-      else if (this.gate === null || this.gate.decide(next > this._degMul ? 1 : -1, this.gate.now)) this.set(next);
+      else if (this.gate === null || this.gate.decide(next > this._degMul ? 1 : -1)) this.set(next);
     } else this.gate?.release();
     h[h.length - 1] = this._degMul;
     return this._degMul;

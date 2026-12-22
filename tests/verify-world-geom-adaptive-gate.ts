@@ -4,8 +4,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, ADAPTIVE_TURN_RATE_DEG_S, AdaptiveGate, cameraYawDeg,
+  ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, ADAPTIVE_TURN_RATE_DEG_S, AdaptiveGate,
 } from '../packages/world-geom/src/adaptiveGate.js';
+
+/** One `observe` with this frame's clock and heading written into the gate's input array. */
+function obs(g: AdaptiveGate, t: number, active: boolean, epoch: number, bx: number, by: number, yawDeg: number): void {
+  g.input[0] = t; g.input[1] = yawDeg;
+  g.observe(active, epoch, bx, by);
+}
 
 const FRAME_MS = 100; // 10 Hz keeps the loops small; the gate reads only differences of the clock
 
@@ -16,10 +22,10 @@ class Rig {
   /** One frame: advance the clock, `turn` deg/s of camera yaw, then observe. */
   frame(turnDegPerS = 0, ms = FRAME_MS): void {
     this.t += ms; this.yaw += turnDegPerS * ms / 1000;
-    this.g.observe(this.t, this.active, this.epoch, this.bx, this.by, this.yaw);
+    obs(this.g, this.t, this.active, this.epoch, this.bx, this.by, this.yaw);
   }
   /** One frame with a proposal of `dir`; the answer. */
-  propose(dir: number, turnDegPerS = 0): boolean { this.frame(turnDegPerS); return this.g.decide(dir, this.t); }
+  propose(dir: number, turnDegPerS = 0): boolean { this.frame(turnDegPerS); return this.g.decide(dir); }
 }
 
 describe('AdaptiveGate: a chunk move commits at once', () => {
@@ -151,15 +157,15 @@ describe('AdaptiveGate: a turn blocks', () => {
 
   it('the yaw is measured the short way round the 360 degree seam', () => {
     const g = new AdaptiveGate();
-    g.observe(0, true, 1, 0, 0, 359);
-    g.observe(100, true, 1, 0, 0, 0.9); // 1.9 degrees in 0.1 s = 19 deg/s (under the threshold), not 358.1 degrees the long way
-    g.observe(200, true, 1, 0, 0, 2.8);
-    g.observe(300, true, 1, 0, 0, 4.7);
-    g.observe(400, true, 1, 0, 0, 6.6);
+    obs(g, 0, true, 1, 0, 0, 359);
+    obs(g, 100, true, 1, 0, 0, 0.9); // 1.9 degrees in 0.1 s = 19 deg/s (under the threshold), not 358.1 degrees the long way
+    obs(g, 200, true, 1, 0, 0, 2.8);
+    obs(g, 300, true, 1, 0, 0, 4.7);
+    obs(g, 400, true, 1, 0, 0, 6.6);
     let at = -1;
     for (let t = 500; t < 8000 && at < 0; t += 100) {
-      g.observe(t, true, 1, 0, 0, 6.6 + (t - 400) * 0.0002); // 0.2 deg/s drift
-      if (g.decide(-1, t)) at = t;
+      obs(g, t, true, 1, 0, 0, 6.6 + (t - 400) * 0.0002); // 0.2 deg/s drift
+      if (g.decide(-1)) at = t;
     }
     expect(at).toBe(500 + ADAPTIVE_HOLD_MS);
   });
@@ -168,7 +174,7 @@ describe('AdaptiveGate: a turn blocks', () => {
     const r = new Rig();
     r.frame();
     let at = -1;
-    for (let i = 0; i < 80 && at < 0; i++) { r.t += FRAME_MS; r.g.observe(r.t, true, 1, 5, 5, NaN); if (r.g.decide(-1, r.t)) at = r.t; }
+    for (let i = 0; i < 80 && at < 0; i++) { r.t += FRAME_MS; obs(r.g, r.t, true, 1, 5, 5, NaN); if (r.g.decide(-1)) at = r.t; }
     expect(at).toBe(2 * FRAME_MS + ADAPTIVE_HOLD_MS);
   });
 });
@@ -185,25 +191,31 @@ describe('AdaptiveGate: no anchor means today\'s behaviour', () => {
   });
 
   it('a gate nobody has observed commits at once (the default before main.ts feeds it)', () => {
-    expect(new AdaptiveGate().decide(-1, 0)).toBe(true);
+    expect(new AdaptiveGate().decide(-1)).toBe(true);
   });
 });
 
-describe('cameraYawDeg: the camera heading from its quaternion', () => {
+describe('setCameraQuat: the camera heading from its quaternion', () => {
   const qy = (deg: number): number[] => { const h = deg * Math.PI / 360; return [0, Math.sin(h), 0, Math.cos(h)]; };
+  const headingOf = (q: number[], g = new AdaptiveGate()): number => { g.setCameraQuat(q); return g.input[1]; };
   it('a turn of d degrees about the vertical axis changes it by d, sweeping 0..360 in 5 degree steps', () => {
-    let prev = cameraYawDeg(qy(0));
+    const g = new AdaptiveGate();
+    let prev = headingOf(qy(0), g);
     for (let a = 5; a <= 360; a += 5) {
-      const y = cameraYawDeg(qy(a));
+      const y = headingOf(qy(a), g);
       let d = y - prev; d -= 360 * Math.round(d / 360);
       expect(Math.abs(Math.abs(d) - 5), `at ${a}`).toBeLessThan(1e-9);
       prev = y;
     }
   });
-  it('a pitched camera still reports its heading; straight down or up has none (NaN)', () => {
+  it('a pitched camera still reports its heading; straight down or up has none: the last heading stays', () => {
     const pitch = (deg: number): number[] => { const h = deg * Math.PI / 360; return [Math.sin(h), 0, 0, Math.cos(h)]; };
-    expect(cameraYawDeg(pitch(30))).toBeCloseTo(cameraYawDeg([0, 0, 0, 1]), 9);
-    expect(Number.isNaN(cameraYawDeg(pitch(90)))).toBe(true);
-    expect(Number.isNaN(cameraYawDeg(pitch(-90)))).toBe(true);
+    expect(headingOf(pitch(30))).toBeCloseTo(headingOf([0, 0, 0, 1]), 9);
+    for (const a of [90, -90]) {
+      const g = new AdaptiveGate();
+      g.input[1] = 123;
+      g.setCameraQuat(pitch(a));
+      expect(g.input[1]).toBe(123);
+    }
   });
 });
