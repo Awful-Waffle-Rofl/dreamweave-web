@@ -19816,6 +19816,7 @@ async function main() {
         agentAttached: () => agentApiExposed || tabRelay.on,
         appraisal: (guid) => examined.get(guid) ?? null,
         appraisalData: (guid) => agentItemRecord(guid),
+        sharedCooldownId: (guid) => agentPublicDescription(guid >>> 0)?.cooldownId ?? 0,
         playerOption: (code) => (currentCharacterOptions1 === null || currentCharacterOptions2 === null ? undefined : characterOptionIsSet(code, currentCharacterOptions1, currentCharacterOptions2)),
         raise: (stat, upTo) => gameUI.agentRaise(stat, upTo),
         trainSkill: (skill) => gameUI.agentTrainSkill(skill),

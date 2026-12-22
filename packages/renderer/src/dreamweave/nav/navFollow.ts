@@ -86,6 +86,8 @@ export interface FollowMe { x: number; y: number; z: number; realm: number | nul
 export type FollowResult =
   /** It reported success (walked to within reach, went through, recalled). The server has yet to confirm. */
   | 'ok'
+  /** Something else moved the character under the action (a death, a recall): the server's replan is waited for as after `ok`, before trying again. */
+  | 'moved'
   /** A walk that gave up (the walker's stall rules ended it). */
   | 'stuck'
   /** A walk that did not arrive because its goal is at a height the walker found no way to (AgentApi walkTo `elevated`). */
@@ -111,6 +113,8 @@ export interface FollowLast {
   tries: number;
   /** Milliseconds since it ended. */
   waitedMs: number;
+  /** The host already did its own retry of this step: a failure is not tried again. */
+  final?: boolean;
 }
 
 export interface FollowInput {
@@ -281,13 +285,14 @@ export function decideFollow(input: FollowInput): FollowAction {
 
 /** What to do about an action already tried at this step: a verdict (wait, fail), or null to try it (again). */
 function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, step: NavStep, me: FollowMe | null): FollowAction | null {
-  if (last.result === 'ok') {
+  if (last.result === 'ok' || last.result === 'moved') {
     const confirm = what === 'walk' ? CONFIRM_ARRIVE_MS : CONFIRM_JUMP_MS;
     if (last.waitedMs < confirm) return { kind: 'wait', why: what === 'walk' ? 'confirm-arrival' : 'confirm-jump' };
     if (last.tries >= MAX_TRIES) {
       const near = what === 'walk' && me ? ` (${distanceTo(me, stepPoint(step)).toFixed(1)} m from it)` : '';
       // A walk that arrived by its own count and was not credited is not stuck: the walker moved, the server's place is elsewhere (a floor off).
-      return failed(what === 'walk' ? 'no-advance' : kindReason(what), index, `${what} at step ${index + 1} reported done, but the server did not move the route on${near}`);
+      const said = last.result === 'moved' ? 'was interrupted by a move' : 'reported done';
+      return failed(what === 'walk' ? 'no-advance' : kindReason(what), index, `${what} at step ${index + 1} ${said}, but the server did not move the route on${near}`);
     }
     return null;
   }
@@ -300,6 +305,7 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
     if (what === 'recall' || what === 'useGem') return failed('missing-item', index, `step ${index + 1}: ${step.label}`);
     return last.tries >= MAX_TRIES ? failed(kindReason(what), index, `step ${index + 1}: not found near its place`) : null;
   }
+  if (last.final) return failed(kindReason(what), index, `step ${index + 1} was refused`);
   if (last.result === 'attacked') return failed('attacked', index, `attacked on the way to step ${index + 1}`);
   // The goal is up a stair or on a roof and the walker found no way to its height: a second walk meets the same wall.
   if (last.result === 'elevated') return failed('elevated-goal', index, `step ${index + 1} is at a height the walk found no way to`);
