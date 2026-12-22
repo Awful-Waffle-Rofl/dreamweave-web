@@ -1388,6 +1388,11 @@ export type LootDecision = 'take' | 'skip' | 'wait';
 
 /** VirindiTank's corpse timings for {@link AgentApi.loot} (CorpseOpenTimeoutSeconds, CorpseItemAppearanceTimeoutSeconds, CorpseLootItemMaxAttempts). */
 export interface LootOptions {
+  /**
+   * The walks this loot starts take no drop and no leap (WalkOptions.noDrops). Auto Play's own looting sets it: a player
+   * shooting from a roof stays on it. An explicit order leaves it unset and drops as walk_to does.
+   */
+  noDrops?: boolean;
   /** How long the open may take before it counts as failed (default 20 s). */
   openTimeoutMs?: number;
   /** An open corpse that lists nothing waits this long for its items to appear before it counts as empty (default 0). */
@@ -7420,6 +7425,47 @@ export class AgentApi {
     return !end || Math.hypot(end.x - g.x, end.y - g.y) > reach;
   }
 
+  /**
+   * Whether `o` lies a floor or more above or below you: out of reach however near it is on the map. straightStopsShort
+   * measures across the ground only, so from a stair landing an item 9 m overhead read as 1 m off and the pick-up went
+   * from below, with no answer from the server (strict playtest, 2026-12-22). The plain height gap, not floorsApply: a
+   * tower top can be an outdoor cell, like the street under it.
+   */
+  private floorApart(o: AgentHostObject): boolean {
+    const me = this.liveMe();
+    return !!me && !!o.cell && Math.abs(o.z - me.s.z) >= AgentApi.FLOOR_APART_M;
+  }
+
+  /**
+   * Whether `o` can be used from where you stand: within its own use range, as the server measures it (useReach.ts:
+   * cylinder distance, edge to edge, no wall test). That is the whole test, whatever floor it is on (owner ruling).
+   * In magic mode ACE takes 0.2 m off the range (Player_Move.cs). False when the host sends no use radius.
+   */
+  private inUseRange(o: AgentHostObject, magic = false): boolean {
+    const me = this.liveMe();
+    const use = o.cell ? this.useReachOf(o) : null;
+    return !!me && !!use && withinUseReach({ x: me.g.x, y: me.g.y, z: me.s.z }, magic ? { ...use, range: Math.max(0, use.range - 0.2) } : use);
+  }
+
+  /** A walk ended by a fight or another order, not for want of a way. */
+  private static walkCutShort(w: AgentResult): boolean {
+    return !w.ok && (w.attacked === true || /interrupted/.test(w.message));
+  }
+
+  /**
+   * The answer for an item or corpse the walk did not get to; nothing was sent for it. `unreached` tells the looting that
+   * the corpse is still there to be looted, `attacked` / `interrupted` that the walk was cut short (no attempt at all).
+   */
+  private static notReached(message: string, walk?: AgentResult): AgentResult {
+    return { ok: false, message, unreached: true, ...(walk?.attacked === true ? { attacked: true } : {}), ...(walk && !walk.ok && /interrupted/.test(walk.message) ? { interrupted: true } : {}) };
+  }
+
+  /** The answer for an item or corpse still a floor away after the walk to it. */
+  private otherFloor(name: string, o: AgentHostObject): AgentResult {
+    const dz = o.z - (this.liveMe()?.s.z ?? o.z);
+    return AgentApi.notReached(`couldn't reach ${name}: it is ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above' : 'below'} you, on another floor`);
+  }
+
   /** A corpse that appeared since the last few ticks (not one lying there from before). */
   private isNearbyNew(o: AgentHostObject): boolean {
     return !!this.known && !this.known.has(o.guid);
@@ -9343,11 +9389,19 @@ export class AgentApi {
     const g = this.need(t, 'world', 'item');
     if (typeof g !== 'number') return g;
     const name = this.nameOf(g);
-    // The server walks you to it in a straight line: round a wall, the planner's way first (as ac_use does).
+    // Within its use range the server takes it from here. Else it walks you in a straight line: round a wall or to
+    // another floor, the planner's way first, with the same drops as walk_to (an explicit order).
     const lying = this.host.object(g);
-    if (lying && this.straightStopsShort(lying, 1.5)) {
-      const w = await this.walkTo(g, { within: 1.5 });
-      if (!w.ok) return { ok: false, message: `couldn't reach ${name}: ${w.message}` };
+    const magic = (): boolean => this.host.self()?.combatMode === 'magic';
+    if (lying && !this.inUseRange(lying, magic())) {
+      if (this.floorApart(lying) || this.straightStopsShort(lying, 1.5)) {
+        const w = await this.walkTo(g, { within: 1.5, quietDone: true });
+        const there = this.host.object(g) ?? lying;
+        if (AgentApi.walkCutShort(w) || !this.inUseRange(there, magic())) {
+          if (!w.ok) return AgentApi.notReached(`couldn't reach ${name}: ${w.message}`, w);
+          if (this.floorApart(there)) return this.otherFloor(name, there);
+        }
+      }
     }
     const broke = await this.breakOffAttack(`${name} not picked up`);
     if (broke && 'ok' in broke) return broke;
@@ -17520,19 +17574,29 @@ export class AgentApi {
     const away = this.host.object(guid);
     if (away && this.released(away) && !opts.walked) {
       const from = this.distanceTo(guid);
-      return this.walkTo(guid, { within: 2 }).then((w) => {
+      return this.walkTo(guid, { within: 2, ...(opts.noDrops ? { noDrops: true } : {}) }).then((w) => {
         const back = this.host.object(guid);
         const spot = `where it was last seen${from !== null ? ` (${from.toFixed(0)} m off when you set off)` : ''}`;
-        if (!w.ok) return { ok: false, message: `${name} #${guid.toString(16)} is out of sight; walking to ${spot} didn't get there: ${w.message}` };
+        if (!w.ok) return AgentApi.notReached(`${name} #${guid.toString(16)} is out of sight; walking to ${spot} didn't get there: ${w.message}`, w);
         if (!back || this.released(back)) return { ok: false, message: `walked to ${spot}, and ${name} #${guid.toString(16)} isn't in view there: it rotted, someone looted it, or it lies in a room near there (ac_observe filter=corpse)` };
         return this.loot(guid, match, decide, { ...opts, walked: true }).then((x) => ({ ...x, message: `walked to ${spot}, then: ${x.message}` }));
       });
     }
     // The server walks you to it in a straight line: round a wall (a corpse over a fence, beyond a building's corner)
-    // the planner's way first, as ac_use does (Arwic, 2026-10-15).
+    // the planner's way first, as ac_use does (Arwic, 2026-10-15). Likewise to another floor; once walked, a corpse
+    // still a floor away is not used from here. Within its use range neither applies: the Use is sent from here.
     const lying = this.host.object(guid);
-    if (!opts.walked && lying && this.host.openContainer()?.guid !== guid && this.straightStopsShort(lying, 2)) {
-      return this.walkTo(guid, { within: 2 }).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, message: `couldn't reach ${name}: ${w.message}` }));
+    if (lying && this.host.openContainer()?.guid !== guid && !this.inUseRange(lying)) {
+      const apart = this.floorApart(lying);
+      if (opts.walked) {
+        if (apart) return Promise.resolve(this.otherFloor(name, lying));
+      } else if (apart || this.straightStopsShort(lying, 2)) {
+        return this.walkTo(guid, { within: 2, quietDone: true, ...(opts.noDrops ? { noDrops: true } : {}) }).then((w) => {
+          const there = this.host.object(guid);
+          if (w.ok || (!AgentApi.walkCutShort(w) && there && this.inUseRange(there))) return this.loot(guid, match, decide, { ...opts, walked: true });
+          return AgentApi.notReached(`couldn't reach ${name}: ${w.message}`, w);
+        });
+      }
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
