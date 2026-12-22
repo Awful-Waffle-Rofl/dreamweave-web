@@ -10,6 +10,9 @@
  * failed attempt is never tried again by a timer: Chrome blocks the site after its question is closed three times.
  * Ticking the box then asks at once, in the world too, on a socket that is closed as soon as it opens. While it is
  * blocked (`denied`) nothing is tried.
+ *
+ * The server can turn Rynth off for everybody (policy.ts). While it is off there is no link, no attempt, no retry and no
+ * permission question; the box stays ticked. Allowed again, a link is made at character select only.
  */
 import { ChatMessageType, chatColorFor } from '@ac/shared';
 import type { ChatSender } from '../ui/chatTextLayer.js';
@@ -80,6 +83,12 @@ export const HELD_MAX = 200;
 export interface RynthConnector {
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
+  /** False from the server's "off" until it says otherwise, across logout and login; true where it says nothing. */
+  readonly serverAllows: boolean;
+  /** An update from the game server (policy.ts). */
+  serverPolicy(allowed: boolean): void;
+  /** How to ask the server, for a box ticked in the world; true when a subscribe went out. */
+  bindPolicy(ask: () => boolean): void;
   status(): RynthStatus;
   /** Returns the unsubscribe. */
   onChange(fn: () => void): () => void;
@@ -120,6 +129,15 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let told = false;
   /** The world was entered during a handshake: the line waits for its end. */
   let lineAfterHandshake = false;
+  /** The server's last word (policy.ts). */
+  let allowed = true;
+  /** The "turned off" chat line has been said since this world was entered. */
+  let offSaid = false;
+  let askPolicy: (() => boolean) | null = null;
+  /** The player ticked while turned off: the permission question that tick asks is still to be asked. */
+  let owesQuestion = false;
+  /** An "off" the player has been shown since the box was ticked: only then is "allowed again" news. */
+  let offSeen = false;
   let say: ((line: string) => void) | null = null;
   /** A world's chat log is up. From character select until the next one is built, lines are held. */
   let logBuilt = false;
@@ -147,6 +165,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
 
   const status = (): RynthStatus => {
     if (!d.setting.get()) return { kind: 'off', text: RYNTH_COPY.statusOff };
+    if (!allowed) return { kind: 'problem', text: RYNTH_COPY.serverOff };
     if (d.runtime.state === 'linked') return { kind: 'connected', text: RYNTH_COPY.statusConnected };
     if (permission.state === 'denied') return { kind: 'problem', text: RYNTH_COPY.blocked };
     if (attempting && permission.state === 'prompt') return { kind: 'connecting', text: RYNTH_COPY.asking };
@@ -188,11 +207,11 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   };
 
   /** A link may be opened now: nothing else is linked or opening, and HELLO with the whole login would go out. */
-  const wanted = (): boolean => d.setting.get() && d.runtime.state === 'idle' && !d.runtime.late && d.runtime.accountKnown;
+  const wanted = (): boolean => d.setting.get() && allowed && d.runtime.state === 'idle' && !d.runtime.late && d.runtime.accountKnown;
 
   /** `ask`: from the player's own tick, to bring up the browser's question even where no link can be made now. */
   const attempt = (ask = false): void => {
-    if (attempting || cancelRetry || permission.state === 'denied') return;
+    if (!allowed || attempting || cancelRetry || permission.state === 'denied') return;
     const asking = ask && permission.state === 'prompt' && d.setting.get() && d.runtime.state === 'idle';
     if (!wanted() && !asking) return;
     const mine = new AbortController();
@@ -219,7 +238,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
 
   const notConnected = (): void => {
     lineAfterHandshake = false;
-    if (told) return;
+    // Turned off by the server: starting Rynth would not help, and the server's line is said when it answers.
+    if (told || !allowed) return;
     told = true;
     const byPermission = {
       granted: RYNTH_COPY.notConnectedAllowed,
@@ -230,7 +250,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     const line = problem === 'unexpected' ? RYNTH_COPY.notConnectedUnexpected
       : problem === 'late' ? RYNTH_COPY.late : byPermission;
     const mine = entry;
-    hold(() => say?.(line), () => mine === entry && d.setting.get() && d.runtime.state !== 'linked');
+    hold(() => say?.(line), () => mine === entry && d.setting.get() && allowed && d.runtime.state !== 'linked');
   };
 
   const hold = (write: () => void, still?: () => boolean): void => {
@@ -244,7 +264,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     const lost = wasLinked;
     wasLinked = false;
     // Our own close, or one after the game connection ended: nothing to report or to try at the login screen.
-    if (!d.setting.get() || why === 'local' || !d.runtime.accountKnown) return;
+    if (!d.setting.get() || !allowed || why === 'local' || !d.runtime.accountKnown) return;
     const unexpected = why === 'bad-ack' || why === 'protocol' || why === 'timeout';
     if (inWorld) {
       const late = why === 'late' || why === 'overflow';
@@ -285,6 +305,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     worldEntered() {
       inWorld = true;
+      offSaid = false;
       stopRetry();
       // An open question stays on screen, so its attempt stays too: its answer is still to be heard.
       if (permission.state !== 'prompt') giveUp();
@@ -327,8 +348,13 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     stopRetry();
     problem = null;
     lineAfterHandshake = false;
-    if (on) attempt(ask);
-    else {
+    if (on) {
+      // A subscribe sent only now means the "off" held is a remembered one, which its answer may overturn.
+      const sent = inWorld && askPolicy?.() === true;
+      offSeen = inWorld && !allowed && !sent;
+      owesQuestion = ask && !allowed;
+      attempt(ask);
+    } else {
       giveUp();
       d.runtime.close();
     }
@@ -336,12 +362,45 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   };
   d.setting.watch(() => apply(d.setting.get()));
 
+  const serverPolicy = (next: boolean): void => {
+    const was = allowed;
+    allowed = next; // before the close: the world asks while it hears it
+    if (!next) {
+      stopRetry();
+      giveUp();
+      problem = null;
+      lineAfterHandshake = false;
+      d.runtime.close();
+      if (d.setting.get()) offSeen = true;
+      if (d.setting.get() && inWorld && !offSaid) {
+        offSaid = true;
+        hold(() => say?.(RYNTH_COPY.serverOff), () => !allowed && d.setting.get());
+      }
+    } else if (!was) {
+      offSaid = false;
+      const owed = owesQuestion;
+      owesQuestion = false;
+      // In the world nothing links by itself: Rynth must see the login.
+      if (inWorld && d.setting.get()) {
+        if (offSeen) hold(() => say?.(RYNTH_COPY.serverOnAgain), () => allowed && d.setting.get() && d.runtime.state !== 'linked');
+        // Only brings up the question: in the world the socket is closed as soon as it opens.
+        if (owed) attempt(true);
+      } else {
+        attempt(); // at character select this dials, and asks where the browser still has to
+      }
+    }
+    publish();
+  };
+
   return {
     get enabled() { return d.setting.get(); },
     setEnabled(on) {
       d.setting.set(on);
       apply(on, true);
     },
+    get serverAllows() { return allowed; },
+    serverPolicy,
+    bindPolicy(ask) { askPolicy = ask; },
     status,
     onChange(fn) {
       listeners.add(fn);

@@ -288,13 +288,15 @@ describe('the walk', () => {
     expect((await p).message).not.toMatch(/at the counter/);
   });
 
-  it('a remembered target out of view is judged by the use range remembered of it', async () => {
+  it('a target that goes out of view during the walk is still judged by its use range', async () => {
     realRoute(booth());
     setup({ name: 'Keeper', itemType: 0x10, objectDescFlags: 0x200, useRadius: 3 });
     api.tick();
     api.look();
-    host.objs.delete(0x7a9b4001);
     const p = api.walkTo(0x7a9b4001, { within: 1.2, timeoutMs: 10_000 });
+    // Released out of range as the walk sets off (world/ObjectMaint.ts), then deleted.
+    host.objs.get(0x7a9b4001)!.lost = true;
+    host.objs.delete(0x7a9b4001);
     run(api, host, 12_000);
     await p;
     expect(plans[0], lines.join('\n')).toMatchObject({ useReach: true, result: 'window' });

@@ -8,9 +8,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
-import { NavStore, type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
+import { type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import {
-  ARRIVE_M, ELEVATED_GOAL_M, CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, MAX_TRIES, TRAVEL_FAIL_REASONS, decideFollow, parseGem, parseRecall, portalName, stepKey, stepPoint,
+  ELEVATED_GOAL_M, CONFIRM_JUMP_MS, MAX_TRIES, TRAVEL_FAIL_REASONS, decideFollow, parseGem, parseRecall, portalName, stepKey, stepPoint,
   type FollowAction, type FollowLast, type FollowMe,
 } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 
@@ -39,8 +40,8 @@ const decide = (state: NavState, over: Partial<{ indicator: number | null; me: F
 const last = (over: Partial<FollowLast>): FollowLast => ({ step: 1, action: 'usePortal', result: 'ok', tries: 1, waitedMs: 0, ...over });
 const clearedState = (reason: number, indicator = 2): NavState => {
   const s = new NavStore();
-  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, steps: GOLDEN.steps });
-  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, steps: [] });
+  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, requestId: 0, steps: GOLDEN.steps });
+  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, requestId: 0, steps: [] });
   return s.state;
 };
 const failedReason = (a: FollowAction): string => (a.kind === 'failed' ? a.reason : `(${a.kind})`);
@@ -61,11 +62,11 @@ describe('nav follow: each step kind of the golden route', () => {
     expect(a.kind === 'usePortal' && a.distanceM).toBeCloseTo(0, 5);
   });
 
-  it('Walk (the final step): the target point, aimed well inside the server arrival radius', () => {
+  it('Walk (the final step): the target point, aimed within WALK_WITHIN_M', () => {
     const a = decide(goldenAt(2));
     expect(a).toMatchObject({ kind: 'walk', step: 2, within: 3, indoor: false, label: 'Walk to Pin 2' });
     expect(a.kind === 'walk' && a.point).toEqual({ x: 0xa9 * 192 + 100.5, y: 0xb4 * 192 + 50.25, z: 12 });
-    expect(a.kind === 'walk' && a.within).toBeLessThan(ARRIVE_M);
+    expect(a.kind === 'walk' && a.within).toBe(3);
   });
 
   it('Talk: the NPC name, from the label the server builds', () => {
@@ -146,15 +147,13 @@ describe('nav follow: failures the follower reports itself', () => {
     expect(failedReason(decide(routeState([{ ...RECALL, kind: NavStepKind.Gem, label: 'Cast something' }], 0)))).toBe('unknown-step');
   });
 
-  it('a step in another realm than the character is in', () => {
-    expect(failedReason(decide(goldenAt(1), { me: { ...ME, realm: 7 } }))).toBe('otherrealm');
-    expect(decide(goldenAt(1), { me: { ...ME, realm: null } }).kind).toBe('usePortal');
-    expect(decide(goldenAt(1), { me: null }).kind).toBe('usePortal');
+  it('the step\'s realm is not judged here: the client does not know its own (the trip watch reads the pin\'s flag)', () => {
+    expect(decide(goldenAt(1), { me: { ...ME, realm: 7 } }).kind).toBe('usePortal');
   });
 
   it('the reasons are a closed set that includes every one the follower can return', () => {
     expect(new Set(TRAVEL_FAIL_REASONS).size).toBe(TRAVEL_FAIL_REASONS.length);
-    for (const r of ['noroute', 'otherrealm', 'stuck', 'no-advance', 'elevated-goal', 'timeout', 'portal', 'missing-item', 'unknown-step', 'cancelled']) expect(TRAVEL_FAIL_REASONS).toContain(r);
+    for (const r of ['noroute', 'otherrealm', 'stuck', 'elevated-goal', 'timeout', 'portal', 'missing-item', 'unknown-step', 'cancelled']) expect(TRAVEL_FAIL_REASONS).toContain(r);
   });
 });
 
@@ -166,12 +165,39 @@ describe('nav follow: after an action was tried', () => {
     expect(failedReason(decide(s, { last: last({ waitedMs: CONFIRM_JUMP_MS, tries: MAX_TRIES }) }))).toBe('portal');
   });
 
-  it('a walk that reported ok waits for Cleared/Arrived; the server never saying so is no-advance after the retry (not stuck: the walker did arrive)', () => {
+  it('the final walk that reported ok on the target\'s floor is done, at once', () => {
     const s = goldenAt(2);
-    const w = (o: Partial<FollowLast>): FollowLast => last({ step: 2, action: 'walk', ...o });
-    expect(decide(s, { last: w({ waitedMs: 10 }) })).toEqual({ kind: 'wait', why: 'confirm-arrival' });
-    expect(decide(s, { last: w({ waitedMs: CONFIRM_ARRIVE_MS }) }).kind).toBe('walk');
-    expect(failedReason(decide(s, { last: w({ waitedMs: CONFIRM_ARRIVE_MS, tries: MAX_TRIES }) }))).toBe('no-advance');
+    const w: FollowLast = { step: 2, action: 'walk', result: 'ok', tries: 1, waitedMs: 0 };
+    const at = stepPoint(WALK);
+    expect(decide(s, { last: w, me: { ...ME, z: at.z } })).toEqual({ kind: 'done' });
+    expect(decide(s, { last: w, me: { ...ME, z: at.z - ELEVATED_GOAL_M + 0.1 } })).toEqual({ kind: 'done' });
+  });
+
+  it('ok a floor below is not done: walked once more carrying the height, then elevated-goal', () => {
+    const s = goldenAt(2);
+    const at = stepPoint(WALK);
+    const w = (tries: number): FollowLast => ({ step: 2, action: 'walk', result: 'ok', tries, waitedMs: 0 });
+    const me = { ...ME, z: at.z - 9 };
+    expect(decide(s, { last: w(1), me })).toMatchObject({ kind: 'walk', elevated: true });
+    expect(failedReason(decide(s, { last: w(MAX_TRIES), me }))).toBe('elevated-goal');
+  });
+
+  it('the floor is the trip\'s own target\'s when it has one', () => {
+    const s = goldenAt(2);
+    const w: FollowLast = { step: 2, action: 'walk', result: 'ok', tries: 1, waitedMs: 0 };
+    const at = stepPoint(WALK);
+    const up = { state: s, indicator: null, me: { ...ME, z: at.z + 20 }, last: w };
+    expect(decideFollow({ ...up, target: { cell: WALK.cell, x: WALK.x, y: WALK.y, z: at.z + 20 } })).toEqual({ kind: 'done' });
+    expect(decideFollow(up).kind).toBe('walk');
+  });
+
+  it('the watch\'s own give-ups end the trip, each saying which', () => {
+    const says = (reason: number): string => {
+      const a = decide({ kind: 'cleared', indicator: 2, reason });
+      return a.kind === 'failed' && a.reason === 'noroute' ? a.detail.split(':')[0]! : a.kind;
+    };
+    expect([NavClearReason.NoRoute, NavClearReason.NotReady, NavClearReason.TooSoon, 200, 201].map(says))
+      .toEqual(['no route', 'not ready', 'not ready', 'route lost', 'no answer']);
   });
 
   it('a refused or stuck attempt is retried once, then ends the trip', () => {
@@ -248,3 +274,12 @@ describe('nav follow: a step at a height of its own carries it (elevated)', () =
     expect(decide(goldenAt(2), { groundAt: () => null })).toMatchObject({ kind: 'walk', elevated: false });
   });
 });
+
+describe('a final walk ended by an attack', () => {
+  it('is never arrival, in use range or not', () => {
+    const last: FollowLast = { step: 2, action: 'walk', result: 'attacked', tries: 1, waitedMs: 0 };
+    const a = decideFollow({ state: goldenAt(2), indicator: null, me: ME, last, inUseRange: () => true });
+    expect(a).toMatchObject({ kind: 'failed', reason: 'attacked' });
+  });
+});
+

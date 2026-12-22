@@ -18,9 +18,7 @@
  * 3. A hand Heal Other got "You're too busy!". The routine's own Heal Other went out at 14:21:43.28Z and its UseDone came
  *    at 47.74Z. The hand cast waited out the old 4 s busy cap and was sent at 47.32Z. A cast or use now waits up to 10 s
  *    for one already under way.
- * 4. `walk_to "Surface"` took the remembered Surface #7029e033 (484 m, across a one-way drop) over Surface #7029e005 (206
- *    m, on his side). reachableNamesake weighed only namesakes in view. Remembered places count now, and the answer says
- *    which one was taken.
+ * 4. (The places the walk weighed here were remembered ones; the API keeps none now, verify-agent-forget-places.ts.)
  * 5. The rare's corpse #8000b356, out of sight 57 m back, was refused by loot and walk_to by id. Both now go to where it
  *    lies, and loot takes it once it is in view.
  * 6. Kit timing: the routine's 55% kit went out 0.75 s after the 61-point hit (AttackDone 14:21:41.72Z) and failed its
@@ -315,45 +313,6 @@ describe('3 and 6. a hand cast or use waits for the cast or use already under wa
     expect(sentAt).toBeLessThan(300);
     expect(r.message).not.toMatch(/waited/);
   });
-});
-
-describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('4. walk_to "Surface" in Aerbax Laboratory (0x029E) takes the Surface a walk reaches', () => {
-  const LB = 0x029e0000;
-  const C = (n: number): number => (LB | n) >>> 0;
-  // ACE-World 029E.sql: Surface #7029E005 in 0x029E0122 at (50, −690, −17.995); Surface #7029E033 in 0x029E0268 at
-  // (50, 0, 6.005), on the far side of a one-way drop; Bulwark in 0x029E0159 at (60, −495) (soldier.log 13:27:53Z,
-  // global (444, 29841) − (384, 30336)).
-  const NEAR = 0x7029e005, FAR = 0x7029e033;
-  let nav: Awaited<ReturnType<typeof import('./_harness/dungeonNav.ts')['dungeonNav']>>;
-  beforeAll(async () => {
-    const { dungeonNav } = await import('./_harness/dungeonNav.ts');
-    nav = await dungeonNav(LB, { statics: true });
-  }, 180_000);
-  beforeEach(() => { vi.useFakeTimers(); vi.spyOn(console, 'log').mockImplementation(() => {}); });
-  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
-
-  it('both remembered and out of view: the 206 m one on his side, named in the answer, not the 484 m one across the drop', async () => {
-    const { DungeonHost } = await import('./_harness/dungeonWalk.js');
-    const host = new DungeonHost(nav, { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) }, LB, { rooms: true });
-    try {
-      host.me = { ...host.me, name: 'Claude Bulwark', level: 49 };
-      const z = -12;
-      const cell = nav.col.findCellContaining(384 + 60, 30336 - 495, z + 0.5, C(0x159));
-      expect(cell).toBe(C(0x159));
-      // Seen earlier this session (remembered places), FAR first, as the live list had it; both then out of view.
-      host.add({ guid: FAR, name: 'Surface', itemType: 0x10000, objectDescFlags: 0x40000, cell: C(0x268), x: 50, y: 0, z: 6.005 });
-      host.add({ guid: NEAR, name: 'Surface', itemType: 0x10000, objectDescFlags: 0x40000, cell: C(0x122), x: 50, y: -690, z: -17.995 });
-      await host.run(cell!, { x: 60, y: -495, z }, async () => ({ ok: true, message: 'seen' }), { maxMs: 300 });
-      host.objs.delete(FAR); host.objs.delete(NEAR);
-      const api = (host as unknown as { api: AgentApi }).api;
-      const traces = (host as unknown as { traces: string[] }).traces;
-      const r = await host.run(cell!, { x: 60, y: -495, z }, (a) => a.walkTo('Surface', { within: 2, timeoutMs: 4000 }), { maxMs: 8000, sameApi: true });
-      expect(traces.join('\n'), r.message).toMatch(/walk: Surface #7029e033 is out of reach on foot \(no doorway route\); taking #7029e005 of that name, a \d+ m way/);
-      expect(r.message).toMatch(/of 2 named "Surface", took #7029e005 \(cell 0x029E0122\), a \d+ m way on foot; #7029e033 is out of reach on foot \(no doorway route\)/);
-      expect(r.message).not.toMatch(/no way on foot from this part of the dungeon/);
-      expect(api).toBeTruthy();
-    } finally { host.dispose(); }
-  }, 300_000);
 });
 
 describe('5. a corpse out of sight is looted, and walked to, by its id at where it lies', () => {

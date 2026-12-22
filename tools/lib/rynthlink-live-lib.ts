@@ -137,16 +137,16 @@ export function armedKeptVerdict(v: {
     && v.cursor.afterRynth === v.cursor.armed && v.usesDuringRynth === 0 && v.attackAccepted && v.spentByPlayer > 0);
 }
 
-/** A cast counts only when something shows it happened: mana spent or an enchantment event. */
+/** A cast counts only when the server's enchantment event shows it took: mana alone can move for other reasons. */
 export function castVerdict(v: { knowsSpell: boolean; accepted: boolean; manaSpent: number; enchantmentEvents: number }): Verdict {
   if (!v.knowsSpell) return 'SKIPPED';
-  return verdictOf(v.accepted && (v.manaSpent > 0 || v.enchantmentEvents > 0));
+  return verdictOf(v.accepted && v.enchantmentEvents > 0);
 }
 
 /** The row's status and hint are readable on the dark panel: light grey, not faded by themselves or anything around them. */
 export const ROW_TEXT = 'rgb(229, 229, 229) opacity 1';
-export function rowTextVerdict(colours: { status?: string; hint?: string }): Verdict {
-  return verdictOf(colours.status === ROW_TEXT && colours.hint === ROW_TEXT);
+export function rowTextVerdict(row: { status?: string; hint?: string; statusChars?: number; hintChars?: number }): Verdict {
+  return verdictOf(row.status === ROW_TEXT && row.hint === ROW_TEXT && (row.statusChars ?? 0) > 0 && (row.hintChars ?? 0) > 0);
 }
 
 /** Cleanup passes only when it ran to the end and left nothing. */
@@ -171,8 +171,9 @@ export function pickCreated(fresh: ReadonlyArray<{ guid: number; name: string }>
   return { guid: mine.length === 1 ? mine[0].guid : null, candidates: mine.length };
 }
 
-/** A message with account and password values taken out. */
-export const withoutSecrets = (text: string): string => text.replace(/\b(account|password)=[^&\s"'}]*/gi, '$1=...');
+/** A message with account and password values, and paths under a home folder, taken out. */
+export const withoutSecrets = (text: string): string => text.replace(/\b(account|password)=[^&\s"'}]*/gi, '$1=...')
+  .replace(/(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^\s"':]+/g, '<path>');
 
 export interface SignalHost {
   on(event: string, listener: () => void): unknown;
@@ -182,14 +183,16 @@ export interface SignalHost {
 
 /**
  * Takes SIGINT and SIGTERM over from whoever listens now (the session library closes the page on a signal, which would
- * leave nothing to clean up with): the first one runs `finish` and exits 130, a second one exits at once.
+ * leave nothing to clean up with): the first one runs `finish` and then exits 130. Later ones are ignored: the queue and
+ * `timeout` signal the whole process group, so a second one arrives at once, and exiting on it would cut the cleanup
+ * short. What ends a cleanup that hangs is the SIGKILL that follows the sender's grace.
  */
 export function takeSignals(host: SignalHost, finish: () => Promise<unknown>): void {
   let taken = false;
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     host.removeAllListeners(signal);
     host.on(signal, () => {
-      if (taken) { host.exit(130); return; }
+      if (taken) return;
       taken = true;
       void finish().catch(() => {}).then(() => host.exit(130));
     });

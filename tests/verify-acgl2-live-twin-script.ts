@@ -86,13 +86,13 @@ http.createServer((q, r) => r.end('ok')).listen(port, () => fs.writeFileSync(pro
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const until = async (cond: () => boolean, ms: number): Promise<boolean> => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (cond()) return true; await new Promise((r) => setTimeout(r, 100)); } return cond(); };
 
-function run(sc: ReturnType<typeof scratch>, args: string[]): { out: () => string; done: Promise<number | null>; kill: (sig: NodeJS.Signals) => void } {
+function run(sc: ReturnType<typeof scratch>, args: string[], detached = false): { out: () => string; done: Promise<number | null>; kill: (sig: NodeJS.Signals) => void; killGroup: (sig: NodeJS.Signals) => void } {
   let out = '';
-  const child = spawn('bash', [sc.script, ...args], { env: sc.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn('bash', [sc.script, ...args], { env: sc.env, stdio: ['ignore', 'pipe', 'pipe'], detached });
   child.stdout.on('data', (d) => { out += String(d); });
   child.stderr.on('data', (d) => { out += String(d); });
   const done = new Promise<number | null>((res) => child.on('close', (code) => res(code)));
-  return { out: () => out, done, kill: (sig) => { child.kill(sig); } };
+  return { out: () => out, done, kill: (sig) => { child.kill(sig); }, killGroup: (sig) => { process.kill(-child.pid!, sig); } };
 }
 
 describe('tools/acgl2-live-twin.sh (against stubs)', () => {
@@ -114,6 +114,24 @@ describe('tools/acgl2-live-twin.sh (against stubs)', () => {
     r.kill('SIGTERM');
     expect(await r.done).toBe(143);
     expect(await until(() => !alive(pid), 3000)).toBe(true);
+  }, 40000);
+
+  it('a cancelled job (the whole group signalled) waits for its tool to clean up, with the dev server still serving', async () => {
+    const sc = scratch({ vite: true });
+    // A tool that cleans up on SIGTERM: it takes a moment, then asks the dev server it was given.
+    const tool = join(sc.dir, 'tool.cjs');
+    const marker = join(sc.dir, 'cleaned');
+    writeFileSync(tool, `const fs = require('fs'); const http = require('http');
+let taken = false;
+process.on('SIGTERM', () => taken || (taken = true) && setTimeout(() => http.get(process.env.AC_BASE, (r) => { fs.writeFileSync(${JSON.stringify(marker)}, String(r.statusCode)); process.exit(0); })
+  .on('error', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'no server'); process.exit(1); }), 1500));
+console.log('tool ready'); setInterval(() => {}, 1000);`);
+    const r = run(sc, [process.execPath, tool], true);
+    expect(await until(() => r.out().includes('tool ready'), 20000)).toBe(true);
+    // As the queue and `timeout` do it: every process of the group gets the signal, then the script signals its tool too.
+    r.killGroup('SIGTERM');
+    expect(await r.done).toBe(143);
+    expect(existsSync(marker) ? readFileSync(marker, 'utf8') : 'not written').toBe('200');
   }, 40000);
 
   it('exits 6 when npm ci fails (4 stays the tool\'s own code), and starts no Vite', async () => {

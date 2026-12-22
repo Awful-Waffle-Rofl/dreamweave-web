@@ -22,7 +22,16 @@ LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/acgl2-live-twin.XXXXXX") || exit 2
 VP=""
 TP=""
 cleanup() {
-  [ -n "$TP" ] && kill "$TP" 2>/dev/null
+  # A second signal (the queue and `timeout` signal the whole group) must not cut the wait below short.
+  trap '' INT TERM
+  # The tool gets the signal first and is waited for (at most 3 minutes), so it cleans up while the dev server still serves it.
+  if [ -n "$TP" ] && kill -0 "$TP" 2>/dev/null; then
+    kill "$TP" 2>/dev/null
+    local end=$((SECONDS + 180))
+    while kill -0 "$TP" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+    kill -9 "$TP" 2>/dev/null
+    wait "$TP" 2>/dev/null
+  fi
   [ -n "$VP" ] && kill "$VP" 2>/dev/null
   return 0
 }
@@ -36,7 +45,9 @@ if [ $# -eq 0 ]; then
 fi
 PORT=3231
 while ss -ltn 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT + 1)); done
-ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION="${VITE_ACJS_EDITION:-dreamweave}" NODE_OPTIONS=--max-old-space-size=2048 node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 &
+# Vite in a group of its own: a signal to this group must not take the dev server from a tool that is still cleaning up.
+# It is stopped by PID above, and if this script is killed outright the kernel kills it (setpriv --pdeathsig).
+ACJS_VITE_NO_RELOAD=1 VITE_ACJS_EDITION="${VITE_ACJS_EDITION:-dreamweave}" NODE_OPTIONS=--max-old-space-size=2048 setsid setpriv --pdeathsig KILL node node_modules/.bin/vite --port "$PORT" --strictPort >"$LOGDIR/vite.log" 2>&1 &
 VP=$!
 up=0
 for _ in $(seq 1 60); do

@@ -32,19 +32,19 @@ describe('agent page storage across daemon launches', () => {
     const first = new FakeStorage();
     const seen = JSON.stringify([['pumpkin buffer', { spells: [['Incantation of Armor Other', 0]], maxHit: 0, words: false }]]);
     first.setItem('acAgent.seenKinds.Claude Bulwark', seen);
-    first.setItem('acAgent.places.Claude Bulwark', '[]');
+    first.setItem('acAgent.corpses.Claude Bulwark', '[]');
     first.setItem('acjs.options', '{"x":1}');
     const read = inPage(READ_PAGE_STORAGE_JS, 'http://localhost:5173', first) as { origin: string; items: Array<[string, string]> };
-    expect(read.items.map(([k]) => k).sort()).toEqual(['acAgent.places.Claude Bulwark', 'acAgent.seenKinds.Claude Bulwark']);
+    expect(read.items.map(([k]) => k).sort()).toEqual(['acAgent.corpses.Claude Bulwark', 'acAgent.seenKinds.Claude Bulwark']);
     expect(writePageStorage(file, { origin: read.origin, items: pickAgentStorage(read.items) })).toBe(true);
 
     // The next launch: an empty context.
     const saved = readPageStorage(file)!;
     const next = new FakeStorage();
-    next.setItem('acAgent.places.Claude Bulwark', '[["kept",1]]');
+    next.setItem('acAgent.corpses.Claude Bulwark', '[["kept",1]]');
     inPage(restorePageStorageScript(saved), 'http://localhost:5173', next);
     expect(next.getItem('acAgent.seenKinds.Claude Bulwark')).toBe(seen);
-    expect(next.getItem('acAgent.places.Claude Bulwark')).toBe('[["kept",1]]'); // the page's own value stays
+    expect(next.getItem('acAgent.corpses.Claude Bulwark')).toBe('[["kept",1]]'); // the page's own value stays
     expect(next.getItem('acjs.options')).toBeNull(); // not ours to carry
 
     // Another origin (a different Vite port's game, a login page) gets nothing.
@@ -57,8 +57,8 @@ describe('agent page storage across daemon launches', () => {
     const dir = mkdtempSync(join(tmpdir(), 'acjs-pagestorage-')); dirs.push(dir);
     const file = pageStorageFile(dir, 'mage');
     expect(readPageStorage(file)).toBeNull();
-    writePageStorage(file, { origin: 'http://localhost:5173', items: [['acAgent.places.A', '[]']] });
+    writePageStorage(file, { origin: 'http://localhost:5173', items: [['acAgent.corpses.A', '[]']] });
     expect(writePageStorage(file, { origin: 'http://localhost:5173', items: [] })).toBe(false);
-    expect(readPageStorage(file)?.items).toEqual([['acAgent.places.A', '[]']]);
+    expect(readPageStorage(file)?.items).toEqual([['acAgent.corpses.A', '[]']]);
   });
 });

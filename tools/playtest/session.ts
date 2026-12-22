@@ -132,6 +132,8 @@ export function makeAgentPort(profile: string): AgentPort {
     travel: async (timeoutMs, arriveIn, goal) => {
       const o = await TOOL_BY_NAME.get('ac_travel')!.run({
         profile, timeout_s: Math.max(1, Math.ceil(timeoutMs / 1000)),
+        // The runner travels only after its own `navto` (executor.ts): the target is the one it set.
+        test_target: true,
         ...(arriveIn && arriveIn.length > 0 ? { arrive_in: arriveIn.map((n) => `0x${n.toString(16)}`).join(',') } : {}),
         ...(goal ? { goal: `0x${(goal.cell >>> 0).toString(16)},${goal.x},${goal.y},${goal.z}` } : {}),
       });

@@ -26,6 +26,12 @@ import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import {
+  answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, lineCount, objects, rowStatus, settingsRow, sleep, until, worn, zone,
+  allowLocalNetwork, permissionStates,
+} from './lib/rynthlink-page.ts';
+import { markerPath, recoverMarker, startCheck, switchRoutes } from './lib/rynthlink-restore-lib.ts';
+import { pageOps, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
   verdictOf, withoutSecrets,
@@ -159,28 +165,8 @@ async function connect(page: Page, autoAck: boolean): Promise<Link> {
 
 // -- the player's side -----------------------------------------------------------------------------------------------
 
-const ev = <T>(page: Page, js: string): Promise<T> => page.evaluate(js) as Promise<T>;
-const sleep = (page: Page, ms: number): Promise<void> => page.waitForTimeout(ms);
-async function until(page: Page, ok: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (await ok()) return true; await sleep(page, 150); }
-  return ok();
-}
-const chat = (page: Page, line: string): Promise<void> => ev(page, `window.acDebug.sendChat(${JSON.stringify(line)})`);
-/** How often `text` is on the page, whatever the chat window's line wrapping did to its spaces. */
-const lineCount = (page: Page, text: string): Promise<number> =>
-  ev(page, `document.body.textContent.replace(/\\s/g, '').split(${JSON.stringify(text.replace(/\s/g, ''))}).length - 1`);
-const objects = (page: Page): Promise<Array<{ guid: number; type: number; name: string }>> =>
-  ev(page, 'window.acDebug.getObjects().map((o) => ({ guid: o.guid >>> 0, type: o.type, name: String(o.name) }))');
-const carried = (page: Page): Promise<Array<{ guid: number; name: string }>> =>
-  ev(page, 'window.__ac.playerState.inventory.getAll().map((i) => ({ guid: i.id >>> 0, name: String(i.name) }))');
-const worn = (page: Page): Promise<string[]> => ev(page, 'window.__ac.playerState.equipment.getAll().map((i) => String(i.name))');
 const view = (page: Page): Promise<{ yaw: number; turning: boolean; forward: boolean; autoRun: boolean }> =>
   ev(page, '(() => { const c = window.__ac.cameraController; return { yaw: c.playerYaw, turning: c.isTurningRight, forward: c.isMovingForward, autoRun: c.autoRun }; })()');
-const autoPressed = (page: Page): Promise<string | null> => ev(page, "(() => { const e = document.querySelector('.dwap-auto'); return e ? e.getAttribute('aria-pressed') : null; })()");
-const zone = (page: Page): Promise<string | null> => ev(page, 'window.__ac.autoPlayZone ? String(window.__ac.autoPlayZone()) : null');
-const autoRunHook = (page: Page, on: boolean): Promise<unknown> => ev(page, `window.__ac.autoPlayRun ? window.__ac.autoPlayRun(${on}, false) : 'no hook'`);
-
 /** What this run made, each with the type `@delete` must find. */
 const spawned = new Set<number>();
 const made = new Map<number, string>();
@@ -190,15 +176,10 @@ const ambiguous: string[] = [];
 let taughtSpell = false;
 /** Set when the run switched the character's need for spell components off. */
 let compsSwitchedOff = false;
+let autoTargetWas: boolean | null = null;
 const COMPS_OFF = 'You can now cast spells without components.';
 const COMPS_ON = 'You can no longer cast spells without components.';
-/** Sends a command and waits for the server to answer it with `answer`: whether it did. */
-async function answered(page: Page, command: string, answer: string): Promise<boolean> {
-  const before = await lineCount(page, answer);
-  await chat(page, command);
-  return until(page, async () => (await lineCount(page, answer)) > before, 5000);
-}
-let autoTargetWas: boolean | null = null;
+
 /** Set by a signal: nothing more is made, and only cleanup goes on. */
 let aborting = false;
 
@@ -250,10 +231,13 @@ const findBuff = (page: Page): Promise<{ id: number; name: string } | null> => e
  * deleted with no creature of the run present. An item's health target is cleared by selecting the player and then the
  * item: the client drops its old health query (guid 0) when the selection moves to a thing that has no health.
  */
-async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }> {
+async function cleanUp(page: Page, deadline = Infinity, progress: () => void = () => {}): Promise<{ deleted: number; left: string[] }> {
+  let late = 0;
+  /** A signal leaves only the sender's grace: past `deadline` what is not reached is reported as left. */
+  const outOfTime = (): boolean => Date.now() > deadline && ++late > 0;
   if (!(await inWorld(page))) {
     await ev(page, PRESS_CHARSEL_ENTER_JS).catch(() => false);
-    await waitForWorld(page, { timeoutMs: 60_000, reloadEveryMs: 0 });
+    await waitForWorld(page, { timeoutMs: Math.max(1000, Math.min(60_000, deadline - Date.now())), reloadEveryMs: 0 });
   }
   await autoRunHook(page, false).catch(() => {});
   await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
@@ -268,6 +252,7 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
       if (item && made.has(item.id >>> 0) && !seen.has(item.id)) { seen.add(item.id); window.acDebug.unwield(1 << bit); } } })()`);
   await sleep(page, 2000);
   for (const guid of spawned) {
+    if (outOfTime()) continue;
     if (!(await present(guid))) { left.push(`creature ${guid} is gone from sight (a corpse may remain)`); continue; }
     await page.keyboard.press('Escape');
     await sleep(page, 400);
@@ -282,7 +267,9 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
   const exists = async (guid: number): Promise<boolean> =>
     (await carried(page)).some((i) => i.guid === guid) || (await worn(guid)) || (lying.has(guid) && present(guid));
   const self = await ev<number>(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
+  progress();
   for (const [guid, type] of [...made, ...lying]) {
+    if (outOfTime()) continue;
     if (!(await exists(guid))) continue;
     let gone = false;
     let targetLeft = 0;
@@ -307,12 +294,13 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
   if (taughtSpell && !(await answered(page, `@removespell ${SPELL_STRENGTH_SELF}`, 'removed from spellbook.'))) left.push(`spell ${SPELL_STRENGTH_SELF} may still be known`);
   if (compsSwitchedOff && !(await answered(page, '@requirecomps on', COMPS_ON))) left.push('spell components still not required');
   if (autoTargetWas !== null) await ev(page, `window.__ac.gameUI.optionsSettings.autoTarget = ${autoTargetWas}`);
+  if (late) left.push(`${late} thing(s) not reached before the deadline`);
   return { deleted, left };
 }
 
 /** One step's body; a thrown fault fails that step and the run goes on. */
 async function step(id: string, name: string, body: () => Promise<void>): Promise<void> {
-  if (aborting) return;
+  if (aborting || (only === 'health' && id !== '10')) return;
   try { await body(); } catch (e) { record(id, name, 'FAIL', { error: clean(e) }); }
 }
 
@@ -400,19 +388,6 @@ class Bridge {
   linked(): boolean { return this.fake.received.some((r) => r.type === 0x02); }
 }
 
-/** Chat lines holding `text`, the Settings row's own status left out. */
-const chatCount = async (page: Page, text: string): Promise<number> => (await lineCount(page, text))
-  - (await ev<number>(page, `[...document.querySelectorAll('.dw-rynth-status')].filter((e) => e.textContent.includes(${JSON.stringify(text)})).length`));
-
-/** The row, with the Options panel's Config page opened if need be. */
-async function settingsRow(page: Page) {
-  const row = page.locator('.dw-rynth-wrap').last();
-  if (!(await row.isVisible())) await ev(page, "window.__ac.gameUI.toggleOptionsPage('config')");
-  await sleep(page, 1000);
-  await row.scrollIntoViewIfNeeded({ timeout: 5000 });
-  return row;
-}
-const rowStatus = (page: Page): Promise<string> => page.locator('.dw-rynth-status').last().textContent().then((t) => t ?? '');
 async function shootRow(page: Page, name: string): Promise<{ file: string; status: string }> {
   mkdirSync(OUT, { recursive: true });
   const row = await settingsRow(page);
@@ -420,7 +395,55 @@ async function shootRow(page: Page, name: string): Promise<{ file: string; statu
   return { file: `verification/rynthlink/${name}.png`, status: await rowStatus(page) };
 }
 
+/**
+ * The client's selection from inside the page. `bar #g` is a change of what the target bar shows, with the callers that
+ * set it; `target #g` is a change of the selected object seen by a poll, which also catches one that bypasses the bar;
+ * `query health #g` is a QueryHealth in what the client sends (object 0 ends one). `#g` is an object id.
+ */
+const TRACE_START = `(() => { const out = window.__rlTrace = [];
+  const note = (what) => out.push({ t: performance.now(), what });
+  const hud = window.__ac.gameUI.hudState;
+  if (!hud.__rlTrapped) { hud.__rlTrapped = true; let held = hud.target;
+    Object.defineProperty(hud, 'target', { configurable: true, enumerable: true, get: () => held, set: (next) => {
+      const was = (held && held.id) >>> 0, now = (next && next.id) >>> 0; held = next;
+      if (was !== now && window.__rlNote) window.__rlNote('bar #' + now + ' from #' + was + ' by ' + new Error().stack.split('\\n').slice(2, 6)
+        .map((l) => l.trim().replace(/^at /, '').replace(/\\(?https?:\\/\\/[^/]+\\//, '(')).join(' < ')); } }); }
+  window.__rlNote = note;
+  if (!window.__rlSend) { window.__rlSend = WebSocket.prototype.send; WebSocket.prototype.send = function (data) {
+    const b = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+    if (b && window.__rlNote) for (let i = 0; i + 16 <= b.length; i++) if (b[i] === 0xb1 && b[i + 1] === 0xf7 && !b[i + 2] && !b[i + 3] && b[i + 8] === 0xbf && b[i + 9] === 1 && !b[i + 10] && !b[i + 11])
+      window.__rlNote('query health #' + new DataView(b.buffer, b.byteOffset + i + 12, 4).getUint32(0, true));
+    return window.__rlSend.call(this, data); }; }
+  let last = null;
+  window.__rlTick = setInterval(() => { const g = (window.acDebug.getTarget() ?? 0) >>> 0; if (g !== last) { last = g; note('target #' + g); } }, 50);
+  window.__rlLog = console.log; console.log = (...args) => { const line = String(args[0]);
+    if (/\\[AC\\] Sent |select|UseDone|AttackDone/i.test(line)) note('client: ' + line.slice(0, 110));
+    return window.__rlLog.apply(console, args); }; })()`;
+const TRACE_STOP = `(() => { clearInterval(window.__rlTick); if (window.__rlLog) console.log = window.__rlLog; window.__rlLog = null; window.__rlNote = null;
+  if (window.__rlSend) { WebSocket.prototype.send = window.__rlSend; window.__rlSend = null; }
+  const hud = window.__ac.gameUI.hudState;
+  if (hud.__rlTrapped) { const held = hud.target; delete hud.target; hud.target = held; hud.__rlTrapped = false; }
+  return window.__rlTrace ?? []; })()`;
+
+/** Deletes one of this run's dummies; one that cannot be is left for cleanup to report. */
+async function removeDummy(page: Page, guid: number): Promise<void> {
+  const present = async (): Promise<boolean> => (await objects(page)).some((o) => o.guid === guid);
+  if (!(await present())) return;
+  await page.keyboard.press('Escape');
+  await sleep(page, 400);
+  await ev(page, `window.acDebug.select(${guid})`);
+  await sleep(page, 700);
+  if ((await ev<number>(page, '(window.acDebug.getTarget() ?? 0) >>> 0')) !== guid) return;
+  await chat(page, '@delete Creature');
+  if (await until(page, async () => !(await present()), 5000)) spawned.delete(guid);
+}
+
+const COUNT_ATTEMPTS = `(() => { const Real = window.WebSocket; window.__rlAttempts = 0; window.WebSocket = class extends Real {
+  constructor(url, protocols) { if (String(url).includes(':9191')) window.__rlAttempts++; super(url, protocols); } }; })()`;
+
 async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
+  const granted = await allowLocalNetwork(page, pageUrl);
+  log(`browser permission for this computer: ${JSON.stringify(granted)}`);
   const bridge = new Bridge();
   const shots: Record<string, { file: string; status: string }> = {};
   const consoleSeen = new Map<string, number>();
@@ -500,17 +523,20 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       const linked = await helloAfter(count, 20_000);
       const seconds = round((Date.now() - from) / 1000, 1);
       await enterAgain(page);
-      record('12b', 'no bridge at first', verdictOf(/not found/.test(shots.notFound.status) && linked && seconds <= 7), {
-        rowStatus: shots.notFound.status, linkedAfterBridgeStart: linked, secondsToLink: seconds,
+      // The connector retries on its own only where the browser says the player allowed it.
+      const permission = await permissionStates(page);
+      record('12b', 'no bridge at first', verdictOf(Object.values(permission).includes('granted') && /not found/.test(shots.notFound.status) && linked && seconds <= 7), {
+        permission, rowStatus: shots.notFound.status, linkedAfterBridgeStart: linked, secondsToLink: seconds,
       });
     });
 
     await step('12d', 'the Settings row, off and on again', async () => {
       const row = await settingsRow(page);
-      const colours = await ev<Record<string, string>>(page, `(() => { const w = [...document.querySelectorAll('.dw-rynth-wrap')].pop(); if (!w) return {};
+      const colours = await ev<{ label?: string; status?: string; hint?: string; statusChars?: number; hintChars?: number }>(page, `(() => { const w = [...document.querySelectorAll('.dw-rynth-wrap')].pop(); if (!w) return {};
         const shade = (e) => { let o = 1; for (; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; };
         const c = (e) => getComputedStyle(e).color + ' opacity ' + shade(e);
-        return { label: c(w.children[0]), status: c(w.children[1]), hint: c(w.children[2]) }; })()`);
+        const t = (e) => (e.getClientRects().length ? e.textContent.trim().length : 0);
+        return { label: c(w.children[0]), status: c(w.children[1]), hint: c(w.children[2]), statusChars: t(w.children[1]), hintChars: t(w.children[2]) }; })()`);
       // Cropped to the Options panel: the rest of the page holds chat and names.
       const panel = await ev<{ x: number; y: number; width: number; height: number } | null>(page, `(() => {
         for (let e = [...document.querySelectorAll('.dw-rynth-wrap')].pop()?.parentElement; e && e !== document.body; e = e.parentElement) {
@@ -558,6 +584,41 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       const onFirstEntry = await enterWatching();
       record('12e', 'the not-connected chat line', verdictOf(onRelog.onScreen > 0 && onFirstEntry.onScreen > 0), { onRelog, onFirstEntry });
     });
+    await step('12g', 'permission not answered: one attempt, then the next tick of the box', async () => {
+      await bridge.stop();
+      await page.context().clearPermissions();
+      try {
+        // Logging out makes the page with the box ticked try once: unticked first, so that only the fresh page is counted.
+        await freshPage(false);
+        // Counted where the page asks for a socket: Playwright reports one only once a handshake goes out, so a refused
+        // attempt never appears in its `websocket` event.
+        await page.addInitScript(COUNT_ATTEMPTS);
+        await freshPage(true);
+        await sleep(page, 20_000);
+        const attemptsAtSelect = await ev<number>(page, 'window.__rlAttempts');
+        const permission = await permissionStates(page);
+        await enterAgain(page);
+        await sleep(page, 2000);
+        const before = await shootRow(page, 'row-no-answer');
+        await bridge.start();
+        const count = bridge.connections;
+        await (await settingsRow(page)).locator('input').uncheck();
+        await sleep(page, 1000);
+        await (await settingsRow(page)).locator('input').check();
+        await sleep(page, 2000);
+        await logOut(page);
+        const linked = await helloAfter(count, 20_000);
+        await enterAgain(page);
+        await sleep(page, 2000);
+        const after = await shootRow(page, 'row-after-tick');
+        record('12g', 'permission not answered: one attempt, then the next tick of the box', verdictOf(Object.values(permission).includes('prompt') && attemptsAtSelect === 1
+          && /^No answer from Rynth/.test(before.status) && linked && after.status === 'Connected.'), {
+          permission, attemptsAtSelectIn20s: attemptsAtSelect, rowBefore: before.status, linkedAfterTick: linked, rowAfter: after.status,
+        });
+      } finally {
+        await allowLocalNetwork(page, pageUrl);
+      }
+    });
   } finally {
     // The browser profile is shared by later runs: the setting never stays on.
     await ev(page, `localStorage.removeItem('${SETTING}')`).catch(() => {});
@@ -568,6 +629,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
 }
 
 async function main(): Promise<number> {
+  // Said before anything logs in.
+  const busy = startCheck(markerPath(), log);
+  if (busy) { console.error(`[rl-check] ${busy}`); return 2; }
   const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
   // Admin commands go to whatever server the URL names, so anything else than the local one ends here, with no browser.
   assertLocalTarget('rl-check', url);
@@ -584,7 +648,7 @@ async function main(): Promise<number> {
   let session;
   try {
     session = await enterWorld({
-      ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
+      ...sessionArgs(), url, needsStaff: true, initScript: WORLD_SCRIPT, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
       consoleFilter: /rynthlink|Rynth action|the world threw|sink threw/i,
       onPoll: async (page) => {
         if (pressed || !(await isTrue(page, `${AT_CHAR_SELECT_JS} && typeof window.__acRynth === 'function'`))) return;
@@ -608,6 +672,14 @@ async function main(): Promise<number> {
     await browser.close().catch(() => {});
     return 2;
   }
+  // A marker means a run of rynthlink-real.ts left the server's switch off: put back before anything else.
+  const found = await recoverMarker(markerPath(), {
+    here: () => serverHere(page, pageUrl), routesFor: (original) => switchRoutes(original, pageOps(page, pageUrl, null)), say: log,
+  });
+  if (found === 'left-off' || found === 'refused') {
+    await browser.close().catch(() => {});
+    return 2;
+  }
   page.on('console', (m) => {
     const text = m.text();
     if (/\[CommenceAttack\]|\[AC\] Sent Targeted(Melee|Missile)Attack/.test(text)) attackLines.push(Date.now());
@@ -621,9 +693,9 @@ async function main(): Promise<number> {
   let cleanup: { deleted: number; left: string[] } | null = null;
   let cleaning: Promise<void> | null = null;
   /** Cleanup, once, as a step of its own: a run that leaves something behind is a failed run. */
-  const finishCleanup = (): Promise<void> => cleaning ??= (async () => {
+  const finishCleanup = (graceMs = 0): Promise<void> => cleaning ??= (async () => {
     let error = '';
-    try { cleanup = await cleanUp(page); } catch (e) { error = clean(e); }
+    try { cleanup = await cleanUp(page, graceMs ? Date.now() + graceMs : Infinity, writeReport); } catch (e) { error = clean(e); }
     record('C', 'cleanup removes everything the run made', cleanupVerdict(cleanup), cleanup ? { ...(cleanup as { deleted: number; left: string[] }) } : { error });
   })();
   /** The browser profile is shared by later runs: the setting never stays on. */
@@ -643,8 +715,10 @@ async function main(): Promise<number> {
     aborting = true;
     rigFault = true;
     log('interrupted: cleaning up');
-    if (only !== 'ws') await finishCleanup();
+    // The setting and a first report before anything long: the sender kills after its grace.
     await removeSetting();
+    writeReport();
+    if (only !== 'ws') await finishCleanup(20_000);
     writeReport();
     await browser.close().catch(() => {});
   });
@@ -727,9 +801,11 @@ async function main(): Promise<number> {
       await link.send((f) => f.key(WALK, false, false));
       await sleep(page, 700);
       const p1 = link.lastPose();
-      await sleep(page, 1300);
+      // Only poses that arrive from here on say anything about drift.
+      const walkOver = link.frames.length;
+      await sleep(page, 3500);
       const walked = groundDistance(p0, p1);
-      const drift = groundDistance(p1, link.lastPose());
+      const walkRest = stillAfterStop(link.poses(walkOver));
       const faces: Array<{ asked: number; got: number; off: number }> = [];
       for (const asked of [90, 225, 0]) {
         const mark = link.frames.length;
@@ -746,13 +822,15 @@ async function main(): Promise<number> {
       await link.send((f) => f.autorun(false));
       await sleep(page, 700);
       const a1 = link.lastPose();
-      await sleep(page, 700);
+      const autoOver = link.frames.length;
+      await sleep(page, 3500);
       const autoMoved = groundDistance(a0, a1);
-      const autoDrift = groundDistance(a1, link.lastPose());
+      const autoRest = stillAfterStop(link.poses(autoOver));
       const autoOff = !(await view(page)).autoRun;
       const s0 = link.lastPose();
       await link.send((f) => { f.key(WALK, true, false); f.key(TURN_RIGHT, true, false); });
       await sleep(page, 400);
+      const heldBeforeStop = await view(page);
       await link.send((f) => f.stop());
       await sleep(page, 700);
       // Only poses that arrive from here on are compared: all are newer than the stop.
@@ -760,9 +838,11 @@ async function main(): Promise<number> {
       await sleep(page, 3500);
       const rest = stillAfterStop(link.poses(stopped));
       const afterStop = await view(page);
-      record('4', 'movement', verdictOf(walked > 1 && drift < 0.1 && faces.every((f) => f.off <= 2) && autoOn && autoOff && autoMoved > 1 && autoDrift < 0.1
-        && rest.ok && !afterStop.forward && !afterStop.turning), {
-        walkedM: round(walked), driftAfterKeyUpM: round(drift, 3), faces, autoRun: { on: autoOn, off: autoOff, movedM: round(autoMoved), driftM: round(autoDrift, 3) },
+      record('4', 'movement', verdictOf(walked > 1 && walkRest.ok && faces.every((f) => f.off <= 2) && autoOn && autoOff && autoMoved > 1 && autoRest.ok
+        && heldBeforeStop.forward && heldBeforeStop.turning && rest.ok && !afterStop.forward && !afterStop.turning), {
+        walkedM: round(walked), driftAfterKeyUpM: round(walkRest.driftM, 3), posesAfterKeyUp: walkRest.samples, faces,
+        autoRun: { on: autoOn, off: autoOff, movedM: round(autoMoved), driftM: round(autoRest.driftM, 3), posesAfter: autoRest.samples },
+        heldBeforeStop: { forward: heldBeforeStop.forward, turning: heldBeforeStop.turning },
         stop: { movedBeforeM: round(groundDistance(s0, link.poses(stopped)[0] ?? s0)), posesAfter: rest.samples, driftM: round(rest.driftM, 3),
           turnedAfterDeg: round(rest.turnedDeg, 1), stillForward: afterStop.forward, stillTurning: afterStop.turning },
       });
@@ -902,10 +982,15 @@ async function main(): Promise<number> {
       }
       const { accepted, manaSpent, enchantmentEvents } = cast;
       const asPlayers = link.ownActions(mark).filter((t) => t === A.castSelf).length;
+      // Control: the player's own cast of the same spell does come back as the player's, so none above means something.
+      const playerMark = link.frames.length;
+      await ev(page, `window.__ac.castSpell(${spell.id}, null)`);
+      await sleep(page, 5000);
+      const playersOwn = link.ownActions(playerMark).filter((t) => t === A.castSelf).length;
       const verdict = castVerdict({ knowsSpell: true, accepted, manaSpent, enchantmentEvents });
-      record('6c', 'a self buff cast by id', verdict === 'PASS' && asPlayers === 0 ? 'PASS' : 'FAIL', {
+      record('6c', 'a self buff cast by id', verdict === 'PASS' && asPlayers === 0 && playersOwn > 0 ? 'PASS' : 'FAIL', {
         spell: spell.name, spellId: spell.id, taughtForThisRun: taught, accepted, manaSpent, enchantmentEvents, reportedAsThePlayers: asPlayers,
-        componentsSwitchedOff: compsSwitchedOff, serverUseErrors: cast.serverUseErrors,
+        componentsSwitchedOff: compsSwitchedOff, serverUseErrors: cast.serverUseErrors, playersOwnCastReported: playersOwn,
       });
       await link.send((f) => f.sendAction(A.mode, payload(['u32', 1]), 152));
       await sleep(page, 3000);
@@ -913,9 +998,25 @@ async function main(): Promise<number> {
       await sleep(page, 2500);
     });
 
+    // `--only health`: step 10 ten times, each round with two dummies of its own (a made one rots after five minutes).
+    for (let round10 = 1; round10 <= (only === 'health' ? 10 : 1); round10++) {
+    if (only === 'health') {
+      await goTo(page, FIELD);
+      await link.send((f) => f.face(0));
+      await sleep(page, 500);
+      a = await create(page, DUMMY_A);
+      await link.send((f) => f.face(90));
+      await sleep(page, 800);
+      b = await create(page, DUMMY_B);
+      await sleep(page, 1000);
+    }
     await step('10', 'query health keeps the target bar', async () => {
       if (!a || !b) { record('10', 'query health keeps the target bar', 'SKIPPED', { reason: 'no two creatures' }); return; }
       // The other one first, so the second select is a new selection and asks the server for A's health.
+      // The trace wraps the page's own functions, so only the run that is after the trace has it.
+      if (only === 'health') await ev(page, TRACE_START);
+      const framesFrom = link.frames.length;
+      const asked: Array<{ t: number; what: string }> = [];
       await ev(page, `window.acDebug.select(${b})`);
       await sleep(page, 700);
       await ev(page, `window.acDebug.select(${a})`);
@@ -927,7 +1028,8 @@ async function main(): Promise<number> {
       const queries: Array<{ ok: boolean; status: number | null }> = [];
       const m1 = link.messages.length;
       for (let i = 0; i < 3; i++) {
-        const id = 200 + i;
+        const id = 200 + (round10 - 1) * 10 + i;
+        asked.push({ t: await ev<number>(page, 'performance.now()'), what: `Rynth asks the health of B (action ${id})` });
         await link.send((f) => f.sendAction(control ? A.unknown : A.health, payload(['u32', b]), id));
         await sleep(page, 1600);
         const r = oneResult(link.results(), id, 0);
@@ -945,13 +1047,32 @@ async function main(): Promise<number> {
       const afterHit = { selected: link.healthUpdates(a, m3), queried: link.healthUpdates(b, m3) };
       await ev(page, 'window.acDebug.cancelAttack()');
       await ev(page, "window.acDebug.combatMode('peace')");
-      record('10', 'query health keeps the target bar', queryHealthVerdict({ queries, before, queriedSinceFirstQuery, selectedAfter: after.selected, stillSelected: selected === a }), {
-        control, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, queries, healthUpdatesIn12sBefore: before,
+      const seen = await ev<Array<{ t: number; what: string }>>(page, TRACE_STOP);
+      const who = (g: number): string => (g === a ? 'A' : g === b ? 'B' : g === 0 ? 'nothing' : 'another object');
+      const named = (what: string): string => what.replace(/#(\d+)/g, (_, g) => who(Number(g)));
+      const t0 = asked[0]?.t ?? 0;
+      const at = (t: number): number => Math.round(t - t0);
+      // Every change of the client's selection with who made it, and every health query the client sent, kept for each round.
+      const selectionChanges = seen.filter((e) => /^(bar|target) /.test(e.what)).map((e) => `${at(e.t)} ms ${named(e.what)}`);
+      const clientHealthQueries = seen.filter((e) => e.what.startsWith('query ')).map((e) => `${at(e.t)} ms ${named(e.what)}`);
+      const trace = [...asked, ...seen.map((e) => ({ t: e.t, what: named(e.what) })),
+        ...link.frames.slice(framesFrom).flatMap((f) => {
+          if (f.r.type === 0x06) return [{ t: f.t, what: `client reports an own action ${hex(f.r.id!)}` }];
+          if (f.r.type === 0x0c) return [{ t: f.t, what: `client answers action ${f.r.id} status ${f.r.status}` }];
+          const of = f.r.type === 0x02 ? readServerMessage(f.r.body).healthOf : undefined;
+          return of === a || of === b ? [{ t: f.t, what: `server sends the health of ${who(of!)}` }] : [];
+        })].sort((x, y) => x.t - y.t).map((e) => `${at(e.t)} ms ${e.what}`);
+      if (selected !== a) log(`step 10 lost the target:\n${trace.join('\n')}`);
+      record('10', `query health keeps the target bar${only === 'health' ? ` (round ${round10})` : ''}`, queryHealthVerdict({ queries, before, queriedSinceFirstQuery, selectedAfter: after.selected, stillSelected: selected === a }), {
+        control, selectionChanges, clientHealthQueries, selectedCreature: a, queriedCreature: b, stillSelected: selected === a, selectedAtEnd: selected,
+        selectedCreatureStillSeen: (await objects(page)).some((o) => o.guid === a), queries, healthUpdatesIn12sBefore: before,
         queriedHealthUpdatesSinceTheFirstQuery: queriedSinceFirstQuery, healthUpdatesIn12sAfter: after, healthUpdatesAfterPlayerHitsSelected: afterHit,
         playerActionsFromTheQueriesOn: link.ownActions(own).map(hex),
       });
       await sleep(page, 2000);
     });
+    if (only === 'health') for (const guid of [a, b]) await removeDummy(page, guid);
+    }
 
     const cursor = (): Promise<string> => ev(page, 'String(window.acDebug.cursorState().name)');
     const target = (): Promise<number> => ev(page, '(window.acDebug.getTarget() ?? 0) >>> 0');
@@ -1246,7 +1367,7 @@ async function main(): Promise<number> {
       try { await core(); } catch (e) { rig(e); }
       await finishCleanup();
     }
-    if (only !== 'core' && !aborting) {
+    if (only !== 'core' && only !== 'health' && !aborting) {
       if (existsSync(resolve(REPO, 'packages/renderer/src/dreamweave/rynthlink/connector.ts'))) await connectionSteps(page, pageUrl);
       else record('12', 'the real connection', 'SKIPPED', { reason: 'this build has no connector' });
     }

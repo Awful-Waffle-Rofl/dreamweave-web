@@ -34,6 +34,7 @@ browser as it does in the retail client.
 - Automation is off inside Threads (repo CLAUDE.md, hard rule).
 - Rynth and Auto Fight / Patrol never run at the same time.
 - Rynth is switched by its own code constant in `edition.ts` and a guard in `automationEntry.ts`, never by config.
+  One exception, added later: the game server can turn it off for everybody ("The server's switch").
 - Upstream files get small guarded hooks only. All logic lives under `DW/rynthlink/`.
 - `main.ts` cannot be imported by a test and new source-scan tests are banned, so logic must sit outside it.
 
@@ -277,6 +278,26 @@ follows limits what it can do beyond that.
   lines. An action payload is at most 16 KiB.
 - A printed line starts with `[Rynth` and never has the colour of a tell or of a system message.
 - With no link and the character in the world, server messages are not copied at all.
+
+## The server's switch
+
+The owner can turn Connect Rynth off and on for everybody, live, with `@modifybool web_rynth_enabled false|true` on the
+game server (default true). This is the one exception to "switches are code constants": `RYNTH_LINK_RELEASED` stays the
+code switch for whether the client has the feature, and this is the server's say on whether it may be used now.
+
+- **Wire** (`DW/rynthlink/policy.ts`). C2S `0x44570016` RynthPolicySubscribe: u32 version 1, u32 flags 0. S2C
+  `0x44570017` RynthPolicyUpdate: u32 version 1, u32 flags, bit 0 = allowed. Sent once per subscribe and on every change
+  of the setting. The server's side is specified in the game server's repository (`Docs/WebClient/rynth-policy-v1.md`).
+- **Asked** only while the setting is ticked: at login-complete, before the zone subscribe, and when the box is ticked
+  in the world. No answer (an older server): allowed.
+- **Off:** the link is closed, what Rynth held is released, nothing is dialled or retried and no permission is asked.
+  The row and one chat line say so. The box stays ticked. The page remembers "off" until an update says otherwise,
+  across logout and login, but not across a reload.
+- **On again:** nothing links by itself in the world; the row and one chat line say to log out to character select.
+- **Before the first answer of a page** the client does not know, so a dial at character select, or the permission
+  question, can happen with the switch off. The link then closes at login-complete, before Rynth can act.
+- **Limits:** the server cannot tell Rynth's actions from the player's, so this switches off this client's own link and
+  nothing else. It does not touch Rynth in the retail client, nor Auto Fight or Patrol.
 
 ## Testing
 

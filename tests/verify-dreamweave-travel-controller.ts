@@ -7,10 +7,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
-import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, stepPoint, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
+import { NavStore } from './_harness/navMessageStore.js';
+import { CONFIRM_JUMP_MS, stepPoint, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
-  ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, PROGRESS_POLL_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
+  ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, PROGRESS_POLL_MS, START_GAP_MS, TravelController, type ActionControl, type TravelDeps, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,
 } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -42,7 +42,8 @@ interface Call { kind: string; ctl: ActionControl; resolve(r: HostResult): void;
 function fakeHost(auto: Partial<Record<string, HostResult>> = {}) {
   const calls: Call[] = [];
   const log: string[] = [];
-  const me: FollowMe = { x: 0, y: 0, z: 0, realm: null };
+  // On the golden walk's floor: the final walk is arrival only from there.
+  const me: FollowMe = { x: 0, y: 0, z: 12, realm: null };
   /** The landblock the fake character stands in (null: unknown). */
   const where: { lb: number | null } = { lb: null };
   const act = (kind: string) => (a: { step: number; point?: { x: number; y: number; z: number } }, ctl: ActionControl): Promise<HostResult> => {
@@ -66,17 +67,18 @@ function setup(opts: { auto?: Partial<Record<string, HostResult>>; limits?: Part
   const started: number[] = [];
   const stops: number[] = [];
   const logs: string[] = [];
-  const controller = new TravelController({
+  const deps: TravelDeps = {
     store, host: h.host,
     now: () => Date.now(),
     after: (fn, ms) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; },
     startRoute: (i) => { started.push(i); return opts.sendOk ?? true; },
-    stopRoute: () => { stops.push(1); },
+    clearRoute: () => { stops.push(1); },
     log: (t) => { logs.push(t); },
     limits: opts.limits,
-  });
+  };
+  const controller = new TravelController(deps);
   const tick = async (ms = 0): Promise<void> => { await vi.advanceTimersByTimeAsync(ms); };
-  return { store, controller, started, stops, logs, tick, ...h };
+  return { store, controller, deps, started, stops, logs, tick, ...h };
 }
 
 /** Holds the trip's outcome as it arrives. */
@@ -90,7 +92,7 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('travel controller: a trip to the end', () => {
-  it('start: Pending, then the route; a portal then the final walk; the server\'s Arrived ends it', async () => {
+  it('start: Pending, then the route; a portal then the final walk; the final walk ends it', async () => {
     const t = setup();
     const trip = track(t.controller.start(0));
     expect(t.started).toEqual([0]);
@@ -109,14 +111,11 @@ describe('travel controller: a trip to the end', () => {
     expect(t.log).toEqual(['usePortal@0', 'walk@1']);
     t.calls[1]!.resolve({ result: 'ok', message: 'arrived' });
     await t.tick(100);
-    expect(trip.out).toBeNull(); // still waiting for the server to confirm
-    t.store.apply(cleared(NavClearReason.Arrived, 0));
-    await t.tick();
     expect(trip.out).toMatchObject({ result: 'arrived', reason: null, stepsDone: 2, lastStep: { index: 1, kind: 'walk', label: 'Walk to Pin 2' } });
     expect(t.log.at(-1)).toBe('halt');
     expect(t.controller.running).toBe(false);
     expect(t.controller.lastOutcome).toBe(trip.out);
-    expect(t.stops).toHaveLength(0); // an arrival leaves nothing to stop
+    expect(t.stops).toHaveLength(0); // an arrival leaves nothing to drop
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -150,19 +149,17 @@ describe('travel controller: a trip to the end', () => {
     expect(t.started).toEqual([]);
   });
 
-  it('a stale Cleared (Stopped) from the route a Start replaced is not the answer', async () => {
+  it('the Start\'s own Pending replaces a held route of the same indicator: the old one is never walked', async () => {
     const t = setup();
     t.store.apply(snap([PORTAL, WALK], 0, 0));
     const trip = track(t.controller.start(0));
-    await t.tick();
-    t.store.apply(cleared(NavClearReason.Stopped, 0)); // the old route of the same indicator, ended by the Start
+    t.store.apply(pending(0)); // the feed publishes the request at once
     await t.tick(100);
-    expect(trip.out).toBeNull();
-    t.store.apply(pending(0));
+    expect(t.log).toEqual([]);
     t.store.apply(snap([WALK], 0, 0));
     await t.tick();
     expect(t.log).toContain('walk@0');
-    t.store.apply(cleared(NavClearReason.Arrived, 0));
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
     await t.tick();
     expect(trip.out).toMatchObject({ result: 'arrived' });
   });
@@ -239,7 +236,7 @@ describe('travel controller: failures, each a typed outcome', () => {
     await t.tick(50);
     expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(2);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck', stepsDone: 0, lastStep: { index: 0, kind: 'walk' } });
-    expect(t.stops).toHaveLength(1); // the server is still tracking the route: the follower drops it
+    expect(t.stops).toHaveLength(1); // the route is still held: the follower drops it
   });
 
   it('stuck at a door: the step\'s door reason (guid and name) reaches the outcome as `blocker`, and a later step without one clears it', async () => {
@@ -337,8 +334,9 @@ describe('travel controller: failures, each a typed outcome', () => {
     t.store.apply(snap([PORTAL, WALK], 0));
     const trip = track(t.controller.follow());
     await t.tick();
-    t.calls[0]!.resolve({ result: 'ok', message: '' });
     await t.tick(6000);
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
   });
 
@@ -362,19 +360,61 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'portal', lastStep: { index: 0, kind: 'usePortal' } });
   });
 
-  it('a walk the server never confirms fails no-advance (the walker arrived by its own count: not stuck)', async () => {
-    const t = setup({ auto: { walk: { result: 'ok', message: '' } } });
+  it('a finished final walk a floor below is walked once more with the height, then fails elevated-goal', async () => {
+    const elevated: Array<boolean | undefined> = [];
+    const t = setup();
+    t.me.z = 0; // the golden walk ends a floor above
+    t.host.walk = (a): Promise<HostResult> => { elevated.push(a.elevated); return Promise.resolve({ result: 'ok', message: '' }); };
     t.store.apply(snap([WALK], 0));
     const trip = track(t.controller.follow());
-    await t.tick(2 * CONFIRM_ARRIVE_MS + 1000);
-    expect(trip.out).toMatchObject({ result: 'failed', reason: 'no-advance' });
+    await t.tick(100);
+    expect(elevated).toEqual([false, true]);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
+  });
+
+  it('walkArrived is told once when the final walk ends, and its Cleared(Arrived) is the arrival', async () => {
+    const t = setup({ auto: { walk: { result: 'ok', message: '' } } });
+    let told = 0;
+    t.deps.walkArrived = () => { told++; t.store.apply(cleared(NavClearReason.Arrived)); };
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(50);
+    expect(told).toBe(1);
+    expect(trip.out).toMatchObject({ result: 'arrived', stepsDone: 1 });
+  });
+
+  it('a final walk the watch does not count (the pin is in another realm) does not arrive: it waits for what the watch says next', async () => {
+    const t = setup({ auto: { walk: { result: 'ok', message: '' } } });
+    t.deps.walkArrived = () => {};
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(500);
+    expect(trip.out).toBeNull();
+    t.store.apply(cleared(NavClearReason.OtherRealm));
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'otherrealm' });
+  });
+
+  it('a portal refused: the watch is told, and its second word fails the trip with the reason', async () => {
+    const t = setup({ auto: { usePortal: { result: 'refused', message: 'You are too low level' } } });
+    let told = 0;
+    t.deps.portalRefused = () => {
+      if (++told === 1) { t.store.apply(pending()); setTimeout(() => t.store.apply(snap([PORTAL, WALK], 0)), 300); return false; }
+      return true;
+    };
+    t.store.apply(snap([PORTAL, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(1000);
+    expect(told).toBe(2);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'portal', detail: 'step 1 was refused again after a new route: You are too low level' });
+    expect(t.log.filter((l) => l === 'usePortal@0')).toHaveLength(2);
   });
 
   it('a walk to a goal at a height it found no way to ends the trip at once as elevated-goal, after ONE walk', async () => {
     const t = setup({ auto: { walk: { result: 'elevated', message: 'stopped 15.0 m short [elevated goal: it is 15 m above you]' } } });
     t.store.apply(snap([WALK], 0));
     const trip = track(t.controller.follow());
-    await t.tick(2 * CONFIRM_ARRIVE_MS + 1000);
+    await t.tick(1000);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
     expect(t.log.filter((l) => l === 'walk@0')).toHaveLength(1);
   });
@@ -437,10 +477,10 @@ describe('travel controller: failures, each a typed outcome', () => {
     const trip = track(t.controller.follow());
     await t.tick();
     t.calls[0]!.resolve({ result: 'moved', message: 'moved' });
-    await t.tick(7000);
+    await t.tick(CONFIRM_JUMP_MS - 100);
     expect(t.log.filter((l) => l === 'useGem@0')).toHaveLength(1);
     expect(trip.out).toBeNull();
-    await t.tick(2000); // no replan came: the server's route still says the gem
+    await t.tick(500); // no new route came: the server's route still says the gem
     expect(t.log.filter((l) => l === 'useGem@0')).toHaveLength(2);
   });
 
@@ -504,11 +544,24 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(await t.controller.follow()).toMatchObject({ result: 'failed', reason: 'noroute' });
   });
 
-  it('a Start the feed did not send (a repeat awaiting its answer) is busy, not noroute, and stops nothing', async () => {
+  it('a Start that did not go out with nothing asked for is busy, and drops nothing', async () => {
     const u = setup({ sendOk: false });
     const out = await u.controller.start(0);
-    expect(out).toMatchObject({ result: 'failed', reason: 'busy', detail: 'a Start for this indicator is still awaiting an answer' });
+    expect(out).toMatchObject({ result: 'failed', reason: 'busy', detail: 'the route request did not go out' });
     expect(u.stops).toHaveLength(0);
+  });
+
+  it('a repeat Start of a target still awaiting its answer joins that request', async () => {
+    const t = setup({ sendOk: false });
+    t.store.apply(pending(0));
+    const trip = track(t.controller.start(0));
+    await t.tick(50);
+    expect(trip.out).toBeNull();
+    t.store.apply(snap([WALK], 0, 0));
+    await t.tick();
+    t.calls[0]!.resolve({ result: 'ok', message: '' });
+    await t.tick();
+    expect(trip.out).toMatchObject({ result: 'arrived' });
   });
 
   it('an unknown step kind', async () => {
@@ -533,7 +586,7 @@ describe('travel controller: failures, each a typed outcome', () => {
 });
 
 describe('travel controller: cancel', () => {
-  it('cancel mid-walk ends the trip as cancelled, tells the action to stop, halts, and asks the server to drop the route', async () => {
+  it('cancel mid-walk ends the trip as cancelled, tells the action to stop, halts, and drops the route', async () => {
     const t = setup();
     t.store.apply(snap([WALK], 0));
     const trip = track(t.controller.follow());
@@ -650,25 +703,7 @@ describe('travel controller: the Start (stale entry state, throttle, restart of 
     expect(second.out).toMatchObject({ reason: 'cancelled' });
   });
 
-  it('N2: restarting the indicator already routed, the old route ADVANCING (a different step) is not the new route either: only a Pending is', async () => {
-    const t = setup();
-    t.store.apply(snap([PORTAL, WALK], 0, 0));
-    const trip = track(t.controller.start(0));
-    await t.tick();
-    t.store.apply(snap([PORTAL, WALK], 1, 0)); // the old route moved on to its next step
-    await t.tick(500);
-    expect(t.log).toEqual([]);
-    expect(trip.out).toBeNull();
-    t.store.apply(pending(0));
-    t.store.apply(snap([WALK], 0, 0));
-    await t.tick();
-    expect(t.log).toEqual(['walk@0']);
-    t.store.apply(cleared(NavClearReason.Arrived, 0));
-    await t.tick();
-    expect(trip.out).toMatchObject({ result: 'arrived' });
-  });
-
-  it('N2 control: starting an indicator nothing was routed for, the first route of it is the answer with no Pending needed', async () => {
+  it('starting an indicator nothing was routed for, the first route of it is the answer with no Pending needed', async () => {
     const t = setup();
     t.store.apply(snap([WALK], 0, 3)); // another indicator holds a route
     const trip = track(t.controller.start(0));
@@ -681,22 +716,6 @@ describe('travel controller: the Start (stale entry state, throttle, restart of 
     expect(trip.out).toMatchObject({ reason: 'cancelled' });
   });
 
-  it('restarting the indicator already routed: a re-send of the old route\'s very step is not the new route', async () => {
-    const t = setup();
-    t.store.apply(snap([PORTAL, WALK], 0, 0));
-    const trip = track(t.controller.start(0));
-    await t.tick();
-    t.store.apply(snap([PORTAL, WALK], 0, 0)); // the old route re-sent
-    await t.tick(500);
-    expect(t.log).toEqual([]);
-    t.store.apply(pending(0));
-    t.store.apply(snap([WALK], 0, 0));
-    await t.tick();
-    expect(t.log).toEqual(['walk@0']);
-    t.store.apply(cleared(NavClearReason.Arrived, 0));
-    await t.tick();
-    expect(trip.out).toMatchObject({ result: 'arrived' });
-  });
 });
 
 describe('travel controller: a host that throws', () => {
@@ -989,6 +1008,7 @@ describe('travel controller: arriveIn ends the trip inside the set', () => {
   it('a trip that STARTS inside the set (a stale cell: a portal that leaves from inside it has not moved the sent cell yet) ends at once: the Start went out, no host action runs, and the server route is dropped right behind it', async () => {
     const t = setup();
     t.where.lb = IN;
+    t.deps.startRoute = (i) => { t.started.push(i); t.store.apply(pending(i)); return true; }; // the feed publishes the request at once
     const trip = track(t.controller.start(0, { arriveIn: SET }));
     await t.tick();
     expect(t.started).toEqual([0]);
@@ -1124,7 +1144,7 @@ describe('travel controller: a trip with a known target arrives at it, not at th
     await t.tick();
     expect(t.log).toEqual(['usePortal@0']);
     t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
-    await t.tick(3000); // several loop passes inside the confirm-jump wait, the landing still unseen
+    await t.tick(CONFIRM_JUMP_MS - 200); // several loop passes inside the confirm-jump wait, the landing still unseen
     expect(trip.out).toBeNull();
     t.where.lb = ROOM_LB;
     t.store.apply(snap([PORTAL, CASTLE_ROOM], 1, 0)); // the server replans from the landing: the walk is now the current, last step
@@ -1163,23 +1183,23 @@ describe('travel controller: a failure after the body entered the set ends the t
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
   });
 
-  it('a walk that reports ok inside the set but is never credited by the server (no-advance): arrived inside the set', async () => {
+  it('a walk that ends ok a floor below, inside the set: arrived inside the set', async () => {
     const t = setup({ auto: { walk: { result: 'ok', message: 'arrived' } } });
     t.where.lb = IN; // the walk's whole life is spent in the set
     t.store.apply(snap([CASTLE_ROOM], 0));
     const trip = track(t.controller.follow({ arriveIn: SET }));
     await t.tick(30_000);
     expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'inside set (landblock 0xDF61)' });
-    expect(t.log.filter((l) => l.startsWith('walk')).length).toBeGreaterThanOrEqual(2); // it did try the walk, and was never credited
+    expect(t.log.filter((l) => l.startsWith('walk')).length).toBeGreaterThanOrEqual(2); // it did try the walk, twice
   });
 
-  it('the same no-advance OUTSIDE the set still fails (control)', async () => {
+  it('the same walk a floor below OUTSIDE the set still fails (control)', async () => {
     const t = setup({ auto: { walk: { result: 'ok', message: 'arrived' } } });
     t.where.lb = OUT;
     t.store.apply(snap([CASTLE_ROOM], 0));
     const trip = track(t.controller.follow({ arriveIn: SET }));
     await t.tick(30_000);
-    expect(trip.out).toMatchObject({ result: 'failed', reason: 'no-advance' });
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
   });
 
   it('a server clear with a failure reason (NoRoute) after the body entered the set: arrived inside the set', async () => {
@@ -1228,7 +1248,7 @@ describe('travel controller: a failure after the body entered the set ends the t
     expect(t.log).toEqual(['walk@0']);
     t.where.lb = lb;
     await t.tick(3 * PROGRESS_POLL_MS);
-    t.calls[0]!.resolve({ result: 'ok', message: 'walked' }); // the step is over, the server's word on it is awaited
+    t.calls[0]!.resolve({ result: 'moved', message: 'walked' }); // the step is over and the trip is waiting
     await t.tick(100);
     return trip;
   }
@@ -1280,7 +1300,7 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
   const goalPoint = stepPoint({ ...WALK, cell: GOAL.cell, x: GOAL.x, y: GOAL.y, z: GOAL.z });
   const loftPoint = stepPoint(LOFT);
 
-  it('run 9: the body walks to the goal, one walk, never to the server\'s point; crossing the set edge and the server\'s own Arrived on the way do not end or reset it', async () => {
+  it('run 9: the body walks to the goal, one walk, never to the server\'s point; crossing the set edge on the way does not end or reset it', async () => {
     const t = setup();
     t.where.lb = OUT;
     t.store.apply(snap([LOFT], 0));
@@ -1292,12 +1312,10 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     t.where.lb = IN; // the arch: in the set, far from the goal
     await t.tick(6 * PROGRESS_POLL_MS);
     expect(trip.out).toBeNull();
-    t.store.apply(cleared(NavClearReason.Arrived)); // the server's own 10 m goal reached on the way
-    await t.tick(100);
-    expect(trip.out).toBeNull();
     expect(t.calls[0]!.ctl.alive()).toBe(true); // the same walk is still going
     expect(t.log).toEqual(['walk@0']); // a single planned walk, no reset
     expect(t.stops).toHaveLength(0);
+    t.me.z = goalPoint.z;
     t.calls[0]!.resolve({ result: 'ok', message: 'arrived' });
     await t.tick();
     expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'arrived at the trip goal' });
@@ -1355,16 +1373,15 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
   });
 
-  it('the server clears Arrived on the way, then the goal walk gets stuck OUTSIDE the set: the trip fails (stuck), it is not arrived', async () => {
+  it('the goal walk gets stuck OUTSIDE the set: the trip fails (stuck), it is not arrived', async () => {
     const t = setup();
     t.where.lb = OUT;
     t.store.apply(snap([LOFT], 0));
     const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
     await t.tick();
-    t.store.apply(cleared(NavClearReason.Arrived));
-    await t.tick(100);
-    expect(trip.out).toBeNull();
     t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    await t.tick(100);
+    t.calls[1]!.resolve({ result: 'stuck', message: 'no way on' }); // tried once more
     await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
   });
@@ -1376,9 +1393,10 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
     await t.tick();
     t.where.lb = IN;
-    t.store.apply(cleared(NavClearReason.Arrived));
     await t.tick(100);
     t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    await t.tick(100);
+    t.calls[1]!.resolve({ result: 'stuck', message: 'no way on' }); // tried once more
     await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
   });
@@ -1395,3 +1413,55 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
   });
 });
+
+describe('travel controller: waits that used to have no end of their own', () => {
+  it('after a jump nothing is done until the character is out of portal space', async () => {
+    const t = setup();
+    let inWorld = true;
+    t.host.inWorld = () => inWorld;
+    t.store.apply(snap([PORTAL, WALK], 0));
+    track(t.controller.follow());
+    await t.tick();
+    inWorld = false;
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, WALK], 1));
+    await t.tick(5000);
+    expect(t.log).toEqual(['usePortal@0']);
+    inWorld = true;
+    await t.tick(500);
+    expect(t.log).toEqual(['usePortal@0', 'walk@1']);
+    t.controller.cancel();
+    await t.tick(ABORT_GRACE_MS);
+  });
+
+  it('busy with a route of the same indicator held: the route is left alone', async () => {
+    const t = setup({ sendOk: false });
+    t.store.apply(snap([WALK], 0, 0));
+    expect(await t.controller.start(0)).toMatchObject({ result: 'failed', reason: 'busy' });
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('another indicator\'s route replaces the followed one: the trip stops and leaves that route alone', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    t.store.apply(snap([WALK_NO_CELL], 0, 5));
+    await t.tick(ABORT_GRACE_MS + 100);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stopped' });
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('a goal walk that ends below the goal is walked again carrying the height', async () => {
+    const elevated: Array<boolean | undefined> = [];
+    const t = setup();
+    t.host.walk = (a): Promise<HostResult> => { elevated.push(a.elevated); return Promise.resolve({ result: 'ok', message: '' }); };
+    t.store.apply(snap([WALK], 0));
+    expect(WALK.cell & 0xffff).toBeLessThan(0x100); // outdoors: only there does a walk carry the height as a flag
+    const trip = track(t.controller.follow({ goal: { cell: WALK.cell, x: WALK.x, y: WALK.y, z: WALK.z + 9 } }));
+    await t.tick(500);
+    expect(elevated).toEqual([false, true]);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
+  });
+});
+

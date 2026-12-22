@@ -122,7 +122,7 @@ export class FakeHost implements AgentHost {
   bodyPosition: AgentHost['bodyPosition'] = undefined;
   pickUp = (g: number) => { this.sent.push(`pickup ${g.toString(16)}`); return true; };
   drop = (_g: number) => true;
-  /** Wall-clock ms for remembered places; unset = Date.now(). */
+  /** Wall-clock ms for what outlives the page; unset = Date.now(). */
   wallClock: (() => number) | undefined = undefined;
   /** The open book (ac_use on a readable) and its page requests; unset = the host has none. */
   book: AgentHost['book'] = undefined;

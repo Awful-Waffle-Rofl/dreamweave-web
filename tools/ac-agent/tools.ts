@@ -857,13 +857,14 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_travel',
-    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): follow the route the server planned for a Nav-to indicator, to the end. A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck (the walker gave up), no-advance (the walk arrived but the server never moved the route on), elevated-goal (the step is at a height the walk found no way to), timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
+    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): ask for the route to a Nav-to indicator and walk it to the end (the client judges the trip: arrived is the last walk reaching the target on its floor, or ending within the use range of a thing there). A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck (the walker gave up), elevated-goal (the step is at a height the walk found no way to), timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
     props: {
       ...PROFILE_PROP,
       indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },
       timeout_s: { type: 'number', description: `The trip's CEILING, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout. A trip that keeps making progress (a step done, the character moving) runs up to it; one that makes none for 90 s fails timeout sooner.` },
       arrive_in: { type: 'string', description: 'Landblock ids, comma separated (0x01E2,0x01E3; 0x is hex, a bare number is decimal): the trip is for entering that area, so it ends "arrived" as soon as you stand in one of them (after a portal, or on the walk), instead of walking on to the route\'s own spot.' },
       goal: { type: 'string', description: 'The trip\'s own exact target as "0xCELL,x,y,z" (the full cell id, then the landblock-local point): the route\'s last walk goes there as one walk, instead of to the route\'s own spot, and the trip is arrived when it gets there.' },
+      test_target: { type: 'boolean', description: 'Set after `/test navto`: the indicator\'s target is the one you set, so no pin is read for this trip (a quest pin elsewhere, moving or vanishing does not end or restart it).' },
     },
     async run(a) {
       const c = callerFor(a.profile);
@@ -888,7 +889,8 @@ export const TOOLS: AgentTool[] = [
         goal = { cell, x: nums[1]!, y: nums[2]!, z: nums[3]! };
       }
       const t0 = Date.now();
-      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}) }], ms + 30_000);
+      const testTarget = a.test_target === true || a.test_target === 'true';
+      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}), ...(testTarget ? { testTarget } : {}) }], ms + 30_000);
       // The daemon holds a call at most DAEMON_REPLY_MS: a longer trip goes on in the page, so join it until it ends (or the ceiling and its slack are gone).
       while (isStillInProgress(raw)) {
         const left = ms + TRAVEL_JOIN_SLACK_MS - (Date.now() - t0);

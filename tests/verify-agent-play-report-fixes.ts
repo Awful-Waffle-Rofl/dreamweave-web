@@ -3,14 +3,13 @@
  * agent tools (end-of-retail local ACE, 2026-10-10), each driven through the
  * real AgentApi on the fake host (tests/_harness/agentFake.ts):
  *   drop by name took the worn pair; parallel drops were refused without the
- *   reason; remembered places read "last seen 0s ago" after a reload; item
+ *   reason; item
  *   names from chat ("Pine Lugian Hammer") matched nothing; chat_match waits
  *   woke on unrelated events and missed a tell from just before; a letter's
  *   text never came back from ac_use; a cast at a dead target went to self.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi, bestNameMatch, nameMatchScore } from '../packages/renderer/src/agent/AgentApi.ts';
-import { formatObject, seenAgoText } from '../packages/renderer/src/agent/format.ts';
 import { INCOMING_TELL, waitFilter } from '../tools/ac-agent/tools.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -111,41 +110,6 @@ describe('agent play reports 2026-10-10', () => {
     host.add({ guid: 0x80000d02, name: 'Drudge', itemType: 0x10, objectDescFlags: 0x10, x: 82, y: 22 });
     expect(api.resolve('Drudge')).toBe(0x80000d02);
     expect(api.resolve('Drudge Charm')).toBe(0x80000d01);
-  });
-
-  it('remembered places keep their age across a page reload (item 4)', () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
-    let wall = 1_760_000_000_000;
-    host.wallClock = () => wall;
-    host.add({ guid: 0x80000e01, name: 'Portal to Holtburg', objectDescFlags: 0x40000, x: 80, y: 60 });
-    run(api, host, 200);
-    host.objs.get(0x80000e01)!.lost = true; // out of range: released first, deleted 25 s later (world/ObjectMaint.ts)
-    run(api, host, 200);
-    host.objs.delete(0x80000e01);
-    run(api, host, 200);
-    expect(api.observe().remembered[0]).toMatchObject({ name: 'Portal to Holtburg', seenAgo: 0 });
-    // The page reloads 10 minutes later: a new API, a page clock back at 0, the same browser storage.
-    wall += 600_000;
-    const host2 = new FakeHost();
-    host2.wallClock = () => wall;
-    const api2 = new AgentApi(host2);
-    run(api2, host2, 100);
-    const r = api2.observe().remembered;
-    expect(r.map((o) => o.name)).toEqual(['Portal to Holtburg']);
-    expect(r[0].seenAgo).toBe(600);
-    expect(formatObject(r[0])).toContain('last seen 10m ago');
-    expect([seenAgoText(45), seenAgoText(600), seenAgoText(5 * 3600), seenAgoText(3 * 86400)]).toEqual(['45s', '10m', '5h', '3d']);
-  });
-
-  it('a place saved before the wall clock (page ms only) shows no age rather than "0s ago"', () => {
-    const store = new Map<string, string>([['acAgent.places.Claude Test', JSON.stringify([[0x80000e02, { name: 'Sentry', kind: 'npc', cell: 0xa9b40019, x: 80, y: 90, z: 94, t: 123456 }]])]]);
-    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
-    run(api, host, 100);
-    const [sentry] = api.observe().remembered;
-    expect(sentry.name).toBe('Sentry');
-    expect(sentry.seenAgo).toBeUndefined();
-    expect(formatObject(sentry)).not.toContain('last seen');
   });
 
   it('a chat_match wait wakes only on a matching line, not on a monster coming into view (item 7)', async () => {

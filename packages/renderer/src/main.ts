@@ -298,6 +298,7 @@ import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
+import { TeleportHandoff, type NavBody } from './dreamweave/nav/navHost.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
@@ -650,6 +651,7 @@ import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from '
 import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
 import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.js';
+import { wireRynthPolicy } from './dreamweave/rynthlink/policy.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -4113,6 +4115,11 @@ async function main() {
     return false;
   }
   let pendingTeleport = false;  // Set by PlayerTeleport, consumed by next UpdatePosition
+  /** The one way a teleport's position places the player, so the nav trip watch hears every one (dreamweave/nav/navHost.ts). */
+  const serverTeleports = new TeleportHandoff((d) => {
+    pendingTeleport = false;
+    handleTeleportToPosition(d.landblock, d.x, d.y, d.z, d.rw, d.rx, d.ry, d.rz);
+  });
   /**
    * TELEMETRY.portal-use-failed — a portal and the player as the portal telemetry reports them: the
    * portal's flags, PhysicsState, use radius and reach, and player → portal in the server's frame
@@ -7014,7 +7021,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); navSession?.teardown(); teardownPinEntryPoints(); }
+    if (isDreamWeave()) { navSession?.teardown(); pinsSession?.teardown(); teardownPinEntryPoints(); } // nav first: an emptied pin store is not a vanished pin
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
@@ -7022,6 +7029,7 @@ async function main() {
     questTrackerSession.onTeardown(); // so does the quest tracker's
     questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false);
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
+    rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
     rynthWorld?.worldEnded(); // DreamWeave RynthLink: nothing of Rynth's stays applied
@@ -10225,16 +10233,27 @@ async function main() {
   let questMapSig = -1;
   let questMapLb = -1;
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
-  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { pinsSession?.onConnectionEvent(e as { type: string }); navSession?.onConnectionEvent(e as { type: string }); } });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { navSession?.onConnectionEvent(e as { type: string }); pinsSession?.onConnectionEvent(e as { type: string }); } });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
   pinsSession = wirePins({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
   // DreamWeave Nav-to (dreamweave/nav): the route feed, subscribed at LoginComplete beside the pin feed.
+  const navBody: NavBody = {
+    inWorld: () => gameStarted && !pendingTeleport && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value,
+    movement: () => movementSync,
+    position: () => syncPositionNow(playerFeetY),
+  };
   navSession = wireNav({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
+    // The trip watch judges the route by where the player is and where the server teleports them (dreamweave/nav/navHost.ts).
+    body: navBody,
+    teleports: serverTeleports,
+    pins: pinsSession.store,
+    tracker: questTrackerStore,
+    say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
   });
   // The maps redraw the route when it changes (the pin store and the quest pin already refresh them).
   navSession.store.subscribe(() => { if (isDreamWeave()) refreshMapPins(); });
@@ -10289,6 +10308,8 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   aceConnection.on((e) => { if (autoPlayAllowed() && e.type === 'disconnected') threadZoneFeed.onConnectionEvent(e as { type: string }); });
+  // DreamWeave RynthLink: the server's say on whether Rynth is allowed (dreamweave/rynthlink/policy.ts); inert with its switch off.
+  const rynthPolicy = wireRynthPolicy(rynthConnector(), aceConnection, (text) => console.warn(`[AC] ${text}`));
   // DreamWeave chat command suggestions: the server's command list (dreamweave/chat/commandList.ts), asked for once at LoginComplete.
   // Without an answer the popup lists the client's own commands only.
   const commandList = wireCommandList({
@@ -10390,7 +10411,8 @@ async function main() {
       if (isDreamWeave()) pinsSession?.onLoginComplete();
       if (isDreamWeave()) navSession?.onLoginComplete();
       if (isDreamWeave()) windowSnapWiring?.onLoginComplete(); // window snap layout: asked again in case PlayerDescription's request was dropped
-      if (autoPlayAllowed()) threadZoneFeed.subscribeOnce();
+      // RynthLink's subscribe goes first: its "off" is then known before the zone answer lets Rynth act.
+      rynthPolicy.atLogin(() => { if (autoPlayAllowed()) threadZoneFeed.subscribeOnce(); });
       commandList.onLoginComplete();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
@@ -11809,9 +11831,7 @@ async function main() {
           movementSync.forcePositionSequence = data.forcePositionSequence;
 
           // If we're teleporting, process the new position (portal entry, dungeon transition)
-          if (pendingTeleport && gameStarted) {
-            pendingTeleport = false;
-            handleTeleportToPosition(data.landblock, data.x, data.y, data.z, data.rw, data.rx, data.ry, data.rz);
+          if (serverTeleports.take(data, pendingTeleport && gameStarted)) {
             // SmartBox::TeleportPlayer → PlayerPositionUpdated(1) →
             // CommandInterpreter::PlayerTeleported @ 006b32b0: a MoveToState
             // from the arrival. It stamps the event clock but not the last
@@ -20541,6 +20561,7 @@ async function main() {
       inWorld: () => gameStarted,
       teleporting: () => teleportBusy.value || gameUI.worldHiddenByPortalSpace,
       zone: () => threadZoneFeed.state,
+      serverAllows: () => rynthConnector()?.serverAllows ?? true,
       dead: () => playerState.isDead || (animController?.dead ?? false),
       camera: cameraController,
       poseFrame: () => (gameStarted && movementSync ? movementSync.peekFrame(syncPositionNow()) : null),
@@ -21310,8 +21331,8 @@ async function main() {
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           if (isDreamWeave()) combatOverlay?.onConnectionEvent(event as { type: string; data?: unknown }); // combat overlays: debuff updates, in order with DeleteObject
           questTrackerSession.onEvent(event as { type: string; data?: unknown }); // quest tracker
+          if (isDreamWeave()) navSession?.onConnectionEvent(event as { type: string; data?: unknown }); // nav-to route feed (before the pins: see teardown)
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
-          if (isDreamWeave()) navSession?.onConnectionEvent(event as { type: string; data?: unknown }); // nav-to route feed
           if (isDreamWeave()) windowSnapWiring?.onConnectionEvent(event as { type: string; data?: unknown }); // window snap layout reply
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list

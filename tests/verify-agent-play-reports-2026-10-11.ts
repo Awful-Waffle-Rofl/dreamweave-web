@@ -2,7 +2,7 @@
  * AGENT.play-reports-2026-10-11 — what Claude Arcanist (a mage, end-of-retail local ACE) hit playing through the
  * agent tools, each driven through the real AgentApi on the fake host (tests/_harness/agentFake.ts) or the real
  * tool table: a types=chat,tell wait slept through fellowship lines; observe's radius and filter didn't reach the
- * remembered places (Holtburg's vendors listed 25 km away in Nanto); walk_to promised a relative offset it didn't
+ * places listed 25 km off (the list is gone now); walk_to promised a relative offset it didn't
  * take; ac_use's walk ran on past the tool's timeout with a fellowship invite open. (Loot and the door timing are
  * in verify-agent-api.ts.)
  */
@@ -31,25 +31,6 @@ describe('agent play reports 2026-10-11', () => {
     api.pushChat('[Fellowship] Claude Bulwark says, "On my way to Nanto"', 0x12);
     const evs = await w;
     expect(evs.map((e) => e.text)).toEqual(['(channel) [Fellowship] Claude Bulwark says, "On my way to Nanto"']);
-  });
-
-  it('observe applies its radius and filter to remembered places, and without a radius lists only this region\'s', () => {
-    // Seen and gone: a vendor here, an NPC here, and Holtburg's vendor far away on the landscape (another landblock).
-    host.add({ guid: 0x80000b01, name: 'Nanto Grocer', objectDescFlags: 0x200, itemType: 0x10, x: 80, y: 120 }); // 100 m off
-    host.add({ guid: 0x80000b02, name: 'Town Crier', itemType: 0x10, x: 80, y: 40 }); // 20 m off
-    host.add({ guid: 0x80000b03, name: 'Holtburg Grocer', objectDescFlags: 0x200, itemType: 0x10, cell: 0x10100019, x: 10, y: 10 }); // ~40 km off
-    run(api, host, 200);
-    // Out of range: released first, deleted 25 s later (world/ObjectMaint.ts); a delete in view is the server's removal.
-    for (const g of [0x80000b01, 0x80000b02, 0x80000b03]) host.objs.get(g)!.lost = true;
-    run(api, host, 200);
-    for (const g of [0x80000b01, 0x80000b02, 0x80000b03]) host.objs.delete(g);
-    run(api, host, 200);
-    expect(api.observe().remembered.map((o) => o.name)).toEqual(['Town Crier', 'Nanto Grocer']);
-    expect(api.observe({ radius: 60 }).remembered.map((o) => o.name)).toEqual(['Town Crier']);
-    expect(api.observe({ filter: 'vendor', radius: 300 }).remembered.map((o) => o.name)).toEqual(['Nanto Grocer']);
-    expect(api.observe({ filter: 'grocer', radius: 60_000 }).remembered.map((o) => o.name)).toEqual(['Nanto Grocer', 'Holtburg Grocer']);
-    // walk_to still finds a far remembered place by name.
-    expect(api.resolve('Holtburg Grocer', 'world')).toBe(0x80000b03);
   });
 
   it('walk_to takes a distance and direction as a player says it: compass, or from your facing', async () => {

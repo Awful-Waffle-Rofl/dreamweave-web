@@ -17,7 +17,7 @@
  * 4. "Holtburg lifestone" names the Life Stone: a town in the name, and "lifestone" for "Life Stone".
  * 5. Monsters in a combat stance are awake (ACE Monster.Sleep sets NonCombat); a lower-level kind seen only nicking
  *    you is no pack worth stopping for.
- * 6. A walk to a portal remembered out of view that went through it said "not sent to … a fault to report".
+ * 6. A walk to a portal out of view that went through it said "not sent to … a fault to report".
  * 7. Dryreach: a stuck walk in building 0xDA750108 blamed Mountain Keep's locked door #701d2021 (another landblock,
  *    the day before), and a far walk's stretch that led into a building never planned the doorways out.
  */
@@ -165,31 +165,19 @@ describe('the 12:07Z stream reports: walks and uses', () => {
       const at = mapCoordsOfCell(Math.floor((0xa9 * 192 + 81.33) / 24), Math.floor((0xb4 * 192 + 11.8) / 24));
       expect(nearestTownOf(at)?.text).toBe('Holtburg');
     });
-
-    it('a remembered Life Stone out of view is walked to by its town\'s name', async () => {
-      const ls = host.add({ guid: 0x7a9b404f, name: 'Life Stone', itemType: 0, objectDescFlags: 0x4000, cell: HOLTBURG, x: 81.33, y: 11.8, z: 94 });
-      api.tick();
-      // Out of the server's range: the client lets it go (BUG.ghost-objects), then deletes it; it stays a remembered place.
-      ls.lost = true; api.tick();
-      host.objs.delete(0x7a9b404f); api.tick();
-      host.me.y = 40;
-      const r = await settle(api, host, api.walkTo('Holtburg lifestone'), 30_000);
-      expect(r, `${r?.message}\n${traces.join('\n')}`).toMatchObject({ ok: true });
-      expect(Math.hypot(host.me.x - 81.33, host.me.y - 11.8)).toBeLessThan(3);
-    });
   });
 
-  describe('6. a walk to a portal remembered out of view', () => {
+  describe('6. a walk to a portal that goes out of view under way', () => {
     it('going through it is the walk\'s own portal, not "a fault to report"', async () => {
       const PORTAL = 0x7a9b4080;
       const portal = { guid: PORTAL, name: 'Portal to Town Network', itemType: 0x10000, objectDescFlags: 0x40000, cell: HOLTBURG, x: 80, y: 120, z: 94 };
       const seen = host.add({ ...portal });
       api.tick();
-      seen.lost = true; api.tick();
-      host.objs.delete(PORTAL); api.tick();
-      let ported = false;
+      let ported = false, released = false;
       const r = await settle(api, host, api.walkTo(PORTAL), 60_000, {
         each: () => {
+          // Out of range soon after the walk sets off (released, then deleted).
+          if (!released) { released = true; seen.lost = true; host.objs.delete(PORTAL); }
           // In view once near; the body steps into its disk and the server ports it to the Town Network hub.
           if (!host.objs.has(PORTAL) && host.me.y > 60) host.add(portal);
           // The landblock it stood in leaves the client with the port: no object to name it by any more.
@@ -197,7 +185,7 @@ describe('the 12:07Z stream reports: walks and uses', () => {
         },
       });
       expect(ported, `${r?.message}\n${traces.join('\n')}`).toBe(true);
-      expect(r).toMatchObject({ ok: true });
+      expect(r, r?.message).toMatchObject({ ok: true });
       expect(r!.message).toMatch(/^went through Portal to Town Network #7a9b4080, the portal this walk went to/);
       expect(r!.message).not.toMatch(/fault to report/);
     });

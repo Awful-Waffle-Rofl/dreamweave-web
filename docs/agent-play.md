@@ -116,10 +116,11 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
 **Exit codes:** 0 at least one guide held and none failed | 1 a guide failed | 2 usage, setup, sha mismatch or an aborted batch | 3 wrong build | 4 guides were selected and none held (all skipped: nothing was verified; `summary.md` opens with a warning) | 10 preflight skip.
 
 - **Travel and pickups** (`--travel`, `--pickups`; both default off, so a plain run is exactly the Phase 1 run). `--travel`: every in-step `goto npc|step|set|loc|item`
-  becomes `/test navto <same args>` plus the agent following the route the server planned (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
+  becomes `/test navto <same args>` plus the agent asking for a route and walking it (`__acAgent.travel(indicator, {timeoutMs})`, the `ac_travel` tool; the route follower of
   `packages/renderer/src/dreamweave/autoplay/travelController.ts` driven through the agent runtime). `timeoutMs` (the plan's travel action, 600 s) is the trip's CEILING, not its length: the follower
   cuts a step that makes no progress for 90 s (a step done, a replan, or a monotone move toward the goal, away from where the step began, or a teleport) and lets a trip that keeps progressing run to
-  the ceiling. A trip longer than the daemon's 240 s reply is JOINED: `ac_travel` follows a "still in progress" answer with `travel` + `join: true` until the outcome (or the ceiling + 30 s). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
+  the ceiling. The server answers a route request once and judges nothing: the client advances a step when a teleport lands where planned, asks again when the trip goes wrong (the follower waits for the new route), and arrives
+  when its own last walk reaches the target on the target's floor, or ends within the use range of a thing standing there. A runner that set the target itself with `/test navto` passes `testTarget` (`test_target` on `ac_travel`), so no pin is read for that trip. A trip longer than the daemon's 240 s reply is JOINED: `ac_travel` follows a "still in progress" answer with `travel` + `join: true` until the outcome (or the ceiling + 30 s). Setup gotos stay teleports. `--pickups` (schema 2 playbook): a stamp or
   hasItem leaf with a known ground source is `locate item <wcid>`, then (a generator or linked item that is not on the ground) `regen item <wcid>` ONCE and a second walk to it, then
   the existing `ac_pick_up`; a stamp leaf also checks that its stamp appeared in the step's stamp diff (the server stamps only generator-spawned items). An `ifMissing` pickup is skipped,
   walk and all, when `assert item <wcid> >=1` already passes. **Every failure runs the action's fallback (the exact Phase 1 action) and the step is `wired`, never `pass`**: a navto ERR
@@ -222,6 +223,74 @@ When the build has the WebSocket connector, it also starts a stand-in bridge on 
 the Settings row. `--only core` or `--only ws` runs half. `--control` breaks the input of steps 10 and 11, which must then
 fail. It writes `verification/rynthlink/` (report and screenshots, ignored by git). Exit 0: nothing failed, 1: a step
 or the cleanup failed, 2: rig fault. The number of skipped steps is printed beside the exit code.
+
+### RynthLink with the real Rynth
+
+`tools/rynthlink-real.ts` checks the page's own RynthLink connector against a real Rynth, with no test hook and no
+scripted frames. Rynth is a third-party program. DreamWeave does not ship it or include it, and this repository holds
+neither it nor anything that starts it.
+
+**What you provide (not in the repo):** a script that starts your own copy of Rynth and its browser bridge, named with
+`--real <script>`. The tool relies only on this contract:
+
+- it is started as `<script> --origin <page origin>` (never with `--record`);
+- within 60 s it prints one line starting `READY `, once a page can connect to the bridge on `ws://127.0.0.1:9191`;
+- it stays in the foreground and stops everything it started on SIGTERM, SIGINT or the death of its parent;
+- it keeps a `suite/` folder beside itself, emptied at every start, from which RynthAi reads its profiles. The tool
+  writes its monster rules, route and settings profile there after `READY` and before the character enters the world.
+
+What is typed to drive RynthAi is `DEFAULT_COMMANDS` in `tools/lib/rynthlink-real-lib.ts`; `--commands <json>` replaces
+any of it. Until RynthLink is released it is compiled in only in the agent test build, so the dev server needs
+`ACJS_AGENT_TEST_BUILD=1`. Run it through the sim queue, pinned to the machine your script runs on, against a local
+server only:
+
+```
+sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 45m --source commit:<sha> \
+  --repo dreamweave-web --label rynthlink-real --pull verification/rynthlink -- env ACJS_AGENT_TEST_BUILD=1 \
+  bash tools/acgl2-live-twin.sh node --import tsx tools/rynthlink-real.ts --real <script>
+```
+
+Run the tool with `node --import tsx`, not `npx tsx`, so that a cancelled job's signal reaches it and it cleans up. The
+Thread step needs an Admin account (`@dd give`); without one it fails, so leave it out with `--only`. `--only R3,R4`
+runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no Rynth: it deletes the items named with
+`--leftovers` and the creatures named with `--creatures` (`createdCreatures` in an earlier run's report), and nothing else
+beyond the control it makes at each spot. `--plant` makes one creature and one item first, so that both deletions have
+something to be judged on.
+Both live checks give their dev server's origin the browser's permission to reach this computer, as a player who chose
+Allow has, and print the state they run with.
+
+Step W of the real check (`--only W`, and part of a full run) turns the server's switch `web_rynth_enabled` off and on
+and watches the client: off in a fight, off across a relog, on again, and a fresh page while off. It needs an Admin
+account. It is SKIPPED, and the run says why, where the client or the server has no switch, where the account may not
+read it, where it is already off, or where other characters are in the world (asked again before every off;
+`--others-ok` overrides that: the server cannot say which of them play with the web client). A run of `--only W` that
+skipped any part of W does not exit 0.
+
+`--second-admin <account>` (password: `RL_SECOND_PASSWORD`, else `AC_PASSWORD_2` where the queue granted it
+as the job's second `--account`, else the account name) opens a second session with another
+Admin account on the same server and keeps it in the world. It puts the switch back when the tested page cannot, and
+flips it in W4 while that page is at character select; without it W4 is skipped. The account is made once at the ACE
+server console (`accountcreate <name> <password> 5`).
+
+A switch left off is off for everybody, so before the first off the run writes a marker file
+(`~/.cache/dreamweave-web/rynth-switch-off.json`, or `RL_SWITCH_MARKER`) with the server, the time, the process and the
+run, and prints the command that restores by hand: `@modifybool web_rynth_enabled true` from an Admin, or
+`modifybool web_rynth_enabled true` at the server console, then delete the marker file. The restore goes by the tested
+page, then the second session, then the tested page reloaded, and reads the value back. Signals, a hang-up and crashes
+end through it. A run that is killed outright leaves the marker, and the next start of either live check on that
+computer acts on it:
+
+- It restores by itself only where the marker is about this server (address, port and world name) and less than 2
+  hours old. Otherwise it prints the marker, changes nothing and stops: somebody may have turned the switch off on
+  purpose since.
+- While the run that wrote the marker is still running, it does not start.
+- It sends no change to a server that does not have the setting. Do not type the command on one either: such a server
+  stores the name as false, and the switch is then off once the server learns it (read in ACE's source).
+
+The second account must not be the tested one. Others in the world are waited for up to 10 minutes. Each fight of step W
+gets new target dummies: in the live runs RynthAi did not attack dummies that had been standing for a while, with no
+change of the switch or of the link, and where that comes from is not settled. Past `--max-minutes` (default 30) no further step starts, so keep
+the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)
 
@@ -1215,7 +1284,7 @@ heal and hand control back on danger. The brief only listed a routine beside tho
   - *Busy.* A cast or use (by hand, or the routine's kit or drink) waits up to 10 s for the one already under way, until
     the server's UseDone (`BUSY_WAIT_MS`), and says so. A hand Heal Other had gone out at the old 4 s cap, 0.4 s before
     the routine's own Heal Other ended ("You're too busy!").
-  - *Namesakes out of view.* `walk_to` / `use` by a name that several remembered places in this dungeon share take the
+  - *Namesakes out of view.* `walk_to` / `use` by a name that several objects in view in this dungeon share take the
     one a walk reaches, nearest by the doorway route, and the walk's answer says which it took. Before, "Surface" took the
     484 m one across a one-way drop.
   - *Corpses out of sight.* `walk_to` and `loot` by a corpse's id go to where it lies. A corpse doesn't move. Loot opens
@@ -1276,7 +1345,7 @@ heal and hand control back on danger. The brief only listed a routine beside tho
 - **Live 2026-10-18 16:27–17:04Z (Aerbax Laboratory, then the Qalaba'r portal ring), fixed 2026-10-18**
   (`tests/verify-stream-live-2026-10-18-1700.ts`):
   - *walk_to a portal that was out of view at the start.* Bulwark's `walk_to "Qalabar Oasis Settlement"` set off 429 m
-    away (the portal a remembered place) and stood 3+ minutes 34 m short in the ring: the walk's arrival reach was fixed
+    away (the portal not yet in view) and stood 3+ minutes 34 m short in the ring: the walk's arrival reach was fixed
     at the start (the default 2 m, no reach, no portal stand-off), while the planner's disk round the goal portal itself,
     once in view, was its 1.92 m reach + 0.8 = 2.72 m, so no point within 2 m of its middle was outside it and every
     search failed. The probe trace showed it: the straight line stopped 2.75 m from the middle (the disk's rim) and went
@@ -1718,8 +1787,7 @@ here, not having to hardcode behavior").
 - **Windows.** A panel gmPanelUI hands back when the one over it closes (a book over the Character panel, closed or
   dropped by its range check after a portal) is listed as `Character (back when the Book over it closed)`.
 - **Waits, places, walks.** `types=chat,tell` wakes on every chat line (tell only narrows a wait without chat);
-  observe's radius and filter apply to remembered places, and without a radius only this region's (1 km) are
-  listed; `ac_walk_to "10m north"` / `"5m ahead"` walks an offset; `ac_use` gives up its walk after 45 s (inside the
+  observe applies its radius and filter; `ac_walk_to "10m north"` / `"5m ahead"` walks an offset; `ac_use` gives up its walk after 45 s (inside the
   tool's time), stops it, and names an open dialog; stopped within 6 m of the object on its floor, it uses it from
   there (the server walks the last metres), and a use that ran past 18 s ends with its own `task-done` (`use: …`), its
   walk's end staying quiet (Bulwark's portal use, 2026-10-17 10:13Z: the only word was "interrupted (ac_use stopped
@@ -1953,8 +2021,7 @@ here, not having to hardcode behavior").
   `ServerObject.serverPlaceAt`) is in view whatever the PVS says; `stay_with` walks on through a fellow beside you
   dropping from view for up to 10 s; `map` and `fellows:` read the same list. The fellows line says `up/down N m`.
   Names: a corpse "Corpse of X" ranks under anything else unless "corpse" is asked for (a cast at "Claude Bulwark" took
-  his corpse; with only the corpse here the answer says he isn't in view), remembered places in your landblock come before
-  ones elsewhere ("Surface" took Dungeon Fern's exit), and a creature or place whose name the query has words beyond is
+  his corpse; with only the corpse here the answer says he isn't in view), and a creature or place whose name the query has words beyond is
   no match ("Holtburg Dungeon Directions", a sign, took the "Holtburg Dungeon" portal; an item named with its material
   still matches). The cast's no-line-of-fire refusal and the archer's clear-line test name the blocker. A cast's reply
   leads with its outcome (fizzle, resist, damage) on the line after the head, before the incantation (a fizzle printed
@@ -2051,7 +2118,7 @@ provide.**
   off by default (CLAUDE.md "Always Match Retail's Defaults").
 - **Its work runs only while an agent runs** (AGENT.idle-no-agent-work, Jake 2026-11-04). The API object exists
   for every automation player (the Decal plugins are built on it), but its watchers (creature sampler and
-  background level looks, door / buff / fellow watchers, object diff, remembered places, chat parsers, the
+  background level looks, door / buff / fellow watchers, object diff, chat parsers, the
   `[AC:Chat]` console line) run only while `AgentApi.agentRunning()`: the `?agent` API exposed, Claude on for
   the tab, or the API's own work under way (a task, a wait, an attack order, held keys, a routine loaded).
   Idle, its tick is the routine engine's stand-by upkeep and the death event UtilityBelt reads. When an agent
@@ -2063,7 +2130,16 @@ provide.**
 
 ## Walking: `ac_walk_to` and `ac_map`
 
-Targets: an object, a remembered place, map coordinates (with or without the comma, any spacing: "42.6N, 33.6E",
+**No memory of places (2026-12-22).** The API keeps no list of NPCs, vendors, portals or lifestones it has seen: it
+was saved by object number, the server gives a number out again, and a carried portal gem walked 9.4 km to the old
+place of its number. `walk_to` / `use` find what is in view, what you carry, and the portal your last trip went by
+("you are through"; `walk_to` says so only when that portal is out of view or in another space, and walks to it
+when you can see it); for anywhere else give coordinates or a cell. A walk under way to an NPC, vendor, portal or
+lifestone that goes out of view still goes where it last saw it. A thing you carry or wear is never walked to: `walk_to` its number says you carry it. A list
+saved by an older build (`acAgent.places.<character>`) is deleted at the first tick. Older entries below that speak of
+a place out of view describe the client as it was then.
+
+Targets: an object in view, map coordinates (with or without the comma, any spacing: "42.6N, 33.6E",
 "42.6N 33.6E", "42.6N33.6E"; one reader for walk_to, the routine documents and the stream tools, `@ac/shared
 mapCoordsText`; half a pair such as "42.6N" is refused, never searched as a name), an offset ("10m NNW"), or a room by its cell id
 (`target=0x01850148`: the floor under the cell's middle; an id the landblock hasn't says which ids it has). From
@@ -2337,8 +2413,6 @@ identify themselves.
   6–10 death that drops only pyreals leaves an empty corpse that rots in about 10 s (Corpse.EmptyDecayTime). The
   agent forgets the line's spot once it has stood within 60 m of it for 5 s with no "Corpse of <you>" there
   (`AgentApi.CORPSE_SIGHT_M` / `CORPSE_ABSENT_GRACE_MS`), so `my-corpse-within` stops sending you back to nothing.
-  The same shape for remembered places: one the server deletes while it is in view (a summoned Gateway rotting)
-  is forgotten; one released out of range, or dropped by a teleport, is kept.
 - **Follow and walk_to plan alike; a stay_with partner off your way is gone back to; a foe of a moment ago stays a
   target (Mountain Keep, 2026-10-17).** A follow plans the way to the leader with walk_to's own planner (planRoute's
   doorway route, bridges, drops and leaps, then the legs), and plans again when the leader goes into another room or
@@ -2379,9 +2453,9 @@ identify themselves.
   - `ac_use` refuses at once what the server marks unusable (ItemUseable No; the Pumpkin Buffer, wcid 32205): retail's
     client sends no Use for it. A use's reply never includes another player's words (channels, a fellow's say or tell).
   - Names: "lifestone" matches "Life Stone" (two words run together), and a town in the name narrows the match to that
-    town's places, in view or remembered ("Holtburg lifestone"; the town notes are `agent/towns.ts`).
-  - A walk to a portal remembered out of view that goes through it is its own portal (the name comes from the object
-    once seen, or the remembered place), not "a fault to report".
+    town's places that are in view ("Holtburg lifestone"; the town notes are `agent/towns.ts`).
+  - A walk that goes through the portal it was sent to is its own portal (the name is kept from the start of the
+    walk), not "a fault to report".
   - A far walk whose stretch leads into a building's rooms plans the doorways out; a stuck answer names only doors
     found locked in this landblock.
   - A stall where the probe walks on and no creature is beside sidesteps off the wall first (to the side with more

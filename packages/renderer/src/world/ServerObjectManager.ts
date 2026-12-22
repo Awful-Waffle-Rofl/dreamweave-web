@@ -37,6 +37,8 @@ import { parseMovementData, PhysicsTimestamp } from '@ac/network';
 import { CreatureCorrectionLog } from './CreatureCorrectionLog.js';
 import { DW_DIAG_BUILD } from '../dreamweave/diagBuild.js';
 import { physicsActive } from '../dreamweave/perf/activityGate.js';
+import { missileReachBound } from '../dreamweave/perf/missileReach.js';
+import { MissileTargets } from '../dreamweave/perf/missileTargets.js';
 import { animLodDistance, animLodDisplaced, animLodEngaged, animLodMoving, newMoveAnchor, type MoveAnchor, type EngagedSignals, animLodFrozen, animLodStats, ANIM_LOD_ENGAGED_HOLD_S } from '../dreamweave/perf/animLod.js';
 import { objectFloodCell } from '../dreamweave/perf/dungeonCellFlood.js';
 import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
@@ -986,6 +988,10 @@ export class ServerObjectManager {
   /** Register an externally-created AnimatedEntity (e.g. the player character). */
   registerAnimatedEntity(guid: number, animated: AnimatedEntity, isLocalPlayer = false): void {
     this.animatedObjects.set(guid, animated);
+    // BUG.relog-drops-server-actions: a new sequence is a new object, and its CMotionInterp starts at server_action_stamp 0.
+    // Our own guid is never in `objects`, so clear() leaves its stamp, and ACE counts from the start again at every login:
+    // after a relog in this page the kept stamp dropped every recall and windup until the new count passed it.
+    this.serverActionStamps.delete(guid);
     // The own character poses every frame; anyone else's entity is handed to the 30 Hz path (AnimatedEntity.update).
     animated.everyFrame = isLocalPlayer || this.isOwnCharacterOrBelongsToIt({ guid, wielderId: this.objects.get(guid)?.wielderId ?? 0 });
     if (isLocalPlayer) {
@@ -4294,6 +4300,8 @@ export class ServerObjectManager {
    */
   private updateProjectiles(dt: number): void {
     const toRemove: number[] = [];
+    this.missileTargetsShared = true; // the missiles of this frame share one list of what they can hit (missileTargetsNow)
+    this.missileTargetsFresh = false;
     for (const [guid, body] of this.projectiles) {
       const obj = this.objects.get(guid);
       if (!obj?.record?.geometry) {
@@ -4305,9 +4313,12 @@ export class ServerObjectManager {
       for (const e of events) {
         if (e.playDefaultScript && this.onMissileDefaultScript) {
           try { this.onMissileDefaultScript(obj); } catch { /* an effect never stops the flight */ }
+          this.missileTargetsFresh = false; // the script may have changed any object
         }
       }
     }
+    this.missileTargetsShared = this.missileTargetsFresh = false;
+    this.missileTargets.clear();
     for (const guid of toRemove) this.projectiles.delete(guid);
   }
 
@@ -4335,8 +4346,7 @@ export class ServerObjectManager {
     spheres: Array<{ guid: number; x: number; y: number; z: number; radius: number }>;
     reach: number;
   } | null {
-    let setup;
-    try { setup = this.setupModelRenderer.loadSetupModel(o.setupId); } catch { setup = undefined; }
+    const setup = this.missileSetupOf(o);
     if (!setup) return null;
     const scale = o.record?.objScale || 1;
     // The record's quaternion is THREE's (x, y, z, w) = AC (−x, −z, −y, w).
@@ -4368,6 +4378,43 @@ export class ServerObjectManager {
     return { cylinders, spheres, reach };
   }
 
+  /** The Setup a creature's missile shapes come from; null when it is not loaded. */
+  private missileSetupOf(o: ServerObject): ReturnType<SetupModelRenderer['loadSetupModel']> {
+    try { return this.setupModelRenderer.loadSetupModel(o.setupId) ?? null; } catch { return null; }
+  }
+
+  private readonly missileTargets = new MissileTargets<ServerObject>();
+  /** While {@link updateProjectiles} flies the missiles: they share one list. */
+  private missileTargetsShared = false;
+  private missileTargetsFresh = false;
+
+  /**
+   * DreamWeave: every object a missile might hit, in the objects map's order, with how far it can reach (dreamweave/perf/missileTargets.ts). Built once for all the missiles of a frame:
+   * while they fly nothing else moves or changes, but for the missiles themselves and what a hit's default script does (updateProjectiles drops the list after one). A sweep asked for
+   * outside updateProjectiles gets a new list. A method of its own so a test or bench can hand the sweep every object instead.
+   */
+  private missileTargetsNow(): MissileTargets<ServerObject> {
+    const targets = this.missileTargets;
+    if (this.missileTargetsFresh) return targets;
+    targets.clear();
+    for (const o of this.objects.values()) {
+      if (!o.record?.geometry || classifyMissileObstacle(o.physicsState, 0) === 'ignore') continue;
+      let reach = Infinity; // a tracked missile that counts as solid moves during the frame, and a creature whose Setup is not loaded has no known shapes
+      if (!this.projectiles.has(o.guid)) {
+        if ((o.itemType & ItemType.Creature) && !(o.physicsState & PhysicsState.HasPhysicsBSP)) {
+          const setup = this.missileSetupOf(o);
+          if (setup) reach = missileReachBound(setup, o.record.objScale || 1, o.record.quat);
+        } else {
+          if (o.wielderId || !ServerObjectManager.inWorldForMissiles(o)) continue;
+          reach = ServerObjectManager.MISSILE_OBJECT_REACH;
+        }
+      }
+      targets.add(o, o.worldX, o.worldZ, reach);
+    }
+    this.missileTargetsFresh = this.missileTargetsShared;
+    return targets;
+  }
+
   /**
    * The world + creatures a missile can hit this frame. Creatures are the
    * non-ethereal ones, by their Setup's CylSpheres / Spheres × scale
@@ -4382,7 +4429,10 @@ export class ServerObjectManager {
       const spheres: { guid: number; x: number; y: number; z: number; radius: number }[] = [];
       const kinds = new Map<number, MissileObstacleKind>();
       const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
-      for (const o of this.objects.values()) {
+      const targets = this.missileTargetsNow();
+      for (let i = 0; i < targets.count; i++) {
+        if (targets.outOfReach(i, from.x, from.y, reach)) continue;
+        const o = targets.at(i);
         if (o.guid === guid || !o.record?.geometry) continue;
         const kind = classifyMissileObstacle(o.physicsState, missileState);
         if (kind === 'ignore') continue;

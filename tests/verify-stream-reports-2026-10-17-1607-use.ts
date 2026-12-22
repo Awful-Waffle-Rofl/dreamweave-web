@@ -120,7 +120,8 @@ describe('stream reports 2026-10-17 16:07Z: use, equip, gear spells, map coordin
       host.screenName = 'world';
       run(api, host, 1500);
       expect(api.eventsSince().find((e) => e.text === 'entered portal space')?.guid).toBe(OTHER);
-      const r = await settle(api, host, api.use('Portal to Town Network'), 120_000);
+      // By its number: the client still holds it, and it is not in view from in here.
+      const r = await settle(api, host, api.use(TOWN), 120_000);
       expect(r.message).not.toMatch(/already took you/);
       expect(r.message).toMatch(/^couldn't reach Portal to Town Network: .*that is outside this dungeon.*No walk gets there/);
       // The one stepped into is the one that took you.

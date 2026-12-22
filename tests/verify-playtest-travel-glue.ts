@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
 import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelHostHooks, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
@@ -38,7 +38,7 @@ const GOLDEN: NavRouteMsg = ((): NavRouteMsg => {
 const WALK = GOLDEN.steps[2] as NavStep;
 const msg = (kind: NavRouteMsg['kind'], indicator: number, steps: NavStep[] = [], current = 0, reason = 0): NavRouteMsg => ({ ...GOLDEN, kind, indicator, steps, current, reason });
 
-function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown; hooks?: (h: AgentTravelHostHooks) => void } = {}) {
+function pageRig(o: { notOver?: boolean; lb?: () => number | null; start?: (i: number) => boolean; walk?: HostResult | 'hang'; portal?: 'hang'; pos?: () => { x: number; y: number; z: number; realm: number | null } | null; trace?: boolean; self?: () => unknown; hooks?: (h: AgentTravelHostHooks) => void } = {}) {
   const store = new NavStore();
   const starts: number[] = [];
   const stops: number[] = [];
@@ -51,11 +51,15 @@ function pageRig(o: { lb?: () => number | null; start?: (i: number) => boolean; 
     startNav: (i, from) => { tags.push(`start:${from}`); const sent = o.start ? o.start(i) : true; starts.push(i); feed.onSend?.({ op: 'start', from: from ?? 'unknown', indicator: i, sent }); return sent; },
     stopNav: (from) => { tags.push(`stop:${from}`); stops.push(1); feed.onSend?.({ op: 'stop', from: from ?? 'unknown', indicator: null, sent: true }); },
     onSend: null,
+    takeOver: () => {},
+    // What the trip watch does with a finished walk (the real one is exercised in verify-dreamweave-travel-trip.ts).
+    walkArrived: () => { if (!o.notOver) store.take({ kind: 'cleared', indicator: 0, reason: NavClearReason.Arrived }); },
+    portalRefused: () => false,
   };
   const nav: AgentTravelNav = { store, feed };
   const traced: TravelTraceEvent[] = [];
   const host: TravelHost = {
-    position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 0, realm: null }),
+    position: () => (o.pos ? o.pos() : { x: 0, y: 0, z: 12, realm: null }), // the golden walk's floor
     walk: (a, ctl) => {
       walks.push(`walk@${a.step}`);
       points.push(a.point);
@@ -138,7 +142,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
   });
 
   it('publishes the controller running state: false idle, true while a trip walks, false once it ends', async () => {
-    const t = pageRig();
+    const t = pageRig({ walk: 'hang' });
     expect(t.running()).toBe(false);
     expect(readTripRunning()).toBe(false);
     const p = t.travel();
@@ -198,8 +202,8 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     expect(out.detail).not.toMatch(/cancelled \(cancelled/);
   });
 
-  it('a budget that cut off a trip waiting for the server to confirm a finished walk says so', async () => {
-    const t = pageRig({ walk: { result: 'ok', message: 'arrived' } });
+  it('a budget that cut off a trip whose finished walk did not end the route says so', async () => {
+    const t = pageRig({ walk: { result: 'ok', message: 'arrived' }, notOver: true });
     const p = t.travel(0, { timeoutMs: 5000 });
     await vi.advanceTimersByTimeAsync(0);
     t.store.apply(msg('pending', 0));
@@ -207,7 +211,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
     await vi.advanceTimersByTimeAsync(6000);
     const out = await p;
     expect(out).toMatchObject({ result: 'failed', reason: 'timeout' });
-    expect(out.detail).toContain('waiting (confirm-arrival) after step 1 walk of 1');
+    expect(out.detail).toContain('walk done, the route not yet over');
   });
 
   it('the trip budget is passed to the controller: an action is told it has no more than that left', async () => {
@@ -315,7 +319,7 @@ describe('the travel trace (the trace dep): position samples, nav messages and s
   const SELF = (): unknown => ({ cell: '0x8602021e', pos: { x: 100.123, y: 200.456, z: 3.5 } });
 
   it('a trip that arrives traces its start, a position sample every TRACE_POSITION_MS, each nav message, the Start it sent (tagged travel) and its end', async () => {
-    const t = pageRig({ trace: true, self: SELF });
+    const t = pageRig({ trace: true, self: SELF, walk: 'hang' });
     const p = t.travel();
     await vi.advanceTimersByTimeAsync(0);
     t.store.apply(msg('pending', 0));
@@ -547,10 +551,10 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(calls).toEqual([]);
   });
 
-  it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page; without them the call is unchanged', async () => {
+  it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page, and says the target is the runner\'s own', async () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0x01e2]));
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2] }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2], testTarget: true }], 150_000]);
   });
 
   it('goal ("0xCELL,x,y,z") becomes the page\'s goal; a malformed one is an error and no call; absent, the call is the old shape', async () => {
@@ -570,7 +574,7 @@ describe('the ac_travel tool and the AgentPort over it', () => {
   it('the port: travel(timeoutMs, arriveIn, goal) carries the goal to the page', async () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0xdf61], { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 }));
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0xdf61], goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 } }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0xdf61], goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 }, testTarget: true }], 150_000]);
   });
 
   it('clamps timeout_s to MAX_TRAVEL_S (the ceiling); the reply says it was cut', async () => {
@@ -627,7 +631,7 @@ describe('the ac_travel tool and the AgentPort over it', () => {
   it('the port: travel reads the outcome text into ok / reason / elapsedMs; a failure keeps the reason; an unknown method is not ok with no reason', async () => {
     const port = makeAgentPort('p');
     expect(await TOOL_CALLER.run(caller, () => port.travel(120_000))).toEqual({ ok: true, text: 'travel arrived after 9.1 s (4 steps)', reason: null, elapsedMs: 9100 });
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000 }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, testTarget: true }], 150_000]);
     answer = { result: 'failed', reason: 'otherrealm', stepsDone: 0, elapsedMs: 300, detail: 'x' };
     expect(await TOOL_CALLER.run(caller, () => port.travel(60_000))).toMatchObject({ ok: false, reason: 'otherrealm', elapsedMs: 300 });
     answer = { ok: false, message: 'unknown agent method: travel' };
