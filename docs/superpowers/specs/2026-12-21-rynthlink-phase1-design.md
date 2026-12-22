@@ -172,7 +172,7 @@ One rule for every type, checked in order:
 | Nothing was sent | busy if the client is busy, else refused |
 | The send threw, or the connection is down | failed |
 
-The list has 31 types: the 22 in the RynthLink spec, plus 9 that RynthHost's code sends and the spec does not list.
+The list has 32 types: the 22 in the RynthLink spec, plus 10 that RynthHost's code sends and the spec does not list.
 
 | Type | Runs through | Note |
 |---|---|---|
@@ -185,6 +185,7 @@ The list has 31 types: the 22 in the RynthLink spec, plus 9 that RynthHost's cod
 | `0x0048`, `0x004A` cast | `host.cast` | Refused outside magic mode |
 | `0x0053` combat mode | `host.setCombatMode` | Already in that mode: accepted |
 | `0x005D` tell, `0x01DF`, `0x01E1` emotes | `sendGameAction` | |
+| `0x0063` teleport to lifestone (unlisted) | `sendGameAction` | No payload |
 | `0x00C8` identify | `host.appraise(guid, quiet)` | Never opens the Examine window, unless the player asked for the same item |
 | `0x00CD` give | `host.give` | |
 | `0x0195` stop viewing | the client's own container close when it is the open one, else raw | Needs exposing |
@@ -217,6 +218,14 @@ switches windows, so the wanted keys are applied again on the next frame.
 - When both hold the same key, releasing Rynth's must not release the player's, and the reverse.
 - Everything is released, and nothing re-applied, on link loss, game disconnect, teleport, death, logout and
   inside a Thread.
+- Released includes combat. When Rynth was the last to attack, a release drops what the attack controller has not
+  sent, cancels a swing waiting on a stance change and sends CancelAttack, inside `asRynth`. It does this once per
+  attack. An attack the player has made by hand since is left alone, and so is an attack key the player holds, which
+  Rynth's own cancel leaves held too.
+- A selection made for Rynth (SELECT, and the swing's and the cast's while linked) leaves an armed "use item on..."
+  waiting for the player's own pick.
+- The server keeps one health target per player. After Rynth asks for another creature's health, the client asks for
+  its selection's again, if it had asked for it.
 
 ### Threads
 

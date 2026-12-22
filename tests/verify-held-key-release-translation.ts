@@ -153,4 +153,19 @@ describe('isCodeHeldElsewhere reports the physical keys holding a code', () => {
     el.dispatchEvent(key('keyup', 'ArrowUp'));
     expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
   });
+
+  it('true while a mouse button bound to the movement is down, false after it comes up', () => {
+    const cc = new CameraController();
+    // A world press: the target is the canvas.
+    const el = Object.assign(new EventTarget(), { tagName: 'CANVAS' });
+    cc.bind(el as unknown as HTMLElement);
+    cc.keyTranslator = (code) => (code.startsWith('Mouse') ? 'KeyW' : code);
+    const mouse = (type: 'mousedown' | 'mouseup'): Event => Object.assign(new Event(type), { button: 3 });
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+    el.dispatchEvent(mouse('mousedown'));
+    expect(cc.isMovingForward).toBe(true);
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(mouse('mouseup'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+  });
 });

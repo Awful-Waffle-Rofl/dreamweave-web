@@ -161,6 +161,7 @@ const TABLE: Row[] = [
   placed(0x0055, 'split stack', ARROWS, bytes(u32(ARROWS), u32(ME), i32(2), i32(10)), { kind: 'split', containerId: ME, placement: 2, amount: 10 }),
   raw(0x005d, 'tell', bytes(str('hi there'), str('Friend'))),
   raw(0x005f, 'buy', bytes(u32(VENDOR), u32(1), i32(5), u32(WARE))),
+  raw(0x0063, 'teleport to lifestone', NONE),
   raw(0x0060, 'sell', bytes(u32(VENDOR), u32(1), i32(1), u32(SWORD))),
   { type: 0x00c8, what: 'identify', payload: u32(RAT), calls: [['appraise', RAT, true]] },
   { type: 0x00cd, what: 'give', payload: bytes(u32(FRIEND), u32(ARROWS), i32(7)), calls: [['give', FRIEND, ARROWS, 7]] },
@@ -189,8 +190,8 @@ beforeEach(() => {
 });
 
 describe('the action table', () => {
-  it('holds 31 types', () => {
-    expect(new Set(TABLE.map((r) => r.type)).size).toBe(31);
+  it('holds 32 types', () => {
+    expect(new Set(TABLE.map((r) => r.type)).size).toBe(32);
   });
 
   for (const row of TABLE) {
@@ -522,7 +523,7 @@ describe('attack through the real host attack and attack request controller', ()
     rig.host.attackPending = () => hostAttack.pending();
     // What main.ts is to pass: a manual power bar build, which attackChainPending does not cover.
     rig.deps.attackCharging = () => controller.buildInProgress && !controller.currentBuildIsAutomatic;
-    rig.deps.stopSwing = () => controller.reset();
+    rig.deps.stopSwing = () => { controller.dropUnsent(); hostAttack.cancel(); };
   });
 
   const attacks = (): number => rig.wire.filter((s) => s.type === 0x0008).length;
