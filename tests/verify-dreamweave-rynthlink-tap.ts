@@ -171,7 +171,7 @@ describe('the copy of server messages', () => {
 });
 
 describe("the player's own actions", () => {
-  it('reports a game action, type and payload, after it was sent', () => {
+  it('reports a game action after it was sent', () => {
     const hub = createRynthHub();
     const r = recorder();
     hub.tap.attach(r.sink);
@@ -184,7 +184,7 @@ describe("the player's own actions", () => {
     framed.set(action(0x0036, 1, 2, 3, 4), 5); // a view into a bigger buffer
     conn.sendMessage(framed.subarray(5, 5 + 16), 9 as GameMessageGroup);
     expect(order).toEqual(['wire 16 9', 'own 54']);
-    expect(r.calls).toEqual([['own', 0x36, [1, 2, 3, 4]]]);
+    expect(r.calls).toEqual([['own', 0x36, []]]);
   });
 
   it('leaves out movement, ping and login complete', () => {
@@ -194,11 +194,14 @@ describe("the player's own actions", () => {
     expect(wire).toHaveLength(9);
   });
 
-  it('reports chat, tells and emotes by type only', () => {
-    const { conn, calls } = rig();
-    const types = [0x0015, 0x0032, 0x005d, 0x0147, 0x01df, 0x01e1];
-    for (const type of types) conn.sendMessage(action(type, 65, 66, 67, 68));
+  it('reports the type only, never the contents, whatever the action', () => {
+    const { conn, calls, wire } = rig();
+    const written = [...'secret'].map((c) => c.charCodeAt(0));
+    // use, talk, direct talk, tell, channel chat, emote, soul emote, inscription, book page, AFK message, message of the day
+    const types = [0x0036, 0x0015, 0x0032, 0x005d, 0x0147, 0x01df, 0x01e1, 0x00bf, 0x00ab, 0x0010, 0x0254];
+    for (const type of types) conn.sendMessage(action(type, ...written));
     expect(calls).toEqual(types.map((type) => ['own', type, []]));
+    expect(wire.map((b) => [...b.subarray(12)])).toEqual(types.map(() => written)); // the server still gets all of it
   });
 
   it('reports nothing for a message that is not a whole game action', () => {
@@ -232,7 +235,7 @@ describe("the player's own actions", () => {
     expect(calls).toEqual([]);
     expect(wire).toHaveLength(3);
     conn.sendMessage(action(0x0036, 3));
-    expect(calls).toEqual([['own', 0x36, [3]]]);
+    expect(calls).toEqual([['own', 0x36, []]]);
   });
 
   it('asRynth nests, and a throw inside leaves it as it was', () => {
@@ -249,7 +252,7 @@ describe("the player's own actions", () => {
     expect(calls).toEqual([]);
     expect(() => hub.tap.asRynth(() => { throw new Error('boom'); })).toThrow('boom');
     conn.sendMessage(action(0x0036, 1));
-    expect(calls).toEqual([['own', 0x36, [1]]]);
+    expect(calls).toEqual([['own', 0x36, []]]);
   });
 
   it('asRynth works with no sink attached', () => {
@@ -289,7 +292,7 @@ describe('the switch', () => {
     expect(tapConnection(conn, true)).toBe(conn);
     arrive(conn, chatLine('hello', ChatMessageType.System));
     conn.sendMessage(action(0x0036, 1));
-    expect(r.calls.filter((c) => c[0] !== 'ended')).toEqual([['message', [...chatLine('hello', ChatMessageType.System)]], ['own', 0x36, [1]]]);
+    expect(r.calls.filter((c) => c[0] !== 'ended')).toEqual([['message', [...chatLine('hello', ChatMessageType.System)]], ['own', 0x36, []]]);
     rynthTap.detach();
     const before = r.calls.length;
     conn.sendMessage(action(0x0036, 1));
@@ -328,7 +331,7 @@ describe('through the front door', () => {
     door.sendMessage(action(0x0036, 2));
     door.door().sendMessage(action(0x0036, 3)); // dropped by the door: never sent, never reported
 
-    expect(r.calls).toEqual([['message', [...list]], ['own', 0xc8, [1]], ['own', 0x36, [2]]]);
+    expect(r.calls).toEqual([['message', [...list]], ['own', 0xc8, []], ['own', 0x36, []]]);
     expect(wire).toHaveLength(2);
   });
 });
@@ -351,7 +354,7 @@ describe('two connections in a page', () => {
     raise(first, { type: 'disconnected', everOpened: true });
     first.sendMessage(action(0x0036, 1));
     second.sendMessage(action(0x0036, 2));
-    expect(calls).toEqual([['message', [...hello]], ['ended'], ['message', [...bye]], ['own', 0x36, [2]]]);
+    expect(calls).toEqual([['message', [...hello]], ['ended'], ['message', [...bye]], ['own', 0x36, []]]);
   });
 
   it('no extra sessionEnded when the older one had already ended', () => {
@@ -415,7 +418,7 @@ describe("the door's own connection", () => {
   }
 
   it('is tapped where it is made', async () => {
-    expect(await signInAndSend(true)).toEqual([['own', 0x36, [1]]]);
+    expect(await signInAndSend(true)).toEqual([['own', 0x36, []]]);
   }, 30000);
 
   it('is left alone in a player build', async () => {

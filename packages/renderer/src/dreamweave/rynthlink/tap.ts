@@ -4,7 +4,7 @@
  * connection changes").
  *
  * `tapConnection` is called where a connection is made, before any other listener. It hands a TapSink every server message as the
- * bytes the server sent, the server's clock, the end of each session, and the game actions the player sends. Rynth's own actions
+ * bytes the server sent, the server's clock, the end of each session, and the type of each game action the player sends, never its contents. Rynth's own actions
  * are sent inside `asRynth`, which keeps them out of that report.
  *
  * A hub, not one tap per connection: the front door can make a second connection in a page's life (a second sign-in) and hands
@@ -19,13 +19,11 @@ import type { RynthTap, TapSink } from './contracts.js';
 
 /** Never reported as the player's: movement (jump, move state, do and stop movement, autonomy, position), login complete and ping. */
 const UNREPORTED_ACTIONS: ReadonlySet<number> = new Set([0xf61b, 0xf61c, 0xf61e, 0xf661, 0xf752, 0xf753, 0xf7c9, 0x00a1, 0x01e9]);
-/** Talk, direct talk, tell, channel chat, emote, soul emote: the type is reported, never what the player wrote. */
-const TEXTLESS_ACTIONS: ReadonlySet<number> = new Set([0x0015, 0x0032, 0x005d, 0x0147, 0x01df, 0x01e1]);
 /** `@weblogin` answers with a single-use website sign-in code on a line that starts so (webpages/launchCode.ts). ASCII. */
 const WEB_PREFIX = '[WEB] ';
 /** Connection events that end the session; as the quest status feed. */
 const SESSION_END_EVENTS: ReadonlySet<string> = new Set(['disconnected']);
-/** u32 0xF7B1, u32 sequence, u32 action type, then the action's own body. */
+/** u32 0xF7B1, u32 sequence, u32 action type, then the action's own body, which is never read. */
 const ACTION_HEADER_BYTES = 12;
 
 export interface RynthHubDeps {
@@ -117,8 +115,9 @@ export function createRynthHub(deps: RynthHubDeps = {}): RynthHub {
     const type = view.getUint32(8, true);
     if (rynthSent) { rynthSent.push(type); return; }
     if (connection < current || !sink || UNREPORTED_ACTIONS.has(type)) return;
-    const payload = TEXTLESS_ACTIONS.has(type) ? new Uint8Array(0) : new Uint8Array(bytes.subarray(ACTION_HEADER_BYTES));
-    toSink('ownAction', (s) => s.ownAction(type, payload));
+    // The payload is always empty: Rynth reads only the type, and so nothing the player writes can leave the page, whatever
+    // action carries it (chat, a tell, an inscription, a book page).
+    toSink('ownAction', (s) => s.ownAction(type, new Uint8Array(0)));
   };
 
   return {
