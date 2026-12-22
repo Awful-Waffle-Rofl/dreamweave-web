@@ -49,7 +49,7 @@ import { CharacterError } from '@ac/shared';
 import { diagnosticsOn } from '../diagnostics.js';
 import { createNetConnection } from '../../network/NetWorkerClient.js';
 import { connectionLostText } from '../../ui/ConnectionNotices.js';
-import { tapConnection } from '../rynthlink/tap.js';
+import { rynthConnection } from '../rynthlink/runtime.js';
 import {
   createOn, signInOn, summariesOn,
   type CharacterSlot, type CreateOutcome, type FailureReason, type HeadlessConnection, type HeadlessCreateOptions, type HeadlessListOptions, type ListOutcome, type SignedIn,
@@ -126,8 +126,8 @@ export interface DoorSessionOptions {
  * passes for the engine: diagnosticsOn() (off in the DreamWeave edition unless ?diag=1).
  */
 function defaultMakeConnection(url: string): NetConnection {
-  // RynthLink (../rynthlink/tap.ts): tapped here, inside DoorConnection, before any other listener; itself when the switch is off.
-  return tapConnection(createNetConnection(url, {
+  // RynthLink (../rynthlink/runtime.ts): tapped here, inside DoorConnection, before any other listener; itself when the switch is off.
+  return rynthConnection(createNetConnection(url, {
     search: typeof window !== 'undefined' ? window.location.search : '',
     loginProfile: EOR_LOGIN_PROFILE,
     eventDiag: diagnosticsOn(),

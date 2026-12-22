@@ -572,7 +572,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
-import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
+import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, PLAIN_SENDER, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
@@ -15526,7 +15526,7 @@ export class GameUI {
   /** Show a line (retail's AddTextToScroll routing); `sniff` hands it to onChatLine. */
   private showSystemLine(text: string, color: string, type: number, targetWindowId: number, sniff: boolean, sender: ChatSender | null = null): void {
     if (!this.chatMessages) return;
-    const rowLinks = this.chatRowLinks(text);
+    const rowLinks = sender === PLAIN_SENDER ? null : this.chatRowLinks(text); // DreamWeave: untrusted text stays unlinked
     if (targetWindowId !== 0 && targetWindowId !== MAIN_CHAT_WINDOW_ID) {
       const inst = this.floatyChatInstances.find((i) => i.def.windowId === targetWindowId);
       if (inst) {
@@ -40373,6 +40373,8 @@ export class GameUI {
   /* ================================================================ */
 
   private confirmationDialog: HTMLDivElement | null = null;
+  /** DreamWeave, RynthLink: the confirmation now on screen, so an outside answer closes that one and no other. */
+  get confirmationPlate(): HTMLElement | null { return this.confirmationDialog; }
   private confirmationDialogHandle: LayoutHandle | null = null;
   /** gmCharacterManagementUI::m_deleteCharacterDialogContext != 0. */
   private deleteCharacterDialogOpen = false;

@@ -144,7 +144,7 @@ describe('check-built-assets: the page agent API in a DreamWeave bundle (fixture
     for (const [name, text] of Object.entries(js)) writeFileSync(join(assets, name), text);
   };
   const CLEAN = 'const a=1;console.warn("x");';
-  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");s.dwDialogPolicy=f;console.log("[dwAgentAutoplay] x");document.documentElement.dataset.dwAgentRoute="on";';
+  const AGENT = 'window.__acAgent=s;document.documentElement.dataset.dwAgentApi="exposed";new URLSearchParams(location.search).get("norender");console.log("[dwAgentTravel] x");s.dwDialogPolicy=f;console.log("[dwAgentAutoplay] x");document.documentElement.dataset.dwAgentRoute="on";globalThis.__acRynth=c;';
 
   it('passes a player bundle: stamped off and no marker', () => {
     bundle(page('dreamweave', 'off'), { 'index-AbCd1234.js': CLEAN });

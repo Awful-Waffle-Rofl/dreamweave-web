@@ -465,11 +465,12 @@ describe("the door's own connection", () => {
     const tap = await import('../packages/renderer/src/dreamweave/rynthlink/tap.ts');
     const { DoorSession } = await import('../packages/renderer/src/dreamweave/frontdoor/doorSession.ts');
     const r = recorder();
-    tap.rynthTap.attach(r.sink);
     const session = new DoorSession({ win: null });
     const typed = 'x'.repeat(8); // any text: the socket never opens
     const result = session.signIn({ url: 'ws://fake', username: 'aerin', password: typed });
     await vi.waitFor(() => expect(session.connection).toBeTruthy());
+    // After the connection is made: the page's RynthLink runtime (runtime.ts) takes the sink there, and this one replaces it.
+    tap.rynthTap.attach(r.sink);
     session.connection!.door().sendMessage(action(0x0036, 1));
     session.signOut();
     await result;

@@ -67,6 +67,8 @@ export interface AutoPlayDeps {
   engageRangeM(): number;
   /** One System chat line, already prefixed (copy.ts). */
   say(line: string): void;
+  /** Why auto-play may not be turned on now (RynthLink: Rynth is connected), said as given; null or unset: it may. */
+  blocked?(): string | null;
   /** The largest engage range the loadout can produce (engage.ts loadoutEngageMaxM); unset: melee's. */
   maxEngageM?(input: LoadoutInput, loadout: Loadout): number;
   /**
@@ -388,8 +390,10 @@ export class AutoPlayController {
     await this.launch(gen, plan);
   }
 
-  /** The Thread zone lets a toggle turn on; otherwise its one refusal line. */
+  /** Nothing blocks and the Thread zone lets a toggle turn on; otherwise its one refusal line. */
   private zoneAllows(): boolean {
+    const blocked = this.deps.blocked?.();
+    if (blocked) { this.deps.say(blocked); return false; }
     const zone = this.deps.threadState();
     if (zone === 'outside') return true;
     this.deps.say(zone === 'inside' ? AUTO_COPY.thread : AUTO_COPY.zoneUnknown);
