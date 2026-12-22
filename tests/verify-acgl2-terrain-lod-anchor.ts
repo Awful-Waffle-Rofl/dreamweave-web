@@ -122,11 +122,11 @@ describe('terrain LOD rings: a yaw sweep at a fixed character position', () => {
   it('the plan centre is the anchor block, not the camera block (viewerBlock), and the camera block when the frame carries no anchor', () => {
     const s = scene();
     const anchor = anchorAt(CHAR[0], CHAR[1]);
-    const f = frameAt(CHAR, 90, 10, anchor); // camera 10 m east of the character: block BX0 + 1
+    const f = frameAt(CHAR, 270, 10, anchor); // camera 10 m east of the character: block BX0 + 1
     expect(Math.floor(f.cameraPos[0] / B)).toBe(BX0 + 1);
     s.r.w.cull(f);
     expect(s.r.w.viewerBlock).toEqual({ x: BX0, y: BY0 });
-    const g = frameAt(CHAR, 90, 10, null);
+    const g = frameAt(CHAR, 270, 10, null);
     s.r.w.cull(g);
     expect(s.r.w.viewerBlock).toEqual({ x: BX0 + 1, y: BY0 });
   });
@@ -183,18 +183,18 @@ describe('terrain LOD rings: an anchor flip or a teleport re-plans from scratch'
   it('Map View (anchor absent) follows the camera, and the anchor coming back re-plans onto the character even when the camera sits in the same block', () => {
     const s = scene();
     const anchor = anchorAt(CHAR[0], CHAR[1]);
-    settle(s, frameAt(CHAR, 90, 10, anchor)); // camera in block BX0 + 1
+    settle(s, frameAt(CHAR, 270, 10, anchor)); // camera in block BX0 + 1
     expect(s.r.w.viewerBlock.x).toBe(BX0);
     anchor.suspended = true; // Map View
-    settle(s, frameAt(CHAR, 90, 10, anchor));
+    settle(s, frameAt(CHAR, 270, 10, anchor));
     expect(s.r.w.viewerBlock.x).toBe(BX0 + 1);
     // a camera that sits in the anchor's own block: the flip alone is a plan (counted), and the ring stays where it is
     const plans = countPlans(s);
-    settle(s, frameAt(CHAR, 270, 10, anchor)); // suspended, camera in block BX0: re-plan (block change)
-    settle(s, frameAt(CHAR, 270, 10, anchor)); // same again: none
+    settle(s, frameAt(CHAR, 90, 10, anchor)); // suspended, camera in block BX0: re-plan (block change)
+    settle(s, frameAt(CHAR, 90, 10, anchor)); // same again: none
     expect(plans.n()).toBe(1);
     anchor.suspended = false; // Map View closes: same block as the camera's, but the plan is from the anchor again
-    settle(s, frameAt(CHAR, 270, 10, anchor));
+    settle(s, frameAt(CHAR, 90, 10, anchor));
     expect(plans.n(), 'the flip back is a plan').toBe(2);
     expect(keys(s)).toEqual(freshKeys(BX0, BY0));
     plans.restore();
