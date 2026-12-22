@@ -155,19 +155,15 @@ describe('AdaptiveGate: a turn blocks', () => {
     }
   });
 
-  it('the yaw is measured the short way round the 360 degree seam', () => {
+  it('the yaw is measured the short way round the 360 degree seam: a slow pan across it (1 deg/s, the heading wrapping from 359.95 to 0.05) does not read as a turn and delays nothing', () => {
     const g = new AdaptiveGate();
-    obs(g, 0, true, 1, 0, 0, 359);
-    obs(g, 100, true, 1, 0, 0, 0.9); // 1.9 degrees in 0.1 s = 19 deg/s (under the threshold), not 358.1 degrees the long way
-    obs(g, 200, true, 1, 0, 0, 2.8);
-    obs(g, 300, true, 1, 0, 0, 4.7);
-    obs(g, 400, true, 1, 0, 0, 6.6);
+    obs(g, 0, true, 1, 0, 0, 355.05);
     let at = -1;
-    for (let t = 500; t < 8000 && at < 0; t += 100) {
-      obs(g, t, true, 1, 0, 0, 6.6 + (t - 400) * 0.0002); // 0.2 deg/s drift
+    for (let t = 100; t < 8000 && at < 0; t += 100) {
+      obs(g, t, true, 1, 0, 0, (355.05 + t * 0.001) % 360); // crosses the seam at t = 5000, just before the hold completes
       if (g.decide(-1)) at = t;
     }
-    expect(at).toBe(500 + ADAPTIVE_HOLD_MS);
+    expect(at).toBe(100 + ADAPTIVE_HOLD_MS);
   });
 
   it('a NaN yaw (looking straight down) keeps the last reading and does not count as a turn', () => {
