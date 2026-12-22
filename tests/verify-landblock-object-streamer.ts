@@ -1277,3 +1277,189 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe('distance rule P2: the object ring loads and shows as today, and hides only 48 m past its edge', () => {
+  const B = 192;
+  const LINE = 0x40 * B; // the line between blocks 0x3f and 0x40
+  const Z = 0x30 * B + 96;
+  const key = (bx: number, by: number) => (bx << 8) | by;
+  const column = (bx: number, ys: readonly number[] = [0x2f, 0x30, 0x31]) => ys.map((by) => key(bx, by));
+
+  /** main.ts's per-frame object pump: the CHARACTER's block as the centre, the exact position as the viewer. */
+  function walker(opts: { plain?: boolean } = {}) {
+    const h = makeStreamer({ loadRadius: 8, scenery: true });
+    const frame = (x: number, z: number) => {
+      const bx = Math.floor(x / B), by = Math.floor(z / B);
+      h.streamer.pump(bx, by, opts.plain ? undefined : { x, z, dirX: 0, dirZ: -1 });
+    };
+    const isShown = (bx: number, by = 0x30) => h.shown.has(key(bx, by));
+    return { h, frame, isShown };
+  }
+
+  it('walking back and forth across a block line within 47 m shows, hides and builds nothing once settled', () => {
+    const w = walker();
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 10, Z);
+    expect(w.h.streamer.objectRadius).toBe(1);
+    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40].flatMap((bx) => column(bx)).sort());
+    w.frame(LINE + 47, Z); // the first excursion shows the column ahead...
+    w.frame(LINE - 47, Z); // ...and the column behind stays (footprint 239 m away, under the 240 m edge)
+    const events = w.h.shownLog.length, built = w.h.sceneryCalls.length;
+    for (let i = 0; i < 400; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
+    expect(w.h.shownLog.length).toBe(events);
+    expect(w.h.sceneryCalls.length).toBe(built);
+    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40, 0x41].flatMap((bx) => column(bx)).sort());
+  });
+
+  it('the block 2 ahead is shown as soon as the character is 1 m past the line (a lead of at least 192 m, as without the band) and not before', () => {
+    const w = walker();
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 1, Z);
+    expect(w.isShown(0x41)).toBe(false);
+    w.frame(LINE + 1, Z);
+    expect(column(0x41).every((k) => w.h.shown.has(k))).toBe(true);
+  });
+
+  it('walking back over the line, the block left behind stays shown until 48 m and hides at 49 m', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    expect(w.isShown(0x41)).toBe(true);
+    expect(w.isShown(0x3e)).toBe(false);
+    w.frame(LINE - 1, Z); // back in block 0x3f: the plain ring would hide 0x41 now and show 0x3e
+    expect(column(0x3e).every((k) => w.h.shown.has(k))).toBe(true);
+    expect(w.isShown(0x41)).toBe(true);
+    w.frame(LINE - 48, Z); // 0x41's footprint is exactly 240 m away: not past the edge
+    expect(w.isShown(0x41)).toBe(true);
+    w.frame(LINE - 49, Z);
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    expect(column(0x40).every((k) => w.h.shown.has(k))).toBe(true);
+  });
+
+  it('a block is shown whenever the plain ring (no viewer) shows it, over a walk forward, back and across a corner', () => {
+    const banded = walker(), plain = walker({ plain: true });
+    const cz = 0x31 * B;
+    const path: Array<[number, number]> = [];
+    for (let x = LINE - 150; x <= LINE + 150; x += 7) path.push([x, Z]);
+    for (let x = LINE + 150; x >= LINE - 150; x -= 7) path.push([x, Z]);
+    for (let i = 0; i <= 120; i++) path.push([LINE - 60 + i, cz - 60 + i]);
+    for (let i = 120; i >= 0; i--) path.push([LINE - 60 + i, cz - 60 + i]);
+    let hiddenByBandOnly = 0;
+    for (const [x, z] of path) {
+      banded.frame(x, z); plain.frame(x, z);
+      for (const k of plain.h.shown) expect(banded.h.shown.has(k), `${x},${z} block ${k.toString(16)}`).toBe(true);
+      hiddenByBandOnly += banded.h.shown.size - plain.h.shown.size;
+    }
+    expect(hiddenByBandOnly).toBeGreaterThan(0); // the band keeps blocks the plain ring dropped: the walk exercises it
+  });
+
+  it('a character exactly on a block line has the block ahead shown on both axes, as the plain ring has it', () => {
+    const cz = 0x31 * B;
+    const banded = walker(), plain = walker({ plain: true });
+    banded.frame(LINE, cz); banded.frame(LINE, cz);
+    plain.frame(LINE, cz); plain.frame(LINE, cz);
+    expect(column(0x41, [0x30, 0x31, 0x32]).every((k) => banded.h.shown.has(k))).toBe(true); // x ahead, exactly 192 m from the character
+    expect(key(0x3f, 0x32)).toSatisfy((k: number) => banded.h.shown.has(k) && plain.h.shown.has(k)); // z ahead
+    for (const k of plain.h.shown) expect(banded.h.shown.has(k), `block ${k.toString(16)}`).toBe(true);
+  });
+
+  it('a corner crossing within 47 m on both axes shows and hides nothing once settled; the diagonal block is shown 1 m past; one axis 49 m out hides the block behind', () => {
+    const w = walker();
+    const cz = 0x31 * B;
+    w.frame(LINE - 1, cz - 1);
+    w.frame(LINE + 47, cz + 47);
+    w.frame(LINE - 47, cz - 47);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 400; i++) { const o = i % 2 === 0 ? 47 : -47; w.frame(LINE + o, cz + o); }
+    expect(w.h.shownLog.length).toBe(events);
+    const v = walker();
+    v.frame(LINE + 1, cz + 1);
+    v.frame(LINE + 1, cz + 1);
+    expect(v.isShown(0x41, 0x32)).toBe(true); // the diagonal block ahead
+    expect(v.isShown(0x3e, 0x30)).toBe(false); // never entered the ring from here
+    v.frame(LINE - 1, cz - 1); // back: the corner block behind (0x3e, 0x30) joins the plain ring, the one ahead stays by the band
+    expect(v.isShown(0x3e, 0x2f)).toBe(true);
+    expect(v.isShown(0x41, 0x32)).toBe(true);
+    v.frame(LINE + 1, cz - 1 - 48); // z 49 m back, x forward: (0x41, 0x32) is 240 m + from z, past on ONE axis only
+    expect(v.isShown(0x41, 0x32)).toBe(false);
+  });
+
+  it('200 frames of walking inside one block, with no block changing its answer, write no visibility at all', () => {
+    const w = walker();
+    w.frame(LINE + 10, Z);
+    w.frame(LINE + 10, Z);
+    const applied = vi.spyOn(w.h.streamer as unknown as { applyVisibility(b: unknown): void }, 'applyVisibility');
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 200; i++) w.frame(LINE + 10 + i * 0.5, Z); // the viewer moves every frame, offset 10 m to 110 m of block 0x40
+    expect(applied).not.toHaveBeenCalled();
+    expect(w.h.shownLog.length).toBe(events);
+    // Positive control: a frame that does flip a block (the band lets go of 0x3f's neighbour behind) does apply its visibility.
+    w.frame(LINE + 10 + 200 * 0.5, Z);
+    w.frame(LINE + 400, Z); // a block change: the ring recentres and blocks change their answer
+    expect(applied).toHaveBeenCalled();
+    applied.mockRestore();
+  });
+
+  it('with the hide band off (Map View, anchor suspended) the ring is the plain one; turning it back on keeps what is shown', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    w.frame(LINE - 1, Z); // the band holds 0x41 (193 m away)
+    expect(w.isShown(0x41)).toBe(true);
+    w.h.streamer.setHideBand(false);
+    w.frame(LINE - 1, Z); // same position: the flag alone re-evaluates
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 10; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z); // plain: a column flips on every crossing
+    expect(w.h.shownLog.length - events).toBeGreaterThanOrEqual(6 * 9);
+    w.h.streamer.setHideBand(true);
+    w.frame(LINE - 47, Z);
+    expect(w.isShown(0x3e)).toBe(true); // in the plain ring
+  });
+
+  it('a draw-distance change (streamAround) keeps a block in the hide band shown; an arrival (forgetViewer, loadAround) starts from the plain ring', () => {
+    const w = walker();
+    w.frame(LINE + 100, Z);
+    w.frame(LINE + 100, Z);
+    w.frame(LINE - 10, Z); // 0x41 is 202 m away: held by the band
+    expect(w.isShown(0x41)).toBe(true);
+    const events = w.h.shownLog.length;
+    w.h.streamer.streamAround(0x3f, 0x30);
+    expect(w.isShown(0x41)).toBe(true);
+    expect(w.h.shownLog.length).toBe(events);
+    w.h.streamer.forgetViewer();
+    w.h.streamer.streamAround(0x3f, 0x30);
+    expect(column(0x41).some((k) => w.h.shown.has(k))).toBe(false);
+    const v = walker();
+    v.frame(LINE + 100, Z);
+    v.frame(LINE + 100, Z);
+    v.frame(LINE - 10, Z);
+    v.h.streamer.loadAround(0x3f, 0x30);
+    expect(column(0x41).some((k) => v.h.shown.has(k))).toBe(false);
+  });
+
+  it('positive control: the plain ring (no viewer) flips a column on every crossing of the same jitter', () => {
+    const w = walker({ plain: true });
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 10, Z);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 20; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
+    expect(w.h.shownLog.length - events).toBeGreaterThanOrEqual(6 * 19);
+  });
+
+  it('a teleport shows the destination ring once and hides the old one, then is quiet', () => {
+    const w = walker();
+    w.frame(0x40 * B + 96, Z);
+    w.frame(0x40 * B + 96, Z);
+    const events = w.h.shownLog.length;
+    w.frame(0x60 * B + 96, Z); // 32 blocks east
+    w.frame(0x60 * B + 96, Z);
+    const stepEvents = w.h.shownLog.slice(events);
+    expect(stepEvents.filter((e) => e.endsWith(' false'))).toHaveLength(9);
+    expect(stepEvents.filter((e) => e.endsWith(' true'))).toHaveLength(9);
+    expect([...w.h.shown].every((k) => k >> 8 >= 0x5f && k >> 8 <= 0x61)).toBe(true);
+    const after = w.h.shownLog.length;
+    for (let i = 0; i < 100; i++) w.frame(0x60 * B + 96 + (i % 2 === 0 ? 40 : -40), Z);
+    expect(w.h.shownLog.length).toBe(after);
+  });
+});

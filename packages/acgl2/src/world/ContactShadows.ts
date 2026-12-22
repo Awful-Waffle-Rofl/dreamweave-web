@@ -67,10 +67,11 @@ export class ContactShadowPass {
   get stats(): ContactShadowStats { return { listed: this.listed, drawn: this.n, draws: this.draws }; }
 
   /**
-   * Copy the frame's list in, camera-relative, with the distance fade applied. `cam` is the frame's camera position (f64), `capM` the distance the shadows are gone at (the frame's
-   * degrade distance). Returns the instances that will draw. Allocates nothing.
+   * Copy the frame's list in, camera-relative (the draw's own frame), with the distance fade applied. `cam` is the frame's camera position (f64), `capM` the distance the shadows are gone at
+   * (the frame's degrade distance). `anchor` (the character, `FrameInput.anchorChar`) is where the fade measures from, distance rule P7: a continuous fade keyed to the character does not
+   * move when the camera turns on its boom; absent (Map View, before login) it measures from the camera, as before. Returns the instances that will draw. Allocates nothing.
    */
-  stage(input: ContactShadowInput | null | undefined, cam: ArrayLike<number>, capM: number | undefined): number {
+  stage(input: ContactShadowInput | null | undefined, cam: ArrayLike<number>, capM: number | undefined, anchor?: ArrayLike<number>): number {
     this.n = 0; this.listed = 0;
     if (!input || !(input.count > 0)) return 0;
     const cap = capM !== undefined && capM > 0 ? capM : CONTACT_DEFAULT_CAP_M;
@@ -78,11 +79,13 @@ export class ContactShadowPass {
     const count = Math.min(input.count | 0, CONTACT_SHADOW_MAX, Math.floor(d.length / F));
     this.listed = count;
     const near = cap * CONTACT_FADE_START;
+    const from = anchor !== undefined ? anchor : cam;
     let k = 0;
     for (let i = 0; i < count; i++) {
       const s = i * F;
       const rx = d[s] - cam[0], ry = d[s + 1] - cam[1], rz = d[s + 2] - cam[2];
-      const dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+      const fx = d[s] - from[0], fy = d[s + 1] - from[1], fz = d[s + 2] - from[2];
+      const dist = Math.sqrt(fx * fx + fy * fy + fz * fz);
       let a = d[s + 9];
       if (dist > near) {
         const t = Math.min(1, (dist - near) / (cap - near));

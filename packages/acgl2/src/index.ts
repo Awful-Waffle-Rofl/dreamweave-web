@@ -1634,7 +1634,7 @@ export class Acgl2 {
     if (wl.count > 0 || this.glow.weaponCount > 0) this.glow.setWeapons(wl);
     const wantW = wl.count > 0;
     if (!w.cellFrameActive && (want || wantW || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
-    return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
+    return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0, f.anchorChar); // distance rule P7: from the character, banded; absent (Map View, before login) = the camera, as before
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -1864,7 +1864,7 @@ export class Acgl2 {
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
-    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
+    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance, f.anchorChar); // Enhanced V3: copies the host's list (nothing when the frame carries none)
     if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
     const sg = f.softGlow;
     this.softDepth.fade[0] = this.softBound && sg !== undefined && sg > 0 ? sg : 0; // a typed-array cell of the pass, not a capture argument or a double field: no boxing whatever shapes the frame objects have
