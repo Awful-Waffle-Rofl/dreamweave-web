@@ -222,7 +222,7 @@ export interface FrameInput {
    */
   glowGain?: number;
   /**
-   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft (the player ring) fade out over this distance where
+   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft fade out over this distance where
    * they sink into the opaque world, so the glow does not stop on the hard line the depth test cuts. Absent or 0: off, and the frame takes no depth snapshot and draws exactly as before. Needs a perspective `proj`.
    */
   softGlow?: number;
@@ -782,7 +782,7 @@ export class Acgl2 {
    * CHANGES (calling it every frame is fine too). The handles are COPIED, so the caller may reuse its array. The core keeps the request and re-resolves the handles to part-row ranges
    * (`DynamicParts.rowsOf`) itself on every world draw, so an object that moves in the band, is freed, or whose handle is reused is followed without another call. The `Highlight` block
    * (gl/Highlight.ts) is uploaded only when the packed bytes changed, so a steady hover, and nothing hovered (n = 0, style 0 or no live handle: the all-zero block the buffer starts with), cost no GL
-   * call. Neither the call nor the per-frame re-resolve allocates.
+   * call. The core allocates nothing, in the call or in the per-frame re-resolve (a fractional look passed through a non-inlined call is boxed by the caller).
    *   style     0 off; any other value (NaN excepted) is the tint, added to the lit term before retail's clamp. (The owner dropped glow and rim; the lane is kept so the host needs no change.)
    *   r, g, b   the colour (0..1, not clamped); `strength` its weight (above 0, else off); `pulseHz` 0 for steady, else the rate of a 0.65 +/- 0.35 sine on the frame clock.
    * Only the `mesh` and `cell` programs read it (objects, held items, env cells); land, particles, shadows, markers and the viewport scenes' own passes are untouched. Switching the
@@ -2646,7 +2646,7 @@ export class Acgl2 {
     gt.begin(GPU_PASS.markers);
     try {
       if (m.active) this.bindTarget(t);
-      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade (the player ring).
+      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade.
       if (this.softDepth.fade[0] > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
       m.draw(this.frameCamera);
     } finally { this.softDepth.end(); gt.end(); }

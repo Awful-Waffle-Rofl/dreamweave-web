@@ -70,10 +70,13 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
     const gates = attachAdaptiveGates(degMul, new AdaptiveGate());
     const anchor = new BlockAnchor();
     const q = new Float64Array([0, 0, 0, 1]);
-    const clock = new Float64Array(1);
+    // An Int32Array so `clock[0]` is a Smi: handed to `feedAdaptiveGates` as a double, it is a 16 B HeapNumber whenever V8 does not inline the call, and under CPU
+    // starvation a run sticks in that state (sim, 3 spinning processes: a flat 16.000 B/frame in 2 of 10 runs and 1 of 15, 12 settle rounds, retries of the same or a
+    // fresh step all reading it; PR #903's CI shard read 16.71) [hypothesis: the boxed argument is the 16 B, confirmed by the loaded runs of this change]. 17 ms a frame stays far below 2^30 for the whole test.
+    const clock = new Int32Array(1);
     let i = 0;
     const step = (): void => {
-      i++; clock[0] += 16.7;
+      i++; clock[0] += 17;
       const a = i * 0.01;
       q[1] = Math.sin(a); q[3] = Math.cos(a);
       anchor.update((i % 900) * 2, 100, 0); // Smi arguments: a computed double handed to a call V8 did not inline would be boxed, and read as the feed's allocation

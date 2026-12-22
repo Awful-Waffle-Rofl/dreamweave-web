@@ -1,7 +1,7 @@
 /**
  * Soft glow edges: the fade a translucent, additive or particle fragment takes where it sinks into the opaque world.
  *
- * A camera-facing glow quad (a particle sprite, an additive dat mesh, the player ring's decal) is a flat polygon. Where it crosses terrain or a wall the depth test cuts it on the straight line
+ * A camera-facing glow quad (a particle sprite, an additive dat mesh) is a flat polygon. Where it crosses terrain or a wall the depth test cuts it on the straight line
  * of the intersection, and the glow stops on a hard edge. The standard answer is the "soft particle": fade the fragment by how far the opaque surface behind it is,
  *
  *     fade = smooth(clamp((sceneViewDepth - fragmentViewDepth) / fadeMetres, 0, 1)),  smooth(t) = t * t * (3 - 2 * t)

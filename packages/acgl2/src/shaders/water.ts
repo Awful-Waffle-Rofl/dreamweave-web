@@ -184,13 +184,13 @@ const FOAM_MID = (WATER_FOAM_BAND[0] + WATER_FOAM_BAND[1]) / 2;
 export const GLSL_WA_FOAM_BAND = `float dwWaFoamBand( float w ) {
   return smoothstep( ${f(WATER_FOAM_BAND[0])}, ${f(FOAM_MID)}, w ) * ( 1.0 - smoothstep( ${f(FOAM_MID)}, ${f(WATER_FOAM_BAND[1])}, w ) );
 }`;
-/** The foam's break-up and distance fade on top of the band. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host). */
+/** The foam's break-up and distance fade on top of the band, times the foam strength. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host, and the strength, the peak opacity multiplier: WATER_LOOK2.foamStrength). */
 export const GLSL_WA_FOAM_WEIGHT = `float dwWaFoamWeight( float w, vec2 np, float dist ) {
   float band = dwWaFoamBand( w );
   vec3 fn = dwWaNoised( np * ${f(WATER_LOOK2.foamLattice)} + vec2( u_waFoam.x, 0.0 ), ${f(WATER_LOOK2.foamLattice)} );
   float pulse = 0.5 + 0.5 * sin( u_waFoam.y + fn.x * 6.2832 );
   float breakup = smoothstep( 0.35, 0.75, fn.x * 0.7 + pulse * 0.3 + 0.1 );
-  return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) );
+  return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) ) * u_waFoam.z;
 }`;
 
 /**
