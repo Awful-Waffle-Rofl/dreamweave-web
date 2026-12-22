@@ -12,9 +12,12 @@ interface Rec { h: number; held: HeldRec[] }
 
 function fakeFeed() {
   const recs = new Map<number, Rec>();
+  let visiting: ((h: number, itemGuid: number) => void) | null = null;
+  const walk = (r: Rec): void => { for (let i = 0; i < r.held.length; i++) { const hr = r.held[i]!; if (hr.h >= 0) visiting!(hr.h, hr.guid); } };
   const feed: HoverHighlightFeed = {
     handleOf: (g) => recs.get(g)?.h ?? -1,
-    forEachHeldCopy: (visit) => { recs.forEach((r) => { for (let i = 0; i < r.held.length; i++) { const hr = r.held[i]!; if (hr.h >= 0) visit(hr.h, hr.guid); } }); },
+    // a bound walk like the real feed's (`heldVisit` + `walkHeld`): a closure per call would be the FAKE's allocation, not the adopter's
+    forEachHeldCopy: (visit) => { visiting = visit; recs.forEach(walk); visiting = null; },
     forEachHeldCopyOf: (holder, visit) => { const r = recs.get(holder); if (!r) return; for (let i = 0; i < r.held.length; i++) { const hr = r.held[i]!; if (hr.h >= 0) visit(hr.h, hr.guid); } },
   };
   return { recs, feed };

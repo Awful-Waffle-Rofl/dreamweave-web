@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
 import { GfxDebugRegistry, type GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.ts';
-import { installHoverHighlightFor } from '../packages/renderer/src/dreamweave/hover/hoverHighlightHost.ts';
+import { installHoverHighlight, installHoverHighlightFor } from '../packages/renderer/src/dreamweave/hover/hoverHighlightHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.ts';
 
 let store: Map<string, string>;
@@ -57,6 +57,6 @@ describe('hover highlight gfx debug switches', () => {
     expect(rec.strength).toBe(0.9);
   });
   it('the installer is part of GFX_FEATURES (not a GfxEffects key)', () => {
-    expect(GFX_FEATURES.map((f) => f.name)).toContain('installHoverHighlight');
+    expect(GFX_FEATURES).toContain(installHoverHighlight);
   });
 });
