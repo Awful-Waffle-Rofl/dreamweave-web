@@ -118,6 +118,8 @@ export class LinkSession {
   serverMessage(bytes: Uint8Array): void {
     const opcode = opcodeOf(bytes);
     const list = opcode === CHARACTER_LIST;
+    // The list that ends a wait goes through drain(), which also sends a server time withheld meanwhile.
+    const resumed = list && this.awaitingList;
     const refused = list && this.readAccount(bytes);
     if (opcode === SERVER_NAME) this.serverName = new Uint8Array(bytes);
     if (!list && this.kept === null && !this.transport) return;
@@ -130,7 +132,7 @@ export class LinkSession {
       return;
     }
     if (!this.transport) return;
-    if (this.current === 'linked' && !this.flushing && !this.awaitingList && this.held.length === 0) {
+    if (this.current === 'linked' && !this.flushing && !this.awaitingList && !resumed && this.held.length === 0) {
       this.send(FRAME.serverMessage, copy);
       return;
     }
