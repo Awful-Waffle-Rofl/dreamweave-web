@@ -62,13 +62,13 @@ describe('consumers: which programs read the ceiling (Frame.look.y)', () => {
     for (const name of ['land', 'mesh', 'meshMulti']) {
       const p = multi.find((q) => q.name === name)!;
       expect(norm(p.vertex), `${name} vertex`).toContain('return clamp(sum, 0.0, u_look.y);');
-      expect(norm(p.fragment), `${name} fragment`).toContain('u_look.y)');
+      expect(norm(p.fragment), `${name} fragment`).toContain(name === 'land' ? 'u_look.y)' : 'hlCeil(u_look.y, float(v_hl), u_fogParams.w))'); // the hover highlight lifts a hovered fragment's ceiling (mesh): hlCeil returns u_look.y exactly when not hovered
     }
     expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, fragFog(v_fog, v_fogRel), false, u_look.y)');
     expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)');
     const m = norm(byName('mesh').fragment);
-    expect(m).toContain('retailColorCeil(texel.rgb, lit, emissive, fragFog(v_fog, v_fogRel), additive, u_look.y)');
-    expect(m).toContain('s0.z, u_pass, u_look.y)'); // the building detail path takes it too
+    expect(m).toContain('retailColorCeil(texel.rgb, lit, emissive, fragFog(v_fog, v_fogRel), additive, hlCeil(u_look.y, float(v_hl), u_fogParams.w))');
+    expect(m).toContain('s0.z, u_pass, hlCeil(u_look.y, float(v_hl), u_fogParams.w))'); // the building detail path takes it too
   });
   it('the cell program, particles, the horizon ring, the shadow caster, the punch and the sky never read look.y', () => {
     for (const p of multi) {

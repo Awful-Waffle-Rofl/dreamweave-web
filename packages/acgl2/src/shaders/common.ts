@@ -488,7 +488,8 @@ export const GLSL_DETAIL_TILING_CELL = `float detailTiling() { return g_partMeta
  * The `Highlight` block (layout: gl/Highlight.ts) holds up to four [first, end) part-row ranges, a colour with a strength and a style. The vertex stage tests the drawn part's row (`g_part`) against
  * the ranges and passes a flat flag (`v_hl`); the fragment stage tints from uniforms alone, so changing the look is a buffer write, never a shader rebuild. Style 0 (and the flag 0 that every part
  * gets when it is not hovered) takes none of the new code: `hlTint` returns its input and the colour path is `retailColorCeil` / `retailColorDetailCeil` and friends exactly as before.
- * The tint adds the colour to the lit term BEFORE retail's clamp (so a surface already at the ceiling shows little of it; the host picks a strength with that in mind).
+ * The tint adds the colour to the lit term BEFORE retail's clamp, and `hlCeil` lifts the clamp's ceiling for a hovered fragment to at least 1 + strength * pulse (the most the tint can add to a channel), so a surface already at
+ * retail's 1.0 (every lit surface in a sealed interior, where the HDR ceiling is 1) still shows the full tint and indoors looks like outdoors. A fragment that is not hovered keeps its ceiling exactly; a luminous one keeps retail's 1.0 in `retailColorCeil`.
  * Pulse: with pulseHz > 0 the added colour is scaled by 0.65 + 0.35 sin(2 pi hz t), t = Frame.fogParams.w (the frame clock the host wraps at 10000 s, so a rate that does not divide it steps once at the wrap).
  */
 export const GLSL_HIGHLIGHT_BLOCK = `layout(std140) uniform Highlight {
@@ -507,10 +508,14 @@ float hlHitF(float part, vec4 a, vec4 b) {
 int hlHit(int part) { return hlHitF(float(part), vec4(u_hlRange[0]), vec4(u_hlRange[1])) > 0.5 ? 1 : 0; }
 `;
 
-/** The pulse factor (1 when steady) and the tint's lit term. `on` is the flat flag as a float; the tint applies under any nonzero style (the packer writes 1). */
+/** The pulse factor (1 when steady), the tint's lit term and the light ceiling for the colour path (`lightMax` untouched unless hovered). `on` is the flat flag as a float; the tint applies under any nonzero style (the packer writes 1). */
 export const GLSL_HIGHLIGHT_FRAGMENT = `float hlPulse(float t) { return u_hlParams.y > 0.0 ? 0.65 + 0.35 * sin(6.2831853 * u_hlParams.y * t) : 1.0; }
 vec3 hlTint(vec3 lit, float on, float t) {
   if (on > 0.5 && u_hlParams.x > 0.5) return lit + u_hlLook.xyz * ( u_hlLook.w * hlPulse(t) );
   return lit;
+}
+float hlCeil(float lightMax, float on, float t) {
+  if (on > 0.5 && u_hlParams.x > 0.5) return max( lightMax, 1.0 + u_hlLook.w * hlPulse(t) );
+  return lightMax;
 }
 `;
