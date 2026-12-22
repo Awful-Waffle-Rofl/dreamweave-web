@@ -14,7 +14,7 @@ import { NAV_ROUTE, NavClearReason, NavOp, buildNavRequestMessage } from '../pac
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
-import { applyNav } from './helpers/navMessageStore.js';
+import { applyNav } from './_harness/navMessageStore.js';
 import { TeleportHandoff } from '../packages/renderer/src/dreamweave/nav/navHost.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
 import { PINS_WINDOW_ROOT_ID, PinsWindow } from '../packages/renderer/src/dreamweave/pins/PinsWindow.js';
