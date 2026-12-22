@@ -447,16 +447,17 @@ describe('the tint composition, EVALUATED from the shipped text (not pinned as t
   it('THE SHIPPED land variant statement drives it: the o_color expression of the landWater fragment, evaluated, tints by the water share and is NOT the plain retailColor', () => {
     const m = [...waterProgramSources({ partsPerRow: 256, surfacesPerRow: 512 })[0].fragment.matchAll(/o_color = vec4\(([^;]*retailColor[^;]*), 1\.0\);/g)].pop() ?? null; // the LAST one: the composite's final colour (an earlier line is the punch path)
     expect(m, 'the variant writes o_color from one expression').not.toBeNull();
-    const probe = glslFunction(`vec3 probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec3 v_rel, float wW ) { return ${m![1]}; }`, {
+    const probe = glslFunction(`vec3 probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec4 v_fogRel, vec3 v_rel, float wW ) { return ${m![1]}; }`, {
       names: { false: 0, true: 1 },
       fns: {
+        fragFog: (v) => v, /* the fog stage hands the vertex factor on (the per-pixel factor is pinned by verify-acgl2-fog-anchor.ts) */
         shadedLight: (c) => c,
         retailColorWater: (...a) => colorWater()(...a),
         // the plain program's colour, for what the variant must NOT fall back to: clamp(light) * texel, no tint, fog at 0
         retailColor: (texel, light) => (texel as number[]).map((c, i) => c * Math.min(1, Math.max(0, (light as number[])[i]))),
       },
     });
-    const run = (wW: number): GVal => probe([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [0, 0, 0], VFOG, REL, wW);
+    const run = (wW: number): GVal => probe([0.4, 0.6, 0.8], [0.5, 0.5, 0.5], [0, 0, 0], VFOG, [0, 0, 0, 1], REL, wW);
     near(run(1), want(1));
     near(run(0.5), want(0.5)); // the water share reaches the tint
     near(run(0), lit); // a fragment with no water share is untinted
@@ -489,7 +490,7 @@ describe('the consumers: the landWater program reads the Water block and the fie
       .replace(/ {4}wW = mix\(wW, [^\n]*\n/, '')
       .replace(/ {6}wW = 0\.0;\n/, '')
       .replace(/ {8}wW = mix\(wW, 0\.0, a\);\n/, '')
-      .replace('retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW)', 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)');
+      .replace('retailColorWater(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW)', 'retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)');
     expect(stripped).toBe(plain.fragment);
   });
   it('the variant declares the Water block and the field sampler, samples the field per fragment and tints BEFORE the fog mix', () => {
@@ -506,7 +507,7 @@ describe('the consumers: the landWater program reads the Water block and the fie
     expect(rc.indexOf('dwWaTint(')).toBeGreaterThan(0);
     expect(rc.indexOf('dwWaTint(')).toBeLessThan(rc.indexOf('mix( c, acFogColor()'));
     expect(rc.indexOf('mix( c, acFogColor()')).toBeLessThan(rc.indexOf('acSRGBToLinear'));
-    expect(f).toContain('o_color = vec4(retailColorWater(texel.rgb, shadedLight(v_light) + glow, v_fog, v_rel, wW), 1.0);');
+    expect(f).toContain('o_color = vec4(retailColorWater(texel.rgb, shadedLight(v_light) + glow, fragFog(v_fog, v_fogRel), v_rel, wW), 1.0);');
   });
   it('only terrain types 0x10-0x14 are water (the shipped bounds) and only 0x10 flows', () => {
     const f = norm(wet.fragment);

@@ -108,6 +108,10 @@ export class SkyPass {
   private uParams: WebGLUniformLocation | null = null;
   private uUv: WebGLUniformLocation | null = null;
   private uBase: WebGLUniformLocation | null = null;
+  /** `u_gradeAdd`, the vivid grade twin's "this draw blends additively" (null on a program with no such twin: the write is then a no-op). */
+  private uAdd: WebGLUniformLocation | null = null;
+  /** `u_skyBlendAdd` (both sky programs declare it): 1 while the draw's blend is additive, so the fragment's alpha takes colour-derived coverage (GLSL_SKY_OUT_ALPHA). */
+  private uBlendAdd: WebGLUniformLocation | null = null;
   private uCloud: WebGLUniformLocation | null = null;
   private uCloudSun: WebGLUniformLocation | null = null;
   private uDome: WebGLUniformLocation | null = null;
@@ -313,6 +317,8 @@ export class SkyPass {
     this.uParams = gl.getUniformLocation(handle, 'u_skyParams');
     this.uUv = gl.getUniformLocation(handle, 'u_skyUv');
     this.uBase = gl.getUniformLocation(handle, 'u_skyBase');
+    this.uAdd = gl.getUniformLocation(handle, 'u_gradeAdd');
+    this.uBlendAdd = gl.getUniformLocation(handle, 'u_skyBlendAdd');
     this.uCloud = gl.getUniformLocation(handle, 'u_skyCloud');
     this.uCloudSun = gl.getUniformLocation(handle, 'u_skyCloudSun');
     this.uDome = gl.getUniformLocation(handle, 'u_skyDome');
@@ -343,6 +349,8 @@ export class SkyPass {
     this.locate(prog.handle);
     const m = this.m;
     let curPl = BASE, curBucket = -2, draws = 0, drawn = 0;
+    let curBlendAdd = -1; // u_skyBlendAdd as last set in this draw (unknown at the start: the program is shared with a probe draw and the last frame)
+    let curAdd = -1; // u_gradeAdd as last set in this draw: the blend in force, so the vivid grade twin keeps an additive quad's black black whether or not its surface says additive (the sky blends every arc object additively)
     h.executor.applyPipeline(pl[BASE]); // the program is current before any uniform is set (the three pipelines share it)
     // The cloud detail (M6): the noise on its unit and the sun term, only while the host adopted it this frame; a layer then sets `u_skyCloud.x` per object.
     const cd = this.cloud;
@@ -402,6 +410,9 @@ export class SkyPass {
         if (fadeNow !== curFade) { gl.uniform4f(this.uUv, uvx, uvy, baseF, fadeNow); curFade = fadeNow; }
         const p = kind === BASE ? BASE : (kind === ADD || ADDITIVE_BATCH[lib.batches.pipeline[r]] === true) ? ADD : ALPHA;
         if (p !== curPl) { h.executor.applyPipeline(pl[p]); curPl = p; }
+        const addNow = p === ADD ? 1 : 0;
+        if (addNow !== curBlendAdd) { gl.uniform1f(this.uBlendAdd, addNow); curBlendAdd = addNow; } // the coverage rule follows the blend this draw really uses (an arc on a non-additive surface included)
+        if (this.uAdd !== null && addNow !== curAdd) { gl.uniform1f(this.uAdd, addNow); curAdd = addNow; } // only a vivid twin declares it: with the plain program the GL call sequence is exactly what it was
         const baked = this.detail.active && o.disc !== null && o.disc.ob !== null && o.disc.row === r ? o.disc.ob : null;
         const bucket = baked ? baked.bucket : lib.batches.bucket[r];
         if (bucket !== curBucket) { if (bucket >= 0) cache.bindTextureArray(TEX_UNIT_ARRAY, h.textures.texture(bucket)); curBucket = bucket; }

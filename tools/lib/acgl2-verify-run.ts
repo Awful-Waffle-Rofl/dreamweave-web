@@ -179,7 +179,20 @@ export function threeNoSkyEmitters(answer: unknown): boolean {
   try { const j = JSON.parse(answer) as { hidden?: unknown; hooked?: unknown }; return j.hooked === true && j.hidden === 0; } catch { return false; }
 }
 
+/**
+ * Named page preparations (`--page-prep a,b`), run in EVERY page after the world look is pinned, for an A/A of a feature key that the parent build does not have (W1, vividGrade):
+ *   vivid-off  the High preset with `vividGrade` forced off where the build has that key (the parent has none): the grade runs exactly as it did before the key existed
+ *   stage      `knobs.post = 'target'`: the post chain is forced on, so the grade is the chain's STAGE and the programs' inline twins stay out of the draw
+ * Each answers true when it applied.
+ */
+export const PAGE_PREPS: Record<string, string> = {
+  'vivid-off': `(() => { const g = window.__ac && window.__ac.gfx; if (!g) return false; g.setPreset('high', { persist: false, clearOverrides: true }); const e = { ...g.get().effects }; if ('vividGrade' in e) e.vividGrade = false; g.setEffects(e, { persist: false }); const s = g.get(); return s.active === 'high' && s.effects.grade === true && !s.effects.vividGrade; })()`,
+  stage: `(() => { const k = window.__ac && window.__ac.acgl2 && window.__ac.acgl2.knobs; if (!k) return false; k.post = 'target'; return k.post === 'target'; })()`,
+};
+
 export interface PixelRunOptions {
+  /** Names from PAGE_PREPS, run in every page after the look is pinned; one that does not answer true fails the run. */
+  pagePrep?: string[];
   /** Named sky probes per build (SKY_PROBES); a probe that finds nothing to hide is logged. */
   probes?: Partial<Record<Build, string>>;
   /** Under the pinned clock a three-driven page has its sky emitters hidden before every capture too (SKY_PROBES.skyemitters.three), so both sides are free of them; true leaves them showing (the old, one-sided behaviour). */
@@ -273,6 +286,12 @@ export async function runPixels(open: (build: Build, scene: string) => Promise<B
           const ok = await page.evaluate(HIDE_SKY_PARTICLES_JS) === true;
           hidden[build] = (hidden[build] ?? true) && ok;
           log(ok ? `[verify] ${build}: ${SKY_PARTICLES_HIDDEN_NOTE}` : `[verify] ${build}: the sky particles could NOT be hidden (the pair will be untrusted)`);
+        }
+        for (const name of o.pagePrep ?? []) {
+          if (!Object.hasOwn(PAGE_PREPS, name)) throw new Error(`unknown page prep ${name} (${Object.keys(PAGE_PREPS).join(', ')})`);
+          const got = await page.evaluate(PAGE_PREPS[name]);
+          if (got !== true) throw new Error(`page prep ${name} did not apply on the ${build} page (answered ${String(got)})`);
+          log(`[verify] ${build}: page prep ${name} applied`);
         }
         const probe = o.probes?.[build];
         const family = (o.drivers ?? ACGL2_DRIVERS)[build] === 'three' ? 'three' : 'acgl2';

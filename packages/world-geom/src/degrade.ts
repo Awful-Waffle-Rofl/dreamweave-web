@@ -181,6 +181,63 @@ export function selectDegradeLevelIn(degrades: readonly GfxObjLOD[], p: ArrayLik
   return n - 1;
 }
 
+/** The detail-level band (owner ruling 2026-12-21): a part gets coarser only this fraction of the crossed threshold, and at least `DEGRADE_BAND_MIN_M` metres, past where today's rule makes it coarser. */
+export const DEGRADE_BAND_FRACTION = 0.1;
+export const DEGRADE_BAND_MIN_M = 2;
+
+/**
+ * The level of `selectDegradeLevel` (no force, no disable) with a band, for a distance measured from the CHARACTER: `p[0]` the distance already divided by the part's scale, `p[1]` the
+ * degrade distance, `p[2]` the bias, `p[3]` the part's 1 / scale; `prevLevel` the level this part had last (outside 0..n-1, or NaN: no history). Three doubles-in-an-array so a per-frame
+ * caller boxes nothing (the `selectDegradeLevelIn` pattern).
+ *
+ * Today's level `l0` is the first level whose threshold exceeds the shifted distance `d` (selectDegradeLevel). The generous level `l1` is the same walk with every threshold `t` raised by
+ * the band `h = max(2 m, 10% of the crossed threshold in metres)` (in the shifted, scaled units: `max(2 / scale, 0.1 (t + degradeDistance))`), and ignoring a level that today's walk can never
+ * pick (`t <= 0`: a zero-range level). `l1 <= l0` always. The answer is `prevLevel` held inside `[l1, l0]`: it turns finer exactly where today's rule does (`prevLevel > l0` snaps to `l0`) and
+ * coarser only once `d` is a whole band past (`prevLevel < l1` moves to `l1`). With no history it is `l0`. Idempotent: the same `d` and the answer as `prevLevel` gives the answer again.
+ */
+export function selectDegradeLevelBandedIn(degrades: readonly GfxObjLOD[], p: ArrayLike<number>, prevLevel: number): number {
+  const n = degrades.length;
+  if (n === 0) return 0;
+  const dd = p[1], bias = p[2], hMin = DEGRADE_BAND_MIN_M * p[3];
+  const shifted = Math.abs(p[0]) - dd;
+  const d = shifted >= 0 ? shifted : 0;
+  let l0 = n - 1, l1 = n - 1, got1 = false;
+  for (let k = 0; k < n; k++) {
+    const l = degrades[k];
+    const t = bias >= 0 ? l.idealDist - (l.idealDist - l.maxDist) * bias : (l.idealDist - l.minDist) * bias + l.idealDist;
+    if (!got1 && t > 0) {
+      let h = DEGRADE_BAND_FRACTION * (t + dd);
+      if (h < hMin) h = hMin;
+      if (d < t + h) { l1 = k; got1 = true; }
+    }
+    if (d < t) { l0 = k; break; } // d < t implies t > 0 and so d < t + h: l1 is settled by now
+  }
+  if (!(prevLevel >= 0 && prevLevel < n)) return l0; // no history (NaN, negative or the 255 sentinel): the plain rule
+  const prev = Math.round(prevLevel);
+  return prev < l1 ? l1 : prev > l0 ? l0 : prev;
+}
+
+/**
+ * `selectDegradeLevelBandedIn` with plain arguments (the renderer's far-building interior rule and tests). A forced level or disabled degrades answer as `selectDegradeLevel` does (no band: a forced
+ * level never moves). `invScale` is 1 / the part's scale, `distance` the character distance already divided by the scale (as `selectDegradeLevel` takes it).
+ */
+export function selectDegradeLevelBanded(
+  degrades: readonly GfxObjLOD[],
+  distance: number,
+  degradeDistance: number,
+  bias: number,
+  invScale: number,
+  prevLevel: number,
+  forceLevel: number = -1,
+  disabled: boolean = false,
+): number {
+  if (disabled || forceLevel !== -1) return selectDegradeLevel(degrades, distance, degradeDistance, bias, forceLevel, disabled);
+  const p = bandScratch;
+  p[0] = distance; p[1] = degradeDistance; p[2] = bias; p[3] = invScale;
+  return selectDegradeLevelBandedIn(degrades, p, prevLevel);
+}
+const bandScratch = new Float64Array(4);
+
 /**
  * Whether a chain's levels can never be drawn by selectDegradeLevel's distance walk: the last level is INVALID
  * (the walk falls through to it) and every other level is INVALID or a zero-range level (min = ideal = max = 0),

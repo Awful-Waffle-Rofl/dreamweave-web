@@ -18,7 +18,8 @@ import { skyVeilFragment, skyVeilStarsFragment, skyVeilStarsVertex, skyVeilVerte
 export type { ShaderParams } from './common.js';
 export { MULTIDRAW_MAX_RUN } from './common.js';
 
-export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell';
+export type ProgramName = 'land' | 'mesh' | 'punch' | 'shadow' | 'cell' | 'particle' | 'sky' | 'horizon' | 'marker' | 'contact' | 'skygrad' | 'veil' | 'veilstars' | 'meshMulti' | 'punchMulti' | 'cellMulti' | 'meshFade' | 'cellFade' | 'meshMultiFade' | 'cellMultiFade' | 'meshSway' | 'shadowSway' | 'meshMultiSway' | 'meshFadeSway' | 'meshMultiFadeSway' | 'landWater' | 'landWater2' | 'grass' | 'grassBlade' | 'grassCard' | 'grassShell'
+  | 'meshSoft' | 'meshMultiSoft' | 'meshSwaySoft' | 'meshMultiSwaySoft' | 'cellSoft' | 'cellMultiSoft' | 'particleSoft' | 'markerSoft'; // the last eight: the soft glow variants (shaders/softDepth.ts)
 
 export interface ProgramSource {
   name: ProgramName;
@@ -140,12 +141,12 @@ export const GRASS_ALL_PROGRAMS: readonly GrassStyleProgram[] = ['grass', 'grass
  * `FrameInput.grass` is set and holding only the programs `need` names (default: the `grass` blades), so a link failure costs the grass and not the world, a link failure in a look nobody selected cannot cost
  * the look that is shipped, and a frame without grass compiles nothing extra. Never part of `programSources`. The set is listed in `GRASS_ALL_PROGRAMS` order whatever order `need` has.
  */
-export function grassProgramSources(need: Iterable<GrassStyleProgram> = ['grass']): ProgramSource[] {
+export function grassProgramSources(need: Iterable<GrassStyleProgram> = ['grass'], receive = false): ProgramSource[] {
   const want = new Set(need);
   const out: ProgramSource[] = [];
-  if (want.has('grass')) out.push({ name: 'grass', vertex: grassVertex(), fragment: grassFragment() });
-  if (want.has('grassBlade')) out.push({ name: 'grassBlade', vertex: grassBladeVertex(), fragment: grassBladeFragment() });
-  if (want.has('grassCard')) out.push({ name: 'grassCard', vertex: grassCardVertex(), fragment: grassCardFragment() });
-  if (want.has('grassShell')) out.push({ name: 'grassShell', vertex: grassShellVertex(), fragment: grassShellFragment() });
+  if (want.has('grass')) out.push({ name: 'grass', vertex: grassVertex(receive), fragment: grassFragment() });
+  if (want.has('grassBlade')) out.push({ name: 'grassBlade', vertex: grassBladeVertex(receive), fragment: grassBladeFragment() });
+  if (want.has('grassCard')) out.push({ name: 'grassCard', vertex: grassCardVertex(receive), fragment: grassCardFragment() });
+  if (want.has('grassShell')) out.push({ name: 'grassShell', vertex: grassShellVertex(receive), fragment: grassShellFragment() });
   return out;
 }

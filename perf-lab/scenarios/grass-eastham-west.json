@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-eastham-west",
+  "teleport": "@teleloc 0xCE940004 [14 89.3 26] 0.9239 0 0 -0.3827",
+  "heading": 45,
+  "pitch": -6,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-21T00:00:00.000Z"
+  },
+  "notes": "Eastham west lawn at the owner's last saved position (landcell 0xCE940004, local (14, 89.3, 26)), facing north-east toward the town square. Dats (tools/probe-grass-types.ts --cell 0xCE94, cells (0..1, 2..5)): every corner Grassland or LushGrass, no road bits, no rock; the world DB has no placement within 30 m. Pins: High preset, noon; the live tool overrides the time of day for dusk and night."
+}

@@ -95,7 +95,7 @@ describe('GrassHost with a style', () => {
     const plain = h.input(null, 2, null)!;
     expect(plain).toBe(styled); // the one reused object
     expect(plain.style).toBe(GRASS_DEFAULT_STYLE);
-    expect(plain).toEqual(grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }));
+    expect(plain).toEqual({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec: 2 }), receiveShadow: false }); // no shadows effect in this frame: the receiver is not asked for
     expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.program).toBe('grassCard');
   });
   it('a style fills the tunables from its row; a numeric grass knob still overrides the density; style 0 is a style (it compiles the family, draws today\'s blades)', () => {
@@ -169,7 +169,7 @@ describe('GrassPass with a style: what the GL receives', () => {
   it('no style and style 0 draw the same: one strip of 7 vertices over the whole lattice with the `grass` program and NO styled uniform', () => {
     for (const style of [undefined, 0]) {
       const { p, log, asked, applied, STRIP } = rigPass();
-      const lat = latOf(6, 50);
+      const lat = latOf(GRASS_DEFAULTS.density, 50);
       expect(p.stage(inputOf(style), [10, 5, 20], src)).toBe(lat.side * lat.side);
       expect(p.draw()).toBe(1);
       expect(draws(log)).toEqual([[STRIP, 0, 7, lat.side * lat.side]]);
@@ -345,10 +345,11 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
     run({ grass: inputOf(5) }); run({ grass: inputOf(5) });
     expect(NAMES(r)).toEqual(['grassCard']);
     expect(r.fake.created('program').length).toBe(before + 1);
-    expect(instDraws(run({ grass: inputOf(6) }))).toHaveLength(0); // recompiling with the union
-    expect(NAMES(r)).toEqual(['grassCard', 'grassShell']);
+    expect(instDraws(run({ grass: inputOf(6) }))).toHaveLength(0); // compiling the replacement with the union: the live set has no shell program, so this look draws nothing yet
+    expect(NAMES(r)).toEqual(['grassCard']); // the live set is held until the replacement has linked
     expect(r.fake.created('program').length).toBe(before + 1 + 2);
     expect(instDraws(run({ grass: inputOf(6) }))).toHaveLength(1);
+    expect(NAMES(r)).toEqual(['grassCard', 'grassShell']);
     run({ grass: inputOf(5) });
     expect(r.fake.created('program').length).toBe(before + 3); // a look already in the set recompiles nothing
     run({ grass: inputOf(7) }); run({ grass: inputOf(7) });
@@ -375,18 +376,19 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
     expect(r.fake.created('program').length).toBe(before + 2);
     expect(instDraws(run({ grass: inputOf(7) }))).toHaveLength(2);
   });
-  it('an unstyled frame first, then a styled one: the set is dropped and recompiled with both (the pass is rebuilt, the block uploaded again)', () => {
+  it('an unstyled frame first, then a styled one: a replacement set with both swaps in (the pass and its lattice are kept)', () => {
     const { r, run } = session();
     const before = r.fake.created('program').length;
     run({ grass: inputOf(undefined) }); run({ grass: inputOf(undefined) });
     expect(r.fake.created('program').length).toBe(before + 1);
     const s1 = run({ grass: inputOf(2) });
-    expect(instDraws(s1)).toHaveLength(0); // recompiling
-    expect(NAMES(r)).toEqual(['grass', 'grassBlade']);
+    expect(instDraws(s1)).toHaveLength(0); // the replacement is compiling and the live set has no blade program
+    expect(NAMES(r)).toEqual(['grass']);
     expect(r.fake.created('program').length).toBe(before + 1 + 2);
     const s2 = run({ grass: inputOf(2) });
+    expect(NAMES(r)).toEqual(['grass', 'grassBlade']);
     expect(instDraws(s2)).toHaveLength(1);
-    expect(s2.some((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === GRASS_BLOCK_FLOATS)).toBe(true);
+    expect(s2.some((c) => c.name === 'bufferSubData' && (c.args[2] as Float32Array).length === GRASS_BLOCK_FLOATS)).toBe(false); // the pass and its packed lattice outlived the swap: nothing to upload again
     const plain = run({ grass: inputOf(undefined) });
     expect(instDraws(plain)).toHaveLength(1);
     expect(instDraws(plain)[0]!.args[2]).toBe(GRASS_VERTS_PER_BLADE);

@@ -18,7 +18,7 @@
  * (C13b: three drew the plain frames these once compared against, and the render-target scenario, so both are gone with three's draw path.)
  */
 import { WorldCanvas } from '../../packages/renderer/src/scene/WorldCanvas.js';
-import { Acgl2, PostChain, compilePostProgram, createGradeStage, type PostStage } from '../../packages/acgl2/src/index.js';
+import { Acgl2, PostChain, compilePostProgram, createGodRaysStage, createGradeStage, type PostStage } from '../../packages/acgl2/src/index.js';
 import { drawAcgl2Frame, type Acgl2FrameApi } from '../../packages/renderer/src/dreamweave/acgl2/frame.js';
 import { FrameInputBuilder } from '../../packages/renderer/src/dreamweave/acgl2/frameInput.js';
 import { createSkyLightsRecord, setSunDir, skyFog } from '../../packages/world-geom/src/records/skyLight.js';
@@ -371,9 +371,39 @@ try {
         results.push(chk('the overlay drawn after the composite is untouched by the grade (a white corner stays 255)', ov, [['the overlay corner (white)', 60, 60, [255, 255, 255]]]));
         patches = null; removeGrade(); chain.inlineAllowed = true; markersOn = true;
       }
+      // 7. W4, the god rays stage on a real driver. The scene is the stand-in's flat patches over the fog clear (the clear keeps depth 1, which is what the sky leaves: no depth written), so the mask must
+      //    find "sky" in the RESOLVED depth texture of an MSAA target or no ray appears at all. The stage stays registered, OFF, into check 5: a registered, disabled stage changes no pixel.
+      const removeRays = chain.register(createGodRaysStage(() => chain.godRays));
+      {
+        const rays = (strength: number): void => { chain.godRays = { strength, x: 0.8, y: 0.5, aspect: 1, r: 1, g: 0.5, b: 0.25 }; };
+        const scene = (list: typeof patches): { off: Uint8Array; on: Uint8Array } => {
+          patches = list; markersOn = false;
+          rays(0); frameAa(); const off = readAa();
+          rays(1); frameAa(); const on = readAa();
+          rays(0);
+          return { off, on };
+        };
+        // a dark vertical trunk on the left, the sun on the right at mid height: a clear way from the trunk to the sun
+        const trunk = { x0: -0.8, y0: -1, x1: -0.5, y1: 1, rgb: [0.15, 0.15, 0.15] };
+        const a = scene([trunk]);
+        e2('god rays frame');
+        const gain = (r: { off: Uint8Array; on: Uint8Array }, x: number, y: number): number[] => { const o = pxAa(r.off, x, y), n = pxAa(r.on, x, y); return [n[0] - o[0], n[1] - o[1], n[2] - o[2]]; };
+        const gt = gain(a, 8, 32);
+        results.push({ name: 'a dark trunk with open sky between it and the sun is lit by the rays, in the sun\'s tint (red gain > green gain > blue gain > 0)', ok: gt[0] > gt[1] && gt[1] > gt[2] && gt[2] > 0 && gt[0] >= 8, samples: [], note: `gain ${gt}` });
+        // the same pixel with something between it and the sun gets fewer rays: a wall (a patch) across the way
+        const wall = { x0: -0.4, y0: -1, x1: 0.2, y1: 1, rgb: [0.15, 0.15, 0.15] };
+        const b = scene([trunk, wall]);
+        const gb = gain(b, 8, 32);
+        results.push({ name: 'a wall between the trunk and the sun takes rays away from the trunk (occlusion is read from the resolved scene depth)', ok: gb[0] < gt[0] - 4, samples: [], note: `without ${gt}, with ${gb}` });
+        // the very same pixel with the trunk taken away is open sky: it keeps only its share of the rays (the same distance from the sun, so the comparison is the surface and nothing else)
+        const gs = gain(scene([]), 8, 32);
+        results.push({ name: 'the same pixel as open sky (no trunk) gets rays, but fewer than the trunk does (the sky keeps a fraction)', ok: gs[0] >= 0 && gs[0] < gt[0], samples: [], note: `sky ${gs}, trunk ${gt}` });
+        patches = null; markersOn = true;
+      }
       // 5. back to nothing enabled: the frame is the canvas frame again, byte for byte
       frameAa(); const again = readAa();
       results.push({ name: 'with no stage enabled the frame is the canvas frame again, byte for byte', ok: diffPx(direct, again).count === 0, samples: [] });
+      removeRays();
     } finally { skyFog.on = false; e2('post chain'); }
     results.push({ name: `[${aa ? 'MSAA canvas' : 'single-sample canvas'}] the post chain made no GL error and logged nothing`, ok: errors.length === 0 && postLogs.length === 0, samples: [], note: postLogs.join('; ') });
     chain.dispose();

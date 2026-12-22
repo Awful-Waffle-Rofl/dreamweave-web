@@ -3,10 +3,9 @@
  * disc record, through the real `createGfxWorldEnv` getters over a sky stub whose doubles change every frame), the record-to-input copy, `Acgl2.beginFrame` (the water frame, the probe's life, the level 2 Water block write) and `drawOpaque` (the program swap, the cube bind), with the
  * frame input and the camera reused. The probe's own face draws are F2's (its allocation test is verify-acgl2-sky-probe-alloc); no sky is drawn here.
  *
- * Its own file on purpose: young-generation deltas in a shared worker carry the allocations of whatever ran before (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and
- * warms the path up first.
+ * Measured with tests/_harness/allocProbe.ts (a window a GC ran inside is discarded, the empty-body noise is subtracted, and the positive control runs through the same machinery). Its own file
+ * on purpose: the probe still shares V8's type feedback with whatever ran before it in the worker (see tests/verify-acgl2-options-alloc.ts), so this file does nothing else, and warms the path up first.
  */
-import { getHeapSpaceStatistics } from 'node:v8';
 import { describe, expect, it } from 'vitest';
 import { type FrameInput } from '../packages/acgl2/src/index.js';
 import { idOf } from '../packages/acgl2/src/water/WaterField.js';
@@ -18,6 +17,7 @@ import { createSkyGradientRecord } from '../packages/world-geom/src/records/skyG
 import { createSkyFogRecord } from '../packages/world-geom/src/records/skyLight.js';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const LAKE_BYTE = 0x11 << 2; // terrain word: the type sits in bits 2-6
 
@@ -72,33 +72,33 @@ describe('the Enhanced water level 2 allocates nothing per frame at steady state
       expect(r.a.water2Drawing).toBe(true);
       expect(r.a.waterSystem!.idle).toBe(true);
       expect(r.a.waterStats!.unitsLastFrame).toBe(0);
-      const young = (): number => getHeapSpaceStatistics().find((x) => x.space_name === 'new_space')!.space_used_size;
-      const measure = (fn: () => void): number => { let d = -1; for (let k = 0; k < 6 && d < 0; k++) { const before = young(); fn(); d = young() - before; } return d; };
-      // the control for the test's OWN input writes (the sky stub's doubles change every frame): the same loop with no code under test. It reads about 16 B a frame on this runtime (the stores into the stub),
-      // measured, not assumed; the code under test must add less than 100 KB on top of it over 20000 frames.
+      // allocProbe, not a hand-rolled young-generation delta (see verify-acgl2-water-alloc.ts: a scavenge in the control window read 25904 B instead of ~735 KB in CI run 50777044378): it discards any window a GC
+      // ran inside, subtracts the empty-body noise, and the positive control runs through the same machinery.
+      // The control for the test's OWN input writes (the sky stub's doubles change every frame): the same loop with no code under test (stage 0). It reads about 16 B a frame on this runtime (the stores into
+      // the stub), measured, not assumed; the code under test must add less than 5 B a frame on top of it (the old 100 KB over 20000 frames).
+      const opts = { frames: 2000, warmup: 20_000 };
       stage = 0;
-      const baseline = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
+      const baseline = allocPerFrame(once, opts);
       stage = 15;
-      const gross = measure(() => { for (let i = 0; i < 20_000; i++) once(); });
-      const delta = gross - baseline;
-      let keep: unknown = null;
-      const control = measure(() => { for (let i = 0; i < 20_000; i++) { once(); keep = { n: i }; } });
-      void keep;
-      expect(gross).toBeGreaterThanOrEqual(0); expect(baseline).toBeGreaterThanOrEqual(0);
-      if (delta >= 100_000) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
+      const gross = allocPerFrame(once, opts);
+      const delta = gross.bytesPerFrame - baseline.bytesPerFrame;
+      // the baseline must read what it is documented to (the stub's own stores, about 16 B a frame): a baseline that read high would let a negative delta hide a leak in the code under test
+      expect(Math.abs(baseline.bytesPerFrame - 16), describeAlloc(baseline)).toBeLessThan(8);
+      if (delta >= 5) { // attribute it: each stage alone (beginFrame and drawOpaque need the frame input the first two built, so the builder always ran once above)
         const parts: string[] = [];
         for (const [name, bits] of [['inputs-only', 0], ['host', 1], ['builder', 2], ['beginFrame', 4], ['drawOpaque', 8]] as const) {
-          stage = bits; for (let i = 0; i < 2000; i++) once();
-          parts.push(`${name}=${measure(() => { for (let i = 0; i < 20_000; i++) once(); })}`);
+          stage = bits;
+          parts.push(`${name}=${allocPerFrame(once, opts).bytesPerFrame.toFixed(2)}`);
         }
         stage = 15;
-        throw new Error(`level 2 frame path allocated ${delta} B over 20000 frames (${gross} with the test's own input writes, ${baseline} of them without the code under test); by stage alone: ${parts.join(' ')}`);
+        throw new Error(`level 2 frame path allocated ${delta.toFixed(2)} B/frame over the inputs-only baseline (gross ${describeAlloc(gross)}; baseline ${describeAlloc(baseline)}); by stage alone: ${parts.join(' ')}`);
       }
-      expect(delta).toBeLessThan(100_000); // 20000 frames: one 16-byte allocation per frame would be 320 KB on top of the baseline
-      expect(control - baseline).toBeGreaterThan(delta + 400_000); // ~1 MB of {n} objects: the probe sees allocation
+      expect(delta, `${describeAlloc(gross)} vs inputs-only ${describeAlloc(baseline)}`).toBeLessThan(5); // one 16-byte allocation per frame would read 16 on top of the baseline
+      const ctl = positiveControl();
+      expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME); // the probe sees allocation
       expect(r.a.water2Drawing).toBe(true); // still drawing at level 2 at the end
     } finally {
       r.fake.setQuiet(false);
     }
-  });
+  }, 120_000);
 });

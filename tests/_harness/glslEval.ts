@@ -2,9 +2,10 @@
  * A tiny evaluator for the GLSL subset a lighting helper function uses, so a test can run the shipped GLSL text
  * numerically and compare it with its TS reference (instead of pinning the text, which compares the constant
  * with itself). Supported: one function `<type> name( [const in] <type> arg, ... ) { ... }`; statements
- * `float|vec3 x = e;`, `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
+ * `float|vec3 x = e;`, `x = e;` (a local declared above), `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
- * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, vec2, vec3 (float, vec2 and vec3 locals). Anything else throws, so an unsupported edit to the
+ * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, vec2, vec3, vec4 (float, bool, vec2, vec3 and vec4 locals), any, lessThan, greaterThan (a bool vector is a 0/1 array), unary `!`, a
+ * mat4 times a vec4 (a mat4 is a 16-number column-major array, like the GL uniform), and `v.x = e;` / `v.z -= e;` on a local vector (copy on write). Anything else throws, so an unsupported edit to the
  * GLSL fails the test loudly rather than evaluating wrongly.
  *
  * Optional `ctx`: `names` supplies free names (uniforms), read at each call, so a test may change them between calls;
@@ -59,6 +60,10 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   smoothstep: (e0, e1, x) => map(x, (v) => smooth(num(e0), num(e1), v)),
   vec3: (...a) => (a.length === 1 ? [num(a[0]), num(a[0]), num(a[0])] : a.map(num)),
   vec2: (...a) => (a.length === 1 ? [num(a[0]), num(a[0])] : a.map(num)),
+  vec4: (...a) => { const f = a.flatMap((x) => (typeof x === 'number' ? [x] : [...(x as readonly number[])])); return f.length === 1 ? [f[0], f[0], f[0], f[0]] : f; },
+  any: (a) => ((a as readonly number[]).some((x) => x !== 0) ? 1 : 0),
+  lessThan: (a, b) => zip(a, b, (x, y) => (x < y ? 1 : 0)),
+  greaterThan: (a, b) => zip(a, b, (x, y) => (x > y ? 1 : 0)),
   sin: (a) => map(a, Math.sin),
   fract: (a) => map(a, (x) => x - Math.floor(x)),
 };
@@ -104,7 +109,9 @@ export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: 
     switch (op) {
       case '+': return zip(a, b, (x, y) => x + y);
       case '-': return zip(a, b, (x, y) => x - y);
-      case '*': return zip(a, b, (x, y) => x * y);
+      case '*':
+        if (isVec(a) && a.length === 16 && isVec(b) && b.length === 4) return [0, 1, 2, 3].map((r) => a[r] * b[0] + a[4 + r] * b[1] + a[8 + r] * b[2] + a[12 + r] * b[3]); // mat4 * vec4, column-major
+        return zip(a, b, (x, y) => x * y);
       case '/': return zip(a, b, (x, y) => x / y);
       case '<': return num(a) < num(b) ? 1 : 0;
       case '>': return num(a) > num(b) ? 1 : 0;
@@ -123,6 +130,7 @@ export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: 
     if (t.t === 'num') { const v = t.v; e = () => v; }
     else if (t.t === 'op' && t.v === '(') { const inner = expr(); eat(')'); e = inner; }
     else if (t.t === 'op' && t.v === '-') { const a = unaryOperand(); e = (env) => map(a(env), (x) => -x); }
+    else if (t.t === 'op' && t.v === '!') { const a = unaryOperand(); e = (env) => (num(a(env)) ? 0 : 1); }
     else if (t.t === 'id' && isOp('(')) {
       const fn = BUILTINS[t.v] ?? ctx.fns?.[t.v];
       if (!fn) throw new Error(`glslEval: unsupported function ${t.v}`);
@@ -162,7 +170,20 @@ export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: 
       const body = isOp('{') ? block() : statement();
       return (env) => { if (num(c(env))) body(env); };
     }
-    if (t.t === 'id' && (t.v === 'float' || t.v === 'vec3' || t.v === 'vec2')) {
+    if (t.t === 'id' && peek(1)?.t === 'op' && peek(1)!.v === '.' && peek(2)?.t === 'id' && peek(3)?.t === 'op' && (peek(3)!.v === '=' || (peek(3)!.v === '-' && peek(4)?.t === 'op' && peek(4)!.v === '='))) {
+      // `v.z = e;` or `v.z -= e;` on a local vector: one component, copy on write (the value may be shared with another name)
+      eat(); eat('.'); const f = eat().v as string;
+      if (!/^[xyzwrgba]$/.test(f)) throw new Error(`glslEval: assignment to ${f}`);
+      const minus = isOp('-'); if (minus) eat('-'); eat('='); const e = expr(); eat(';');
+      const n = t.v, k = SWIZZLE[f];
+      return (env) => { const cur = env.get(n); if (!isVec(cur ?? 0)) throw new Error(`glslEval: ${n} is not a local vector`); const v = [...(cur as readonly number[])]; v[k] = minus ? v[k] - num(e(env)) : num(e(env)); env.set(n, v); };
+    }
+    if (t.t === 'id' && peek(1)?.t === 'op' && peek(1)!.v === '=') {
+      // `v = e;` on a local that was declared above (a whole-value reassignment)
+      eat(); eat('='); const e = expr(); eat(';'); const n = t.v;
+      return (env) => { if (!env.has(n)) throw new Error(`glslEval: assignment to unknown local ${n}`); env.set(n, e(env)); };
+    }
+    if (t.t === 'id' && (t.v === 'float' || t.v === 'bool' || t.v === 'vec3' || t.v === 'vec2' || t.v === 'vec4')) {
       eat(); const n = eat().v as string; eat('='); const e = expr(); eat(';');
       return (env) => { env.set(n, e(env)); };
     }

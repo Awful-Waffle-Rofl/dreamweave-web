@@ -11,18 +11,21 @@ import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter,
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
-import { ProgramSet } from './gl/ProgramSet.js';
+import { HighlightUbo } from './gl/Highlight.js';
+import { ProgramSet, type LinkedProgram } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
 import type { ProgramSource } from './shaders/index.js';
+import { softProgramSources } from './shaders/softDepth.js';
 import { fadeProgramSources, grassProgramSources, multiProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from './shaders/index.js';
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
+import { SoftDepth } from './draw/SoftDepth.js';
 import { PICK_NO_ROOM, World, type ModelStore, type ObjectLightPicker } from './world/World.js';
 import { StaticAnimations } from './world/StaticAnimations.js';
 import type { BackdropIndoorInput } from './world/BackdropClip.js';
@@ -44,6 +47,7 @@ import { grassProgramMask, grassProgramsOfMask, type GrassFieldApi, type GrassIn
 import { PostChain } from './post/PostChain.js';
 import { GPU_PASS, GpuPassTimer, type GpuPassRecord } from './gl/GpuPassTimer.js';
 import { createGradeStage } from './post/GradeStage.js';
+import { createGodRaysStage } from './post/GodRaysStage.js';
 import { SkyPass, type SkyFrameInput } from './sky/SkyPass.js';
 import { SkyGradient } from './sky/SkyGradient.js';
 import { SKY_PROBE_HAZE, SKY_PROBE_WATER, SkyProbe, type SkyProbeOptions } from './sky/SkyProbe.js';
@@ -66,6 +70,7 @@ export * from './post/PostStage.js';
 export * from './post/PostChain.js';
 export * from './post/IdentityStage.js';
 export * from './post/GradeStage.js';
+export * from './post/GodRaysStage.js';
 export { GRADE_EXPOSURE, GRADE_FRAGMENT, GRADE_SATURATION, GRADE_SOURCE_RAMP, HDR_LIGHT_CEILING } from './shaders/grade.js';
 export { compilePostProgram, POST_VERTEX, POST_COPY_FRAGMENT, POST_COPY_DEPTH_FRAGMENT } from './post/shaders.js';
 export * from './gl/Capabilities.js';
@@ -152,6 +157,28 @@ export interface FrameInput {
   view: Float64Array;
   proj: Float32Array;
   cameraPos: Float64Array;
+  /**
+   * The distance anchor's position (3 numbers, f64: the centre of the anchor landblock, y 0), written by the host from the character once per frame. Reused: valid until the next frame.
+   * Absent: no anchor was placed, and a consumer measures from `cameraPos`. Nothing reads it yet.
+   */
+  anchorPos?: Float64Array;
+  /** The anchor landblock as [bx, by] (the `anchorPos` block). Absent exactly when `anchorPos` is. Reused like `anchorPos`. The terrain LOD rings (`World.planLods`) centre on it; absent, on the camera's block. */
+  anchorBlock?: Int32Array;
+  /**
+   * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
+   * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
+   * Read by: the passive grass (lattice centre, draw radius, edge fade and terrain window centre) and the level 2 water (ripple and foam distance fades), through `writeAnchorRel` (anchorRel.ts), which places it at the character, or
+   * (past ANCHOR_REL_MAX_M from `cameraPos`, as at full zoom-out pitched steeply down, where the boom is about 100 m) at the character's x and z with the height pulled in until the offset is ANCHOR_REL_MAX_M, and ignores it only when it is more than
+   * ANCHOR_MISMATCH_MAX_M from `cameraPos` (a frame mismatch).
+   * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
+   */
+  anchorChar?: Float64Array;
+  /**
+   * Distance rule (fog): the fog factor of this frame is measured PER PIXEL from the character (`anchorChar`) instead of retail's per-vertex fog from the eye. The host sets it on every Enhanced preset and leaves it
+   * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor `writeAnchorRel` accepts (within ANCHOR_MISMATCH_MAX_M of the camera, its offset's height clamped so it is at most ANCHOR_REL_MAX_M long) and fog on; with no anchor (Map View, before login) the frame fogs
+   * from the eye exactly as before. Same near, far, ramp and colour as the per-vertex fog; only the origin and the per-pixel evaluation change (`Frame.fogOrigin`, shaders/common.ts `fragFog`).
+   */
+  fogFromCharacter?: boolean;
   env: {
     sunDir: Float32Array;
     sunColor: Float32Array;
@@ -194,6 +221,11 @@ export interface FrameInput {
    * the frame carries no glow light. The host computes it (full at night, nearly gone at noon, 0 in a sealed interior or when the effect is off).
    */
   glowGain?: number;
+  /**
+   * Soft glow edges (shaders/softDepth.ts, draw/SoftDepth.ts): the fade distance in metres. A particle, an additive dat surface and a marker flagged soft fade out over this distance where
+   * they sink into the opaque world, so the glow does not stop on the hard line the depth test cuts. Absent or 0: off, and the frame takes no depth snapshot and draws exactly as before. Needs a perspective `proj`.
+   */
+  softGlow?: number;
   /**
    * V4, the detail-level dither fade (world/DetailFade.ts): true cross-fades a part's switch between degrade levels over 0.25 s (both levels draw during the fade, one pixel
    * of each by an ordered dither) instead of retail's one-frame pop. The host sets it while Enhanced is active; false or omitted is retail's pop, byte for byte. Needs `timeSec`.
@@ -253,6 +285,8 @@ export interface FrameInput {
   /** The drawing buffer's size, for the inline grade's vignette. */
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's parameters (W1, vividGrade): exposure, saturation, S-curve, warmth, shadow lift, vignette (shaders/gradeMath.ts GRADE_PARAM_*); read only while `gradeInline`. Absent/null: the plain grade. */
+  gradeParams?: ArrayLike<number> | null;
   /**
    * Anisotropic filtering for every texture array: the model and surface textures and both terrain arrays (colour and alpha maps,
    * which three's TextureSamplerPrefs filters the same way as every registered texture). Retail's Texture Filtering = Anisotropic
@@ -309,10 +343,23 @@ export interface FrameInput {
    */
   landscapeDetailTextures?: boolean;
   /**
-   * PENDING: Multiple Pass Alpha (D3DPolyRender::DrawMesh @ 0059d4a0 sends the alpha-flagged meshes to the delayed alpha list only when it is on). Alpha order is
-   * M4 scope, so acgl2 only records it in `Acgl2.options`. false when omitted.
+   * Multiple Pass Alpha (retail's `Render.MultiPassAlpha`, `D3DPolyRender::DrawMesh @ 0059d4a0`): true draws every alpha-tested (clip-map) surface blended instead of cut out, the way retail's
+   * delayed clip list does with the option on: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, no alpha test, no depth write (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). The host joins the retail
+   * Options row with the `multiPassAlpha` effect. It wins over `foliageA2c` for the clip draw. Also recorded in `Acgl2.options`. false when omitted.
    */
   multiPassAlpha?: boolean;
+  /**
+   * With `multiPassAlpha` on: true (the default) draws each span of the opaque list with the clip records depth only FIRST, then blended against that depth (LEQUAL), so a pixel blends only the nearest
+   * card that survived the alpha test; false is the order #871 shipped (blended first with LESS and no canopy depth, then a depth-only redraw), where a farther card drawn later in the list blends over a
+   * nearer one. The host's `mpaDepthFirst` debug switch (an A/B). Also recorded in `Acgl2.options`. true when omitted.
+   */
+  multiPassAlphaDepthFirst?: boolean;
+  /**
+   * With `multiPassAlpha` and `multiPassAlphaDepthFirst` on: the alpha a texel needs to write DEPTH in the depth-only pass, as `max(surface reference, this)` (the `mpaDepthCut` debug value). 0 (the default)
+   * is the standard clip alpha-test reference, the depth-first order's own output; a higher cut lets a farther card draw under a near card's soft edge (it trades the lighter rim for a little see-through).
+   * Ignored (0) when the order is the legacy one. 0 when omitted.
+   */
+  multiPassAlphaDepthCut?: number;
   /**
    * The "Environment Detail Textures" option (Render.BuildingDetailTextures, default ON in the EoL client): true draws the region's detail texture over
    * building shells and env-cell structure (A4.6, README "Detail textures"). Omitted = false, so a caller that never heard of the option draws what it drew before.
@@ -422,6 +469,8 @@ export interface Acgl2Health {
   reason?: string;
 }
 
+/** The projection `softProj` holds before a first frame (no perspective: the fade cannot run). */
+const ZERO_PROJ: ArrayLike<number> = new Float32Array(16);
 const NOT_READY = 'acgl2: the world is not available (unhealthy GL core, or beginFrame was not called)';
 
 /** The dat access `attachDats` needs: client_portal (0x13000000 region, surfaces, models, textures) and client_cell_1 (landblocks). */
@@ -474,6 +523,8 @@ export class Acgl2 {
    * `lights.update(lightTable)`; both the draw paths bind the block, so a `cell` draw sees whatever the last update wrote (count 0 before the first).
    */
   readonly lights: LightUbo | null = null;
+  /** The `Highlight` uniform block (gl/Highlight.ts): the hover highlight's ranges and look, written by `setHighlight`, read by the `mesh` and `cell` programs. */
+  readonly highlight: HighlightUbo | null = null;
   /** The building and environment detail images and their tilings (A4.6), set from the region by `attachDats`. Null while the GL core is unhealthy. */
   readonly detail: DetailTextures | null = null;
   readonly lightTable = new LightTable();
@@ -539,6 +590,14 @@ export class Acgl2 {
   private a2cTable: { base: readonly ExecPipeline[]; table: ExecPipeline[] } | null = null;
   /** The `foliage` effect this frame (`FrameInput.foliageA2c`). */
   private foliageWanted = false;
+  /** The multi-pass alpha table (the standard one with the clip pipelines blended, `makeMultiPassAlphaPipelines`), built on first use and rebuilt with the standard table. */
+  private mpaTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; legacy: ExecPipeline[]; depth: ExecPipeline[] } | null = null;
+  /** Multiple Pass Alpha this frame (`FrameInput.multiPassAlpha`: the retail Options row or the `multiPassAlpha` effect). */
+  private mpaWanted = false;
+  /** Multiple Pass Alpha's order this frame (`FrameInput.multiPassAlphaDepthFirst`): true = the clip rows depth only first, then blended LEQUAL; false = blended first (LESS), then the depth-only redraw. */
+  private mpaDepthFirst = true;
+  /** Multi-pass alpha report: world lists drawn with the blended clip table. */
+  readonly multiPassAlphaStats = { lists: 0, depthPasses: 0 };
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
   /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
@@ -585,6 +644,10 @@ export class Acgl2 {
   private waterProgs: ProgramSet | null = null;
   /** The inline colour grade's twin programs failed to link: the grade falls back to the post chain's stage for this context (logged once). */
   private gradeFailure: string | null = null;
+  /** The vivid inline twins failed to link (W1, vividGrade): said once; the inline grade then runs the plain twins and the stage path the plain program, the effect off. */
+  private vividFailure: string | null = null;
+  /** The vivid inline twins are what the program sets are building or binding (`post.gradeParams` non-null and no failure). */
+  private gradeVivid = false;
   /** The grade twins are the programs the frame binds right now. */
   private gradeUsing = false;
   /** A frame has asked for the inline grade (since the last failure or context restore): program sets built after that start their twins at once, beside their plain programs. */
@@ -593,6 +656,8 @@ export class Acgl2 {
   gradeEpoch = 0;
   /** What `beginFrame` actually did, cumulative: graded (twins bound and a picture size packed), twins bound with no size, plain programs. Integers only: nothing allocates. */
   readonly gradeStats = { graded: 0, twinsNoSize: 0, plain: 0 };
+  /** Milliseconds the vivid inline twins took from start to linked (W1, vividGrade; 0 until they have): measured once for the PR, read by tools/w1-grade-shots.ts. */
+  vividLinkMs = 0;
   // ---- Enhanced passive grass (PoC): created when a frame first asks for it, released when a frame stops asking. Its program has a ProgramSet of its own (a link failure costs the grass, not the world).
   private grassProgs: ProgramSet | null = null;
   private grassField: GrassFieldApi | null = null;
@@ -600,6 +665,15 @@ export class Acgl2 {
   private grassProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
   /** The grass programs the current set was (or is being) compiled with, as a `GRASS_PROGRAM_BITS` mask: what frames asked for so far, never more. */
   private grassCompiled = 0;
+  /** Whether the current grass set was compiled WITH the shadow receiver (GrassInput.receiveShadow at the time); a frame that asks otherwise recompiles. */
+  private grassRecv = false;
+  /** The set being compiled to replace the live one (a look switch, or the receiver flag flipping): the live set keeps drawing until this one has linked, then they swap. */
+  private grassNext: ProgramSet | null = null;
+  private grassNextMask = 0;
+  private grassNextRecv = false;
+  /** A set compiled WITH the receiver failed to link: the grass stays on the receiver-less programs (the receiver is a refinement, never worth losing the grass) until a release or a context restore. */
+  private grassRecvBroken = false;
+  private grassRecvWarned = false;
   private grassFailure: string | null = null;
   private grassWarned = false;
   private waterProgState: 'none' | 'compiling' | 'ready' | 'failed' = 'none';
@@ -625,17 +699,20 @@ export class Acgl2 {
     this.gpuTimer = new GpuPassTimer(gl);
     this.post = new PostChain(gl);
     this.post.timer = this.gpuTimer;
-    this.post.register(createGradeStage(() => this.post.grade)); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGradeStage(() => this.post.grade, () => (this.vividFailure === null ? this.post.gradeParams : null))); // E3: the built-in colour grade, on while the host's `post.grade` switch is
+    this.post.register(createGodRaysStage(() => this.post.godRays)); // W4: the god rays, on while the host's `post.godRays.strength` is above 0
     this.caps = readCapabilities(gl);
     this.cache = new GlStateCache(gl);
     this.executor = new Executor(this.cache, this.caps.multiDraw, init.executor);
+    this.softDepth = new SoftDepth(gl, this.cache);
+    this.executor.programHook = (p) => { this.shadowPass?.armProgram(p); this.softDepth.armProgram(p); }; // the shadow receiver and the soft glow fade reach whatever program a draw binds (draw/ShadowPass.ts, draw/SoftDepth.ts armProgram)
     try { assertLimitsUsable(this.caps); } catch (e) {
       this.healthState = { ok: false, reason: e instanceof Error ? e.message : String(e) };
       return;
     }
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'detail']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'highlight' | 'detail']: Acgl2[K] };
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
@@ -650,6 +727,7 @@ export class Acgl2 {
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    mutable.highlight = new HighlightUbo(gl, this.cache);
     mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
@@ -661,8 +739,9 @@ export class Acgl2 {
     });
     (this as { markers: MarkerPass | null }).markers = new MarkerPass({
       gl, cache: this.cache, executor: this.executor,
-      program: () => this.programs?.programs.get('marker') ?? null,
+      program: () => (this.softBound ? this.softSet?.programs.get('markerSoft') : undefined) ?? this.programs?.programs.get('marker') ?? null, // the soft variant while the soft glow is bound (a marker item with soft 0 draws the same through it)
       bindFrame: () => { this.ubos?.bind(); },
+      softLive: () => this.softDepth.isLive,
     });
     (this as { contactShadows: ContactShadowPass | null }).contactShadows = new ContactShadowPass({
       gl, cache: this.cache, executor: this.executor,
@@ -712,6 +791,33 @@ export class Acgl2 {
     return this.world?.dyn?.setRemap(h, remap) ?? false;
   };
 
+  /**
+   * The hover highlight (prototype): tint the objects named by `handles[0..n)` (at most 4; the rest are ignored; a dead handle is skipped). Call it when the handle set or the look
+   * CHANGES (calling it every frame is fine too). The handles are COPIED, so the caller may reuse its array. The core keeps the request and re-resolves the handles to part-row ranges
+   * (`DynamicParts.rowsOf`) itself on every world draw, so an object that moves in the band, is freed, or whose handle is reused is followed without another call. The `Highlight` block
+   * (gl/Highlight.ts) is uploaded only when the packed bytes changed, so a steady hover, and nothing hovered (n = 0, style 0 or no live handle: the all-zero block the buffer starts with), cost no GL
+   * call. The core allocates nothing, in the call or in the per-frame re-resolve (a fractional look passed through a non-inlined call is boxed by the caller).
+   *   style     0 off; any other value (NaN excepted) is the tint, added to the lit term before retail's clamp. (The owner dropped glow and rim; the lane is kept so the host needs no change.)
+   *   r, g, b   the colour (0..1, not clamped); `strength` its weight (above 0, else off); `pulseHz` 0 for steady, else the rate of a 0.65 +/- 0.35 sine on the frame clock.
+   * Only the `mesh` and `cell` programs read it (objects, held items, env cells); land, particles, shadows, markers and the viewport scenes' own passes are untouched. Switching the
+   * look is a buffer write: no shader is rebuilt. A held item or a viewport (paperdoll) object is a handle of its own, so it highlights only when its handle is passed.
+   * A no-op while the GL core is unhealthy.
+   */
+  setHighlight(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void {
+    const dyn = this.world?.dyn;
+    const ubo = this.highlight;
+    if (!ubo || !dyn) return;
+    ubo.style = style; ubo.r = r; ubo.g = g; ubo.b = b; ubo.strength = strength; ubo.pulseHz = pulseHz; // stored here, not passed on: no double crosses a call boundary
+    ubo.takeHandles(handles, n);
+    ubo.refresh(dyn);
+  }
+
+  /** The frame's re-resolve of the held highlight (see `setHighlight`). */
+  private refreshHighlight(): void {
+    const dyn = this.world?.dyn;
+    if (dyn) this.highlight?.refresh(dyn);
+  }
+
   /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
   scopeFor(h: number): Particles | null {
     const vp = this.viewports?.ownerOf(h) ?? null;
@@ -736,15 +842,15 @@ export class Acgl2 {
   programsReady(): boolean { return this.programs ? this.programs.ready() : false; }
 
   /**
-   * The live program sets, in a fixed six-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
+   * The live program sets, in a fixed seven-slot list (null where a set does not exist): the frame path asks every frame and allocates nothing. The length never changes, so the backing
    * store is never freed and regrown (a `length = 0` then `push` allocates every frame).
    */
   private gradeSets(): ReadonlyArray<ProgramSet | null> {
     const out = this.gradeScratch;
-    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs;
+    out[0] = this.programs ?? null; out[1] = this.fadeSet; out[2] = this.swaySet; out[3] = this.waterProgs; out[4] = this.water2Progs; out[5] = this.grassProgs; out[6] = this.grassNext; out[7] = this.softSet;
     return out;
   }
-  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null];
+  private readonly gradeScratch: Array<ProgramSet | null> = [null, null, null, null, null, null, null, null];
 
   /**
    * The inline colour grade (the grade as a compiled twin of each scene program, shaders/gradeInline.ts): `ready` when every program set has linked its twins, `pending` while they compile
@@ -758,6 +864,11 @@ export class Acgl2 {
     this.gradeAsked = true;
     const sets = this.gradeSets();
     let pending = false;
+    // W1: the vivid twins are compiled beside the plain ones only while the effect asks for them (the host writes `post.gradeParams` before the frame). The plain twins keep the grade
+    // meanwhile (no ungraded frame on a toggle); `vividStep` binds the vivid ones once every set has linked them, and a toggle off goes back to the held plain twins at once.
+    this.gradeVivid = this.post.gradeParams !== null && this.vividFailure === null;
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(this.gradeVivid);
+    if (!this.gradeVivid && this.vividActive) this.vividRelease();
     for (let i = 0; i < sets.length; i++) {
       const s = sets[i];
       if (s === null) continue;
@@ -769,13 +880,65 @@ export class Acgl2 {
       if (fail) { this.gradeFail(fail); return 'failed'; }
       if (!s.twinsLinked()) pending = true;
     }
+    if (this.gradeVivid && !pending) this.vividStep(sets);
     return pending ? 'pending' : 'ready';
+  }
+
+  /** The vivid twins are the bound grade (every set linked them); the plain twins are held beside them. */
+  private vividActive = false;
+
+  /** Poll the vivid twins (the sway-variant pattern) and bind them once EVERY set has linked its own, so no frame mixes variants; a set made later joins as its own links finish. */
+  private vividStep(sets: ReadonlyArray<ProgramSet | null>): void {
+    let all = true;
+    for (let i = 0; i < sets.length; i++) {
+      const s = sets[i];
+      if (s === null) continue;
+      if (!s.twinsAsked || s.compiling) { all = false; continue; }
+      if (s.vividLinked()) continue;
+      if (!s.vividReady()) { all = false; continue; }
+      const fail = s.finishVivid();
+      if (fail) { this.vividFail(fail); return; }
+      if (s.vividLinked()) { if (s.vividLinkMs > this.vividLinkMs) this.vividLinkMs = s.vividLinkMs; } else all = false;
+    }
+    if (!all && !this.vividActive) return;
+    let changed = false;
+    for (let i = 0; i < sets.length; i++) { const t = sets[i]; if (t !== null && t.vividLinked() && t.useVividTwins(true)) changed = true; }
+    this.vividActive = true;
+    if (changed) { this.rebuildTable(); this.shadowPass?.invalidate(); }
+  }
+
+  /** Every set back on its plain twins (the vivid ones stay linked); `vividStep` binds them again once all sets have linked theirs. */
+  private vividUnbind(): void {
+    if (!this.vividActive) return;
+    this.vividActive = false;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.useVividTwins(false);
+    this.rebuildTable(); this.shadowPass?.invalidate();
+  }
+
+  /** The effect went off: bind the held plain twins (the vivid ones were freed by `setVivid(false)`), no recompile. */
+  private vividRelease(): void {
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate();
+  }
+
+  /** The vivid twins failed: log once, turn the vivid grade off (plain twins from the next frame, the stage on its plain program), the rest of the grade untouched. */
+  private vividFail(fail: string): void {
+    if (this.vividFailure !== null) return;
+    this.vividFailure = fail;
+    console.warn(`[acgl2] the vivid colour grade programs failed to link; the vivid grade is off (${fail})`);
+    this.gradeVivid = false;
+    const sets = this.gradeSets();
+    for (let i = 0; i < sets.length; i++) sets[i]?.setVivid(false);
+    this.vividActive = false;
+    this.rebuildTable(); this.shadowPass?.invalidate(); // the plain twins stay bound: the grade never drops out
   }
 
   /** A twin failed: log once, free every twin, bind the plain programs. The renderer stays healthy; only the inline grade is off. */
   private gradeFail(fail: string): void {
     if (this.gradeFailure !== null) return;
     this.gradeFailure = fail;
+    this.vividActive = false;
     console.warn(`[acgl2] the inline colour grade programs failed to link; the grade runs as a post stage (${fail})`);
     const sets = this.gradeSets();
     for (let i = 0; i < sets.length; i++) sets[i]?.disposeTwins();
@@ -799,19 +962,19 @@ export class Acgl2 {
 
   /** The standard table holds program handles: rebuild it over what is bound now (before the programs finish, `finishPrograms` builds it). */
   private rebuildTable(): void {
-    this.a2cTable = null;
+    this.a2cTable = null; this.mpaTable = null;
     this.pipelines = this.programs && this.programsDone && this.healthState.ok ? makeStandardPipelines(this.gl, this.programs, this.pipelineOptions()) : null;
   }
 
   /** A program set built for a feature that came on late: it starts its grade twins with its plain programs while the inline grade is in play, so its first draw is already graded. */
   private newSet(src: ProgramSource[]): ProgramSet {
     const s = new ProgramSet(this.gl, this.caps, src);
-    if (this.gradeAsked && this.gradeFailure === null) { s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
+    if (this.gradeAsked && this.gradeFailure === null) { s.setVivid(this.gradeVivid); s.enableGradeTwins(); s.useGrade(this.gradeUsing); }
     return s;
   }
 
   /** A late set is usable once its plain programs AND its twins (when asked) have linked: the feature then turns on graded, with no frame in which the whole grade drops out. */
-  private setReady(s: ProgramSet): boolean { return s.ready() && s.twinsReady(); }
+  private setReady(s: ProgramSet): boolean { return s.ready() && s.twinsReady() && (!this.vividActive || !s.twinsAsked || s.vividReady()); }
 
   /** Resolve a late set's links: the plain programs (null on success, else the failure, the set's own) and then its twins (a twin failure is the grade's, never the feature's). */
   private finishSet(s: ProgramSet): string | null {
@@ -820,7 +983,14 @@ export class Acgl2 {
     if (s.twinsAsked) {
       const tf = s.finishTwins();
       if (tf) this.gradeFail(tf);
-      else s.useGrade(this.gradeUsing);
+      else {
+        s.useGrade(this.gradeUsing);
+        // W1: while the vivid grade is bound everywhere, a late or extended set joins it only with its own vivid twins linked (setReady waited for them), so no set draws plain beside vivid ones.
+        if (this.vividActive && s.vividMode) {
+          const vf = s.finishVivid();
+          if (vf) this.vividFail(vf); else if (s.vividLinked()) s.useVividTwins(true);
+        }
+      }
     }
     return null;
   }
@@ -880,6 +1050,9 @@ export class Acgl2 {
   /** Free the near cascade's map (its depth texture and framebuffer) once shadows have been off a while; the next `drawShadowCasters` allocates it again. A no-op when none is held. */
   releaseShadowMap(): void { this.shadowPass?.freeMap(); }
 
+  /** The map side acgl2 fell back to (a GPU limit, an incomplete framebuffer), 0 = none: the host's fit follows it. */
+  get shadowMapCap(): number { return this.shadowPass?.sizeCap ?? 0; }
+
   /** What the last `drawShadowCasters` did (diagnostics). */
   get shadowStats(): Readonly<import('./draw/ShadowPass.js').ShadowStats> | null { return this.shadowPass?.stats ?? null; }
 
@@ -889,19 +1062,20 @@ export class Acgl2 {
    * packages/world-geom/src/shadowFit.ts). The caller's GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was
    * cleared and nothing is in the light box), or -1 when it did NOT clear and draw (the world or programs are not ready, acgl2 is unhealthy, no frame has begun, or the map could not
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
+   * `anchored` (the host's fit is the character-anchored region, `ShadowRecord.charAnchored`) with `whole`: a caster is decided by its distance from the character (`FrameInput.anchorChar`) and the camera frustum, not by whether its shadow fits the map (draw/ShadowPass.ts).
    */
-  drawShadowCasters(size: number, map: ArrayLike<number>): number {
+  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false, anchored = false): number {
     const t = this.gpuTimer;
     t.begin(GPU_PASS.shadow);
-    try { return this.drawShadowCastersBody(size, map); } finally { t.end(); }
+    try { return this.drawShadowCastersBody(size, map, whole, anchored); } finally { t.end(); }
   }
 
-  private drawShadowCastersBody(size: number, map: ArrayLike<number>): number {
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean, anchored: boolean): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
-    const n = sp.build(w, map, this.frameCamera);
+    const n = sp.build(w, map, this.frameCamera, whole, anchored ? this.lastFrame : null);
     w.stats.shadowCasters = n;
     // The map is cleared here, every frame: nothing else writes it.
     this.cache.bindDrawFramebuffer(sp.mapFramebuffer);
@@ -947,9 +1121,10 @@ export class Acgl2 {
     if (this.wantsMulti(this.executor.options) && !this.multiBuilt && this.programs) {
       this.multiBuilt = true;
       this.programs.compile(multiProgramSources(this.shaderParams));
+      this.vividUnbind(); // the main set's new programs have no vivid twin yet: every set draws its plain twins until they all have
       this.programsDone = false;
       this.pipelines = null;
-      this.a2cTable = null;
+      this.a2cTable = null; this.mpaTable = null;
     }
   }
 
@@ -1025,6 +1200,8 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const tex = this.textures;
     if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
     try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
@@ -1038,6 +1215,7 @@ export class Acgl2 {
     if (!this.world || !this.arena || !this.textures || !this.surfaces || !this.parts) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const mutable = this as { -readonly [K in 'loader' | 'lib' | 'appearance' | 'cellLib' | 'cellLoader' | 'serverObjects' | 'particles' | 'sky' | 'skyParticles']: Acgl2[K] };
     // A second attachDats: the old VAO, instance buffer and retained models go first, released into the library that retained them (before `lib` is replaced).
+    try { this.softSet?.dispose(); this.softSet = null; } catch { /* gone either way */ }
     this.particles?.dispose();
     this.sky?.dispose();
     this.offArrival?.();
@@ -1505,7 +1683,7 @@ export class Acgl2 {
     if (wl.count > 0 || this.glow.weaponCount > 0) this.glow.setWeapons(wl);
     const wantW = wl.count > 0;
     if (!w.cellFrameActive && (want || wantW || this.glowWasLive)) this.beginLights(); // outdoors nothing else fills the table
-    return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0);
+    return this.glow.fill(this.lightTable, this.frameCamera, want ? gain : 0, f.anchorChar); // distance rule P7: from the character, banded; absent (Map View, before login) = the camera, as before
   }
 
   /** Time the cull and the draw submission into `stats.cullMs` / `stats.submitMs`. Off by default: reading the clock allocates per frame. */
@@ -1531,10 +1709,10 @@ export class Acgl2 {
   private wantMip: MipFilter = 'linear';
 
   /**
-   * The graphics options the last frame carried that acgl2 does not act on (the 1999 landscape detail box: retail's pass is off in the EoL client; Multiple
-   * Pass Alpha: alpha order is M4): read by the steps that will and by the host-contract tests. Written in place each `beginFrame`.
+   * The graphics options the last frame carried (the 1999 landscape detail box, which acgl2 does not act on: retail's pass is off in the EoL client; Multiple Pass Alpha, which it does,
+   * see `FrameInput.multiPassAlpha`): read by the host-contract tests. Written in place each `beginFrame`.
    */
-  readonly options = { landscapeDetailTextures: true, multiPassAlpha: false };
+  readonly options = { landscapeDetailTextures: true, multiPassAlpha: false, multiPassAlphaDepthFirst: true };
 
   /** Every texture array: the model/surface textures and both terrain arrays (colour and alpha maps; three filters its landscape alpha maps like the rest). */
   private setAnisotropy(level: number): void {
@@ -1553,9 +1731,55 @@ export class Acgl2 {
     this.terrainArrays?.alpha.setMipFilter(mode);
   }
 
-  /** The program sets the pipeline table is built from: V4's fade variants once linked, V5's sway variants while the switch is on and they are linked. */
+  /** The particle host's soft program: the soft variant of the particle program while the effect is bound, else null (Particles reads it through the ParticleHost this class is). */
+  softParticle(): LinkedProgram | null { return (this.softBound ? this.softSet?.programs.get('particleSoft') : undefined) ?? null; }
+
+  /** Soft glow edges: the soft variants of the mesh, cell, particle and marker programs (shaders/softDepth.ts), a ProgramSet of their own compiled the first frame the effect is on (V4 / V5 pattern). */
+  private softSet: ProgramSet | null = null;
+  /** What `softSet` was compiled for: bit 0 the gl_DrawID forms, bit 1 the sway forms (-1 = never built). */
+  private softKey = -1;
+  private softPending = false;
+  private softFailure: string | null = null;
+  /** The soft variants are linked and the pipeline table and the marker and particle programs use them. */
+  private softBound = false;
+
+  /**
+   * Bring the soft variants in line with the frame: compile them the first frame the effect is on (that frame is drawn without it), bind them once linked, unbind them (and free the depth snapshot) when
+   * the effect goes off. The set is kept while it is off, so a toggle back on binds at once. A change of the multidraw or sway form rebuilds the set the same way.
+   */
+  private applySoft(want: boolean): void {
+    if (!want || this.softFailure !== null || !this.programs || !this.programsDone || !this.healthState.ok) {
+      if (this.softBound) { this.softBound = false; this.rebuildTable(); }
+      if (this.softDepth.hasObjects) this.softDepth.release();
+      return;
+    }
+    const multi = this.wantsMulti(this.executor.options);
+    const key = (multi ? 1 : 0) | (this.swayKey !== 0 && this.swayResolved ? 2 : 0);
+    if (this.softKey !== key) {
+      if (this.softBound) { this.softBound = false; this.rebuildTable(); }
+      this.softSet?.dispose();
+      const src = softProgramSources(programSources({ ...this.shaderParams, multiDraw: multi }));
+      if ((key & 2) !== 0) src.push(...softProgramSources(swayProgramSources(this.shaderParams, { single: true, multi, fadeSingle: false, fadeMulti: false })));
+      this.softSet = this.newSet(src);
+      this.softKey = key; this.softPending = true;
+      return;
+    }
+    if (this.softPending) {
+      if (!this.setReady(this.softSet!)) return;
+      this.softPending = false;
+      const fail = this.finishSet(this.softSet!);
+      if (fail) {
+        this.softFailure = fail; this.softSet!.dispose(); this.softSet = null;
+        console.warn(`[acgl2] the soft glow programs failed to link; the soft glow is off (${fail})`);
+        return;
+      }
+    }
+    if (!this.softBound && !this.softPending && this.softSet !== null) { this.softBound = true; this.rebuildTable(); }
+  }
+
+  /** The program sets the pipeline table is built from: V4's fade variants once linked, V5's sway variants while the switch is on and they are linked, the soft glow variants while the effect is on and they are linked. */
   private pipelineOptions(): PipelineOptions {
-    return { fadePrograms: this.fadeResolved ? this.fadeSet : null, swayPrograms: this.swayKey !== 0 ? this.swaySet : null };
+    return { fadePrograms: this.fadeResolved ? this.fadeSet : null, swayPrograms: this.swayKey !== 0 ? this.swaySet : null, softPrograms: this.softBound ? this.softSet : null };
   }
 
   /**
@@ -1642,6 +1866,7 @@ export class Acgl2 {
     // V5: a frame asks for the sway only once its program variants are linked (the first such frame compiles them and is drawn without it).
     this.gradeApply(f.gradeInline === true && this.gradeFailure === null);
     this.applySway(f.sway === true && this.swayProgramsReady(f.detailFade === true && this.fadeFailure === null));
+    this.applySoft(f.softGlow !== undefined && f.softGlow > 0);
     // Counted AFTER the sway step: a late set's twin that fails to link inside it turns the grade off (`gradeFail` rebinds the plain programs), and that frame draws plain.
     if (!this.gradeUsing) this.gradeStats.plain++;
     else if (f.gradeWidth !== undefined && f.gradeHeight !== undefined && f.gradeWidth >= 1 && f.gradeHeight >= 1) this.gradeStats.graded++;
@@ -1657,9 +1882,12 @@ export class Acgl2 {
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
-    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
+    this.mpaWanted = f.multiPassAlpha === true;
+    this.mpaDepthFirst = f.multiPassAlphaDepthFirst !== false;
+    // The coverage-preserving alpha mips keep the share of texels above the alpha-test reference; a blended clip row has no test, and retail's plain box mips already average its alpha, so they stay off while Multiple Pass Alpha draws.
+    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted && !this.mpaWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
-    o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
+    o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false; o.multiPassAlphaDepthFirst = this.mpaDepthFirst;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
     const det = this.detail;
     if (det) w.setDetailTilings(f.detailTexturing ? det.tiling('building') : 0, f.detailTexturing ? det.tiling('environment') : 0);
@@ -1685,8 +1913,11 @@ export class Acgl2 {
     w.updateUniforms(f);
     this.horizon?.beginFrame(f.view, f.proj);
     this.markers?.beginFrame(f.view);
-    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance); // Enhanced V3: copies the host's list (nothing when the frame carries none)
-    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
+    this.contactShadows?.stage(f.contactShadows, f.cameraPos, f.degradeDistance, f.anchorChar); // Enhanced V3: copies the host's list (nothing when the frame carries none)
+    if (f.grass || this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassFrame(f, w); // Enhanced passive grass: nothing at all, not even the call, unless the frame asks or something of it is still alive
+    const sg = f.softGlow;
+    this.softDepth.fade[0] = this.softBound && sg !== undefined && sg > 0 ? sg : 0; // a typed-array cell of the pass, not a capture argument or a double field: no boxing whatever shapes the frame objects have
+    this.softProj = f.proj;
     this.particles?.beginFrame(f);
     if (this.skyParticles) {
       for (const layer of this.skyParticles) { if (f.sky) layer.partFogMode = f.sky.fogOverrideActive ? 2 : 1; layer.beginFrame(f); }
@@ -1736,31 +1967,57 @@ export class Acgl2 {
   private grassFrame(f: FrameInput, w: World): void {
     const gi = f.grass;
     if (!gi || this.grassProgState === 'failed' || !this.programs || !this.programsDone || !this.healthState.ok) {
-      if (this.grassPass !== null || this.grassProgs !== null || this.grassField !== null) this.grassRelease();
+      if (this.grassPass !== null || this.grassProgs !== null || this.grassNext !== null || this.grassField !== null) this.grassRelease();
       return;
     }
     try {
-      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch) drops the set (the pass with it) and recompiles
-      // once with the union of what it had and what it needs, so flipping looks never loses a program and never compiles one nobody asked for.
+      // Compile only the programs the frame draws with (the shipped look is one: grassCard). A frame that needs a program the set lacks (the dev look switch), or whose receiver ask differs from the compiled
+      // flag, compiles a REPLACEMENT set (the union of what the live set has and what the frame needs) while the live set keeps drawing, and swaps once the replacement has linked: no frame without grass.
       const need = grassProgramMask(gi);
-      if (this.grassProgState !== 'none' && (need & ~this.grassCompiled) !== 0) {
-        const union = this.grassCompiled | need;
-        this.grassRelease(); if (this.grassIsFailed()) return;
-        this.grassCompiled = union;
+      const recv = gi.receiveShadow === true && this.shadowPass !== null && !this.grassRecvBroken; // the receiver is compiled in only for a frame that asks AND can bind a map: Medium (no shadows) compiles the programs as they were
+      if (this.grassProgState === 'ready') {
+        const mismatch = (need & ~this.grassCompiled) !== 0 || recv !== this.grassRecv;
+        if (!mismatch) {
+          if (this.grassNext !== null) this.grassDropNext(); // the ask flipped back before the replacement was ready: the live set is right again
+        } else {
+          if (this.grassNext !== null && ((need & ~this.grassNextMask) !== 0 || recv !== this.grassNextRecv)) this.grassDropNext(); // the ask moved on: start over from what it is now
+          if (this.grassNext === null) {
+            this.grassNextMask = this.grassCompiled | need;
+            this.grassNextRecv = recv;
+            this.grassNext = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassNextMask), recv));
+          } else if (this.setReady(this.grassNext)) {
+            const next = this.grassNext;
+            const fail = this.finishSet(next);
+            if (fail) {
+              if (!this.grassNextRecv) { this.grassFail(fail); return; }
+              this.grassRecvFallback(fail); // the live set keeps drawing; the next frame asks for the receiver-less programs it already has (or a receiver-less replacement)
+            } else {
+              const old = this.grassProgs;
+              this.grassProgs = next; this.grassCompiled = this.grassNextMask; this.grassRecv = this.grassNextRecv;
+              this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
+              old?.dispose();
+            }
+          }
+        }
       }
       if (this.grassProgState === 'none') {
         this.grassCompiled |= need;
-        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled)));
+        this.grassRecv = recv;
+        this.grassProgs = this.newSet(grassProgramSources(grassProgramsOfMask(this.grassCompiled), recv));
         this.grassProgState = 'compiling';
       } else if (this.grassProgState === 'compiling' && this.grassProgs && this.setReady(this.grassProgs)) {
         const fail = this.finishSet(this.grassProgs);
-        if (fail) { this.grassFail(fail); return; }
+        if (fail) {
+          if (!this.grassRecv) { this.grassFail(fail); return; }
+          this.grassRecvFallback(fail); // the first compile carried the receiver and failed: start again without it, next frame
+          return;
+        }
         this.grassProgState = 'ready';
       }
       if (this.grassProgState !== 'ready') return;
       if (this.grassPass === null) this.grassPass = this.makeGrassPass();
       // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
-      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w, f.anchorChar); // lattice, radius, fade and window measure from the character when the frame has an anchor
     } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
@@ -1773,26 +2030,59 @@ export class Acgl2 {
     return new GrassPass({
       gl: this.gl, cache: this.cache, executor: this.executor, field,
       program: (name = 'grass') => this.grassProgs?.programs.get(name) ?? null,
-      bindFrame: () => { this.ubos?.bind(); },
+      bindFrame: () => { this.ubos?.bind(); this.bindGroundTextures(); },
     });
+  }
+
+  /**
+   * The textures the grass programs read the drawn ground from (shaders/grassGround.ts): the land's alpha-map array and per-cell layer texture, on the units the `land` program uses. They are bound
+   * since the world list ran; this binds them again through the state cache (a no-op when nothing moved them) so the grass never depends on what drew in between. The block-offset texture
+   * (TEX_UNIT_BLOCKS) is `ubos.bind()`'s. Allocates nothing.
+   */
+  private bindGroundTextures(): void {
+    const w = this.world, arrays = this.terrainArrays;
+    if (!w || !w.cellTex || !arrays) return;
+    this.cache.bindTextureArray(TEX_UNIT_ALPHA, arrays.alpha.texture(0));
+    this.cache.bindTexture2D(TEX_UNIT_CELLS, w.cellTex.texture);
   }
 
   /** The grass has failed (a link failure, or a throw): it is off for good (until a context restore), the world is not touched. Nothing here may throw. */
   private grassFail(why: string): void {
     this.grassFailure = why;
     if (!this.grassWarned) { this.grassWarned = true; console.warn('[acgl2] grass disabled:', why); }
-    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassField = null; }
+    try { this.grassRelease(); } catch { this.grassPass = null; this.grassProgs = null; this.grassNext = null; this.grassField = null; }
     this.grassProgState = 'failed';
   }
 
   /** Free the pass, the field and the program (frames stopped asking, or a failure). The state returns to 'none' unless it is 'failed'. */
   private grassRelease(): void {
-    const pass = this.grassPass, progs = this.grassProgs;
-    this.grassPass = null; this.grassProgs = null; this.grassField = null;
-    this.grassCompiled = 0;
+    const pass = this.grassPass, progs = this.grassProgs, next = this.grassNext;
+    this.grassPass = null; this.grassProgs = null; this.grassNext = null; this.grassField = null;
+    this.grassCompiled = 0; this.grassRecv = false; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecvBroken = false;
     if (this.grassProgState !== 'failed') this.grassProgState = 'none';
     pass?.dispose();
     progs?.dispose();
+    next?.dispose();
+  }
+
+  /**
+   * A grass set compiled WITH the receiver failed to link (the receiver text is the only thing that set had over a receiver-less one): the grass is not turned off for it. The failed set is dropped (the
+   * replacement, or the first set, whichever it was), the receiver is off for good until a release or a context restore (`grassRecvBroken`), and the warning is logged once. A live receiver-less set keeps drawing.
+   */
+  private grassRecvFallback(why: string): void {
+    this.grassRecvBroken = true;
+    if (!this.grassRecvWarned) { this.grassRecvWarned = true; console.warn('[acgl2] grass shadow receiver disabled (the grass keeps drawing without it):', why); }
+    if (this.grassNext !== null) { this.grassDropNext(); return; }
+    const progs = this.grassProgs; // the first set: nothing has drawn from it yet
+    this.grassProgs = null; this.grassCompiled = 0; this.grassRecv = false; this.grassProgState = 'none';
+    progs?.dispose();
+  }
+
+  /** Throw away the replacement set that is still compiling (the ask changed again); the live set is untouched. */
+  private grassDropNext(): void {
+    const next = this.grassNext;
+    this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false;
+    next?.dispose();
   }
 
   /** The grass program failed for good (a method, so a narrowed `grassProgState` does not hide a change `grassRelease` made). */
@@ -1804,6 +2094,8 @@ export class Acgl2 {
   get grassStats(): Readonly<GrassStats> | null { return this.grassPass?.stats ?? null; }
   /** The grass programs the current set was built from (compiling or linked; empty while there is no set): only what the frames asked for. */
   get grassProgramNames(): string[] { return this.grassProgs ? grassProgramsOfMask(this.grassCompiled) : []; }
+  /** Whether the LIVE grass programs were compiled with the sun-shadow receiver (false while there is no live set, or while the first set is still linking). */
+  get grassReceiver(): boolean { return this.grassProgState === 'ready' && this.grassProgs !== null && this.grassRecv; }
   /** Why the grass program was refused (a link failure) or the grass threw, or null. */
   get grassProgramFailure(): string | null { return this.grassFailure; }
 
@@ -1826,7 +2118,7 @@ export class Acgl2 {
       if (level2) this.water2Frame(f); else if (this.water2Progs !== null || this.waterProbe !== null) this.water2Release();
       // the sky reflection's weight: the probe's cube once all six faces exist, and not while a server environs override owns the sky (the old build faded it out then)
       sys.skyOn = this.waterProbe !== null && this.waterProbe.ready && !(f.sky?.fogOverrideActive === true) ? 1 : 0;
-      sys.beginFrame(wf, f.cameraPos);
+      sys.beginFrame(wf, f.cameraPos, f.anchorChar); // the ripple and foam fades measure from the character when the frame has an anchor
       if (this.waterProgState === 'none') {
         this.waterProgs = this.newSet(waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';
@@ -1968,6 +2260,87 @@ export class Acgl2 {
     return c.table;
   }
 
+  /**
+   * The table a world list draws with while Multiple Pass Alpha is on (`FrameInput.multiPassAlpha`): the standard one with the clip pipelines blended (`makeMultiPassAlphaPipelines`). It wins over the
+   * foliage effect's alpha-to-coverage clip (the retail option and the sharpened-alpha antialiasing are two answers to the same hard edge, and retail has only the first), and needs no multisampled target.
+   */
+  private multiPassAlphaPipelines(std: readonly ExecPipeline[]): readonly ExecPipeline[] {
+    let c = this.mpaTable;
+    if (c === null || c.base !== std) { c = { base: std, table: makeMultiPassAlphaPipelines(this.gl, std), legacy: makeMultiPassAlphaPipelines(this.gl, std, false), depth: makeMultiPassAlphaDepthPipelines(this.gl, std) }; this.mpaTable = c; }
+    this.multiPassAlphaStats.lists++;
+    return this.mpaDepthFirst ? c.table : c.legacy;
+  }
+
+  /**
+   * One span of the opaque list while Multiple Pass Alpha is on, in the DEPTH-FIRST order (`FrameInput.multiPassAlphaDepthFirst`, the default; a deliberate deviation from retail, which layers every
+   * card): first `list[from, count)` through the depth-only table (`makeMultiPassAlphaDepthPipelines`: the opaque rows draw in colour as always, each clip record writes only DEPTH through the same alpha
+   * test, LEQUAL), then the clip records again through the blended table (`ctx.pipelines` as handed in: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, LEQUAL, depth write off). Each pixel therefore blends only the
+   * nearest surviving card, with the alpha test's soft edge (`FrameInput.multiPassAlphaDepthCut` raises the depth pass's own cut), and the depth buffer keeps the canopy for the post stages (god rays' sky
+   * mask, sun glare occlusion, soft-glow snapshot) that read it where retail has none. The blended pass draws exactly the runs `ListFill` noted while it emitted the list (`World.clipRanges`), clipped to
+   * the span (a run can straddle the indoor split), so nothing but a clip record is drawn and no list is scanned or copied. `ctx.pipelines` and the colour mask are put back in a `finally`, and nothing is
+   * allocated per frame (both tables were built together).
+   *
+   * Consequences, knowingly (no fix): (1) what is drawn AFTER the opaque list (the alpha list's water and glass, particles, grass) is depth-tested against the canopy and stays hidden behind it, as with
+   * the option off; retail's clip entries write no depth, so retail draws those over the canopy. (2) The list is emitted segment by segment (a retail flush each: that segment's immediates, then its clip
+   * records) and the first pass writes each clip card's depth in its own segment, so a LATER segment's farther immediate is now rejected behind an earlier canopy card (retail lets it overdraw the card's
+   * colour); depth and colour agree, retail's colour does not. (3) A card edge that survives the alpha test blends with whatever the colour buffer holds, and the cards behind it were rejected by depth, so
+   * against sky or distant ground the edge shows that background (a lighter rim on a near card in front of the sky) where retail would show the cards behind. In the indoor split every point holds per
+   * span (the landscape's before the depth clear, the cells' after it).
+   */
+  private multiPassAlphaSpan(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    const blended = ctx.pipelines;
+    let drew = false;
+    try {
+      ctx.pipelines = c.depth;
+      this.executor.execute(list, count, ctx, from);
+      ctx.pipelines = blended;
+      const r = w.clipRanges, n = w.clipRangeCount;
+      for (let i = 0; i < n; i++) {
+        const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span draws its own part of it
+        if (a >= b) continue; // none of this span's
+        this.executor.execute(list, b, ctx, a);
+        drew = true;
+      }
+    } finally { ctx.pipelines = blended; this.cache.colorMask(true, true, true, true); }
+    if (drew) this.multiPassAlphaStats.depthPasses++; // a span with no clip record has no second pass to count
+  }
+
+  /** One span of the opaque list: the plain draw, or (Multiple Pass Alpha, the opaque list) the depth-first two passes, or the legacy order (blended first, then the depth-only redraw). */
+  private drawOpaqueSpan(c: { depth: ExecPipeline[] } | null, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    if (c === null) this.executor.execute(list, count, ctx, from);
+    else if (this.mpaDepthFirst) this.multiPassAlphaSpan(c, w, list, from, count, ctx);
+    else { this.executor.execute(list, count, ctx, from); this.multiPassAlphaDepth(c, w, list, from, count, ctx); }
+  }
+
+  /**
+   * Multiple Pass Alpha's depth pass in the LEGACY order (`FrameInput.multiPassAlphaDepthFirst` false, the order #871 shipped; the default is `multiPassAlphaSpan`): the clip records of `list[from, count)` again, depth only (`makeMultiPassAlphaDepthPipelines`), right after the blended draw that wrote no depth. The records
+   * are the runs `ListFill` noted while it emitted the list (`World.clipRanges`), so nothing but a clip record is drawn and no list is scanned or copied. `ctx.pipelines` is swapped for the span
+   * and put back, so the frame allocates nothing (the table was built with the blended one).
+   *
+   * What it does NOT reproduce, knowingly (no fix): the list is drawn segment by segment (a retail flush each: that segment's immediates, then its clip records), and this pass runs once over the
+   * whole span, AFTER every segment. So a clip record of an early segment is redrawn against a depth buffer that already holds the later segments' immediates: where a later immediate is
+   * FARTHER than the canopy card, the colour pass (which wrote no canopy depth, as retail's) let that immediate overdraw the card's colour, while this pass now writes the card's depth in front of
+   * it. The colour is retail's and the depth is the canopy's; the two disagree at those pixels, and a post stage that reads the depth there (god rays, glare, soft glow) sees the canopy over
+   * a surface that is drawn over it. The mismatch is confined to pixels where a nearer-segment canopy and a later, farther immediate overlap. In the indoor split the same holds per span (the
+   * landscape's before the depth clear, the cells' after it). Doing it per segment would put the depth write back between the segments, which is what the option off does, but costs one
+   * state change per segment: not done.
+   */
+  private multiPassAlphaDepth(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    const r = w.clipRanges, n = w.clipRangeCount;
+    const keepPl = ctx.pipelines;
+    ctx.pipelines = c.depth;
+    let drew = false;
+    try {
+      for (let i = 0; i < n; i++) {
+        const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span redraws its own part of it
+        if (a >= b) continue; // none of this span's
+        this.executor.execute(list, b, ctx, a);
+        drew = true;
+      }
+    } finally { ctx.pipelines = keepPl; this.cache.colorMask(true, true, true, true); }
+    if (drew) this.multiPassAlphaStats.depthPasses++;
+  }
+
   private bindTarget(t: DrawTarget): void {
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
@@ -1998,7 +2371,7 @@ export class Acgl2 {
     const prof = w.profile;
     const t0 = prof ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0;
     this.bindTarget(t);
-    const plWorld = this.foliageWanted ? this.worldPipelines(pl, t) : pl;
+    const plWorld = this.mpaWanted ? this.multiPassAlphaPipelines(pl) : this.foliageWanted ? this.worldPipelines(pl, t) : pl;
     this.arena.upload(this.cache);
     this.textures.flush();
     this.parts.flush();
@@ -2018,6 +2391,8 @@ export class Acgl2 {
     if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
     this.shadowPass?.enterWorld();
@@ -2028,11 +2403,12 @@ export class Acgl2 {
     const ps0 = this.particles;
     if (ps0 !== null) ps0.envClip = cc === null ? null : this.envParticleClip(w, cc);
     this.waterSwapIn(plWorld); // the table the list draws with: the A2C copy (a separate array) when the foliage effect is on and the target is multisampled, else the standard one
+    const depthPass = this.mpaWanted && list === w.opaqueList && this.mpaTable !== null ? this.mpaTable : null; // Multiple Pass Alpha, the opaque list: each span draws the clip rows depth only first, then blended (multiPassAlphaSpan), or in the legacy order (drawOpaqueSpan)
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
-    else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
+    else if (splitAt < 0) this.drawOpaqueSpan(depthPass, w, list, from, count, ctx);
     else {
-      this.executor.execute(list, splitAt, ctx);
+      this.drawOpaqueSpan(depthPass, w, list, 0, splitAt, ctx);
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
@@ -2050,12 +2426,18 @@ export class Acgl2 {
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
-      this.executor.execute(list, count, ctx, splitAt);
+      this.drawOpaqueSpan(depthPass, w, list, splitAt, count, ctx);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); this.waterSwapOut(plWorld); }
     if (prof) this.submitMs += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
   }
+
+  /** Soft glow edges: this frame's fade distance (0 = off) and projection, and the snapshot owner. */
+  private softProj: ArrayLike<number> = ZERO_PROJ;
+  private readonly softDepth: SoftDepth;
+  /** The soft-glow books (snapshots taken, refused, the size of the last); null before the GL core is built. */
+  get softGlowStats(): Readonly<SoftDepth['stats']> { return this.softDepth.stats; }
 
   /** True once this frame's `drawOpaque` drew the land-cell emitters' alpha records before the indoor view's depth clear (so `drawAlpha` skips them). */
   private landAlphaDrawn = false;
@@ -2218,6 +2600,9 @@ export class Acgl2 {
   /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
   doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
 
+  /** The degrade level the building shell filed under doorway key base `base` (the key of its portal 0) last settled on, 255 when it has none: the host's far-interior rule takes its level from it (`World.shellLevelOf`). */
+  shellLevelOf(base: number): number { return this.world ? this.world.shellLevelOf(base) : 255; }
+
   /**
    * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
    * The state the probe leaves (colour mask, depth mask and func) is put back to the opaque list's defaults.
@@ -2271,7 +2656,15 @@ export class Acgl2 {
     // Enhanced passive grass: one instanced draw over the opaque world, under the contact shadows; returns before any GL call unless this frame staged a lattice. Not in the indoor split (the landscape was
     // drawn before the depth clear, and a lattice drawn now would sit on the cells' depth, not the terrain's).
     const gp = this.grassPass;
-    if (gp !== null) { if (split < 0) gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); else gp.idle(); }
+    if (gp !== null) {
+      if (split < 0) {
+        // A grass set compiled with the receiver samples the shadow map in its vertex stage: the draw runs inside the shadow pass's receiver span (map and compare sampler bound), and the program is armed with
+        // the frame's receiver state when the executor binds it (Executor.programHook -> ShadowPass.armProgram: any program with a `u_shA`), then the span is left.
+        const sp = this.grassRecv && gp.stats.instances > 0 ? this.shadowPass : null;
+        if (sp !== null) sp.enterWorld();
+        try { gp.draw(gp.wantsSamples ? this.targetSamples(t) : 0); } finally { if (sp !== null) sp.leave(); }
+      } else gp.idle();
+    }
     this.contactShadows?.draw(); // Enhanced V3: the blob shadows, over everything opaque, under the alpha list; returns before any GL call when the frame carries none
   }
 
@@ -2286,8 +2679,14 @@ export class Acgl2 {
     const w = this.world;
     if (!w) throw new Error(NOT_READY);
     // The particle alpha records go INTO the world's list by distance (executeWithParticles); with none, the plain list.
-    this.runWorldList(w.alphaList, w.alphaCount, t, -1, this.particles !== null && this.particles.recordCount(1) > 0, this.landAlphaDrawn ? this.alphaFrom : 0);
-    if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    const mixP = this.particles !== null && this.particles.recordCount(1) > 0;
+    // Soft glow edges: the snapshot of the opaque depth the alpha list's glows fade against, only when the frame asked and something in the list can fade (a list with no entries and no particle records draws nothing).
+    const softMarkers = this.softDepth.fade[0] > 0 && !deferMarkers && this.markers !== null && this.markers.active && this.markers.softItems() > 0;
+    if (this.softDepth.fade[0] > 0 && (mixP || w.alphaCount > 0 || softMarkers)) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
+    try {
+      this.runWorldList(w.alphaList, w.alphaCount, t, -1, mixP, this.landAlphaDrawn ? this.alphaFrom : 0);
+      if (!deferMarkers) this.markers?.draw(this.frameCamera); // M6: the host's world markers, after the alpha list (the target is still bound); draws nothing unless the host set `active`
+    } finally { this.softDepth.end(); }
   }
 
   /**
@@ -2301,8 +2700,10 @@ export class Acgl2 {
     gt.begin(GPU_PASS.markers);
     try {
       if (m.active) this.bindTarget(t);
+      // Soft glow edges: the deferred markers draw on the canvas, whose depth the chain's composite wrote (or the world's own, with no chain); snapshot it for the items that fade.
+      if (this.softDepth.fade[0] > 0 && m.active && m.softItems() > 0) this.softDepth.capture(t.framebuffer, t.width, t.height, this.softProj);
       m.draw(this.frameCamera);
-    } finally { gt.end(); }
+    } finally { this.softDepth.end(); gt.end(); }
   }
 
   /** The host's frame start, before its clear (U0b): opens the per-pass GPU timer's frame, so a whole-frame reference query can span the clear too. A no-op while the timer is off. Pair with `gpuFrameEnd`. */
@@ -2324,19 +2725,25 @@ export class Acgl2 {
   restoreContext(init: Pick<Acgl2Init, 'arena'> = {}): void {
     if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const gl = this.gl;
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
-    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights' | 'highlight']: Acgl2[K] };
+    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.mpaTable = null; this.sampleProbe = null; this.programFailure = null;
+    this.softDepth.contextLost();
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;
+    this.vividFailure = null; this.vividActive = false; this.gradeVivid = false; this.vividLinkMs = 0; // the new context has no vivid twins: the next poll recompiles them beside the plain ones, the plain twins grading meanwhile
     this.waterProgs = null; this.waterProgState = 'none'; this.waterFailure = null; this.waterSwapped = null; this.waterSys?.contextLost(); // the water programs are recompiled by the next frame that asks for water
     this.water2Progs = null; this.water2State = 'none'; this.water2Failure = null; // the level 2 program is recompiled by the next level 2 frame (the probe rebuilds itself on its next step)
     mutable.programs = new ProgramSet(gl, this.caps, programSources({ ...this.shaderParams, multiDraw: this.wantsMulti(this.executor.options) }));
     this.multiBuilt = this.wantsMulti(this.executor.options);
     this.fadeSet = null; this.fadeSingleBuilt = false; this.fadeMultiBuilt = false; this.fadePending = false; this.fadeResolved = false; this.fadeFailure = null; // the new context has no fade variants: the next fade frame builds them again
+    this.softSet = null; this.softKey = -1; this.softPending = false; this.softBound = false; this.softFailure = null; // the new context has no soft variants: the next frame with the effect on builds them again
     this.swaySet = null; this.swayBuilt.single = this.swayBuilt.multi = this.swayBuilt.fadeSingle = this.swayBuilt.fadeMulti = false; this.swayPending = false; this.swayResolved = false; this.swayFadeLinked = false; this.swayKey = 0; this.swayFailure = null; // the new context has no sway variants: the next frame with the switch on builds them again
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    const heldHighlight = this.highlight;
+    mutable.highlight = new HighlightUbo(gl, this.cache); // a new zero-filled buffer (off) ...
+    if (heldHighlight) mutable.highlight.adoptRequest(heldHighlight); // ... refilled from the request the old one held at the first draw: the host sends only on a change and keeps its state across a restore, so it will not send it again
     this.lights!.update(this.lightTable); // the CPU table survives the loss: put the last frame's lights back (an empty table uploads count 0)
     this.textures.contextLost();
     this.parts.tex.contextLost();
@@ -2348,7 +2755,7 @@ export class Acgl2 {
     this.horizon?.contextLost();
     this.markers?.contextLost();
     this.contactShadows?.contextLost();
-    this.grassProgs = null; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
+    this.grassProgs = null; this.grassNext = null; this.grassNextMask = 0; this.grassNextRecv = false; this.grassRecv = false; this.grassRecvBroken = false; this.grassProgState = 'none'; this.grassFailure = null; this.grassPass?.contextLost(); // the grass program is recompiled by the next frame that asks; the field is CPU data and survives
     this.post.contextLost();
     this.gpuTimer.contextLost(); // every query object died with the context; the timer comes back when it was on (the extension is asked again)
     this.gpuTimer.restore();
@@ -2427,6 +2834,7 @@ export class Acgl2 {
     this.contactShadows?.dispose();
     try { this.grassRelease(); } catch { /* the grass objects are gone either way */ }
     this.post.dispose();
+    this.softDepth.release();
     this.gpuTimer.dispose();
     this.skyGradient?.dispose();
     this.arena?.dispose();
@@ -2435,6 +2843,7 @@ export class Acgl2 {
     this.surfaces?.dispose();
     this.ubos?.dispose();
     this.lights?.dispose();
+    this.highlight?.dispose();
     this.programs?.dispose();
     this.terrainArrays?.terr.dispose(); this.terrainArrays?.alpha.dispose();
     this.world?.cellTex?.dispose();

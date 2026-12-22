@@ -40,6 +40,7 @@ export const GLSL_WATER_BLOCK2 = `layout(std140) uniform Water {
   vec4 u_waMoon1;
   vec4 u_waRip;
   vec4 u_waFoam;
+  vec4 u_waAnchor;
 };
 uniform sampler2D u_waField;
 uniform samplerCube u_waSkyCube;
@@ -183,13 +184,13 @@ const FOAM_MID = (WATER_FOAM_BAND[0] + WATER_FOAM_BAND[1]) / 2;
 export const GLSL_WA_FOAM_BAND = `float dwWaFoamBand( float w ) {
   return smoothstep( ${f(WATER_FOAM_BAND[0])}, ${f(FOAM_MID)}, w ) * ( 1.0 - smoothstep( ${f(FOAM_MID)}, ${f(WATER_FOAM_BAND[1])}, w ) );
 }`;
-/** The foam's break-up and distance fade on top of the band. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host). */
+/** The foam's break-up and distance fade on top of the band, times the foam strength. patch.ts:220-224. Needs `dwWaNoised`, `dwWaFoamBand`, `u_waFoam` (the lattice scroll and the pulse phase, reduced on the host, and the strength, the peak opacity multiplier: WATER_LOOK2.foamStrength). */
 export const GLSL_WA_FOAM_WEIGHT = `float dwWaFoamWeight( float w, vec2 np, float dist ) {
   float band = dwWaFoamBand( w );
   vec3 fn = dwWaNoised( np * ${f(WATER_LOOK2.foamLattice)} + vec2( u_waFoam.x, 0.0 ), ${f(WATER_LOOK2.foamLattice)} );
   float pulse = 0.5 + 0.5 * sin( u_waFoam.y + fn.x * 6.2832 );
   float breakup = smoothstep( 0.35, 0.75, fn.x * 0.7 + pulse * 0.3 + 0.1 );
-  return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) );
+  return band * breakup * ( 1.0 - smoothstep( ${f(WATER_LOOK2.foamFade[0])}, ${f(WATER_LOOK2.foamFade[1])}, dist ) ) * u_waFoam.z;
 }`;
 
 /**
@@ -271,16 +272,17 @@ vec3 retailColorWater2( vec3 texel, vec3 light, vec2 vfog, vec3 rel, float weigh
   if ( weight <= 0.0 || u_waMisc.y < ${f(WATER_LEVEL2 - 0.5)} ) return retailColorWater( texel, light, vfog, rel, weight );
   vec3 lit = texel * clamp( light, 0.0, u_look.y ); // the HDR light ceiling (E5), as the plain land path
   float dist = length( rel );
+  float distC = length( rel - u_waAnchor.xyz ); // the distance from the CHARACTER (the camera with no anchor): the ripple and foam fades use it, so turning the camera on its boom changes neither
   vec3 V = - rel / max( dist, 0.0001 );
   vec2 np = ( rel.xz + u_waMisc.zw ) / DW_WA_PERIOD;
   float skyOn = u_waSunCol.w;
   float night = u_waSun.w;
-  vec3 N = dwWaRipple( np, dist );
+  vec3 N = dwWaRipple( np, distC );
   vec3 r = reflect( - V, N );
   vec3 refl = dwWaSkyAt( r, u_waSkyH.rgb, u_waSkyZ.rgb, skyOn );
   float fr = dwWaReflCap( dwWaSchlick( dot( N, V ) ), night ) * max( u_waSkyH.w, skyOn ); // no real sky colours yet (no tint, no cube): no reflection
   vec3 c = dwWaShadeComposite( lit, weight, refl, dwWaGlints( r, u_waSun.xyz, u_waSunCol.rgb, u_waMoon0, u_waMoon1 ), fr, night, skyOn, u_look.y );
-  if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, dist ) );
+  if ( fine && weight > ${f(WATER_FOAM_BAND[0])} && weight < ${f(WATER_FOAM_BAND[1])} ) c = mix( c, clamp( ${v3(WATER_LOOK2.foamColor)} * light, 0.0, u_look.y ), dwWaFoamWeight( weight, np, distC ) );
   float fgf = vfog.x / vfog.y;
   vec3 fogged = fgf > 0.0 ? mix( c, acFogColor(), fgf ) : c; // E14: the haze-tinted fog colour (the plain fog colour with the tint off)
   return u_fogParams.z > 0.5 ? fogged : acSRGBToLinear( fogged );

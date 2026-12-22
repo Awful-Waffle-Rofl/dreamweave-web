@@ -68,6 +68,10 @@ export interface ChunkOptions {
   /** Pin the frozen clock (performance.now) and wall clock (Date.now) to these values instead of the page's own readings at the task start (frozen time only). */
   readonly clockMs?: number;
   readonly dateMs?: number;
+  /** Set `acgl2.knobs.post` (the post chain's diagnostics switch) to this for the whole chunk, then put the old value back. The chain-tax arms (tools/lib/chain-tax.ts). */
+  readonly postKnob?: 'none' | 'target' | 'identity' | 'depth';
+  /** Time every measured frame on the GPU too (EXT_disjoint_timer_query_webgl2, one TIME_ELAPSED query around the game loop's frame) and report `out.gpu` (ms per frame; null = no extension or a disjoint chunk), plus `out.post` (what the post chain actually ran in the last frame). */
+  readonly gpuTimer?: boolean;
   /**
    * U0b: turn acgl2's per-pass GPU timer on (`__ac.acgl2.gpuPass.enable(true, this)`) before the warm frames and leave it on: the chunk runs in ONE task and WebGL never makes a query result available
    * inside the task that issued it, so the tool drains the records in a LATER evaluate (`GPU_DRAIN_JS`). `capacity` must cover the warm and the measured frames. The result carries `gpu: { seen0, seen1 }`,
@@ -93,6 +97,9 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   if (arm !== ACGL2_ARM) throw new Error(`unknown arm '${arm}' (the only arm is '${ACGL2_ARM}')`);
   const repeatThr = opts.repeatThreshold ?? 16, variantsPx = opts.variants === true, clockPin = opts.clockMs, datePin = opts.dateMs;
   const seqVecs = opts.captureSeq === undefined ? null : JSON.stringify(opts.captureSeq);
+  const postKnob = opts.postKnob === undefined ? null : JSON.stringify(opts.postKnob), gpuTimer = opts.gpuTimer === true;
+  if (gpuTimer && opts.capture === true) throw new Error('chunkTaskJs: gpuTimer and capture cannot be combined (the capture frames would run inside no timer window and the stash would leak)');
+  if (gpuTimer && opts.gpuPass !== undefined) throw new Error('chunkTaskJs: gpuTimer and gpuPass cannot be combined (both open TIME_ELAPSED queries around the same frames: only one timer may run in a chunk)');
   const liveTime = opts.liveTime === true, timedOnly = opts.timedOnly === true, capturePx = opts.capture === true;
   const seqBlock = seqVecs === null ? '' : `
       const seqList = ${seqVecs};
@@ -132,20 +139,37 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
   const cam0 = camState.id(sm); let pin = null;
   const sync1 = new Uint8Array(4);
   const out = { ok: true, arm: ${JSON.stringify(arm)}, cpu: [], total: [] };
-  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
-  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
+  // Every refusal comes BEFORE the first mutation of the page (pose blend, knobs, the GPU timer), so a refused chunk leaves nothing behind.
   const kn = ac.acgl2 && ac.acgl2.knobs ? ac.acgl2.knobs : null;
-  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
+  if (${postKnob} !== null && !kn) return { ok: false, why: 'no acgl2 knobs (postKnob needs them)' };
+  const tq = ${gpuTimer} ? gl.getExtension('EXT_disjoint_timer_query_webgl2') : null;
+  if (${gpuTimer} && !tq) return { ok: false, why: 'no EXT_disjoint_timer_query_webgl2' };
   const gpuOpt = ${JSON.stringify(opts.gpuPass ?? null)};
   const gp = gpuOpt && ac.acgl2 ? ac.acgl2.gpuPass : null;
-  if (gpuOpt) {
-    if (!gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing (a build without the per-pass GPU timer)' };
-    if (!gp.enable(true, gpuOpt)) return { ok: false, why: 'the per-pass GPU timer is unavailable: ' + gp.stats().why };
-    gp.drain();
-  }
-    Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
+  if (gpuOpt && !gp) return { ok: false, why: 'window.__ac.acgl2.gpuPass is missing (a build without the per-pass GPU timer)' };
+  const pbWas = typeof dbg.setPoseBlend === 'function' ? dbg.setPoseBlend() : null;
+  if (typeof dbg.setPoseBlend === 'function') dbg.setPoseBlend(true);
+  const stop0 = kn ? kn.stopAfter : undefined, probe0 = kn ? kn.gpuProbe : undefined;
+  if (kn) { kn.stopAfter = 'none'; kn.gpuProbe = 'none'; }
+  const post0 = kn ? kn.post : undefined;
+  if (${postKnob} !== null) kn.post = ${postKnob};
+  const queries = []; let stashed = false;
+  const inst0 = ${gpuTimer} && ac.acgl2 && ac.acgl2.debugInstance ? ac.acgl2.debugInstance() : null;
+  const framesBefore = inst0 && inst0.post ? inst0.post.info().frames : null;
+  // The per-pass timer is switched on after the mutations above, so a timer that cannot be switched on is undone like any other failure (below): the knobs and pose blend are put back and the timer is never left on.
+  // It stays on after a good chunk (the records are drained by a LATER evaluate); a chunk that fails for any reason switches it off again.
+  let gpuOn = false, gpuFailed = false;
+  Object.defineProperty(perf, 'now', { value: () => simNow, configurable: true, writable: true }); Date.now = () => d0 + (simNow - t0);
   Math.random = seeded;
   try {
+    if (gpuOpt) {
+      if (!gp.enable(true, gpuOpt)) {
+        if (kn) { kn.stopAfter = stop0; kn.gpuProbe = probe0; }
+        return { ok: false, why: 'the per-pass GPU timer is unavailable: ' + gp.stats().why };
+      }
+      gpuOn = true;
+      gp.drain();
+    }
     sm.render = function () {
       // The camera is the record on an acgl2 build and the three camera on the pinned fdf0e334 reference: camState reads and restores either (tools/lib/camera-state.ts).
       const c = camState.id(sm);
@@ -158,9 +182,12 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
     const one = (measure) => {
       reseed();
       window.requestAnimationFrame = () => 0;
+      let q = null;
+      // flush right after begin (perf-frame-recorder's flushAtBegin): without it the commands queued since the last submit are not in the query's window, and the GPU idle before the frame can count.
+      if (tq && measure) { q = gl.createQuery(); queries.push(q); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); gl.flush(); }
       const a = realNow();
       if (adv > 0) simNow += adv;
-      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; }
+      try { T.loop(adv > 0 ? simNow : 0); } finally { window.requestAnimationFrame = realRaf; if (q) gl.endQuery(tq.TIME_ELAPSED_EXT); }
       const b = realNow();
       gl.finish();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sync1);
@@ -191,8 +218,20 @@ export function chunkTaskJs(arm: string, warm: number, n: number, opts: ChunkOpt
       }
       return out;
     }
+    if (tq) {
+      gl.finish();
+      // A WebGL query's result only becomes available in a LATER task (spec): reading it here returns 0. The queries are stashed and readGpuQueriesJs reads them in the next task.
+      window.__chainQueries = { gl, tq, queries }; stashed = true;
+      const inst = ac.acgl2 && ac.acgl2.debugInstance && ac.acgl2.debugInstance(), pc = inst && inst.post;
+      out.post = pc ? { info: pc.info(), gradeInline: pc.gradeInline ? pc.gradeInline() : null, knob: kn ? kn.post : null, framesBefore } : null;
+    }
     if (${timedOnly}) return out;
+  } catch (e) {
+    gpuFailed = true; throw e;
   } finally {
+    if (gpuOn && gpuFailed) { try { gp.enable(false); } catch (e) {} }
+    if (tq && !stashed) { for (const q of queries) { try { gl.deleteQuery(q); } catch (e) {} } } // a throw before the stash: nothing reads these
+    if (${postKnob} !== null && kn) kn.post = post0;
     if (typeof dbg.setPoseBlend === 'function' && pbWas !== null) dbg.setPoseBlend(pbWas);
     if (hadOwnRender) sm.render = prevRender; else delete sm.render;
     if (adv > 0) window.__abSimEnd = simNow;
@@ -234,3 +273,16 @@ export function tCritical95(df: number): number {
   const z = 1.6448536269514722;
   return z + (z ** 3 + z) / (4 * d) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * d * d);
 }
+
+/** The page task that follows a `gpuTimer` chunk: read the stashed per-frame TIME_ELAPSED results (ms), or null when the GPU was disjoint or a result never landed. Waits up to 2 s for them to become available. */
+export const readGpuQueriesJs = (): string => `(async () => {
+  const s = window.__chainQueries; if (!s) return { ok: false, why: 'no stashed queries' };
+  const { gl, tq, queries } = s; delete window.__chainQueries;
+  const t0 = performance.now();
+  while (queries.length && !gl.getQueryParameter(queries[queries.length - 1], gl.QUERY_RESULT_AVAILABLE) && performance.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 5));
+  const disjoint = !!gl.getParameter(tq.GPU_DISJOINT_EXT);
+  const ok = queries.every((q) => gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE));
+  const gpu = disjoint || !ok ? null : queries.map((q) => gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+  for (const q of queries) gl.deleteQuery(q);
+  return { ok: true, gpu, disjoint, landed: ok };
+})()`;

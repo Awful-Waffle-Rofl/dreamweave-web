@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "grass-eastham-shade",
+  "teleport": "@teleloc 0xCE94001F [88 165 20] 0.7071 0 0 0.7071",
+  "heading": 270,
+  "pitch": -8,
+  "cameraDistance": 10,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.78,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-21T00:00:00.000Z"
+  },
+  "notes": "Dense grass under sun shadows, the scene the grass sun-shadow receiver (GrassInput.receiveShadow) is costed at (tools/gfx-ab.ts --effects grassShadowRecv). Landblock 0xCE94 (Eastham): LushGrass cells x 48..96 / y 144..192 (flat, ground 20 m), with two buildings at local (35.5, 160.9) and (35.7, 174.3) on the Grassland cells to their west, which a low western sun (timeOfDay 0.78, evening) would shade east over that grass. Standing at local (88, 165) on LushGrass, facing due west (heading 270): the grass between lies inside the 32 m draw radius of the shipped look. Cell, terrain and building origins come from the dat (tools/probe-grass-terrain.ts 0xCE94), the landcell is 1 + cellX * 8 + cellY = 0x1F; z 20 is the dat ground. LIVE CHECK (2026-12-21, tools/acgl2-grass-live.ts --receiver): the view is dense grass (9409 lattice points, style 5 cards) on a slope with the character, trees and two stone ramparts in frame, and what shades the grass there is the trees and the character; the two buildings named above are NOT in the frame. So this scene measures the receiver on dense grass with shadow casters in view, not on building shade. Pins: High preset, the Sunny day group, timeOfDay 0.78."
+}

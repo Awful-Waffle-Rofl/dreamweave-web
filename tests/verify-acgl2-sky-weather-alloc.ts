@@ -30,7 +30,7 @@ function measure(follow: () => boolean, label: string): void {
   const info = {} as unknown as ParticleEmitterInfo;
   for (const props of [0, 0x5, 0xd]) { const a = anchorOf(props); w.sink(a, info, { x: 0, y: 0, z: 0 }); w.sink(a, info, { x: 0, y: 0, z: 0 }); }
   expect(w.carrierCount).toBe(3);
-  const clock = new Float64Array(1); // a captured `let` double would box one heap number per frame in the test itself
+  const clock = new Int32Array(1); // an Int32Array so `clock[0]` is a Smi: a captured `let` double, or a double handed to `w.frame` when V8 does not inline it (CPU-starved runs), boxes a 16 B heap number per frame in the test itself
   const step = (): void => { clock[0] += 16; camera[0] += 0.01; w.frame(t, camera, clock[0], true); };
   for (let i = 0; i < 8; i++) step();
   const r = allocPerFrame(step, { frames: 2000, warmup: 20000 });

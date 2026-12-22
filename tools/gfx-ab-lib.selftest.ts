@@ -85,7 +85,8 @@ eq('classic: preset classic, every effect off', [variantSpec('classic').preset, 
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
 eq('low: its ten effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading']]);
 eq('medium: low plus ao, bloom, lights, waterdetail, horizon', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail', 'haze', 'farShading', 'horizon']);
-eq('high: all eighteen', on(variantSpec('high').effects).length, 18);
+eq('high: all twenty-two', on(variantSpec('high').effects).length, 22);
+eq('fx:vividGrade carries its grade companion (it does nothing without it)', on(variantSpec('fx:vividGrade').effects), ['grade', 'vividGrade']);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw and fx:direct are gone with the shader scaffold (a variant naming one is refused); no plain variant sets a debug switch', [['fx:raw', 'fx:direct'].map((c) => { try { variantSpec(c); return 'accepted'; } catch { return 'refused'; } }), ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], [['refused', 'refused'], [{}, {}, {}, {}]]);

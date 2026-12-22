@@ -173,8 +173,12 @@ describe('Veil: constants and wiring', () => {
   });
 
   it('the sky installer is the default feature before clear nights, the horizon ring and far haze and registers one hook, the veil switch and the sky report', () => {
-    const at = GFX_FEATURES.indexOf(installSky);
-    expect(GFX_FEATURES.slice(at, at + 4)).toEqual([installSky, installClearNights, installHorizon, installHaze]);
+    // Position by identity, not by a distance from the end: a feature appended after the haze must not move this pin.
+    const at = (f: unknown): number => GFX_FEATURES.indexOf(f as never);
+    expect(at(installSky)).toBeGreaterThanOrEqual(0);
+    expect(at(installClearNights)).toBe(at(installSky) + 1); // clear nights directly after the sky
+    expect(at(installHorizon)).toBeGreaterThan(at(installClearNights));
+    expect(at(installHaze)).toBeGreaterThan(at(installHorizon));
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual([SKY_HOOK_ID]);

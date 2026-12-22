@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { programSources, MULTIDRAW_MAX_RUN, type ProgramSource } from '../packages/acgl2/src/shaders/index.js';
 import { GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_LIGHTS_BLOCK, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
 import { GLSL_CELL_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
+import { preHighlight } from './_harness/preHighlight.ts';
 import { LIGHTS_BYTES, LIGHT_SET_SIZE, MAX_LIGHTS, MAX_LIGHT_SETS } from '../packages/acgl2/src/gl/Lights.js';
 import { BLOCK_TEX_WIDTH, CELL_BLOCKS_PER_ROW, CELL_BLOCKS_PER_ROW_LOG2, CELL_TEXELS_PER_BLOCK } from '../packages/acgl2/src/gl/Capabilities.js';
 
@@ -219,7 +220,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
     expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);');
     expect(cell.fragment).toContain('float emissive = partEmissive(s0.w, v_part.y);'); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10)
-    expect(cell.fragment).toContain('retailColor(texel.rgb, v_light, emissive, v_fog, additive)');
+    expect(preHighlight(cell.fragment)).toContain('retailColor(texel.rgb, v_light, emissive, fragFog(v_fog, v_fogRel), additive)'); // the hover highlight reads the tinted copy `litHl` of v_light; its edit is undone first (tests/_harness/preHighlight.ts)
   });
 
   it('the light sum is clamp(baked + ambient + dynamic term) and skips static lights and out-of-range indices', () => {
