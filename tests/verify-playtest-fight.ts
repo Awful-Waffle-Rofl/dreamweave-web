@@ -124,7 +124,7 @@ class Agent {
     if (!this.running) { this.running = true; this.startedAt = this.w.now; }
     return { ok: true, targetDied: this.died(), ...(this.blows ? { blows: this.blows(this.w.now) } : {}) };
   };
-  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string }> => {
+  loot = async (container: number, match: string): Promise<{ ok: boolean; taken?: number[]; message?: string; unnamed?: number; notTried?: string[] }> => {
     this.calls.push(`loot ${container} ${match}`);
     this.loots.push({ container, match });
     if (this.lootThrows) throw new Error('loot exploded');
@@ -1313,6 +1313,57 @@ describe('a probabilistic creature drop is granted after a looted corpse without
     expect(rec.failure?.reason).toMatch(/^nodropper: /);
     expect(agent.loots).toEqual([]);
     expect(gives(w)).toEqual([]);
+  });
+
+  it('a loot read that was not clean (a name left unresolved, or an item left untried) may have missed the item: no grant, the cap ends as strict:notdropped as before', async () => {
+    for (const reply of [{ unnamed: 1 }, { notTried: ['Academy Token'] }]) {
+      const { w, agent, ports } = rig();
+      agent.kills = [{ at: 4000, guid: 0x10 }];
+      agent.loot = async (c, m) => (agent.loots.push({ container: c, match: m }), { ok: true, taken: [], ...reply });
+      const rec = await runPlan(planOf([grantLoot(1)]), ports, OPTS);
+      expect(rec, JSON.stringify(reply)).toMatchObject({ result: 'fail', classification: 'strict' });
+      expect(rec.failure?.reason).toMatch(/^notdropped: 1 kill\(s\)/);
+      expect(gives(w), JSON.stringify(reply)).toEqual([]);
+      expect(rec.granted).toBeUndefined();
+    }
+    // Control: the same stub with a clean read (unnamed 0, nothing untried) is granted.
+    const { w, agent, ports } = rig();
+    agent.kills = [{ at: 4000, guid: 0x10 }];
+    agent.loot = async (c, m) => (agent.loots.push({ container: c, match: m }), { ok: true, taken: [], unnamed: 0, notTried: [] });
+    const rec = await runPlan(planOf([grantLoot(1)]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(gives(w)).toEqual([`give ${ITEM}`]);
+  });
+
+  it('the [run] result line marks a granted pass, and a natural pass is unmarked', async () => {
+    const lines: string[] = [];
+    const a = rig();
+    a.ports.log = (l) => { lines.push(l); };
+    a.agent.kills = [{ at: 4000, guid: G }];
+    await runPlan(planOf([grantLoot()]), a.ports, OPTS);
+    expect(lines).toContain('[run] G PASS (test granted 1 drop)');
+    lines.length = 0;
+    const b = rig();
+    b.ports.log = (l) => { lines.push(l); };
+    b.agent.kills = [{ at: 4000, guid: G, drops: true }];
+    await runPlan(planOf([grantLoot()]), b.ports, OPTS);
+    expect(lines).toContain('[run] G PASS');
+  });
+
+  it('the STRICT banner says the test gave drops when it did, and keeps its old claim when it did not', async () => {
+    const hdr = { runId: 'r', label: 'l', startedAt: 't', guidesSha: 'a'.repeat(16), playbookSha: 'a'.repeat(16), clientSha: 'c', character: 'Ch', strict: true };
+    const a = rig();
+    a.agent.kills = [{ at: 4000, guid: G }];
+    const granted = await runPlan(planOf([grantLoot()]), a.ports, OPTS);
+    const withGrant = renderSummary(buildReport(hdr, [granted], null, [])).join('\n');
+    expect(withGrant).toMatch(/STRICT RUN\*\*: .* EXCEPT 1 probabilistic creature drop the test gave after a looted corpse without the item/);
+    expect(withGrant).not.toContain('a pass here means the guide was played for real');
+    const b = rig();
+    b.agent.kills = [{ at: 4000, guid: G, drops: true }];
+    const natural = await runPlan(planOf([grantLoot()]), b.ports, OPTS);
+    const plain = renderSummary(buildReport(hdr, [natural], null, [])).join('\n');
+    expect(plain).toContain('a pass here means the guide was played for real.');
+    expect(plain).not.toContain('EXCEPT');
   });
 
   it('a corpse that could not be opened may have held the item: no grant, the cap ends as runner:loot-failed', async () => {

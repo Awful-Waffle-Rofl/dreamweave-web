@@ -313,6 +313,14 @@ function setupItemLines(guides: readonly GuideRecord[]): string[] {
   return ['- items given in setup, not earned in play: ' + rows.map((g) => `${recordKey(g.id, g.repeat)}: ${g.setupItems!.map((i) => `${i.name ?? i.wcid} (${i.wcid}, for ${i.step})`).join(', ')}`).join('; '), ''];
 }
 
+/** The STRICT banner. When a guide had a grant it says so: the claim "no give was allowed after setup" is then false for those guides, and a pass there did not earn the item by the drop roll. */
+function strictBanner(guides: readonly GuideRecord[]): string {
+  const n = guides.reduce((k, g) => k + (g.granted?.length ?? 0), 0);
+  const base = '**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran';
+  if (n === 0) return `${base}; a pass here means the guide was played for real.`;
+  return `${base}, EXCEPT ${n} probabilistic creature drop${n === 1 ? '' : 's'} the test gave after a looted corpse without the item (listed below): the kill and the loot were played, the drop roll was not.`;
+}
+
 /** The header's list of drops the test granted, per guide; nothing when no guide had one. */
 function grantedLines(guides: readonly GuideRecord[]): string[] {
   const rows = guides.filter((g) => g.granted !== undefined && g.granted.length > 0);
@@ -334,7 +342,7 @@ function renderSummaryRaw(r: Report): string[] {
     `# Playtest run ${r.runId}`,
     '',
     ...(t.guides > 0 && t.pass + t.wired === 0 ? [`**${NOTHING_HELD_WARNING(t)}**`, ''] : []),
-    ...(r.strict ? ['**STRICT RUN**: after setup no teleport, give, spawn, kill credit, stamp write or respawn was allowed and no fallback ran; a pass here means the guide was played for real.', ''] : []),
+    ...(r.strict ? [strictBanner(r.guides), ''] : []),
     ...(r.strict ? setupItemLines(r.guides) : []),
     ...(r.strict ? grantedLines(r.guides) : []),
     `- character: ${r.character}${r.characterLevel !== undefined ? ` (level ${r.characterLevel})` : ''}`,

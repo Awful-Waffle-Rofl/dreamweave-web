@@ -1380,7 +1380,7 @@ class Attempt implements AttemptApi {
   }
 
   /** Run `fn` with the strict gate open for a creature-drop grant (a plain run has no gate: nothing to open). */
-  private withGrant<T>(fn: () => Promise<T>): Promise<T> { return this.gate === null ? fn() : this.gate.grantDrop(fn); }
+  private withGrant<T>(wcid: number, fn: () => Promise<T>): Promise<T> { return this.gate === null ? fn() : this.gate.grantDrop(wcid, fn); }
 
   private async itemHeld(label: string, wcid: number): Promise<boolean> {
     const r = await this.shardCall(label, 'assert', ['item', String(wcid), '>=1']);
@@ -1492,7 +1492,7 @@ class Attempt implements AttemptApi {
      * one, the wanted item is not held and the reply says items were left, so the same corpse is looted once more for all of them. Records the reply and where the time went in the
      * step record (`rec.loots`); the caller logs `line()` once the resume time is known. A corpse this attempt made itself is marked looted when the loot went through (both passes).
      */
-    const lootCorpse = async (guid: number, loot: { wcid: number; name: string }, tPause: number, mode: LootRecord['mode']): Promise<{ held: boolean; rec: LootRecord; line: () => string }> => {
+    const lootCorpse = async (guid: number, loot: { wcid: number; name: string }, tPause: number, mode: LootRecord['mode']): Promise<{ held: boolean; rec: LootRecord; line: () => string; clean: boolean }> => {
       const tLoot = this.now();
       let r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' })));
       for (let i = 1; !r.ok && i < LOOT_ATTEMPTS; i++) { await this.sleep(2000); r = await this.agentCall(() => ag.loot(guid, itemMatch(loot.name), 1).then((x) => ({ ...x, text: x.message ?? '' }))); }
@@ -1511,20 +1511,22 @@ class Attempt implements AttemptApi {
       const lootRec: LootRecord = { corpse: (guid >>> 0).toString(16), kill: tally.kills, ok: r.ok, reply: redactSecrets(`${again ? '(second pass, no max) ' : ''}${r.text}`).slice(0, 300), mode, pauseMs: tLoot - tPause, lootMs, ...(r.phases ? { phases: r.phases } : {}), held };
       (rec.loots ??= []).push(lootRec);
       const line = (): string => `step ${label}: loot #${lootRec.corpse} kill ${lootRec.kill} ${r.ok ? 'ok' : 'FAILED'} via ${mode}: pause ${lootRec.pauseMs} ms, loot ${lootMs} ms${r.phases ? ` [page: ${lootPhasesText(r.phases)}]` : ''}${lootRec.resumeMs !== undefined ? `, resume ${lootRec.resumeMs} ms` : ''}; reply: ${lootRec.reply.replace(/\s+/g, ' ').slice(0, 160)}`;
-      return { held, rec: lootRec, line };
+      // Clean = the reader saw the whole listing and left nothing it wanted behind: every name resolved (`unnamed` 0) and nothing named in `notTried`. Judged on the LAST reply (the second pass, when made).
+      const clean = (r.unnamed ?? 0) === 0 && (r.notTried ?? []).length === 0;
+      return { held, rec: lootRec, line, clean };
     };
     /**
      * A probabilistic drop and a corpse that was looted without the item (the caller has already returned for a held item): give the item through the shard (the same `give <wcid>` setup uses; the strict gate opens for it only here) and
      * confirm it is held, so the step is done (owner ruling 2026-12-22: the kill and the loot are what the test checks, not the dice). False (nothing done) when the drop is not known to
-     * be probabilistic, or when the corpse could not be opened (it may have held the item: that stays the loot-failed path). A grant that fails or leaves the item unheld is a runner
+     * be probabilistic, when the corpse could not be opened (it may have held the item: that stays the loot-failed path), or when the loot read was not clean (a name left unresolved, or an item left untried: the item may be on the corpse and unseen, so a loot-reading defect keeps surfacing as notdropped). A grant that fails or leaves the item unheld is a runner
      * failure naming the grant, never a strict notdropped.
      */
-    const grantAfterEmptyLoot = async (lc: { rec: LootRecord }, kills: number): Promise<boolean> => {
-      if (loot === null || dropChance === undefined || !lc.rec.ok) return false;
+    const grantAfterEmptyLoot = async (lc: { rec: LootRecord; clean: boolean }, kills: number): Promise<boolean> => {
+      if (loot === null || dropChance === undefined || !lc.rec.ok || !lc.clean) return false;
       const verb = `give ${loot.wcid}`;
       let r: ShardResult | null;
       try {
-        r = await this.withGrant(() => this.shReply(verb, label));
+        r = await this.withGrant(loot.wcid, () => this.shReply(verb, label));
       } catch (e) {
         if (e instanceof GuideFailure && e.classification === 'strict') throw new GuideFailure(label, 'runner', `grant-failed: ${verb} for ${loot.name} after ${kills} kill(s) of ${creature}: ${e.message}`);
         throw e;
@@ -2187,7 +2189,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
   try {
     await a.run();
     const result: GuideResult = plan.mode === 'full' && a.latchedBy === null && a.fallbackSteps.length === 0 ? 'pass' : 'wired';
-    log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}`);
+    log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}${a.granted.length > 0 ? ` (test granted ${a.granted.length} drop${a.granted.length === 1 ? '' : 's'})` : ''}`);
     await saveAttemptFiles(ports, key, head(result, null, null), a.steps, mark);
     return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted] };
   } catch (e) {
