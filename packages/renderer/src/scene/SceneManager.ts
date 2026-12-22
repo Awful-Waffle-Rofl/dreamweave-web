@@ -3,6 +3,7 @@ import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { worldCameraLens } from '@ac/world-geom/cameraMatrices.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias, minRenderPixelRatio } from './RenderScale.js';
 import { DynamicResolution } from './DynamicResolution.js';
+import { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
 import { skyFog as sharedFog, setFogColorHex, type SkyFogRecord } from '@ac/world-geom/records/skyLight.js';
@@ -159,6 +160,8 @@ export class SceneManager {
    * and then the renderer keeps devicePixelRatio exactly as before.
    */
   dynamicResolution: DynamicResolution | null = null;
+  /** Distance rule P10: the gate dynamic resolution's draw-distance steps go through (main.ts feeds it once per frame, beside the Adaptive Degrade one). */
+  readonly distanceStepGate = new AdaptiveGate();
   /** DreamWeave hook (dreamweave/gfx/install.ts): what dynamic resolution sheds before the pixel ratio. Null = nothing. */
   frameShed: { shed(): boolean; restore(): boolean } | null = null;
   /** The world's draw-distance steps changed (main.ts applies them under the player's own setting). */
@@ -180,6 +183,7 @@ export class SceneManager {
         max: dpr, min,
         // Software rendering starts at ~1280×720 of pixels instead of full.
         start: renderPixelRatio(dpr, width, height, cfg.software),
+        gate: this.distanceStepGate,
         shed: () => this.frameShed?.shed() ?? false,
         restore: () => this.frameShed?.restore() ?? false,
         onChange: (ratio, steps) => {

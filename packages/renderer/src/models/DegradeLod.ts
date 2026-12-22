@@ -8,6 +8,7 @@ import {
   INVALID_DID, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ, STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, selectDegradeLevel,
   type DegradeChain as WorldGeomDegradeChain, type DegradeLevelDerived, type DegradePrefs,
 } from '@ac/world-geom/degrade.js';
+import type { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
 
 /**
  * CORE.17.h.g.c.c — retail's per-part LOD ("degrade") system.
@@ -58,6 +59,10 @@ import {
  * 0054c3c0, which also derives max static / dynamic light counts and the
  * object / particle sort-distance cut-offs (`degradeLevelDerived`); those
  * live here as `derived` / `objectDistance2dSq` / `particleDistance2dSq`.
+ *
+ * Distance rule P10: with a `gate` set (main.ts, once the world is up), an accepted candidate is a PROPOSAL (up or down by the sign of the step) that the
+ * adaptive gate commits only when the character moved a chunk, or the same direction held 5 s while the camera was not turning (world-geom/adaptiveGate.ts), so
+ * deg_mul, and with it the object and particle sort distances, never changes while the player turns. Without a gate, or with no distance anchor, it is retail's.
  */
 export class DegMulController {
   static readonly MIN_FRAMERATE = 8;
@@ -82,6 +87,9 @@ export class DegMulController {
    */
   private _pinned: number | null = null;
   private _pinApplied = false;
+
+  /** The adaptive gate every accepted step goes through (null: retail's, every accepted step is taken at once). */
+  gate: AdaptiveGate | null = null;
 
   /** Render::deg_mul — the bias used while Adaptive Degrade is on. */
   get degMul(): number { return this._degMul; }
@@ -116,15 +124,16 @@ export class DegMulController {
     this._particleDistance2dSq = this._derived.particleSortDistance * this._derived.particleSortDistance;
   }
 
-  /** One CalcDegLevel pass; returns the (possibly updated) deg_mul. */
-  tick(framesPerSecond: number, autoUpdate: boolean): number {
+  /** One CalcDegLevel pass; the (possibly updated) deg_mul is `degMul`. Returns nothing: a double result of a call V8 does not inline is boxed (16 B a frame), and the one caller ignored it. */
+  tick(framesPerSecond: number, autoUpdate: boolean): void {
     const h = this.history;
     h.copyWithin(0, 1);
-    if (!autoUpdate) { h[h.length - 1] = this._degMul; return this._degMul; }
+    if (!autoUpdate) { this.gate?.release(); h[h.length - 1] = this._degMul; return; }
     if (this._pinned !== null) {
+      this.gate?.release();
       if (!this._pinApplied) { this.set(this._pinned); this._pinApplied = true; }
       h[h.length - 1] = this._degMul;
-      return this._degMul;
+      return;
     }
 
     const min = DegMulController.MIN_FRAMERATE;
@@ -152,10 +161,10 @@ export class DegMulController {
       for (let i = 0; i < h.length; i++) {
         if (Math.abs(h[i] - next) < DegMulController.HYSTERESIS) { recent = true; break; }
       }
-      if (!recent) this.set(next);
-    }
+      if (recent) this.gate?.release();
+      else if (this.gate === null || this.gate.decide(next > this._degMul ? 1 : -1)) this.set(next);
+    } else this.gate?.release();
     h[h.length - 1] = this._degMul;
-    return this._degMul;
   }
 }
 
