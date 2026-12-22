@@ -101,7 +101,8 @@ class Rig {
     h.tradeAction = (a, g) => {
       this.call('tradeAction', a, g);
       if (!h.tradeOpen) return false;
-      return this.send(({ add: 0x01f8, accept: 0x01fa, decline: 0x01fb, reset: 0x0204, close: 0x01f7 } as const)[a]);
+      const types: Record<string, number> = { add: 0x01f8, accept: 0x01fa, decline: 0x01fb, reset: 0x0204, close: 0x01f7 };
+      return this.send(types[a]);
     };
     const host: ActionDeps['host'] = Object.assign(h, {
       combatModeRefusal: (_m: string): string | null => null,
@@ -494,7 +495,7 @@ describe('attack through the real host attack and attack request controller', ()
       now: () => rig.t,
       schedule: (fn, ms) => { timers.push({ at: rig.t + ms, fn }); },
     });
-    rig.host.attack = (g, p, h) => hostAttack.attack(g, p, h);
+    rig.host.attack = (g, p, h) => hostAttack.attack(g, p, h as AttackHeightName);
     rig.host.attackPending = () => hostAttack.pending();
     // What main.ts is to pass: a manual power bar build, which attackChainPending does not cover.
     rig.deps.attackCharging = () => controller.buildInProgress && !controller.currentBuildIsAutomatic;
