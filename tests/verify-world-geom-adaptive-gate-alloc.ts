@@ -115,3 +115,4 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
     expect(anchor.moves, 'control: the anchor did move').toBeGreaterThan(0);
   }, 60_000);
 
+});
