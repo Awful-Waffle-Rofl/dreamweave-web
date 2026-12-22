@@ -19,6 +19,7 @@ import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_C
 import { createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
 import { FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { MPA_DEPTH_CUT_DEBUG_VALUE, MPA_DEPTH_FIRST_DEBUG_SWITCH, MultiPassAlphaHost, installMultiPassAlpha } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
@@ -640,6 +641,21 @@ describe('the draw order: depth first (default) shows the nearest card; the lega
     expect(r.a.options.multiPassAlphaDepthFirst).toBe(false);
   });
 
+  it('depthPasses counts a span only when a clip run was drawn: a frame with opaque rows and no clip row counts none (control: the same world with a clip row counts one)', () => {
+    const run = (pipelines: number[]): number => {
+      const r = worldRig({});
+      const s0 = r.w.addBlock(blockId(0, 0));
+      const chain = addChain(r, [addMesh(r, pipelines, { radius: 2 })]);
+      const m = matrix(96, 2, 96);
+      r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+      r.a.beginFrame({ ...frame(CAM), multiPassAlpha: true });
+      r.a.drawOpaque(TARGET);
+      return r.a.multiPassAlphaStats.depthPasses;
+    };
+    expect(run([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP])).toBe(1);
+    expect(run([PIPE_MESH_OPAQUE])).toBe(0);
+  });
+
   it('multiPassAlphaSpan: the whole span through the depth-only table first, then ONLY the clip runs, each clipped to the span (ranges [3, 9]; spans [0, 6) and [6, 9)), the blended table put back', () => {
     const t = twoCards({ multiPassAlpha: true });
     const acg = t.r.a as unknown as {
@@ -733,15 +749,25 @@ describe('mpaDepthFirst and mpaDepthCut: the host record, the frame input, acgl2
     expect(cutOf({ multiPassAlpha: true, multiPassAlphaDepthCut: -1 })).toBe(0);
   });
 
-  it('the clip test of the mesh and cell programs reads the cut (u_look.w) in pass 1, next to the surface reference, and the other programs\' texts do not (the particle clip test is unchanged)', () => {
-    const progs = [...programSources({ partsPerRow: 256, surfacesPerRow: 512 }), ...programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })];
-    const clip = progs.filter((x) => x.name.startsWith('mesh') || x.name.startsWith('cell'));
-    expect(clip.length).toBeGreaterThanOrEqual(4); // control: mesh, cell and their multi-draw twins
-    for (const x of clip) {
-      expect(x.fragment, x.name).toContain('if (u_pass == 1 && texel.a < s0.z) discard;'); // the surface's own reference stays
-      expect(x.fragment, x.name).toContain('if (u_pass == 1 && texel.a < u_look.w) discard;');
+  it('the clip-test lines cut from the SHIPPED mesh and cell fragments, evaluated: u_pass 1 discards exactly when texel.a < max(s0.z, cut); u_pass 0, 2 and 3 never discard', () => {
+    const progs = [...programSources({ partsPerRow: 256, surfacesPerRow: 512 }), ...programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })].filter((x) => x.name.startsWith('mesh') || x.name.startsWith('cell'));
+    expect(new Set(progs.map((x) => x.name))).toEqual(new Set(['mesh', 'meshMulti', 'cell', 'cellMulti']));
+    let discards = 0, keeps = 0;
+    for (const x of progs) {
+      const lines = x.fragment.match(/^[ \t]*if \(u_pass == 1 && texel\.a < [^;\n]*\) discard;/gm) ?? [];
+      expect(lines.length, `${x.name}: the surface reference test and the cut test`).toBe(2);
+      const names: Record<string, GVal> = { u_pass: 1, texel: [0, 0, 0, 0], s0: [0, 0, 0, 0], u_look: [0, 0, 0, 0] };
+      const clipDiscards = glslFunction(`float clipDiscards() {\n${lines.map((l) => l.replace('discard;', 'return 1.0;')).join('\n')}\n  return 0.0;\n}`, { names });
+      for (const pass of [0, 1, 2, 3]) for (const cut of [0, 0.6]) for (const a of [0.7, 0.5, 0.3]) for (const z of [0.7, 0.3]) {
+        names.u_pass = pass; names.texel = [0, 0, 0, a]; names.s0 = [0, 0, z, 0]; names.u_look = [0, 0, 0, cut];
+        const want = pass === 1 && a < Math.max(z, cut) ? 1 : 0;
+        expect(clipDiscards(), `${x.name}: pass ${pass} cut ${cut} texel.a ${a} s0.z ${z}`).toBe(want);
+        if (want) discards++; else keeps++;
+      }
     }
-    for (const x of progs.filter((q) => q.name === 'particle' || q.name === 'land')) expect(x.fragment, x.name).not.toContain('u_look.w');
+    expect(discards).toBeGreaterThan(0); // controls: the grid has both outcomes, and a case only the cut discards (a 0.5, z 0.3, cut 0.6)
+    expect(keeps).toBeGreaterThan(0);
+    for (const x of programSources({ partsPerRow: 256, surfacesPerRow: 512 }).filter((q) => q.name === 'particle' || q.name === 'land')) expect(x.fragment, x.name).not.toContain('u_look.w'); // no other program reads the lane
   });
 
   it('the Executor records nothing new per frame for the cut: a frame with a cut and one without issue the same GL calls (the cut is data in the Frame block)', () => {

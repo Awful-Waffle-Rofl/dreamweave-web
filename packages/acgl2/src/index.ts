@@ -2289,6 +2289,7 @@ export class Acgl2 {
    */
   private multiPassAlphaSpan(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
     const blended = ctx.pipelines;
+    let drew = false;
     try {
       ctx.pipelines = c.depth;
       this.executor.execute(list, count, ctx, from);
@@ -2298,9 +2299,10 @@ export class Acgl2 {
         const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span draws its own part of it
         if (a >= b) continue; // none of this span's
         this.executor.execute(list, b, ctx, a);
+        drew = true;
       }
     } finally { ctx.pipelines = blended; this.cache.colorMask(true, true, true, true); }
-    this.multiPassAlphaStats.depthPasses++;
+    if (drew) this.multiPassAlphaStats.depthPasses++; // a span with no clip record has no second pass to count
   }
 
   /** One span of the opaque list: the plain draw, or (Multiple Pass Alpha, the opaque list) the depth-first two passes, or the legacy order (blended first, then the depth-only redraw). */
