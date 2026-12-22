@@ -136,6 +136,10 @@ export interface FrameInputLike {
   hemi?: boolean;
   /** The HDR light ceiling (see FrameInput.hdrCeiling); 1 when omitted. */
   hdrCeiling?: number;
+  /** Multiple Pass Alpha (see FrameInput.multiPassAlpha, multiPassAlphaDepthFirst, multiPassAlphaDepthCut): the depth cut reaches the Frame block only while the effect is on and draws depth first. */
+  multiPassAlpha?: boolean;
+  multiPassAlphaDepthFirst?: boolean;
+  multiPassAlphaDepthCut?: number;
   /** The grade is applied inline (see FrameInput.gradeInline). */
   gradeInline?: boolean;
   gradeWidth?: number;
@@ -2215,6 +2219,7 @@ export class World implements GrassTerrainSource {
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = f.gradeParams;
     u.hdrCeiling = this.ambientOverride ? 1 : f.hdrCeiling ?? 1; // a sealed interior (ambientOverride, cell frame mode 2) keeps retail's clamp whatever the host says (the old `hdrActive`: not sealed)
+    u.mpaDepthCut = f.multiPassAlpha === true && f.multiPassAlphaDepthFirst !== false ? f.multiPassAlphaDepthCut ?? 0 : 0;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.z; `Acgl2.beginFrame` sets it): 0 = off. */

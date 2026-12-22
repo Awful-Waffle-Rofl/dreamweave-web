@@ -349,6 +349,18 @@ export interface FrameInput {
    */
   multiPassAlpha?: boolean;
   /**
+   * With `multiPassAlpha` on: true (the default) draws each span of the opaque list with the clip records depth only FIRST, then blended against that depth (LEQUAL), so a pixel blends only the nearest
+   * card that survived the alpha test; false is the order #871 shipped (blended first with LESS and no canopy depth, then a depth-only redraw), where a farther card drawn later in the list blends over a
+   * nearer one. The host's `mpaDepthFirst` debug switch (an A/B). Also recorded in `Acgl2.options`. true when omitted.
+   */
+  multiPassAlphaDepthFirst?: boolean;
+  /**
+   * With `multiPassAlpha` and `multiPassAlphaDepthFirst` on: the alpha a texel needs to write DEPTH in the depth-only pass, as `max(surface reference, this)` (the `mpaDepthCut` debug value). 0 (the default)
+   * is the standard clip alpha-test reference, the depth-first order's own output; a higher cut lets a farther card draw under a near card's soft edge (it trades the lighter rim for a little see-through).
+   * Ignored (0) when the order is the legacy one. 0 when omitted.
+   */
+  multiPassAlphaDepthCut?: number;
+  /**
    * The "Environment Detail Textures" option (Render.BuildingDetailTextures, default ON in the EoL client): true draws the region's detail texture over
    * building shells and env-cell structure (A4.6, README "Detail textures"). Omitted = false, so a caller that never heard of the option draws what it drew before.
    */
@@ -579,9 +591,11 @@ export class Acgl2 {
   /** The `foliage` effect this frame (`FrameInput.foliageA2c`). */
   private foliageWanted = false;
   /** The multi-pass alpha table (the standard one with the clip pipelines blended, `makeMultiPassAlphaPipelines`), built on first use and rebuilt with the standard table. */
-  private mpaTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; depth: ExecPipeline[] } | null = null;
+  private mpaTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; legacy: ExecPipeline[]; depth: ExecPipeline[] } | null = null;
   /** Multiple Pass Alpha this frame (`FrameInput.multiPassAlpha`: the retail Options row or the `multiPassAlpha` effect). */
   private mpaWanted = false;
+  /** Multiple Pass Alpha's order this frame (`FrameInput.multiPassAlphaDepthFirst`): true = the clip rows depth only first, then blended LEQUAL; false = blended first (LESS), then the depth-only redraw. */
+  private mpaDepthFirst = true;
   /** Multi-pass alpha report: world lists drawn with the blended clip table. */
   readonly multiPassAlphaStats = { lists: 0, depthPasses: 0 };
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
@@ -1698,7 +1712,7 @@ export class Acgl2 {
    * The graphics options the last frame carried (the 1999 landscape detail box, which acgl2 does not act on: retail's pass is off in the EoL client; Multiple Pass Alpha, which it does,
    * see `FrameInput.multiPassAlpha`): read by the host-contract tests. Written in place each `beginFrame`.
    */
-  readonly options = { landscapeDetailTextures: true, multiPassAlpha: false };
+  readonly options = { landscapeDetailTextures: true, multiPassAlpha: false, multiPassAlphaDepthFirst: true };
 
   /** Every texture array: the model/surface textures and both terrain arrays (colour and alpha maps; three filters its landscape alpha maps like the rest). */
   private setAnisotropy(level: number): void {
@@ -1869,10 +1883,11 @@ export class Acgl2 {
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
     this.mpaWanted = f.multiPassAlpha === true;
+    this.mpaDepthFirst = f.multiPassAlphaDepthFirst !== false;
     // The coverage-preserving alpha mips keep the share of texels above the alpha-test reference; a blended clip row has no test, and retail's plain box mips already average its alpha, so they stay off while Multiple Pass Alpha draws.
     if (this.textures) { this.textures.setCoverageMips(this.foliageWanted && !this.mpaWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
-    o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
+    o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false; o.multiPassAlphaDepthFirst = this.mpaDepthFirst;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
     const det = this.detail;
     if (det) w.setDetailTilings(f.detailTexturing ? det.tiling('building') : 0, f.detailTexturing ? det.tiling('environment') : 0);
@@ -2251,13 +2266,54 @@ export class Acgl2 {
    */
   private multiPassAlphaPipelines(std: readonly ExecPipeline[]): readonly ExecPipeline[] {
     let c = this.mpaTable;
-    if (c === null || c.base !== std) { c = { base: std, table: makeMultiPassAlphaPipelines(this.gl, std), depth: makeMultiPassAlphaDepthPipelines(this.gl, std) }; this.mpaTable = c; }
+    if (c === null || c.base !== std) { c = { base: std, table: makeMultiPassAlphaPipelines(this.gl, std), legacy: makeMultiPassAlphaPipelines(this.gl, std, false), depth: makeMultiPassAlphaDepthPipelines(this.gl, std) }; this.mpaTable = c; }
     this.multiPassAlphaStats.lists++;
-    return c.table;
+    return this.mpaDepthFirst ? c.table : c.legacy;
   }
 
   /**
-   * Multiple Pass Alpha's depth pass: the clip records of `list[from, count)` again, depth only (`makeMultiPassAlphaDepthPipelines`), right after the blended draw that wrote no depth. The records
+   * One span of the opaque list while Multiple Pass Alpha is on, in the DEPTH-FIRST order (`FrameInput.multiPassAlphaDepthFirst`, the default; a deliberate deviation from retail, which layers every
+   * card): first `list[from, count)` through the depth-only table (`makeMultiPassAlphaDepthPipelines`: the opaque rows draw in colour as always, each clip record writes only DEPTH through the same alpha
+   * test, LEQUAL), then the clip records again through the blended table (`ctx.pipelines` as handed in: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, LEQUAL, depth write off). Each pixel therefore blends only the
+   * nearest surviving card, with the alpha test's soft edge (`FrameInput.multiPassAlphaDepthCut` raises the depth pass's own cut), and the depth buffer keeps the canopy for the post stages (god rays' sky
+   * mask, sun glare occlusion, soft-glow snapshot) that read it where retail has none. The blended pass draws exactly the runs `ListFill` noted while it emitted the list (`World.clipRanges`), clipped to
+   * the span (a run can straddle the indoor split), so nothing but a clip record is drawn and no list is scanned or copied. `ctx.pipelines` and the colour mask are put back in a `finally`, and nothing is
+   * allocated per frame (both tables were built together).
+   *
+   * Consequences, knowingly (no fix): (1) what is drawn AFTER the opaque list (the alpha list's water and glass, particles, grass) is depth-tested against the canopy and stays hidden behind it, as with
+   * the option off; retail's clip entries write no depth, so retail draws those over the canopy. (2) The list is emitted segment by segment (a retail flush each: that segment's immediates, then its clip
+   * records) and the first pass writes each clip card's depth in its own segment, so a LATER segment's farther immediate is now rejected behind an earlier canopy card (retail lets it overdraw the card's
+   * colour); depth and colour agree, retail's colour does not. (3) A card edge that survives the alpha test blends with whatever the colour buffer holds, and the cards behind it were rejected by depth, so
+   * against sky or distant ground the edge shows that background (a lighter rim on a near card in front of the sky) where retail would show the cards behind. In the indoor split every point holds per
+   * span (the landscape's before the depth clear, the cells' after it).
+   */
+  private multiPassAlphaSpan(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    const blended = ctx.pipelines;
+    let drew = false;
+    try {
+      ctx.pipelines = c.depth;
+      this.executor.execute(list, count, ctx, from);
+      ctx.pipelines = blended;
+      const r = w.clipRanges, n = w.clipRangeCount;
+      for (let i = 0; i < n; i++) {
+        const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span draws its own part of it
+        if (a >= b) continue; // none of this span's
+        this.executor.execute(list, b, ctx, a);
+        drew = true;
+      }
+    } finally { ctx.pipelines = blended; this.cache.colorMask(true, true, true, true); }
+    if (drew) this.multiPassAlphaStats.depthPasses++; // a span with no clip record has no second pass to count
+  }
+
+  /** One span of the opaque list: the plain draw, or (Multiple Pass Alpha, the opaque list) the depth-first two passes, or the legacy order (blended first, then the depth-only redraw). */
+  private drawOpaqueSpan(c: { depth: ExecPipeline[] } | null, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    if (c === null) this.executor.execute(list, count, ctx, from);
+    else if (this.mpaDepthFirst) this.multiPassAlphaSpan(c, w, list, from, count, ctx);
+    else { this.executor.execute(list, count, ctx, from); this.multiPassAlphaDepth(c, w, list, from, count, ctx); }
+  }
+
+  /**
+   * Multiple Pass Alpha's depth pass in the LEGACY order (`FrameInput.multiPassAlphaDepthFirst` false, the order #871 shipped; the default is `multiPassAlphaSpan`): the clip records of `list[from, count)` again, depth only (`makeMultiPassAlphaDepthPipelines`), right after the blended draw that wrote no depth. The records
    * are the runs `ListFill` noted while it emitted the list (`World.clipRanges`), so nothing but a clip record is drawn and no list is scanned or copied. `ctx.pipelines` is swapped for the span
    * and put back, so the frame allocates nothing (the table was built with the blended one).
    *
@@ -2347,13 +2403,12 @@ export class Acgl2 {
     const ps0 = this.particles;
     if (ps0 !== null) ps0.envClip = cc === null ? null : this.envParticleClip(w, cc);
     this.waterSwapIn(plWorld); // the table the list draws with: the A2C copy (a separate array) when the foliage effect is on and the target is multisampled, else the standard one
-    const depthPass = this.mpaWanted && list === w.opaqueList && this.mpaTable !== null ? this.mpaTable : null; // Multiple Pass Alpha, the opaque list: the clip rows get a depth-only redraw after the blended draw
+    const depthPass = this.mpaWanted && list === w.opaqueList && this.mpaTable !== null ? this.mpaTable : null; // Multiple Pass Alpha, the opaque list: each span draws the clip rows depth only first, then blended (multiPassAlphaSpan), or in the legacy order (drawOpaqueSpan)
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
-    else if (splitAt < 0) { this.executor.execute(list, count, ctx, from); if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, from, count, ctx); }
+    else if (splitAt < 0) this.drawOpaqueSpan(depthPass, w, list, from, count, ctx);
     else {
-      this.executor.execute(list, splitAt, ctx);
-      if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, 0, splitAt, ctx);
+      this.drawOpaqueSpan(depthPass, w, list, 0, splitAt, ctx);
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
@@ -2371,8 +2426,7 @@ export class Acgl2 {
       this.cache.depthMask(true);
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
-      this.executor.execute(list, count, ctx, splitAt);
-      if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, splitAt, count, ctx);
+      this.drawOpaqueSpan(depthPass, w, list, splitAt, count, ctx);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); this.waterSwapOut(plWorld); }

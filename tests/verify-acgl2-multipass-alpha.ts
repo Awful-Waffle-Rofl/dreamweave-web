@@ -7,7 +7,9 @@
  *   2. the Executor: what a clip record puts on the GL (blend factors, depth mask, `u_pass`) with the effect on and off, and the order of the list;
  *   3. the REAL frame path (`Acgl2.beginFrame` / `drawOpaque` on the fake GL): off = today's frame, on = the blended clip draw, on with foliage = the blend wins and no coverage mips;
  *   4. the host: the record, the frame input (the retail Options row OR the effect), the installer;
- *   5. the presets: Classic and Low off, Medium and High on.
+ *   5. the presets: Classic and Low off, Medium and High on;
+ *   6. the ORDER (depth first, then blended: the reorder that fixed a far card showing over a near one) against the legacy order behind the `mpaDepthFirst` switch, on a one-pixel model of the
+ *      recorded draws (the sim reads the pass, depth func, depth mask and colour mask in force at each drawElements, so it runs the real frame path's state, not a copy of it).
  * Every GL assertion is made on the state in force AT the clip record's drawElements, not on a call somewhere in the frame.
  */
 import { describe, expect, it } from 'vitest';
@@ -15,8 +17,11 @@ import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
 import { Executor, REC_INTS, type ExecContext, type ExecPipeline } from '../packages/acgl2/src/draw/Executor.js';
 import { PIPELINE_COUNT, PIPE_CELL, PIPE_CELL_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, makeA2cPipelines, makeMultiPassAlphaDepthPipelines, makeMultiPassAlphaPipelines, makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
 import { createMultiPassAlphaRecord } from '../packages/world-geom/src/records/multiPassAlpha.js';
+import { FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
+import { programSources } from '../packages/acgl2/src/shaders/index.js';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
-import { MultiPassAlphaHost, installMultiPassAlpha } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
+import { MPA_DEPTH_CUT_DEBUG_VALUE, MPA_DEPTH_FIRST_DEBUG_SWITCH, MultiPassAlphaHost, installMultiPassAlpha } from '../packages/renderer/src/dreamweave/acgl2/multiPassAlphaHost.ts';
 import { GFX_FEATURES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
@@ -77,13 +82,19 @@ describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s de
     expect(std[PIPE_MESH_CLIP].depthWrite).toBe(true);
   });
 
-  it('the swapped state is SetSurface\'s with the clip flag: SRC_ALPHA / ONE_MINUS_SRC_ALPHA colour, no alpha test (u_pass 2), depth test LESS kept, depth write off, back faces culled', () => {
+  it('the swapped state is SetSurface\'s with the clip flag: SRC_ALPHA / ONE_MINUS_SRC_ALPHA colour, no alpha test (u_pass 2), depth write off, back faces culled; depth LEQUAL by default (depth first), retail\'s LESS in the legacy order', () => {
     const mpa = makeMultiPassAlphaPipelines(gl, std);
+    const legacy = makeMultiPassAlphaPipelines(gl, std, false);
+    for (const i of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+      expect(legacy[i].depthFunc, `legacy ${i}`).toBe(gl.LESS);
+      expect(legacy[i].depthWrite).toBe(false);
+      expect(legacy[i].pass).toBe(2);
+      expect(mpa[i].depthFunc, `depth first ${i}`).toBe(gl.LEQUAL);
+    }
     for (const i of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
       expect(mpa[i].blend, `entry ${i}`).toEqual({ src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE });
       expect(mpa[i].pass).toBe(2);
       expect(mpa[i].depthTest).toBe(true);
-      expect(mpa[i].depthFunc).toBe(gl.LESS);
       expect(mpa[i].depthWrite).toBe(false);
       expect(mpa[i].cullBack).toBe(true);
       expect(mpa[i].colorWrite).toBe(true);
@@ -98,7 +109,8 @@ describe('makeMultiPassAlphaPipelines: the clip pipelines draw like retail\'s de
       expect(mpa[i].pass).toBe(a.pass);
       expect(mpa[i].depthWrite).toBe(a.depthWrite);
       expect(mpa[i].depthTest).toBe(a.depthTest);
-      expect(mpa[i].depthFunc).toBe(a.depthFunc);
+      expect(mpa[i].depthFunc).toBe(gl.LEQUAL); // the one difference from the alpha list's state (LESS): the blended draw must pass against the depth its own card wrote first
+      expect(a.depthFunc).toBe(gl.LESS);
       expect([mpa[i].blend!.src, mpa[i].blend!.dst]).toEqual([a.blend!.src, a.blend!.dst]);
     }
   });
@@ -176,7 +188,7 @@ describe('the executor: what a clip record puts on the GL', () => {
     expect(states[1].blend).toBe(true);
     expect(states[1].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
     expect(states[1].depthMask).toBe(false);
-    expect(states[1].depthFunc).toBe(gl.LESS);
+    expect(states[1].depthFunc).toBe(gl.LEQUAL);
   });
 
 });
@@ -234,19 +246,20 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(clip).toBeGreaterThan(opaque);
     expect(o.states[clip].blendFn).toEqual([gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE]);
     expect(o.states[clip].blend).toBe(true);
-    expect(o.states[clip].depthFunc).toBe(gl.LESS);
+    expect(o.states[clip].depthFunc).toBe(gl.LEQUAL);
     expect(o.r.a.multiPassAlphaStats.lists).toBeGreaterThan(0);
     expect(o.r.a.options.multiPassAlpha).toBe(true);
   });
 
-  it('on: after the blended clip draw the clip record is drawn AGAIN depth only (alpha-tested pass 1, colour mask off, depth mask on, LEQUAL), inside drawOpaque, so the world depth buffer keeps the canopy before the alpha list', () => {
-    const o = drawFrame({ multiPassAlpha: true });
+  it('legacy order (mpaDepthFirst off): after the blended clip draw (LESS) the clip record is drawn AGAIN depth only (alpha-tested pass 1, colour mask off, depth mask on, LEQUAL), inside drawOpaque, so the world depth buffer keeps the canopy before the alpha list', () => {
+    const o = drawFrame({ multiPassAlpha: true, multiPassAlphaDepthFirst: false });
     const gl = o.r.fake.gl;
     const clips = clipRecords(o.r);
     const st = o.opaqueStates;
     const blended = st.map((s, i) => (s.pass === 2 && s.colorWrite && s.depthMask === false ? i : -1)).filter((i) => i >= 0);
     const depthOnly = st.map((s, i) => (!s.colorWrite ? i : -1)).filter((i) => i >= 0);
     expect(blended.length).toBe(clips); // control: one blended draw per clip record, so the count below means one redraw per record
+    for (const i of blended) expect(st[i].depthFunc).toBe(gl.LESS); // retail's own test in the legacy order
     expect(depthOnly.length).toBe(clips);
     for (const i of depthOnly) {
       const d = st[i];
@@ -260,7 +273,7 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(st.length).toBe(1 + clips + clips); // the opaque record once, each clip record twice: nothing but the clip rows is in the redraw
     expect(o.alphaStates.every((s) => s.colorWrite)).toBe(true); // the alpha list draws after, in colour
     expect(o.r.a.multiPassAlphaStats.depthPasses).toBeGreaterThan(0);
-    expect(o.ctx.pipelines).toBe((o.r.a as unknown as { mpaTable: { table: readonly ExecPipeline[] } }).mpaTable.table); // and so is the blended table
+    expect(o.ctx.pipelines).toBe((o.r.a as unknown as { mpaTable: { legacy: readonly ExecPipeline[] } }).mpaTable.legacy); // and so is the blended table (the legacy one: LESS)
     const masks = o.opaqueLog.filter((c) => c.name === 'colorMask');
     expect(masks.some((m) => m.args[0] === false)).toBe(true); // control: the depth pass did turn it off, so the line below looks at something
     expect(masks[masks.length - 1].args).toEqual([true, true, true, true]); // and drawOpaque ends with the colour mask on, for what draws next (the host's own passes)
@@ -467,9 +480,12 @@ describe('the host: the record, the frame input and the installer', () => {
     expect(GFX_FEATURES).toContain(installMultiPassAlpha);
     const hooks: Array<{ id: string; before?: (c: never) => void; after?: () => void }> = [];
     const infos: string[] = [];
-    installMultiPassAlpha({ pipeline: { addFrameHook: (h: never) => { hooks.push(h); return () => {}; } }, debugInfo: (n: string) => { infos.push(n); return () => {}; } } as never);
+    const switches: string[] = [], values: string[] = [];
+    installMultiPassAlpha({ pipeline: { addFrameHook: (h: never) => { hooks.push(h); return () => {}; } }, debugInfo: (n: string) => { infos.push(n); return () => {}; }, debugSwitch: (n: string) => { switches.push(n); return () => {}; }, debugValue: (n: string) => { values.push(n); return () => {}; } } as never);
     expect(hooks.map((h) => h.id)).toEqual(['multiPassAlpha']);
     expect(infos).toEqual(['multiPassAlpha']);
+    expect(switches).toEqual(['mpaDepthFirst']); // the live A/B: __ac.gfxDebug.set('mpaDepthFirst', false)
+    expect(values).toEqual(['mpaDepthCut']);
     const b = new FrameInputBuilder(src());
     hooks[0].before!(ctx(true) as never);
     expect(b.build(true).multiPassAlpha).toBe(true);
@@ -486,5 +502,286 @@ describe('the presets', () => {
     expect(NO_EFFECTS.multiPassAlpha).toBe(false);
     for (const p of ['classic', 'low'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(false);
     for (const p of ['medium', 'high'] as const) expect(presetEffects(p).multiPassAlpha, p).toBe(true);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 6. the order: depth first, then blended (the reorder), against the legacy order
+
+/**
+ * A one-pixel model of the frame's recorded draws. Each `drawElements` of the fake GL's log is replayed with the pass, depth func, depth mask and colour mask in force AT that draw, for the card
+ * whose part the preceding `uniform2i(u_draw)` named: pass 1 = alpha test (a card below the 0.5 reference is discarded) writing depth where the colour mask is off, pass 2 = SRC_ALPHA /
+ * ONE_MINUS_SRC_ALPHA over the colour buffer with the depth test but no depth write. The background is colour 0.5 at depth 1e9 (the far plane). It reads the state the real executor put on the GL, so a
+ * change to the order, to a depth func or to a depth mask changes its answer; it never reads the pipeline tables or Acgl2's own fields.
+ */
+interface Card { colour: number; alpha: number; depth: number }
+function onePixel(log: readonly FakeCall[], gl: WebGL2RenderingContext, cards: ReadonlyMap<number, Card>, cut = 0): { colour: number; depth: number; blendedBy: number[] } {
+  let colour = 0.5, depth = 1e9;
+  let pass = 0, depthFunc: number = gl.LESS, depthMask = true, colourOn = true, part = -1;
+  const blendedBy: number[] = [];
+  for (const c of log) {
+    if (c.name === 'uniform1i' && (c.args[0] as { name?: string })?.name === 'u_pass') pass = c.args[1] as number;
+    else if (c.name === 'uniform2i' && (c.args[0] as { name?: string })?.name === 'u_draw') part = c.args[1] as number;
+    else if (c.name === 'depthFunc') depthFunc = c.args[0] as number;
+    else if (c.name === 'depthMask') depthMask = c.args[0] as boolean;
+    else if (c.name === 'colorMask') colourOn = c.args[0] === true;
+    else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced') {
+      const card = cards.get(part);
+      if (!card || pass === 0) continue; // the opaque rows: no card of this model
+      if (pass === 1 && (card.alpha < 0.5 || card.alpha < cut)) continue; // the alpha test (the surface reference 0.5, and the depth cut when it is above that)
+      const passes = depthFunc === gl.LEQUAL ? card.depth <= depth : depthFunc === gl.LESS ? card.depth < depth : false;
+      if (!passes) continue;
+      if (depthMask) depth = card.depth;
+      if (colourOn) { colour = pass === 2 ? card.colour * card.alpha + colour * (1 - card.alpha) : card.colour; blendedBy.push(part); }
+    }
+  }
+  return { colour, depth, blendedBy };
+}
+
+describe('the draw order: depth first (default) shows the nearest card; the legacy order lets a farther card drawn later show over a nearer one', () => {
+  const TARGET = { framebuffer: null, width: 64, height: 64 };
+  const CAM: [number, number, number] = [96, 30, -250];
+  /**
+   * The list is sorted by each part's SORT CENTRE (CYpt, far to near: `ListFill`, retail's order), not by the depth of the card at a pixel. So a big part whose centre is far (z 140) but whose branch
+   * reaches toward the camera (its card is at depth 340 at this pixel) is drawn BEFORE a small part whose centre is nearer (z 100) but whose card is farther at the pixel (depth 350): the nearer
+   * card first, the farther later, which is the order that fails. `near` is the branch card, `far` the small part's.
+   */
+  const BIG_Z = 140, SMALL_Z = 100;
+  function twoCards(input: Record<string, unknown>) {
+    const r = worldRig({});
+    const s0 = r.w.addBlock(blockId(0, 0));
+    const chain = addChain(r, [addMesh(r, [PIPE_MESH_CLIP], { radius: 2 })]);
+    const add = (z: number): number => { const m = matrix(96, 2, z); return r.w.addPart(s0, chain, m, m[12], m[13], m[14]); };
+    const near = add(BIG_Z), far = add(SMALL_Z);
+    r.a.beginFrame({ ...frame(CAM), ...input });
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const log = r.fake.since(from);
+    const cards = new Map<number, Card>([[near, { colour: 1, alpha: 1, depth: 340 }], [far, { colour: 0, alpha: 1, depth: 350 }]]);
+    return { r, log, near, far, cards };
+  }
+  /** The part order the real list drew the clip rows in (the colour-on draws of the first pass), read from the GL log. */
+  const drawOrder = (log: readonly FakeCall[]): number[] => log.filter((c) => c.name === 'uniform2i' && (c.args[0] as { name?: string })?.name === 'u_draw').map((c) => c.args[1] as number);
+
+  it('control: the card that is FARTHER at the pixel is later in the real list than the nearer one (the setup is the failure case, not a lucky order: the list sorts by part centre, not by pixel depth)', () => {
+    const t = twoCards({ multiPassAlpha: true });
+    const order = drawOrder(t.log);
+    expect(order.indexOf(t.near)).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf(t.far)).toBeGreaterThan(order.indexOf(t.near));
+  });
+
+  it('REPRODUCTION (legacy order, mpaDepthFirst off): the far card, drawn later, passes the depth test against an opaque-only depth buffer and blends OVER the near card (the owner\'s pine screenshots)', () => {
+    const t = twoCards({ multiPassAlpha: true, multiPassAlphaDepthFirst: false });
+    const px = onePixel(t.log, t.r.fake.gl, t.cards);
+    expect(px.colour).toBe(0); // the far card's colour (0) covers the near card's (1): the trees behind show through the nearest branch
+    expect(px.blendedBy).toContain(t.far);
+  });
+
+  it('FIXED (depth first, the default and also spelled true): the same pixel shows the near card, the far card is rejected by the depth the first pass wrote, and the depth buffer holds the near card', () => {
+    for (const input of [{ multiPassAlpha: true }, { multiPassAlpha: true, multiPassAlphaDepthFirst: true }]) {
+      const t = twoCards(input);
+      const px = onePixel(t.log, t.r.fake.gl, t.cards);
+      expect(px.colour, JSON.stringify(input)).toBe(1);
+      expect(px.blendedBy).toEqual([t.near]);
+      expect(px.depth).toBe(t.cards.get(t.near)!.depth);
+    }
+  });
+
+  it('a texel below the alpha-test reference writes no depth (the depth pass still cuts it out): the card behind it survives and is the one shown', () => {
+    const t = twoCards({ multiPassAlpha: true });
+    t.cards.get(t.near)!.alpha = 0.25;
+    const px = onePixel(t.log, t.r.fake.gl, t.cards);
+    expect(px.depth).toBe(t.cards.get(t.far)!.depth);
+    expect(px.colour).toBe(0); // the far card's colour covers the near card's faint 25% blend (the hole of the cut-out)
+  });
+
+  it('the depth cut: a texel with alpha between the surface reference and the cut writes no depth, so the card behind survives the depth pass (default 0: it does not)', () => {
+    const t = twoCards({ multiPassAlpha: true });
+    t.cards.get(t.near)!.alpha = 0.7; // survives the reference (0.5)
+    const noCut = onePixel(t.log, t.r.fake.gl, t.cards, 0);
+    const cut = onePixel(t.log, t.r.fake.gl, t.cards, 0.8);
+    expect(noCut.depth).toBe(t.cards.get(t.near)!.depth);
+    expect(cut.depth).toBe(t.cards.get(t.far)!.depth);
+  });
+
+  it('the legacy order and the default draw the same SET of draws (the clip rows once blended, once depth only); only the order differs', () => {
+    const a = drawStates(twoCards({ multiPassAlpha: true }).log, createFakeGl().gl);
+    const b = drawStates(twoCards({ multiPassAlpha: true, multiPassAlphaDepthFirst: false }).log, createFakeGl().gl);
+    expect(a.length).toBe(b.length);
+    expect(a.filter((x) => !x.colorWrite).length).toBe(b.filter((x) => !x.colorWrite).length);
+  });
+
+  it('depth first, the frame path: every clip row is drawn depth only (pass 1, colour off, depth mask on, LEQUAL) BEFORE any is blended (pass 2, colour on, depth mask off, LEQUAL), inside drawOpaque', () => {
+    const t = twoCards({ multiPassAlpha: true });
+    const gl = t.r.fake.gl;
+    const st = drawStates(t.log, gl);
+    const depthOnly = st.map((x, i) => (!x.colorWrite ? i : -1)).filter((i) => i >= 0);
+    const blended = st.map((x, i) => (x.pass === 2 && x.colorWrite && x.depthMask === false ? i : -1)).filter((i) => i >= 0);
+    expect(depthOnly.length).toBe(2);
+    expect(blended.length).toBe(2);
+    expect(Math.max(...depthOnly)).toBeLessThan(Math.min(...blended));
+    for (const i of depthOnly) { expect(st[i].pass).toBe(1); expect(st[i].depthMask).toBe(true); expect(st[i].depthFunc).toBe(gl.LEQUAL); expect(st[i].blend).toBe(false); }
+    for (const i of blended) { expect(st[i].depthFunc).toBe(gl.LEQUAL); expect(st[i].blend).toBe(true); }
+    expect(t.r.a.multiPassAlphaStats.depthPasses).toBeGreaterThan(0);
+    expect(t.r.a.options.multiPassAlphaDepthFirst).toBe(true);
+    const masks = t.log.filter((c) => c.name === 'colorMask');
+    expect(masks[masks.length - 1].args).toEqual([true, true, true, true]); // and the colour mask is back on after it
+  });
+
+  it('the blended table follows the switch frame to frame (depth first: LEQUAL; legacy: LESS), both built once and reused', () => {
+    const r = worldRig({});
+    r.w.addBlock(blockId(0, 0));
+    const run = (depthFirst: boolean): readonly ExecPipeline[] => { r.a.beginFrame({ ...frame(CAM), multiPassAlpha: true, multiPassAlphaDepthFirst: depthFirst }); r.a.drawOpaque(TARGET); return (r.a as unknown as { execCtx: ExecContext }).execCtx.pipelines; };
+    const a = run(true), b = run(false);
+    expect(a).not.toBe(b);
+    expect(a[PIPE_MESH_CLIP].depthFunc).toBe(r.fake.gl.LEQUAL);
+    expect(b[PIPE_MESH_CLIP].depthFunc).toBe(r.fake.gl.LESS);
+    expect(run(true)).toBe(a);
+    expect(run(false)).toBe(b);
+    expect(r.a.options.multiPassAlphaDepthFirst).toBe(false);
+  });
+
+  it('depthPasses counts a span only when a clip run was drawn: a frame with opaque rows and no clip row counts none (control: the same world with a clip row counts one)', () => {
+    const run = (pipelines: number[]): number => {
+      const r = worldRig({});
+      const s0 = r.w.addBlock(blockId(0, 0));
+      const chain = addChain(r, [addMesh(r, pipelines, { radius: 2 })]);
+      const m = matrix(96, 2, 96);
+      r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+      r.a.beginFrame({ ...frame(CAM), multiPassAlpha: true });
+      r.a.drawOpaque(TARGET);
+      return r.a.multiPassAlphaStats.depthPasses;
+    };
+    expect(run([PIPE_MESH_OPAQUE, PIPE_MESH_CLIP])).toBe(1);
+    expect(run([PIPE_MESH_OPAQUE])).toBe(0);
+  });
+
+  it('multiPassAlphaSpan: the whole span through the depth-only table first, then ONLY the clip runs, each clipped to the span (ranges [3, 9]; spans [0, 6) and [6, 9)), the blended table put back', () => {
+    const t = twoCards({ multiPassAlpha: true });
+    const acg = t.r.a as unknown as {
+      multiPassAlphaSpan: (c: { depth: ExecPipeline[] }, w: { clipRanges: Int32Array; clipRangeCount: number }, list: Int32Array, from: number, count: number, ctx: ExecContext) => void;
+      executor: { execute: (...a: unknown[]) => unknown };
+      execCtx: ExecContext;
+    };
+    const depthTable: ExecPipeline[] = [];
+    const calls: Array<[number, number, boolean]> = [];
+    const real = acg.executor.execute;
+    acg.executor.execute = (_l: unknown, count: unknown, ctx: unknown, from: unknown): unknown => { calls.push([from as number, count as number, (ctx as ExecContext).pipelines === depthTable]); return undefined; };
+    try {
+      const list = new Int32Array(64 * REC_INTS);
+      const blended = acg.execCtx.pipelines;
+      const run = (ranges: number[], from: number, count: number): Array<[number, number, boolean]> => {
+        calls.length = 0;
+        acg.multiPassAlphaSpan.call(t.r.a, { depth: depthTable }, { clipRanges: Int32Array.from(ranges), clipRangeCount: ranges.length / 2 }, list, from, count, acg.execCtx);
+        expect(acg.execCtx.pipelines).toBe(blended);
+        return calls.map((c) => [...c] as [number, number, boolean]);
+      };
+      expect(run([3, 9], 0, 6)).toEqual([[0, 6, true], [3, 6, false]]);
+      expect(run([3, 9], 6, 9)).toEqual([[6, 9, true], [6, 9, false]]);
+      expect(run([3, 5, 7, 9], 6, 9)).toEqual([[6, 9, true], [7, 9, false]]);
+      expect(run([10, 12], 0, 9)).toEqual([[0, 9, true]]); // a run past the list: only the depth-first pass
+    } finally { acg.executor.execute = real; }
+  });
+});
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------
+// 7. the switch and the cut reach acgl2
+
+describe('mpaDepthFirst and mpaDepthCut: the host record, the frame input, acgl2 and the Frame block', () => {
+  const TARGET = { framebuffer: null, width: 64, height: 64 };
+  const src = (extra: Record<string, unknown> = {}) => ({ camera: cameraRecordOf(), degMul: () => 0, degradeDistance: () => 50, landscapeTexScale: () => 2, anisotropy: () => 1, ...extra });
+
+  it('the record defaults to depth first with no cut; the host setters write it (the cut is clamped to 0..1 and a non-finite value is 0)', () => {
+    const record = createMultiPassAlphaRecord();
+    expect(record.depthFirst).toBe(true);
+    expect(record.depthCut).toBe(0);
+    const h = new MultiPassAlphaHost({ record });
+    h.setDepthFirst(false);
+    h.setDepthCut(0.6);
+    expect([record.depthFirst, record.depthCut, h.depthFirst, h.depthCut]).toEqual([false, 0.6, false, 0.6]);
+    h.setDepthCut(7); expect(record.depthCut).toBe(1);
+    h.setDepthCut(-2); expect(record.depthCut).toBe(0);
+    h.setDepthCut(Number.NaN); expect(record.depthCut).toBe(0);
+    h.frame({ effects: { ...NO_EFFECTS, multiPassAlpha: true } }); h.endFrame();
+    expect(record.depthFirst).toBe(false); // the per-frame hook leaves both alone
+    expect(MPA_DEPTH_FIRST_DEBUG_SWITCH).toBe('mpaDepthFirst');
+    expect(MPA_DEPTH_CUT_DEBUG_VALUE).toBe('mpaDepthCut');
+  });
+
+  it('the installed debug switch and value write the record the frame input reads (the real runtime registry: __ac.gfxDebug.set)', () => {
+    const switches = new Map<string, (on: boolean) => void>(), values = new Map<string, (v: number) => void>();
+    installMultiPassAlpha({ pipeline: { addFrameHook: () => () => {} }, debugInfo: () => () => {}, debugSwitch: (n: string, f: (on: boolean) => void) => { switches.set(n, f); return () => {}; }, debugValue: (n: string, f: (v: number) => void) => { values.set(n, f); return () => {}; } } as never);
+    const b = new FrameInputBuilder(src());
+    try {
+      expect(b.build(true).multiPassAlphaDepthFirst).toBe(true);
+      expect(b.build(true).multiPassAlphaDepthCut).toBe(0);
+      switches.get('mpaDepthFirst')!(false);
+      values.get('mpaDepthCut')!(0.4);
+      expect(b.build(true).multiPassAlphaDepthFirst).toBe(false);
+      expect(b.build(true).multiPassAlphaDepthCut).toBe(0.4);
+    } finally { switches.get('mpaDepthFirst')!(true); values.get('mpaDepthCut')!(0); }
+    expect(b.build(true).multiPassAlphaDepthFirst).toBe(true);
+  });
+
+  it('the frame input carries the record\'s order and cut each frame', () => {
+    const record = createMultiPassAlphaRecord();
+    const b = new FrameInputBuilder(src({ multiPassAlphaEffect: record }));
+    expect([b.build(true).multiPassAlphaDepthFirst, b.build(true).multiPassAlphaDepthCut]).toEqual([true, 0]);
+    record.depthFirst = false; record.depthCut = 0.5;
+    expect([b.build(true).multiPassAlphaDepthFirst, b.build(true).multiPassAlphaDepthCut]).toEqual([false, 0.5]);
+  });
+
+  it('the Frame block: look.w carries the cut while Multiple Pass Alpha draws depth first, and is 0 with the effect off, the legacy order, or no cut; the packer clamps it', () => {
+    const r = worldRig({});
+    r.w.addBlock(blockId(0, 0));
+    const cutOf = (input: Record<string, unknown>): number => {
+      r.a.beginFrame({ ...frame([96, 30, -250]), ...input });
+      const out = new Float32Array(FRAME_FLOATS);
+      packFrame(out, r.w.frameUboInput);
+      return out[FRAME_OFFSET.mpaDepthCut];
+    };
+    expect(FRAME_OFFSET.mpaDepthCut).toBe(43); // look.w, the lane the layout doc names free
+    expect(cutOf({ multiPassAlpha: true, multiPassAlphaDepthCut: 0.6 })).toBeCloseTo(0.6, 6);
+    expect(cutOf({ multiPassAlpha: true })).toBe(0);
+    expect(cutOf({ multiPassAlpha: false, multiPassAlphaDepthCut: 0.6 })).toBe(0);
+    expect(cutOf({ multiPassAlpha: true, multiPassAlphaDepthFirst: false, multiPassAlphaDepthCut: 0.6 })).toBe(0);
+    expect(cutOf({ multiPassAlpha: true, multiPassAlphaDepthCut: 3 })).toBe(1);
+    expect(cutOf({ multiPassAlpha: true, multiPassAlphaDepthCut: -1 })).toBe(0);
+  });
+
+  it('the clip-test lines cut from the SHIPPED mesh and cell fragments, evaluated: u_pass 1 discards exactly when texel.a < max(s0.z, cut); u_pass 0, 2 and 3 never discard', () => {
+    const progs = [...programSources({ partsPerRow: 256, surfacesPerRow: 512 }), ...programSources({ partsPerRow: 256, surfacesPerRow: 512, multiDraw: true })].filter((x) => x.name.startsWith('mesh') || x.name.startsWith('cell'));
+    expect(new Set(progs.map((x) => x.name))).toEqual(new Set(['mesh', 'meshMulti', 'cell', 'cellMulti']));
+    let discards = 0, keeps = 0;
+    for (const x of progs) {
+      const lines = x.fragment.match(/^[ \t]*if \(u_pass == 1 && texel\.a < [^;\n]*\) discard;/gm) ?? [];
+      expect(lines.length, `${x.name}: the surface reference test and the cut test`).toBe(2);
+      const names: Record<string, GVal> = { u_pass: 1, texel: [0, 0, 0, 0], s0: [0, 0, 0, 0], u_look: [0, 0, 0, 0] };
+      const clipDiscards = glslFunction(`float clipDiscards() {\n${lines.map((l) => l.replace('discard;', 'return 1.0;')).join('\n')}\n  return 0.0;\n}`, { names });
+      for (const pass of [0, 1, 2, 3]) for (const cut of [0, 0.6]) for (const a of [0.7, 0.5, 0.3]) for (const z of [0.7, 0.3]) {
+        names.u_pass = pass; names.texel = [0, 0, 0, a]; names.s0 = [0, 0, z, 0]; names.u_look = [0, 0, 0, cut];
+        const want = pass === 1 && a < Math.max(z, cut) ? 1 : 0;
+        expect(clipDiscards(), `${x.name}: pass ${pass} cut ${cut} texel.a ${a} s0.z ${z}`).toBe(want);
+        if (want) discards++; else keeps++;
+      }
+    }
+    expect(discards).toBeGreaterThan(0); // controls: the grid has both outcomes, and a case only the cut discards (a 0.5, z 0.3, cut 0.6)
+    expect(keeps).toBeGreaterThan(0);
+    for (const x of programSources({ partsPerRow: 256, surfacesPerRow: 512 }).filter((q) => q.name === 'particle' || q.name === 'land')) expect(x.fragment, x.name).not.toContain('u_look.w'); // no other program reads the lane
+  });
+
+  it('the Executor records nothing new per frame for the cut: a frame with a cut and one without issue the same GL calls (the cut is data in the Frame block)', () => {
+    const shape = (cut: number): string[] => {
+      const r = worldRig({});
+      const s0 = r.w.addBlock(blockId(0, 0));
+      const chain = addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE, PIPE_MESH_CLIP], { radius: 2 })]);
+      const m = matrix(96, 2, 96);
+      r.w.addPart(s0, chain, m, m[12], m[13], m[14]);
+      r.a.beginFrame({ ...frame([96, 30, -250]), multiPassAlpha: true, multiPassAlphaDepthCut: cut });
+      const from = r.fake.log.length;
+      r.a.drawOpaque(TARGET);
+      return r.fake.since(from).filter((c) => c.name !== 'bufferSubData').map((c) => c.name);
+    };
+    expect(shape(0.6)).toEqual(shape(0));
   });
 });
