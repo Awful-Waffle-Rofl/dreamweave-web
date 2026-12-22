@@ -202,6 +202,10 @@ export const BUY_BUDGET_S = 300;
 /** How long after the page's buy answered the shard may still not hold the item, and how often it is asked. */
 export const BUY_CONFIRM_MS = 6000;
 const BUY_CONFIRM_POLL_MS = 1000;
+/** How often the pack is asked once a buy the server has not answered is past BUY_CONFIRM_MS (each ask is a chat line). */
+const BUY_WATCH_POLL_MS = 5000;
+/** The page's replies that settle a buy: it sent nothing, or the server refused. Anything else may still sell. */
+const BUY_SETTLED = /was not bought|the buy was refused|doesn't sell|no vendor window/;
 /** The most units one `/test give` takes (WaffleACE AutoTestArgs.MaxGive). */
 const MAX_GIVE_UNITS = 250;
 
@@ -1278,7 +1282,7 @@ class Attempt implements AttemptApi {
 
   /**
    * `buy`: the body stands at the seller (the plan's `navto npc` walked there). Open its shop, read the price and the money it takes from the window, buy ONE through the
-   * page's own buy and read the shard for the item: the pack decides, not the reply. Never a second buy, never a give. Failure tokens: `currency` and `notsold` are
+   * page's own buy and read the shard for the item: the pack decides, not the reply. Never a second buy, never a give. Failure tokens: `currency`, `notsold` and `ambiguous` are
    * missing data (`data-gap`); `nomoney`, `notbought`, `buytimeout` and `noshop` are strict step failures, with the shop's own words where it said any.
    */
   private async runBuy(a: BuyAction, label: string, rec: StepRecord): Promise<void> {
@@ -1293,7 +1297,7 @@ class Attempt implements AttemptApi {
     const from = `"${who}" (${seller.wcid})`;
     const fail = (token: string, why: string): never => {
       this.note(rec, `${describeAction(a)} => ${token}: ${why}`);
-      if (token === 'currency' || token === 'notsold') throw new GuideFailure(label, 'data-gap', `${token}: ${why}`, 'data-gap');
+      if (token === 'currency' || token === 'notsold' || token === 'ambiguous') throw new GuideFailure(label, 'data-gap', `${token}: ${why}`, 'data-gap');
       throw new GuideFailure(label, 'strict', `${token}: ${why}; strict mode buys the item for real and never gives it`);
     };
     const inTime = (): void => {
@@ -1311,16 +1315,22 @@ class Attempt implements AttemptApi {
     if (seen.open === undefined) return fail('noshop', `no shop window of ${from} was read`);
     const { shop, purse } = seen.open;
     if (shop.currency !== '' && !/^pyreals?$/i.test(shop.currency)) return fail('currency', `${from} trades in ${shop.currency}, not pyreals, so ${what} cannot be bought: the runner gives no other money`);
-    const row = shop.items.find((i) => sameName(i.name, item));
+    const rows = shop.items.filter((i) => sameName(i.name, item));
+    const row = rows[0];
     if (row === undefined) {
       return fail('notsold', `${from} does not sell ${what}: the playbook lists it in that shop, and its shop lists ${shop.items.length}: ${shop.items.slice(0, 12).map((i) => i.name).join(', ')}${shop.items.length > 12 ? ', ...' : ''}`);
     }
+    // The window says nothing that tells same-named rows apart (no wcid; the playbook has only the name), so none is paid for on a guess.
+    if (rows.length > 1) return fail('ambiguous', `${from} lists ${rows.length} rows named "${item}" and the window does not say which is ${what} (prices ${rows.map((i) => i.price).join(', ')})`);
     if (purse !== undefined && row.price > purse) return fail('nomoney', `${what} costs ${row.price} pyreals at ${from} and the purse holds ${purse}`);
     const r = await this.fallibleAgentCall(() => ag.buy!(`#${(row.guid >>> 0).toString(16)}`, 1, `#${(shop.guid >>> 0).toString(16)}`));
-    for (const end = this.now() + BUY_CONFIRM_MS; ;) {
+    // A settled reply gets a short look; an unanswered one is watched to this buy's own limit. Never a second buy.
+    const soon = this.now() + BUY_CONFIRM_MS;
+    const end = r.ok || BUY_SETTLED.test(r.text) ? soon : Math.max(soon, t0 + BUY_BUDGET_S * 1000);
+    for (;;) {
       if (await this.itemHeld(label, wcid)) break;
       if (this.now() >= end) return fail('notbought', `${what} is not in the pack after one buy from ${from} at ${row.price} pyreals; the shop said: ${r.text.slice(0, 300)}`);
-      await this.sleep(BUY_CONFIRM_POLL_MS);
+      await this.sleep(this.now() < soon ? BUY_CONFIRM_POLL_MS : BUY_WATCH_POLL_MS);
     }
     this.note(rec, `${describeAction(a)} => bought ${what} from ${from} for ${row.price} pyreals (purse before: ${purse ?? 'unknown'})`);
   }
@@ -1338,6 +1348,8 @@ class Attempt implements AttemptApi {
       this.purseGiven += k;
       if (rec !== null) this.note(rec, `shard give ${wcid} ${k} => ${describeResult(r)}`);
     }
+    const after = await this.shardCall(label, 'assert', ['item', wcid, `>=${n}`]);
+    if (after.status !== 'PASS') throw this.notAnswer(label, `assert item ${wcid} >=${n}`, after) ?? new GuideFailure(label, 'setup', `purse: still short of ${n} of ${wcid} after the gives: ${describeResult(after)}`);
   }
 
   /** `navto item W` / `goto item W` shard actions, and a travel whose fallback is `goto item W`: the walk a pickup of W is preceded by. */
@@ -2364,7 +2376,9 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     const gateRefusal = out.classification === 'strict' && (out.failure?.reason.startsWith('skip:') ?? false);
     // `no-weapon` is the kit's fault, and a fresh setup gives the same kit: not retried either.
     const noWeapon = out.classification === 'setup' && (out.failure?.reason.startsWith('no-weapon:') ?? false);
-    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && attempt <= retries;
+    // `nomoney` too: the next attempt's setup gives the same purse.
+    const noMoney = out.classification === 'strict' && (out.failure?.reason.startsWith('nomoney:') ?? false);
+    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && !noMoney && attempt <= retries;
     if (retry) { first ??= out.failure ?? undefined; ports.log(`[run] ${plan.guideId} retrying with fresh setup`); continue; }
     const held = out.result === 'pass' || out.result === 'wired';
     const rec: GuideRecord = {

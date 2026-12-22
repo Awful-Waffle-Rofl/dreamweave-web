@@ -4,7 +4,9 @@
  * the window, buys once through the page's own buy and reads the shard for the item. Money is part of the run setup: given only when the purse is short.
  * Literals here are fixtures. Pure: no browser, no shard, a simulated clock.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { FakeHost } from './_harness/agentFake.ts';
 import type { Condition, Guide, GuideStep, ItemSource, Playbook } from '../tools/playtest/playbook.ts';
 import { describeAction, planGuide, type Action, type Plan, type PlannedStep } from '../tools/playtest/planner.ts';
 import { runPlan, defaultGuideTimeoutMs, BUY_BUDGET_S, BUY_CONFIRM_MS, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
@@ -118,11 +120,15 @@ class World {
   done = new Set<string>();
   inv = new Map<string, number>();
   navtoPick: number | null = null;
+  /** `reset inv` empties the pack, coins too (attempts after the first start from nothing). */
+  clearOnReset = false;
+  /** A server whose `assert item` does not add the stacks up: it answers for one stack of 250 only. */
+  countsOneStack = false;
   call = async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
     this.sent.push([verb, ...args].join(' '));
     const a = args.map(String);
     switch (verb) {
-      case 'reset': this.done.clear(); return res('reset', 'OK');
+      case 'reset': this.done.clear(); if (this.clearOnReset && a[0] === 'inv') this.inv.clear(); return res('reset', 'OK');
       case 'track': case 'goto': return res(verb, 'OK');
       case 'navto': return res(verb, 'OK', null, this.navtoPick !== null ? { wcid: String(this.navtoPick) } : {});
       case 'give': this.inv.set(a[0], (this.inv.get(a[0]) ?? 0) + Number(a[1] ?? 1)); return res('give', 'OK');
@@ -131,7 +137,7 @@ class World {
         if (a[0] === 'step') return res('assert-step', this.done.has(a[2]) === (a[3] === 'done') ? 'PASS' : 'FAIL');
         if (a[0] === 'guide') return res('assert-guide', this.done.has('s0') ? 'PASS' : 'FAIL');
         if (a[0] === 'item') {
-          const have = this.inv.get(a[1]) ?? 0;
+          const have = this.countsOneStack ? Math.min(250, this.inv.get(a[1]) ?? 0) : this.inv.get(a[1]) ?? 0;
           if (have >= 1 && a[1] === String(ITEM)) this.done.add('s0');
           return res('assert-item', have >= Number(a[2].replace('>=', '')) ? 'PASS' : 'FAIL', null, { have: String(have) });
         }
@@ -174,7 +180,7 @@ class Agent {
   }
   buy = async (item: string, amount: number, vendor: string) => {
     this.buys.push({ item, amount, vendor });
-    if (this.lands) this.w.inv.set(String(ITEM), amount);
+    if (this.lands) this.w.inv.set(String(item === '#80000003' ? OTHER : ITEM), amount);
     return { ok: this.buyOk, text: this.buyText };
   };
   walkTo = async () => ({ ok: true, text: 'arrived' });
@@ -206,7 +212,7 @@ function planOf(actions: Action[]): Plan {
     steps: [{ id: 's0', idx: 0, mode: 'real', optional: false, actions, pre: { kind: 'step', guideId: 'G', stepId: 's0', state: 'notdone' }, post: { kind: 'step', guideId: 'G', stepId: 's0', state: 'done' } }],
   };
 }
-const OPTS: ExecOptions = { strict: true, retries: 0, weenieName: (w) => ({ [ITEM]: 'Rest Key', [SELLER]: 'Apple Seller', [SELLER2]: 'Pear Seller' })[w] ?? null };
+const OPTS: ExecOptions = { strict: true, retries: 0, weenieName: (w) => ({ [ITEM]: 'Rest Key', [OTHER]: 'Other Key', [SELLER]: 'Apple Seller', [SELLER2]: 'Pear Seller' })[w] ?? null };
 const gives = (w: World): string[] => w.sent.filter((l) => /^give /.test(l));
 const notes = (rec: Awaited<ReturnType<typeof runPlan>>): string => (rec.steps.find((s) => s.id === 's0')?.actions ?? []).join('\n');
 
@@ -259,7 +265,7 @@ describe('executor: buy', () => {
   });
 
   it('a refused buy is a step failure with the shop\'s own words, after ONE buy', async () => {
-    const { agent, ports } = rig();
+    const { w, agent, ports } = rig();
     agent.buyOk = false;
     agent.lands = false;
     agent.buyText = 'Rest Key was not bought (no money taken)\n  You do not have enough pack space.';
@@ -267,6 +273,7 @@ describe('executor: buy', () => {
     expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
     expect(rec.failure?.reason).toMatch(/^notbought: .*You do not have enough pack space\./s);
     expect(agent.buys).toHaveLength(1);
+    expect(w.now).toBeLessThan(BUY_BUDGET_S * 1000);
   });
 
   it('the pack decides, not the reply: an ok reply with nothing in the pack fails', async () => {
@@ -361,6 +368,168 @@ describe('executor: money in setup', () => {
     expect(withRunSetup(null, cfg)).toEqual({ extraSetup: [], kitEquip: [], purse: PURSE });
     expect(() => parseRunSetup('{"money": {"wcid": 273}}')).toThrow(/money/);
     expect(loadRunSetup().money?.perBuy).toBeGreaterThan(0);
+  });
+});
+
+describe('review 936', () => {
+  const PURSE = { wcid: COIN, name: 'Pyreal', perBuy: 600 };
+  const two = (agent: Agent): void => { agent.view = { ...agent.view, items: [...agent.view.items, { guid: 0x80000003, name: 'Other Key', price: 5 }] }; };
+
+  it('two rows of the name: data-gap naming the count, before paying', async () => {
+    const { agent, ports } = rig();
+    agent.view = { ...agent.view, items: [...agent.view.items, { guid: 0x80000009, name: 'Rest Key', price: 9 }] };
+    const rec = await runPlan(planOf([buy]), ports, OPTS);
+    expect(rec).toMatchObject({ result: 'data-gap', classification: 'data-gap' });
+    expect(rec.failure?.reason).toMatch(/^ambiguous: "Apple Seller" \(800\) lists 2 rows named "Rest Key"/);
+    expect(agent.buys).toEqual([]);
+  });
+
+  it('nomoney is not retried', async () => {
+    const { agent, ports } = rig();
+    agent.purse = 10;
+    const rec = await runPlan(planOf([buy]), ports, { ...OPTS, retries: 2 });
+    expect(rec).toMatchObject({ result: 'fail', attempt: 1 });
+    expect(agent.opened).toHaveLength(1);
+  });
+
+  it('a currency gap and a not-sold gap are not retried', async () => {
+    for (const change of [{ currency: 'Colosseum Coins' }, { items: [] }]) {
+      const { agent, ports } = rig();
+      agent.view = { ...agent.view, ...change };
+      expect(await runPlan(planOf([buy]), ports, { ...OPTS, retries: 2 })).toMatchObject({ result: 'data-gap', attempt: 1 });
+      expect(agent.opened).toHaveLength(1);
+    }
+  });
+
+  it('four gives of 250 are counted as 1000 by the check that follows them', async () => {
+    const { w, ports } = rig();
+    const rec = await runPlan(planOf([buy]), ports, { ...OPTS, purse: { ...PURSE, perBuy: 1000 } });
+    expect(rec).toMatchObject({ result: 'pass' });
+    const money = w.sent.filter((l) => l.includes(' 273 '));
+    expect(money).toEqual(['assert item 273 >=1000', 'give 273 250', 'give 273 250', 'give 273 250', 'give 273 250', 'assert item 273 >=1000']);
+  });
+
+  it('a server that does not add the stacks up fails setup, before anything is bought', async () => {
+    const { w, agent, ports } = rig();
+    w.countsOneStack = true;
+    const rec = await runPlan(planOf([buy]), ports, { ...OPTS, purse: PURSE });
+    expect(rec).toMatchObject({ result: 'fail', classification: 'setup' });
+    expect(rec.failure?.reason).toMatch(/^purse: still short of 600 of 273 after the gives/);
+    expect(agent.opened).toEqual([]);
+  });
+
+  it('attempt 2 tops the purse up again and reports it once', async () => {
+    const { w, agent, ports } = rig();
+    w.clearOnReset = true;
+    agent.lands = false;
+    agent.buyText = 'Rest Key was not bought (no money taken)';
+    const buyOnce = agent.buy;
+    agent.buy = async (...args) => { agent.lands = agent.buys.length > 0; return buyOnce(...args); };
+    const rec = await runPlan(planOf([buy]), ports, { ...OPTS, retries: 1, purse: PURSE });
+    expect(rec).toMatchObject({ result: 'pass', attempt: 2, flaky: true });
+    expect(gives(w)).toEqual(['give 273 250', 'give 273 250', 'give 273 100', 'give 273 250', 'give 273 250', 'give 273 100']);
+    expect(rec.setupItems).toEqual([{ wcid: COIN, name: 'Pyreal x600', step: 's0' }]);
+  });
+
+  it('two buys in one plan: money for both, each bought once', async () => {
+    const { w, agent, ports } = rig();
+    two(agent);
+    const second: Action = { kind: 'buy', target: { wcid: SELLER, name: 'Apple Seller' }, item: { wcid: OTHER, name: 'Other Key' } };
+    const rec = await runPlan(planOf([buy, second]), ports, { ...OPTS, purse: PURSE });
+    expect(rec).toMatchObject({ result: 'pass' });
+    expect(rec.setupItems).toEqual([{ wcid: COIN, name: 'Pyreal x1200', step: 's0' }]);
+    expect(agent.buys.map((b) => [b.item, b.amount])).toEqual([['#80000002', 1], ['#80000003', 1]]);
+    expect(w.inv.get(String(OTHER))).toBe(1);
+  });
+
+  it('a travel right after a buy runs, and the action after it', async () => {
+    const { agent, ports } = rig();
+    const after: string[] = [];
+    agent.travel = async () => { after.push(`travel after ${agent.buys.length} buy`); return { ok: true, text: 'arrived', reason: null, elapsedMs: 1 }; };
+    agent.use = async () => { after.push('use'); return { ok: true, text: 'done' }; };
+    const actions: Action[] = [buy, shard('navto npc 970'), { kind: 'agent', op: 'travel', timeoutMs: 1000 }, { kind: 'agent', op: 'walkUse', target: { wcid: NPC, name: 'Giver' } }];
+    expect(await runPlan(planOf(actions), ports, OPTS)).toMatchObject({ result: 'pass' });
+    expect(after).toEqual(['travel after 1 buy', 'use']);
+  });
+
+  it('the give-only scan ignores the seller the current step names: two unmapped gives stay unassumed', () => {
+    const items: Playbook['items'] = { [ITEM]: [shop(SELLER), { kind: 'give', source: NPC }], [OTHER]: [{ kind: 'give', source: NPC }], [KEY]: [] };
+    const steps = [step('s0', { allOf: [{ handIn: KEY, npc: NPC }, { hasItem: ITEM }] }, { pin: { wcid: SELLER } }), step('s1', { hasItem: OTHER })];
+    expect(stepOf(pbOf({ items, steps }), 's1').mode).toBe('gap');
+  });
+});
+
+describe('wire: the runner\'s buy through the page\'s own ac_buy and buyAt', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** The server answers the one buy message `answersAfterMs` later (null: never). */
+  async function wire(answersAfterMs: number | null, chat?: string) {
+    vi.useFakeTimers();
+    const VENDOR = 0x70000800, ROW = 0x80000002;
+    const host = new FakeHost();
+    const api = new AgentApi(host);
+    const w = new World();
+    const agent = new Agent(w);
+    const view = { name: 'Apple Seller', guid: VENDOR, currency: 'Pyreals', items: [{ guid: ROW, name: 'Rest Key', price: 233 }] };
+    host.add({ guid: VENDOR, name: 'Apple Seller', objectDescFlags: 0x200 });
+    host.me.pyreals = 1000;
+    host.vendorOpen = view;
+    host.vendorBuy = (g, n) => {
+      host.sent.push(`buy ${g.toString(16)} x${n}`);
+      if (chat !== undefined) setTimeout(() => api.pushChat(chat), 500);
+      if (answersAfterMs !== null) setTimeout(() => { w.inv.set(String(ITEM), (w.inv.get(String(ITEM)) ?? 0) + n); host.me.pyreals! -= 233 * n; }, answersAfterMs);
+      return true;
+    };
+    agent.view = view;
+    const replies: string[] = [];
+    const caller = {
+      notice: null,
+      call: async <T>(method: string, args: unknown[] = []) => {
+        if (method !== 'buy') throw new Error(`unexpected ${method}`);
+        const [i, n, v] = args as [number, number | null, number];
+        const r = await api.buyAt(i, n, v);
+        replies.push(r.message);
+        return r as T;
+      },
+    } as ToolCaller;
+    agent.buy = async (item: string, amount: number, vendor: string) => TOOL_CALLER.run(caller, () => makeAgentPort('wire').buy!(item, amount, vendor));
+    const ports: ExecPorts = { control: w, agent, log: () => undefined, now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), dumpFailure: async () => null };
+    const t0 = Date.now();
+    let done: Awaited<ReturnType<typeof runPlan>> | null = null;
+    void runPlan(planOf([buy]), ports, OPTS).then((r) => { done = r; });
+    for (let t = 0; t < 2 * BUY_BUDGET_S * 1000 && done === null; t += 200) await vi.advanceTimersByTimeAsync(200);
+    return { rec: done!, host, w, replies, tookMs: Date.now() - t0 };
+  }
+
+  it('an answer after 8 s: one buy message, one item, one price paid, and the step passes; the reply claims nothing', async () => {
+    const { rec, host, w, replies } = await wire(8000);
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+    expect(w.inv.get(String(ITEM))).toBe(1);
+    expect(host.me.pyreals).toBe(767);
+    expect(rec).toMatchObject({ result: 'pass' });
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/^Apple Seller has not answered about Rest Key yet: it may still sell it\. Check your pack and purse/);
+    expect(replies[0]).not.toMatch(/not bought|no money taken/);
+  });
+
+  it('goods are never resent, whatever the reply text holds: a passing chat line with the resend\'s words buys once', async () => {
+    const { rec, host, replies } = await wire(8000, 'Ann says, "no answer from the smith"');
+    expect(replies[0]).toContain('no answer from the smith');
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+    expect(rec).toMatchObject({ result: 'pass' });
+  });
+
+  it('an answer after 40 s is still waited for, with no second buy', async () => {
+    const { rec, host } = await wire(40_000);
+    expect(rec).toMatchObject({ result: 'pass' });
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+  });
+
+  it('no answer at all: watched to the buy\'s own limit, then notbought, still one buy message', async () => {
+    const { rec, host, tookMs } = await wire(null);
+    expect(rec.failure?.reason).toMatch(/^notbought: .*has not answered/s);
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+    expect(tookMs).toBeGreaterThanOrEqual(BUY_BUDGET_S * 1000);
   });
 });
 

@@ -899,7 +899,7 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // leaves the choice to the historic order above.
   const guided = stepSource(ctx, wcid);
   if (guided?.kind === 'take') return strictTakeFrom(ctx, wcid, guided.container, undefined, false);
-  if (guided?.kind === 'buy') return strictBuy(ctx, wcid, guided.sellers);
+  if (guided?.kind === 'buy' && !scan) return strictBuy(ctx, wcid, guided.sellers);
   // The shops that sell it, the last real route before a gap. Not for the `scan` that finds give-only items (`giveOnlyItems`): an NPC's hand-back still comes before a purchase.
   const shopSellers = (): number[] => {
     const rows = scan ? [] : shopRows(ctx.pb, sources);
