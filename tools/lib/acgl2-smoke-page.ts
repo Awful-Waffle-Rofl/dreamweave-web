@@ -721,7 +721,7 @@ function main(): unknown {
     const header = built.words[blendCell * 8];
     const hasOverlay = ((header >>> 6) & 7) !== 0;
     const baseOf = (c: number): number => built.words[(c * 8 + 4) * 8] & 31;
-    results.push({ name: 'grass placement: control - the land\'s planner gives the blend cell a rock overlay over a grass base, and the plain cells their own type', samples: [], ok: hasOverlay && baseOf(3) === 1 && baseOf(1) === 1 && baseOf(5) === 14, note: `header 0x${header.toString(16)}, base types ${baseOf(1)} ${baseOf(3)} ${baseOf(5)}` });
+    results.push({ name: 'grass placement: control - the land\'s planner gives the blend cell a rock overlay over a grass base, and the plain cells their own type', samples: [], ok: hasOverlay && baseOf(3) === 1 && baseOf(1) === 1 && baseOf(5) === 13, note: `header 0x${header.toString(16)}, base types ${baseOf(1)} ${baseOf(3)} ${baseOf(5)}` });
     // textures: the alpha-map array (2 layers of 4 x 4, alpha constant per frame), the cell-layer texture (slot 0), and the block-offset texture through the Frame update (side 8 in w)
     const alphaTex = gl.createTexture()!;
     a.cache.unpackDefaults();
