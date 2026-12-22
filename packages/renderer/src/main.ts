@@ -58,6 +58,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor } from '@ac/world-geom/distanceAnchor.js';
+import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -2910,9 +2911,20 @@ async function main() {
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);
+  // Owner distance rule (P2): what streams is decided by the CHARACTER's distance anchor (a coarse block with hysteresis), never the camera; Map View streams
+  // around the raw player position as before. One step object owns the terrain grid's and the object ring's centre, so they always read the same block.
+  const streamingStep = new StreamingStep({
+    terrain: (x, z) => { terrainStreamer.update(x, z); },
+    objects: (bx, by) => { landblockObjects.streamAround(bx, by); },
+  });
+  // An arrival (world entry, teleport, blip) places the anchor at the destination first (a jump of more than 2 blocks resets it), then streams that centre.
+  const arrivalCentre = (worldX: number, worldZ: number) => {
+    distanceAnchor.update(worldX, worldZ);
+    return streamingStep.centreNow(distanceAnchor, worldX, worldZ);
+  };
   // The held-arrival sites' terrain update: the streamer loads the data and logs the landblocks (the hub follows the log once per frame).
-  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainStreamer.update(worldX, worldZ);
-  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
+  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => { const c = arrivalCentre(worldX, worldZ); terrainStreamer.update(c.x, c.z); };
+  const arrivalLoad = (worldX: number, worldZ: number, sealed = false) => { const c = arrivalCentre(worldX, worldZ); arrivalRing.arrive(c.bx, c.by, worldX, worldZ, performance.now(), sealed); };
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // Skybox
@@ -3416,13 +3428,13 @@ async function main() {
     console.log(`[AC] Landscape draw distance → ${r} landblocks (${r * 2 + 1}×${r * 2 + 1} grid)`);
     // Nothing streamed yet (pre-world) — startGame() loads with the new radii.
     if (terrainStreamer.loadedBlockCount === 0) return true;
-    terrainStreamer.update(playerWorldX, playerWorldZ);
+    const sc = streamingStep.centreNow(distanceAnchor, playerWorldX, playerWorldZ);
+    terrainStreamer.update(sc.x, sc.z);
     feedTerrainCollision(playerWorldX, playerWorldZ);
-    const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
     // REND.landblock-streaming-one-frame — a wider window (up to 51×51 at
     // draw distance 25) streams in over frames, nearest first; the player's
     // block + neighbours are already there or load on the next pump.
-    landblockObjects.streamAround(blockX, blockY);
+    landblockObjects.streamAround(sc.bx, sc.by);
     return true;
   }
 
@@ -6425,8 +6437,7 @@ async function main() {
     feedTerrainCollision(startX, startZ);
 
     // Load static objects (buildings, scenery from LandblockInfo)
-    const { blockX: startBX, blockY: startBY } = TerrainManager.worldToBlock(startX, startZ);
-    arrivalLoad(startBX, startBY, startX, startZ);
+    arrivalLoad(startX, startZ);
 
     // Position player and camera
     playerWorldX = startX;
@@ -6682,8 +6693,7 @@ async function main() {
     if (surfaceArrivalCell !== 0) {
       arrivalTerrainUpdate(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
-      const { blockX: sbx, blockY: sby } = TerrainManager.worldToBlock(worldX, worldZ);
-      arrivalLoad(sbx, sby, worldX, worldZ);
+      arrivalLoad(worldX, worldZ);
       surfaceArrivalGroundY = seedSurfaceArrival({ cellId: surfaceArrivalCell, z }, worldX, worldZ);
       if (surfaceArrivalGroundY === null) isInterior = true;
     }
@@ -6727,11 +6737,11 @@ async function main() {
       cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
-      terrainStreamer.update(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
 
       // DreamWeave perf (arrival ring) - a sealed arrival's ring loads budgeted, no hold; off: nothing, as before.
-      if (surfaceArrivalCell === 0) { const ib = TerrainManager.worldToBlock(worldX, worldZ); arrivalLoad(ib.blockX, ib.blockY, worldX, worldZ, true); }
+      if (surfaceArrivalCell === 0) arrivalLoad(worldX, worldZ, true);
 
       // Detect surface building vs true underground dungeon via the DAT's
       // SeenOutside flag (see isCellSeenOutside for the ACE citations).
@@ -6769,8 +6779,7 @@ async function main() {
         feedTerrainCollision(worldX, worldZ);
 
         // Load landscape objects
-        const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(worldX, worldZ);
-        arrivalLoad(bx, by, worldX, worldZ);
+        arrivalLoad(worldX, worldZ);
       }
 
       // Position camera on the ground at the arrival height — the terrain,
@@ -6911,7 +6920,7 @@ async function main() {
           dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
           cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
         } else {
-          terrainStreamer.update(decision.worldX, decision.worldZ);
+          arrivalTerrainUpdate(decision.worldX, decision.worldZ);
           feedTerrainCollision(decision.worldX, decision.worldZ);
           // BUG.stale-surface-cell-sent — the blip puts the body where the server says without a swept
           // transition (SmartBox::BlipPlayer → SetPosition at the server's cell): the surface cell
@@ -23382,8 +23391,14 @@ async function main() {
 
       framePhases.mark(PHASE.fx);
       stepDistanceAnchor(distanceAnchor, { gameStarted, mapView: sceneManager.isFogSystemDisabled, x: playerWorldX, feetY: playerFeetY, z: playerWorldZ }); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
-      // Terrain streaming (based on player position, not camera) — always stream terrain
-      // even when in surface buildings so outdoor terrain is visible through doors/windows
+      // Terrain streaming (based on the character, not the camera) — always stream terrain
+      // even when in surface buildings so outdoor terrain is visible through doors/windows.
+      // Owner distance rule (P2): the grid and the object ring are centred on the distance
+      // anchor's block, which follows the character only once it is 48 m inside the next
+      // landblock, so a walk back and forth over a block line streams nothing. Map View
+      // (anchor suspended) streams around the raw player position every 96 m or block
+      // crossing, as before. `streamingStep` owns both the decision and the centre.
+      const streamed = streamingStep.frame(distanceAnchor, playerWorldX, playerWorldZ);
       const tdx = playerWorldX - lastTerrainX;
       const tdz = playerWorldZ - lastTerrainZ;
       // DECOMP.terrain-lod — also on every landblock crossing: retail's
@@ -23391,26 +23406,20 @@ async function main() {
       // (get_block_orient) as soon as the viewer changes block.
       const blockCrossed = Math.floor(playerWorldX / 192) !== Math.floor(lastTerrainX / 192)
         || Math.floor(playerWorldZ / 192) !== Math.floor(lastTerrainZ / 192);
-      if (tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
-        terrainStreamer.update(playerWorldX, playerWorldZ);
+      if (streamed || tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
+        // The terrain collision follows the character itself (its own block and neighbours), on the old cadence and whenever the grid was re-streamed.
         feedTerrainCollision(playerWorldX, playerWorldZ);
         lastTerrainX = playerWorldX;
         lastTerrainZ = playerWorldZ;
-
-        // REND.landblock-streaming-one-frame — the new row's objects queue
-        // for the budgeted loader (pumped below) instead of all building in
-        // this frame; blocks the player walked away from leave the queue.
-        const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
-        // Unload distant objects for memory/performance
-        landblockObjects.streamAround(bx, by);
       }
       {
-        const { blockX: pbx, blockY: pby } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
+        // The object ring reads the same centre block as the terrain grid (`streamingStep.centre`, resolved by the frame call above).
+        const pbx = streamingStep.centre.bx, pby = streamingStep.centre.by;
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
         arrivalRing.tick(performance.now());
-        landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
+        landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ, pbx, pby));
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity

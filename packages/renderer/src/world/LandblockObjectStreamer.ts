@@ -693,8 +693,11 @@ export class LandblockObjectStreamer {
   /**
    * Run this frame's share of queued loads (pumped every frame by main.ts).
    * PERF.5 — retail re-grids on every block change (LScape::update_loadpoint
-   * @ 00506cd0 → update_block), so the ring follows the player's block here,
-   * not only on main.ts's 96 m terrain-refresh cadence.
+   * @ 00506cd0 → update_block), so the ring follows the centre block here,
+   * not only on main.ts's 96 m terrain-refresh cadence. The centre block is
+   * the host's streaming centre (owner distance rule P2: the character's
+   * distance-anchor block, which moves only 48 m inside the next landblock,
+   * so show/hide (`inRing`) has that hysteresis; Map View: the raw player block).
    */
   pump(playerBlockX: number, playerBlockY: number, viewer?: LoadViewer | null, policy?: LoadPolicy): void {
     if (!this.center || this.center.x !== playerBlockX || this.center.y !== playerBlockY) {

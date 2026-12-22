@@ -43,6 +43,8 @@ import { StaticAnchor, StaticAnchorRecords, type AnchorGroup } from '../packages
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { applySurfaceCellVisibility, collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
 import { DAT_ARRIVAL_COALESCE_MS, noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
+import { BlockAnchor, stepDistanceAnchor } from '../packages/world-geom/src/distanceAnchor.js';
+import { StreamingStep } from '../packages/world-geom/src/distanceStreaming.js';
 
 const POOLED_STATIC = 0x01000001;   // a GfxObj static: no node (C3-sc)
 const FALLBACK_STATIC = 0x02000002; // a Setup static with no script and no animation: no node
@@ -1275,5 +1277,75 @@ describe('DreamWeave perf (retail gap 7) - the far-interior record reaches the d
       expect(l1Loads).toBe(before); // nothing re-resolved
       expect(gate.interiorLod ?? null).toBeNull();
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('distance rule P2: the object ring shows and hides by the character anchor, not the raw block', () => {
+  const B = 192;
+  const LINE = 0x40 * B; // the line between blocks 0x3f and 0x40
+  const Z = 0x30 * B + 96;
+
+  /** main.ts's per-frame streaming for objects: the anchor step, the streaming step (streamAround when due), then the pump on the step's centre block. */
+  function walker(opts: { raw?: boolean } = {}) {
+    const h = makeStreamer({ loadRadius: 8 });
+    const anchor = new BlockAnchor();
+    const step = new StreamingStep({ terrain: () => {}, objects: (bx, by) => h.streamer.streamAround(bx, by) });
+    const frame = (x: number, z: number) => {
+      stepDistanceAnchor(anchor, { gameStarted: true, mapView: false, x, feetY: 0, z });
+      if (opts.raw) { // the pre-anchor wiring: the raw player block, every frame
+        const bx = Math.floor(x / B), by = Math.floor(z / B);
+        h.streamer.streamAround(bx, by);
+        h.streamer.pump(bx, by);
+        return;
+      }
+      step.frame(anchor, x, z);
+      h.streamer.pump(step.centre.bx, step.centre.by);
+    };
+    return { h, anchor, step, frame };
+  }
+
+  it('walking back and forth across a block line within 47 m shows, hides and loads nothing once settled; 49 m past is exactly one ring step (3 hidden, 3 shown)', () => {
+    const w = walker();
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 10, Z); // the pump finishes the first ring
+    expect(w.h.streamer.objectRadius).toBe(1);
+    expect([...w.h.shown].sort()).toEqual([0x3e, 0x3f, 0x40].flatMap((bx) => [0x2f, 0x30, 0x31].map((by) => (bx << 8) | by)).sort());
+    const events = w.h.shownLog.length, built = w.h.sceneryCalls.length;
+    for (let i = 0; i < 400; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
+    expect(w.h.shownLog.length).toBe(events);
+    expect(w.h.sceneryCalls.length).toBe(built);
+    for (let i = 0; i < 4; i++) w.frame(LINE + 49, Z); // 49 m in: the anchor block moves once; further frames are quiet
+    const stepEvents = w.h.shownLog.slice(events);
+    expect(stepEvents.filter((e) => e.endsWith(' true'))).toHaveLength(3);
+    expect(stepEvents.filter((e) => e.endsWith(' false'))).toHaveLength(3);
+    expect(stepEvents.filter((e) => e.endsWith(' true')).map((e) => parseInt(e, 16) >> 8)).toEqual([0x41, 0x41, 0x41]);
+    const after = w.h.shownLog.length;
+    for (let i = 0; i < 400; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
+    expect(w.h.shownLog.length).toBe(after);
+  });
+
+  it('positive control: the raw player block flips the ring on every crossing of the same walk', () => {
+    const w = walker({ raw: true });
+    w.frame(LINE - 10, Z);
+    w.frame(LINE - 10, Z);
+    const events = w.h.shownLog.length;
+    for (let i = 0; i < 20; i++) w.frame(LINE + (i % 2 === 0 ? 47 : -47), Z);
+    expect(w.h.shownLog.length - events).toBeGreaterThanOrEqual(6 * 19);
+  });
+
+  it('a teleport shows the destination ring once and hides the old one, then is quiet', () => {
+    const w = walker();
+    w.frame(0x40 * B + 96, Z);
+    w.frame(0x40 * B + 96, Z);
+    const events = w.h.shownLog.length;
+    w.frame(0x60 * B + 96, Z); // 32 blocks east
+    w.frame(0x60 * B + 96, Z);
+    const stepEvents = w.h.shownLog.slice(events);
+    expect(stepEvents.filter((e) => e.endsWith(' false'))).toHaveLength(9);
+    expect(stepEvents.filter((e) => e.endsWith(' true'))).toHaveLength(9);
+    expect([...w.h.shown].every((k) => k >> 8 >= 0x5f && k >> 8 <= 0x61)).toBe(true);
+    const after = w.h.shownLog.length;
+    for (let i = 0; i < 100; i++) w.frame(0x60 * B + 96 + (i % 2 === 0 ? 40 : -40), Z);
+    expect(w.h.shownLog.length).toBe(after);
   });
 });
