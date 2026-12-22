@@ -20032,8 +20032,8 @@ async function main() {
           try { localStorage.setItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`, JSON.stringify(j)); return true; } catch { return false; }
         },
       };
-      // prime and cancelSwing: for a driver of the host alone (RynthLink).
-      return { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord, prime: agentPrimeMoveState, cancelSwing: () => agentHostAttack.cancel() };
+      // prime and agentHostAttack: for a driver of the host alone (RynthLink).
+      return { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord, prime: agentPrimeMoveState, agentHostAttack };
     }
     let agentHostParts: ReturnType<typeof buildAgentHost> | null = null;
     /** This page's one agent host, built by whichever caller asks first. */

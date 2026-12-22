@@ -43,8 +43,8 @@ export interface RynthHostParts {
   agentHost: AgentHost;
   /** One standing MoveToState before the session's first automated action (main.ts agentPrimeMoveState). */
   prime(): void;
-  /** Drops an attack still waiting on the stance switch (agent/hostAttack.ts cancel). */
-  cancelSwing(): void;
+  /** The host's attack: `cancel` drops a swing still waiting on the stance switch (agent/hostAttack.ts). */
+  agentHostAttack: { cancel(): void };
 }
 
 /** The camera controller as Rynth's movement drives and reads it. */
@@ -70,7 +70,7 @@ export interface RynthWorldDeps {
   /** Builds the agent host on the first call. */
   host(): RynthHostParts;
   /** The attack key's request controller; null before the world has one. */
-  attackRequest(): Pick<AttackRequestController, 'reset' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
+  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
   sendGameAction: ActionDeps['sendGameAction'];
   inventoryBusy: ActionDeps['inventoryBusy'];
   place: ActionDeps['place'];
@@ -171,7 +171,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   /** Lets go of everything of Rynth's that would go on by itself. */
   const release = (): void => {
     movement.releaseAll();
-    parts?.cancelSwing();
+    parts?.agentHostAttack.cancel();
   };
 
   const newGate = (): Gate => {
@@ -208,10 +208,10 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       const a = d.attackRequest();
       return !!a && a.buildInProgress && !a.currentBuildIsAutomatic;
     },
-    // Rynth's cancel only: the charging build, the deferred retarget and the repeat, then the swing behind a stance switch.
+    // Rynth's cancel only: what the attack key has not sent, then the swing behind a stance switch.
     stopSwing: () => {
-      d.attackRequest()?.reset();
-      host().cancelSwing();
+      d.attackRequest()?.dropUnsent();
+      host().agentHostAttack.cancel();
     },
     place: (itemId, r) => d.place(itemId, r),
     releaseGroundObject: () => d.releaseGroundObject(),

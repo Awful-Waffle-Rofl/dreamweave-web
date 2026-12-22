@@ -36,7 +36,7 @@ export interface ActionDeps {
   attackCharging(): boolean;
   /**
    * Stop a swing not yet sent, which host.cancelAttack (the CancelAttack message alone) leaves running. main.ts wires
-   * `attackRequest?.reset()` (the charging bar) plus createHostAttack's `cancel()` (the swing scheduled after a stance
+   * `attackRequest?.dropUnsent()` (the charging bar) plus createHostAttack's `cancel()` (the swing scheduled after a stance
    * change; PR 6 adds it to agent/hostAttack.ts).
    */
   stopSwing(): void;

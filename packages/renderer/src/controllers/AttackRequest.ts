@@ -532,6 +532,22 @@ export class AttackRequestController {
     this.hidePowerBar();
   }
 
+  /**
+   * DreamWeave fork, RynthLink's cancel (not retail's): drops what has not been sent, which is a charging build, the
+   * deferred retarget and the repeat. A swing already sent stays owed (attackServerResponsePending, attackInProgress),
+   * so the AttackDone still to come is taken as that swing's and a request made meanwhile waits for it, as usual.
+   * `reset` forgets that swing, and its late AttackDone then hid the next request's bar.
+   */
+  dropUnsent(): void {
+    this.automaticBuildParkedAt = 0;
+    this.attackRequestInProgress = false;
+    this.attackWhenResponseReceived = false;
+    this.attackWhenResponseReceivedPower = 0;
+    this.repeatAttacking = false;
+    this.currentBuildIsAutomatic = false;
+    this.hidePowerBar();
+  }
+
   /** ExecuteAttack @ 0056bb70. */
   private executeAttack(height: AttackHeightName, keepPending: boolean): void {
     this.buildInProgress = false;
