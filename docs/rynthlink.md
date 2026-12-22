@@ -11,6 +11,8 @@ and do not use it on a staff account.
 
 One setting covers every character you play in this browser.
 
+The server can switch Connect Rynth off for everybody; the link then closes at once, and your box stays ticked.
+
 Browsers: connecting was tried with a stand-in program in place of Rynth, and works, in Chromium 148 (the engine of
 Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
 
@@ -40,6 +42,7 @@ Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
 | It says | What to do |
 |---|---|
 | Off. | Tick the box to use Rynth. |
+| Rynth is turned off by the server right now. | Nothing. When it is allowed again, log out to character select. |
 | On. Rynth connects at the next character select. | Log out to character select. |
 | Connecting to Rynth... | Wait. If your browser asks, choose Allow. |
 | Waiting for your browser... | Choose Allow. If no question is showing, untick and tick the box. |
