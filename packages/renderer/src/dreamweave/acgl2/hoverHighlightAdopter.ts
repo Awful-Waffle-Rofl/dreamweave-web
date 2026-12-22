@@ -1,5 +1,5 @@
 /**
- * The host half of acgl2's hover highlight: WHICH acgl2 object handles carry the mark. acgl2 owns the look (`setHighlight`, style numbering 0 off, 1 tint, 2 glow, 3 rim);
+ * The host half of acgl2's hover highlight: WHICH acgl2 object handles carry the mark. acgl2 owns the look (`setHighlight`, style 0 off, 1 tint; only tint ships);
  * this adapter turns the record's hovered guid (the hover find writes it, hover/hoverTarget.ts) into handles:
  *  - a world object: `feed.handleOf(guid)`;
  *  - a held item (a sword in another creature's hand): the feed's held copies whose item guid matches (`forEachHeldCopy`; the item is no object of its own while held);

@@ -21,11 +21,11 @@ function rig() {
 }
 
 describe('hover highlight gfx debug switches', () => {
-  it("gfxDebug.set('hoverStyle', 2) returns true and reaches the record and the store", () => {
+  it("gfxDebug.set('hoverStyle', 1) returns true and reaches the record and the store", () => {
     const { debug, rec } = rig();
-    expect(debug.set('hoverStyle', 2)).toBe(true);
-    expect(rec.style).toBe(2);
-    expect(JSON.parse(store.get('dw.hoverHighlight')!).style).toBe(2);
+    expect(debug.set('hoverStyle', 1)).toBe(true);
+    expect(rec.style).toBe(1);
+    expect(JSON.parse(store.get('dw.hoverHighlight')!).style).toBe(1);
   });
   it('every value and the switch are registered and write their field', () => {
     const { debug, rec } = rig();
@@ -39,9 +39,10 @@ describe('hover highlight gfx debug switches', () => {
     expect(debug.set('hoverStyle', true)).toBe(false); // a value refuses a boolean
     expect(debug.set('hoverStyle', NaN)).toBe(false);
   });
-  it('out-of-range values clamp (style rounds into 0..3)', () => {
+  it('out-of-range values clamp (style into 0..1: glow and rim do not ship)', () => {
     const { debug, rec } = rig();
-    debug.set('hoverStyle', 7); expect(rec.style).toBe(3);
+    debug.set('hoverStyle', 7); expect(rec.style).toBe(1);
+    debug.set('hoverStyle', 2); expect(rec.style).toBe(1);
     debug.set('hoverStyle', -2); expect(rec.style).toBe(0);
     debug.set('hoverR', 5); expect(rec.r).toBe(1);
   });
@@ -51,9 +52,9 @@ describe('hover highlight gfx debug switches', () => {
     expect(debug.info().hover).toMatchObject({ guid: 77, handles: 2 });
   });
   it('installing loads the stored look into the record', () => {
-    store.set('dw.hoverHighlight', JSON.stringify({ style: 3, strength: 0.9 }));
+    store.set('dw.hoverHighlight', JSON.stringify({ style: 1, strength: 0.9 }));
     const { rec } = rig();
-    expect(rec.style).toBe(3);
+    expect(rec.style).toBe(1);
     expect(rec.strength).toBe(0.9);
   });
   it('the installer is part of GFX_FEATURES (not a GfxEffects key)', () => {

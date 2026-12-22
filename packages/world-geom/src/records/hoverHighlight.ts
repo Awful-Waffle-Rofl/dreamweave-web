@@ -10,13 +10,13 @@ export interface HoverHighlightRecord {
   guid: number;
   /** Also mark the held copies the hovered object carries (its weapon, its shield). */
   withHeld: boolean;
-  /** 0 off, 1 tint, 2 glow, 3 rim (one numbering in the host and in acgl2). */
+  /** 0 off, 1 tint. Only tint ships (owner ruling: no glow or rim); acgl2's setHighlight numbering also has 2 glow and 3 rim, which the host never sends. */
   style: number;
   r: number;
   g: number;
   b: number;
   strength: number;
-  /** Pulse rate in Hz; 0 = steady. */
+  /** Pulse rate in Hz, passed through as a number (the core may ignore it); 0 = steady. */
   pulseHz: number;
   /** Diagnostic, written by the adopter: how many handles it gave acgl2 on its last frame. */
   handleCount: number;

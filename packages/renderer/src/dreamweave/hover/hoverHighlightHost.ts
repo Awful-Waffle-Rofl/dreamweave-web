@@ -3,7 +3,7 @@
  * It has no frame hook and listens to no effects: the highlight is not a GfxEffects key on purpose (Classic forces NO_EFFECTS and a slow-frame preset drop would switch a gfx
  * key off, and the owner wants the look to hold). Each set writes the record and persists to the settings module; installing loads the stored look into the record.
  *
- *   hoverStyle 0 off, 1 tint, 2 glow, 3 rim    hoverStrength 0..4    hoverR / hoverG / hoverB 0..1    hoverPulse Hz 0..20    hoverWithHeld on/off    info 'hover'
+ *   hoverStyle 0 off, 1 tint (above 1 clamps to 1)   hoverStrength 0..4    hoverR / hoverG / hoverB 0..1    hoverPulse Hz 0..20    hoverWithHeld on/off    info 'hover'
  */
 import { hoverHighlightRecord, type HoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
 import type { GfxFeatureInstaller, GfxRuntime } from '../gfx/runtime.js';
@@ -18,7 +18,7 @@ export function installHoverHighlightFor(rec: HoverHighlightRecord): GfxFeatureI
     const value = (name: string, set: (v: number) => void): void => {
       rt.debugValue?.(name, (v) => { set(v); persist(); });
     };
-    value('hoverStyle', (v) => { rec.style = Math.round(clamp(v, 0, 3)); });
+    value('hoverStyle', (v) => { rec.style = Math.round(clamp(v, 0, 1)); });
     value('hoverStrength', (v) => { rec.strength = clamp(v, 0, 4); });
     value('hoverR', (v) => { rec.r = clamp(v, 0, 1); });
     value('hoverG', (v) => { rec.g = clamp(v, 0, 1); });

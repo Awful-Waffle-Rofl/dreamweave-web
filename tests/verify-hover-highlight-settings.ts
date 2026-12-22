@@ -16,7 +16,7 @@ describe('hover highlight settings', () => {
     expect(readHoverHighlightSettings()).toEqual({ style: 0, strength: 0.35, r: 1, g: 0.85, b: 0.2, pulseHz: 0, withHeld: false });
   });
   it('a write reads back under the key', () => {
-    const s = { style: 2, strength: 0.6, r: 0.1, g: 0.9, b: 0.5, pulseHz: 1.5, withHeld: true };
+    const s = { style: 1, strength: 0.6, r: 0.1, g: 0.9, b: 0.5, pulseHz: 1.5, withHeld: true };
     writeHoverHighlightSettings(s);
     expect(store.has('dw.hoverHighlight')).toBe(true);
     expect(readHoverHighlightSettings()).toEqual(s);
@@ -24,8 +24,10 @@ describe('hover highlight settings', () => {
   it('bad stored values fall back per field to the defaults', () => {
     store.set(HOVER_HIGHLIGHT_STORE_KEY, JSON.stringify({ style: 9, strength: -1, r: 'x', g: 2, b: null, pulseHz: 99, withHeld: 'yes' }));
     expect(readHoverHighlightSettings()).toEqual(HOVER_HIGHLIGHT_DEFAULTS);
-    store.set(HOVER_HIGHLIGHT_STORE_KEY, JSON.stringify({ style: 3, strength: 0.5, g: 5 }));
-    expect(readHoverHighlightSettings()).toEqual({ ...HOVER_HIGHLIGHT_DEFAULTS, style: 3, strength: 0.5 });
+    store.set(HOVER_HIGHLIGHT_STORE_KEY, JSON.stringify({ style: 1, strength: 0.5, g: 5 }));
+    expect(readHoverHighlightSettings()).toEqual({ ...HOVER_HIGHLIGHT_DEFAULTS, style: 1, strength: 0.5 });
+    store.set(HOVER_HIGHLIGHT_STORE_KEY, JSON.stringify({ style: 2 })); // glow and rim do not ship
+    expect(readHoverHighlightSettings().style).toBe(0);
     store.set(HOVER_HIGHLIGHT_STORE_KEY, JSON.stringify({ style: 1.5 }));
     expect(readHoverHighlightSettings().style).toBe(0);
   });
@@ -41,8 +43,8 @@ describe('hover highlight settings', () => {
   it('the record round trip carries every look field and leaves the guid alone', () => {
     const rec = createHoverHighlightRecord();
     rec.guid = 42;
-    applySettingsToRecord(rec, { style: 3, strength: 1, r: 0, g: 0.5, b: 1, pulseHz: 2, withHeld: true });
+    applySettingsToRecord(rec, { style: 1, strength: 1, r: 0, g: 0.5, b: 1, pulseHz: 2, withHeld: true });
     expect(rec.guid).toBe(42);
-    expect(settingsOfRecord(rec)).toEqual({ style: 3, strength: 1, r: 0, g: 0.5, b: 1, pulseHz: 2, withHeld: true });
+    expect(settingsOfRecord(rec)).toEqual({ style: 1, strength: 1, r: 0, g: 0.5, b: 1, pulseHz: 2, withHeld: true });
   });
 });

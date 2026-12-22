@@ -1,6 +1,6 @@
 /**
  * Hover highlight settings: one browser-local key, `dw.hoverHighlight`. The owner picks a look from the console (the gfx debug values in hoverHighlightHost.ts); the choice
- * is kept here. Style defaults to 0 (off) until one is picked. A missing, blocked or corrupt store, or a bad field, reads as that field's default and never throws.
+ * is kept here. Style is 0 (off, the default until the owner picks) or 1 (tint, the only look that ships); any other stored style reads as off. A missing, blocked or corrupt store, or a bad field, reads as that field's default and never throws.
  */
 import type { HoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
 
@@ -37,7 +37,7 @@ export function readHoverHighlightSettings(): HoverHighlightSettings {
     if (typeof o !== 'object' || o === null) return { ...d };
     const s = o as Record<string, unknown>;
     return {
-      style: typeof s.style === 'number' && Number.isInteger(s.style) && s.style >= 0 && s.style <= 3 ? s.style : d.style,
+      style: typeof s.style === 'number' && Number.isInteger(s.style) && s.style >= 0 && s.style <= 1 ? s.style : d.style,
       strength: inRange(s.strength, 0, STRENGTH_MAX) ? s.strength : d.strength,
       r: inRange(s.r, 0, 1) ? s.r : d.r,
       g: inRange(s.g, 0, 1) ? s.g : d.g,

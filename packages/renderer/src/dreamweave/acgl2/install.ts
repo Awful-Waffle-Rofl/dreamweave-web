@@ -133,7 +133,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
   setListFix?(on: boolean): void;
-  /** The hover highlight (optional: an older core lacks it): mark the objects at `handles[0..n)` (n <= 4; 0 clears). style 0 off, 1 tint, 2 glow, 3 rim. */
+  /** The hover highlight (optional: an older core lacks it): mark the objects at `handles[0..n)` (n <= 4; 0 clears). style 0 off, 1 tint (2 glow and 3 rim exist in the core's numbering; the host sends only 0 and 1). */
   setHighlight?(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;

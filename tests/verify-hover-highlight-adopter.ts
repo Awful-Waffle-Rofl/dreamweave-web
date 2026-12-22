@@ -48,9 +48,9 @@ function world() {
 describe('HoverHighlightAdopter', () => {
   it('a world object resolves to its handle and the look reaches acgl2', () => {
     const w = world();
-    w.rec.guid = DOOR; w.rec.r = 0.1; w.rec.g = 0.2; w.rec.b = 0.3; w.rec.strength = 0.5; w.rec.pulseHz = 2; w.rec.style = 3;
+    w.rec.guid = DOOR; w.rec.r = 0.1; w.rec.g = 0.2; w.rec.b = 0.3; w.rec.strength = 0.5; w.rec.pulseHz = 2; w.rec.style = 1;
     w.adopter.frame(w.target, w.feed);
-    expect(w.calls).toEqual([{ handles: [12], n: 1, style: 3, r: 0.1, g: 0.2, b: 0.3, strength: 0.5, pulseHz: 2 }]);
+    expect(w.calls).toEqual([{ handles: [12], n: 1, style: 1, r: 0.1, g: 0.2, b: 0.3, strength: 0.5, pulseHz: 2 }]);
     expect(w.rec.handleCount).toBe(1);
   });
   it('a held item of another creature resolves through its held copy', () => {
