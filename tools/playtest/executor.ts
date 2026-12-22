@@ -40,7 +40,7 @@ import { consoleText, recordsText, traceText, type PageEvidence } from './eviden
 import { StrictGate, StrictViolation } from './strict.ts';
 import { doorText, DOOR_UNOPENABLE_TEXT, openerDoorGuids, openLeverDoor, type LeverEnv } from './lever-doors.ts';
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
-import { MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
+import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
 import { BlockerClock, corpseName, CORPSE_GRACE_MS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
@@ -1020,8 +1020,8 @@ class Attempt implements AttemptApi {
     if (wcids === null || !realmAllowsSpawnWalk(this.o.guideRealm?.(this.plan.guideId))) return null;
     const inSet = new Set(travel.arriveIn);
     const cands: CellPoint[] = [];
-    for (const w of wcids) for (const sp of this.o.spawns[String(w)] ?? []) {
-      if (sp.realm !== 0) continue;
+    // Live spawns only when any exists (spawn-walk.ts spawnPool): a goal inside the set must not be an event-only spawn that a live one elsewhere outranks.
+    for (const { spawn: sp } of spawnPool(this.o.spawns, wcids, 0)) {
       const point = spawnPoint(sp);
       if (inSet.has(point.cell >>> 16)) cands.push(point);
     }
@@ -1032,6 +1032,12 @@ class Attempt implements AttemptApi {
 
   /** `navto ...` (from the plan, or derived from the fallback goto), then the agent follows the route; any failure runs the fallback and the step is `wired`. */
   private async doTravel(navto: string | null, a: TravelAction, label: string, rec: StepRecord, leverPasses = new Map<number, number>(), tryBaked = true, goal: TravelGoal | null = null): Promise<void> {
+    if (navto !== null && this.o.spawns !== undefined) {
+      // Live first: the server's navto picks by route alone, so a wcid that spawns only during a world event is left out of the list when another one has a live spawn.
+      const live = liveNavto(navto, this.o.spawns, this.o.guideRealm?.(this.plan.guideId) ?? 0);
+      if (live.dropped.length > 0) { this.note(rec, `navto without event-only ${live.dropped.join(', ')} (it spawns only while a world event runs; a live spawn exists for the others)`); navto = live.verb; }
+      else if (live.eventOnlyAll) this.note(rec, 'every listed creature with a baked spawn is event-only: it appears only while a world event runs');
+    }
     if (tryBaked && navto !== null && await this.bakedWalk(navto, a, label, rec, leverPasses)) return;
     this.walkedSpawn = null; // the trip below is the server's route: no spawn is known to have been walked to
     const t0 = this.now();

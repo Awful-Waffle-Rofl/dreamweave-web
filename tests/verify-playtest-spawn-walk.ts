@@ -12,7 +12,7 @@ import { buildReport, computeTotals, renderSummary } from '../tools/playtest/rep
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
 import { pointTarget, type LeverPoint } from '../tools/playtest/lever-doors.ts';
 import { bodyPointOf } from '../tools/playtest/session.ts';
-import { inArea, navtoNpcWcids, OUTDOOR_REACH_M, rankByRoute, realmAllowsSpawnWalk, spawnsInArea, spawnWalkNote, straightM, ROUTE_UNREACHABLE, UNMEASURED_DZ_M, waitSettled, walkableUnmeasured } from '../tools/playtest/spawn-walk.ts';
+import { EVENT_ONLY_NOTE, inArea, liveNavto, navtoNpcWcids, OUTDOOR_REACH_M, rankByRoute, realmAllowsSpawnWalk, spawnPool, spawnsInArea, spawnWalkNote, straightM, ROUTE_UNREACHABLE, UNMEASURED_DZ_M, waitSettled, walkableUnmeasured } from '../tools/playtest/spawn-walk.ts';
 import { AgentApi, ROUTE_UNREACHABLE as PAGE_UNREACHABLE } from '../packages/renderer/src/agent/AgentApi.ts';
 import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import { FakeHost, run as tick } from './_harness/agentFake.ts';
@@ -761,5 +761,92 @@ describe('a negative-local dungeon spawn through the real walkTo', () => {
     tick(api, host, 300);
     expect(routedTo).toContain(LOFT);
     expect(routedTo).not.toContain(HALL_B);
+  });
+});
+
+describe('live spawns outrank event-only ones (WaffleACE #2798 eventOnly)', () => {
+  const ev = (cell: string, x: number, y: number, z = 0): PlaybookSpawn => ({ ...sp(cell, x, y, z), eventOnly: true });
+  // 1273 is live far down the dungeon (x 90); 1274 is event-only and much nearer (x 12). Two wcids of one `navto npc` list.
+  const MIXED: SpawnMap = { '1273': [sp('0x01E2012F', 90, -10)], '1274': [ev('0x01E20101', 12, -10)] };
+
+  it('a nearer event-only spawn loses to a farther live one: the walk goes to the live one, and the note does not call it event-only', async () => {
+    const r = rig();
+    const rec = await run(r, 'navto npc 1273,1274', { spawns: MIXED });
+    expect(r.walks.map((w) => w.point.x)).toEqual([90]);
+    expect(r.routeAsks[0].map((p) => p.x)).toEqual([90]);
+    expect(r.shard.navtos()).toEqual([]);
+    expect(notes(rec).some((l) => l.startsWith('walked to baked spawn 1273 at 0x01E2012F') && !l.includes('event-only'))).toBe(true);
+  });
+
+  it('within ONE wcid: its live spawn is walked to, not its nearer event-only one', async () => {
+    const r = rig();
+    await run(r, 'navto npc 1273', { spawns: { '1273': [ev('0x01E20101', 12, -10), sp('0x01E2012F', 90, -10)] } });
+    expect(r.walks.map((w) => w.point.x)).toEqual([90]);
+  });
+
+  it('the live one is in another landblock: the server navto runs, WITHOUT the event-only wcid in its list, and the step says so', async () => {
+    const r = rig();
+    const rec = await run(r, 'navto npc 1273,1274', { spawns: { '1273': [sp('0x01E30101', 10, 10)], '1274': [ev('0x01E20101', 12, -10)] } });
+    expect(r.walks).toEqual([]);
+    expect(r.shard.navtos()).toEqual(['navto npc 1273']);
+    expect(notes(rec).some((l) => l.startsWith('navto without event-only 1274'))).toBe(true);
+  });
+
+  it('all candidates event-only: kept, the nearest is walked to, and the action line says it is event-only', async () => {
+    const r = rig();
+    const rec = await run(r, 'navto npc 1273,1274', { spawns: { '1273': [ev('0x01E2012F', 90, -10)], '1274': [ev('0x01E20101', 12, -10)] } });
+    expect(r.walks.map((w) => w.point.x)).toEqual([12]);
+    expect(r.shard.navtos()).toEqual([]);
+    expect(notes(rec).some((l) => l === `walked to baked spawn 1274 at 0x01E20101 (2.0 m by route)${EVENT_ONLY_NOTE}`)).toBe(true);
+  });
+
+  it('all event-only and none in the area: the server navto keeps the whole list and the step says every candidate is event-only', async () => {
+    const r = rig({ body: { cell: 0x01e30101, x: 10, y: -10, z: 0 } });
+    const rec = await run(r, 'navto npc 1273,1274', { spawns: { '1273': [ev('0x01E2012F', 90, -10)], '1274': [ev('0x01E20101', 12, -10)] } });
+    expect(r.shard.navtos()).toEqual(['navto npc 1273,1274']);
+    expect(notes(rec).some((l) => l.includes('event-only') && l.includes('world event'))).toBe(true);
+  });
+
+  it('an old playbook (no eventOnly key anywhere) walks and navtos exactly as before', async () => {
+    const r = rig();
+    const rec = await run(r, 'navto npc 1273,1274', { spawns: { '1273': [sp('0x01E2012F', 90, -10)], '1274': [sp('0x01E20101', 12, -10)] } });
+    expect(r.walks.map((w) => w.point.x)).toEqual([12]);
+    expect(notes(rec).some((l) => l.includes('event-only') || l.startsWith('navto without'))).toBe(false);
+  });
+
+  it('spawnPool: the live spawns when any is live (in wcid then playbook order), else all of them; other realms never count', () => {
+    expect(spawnPool(MIXED, [1274, 1273], 0).map((x) => x.wcid)).toEqual([1273]);
+    // The spawn choice itself (what the executor ranks by route): the nearer event-only spawn of 1274 is not a candidate while 1273 has a live one.
+    expect(spawnsInArea(MIXED, [1273, 1274], { cell: ROOM_A, x: 10, y: -10, z: 0 }).map((c) => c.wcid)).toEqual([1273]);
+    expect(spawnPool({ '1': [ev('0x01E20101', 1, 1), ev('0x01E20101', 2, 2)] }, [1], 0)).toHaveLength(2);
+    expect(spawnPool({ '1': [ev('0x01E20101', 1, 1), sp('0x01E20101', 2, 2, 0, 1)] }, [1], 0).map((x) => x.spawn.x)).toEqual([1]);
+    expect(spawnPool({ '1': [ev('0x01E20101', 1, 1), sp('0x01E20101', 2, 2, 0, 1)] }, [1], 1).map((x) => x.spawn.x)).toEqual([2]);
+  });
+
+  it('liveNavto: drops the event-only wcids only when another is live; keeps a wcid with no spawn row; leaves other verbs alone', () => {
+    const map: SpawnMap = { '1': [sp('0x01E20101', 1, 1)], '2': [ev('0x01E20101', 2, 2)], '4': [ev('0x01E20101', 4, 4), sp('0x01E20101', 5, 5)] };
+    expect(liveNavto('navto npc 1,2,3,4', map, 0)).toEqual({ verb: 'navto npc 1,3,4', dropped: [2], eventOnlyAll: false });
+    expect(liveNavto('navto npc 2,3', map, 0)).toEqual({ verb: 'navto npc 2,3', dropped: [], eventOnlyAll: true });
+    expect(liveNavto('navto npc 3', map, 0)).toEqual({ verb: 'navto npc 3', dropped: [], eventOnlyAll: false });
+    expect(liveNavto('navto set 5', map, 0)).toEqual({ verb: 'navto set 5', dropped: [], eventOnlyAll: false });
+    expect(liveNavto('navto npc 1,2', map, 1)).toEqual({ verb: 'navto npc 1,2', dropped: [], eventOnlyAll: false });
+  });
+
+  it('spawnWalkNote: only an event-only spawn carries the event-only wording', () => {
+    const cand = (spawn: PlaybookSpawn) => ({ wcid: 7, spawn, point: { cell: 0x01e20101, x: 1, y: 1, z: 0 }, straightM: 5, routeM: 6 });
+    expect(spawnWalkNote(cand(sp('0x01E20101', 1, 1)))).toBe('walked to baked spawn 7 at 0x01E20101 (6.0 m by route)');
+    expect(spawnWalkNote(cand(ev('0x01E20101', 1, 1)))).toBe(`walked to baked spawn 7 at 0x01E20101 (6.0 m by route)${EVENT_ONLY_NOTE}`);
+  });
+
+  it('the validator accepts eventOnly true and false and names a non-boolean', () => {
+    const base = { schema: 2, guidesSha: SHA, guides: {}, dropped: [], writers: {}, weenies: {}, carriers: {}, items: {} };
+    const good = { '1273': [{ cell: '0x01E2012F', x: 1, y: 2, z: 0, realm: 0, via: 'direct', eventOnly: true }, { cell: '0x01E2012F', x: 1, y: 2, z: 0, realm: 0, via: 'direct', eventOnly: false }] };
+    expect(parsePlaybook(JSON.stringify({ ...base, spawns: good })).spawns).toEqual(good);
+    for (const bad of ['yes', 1, null, 'true']) {
+      try { parsePlaybook(JSON.stringify({ ...base, spawns: { '1273': [{ ...good['1273'][0], eventOnly: bad }] } })); throw new Error('accepted'); } catch (e) {
+        expect(e).toBeInstanceOf(PlaybookError);
+        expect((e as PlaybookError).issues.join('\n')).toContain('spawns.1273[0].eventOnly: a boolean is required');
+      }
+    }
   });
 });
