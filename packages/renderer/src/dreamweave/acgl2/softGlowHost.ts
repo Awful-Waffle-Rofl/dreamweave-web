@@ -1,11 +1,10 @@
 /**
- * Soft glow edges (effect key `softGlow`): a camera-facing glow (a particle sprite, an additive dat surface) or a ground decal (the player ring) is a flat polygon, and where it crosses terrain or
+ * Soft glow edges (effect key `softGlow`): a camera-facing glow (a particle sprite, an additive dat surface) is a flat polygon, and where it crosses terrain or
  * a wall the depth test stops it on a hard straight line. With the effect on, acgl2 takes a snapshot of the opaque depth before the alpha list and fades each glow over the last SOFT_GLOW_FADE_M
  * metres in front of the surface (packages/acgl2/src/shaders/softDepth.ts, draw/SoftDepth.ts). This file follows the effect and writes the fade distance, once per frame before the frame input is
  * built, into the soft glow record (packages/world-geom/src/records/softGlow.ts), which the frame input reads into `FrameInput.softGlow`.
  *
- * Off (Classic, Low, or the key switched off): the record holds 0, acgl2 takes no snapshot and no program reads one, and the frame draws as it did. The player ring reads the same switch
- * (playerRingHost.ts) to draw as a depth-window decal instead of a depth-tested mesh.
+ * Off (Classic, Low, or the key switched off): the record holds 0, acgl2 takes no snapshot and no program reads one, and the frame draws as it did.
  */
 import { softGlowRecord, type SoftGlowRecord } from '@ac/world-geom/records/softGlow.js';
 import type { GfxEffects } from '../gfx/contract.js';

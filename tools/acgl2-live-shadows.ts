@@ -3,7 +3,7 @@
  * for each VIEW (aimed from the live sun disc, as acgl2-live-godrays does), and for each ARM (a set of effects switched off on top of High), renders the frame twice in ONE page task: shadows ON
  * and shadows OFF (both after two warm renders). The shadow's own pixels are the ones that are darker with the effect ON than with it OFF; an arm whose count falls to the noise floor has lost its shadows.
  *
- * Arms: `high` (everything the preset turns on), `no-godRays`, `no-vividGrade`, `no-sunGlare`, `no-playerRing`, `no-water` (the water and waterdetail effects off) and `none` (the four effects off). Beside each PNG it records what the page holds: the host's
+ * Arms: `high` (everything the preset turns on), `no-godRays`, `no-vividGrade`, `no-sunGlare`, `no-water` (the water and waterdetail effects off) and `none` (the three effects off). Beside each PNG it records what the page holds: the host's
  * shadow report (`gfxDebug.info().shadows`: gate, strength, fit), acgl2's last shadow stats (casters drawn into the map), the effects that were on, and the post chain's stages and format.
  *
  *   bash tools/acgl2-live-twin.sh npx tsx tools/acgl2-live-shadows.ts --scenario eastham-square --tods 0.78 --arms high,no-water --views down-left,down-right --label shadows --runs-dir runs-acgl2
@@ -43,9 +43,8 @@ export const ARMS: ReadonlyArray<{ name: string; off: readonly string[] }> = [
   { name: 'no-godRays', off: ['godRays'] },
   { name: 'no-vividGrade', off: ['vividGrade'] },
   { name: 'no-sunGlare', off: ['sunGlare'] },
-  { name: 'no-playerRing', off: ['playerRing'] },
   { name: 'no-water', off: ['water', 'waterdetail'] },
-  { name: 'none', off: ['godRays', 'vividGrade', 'sunGlare', 'playerRing'] },
+  { name: 'none', off: ['godRays', 'vividGrade', 'sunGlare'] },
 ];
 
 /** The page task: the effects of one arm, then shadows ON and OFF renders along `look`, the camera put back after. */
@@ -54,7 +53,7 @@ export const PAIR_JS = (look: { az: number; alt: number; hfov: number }, off: re
   const ac = window.__ac, sm = ac.sceneManager, gl = sm.renderer.getContext(), g = ac.gfx;
   const unaim = aimCamera(${JSON.stringify(look)}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
   const known = Object.assign({}, g.get().effects), patch = {}; // a copy: setEffects must not move what the run restores
-  for (const k of ['godRays', 'vividGrade', 'sunGlare', 'playerRing', 'water', 'waterdetail']) if (k in known) patch[k] = true; // an older tree has fewer of them
+  for (const k of ['godRays', 'vividGrade', 'sunGlare', 'water', 'waterdetail']) if (k in known) patch[k] = true; // an older tree has fewer of them
   for (const k of ${JSON.stringify(off)}) if (k in patch) patch[k] = false;
   try {
     const grab = (shadows) => {
@@ -64,7 +63,7 @@ export const PAIR_JS = (look: { az: number; alt: number; hfov: number }, off: re
       let sh = null, st = null, post = null, ef = null;
       try { sh = JSON.parse(JSON.stringify(ac.gfxDebug.info().shadows)); } catch (e) { sh = { error: String(e) }; }
       try { const i = ac.acgl2.debugInstance(); st = i.shadowStats ? JSON.parse(JSON.stringify(i.shadowStats)) : null; const p = i.post ? i.post.info() : null; post = p ? { stages: p.stages, active: p.active, format: p.format } : null; } catch (e) { st = { error: String(e) }; }
-      try { const e = g.get().effects; ef = { shadows: e.shadows, godRays: e.godRays, vividGrade: e.vividGrade, sunGlare: e.sunGlare, playerRing: e.playerRing, grade: e.grade }; } catch (e) {}
+      try { const e = g.get().effects; ef = { shadows: e.shadows, godRays: e.godRays, vividGrade: e.vividGrade, sunGlare: e.sunGlare, grade: e.grade }; } catch (e) {}
       return { url, sh, st, post, ef };
     };
     const on = grab(true);

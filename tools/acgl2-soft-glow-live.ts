@@ -8,8 +8,6 @@
  * Cases (`--cases a,b`; default all): each is a scenario, an optional list of `@create` wcids sent after arrival (the account is staff: a god session creates its own props, nothing is owed
  * afterwards), and what it shows:
  *   shard-grass   a glowing pickup on grass (the Obsidian Shard, wcid 9225) next to the character on the Holtburg field: its sparkle emitter is a camera-facing particle sprite on the ground;
- *   ring-road     the player ring on the Holtburg road (High, `playerRing` on): a ground decal;
- *   ring-chain    the same view with the post chain forced on (knob `post` = identity): the ring is drawn by the deferred marker pass after the chain, the path the F1 review found broken;
  *   portal-town   a swirling portal (wcid 14564) in the Holtburg square: an additive dat surface;
  *   lifestone     a Life Stone (wcid 509) in the square: additive glow geometry standing on the ground;
  *   leyline       a Ley Line (wcid 34952): a ground glow lying ON the surface (the coplanar exemption: it must not be erased);
@@ -32,16 +30,14 @@ import { differingShare, r2, waitForQuietFx } from './lib/foliage-live-lib.ts';
 export interface GlowCase { name: string; scene: string; wcids: number[]; settleMs: number; post?: 'identity' }
 export const CASES: readonly GlowCase[] = [
   { name: 'shard-grass', scene: 'grass-holtburg-field', wcids: [9225, 10803], settleMs: 4000 },
-  { name: 'ring-road', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500 },
-  { name: 'ring-chain', scene: 'grass-holtburg-road', wcids: [], settleMs: 2500, post: 'identity' },
   { name: 'portal-town', scene: 'eastham-square', wcids: [14564], settleMs: 4000 },
   { name: 'lifestone', scene: 'eastham-square', wcids: [509], settleMs: 4000 },
   { name: 'leyline', scene: 'eastham-square', wcids: [34952], settleMs: 4000 },
   { name: 'torch-night', scene: 'eastham-square-night', wcids: [], settleMs: 2500 },
 ];
 
-const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, vividGrade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, vividGrade: !!e.vividGrade, playerRing: !!e.playerRing }; })()`;
-/** What the page says about the post chain and the effects that drive it (the ring draws after the chain when it is active: the deferred-marker pass). */
+const SET_JS = (soft: boolean, grade: boolean): string => `(() => { const g = window.__ac.gfx; g.setEffects({ softGlow: ${soft}, grade: ${grade}, vividGrade: ${grade}, godRays: true }, { persist: false }); const e = g.get().effects; return { softGlow: !!e.softGlow, grade: !!e.grade, vividGrade: !!e.vividGrade }; })()`;
+/** What the page says about the post chain and the effects that drive it (a marker draws after the chain when it is active: the deferred-marker pass). */
 const POST_JS = `(() => { try { const p = window.__ac.acgl2.debugInstance().post.info(); return { active: p.active, stages: p.stages, format: p.format, frames: p.frames, lastPasses: p.lastPasses }; } catch (e) { return { error: String(e) }; } })()`;
 /** The post chain's diagnostics knob (acgl2.knobs.post): 'identity' keeps the chain on with no stage that needs the sun, so the markers draw in the deferred pass after it. */
 /** The vivid grade's state in the core (High: vividGrade + softGlow): the soft variants' vivid twins must link, else the core latches the vivid grade off for the whole context (`vividFailure`). */
