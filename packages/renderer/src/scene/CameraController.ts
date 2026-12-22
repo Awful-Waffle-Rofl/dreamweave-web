@@ -985,8 +985,9 @@ export class CameraController {
    * Another physical key or a bound mouse button still holds this canonical action. ActionState::RemoveKeyPress
    * @ 00431420 reports the action stopped only when no key remains, so the release waits for the last one
    * (CInputManager::DeactivateActionKey @ 00432530 fires on that stop only).
+   * Also read by an outside driver of the keys, which must not release one the player still holds.
    */
-  private isCodeHeldElsewhere(code: string): boolean {
+  isCodeHeldElsewhere(code: string): boolean {
     for (const c of this.keyTranslations.values()) if (c === code) return true;
     for (const h of this.mouseButtonHeld.values()) if (h.movement && h.live && h.code === code) return true;
     return false;
