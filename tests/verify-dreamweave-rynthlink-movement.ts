@@ -3,7 +3,7 @@
  * (dreamweave/rynthlink/movement.ts), with the jump controller's frame semantics from _harness/fakeJumpController.ts.
  * The player is the controller's own handleKeyDown / handleKeyUp / toggleAutoRun; the clock is the rig's.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CameraController, type MovementEventSource } from '../packages/renderer/src/scene/CameraController.js';
 import { agentYawHost } from '../packages/renderer/src/dreamweave/autoplay/agentYawHost.js';
 import { compassToYaw } from '../packages/renderer/src/agent/AgentApi.js';
@@ -37,6 +37,7 @@ function rig(o: { runIsDefault?: boolean } = {}) {
     key: (code, down) => { if (down) cc.simulateKeyDown(code, 'agent'); else cc.simulateKeyUp(code, 'agent'); },
     playerHolds: (code) => cc['isCodeHeldElsewhere'](code),
     moving: (code) => controllerMoving(cc, code),
+    mouseRunning: () => cc.mouseRunHeld,
     autoRunning: () => cc.autoRun,
     toggleAutoRun: () => cc.toggleAutoRun('synthetic_autorun'),
     stopMoving: () => { w.stops++; cc.stopMoving('agent'); },
@@ -345,6 +346,21 @@ describe('the player wins', () => {
     expect(r.cc.autoRun).toBe(true);
   });
 
+  for (const ticked of [false, true]) {
+    it(`the player's autorun after a cast stopped Rynth's survives a Rynth STOP (${ticked ? 'after' : 'before'} the next tick)`, () => {
+      const r = rig();
+      r.autorun(true);
+      r.run(100);
+      r.cc.stopCompletely();
+      r.run(100);
+      r.player.autorun();
+      if (ticked) r.frame();
+      r.send({ kind: 'stop' });
+      r.run(2000);
+      expect(r.cc.autoRun).toBe(true);
+    });
+  }
+
   it('FACE turns at once, and does not turn a character the player is steering', () => {
     const r = rig();
     r.send({ kind: 'face', degrees: 90 });
@@ -354,6 +370,58 @@ describe('the player wins', () => {
     r.send({ kind: 'face', degrees: 180 });
     expect(r.cc.playerYaw).toBeCloseTo(compassToYaw(90), 9);
     expect(r.w.faced).toBe(1);
+  });
+});
+
+describe('the player\'s mouse-run (Use Mouse Turning) is theirs', () => {
+  const was = CameraController.isMouseTurningEnabled();
+  beforeEach(() => CameraController.setUseMouseTurning(true));
+  afterEach(() => CameraController.setUseMouseTurning(was));
+
+  /** Rynth is turning, then the player turns mouse-look on and holds the left button. */
+  function mouseRunning() {
+    const r = rig();
+    r.down(TURN_LEFT);
+    r.run(100);
+    r.cc.setMouseLook(true);
+    r.cc.mouseLeftButton(true);
+    r.frame();
+    return r;
+  }
+
+  it('Rynth stays off while the button is held, and comes back 1000 ms after it goes up', () => {
+    const r = mouseRunning();
+    r.run(3000);
+    expect(r.held()).toEqual([]);
+    expect(r.cc.isMovingForward).toBe(true);
+    r.cc.mouseLeftButton(false);
+    r.run(900);
+    expect(r.held()).toEqual([]);
+    r.run(200);
+    expect(r.held()).toEqual(['KeyA']);
+  });
+
+  it('a Rynth STOP does not stop the run', () => {
+    const r = mouseRunning();
+    r.run(2000);
+    r.send({ kind: 'stop' });
+    r.run(100);
+    expect(r.w.stops).toBe(0);
+    expect(r.cc.isMovingForward).toBe(true);
+  });
+
+  it('a button held before mouse-look turns on takes over too', () => {
+    const r = rig();
+    r.down(TURN_LEFT);
+    r.run(100);
+    r.cc.mouseLeftButton(true);
+    r.run(100);
+    // Outside mouse-look the button moves nothing: Rynth keeps its key.
+    expect(r.held()).toEqual(['KeyA']);
+    r.cc.setMouseLook(true);
+    r.run(2000);
+    expect(r.held()).toEqual([]);
+    expect(r.cc.isMovingForward).toBe(true);
   });
 });
 
@@ -530,6 +598,28 @@ describe('the jump', () => {
     r.player.release('KeyS');
     r.run(3000);
     expect(r.w.launches).toHaveLength(0);
+  });
+
+  /** A running jump at 0.8, interrupted mid-charge by `during`: one launch, at that power, still running forward. */
+  const chargeSurvives = (during: (r: ReturnType<typeof rig>) => void): void => {
+    const r = rig();
+    r.jump(0, 4, 0.8);
+    r.run(300);
+    expect(r.fake.charging).toBe(true);
+    during(r);
+    r.run(3000);
+    expect(r.w.launches).toHaveLength(1);
+    expect(r.w.launches[0].power).toBeGreaterThanOrEqual(0.8);
+    expect(r.w.launches[0].forward).toBeCloseTo(4, 6);
+    expect(r.held()).toEqual([]);
+  };
+
+  it('a window blur during the charge does not launch it early', () => {
+    chargeSurvives((r) => r.cc.releaseAllKeys());
+  });
+
+  it('a Space tap of the player\'s, down and up within one tick, does not launch it early', () => {
+    chargeSurvives((r) => { r.player.press('Space'); r.player.release('Space'); });
   });
 
   it('a lost link during the charge: no jump, nothing held', () => {

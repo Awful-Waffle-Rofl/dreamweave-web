@@ -43,6 +43,8 @@ export interface MovementDeps {
   playerHolds(code: string): boolean;
   /** The body is doing this key's motion (controllerMoving). */
   moving(code: string): boolean;
+  /** The player's mouse-run, which is no key (CameraController.mouseRunHeld). */
+  mouseRunning(): boolean;
   autoRunning(): boolean;
   /** Source 'synthetic_autorun', which is not a player takeover. */
   toggleAutoRun(): void;
@@ -131,7 +133,8 @@ export function createMovement(deps: MovementDeps): Movement {
   };
 
   /** The player is on a movement control now (an autorun Rynth did not switch on is theirs). */
-  const playerActive = (): boolean => playerPressed || PLAYER_CODES.some((c) => deps.playerHolds(c)) || (!autoApplied && deps.autoRunning());
+  const playerActive = (): boolean => playerPressed || PLAYER_CODES.some((c) => deps.playerHolds(c)) || deps.mouseRunning()
+    || (!autoApplied && deps.autoRunning());
 
   /** Whether the player has the body; lets go of Rynth's side when they do. */
   const playerHasControl = (): boolean => {
@@ -235,6 +238,8 @@ export function createMovement(deps: MovementDeps): Movement {
       if (closed()) { releaseAll(); return; }
       if (playerHasControl()) return;
       if (drive) {
+        // A blur, or a Space tap between two frames, lets the drive's keys go, and a charge with Space up launches at once.
+        for (const code of applied) down(code);
         drive.frame(nowMs);
         if (!drive.done) return;
         drive = null;
