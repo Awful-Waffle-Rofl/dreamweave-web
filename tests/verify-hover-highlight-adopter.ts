@@ -95,6 +95,7 @@ describe('HoverHighlightAdopter', () => {
     throwNow = true;
     expect(() => w.adopter.release()).toThrow('late');
     expect(w.adopter.marked).toBe(0);
+    expect(w.rec.handleCount).toBe(0); // the finally's reset, not only the catch's
   });
   it('withHeld adds the holder\'s copies after its own handle; off, it does not', () => {
     const w = world();
