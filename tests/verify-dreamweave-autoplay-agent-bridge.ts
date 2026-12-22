@@ -529,12 +529,10 @@ describe('guardRynthLink', () => {
     setEdition({ edition: 'dreamweave', features: { automation: false } });
     const part = { name: 'link' };
     const make = vi.fn(() => part);
-    expect(guardRynthLink(make, true)).toBe(part);
-    expect(guardRynthLink(make, false)).toBeNull();
-    expect(guardRynthLink(make)).toBeNull();
+    for (const build of [true, false, undefined]) expect(guardRynthLink(make, build)).toBe(part); // released: player builds too
     setEdition({ edition: 'webac', features: { automation: true } });
-    expect(guardRynthLink(make, true)).toBeNull();
-    expect(make).toHaveBeenCalledTimes(1);
+    for (const build of [true, false, undefined]) expect(guardRynthLink(make, build)).toBeNull();
+    expect(make).toHaveBeenCalledTimes(3);
   });
 });
 
