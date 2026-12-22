@@ -25,7 +25,7 @@ import {
 import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 import { cellPortalGraph, type CellPortalData, type ClipRect } from '@ac/world-geom/portalFlood.js';
 import { floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
-import { allocPerFrame } from './_harness/allocProbe.ts';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, positiveControl } from './_harness/allocProbe.ts';
 import { cellArraysOf, floodFromCamera } from './_harness/indoorFlood.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
@@ -726,12 +726,17 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     expect(hub.lastFrame.drawn.count).toBe(25);
   });
 
-  it('positive control: the previous scheme (Set/Map clear() and refill) grows the heap by KBs per frame under the same measurement', () => {
-    const ids = Array.from({ length: 50 }, (_, i) => full(BLOCK_A, 0x100 + i));
-    const s = new Set<number>(), m = new Map<number, CellViewRect>(), o = new Set<number>(), p = new Set<number>();
-    const rect = { x0: 0, y0: 0, x1: 1, y1: 1 };
-    const leaky = (): void => { s.clear(); m.clear(); o.clear(); p.clear(); for (const id of ids) { s.add(id); m.set(id, rect); o.add(id); p.add(id); } };
-    expect(heapGrowthPerCall(leaky, 4000)).toBeGreaterThan(2048);
+  it('positive control: the probe is sighted - a body that allocates one typed array per frame reads far above the 512 B bound, and so does a hub update with one array added per frame', () => {
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    const w = busyWorld(50);
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(new NullFeed());
+    const src = w.sources();
+    hub.update(src, CAMERA, 1);
+    const sink: unknown[] = [null];
+    let n = 0;
+    const leaky = (): void => { hub.update(src, CAMERA, (n++ & 0xfffff) + 2); sink[0] = new Array<number>(128).fill(n); };
+    expect(allocPerFrame(leaky, { frames: 300 }).bytesPerFrame).toBeGreaterThan(512);   // small windows: a leaky body in a warmed worker fits no 2000-frame window without a scavenge
   });
 });
 
