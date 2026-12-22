@@ -7014,7 +7014,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
-    if (isDreamWeave()) { pinsSession?.teardown(); navSession?.teardown(); teardownPinEntryPoints(); }
+    if (isDreamWeave()) { navSession?.teardown(); pinsSession?.teardown(); teardownPinEntryPoints(); } // nav first: an emptied pin store is not a vanished pin
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
@@ -10225,7 +10225,7 @@ async function main() {
   let questMapSig = -1;
   let questMapLb = -1;
   aceConnection.on((e) => { if (e.type === 'disconnected') questTrackerSession.onEvent(e as { type: string }); });
-  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { pinsSession?.onConnectionEvent(e as { type: string }); navSession?.onConnectionEvent(e as { type: string }); } });
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') { navSession?.onConnectionEvent(e as { type: string }); pinsSession?.onConnectionEvent(e as { type: string }); } });
   // DreamWeave world pins (dreamweave/pins): the per-character pin feed, subscribed at LoginComplete beside the quest feed.
   pinsSession = wirePins({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
@@ -10235,6 +10235,20 @@ async function main() {
   navSession = wireNav({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
+    // The trip watch judges the route by where the player is: only while in the world, as landblock-local metres.
+    sample: (out) => {
+      if (!gameStarted || pendingTeleport || gameUI.worldHiddenByPortalSpace || teleportBusy.value) return false;
+      const cell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
+      if (cell === 0) return false;
+      out.cell = cell;
+      out.x = playerWorldX - ((cell >>> 24) & 0xff) * 192;
+      out.y = playerWorldZ - ((cell >>> 16) & 0xff) * 192;
+      out.z = playerFeetY;
+      return true;
+    },
+    pins: pinsSession.store,
+    tracker: questTrackerStore,
+    say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
   });
   // The maps redraw the route when it changes (the pin store and the quest pin already refresh them).
   navSession.store.subscribe(() => { if (isDreamWeave()) refreshMapPins(); });
@@ -11812,6 +11826,7 @@ async function main() {
           if (pendingTeleport && gameStarted) {
             pendingTeleport = false;
             handleTeleportToPosition(data.landblock, data.x, data.y, data.z, data.rw, data.rx, data.ry, data.rz);
+            if (isDreamWeave()) navSession?.onTeleport(data.landblock, data.x, data.y, data.z); // nav-to trip watch
             // SmartBox::TeleportPlayer → PlayerPositionUpdated(1) →
             // CommandInterpreter::PlayerTeleported @ 006b32b0: a MoveToState
             // from the arrival. It stamps the event clock but not the last
@@ -21308,8 +21323,8 @@ async function main() {
           if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           if (isDreamWeave()) combatOverlay?.onConnectionEvent(event as { type: string; data?: unknown }); // combat overlays: debuff updates, in order with DeleteObject
           questTrackerSession.onEvent(event as { type: string; data?: unknown }); // quest tracker
+          if (isDreamWeave()) navSession?.onConnectionEvent(event as { type: string; data?: unknown }); // nav-to route feed (before the pins: see teardown)
           if (isDreamWeave()) pinsSession?.onConnectionEvent(event as { type: string; data?: unknown }); // world pins
-          if (isDreamWeave()) navSession?.onConnectionEvent(event as { type: string; data?: unknown }); // nav-to route feed
           if (isDreamWeave()) windowSnapWiring?.onConnectionEvent(event as { type: string; data?: unknown }); // window snap layout reply
           if (autoPlayAllowed()) threadZoneFeed.onConnectionEvent(event as { type: string; data?: unknown }); // auto-play's Thread zone
           commandList.onEvent(event as { type: string; data?: unknown }); // the chat popup's server command list

@@ -301,6 +301,12 @@ describe('QuestDirections: a route held when Directions are asked for', () => {
 });
 
 describe('QuestDirections: no ownerless quest route', () => {
+  it('a quest route nobody asked for here is not taken up: Directions stay off and nothing is stopped', () => {
+    const { d, calls, setNav } = rig();
+    setNav(route(0, 0));
+    d.sync('Q', 1);
+    expect([d.active, calls]).toEqual([false, []]);
+  });
   it('toggling off before the server answered sends Stop, so the Pending that follows does not run unowned', () => {
     const { d, calls } = rig();
     d.toggle('Q', 1);
@@ -314,129 +320,10 @@ describe('QuestDirections: no ownerless quest route', () => {
     d.sync('Q', 2);
     expect(calls).toEqual(['start', 'stop']);
   });
-  it('a late route after the wait ran out is adopted (the gold pin follows it), and sends no Stop', () => {
-    const { d, calls, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    tick(START_WAIT_MS);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    setNav(route(0, 2));
-    expect(d.pinFor(BASE, 'Q', 1)!.label).toBe('Walk to Pin 2');
-    expect(d.active).toBe(true);
-    expect(d.step).toEqual({ questId: 'Q', stepIndex: 1, subIndex: -1 });
-    expect(calls).toEqual(['start']);
-  });
-  it('a quest route nobody asked for here (a typed /navto quest) is adopted for the tracked step; with no tracked step it is not', () => {
-    const a = rig(route(0, 1));
-    a.d.sync('', -1);
-    expect(a.d.active).toBe(false);
-    a.d.sync('Q', 1);
-    expect(a.d.active).toBe(true);
-    // Stepping on then stops it like any request.
-    a.d.sync('Q', 2);
-    expect(a.d.active).toBe(false);
-    expect(a.calls).toEqual(['stop']);
-  });
   it('a PLAYER route is never adopted', () => {
     const { d } = rig(route(2, 1));
     d.sync('Q', 1);
     expect(d.active).toBe(false);
-  });
-  it('after our own Stop the old route (held until its Cleared arrives) is not adopted again; a later new route is', () => {
-    const { d, setNav, tick, calls } = rig();
-    d.toggle('Q', 1);
-    setNav(route(0, 1));
-    d.sync('Q', 1);
-    d.toggle('Q', 1); // off: Stop goes out, the store still holds the route
-    expect(calls).toEqual(['start', 'stop']);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
-    d.sync('Q', 1);
-    tick(5000);
-    setNav(route(0, 0));
-    d.sync('Q', 1);
-    expect(d.active).toBe(true);
-  });
-  it('A: a Cleared that takes longer than the blackout does not re-adopt the route the player just stopped', () => {
-    const { d, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    const held = route(0, 1);
-    setNav(held);
-    d.sync('Q', 1);
-    d.toggle('Q', 1); // off
-    tick(2500); // past the 2 s blackout, the route is still held
-    d.sync('Q', 1);
-    expect(d.pinFor(BASE, 'Q', 1)).toBe(BASE);
-    expect(d.active).toBe(false);
-    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-  });
-  it('B: a dropped Stop leaves the route held, and one click still turns Directions off for good (no extra Start, no re-adoption)', () => {
-    const { d, calls, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    setNav(route(0, 1));
-    d.sync('Q', 1);
-    d.toggle('Q', 1);
-    for (let i = 0; i < 20; i++) { tick(500); d.sync('Q', 1); } // 10 s, the route never clears
-    expect(d.active).toBe(false);
-    expect(calls).toEqual(['start', 'stop']);
-  });
-  it('B/A positive: a NEW route object after the Stop (a typed /navto quest, not the old one) is adopted once the blackout is over', () => {
-    const { d, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    setNav(route(0, 1));
-    d.sync('Q', 1);
-    d.toggle('Q', 1);
-    tick(3000);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    setNav(route(0, 0)); // a different object
-    d.sync('Q', 1);
-    expect(d.active).toBe(true);
-  });
-  it('the ignored object is forgotten once the store holds no quest route, so a later route is adopted even within the same object lifetime rules', () => {
-    const { d, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    const held = route(0, 1);
-    setNav(held);
-    d.sync('Q', 1);
-    d.toggle('Q', 1);
-    setNav(NONE);
-    d.sync('Q', 1);
-    tick(3000);
-    setNav(held); // the very same object reappearing is a test artefact; after NONE it is no longer ignored
-    d.sync('Q', 1);
-    expect(d.active).toBe(true);
-  });
-  it('C: a quest or step change while an unowned quest route is held does not adopt that route for the new step, however long it stays', () => {
-    const a = rig(route(0, 1));
-    a.d.sync('Q', 1); // adopted for step 1
-    expect(a.d.active).toBe(true);
-    a.d.sync('Q', 2); // the step moves on: Stop goes out, the old route stays held
-    expect(a.calls).toEqual(['stop']);
-    a.tick(3000);
-    a.d.sync('Q', 2);
-    expect(a.d.active).toBe(false);
-  });
-  it('C: a route held UNOWNED (inside the blackout) when the tracked step changes belongs to the old step and is not adopted for the new one', () => {
-    const { d, setNav, tick } = rig();
-    d.toggle('Q', 1);
-    setNav(route(0, 1));
-    d.sync('Q', 1);
-    d.toggle('Q', 1); // Stop goes out; the blackout starts
-    setNav({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
-    d.sync('Q', 1);
-    const late = route(0, 2); // a new route object inside the blackout: not adopted yet
-    setNav(late);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    d.sync('Q2', 0); // another quest is tracked while it is held
-    tick(3000);
-    d.sync('Q2', 0);
-    expect(d.active).toBe(false);
-    expect(d.pinFor(BASE, 'Q2', 0)).toBe(BASE);
   });
   it('a Start that did not go out leaves Directions off at once', () => {
     const { d, calls, failStarts } = rig();
@@ -450,25 +337,6 @@ describe('QuestDirections: no ownerless quest route', () => {
 });
 
 describe('QuestDirections: a route the travel controller owns', () => {
-  it('adopts no quest route while a trip runs, and so sends no Stop when the tracked step changes', () => {
-    const { d, calls, setTrip } = rig(route(0, 0));
-    setTrip(true);
-    d.sync('Q', 0);
-    expect(d.active).toBe(false);
-    d.sync('Q', 1);
-    d.sync('Q', 2);
-    expect(d.active).toBe(false);
-    expect(calls).toEqual([]);
-  });
-  it('a route adopted before the trip began is dropped without a Stop when the step changes mid-trip', () => {
-    const { d, calls, setTrip } = rig(route(0, 0));
-    d.sync('Q', 0);
-    expect(d.active).toBe(true);
-    setTrip(true);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    expect(calls).toEqual([]);
-  });
   it('a button-started request sends no Stop on a step change while a trip runs', () => {
     const { d, calls, setNav, setTrip } = rig();
     d.toggle('Q', 1);
@@ -486,35 +354,6 @@ describe('QuestDirections: a route the travel controller owns', () => {
     d.sync('Q', 1);
     d.sync('Q', 2);
     expect(calls).toEqual(['start', 'stop']);
-  });
-  it('a route adopted before the trip and dropped mid-trip is not adopted again for the new step once the trip ends', () => {
-    const { d, calls, setTrip, tick } = rig(route(0, 0));
-    d.sync('Q', 0);
-    setTrip(true);
-    d.sync('Q', 1); // dropped, no Stop
-    setTrip(false);
-    tick(5000);
-    d.sync('Q', 1); // the same route object is still held
-    expect(d.active).toBe(false);
-    expect(calls).toEqual([]);
-  });
-  it('a route held with no request while a trip runs and the step moves on is not adopted after the trip ends', () => {
-    const { d, calls, setTrip, tick } = rig(route(0, 0));
-    setTrip(true);
-    d.sync('Q', 0);
-    d.sync('Q', 1);
-    setTrip(false);
-    tick(5000);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    expect(calls).toEqual([]);
-  });
-  it('a route adopted with no trip running is stopped when the step moves on (the player path)', () => {
-    const { d, calls } = rig(route(0, 0));
-    d.sync('Q', 0);
-    d.sync('Q', 1);
-    expect(d.active).toBe(false);
-    expect(calls).toEqual(['stop']);
   });
 });
 

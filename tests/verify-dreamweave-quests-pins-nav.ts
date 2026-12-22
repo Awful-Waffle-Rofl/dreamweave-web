@@ -10,7 +10,9 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import { qpDeps } from './_harness/questsPins.js';
-import { NAV_ROUTE, NavClearReason, NavOp, buildNavRequestMessage } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { NAV_ROUTE, NavClearReason, NavOp, buildNavRequestMessage, parseNavRoute } from '../packages/renderer/src/dreamweave/nav/navWire.js';
+import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
+import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsInput } from '../packages/renderer/src/dreamweave/quests/QuestsPinsPanel.js';
 import { PINS_WINDOW_ROOT_ID, PinsWindow } from '../packages/renderer/src/dreamweave/pins/PinsWindow.js';
@@ -50,10 +52,20 @@ async function make() {
   const win = await loadDomWindow();
   const doc: Document = win.document;
   const sent: Uint8Array[] = [];
-  const session = wireNav({ send: (b) => { sent.push(b); }, log: () => {} });
+  const session = wireNav({
+    send: (b) => { sent.push(b); }, log: () => {}, sample: () => false, pins: new PinStore(), tracker: new QuestTrackerStore(() => 0),
+  });
   session.onLoginComplete();
   sent.length = 0; // drop the Subscribe
-  const feed = (payload: Uint8Array) => session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: NAV_ROUTE, payload } });
+  // The panels read the store, whatever wrote it: a golden message is put there as it stands (the watch takes only an answer it asked for).
+  const feed = (payload: Uint8Array) => { const r = parseNavRoute(payload); if (!r.ok) throw new Error(r.error.detail); session.store.apply(r.msg); };
+  // The server's answer to the last request, through the session: its id echoed, at step 0.
+  const answer = (payload: Uint8Array) => {
+    const b = Uint8Array.from(payload);
+    const req = sent[sent.length - 1]!;
+    b[5] = req[9]!; b[12] = 0; b[14] = req[10]!; b[15] = req[11]!;
+    session.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: NAV_ROUTE, payload: b } });
+  };
   let now = 0;
   const directions = new QuestDirections({
     nav: () => session.store.state, start: () => session.feed.startNav(0), stop: () => { session.feed.stopNav(); }, now: () => now, tripRunning: () => false,
@@ -70,7 +82,7 @@ async function make() {
   let tick = 0;
   const redraw = (inp: QuestsPinsInput = input()) => { tick += 1000; pins.update(tick, tick, tick, () => inp); panel.update(tick, tick, tick, () => inp); };
   const navBtn = (n: number) => root().querySelector(`.dwqp-nav[data-nav="${n}"]`) as HTMLElement | null;
-  return { doc, session, sent, feed, panel, pins, directions, root, qroot, redraw, navBtn, setNow: (n: number) => { now = n; } };
+  return { doc, session, sent, feed, answer, panel, pins, directions, root, qroot, redraw, navBtn, setNow: (n: number) => { now = n; } };
 }
 const op = (b: Uint8Array) => ({ op: b[8], indicator: b[9] });
 const click = (el: Element | null) => (el as HTMLElement).click();

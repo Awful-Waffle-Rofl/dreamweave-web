@@ -4,8 +4,8 @@
  * when the trip has arrived or ended, and when to ask for a new route.
  *
  * Pure: `watchStep` takes the held watch state and ONE input (with its clock value) and returns the next state, what to show and
- * whether to send a request now. No DOM, no timers, no network. Not wired in yet: the host will send `send`, show `note`, draw
- * `state.route`, and feed every input below, with a `tick` often enough for the delays (a few times a second).
+ * whether to send a request now. No DOM, no timers, no network. The host is navFeed.ts: it sends `send`, stores
+ * `state.route`, and feeds every input below, with a `tick` whenever `watchDeadline` falls due.
  *
  * What the host must keep to:
  *  - `landing` is the server's teleport message (its own cell and point), never a forced-position correction;
@@ -16,10 +16,10 @@ import { ELEVATED_GOAL_M, LANDBLOCK_M } from './navFollow.js';
 import type { NavState } from './navStore.js';
 import { NavClearReason, NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from './navWire.js';
 
-/** Clear reason 9 of the new server (graph or quest location still loading): navWire learns it when this module is wired in. */
-export const REASON_NOT_READY = 9;
-/** Clear reason 10 of the new server (rate limit, or a plan already running): as above. */
-export const REASON_TOO_SOON = 10;
+/** Cleared reasons the watch itself gives, never on the wire: high in the byte so a new server reason cannot collide soon. */
+export const CLIENT_ROUTE_LOST = 200;
+/** As above: the request and its resend both went unanswered. */
+export const CLIENT_NO_ANSWER = 201;
 
 /** A hand walker is at the target within this many metres on the map (owner decision 1; wider than the walker's 3 m, short of the next room). */
 export const HAND_ARRIVE_M = 5;
@@ -92,7 +92,8 @@ export type WatchInput =
   | { type: 'answer'; msg: NavRouteMsg; requestId: number; now: number }
   | { type: 'landing'; at: WatchPos; now: number }
   | { type: 'position'; at: WatchPos; now: number }
-  | { type: 'pin'; indicator: number; pin: WatchPin | null; now: number }
+  /** `me`: where the player stands now, when the host knows (a vanished pin is judged by it). */
+  | { type: 'pin'; indicator: number; pin: WatchPin | null; me?: WatchPos | null; now: number }
   | { type: 'tracker'; now: number }
   /** The agent's portal for the current step would not take. */
   | { type: 'portalRefused'; now: number }
@@ -185,6 +186,32 @@ const stepId = (s: NavStep): string => `${s.kind}:${s.cell}:${s.x}:${s.y}:${s.z}
 const lockedSteps = (steps: readonly NavStep[]): string => steps.filter((s) => (s.flags & NavStepFlag.Locked) !== 0).map(stepId).join('|');
 const samePlace = (a: WatchPos, b: WatchPos): boolean => a.cell === b.cell && a.x === b.x && a.y === b.y && a.z === b.z;
 
+/** Whether a `position` input at `me` would change anything. Allocates nothing: the host asks this many times a second. */
+export function positionMatters(state: WatchState, me: WatchPos): boolean {
+  if (state.inPortal) return true;
+  const t = state.trip;
+  const route = state.route;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm) return false;
+  return reachesTarget(me, route.steps[route.steps.length - 1]!);
+}
+
+/** When the next `tick` has something to do (same clock as `now`), or null. Allocates nothing. */
+export function watchDeadline(state: WatchState): number | null {
+  const t = state.trip;
+  if (!t) return null;
+  if (t.waiting) return t.waiting.sentAt + ANSWER_WAIT_MS;
+  let at = Infinity;
+  if (t.lastJumpAt !== null && state.route.kind === 'route' && t.pin?.otherRealm) at = t.lastJumpAt + REALM_SETTLE_MS;
+  if (t.pinSettleAt !== null) at = Math.min(at, t.pinSettleAt);
+  // In portal space nothing is sent: the position that ends it pumps.
+  if (!state.inPortal) {
+    const free = state.lastSentAt === null ? 0 : state.lastSentAt + ASK_GAP_MS;
+    if (t.retry) at = Math.min(at, Math.max(t.retry.at, free));
+    else if (t.queued) at = Math.min(at, free);
+  }
+  return at === Infinity ? null : at;
+}
+
 /** The next state for one input. Total and pure: `prev` is not changed. */
 export function watchStep(prev: WatchState, input: WatchInput): WatchResult {
   const s: WatchState = { ...prev, trip: prev.trip ? { ...prev.trip } : null, autoAsks: prev.autoAsks.slice() };
@@ -199,7 +226,8 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
   switch (input.type) {
     case 'start': start(s, out, input); return;
     case 'autoPlay': if (t) t.autoPlay = input.on; return;
-    case 'stop': end(s, { kind: 'none' }); return;
+    // A cancelled trip reads as a Stop answered by the server did: the panels show nothing and a follower knows it was stopped.
+    case 'stop': if (t) end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.Stopped }); return;
     case 'reset': end(s, { kind: 'none' }); s.inPortal = false; s.me = null; s.autoAsks = []; s.lastSentAt = null; return;
     case 'answer': answer(s, out, input.msg, input.requestId, input.now); return;
     case 'landing': landing(s, input.at, input.now); return;
@@ -208,7 +236,10 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
       s.inPortal = false;
       arriveOnFoot(s, input.at);
       return;
-    case 'pin': if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.now); return;
+    case 'pin':
+      if (input.me) s.me = input.me;
+      if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.now);
+      return;
     case 'tracker': trackerChanged(s); return;
     case 'portalRefused': portalRefused(s, out); return;
     case 'walkArrived':
@@ -290,7 +321,7 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
   // Stopped and Arrived are an old server's verdicts on the trip, which are no longer its to give.
   if (msg.reason === NavClearReason.Stopped || msg.reason === NavClearReason.Arrived) return;
   t.waiting = null;
-  if (msg.reason === REASON_NOT_READY || msg.reason === REASON_TOO_SOON) {
+  if (msg.reason === NavClearReason.NotReady || msg.reason === NavClearReason.TooSoon) {
     const since = t.retry?.since ?? now;
     if (now - since >= RETRY_WINDOW_MS) {
       out.note = NOTE_NOT_READY;
@@ -334,11 +365,13 @@ function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
   const route = s.route;
   if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm) return false;
   const target = route.steps[route.steps.length - 1]!;
-  // On the final walk the Indoor flag means the target is in a dungeon.
-  if (!atPlace(me, startOf(target), (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M)) return false;
+  if (!reachesTarget(me, target)) return false;
   arrived(s);
   return true;
 }
+
+/** On the final walk the Indoor flag means the target is in a dungeon. */
+const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
 
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number): void {
   const t = s.trip!;
@@ -409,7 +442,7 @@ function pump(s: WatchState, out: Out, now: number): void {
       return;
     }
     out.note = NOTE_NO_ANSWER;
-    end(s, { kind: 'none' });
+    end(s, { kind: 'cleared', indicator: t.indicator, reason: CLIENT_NO_ANSWER });
     return;
   }
 
@@ -430,7 +463,7 @@ function pump(s: WatchState, out: Out, now: number): void {
   s.autoAsks = s.autoAsks.filter((at) => now - at < AUTO_ASK_WINDOW_MS);
   if (s.autoAsks.length >= AUTO_ASK_LIMIT) {
     out.note = NOTE_ROUTE_LOST;
-    end(s, { kind: 'none' });
+    end(s, { kind: 'cleared', indicator: t.indicator, reason: CLIENT_ROUTE_LOST });
     return;
   }
   s.autoAsks.push(now);

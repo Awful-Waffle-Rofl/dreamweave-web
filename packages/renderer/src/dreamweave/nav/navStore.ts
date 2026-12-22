@@ -1,8 +1,9 @@
 /**
  * Nav-to client store (see navWire.ts). Pure: no clock, no DOM.
  *
- * Holds the one current route state. A Snapshot replaces whatever was held (only one route at a time), Pending marks a
- * plan in flight, Cleared keeps the reason until the next route, Disabled flags the feature off (the next route message
+ * Holds the one current route state. In the client it is written by `take`, the trip watch's route (navWatch.ts, through
+ * navFeed.ts); `apply` turns one wire message into a state. A Snapshot replaces whatever was held (only one route at a time),
+ * Pending marks a plan in flight, Cleared keeps the reason until the next route, Disabled flags the feature off (the next route message
  * turns it back on), and clear() is the session end. `version` bumps on every change so a reader can cheaply tell
  * whether to rebuild what it draws.
  */
@@ -59,6 +60,14 @@ export class NavStore {
     this.held = next;
     this.ver++;
     for (const l of this.listeners.slice()) l();
+  }
+
+  /** The trip watch's route state. No change (and no bump) when it says what is held already. */
+  take(next: NavState): void {
+    const was = this.held;
+    if (next === was) return;
+    if (next.kind === was.kind && (next.kind === 'none' || next.kind === 'disabled' || (next.kind === 'pending' && next.indicator === (was as typeof next).indicator))) return;
+    this.set(next);
   }
 
   apply(msg: NavRouteMsg): void {
