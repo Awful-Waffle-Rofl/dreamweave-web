@@ -20,6 +20,9 @@ export const RYNTH_COPY = {
   statusConnecting: 'Connecting to Rynth. If your browser asks to reach this device, choose Allow.',
   statusWaiting: 'On. Rynth connects at the next character select.',
   statusConnected: 'Connected.',
+  // The server's switch (policy.ts): the row and the chat line.
+  serverOff: 'Rynth is turned off by the server right now.',
+  serverOnAgain: 'Rynth is allowed again. Log out to character select to connect.',
   // What the browser says about reaching this PC picks the line (permission.ts).
   asking: 'Waiting for your browser. Choose Allow when it asks to access apps on this device. If no question is showing, untick and tick this box.',
   blocked: 'Your browser is blocking Rynth. Click the icon left of the web address and allow apps on this device.',
