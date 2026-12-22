@@ -45,8 +45,6 @@ export interface AgentObject {
    * only stands or lies there, or sleeps, is as much in the way as one that attacks. Absent for everything else.
    */
   clearable?: boolean;
-  /** Set on a remembered place that is out of view: seconds since it was last seen. */
-  seenAgo?: number;
   /** Monsters only: how many of its attacks on you (hits, misses, evades) the last 10 s of combat lines named. */
   attackingYou?: number;
   /**
@@ -241,8 +239,6 @@ export interface AgentObservation {
   nearby: AgentObject[];
   /** Total objects in range before the `max` cut. */
   nearbyTotal: number;
-  /** NPCs, vendors, portals and lifestones seen earlier and now out of view, nearest first (last-known positions). */
-  remembered: AgentObject[];
   /**
    * Creatures in range the client still holds in dungeon rooms your room can't see (not in its VisibleCells), where the
    * server last placed them: left out of `nearby` (they may have moved), but there. "filter=monster showed 0

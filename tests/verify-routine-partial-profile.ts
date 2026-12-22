@@ -6,7 +6,7 @@
  * tick that throws anyway stops its run with a line the player sees, reported once, never leaving the frame step.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentApi, isPlaceRecord } from '../packages/renderer/src/agent/AgentApi.ts';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { exprVarStore } from '../packages/renderer/src/agent/VtankExprHost.ts';
 import { MtCombatTracker } from '../packages/shared/src/magtools/combatTracker.ts';
 import { RoutineSync } from '../packages/renderer/src/agent/RoutineSync.ts';
@@ -199,13 +199,6 @@ describe('the routine tick never throws out of the frame', () => {
 });
 
 describe('sweep: other stored automation data read on the per-tick path', () => {
-  it('remembered places keep only well-formed records', () => {
-    expect(isPlaceRecord({ name: 'Holtburg Lifestone', kind: 'lifestone', cell: 0xa9b40021, x: 1, y: 2, z: 3 })).toBe(true);
-    for (const bad of [null, 'x', [], { name: 'A', kind: 'npc', cell: 1, x: 1, y: 2 }, { kind: 'npc', cell: 1, x: 1, y: 2, z: 0 }, { name: 'A', kind: 'npc', cell: 1, x: NaN, y: 2, z: 0 }]) {
-      expect(isPlaceRecord(bad)).toBe(false);
-    }
-  });
-
   it('expression variables stored as null or a list read as none, not as null', () => {
     const mem = new Map<string, string>();
     const prev = (globalThis as { localStorage?: unknown }).localStorage;

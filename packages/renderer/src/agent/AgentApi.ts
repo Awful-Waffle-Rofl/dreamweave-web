@@ -543,7 +543,7 @@ export interface AgentHost {
    * relay), or the ?agent API a daemon drives. Without one, and with nothing of the API's own under way (a task, a wait,
    * an attack order, held keys, a loaded routine: {@link AgentApi.agentRunning}), the tick does only what the player's
    * plugins need (agentIdleTick): no creature sampling, background level looks, door / buff / fellow watchers, object
-   * diffing, remembered-places or gear-cast storage writes. Unset: always attached (tests, tools).
+   * diffing or gear-cast storage writes. Unset: always attached (tests, tools).
    */
   agentAttached?(): boolean;
   /** Appraisal text once the server has answered, else null. */
@@ -1068,22 +1068,11 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** A drop's height as said: to the tenth (a 1.7 m step-down read "a 2 m drop" beside observe's 1.7 m, 2026-10-17). */
 const dropText = (m: number): string => `${m.toFixed(1)} m`;
 
-/** Kinds worth remembering after they leave view (somewhere to go back to). */
-const PLACE_KINDS = new Set<AgentObjectKind>(['npc', 'vendor', 'portal', 'lifestone']);
-
 /**
- * A remembered place. `at` is wall-clock ms (Date.now()): the record outlives the page in browser storage,
- * and the page clock (host.now, performance.now) restarts at 0 on a reload, which made every place loaded
- * after one read "last seen 0s ago" (2026-10-10). Records saved before that carry only `t` (page ms): their
- * age is unknown.
+ * Kinds that stand somewhere: a walk under way to one that goes out of view still goes where it last saw it (walkTo).
+ * Nothing about them is kept past the walk: the server gives object numbers out again.
  */
-interface PlaceRecord { name: string; kind: AgentObjectKind; cell: number; x: number; y: number; z: number; t?: number; at?: number; useRadius?: number; radius?: number; height?: number }
-/** A remembered place as read back from browser storage: only one with every field the per-look readers use. */
-export function isPlaceRecord(v: unknown): v is PlaceRecord {
-  if (!v || typeof v !== 'object') return false;
-  const p = v as Record<string, unknown>;
-  return typeof p.name === 'string' && typeof p.kind === 'string' && [p.cell, p.x, p.y, p.z].every((n) => typeof n === 'number' && Number.isFinite(n));
-}
+const STANDING_KINDS = new Set<AgentObjectKind>(['npc', 'vendor', 'portal', 'lifestone']);
 
 /** A carried item as a use's before / after reads it (AgentApi.packMark). */
 interface PackMark { name: string; stack: number; worn: boolean; stackable?: boolean }
@@ -2041,16 +2030,8 @@ export class AgentApi {
   private corpseSeenAt = new Map<number, number>();
   /** A corpse this near where a monster was last seen (m, across; on its floor) is its own. */
   static readonly CORPSE_AT_SPOT_M = 3;
-  /** Places (NPCs, vendors, portals, lifestones) by guid with their last-known landblock-local position. */
-  private places = new Map<number, PlaceRecord>();
-  /**
-   * Remembered places in the client's list last tick, and whether each was released out of range (lost). One that
-   * leaves while held in view, in the world, was removed by the server: a summoned Gateway rotting at the end of its
-   * PortalLifetime (ACE WorldObject_Magic.SummonPortal → TimeToRot), or a generator despawning an NPC. Kept, it was
-   * listed as "remembered" (and saved to storage) at a spot with nothing there; walk_to went to it.
-   */
-  private placesInView = new Map<number, boolean>();
-  private placesLoadedFor = '';
+  /** The character whose place list saved by an older build has been deleted (dropSavedPlaces). */
+  private savedPlacesDropped = '';
   private tracePoints: Array<Omit<AgentTracePoint, 'ago'> & { t: number }> = [];
   private lastTraceAt = -Infinity;
 
@@ -5633,7 +5614,7 @@ export class AgentApi {
   /**
    * A routine's look: {@link snapshot}'s screen, you, your target, what is near (with who is attacking or coming at you)
    * and your fellows, without the player's sections (buffs and the buffs not up, gear spells and mana, corpses, deaths,
-   * vitae, supplies, remembered places: `remembered` is empty). A routine reads only the first part, several times a
+   * vitae, supplies). A routine reads only the first part, several times a
    * second; the rest cost it most of a millisecond each look on a big spellbook, and with a routine user's remembered
    * gear casts ~100 ms (PERF.agent-tick-cost, 2026-10-21).
    */
@@ -5757,7 +5738,6 @@ export class AgentApi {
       ...(hidden.length ? { unseen: hidden.slice(0, AgentApi.UNSEEN_MAX) } : {}),
       chat,
       seq: this.seqN,
-      remembered: lean ? [] : this.rememberedPlaces({ ...(opts.radius !== undefined ? { radius: opts.radius } : {}), ...(opts.filter ? { filter: opts.filter } : {}) }),
       // A routine's look (look()) stops here: the sections below are the player's reading, and each costs.
       ...(lean ? {} : this.playerSections()),
     };
@@ -5967,7 +5947,7 @@ export class AgentApi {
 
   /**
    * A guid, or the best name match (nameMatchScore) among what you carry, the
-   * world objects near you (nearest first on a tie) and remembered places.
+   * world objects near you (nearest first on a tie) and, out of view, the portal your last trip went by.
    * In your inventory a pack item beats a worn one of the same name: "drop
    * Chainmail Leggings" means the spare pair, not the pair on your legs
    * (2026-10-10). With both, the better match wins; a tie goes to the inventory.
@@ -5996,16 +5976,15 @@ export class AgentApi {
       // found nothing at 200 m, 2026-10-10.
       const near = bestNameMatch(name, this.nearby(600), (o) => o.name, (o, sc) => this.worldScore(name, o.name, o.kind, sc, opts));
       if (near) world = { guid: near.item.guid, score: near.score };
-      // Remembered places: those in this landblock first (the dungeon you're in), then the rest. "use Surface" in Holtburg
-      // Dungeon took Dungeon Fern's remembered exit #701b300b over Holtburg Dungeon's own (2026-10-12).
-      const lb = ((self?.cell ?? 0) & 0xffff0000) >>> 0;
-      const places = [...this.places.entries()];
-      const ordered = [...places.filter(([, v]) => ((v.cell & 0xffff0000) >>> 0) === lb), ...places.filter(([, v]) => ((v.cell & 0xffff0000) >>> 0) !== lb)];
-      const place = bestNameMatch(name, ordered, ([, v]) => v.name, ([, v], sc) => this.worldScore(name, v.name, v.kind, sc, opts));
-      if (place && place.score > (world?.score ?? 0)) world = { guid: place.item[0], score: place.score };
+      // The portal that just took you, by the trip's own record: "use Portal to Town Network" says you are through.
+      const t = this.lastTrip;
+      if (t && this.cameThroughNote(t.guid)) {
+        const score = this.worldScore(name, t.name, 'portal', bestNameMatch(name, [t], (p) => p.name)?.score ?? 0, opts);
+        if (score > (world?.score ?? 0)) world = { guid: t.guid, score };
+      }
       // A place named with its town ("Holtburg lifestone", "the Life Stone in Holtburg"): the rest of the words, among what
-      // is in view and the places remembered, in that town. walk_to target="Holtburg lifestone" answered "no object
-      // matching" with the Life Stone remembered and in view (Bulwark, Monty's Den, 2026-10-17 12:00:13Z).
+      // is in view, in that town. walk_to target="Holtburg lifestone" answered "no object matching" with the Life Stone
+      // in view (Bulwark, Monty's Den, 2026-10-17 12:00:13Z).
       if (!world) {
         const tq = townInName(name);
         if (tq) {
@@ -6017,9 +5996,7 @@ export class AgentApi {
           };
           const seen = this.nearby(600).filter((o) => { const h = this.host.object(o.guid); return !!h && inTown(h.cell, h.x, h.y); });
           const near = bestNameMatch(tq.rest, seen, (o) => o.name, (o, sc) => this.worldScore(tq.rest, o.name, o.kind, sc, opts));
-          const kept = bestNameMatch(tq.rest, places.filter(([, v]) => inTown(v.cell, v.x, v.y)), ([, v]) => v.name, ([, v], sc) => this.worldScore(tq.rest, v.name, v.kind, sc, opts));
-          if (near && near.score >= (kept?.score ?? 0)) world = { guid: near.item.guid, score: near.score };
-          else if (kept) world = { guid: kept.item[0], score: kept.score };
+          if (near) world = { guid: near.item.guid, score: near.score };
         }
       }
     }
@@ -6045,7 +6022,7 @@ export class AgentApi {
   }
 
   /**
-   * A world object's (or remembered place's) name match, as resolve ranks it. A corpse "Corpse of X" ranks under
+   * A world object's name match, as resolve ranks it. A corpse "Corpse of X" ranks under
    * anything else unless a corpse was asked for (\`ac_cast target="Claude Bulwark"\` took his corpse, 2026-10-12). A name
    * that the query has words beyond is no match for a creature or a place ("Holtburg Dungeon Directions", a sign, took
    * the "Holtburg Dungeon" portal): that rule is for an item named with its material ("Pine Lugian Hammer").
@@ -6125,7 +6102,7 @@ export class AgentApi {
     if (where === 'inventory' && typeof t === 'number' && !this.host.inventory().some((i) => i.guid === g) && !this.host.carriedGuids().has(g)) {
       return { ok: false, message: `#${g.toString(16)} is not in your inventory (ac_inventory lists what you carry; a corpse's or chest's items are taken with ac_loot)` };
     }
-    // A released object (BUG.ghost-objects) is only where it was last seen; a remembered place is walked to by its spot.
+    // A released object (BUG.ghost-objects) is only where it was last seen.
     const o = this.host.object(g);
     // A creature that attacked you or a fellow a moment ago is still the fight (recentFoe): the attack goes after it by its
     // last placement (attackNow), not "go back there and look again".
@@ -6135,7 +6112,7 @@ export class AgentApi {
     // And for an attack, any monster seen lately whose last spot a walk reaches (attackLastSpot): it goes there first,
     // as walk_to does. Bulwark's attack on a Dread 13 m off, seen 10 s before, answered "out of sight … Go where it can
     // be seen from" (Mountain Keep, 2026-10-19 18:20:35Z).
-    if (o && this.released(o) && !this.places.has(g) && !(foeOk && (this.recentFoe(g) !== null || this.attackLastSpot(g))) && !(corpseSpotOk && classify(o, false) === 'corpse' && o.cell)) return { ok: false, message: `${o.name} #${g.toString(16)} is out of sight: ${this.releasedWhy(o)}` };
+    if (o && this.released(o) && !(this.lastTripPortal(g) && this.cameThroughNote(g)) && !(foeOk && (this.recentFoe(g) !== null || this.attackLastSpot(g))) && !(corpseSpotOk && classify(o, false) === 'corpse' && o.cell)) return { ok: false, message: `${o.name} #${g.toString(16)} is out of sight: ${this.releasedWhy(o)}` };
     return g;
   }
 
@@ -6323,7 +6300,8 @@ export class AgentApi {
     // An item in an open chest or corpse is listed in the container's window, not always as a world object: its name from
     // there (a pick-up out of a chest read "picked up 20 #80000443", BUG.agent-pickup-merge-misreport).
     return this.host.object(guid)?.name ?? this.host.inventory().find((i) => i.guid === guid)?.name
-      ?? this.host.openContainer()?.items.find((i) => i.guid === guid)?.name ?? `#${guid.toString(16)}`;
+      ?? this.host.openContainer()?.items.find((i) => i.guid === guid)?.name
+      ?? (this.lastTripPortal(guid) ? this.lastTrip!.name : `#${guid.toString(16)}`);
   }
 
   // ── simple actions ──
@@ -6589,8 +6567,7 @@ export class AgentApi {
       return { ok: true, message: `beside ${name} #${g.toString(16)}${d !== null ? ` (${d.toFixed(1)} m)` : ''}; no Use was sent: the server marks it unusable (a creature with no use, as in retail). It is a buffer: a monster whose spells are all buffs${casts ? ` (${casts})` : ''}, and like any monster it casts them at a player it notices near it. Stay here in its sight and wait for them (ac_wait); attacking it kills it and ends them` };
     }
     if (unusable) return { ok: false, message: `${unusable}${this.dialogNote()}` };
-    const place = this.places.get(g);
-    const isPortal = (!!target0 && classify(target0, false) === 'portal') || place?.kind === 'portal';
+    const isPortal = target0 ? classify(target0, false) === 'portal' : this.lastTripPortal(g);
     // In portal space still (the last portal's trip): nothing is used from there. Its arrival first, then the use from
     // where you land. A use sent in portal space began its walk from the server's arrival spot and took the arrival of
     // the trip before for its own: "used Tusker Habitat: it took you through" with the body still in the Facility Hub
@@ -6599,7 +6576,7 @@ export class AgentApi {
       for (let i = 0; i < AgentApi.USE_ARRIVAL_WAIT_MS / 200 && this.host.screen() === 'portal-space'; i++) await sleep(200);
       if (this.host.screen() === 'portal-space') return { ok: false, message: `not used: you are still in portal space (the last portal's trip); nothing can be used until you arrive. ac_wait types=portal for the arrival, then use ${name}` };
     }
-    const portalCell = target0?.cell ?? place?.cell;
+    const portalCell = target0?.cell ?? (isPortal ? this.lastTrip?.cell : undefined);
     const flee = opts.flee === true || isPortal;
     const began = { seq: this.seqN, cell: this.host.self()?.cell ?? 0, at: this.host.now() };
     // A portal you came through, now somewhere else (the walk up to it went in, or your routine's Follow took it): it
@@ -6694,7 +6671,7 @@ export class AgentApi {
    */
   private async vendorCloser(g: number, name: string, opts: { flee?: boolean }, target0: AgentHostObject | null, first: AgentResult): Promise<AgentResult> {
     const o = this.host.object(g) ?? target0;
-    if (!o || classify(o, false) !== 'vendor' || this.host.vendor()?.guid === g) return first;
+    if (!o || this.carried(g) || classify(o, false) !== 'vendor' || this.host.vendor()?.guid === g) return first;
     const d0 = this.distanceTo(g);
     if (d0 === null || d0 <= AgentApi.VENDOR_STAND_M) return first;
     const walk = await this.walkTo(g, { within: 1, timeoutMs: 20_000 });
@@ -6775,7 +6752,9 @@ export class AgentApi {
    */
   private samePortal(a: number, b: number): boolean {
     if (a >>> 0 === b >>> 0) return true;
-    const o = this.host.object(a) ?? this.remembered(a), q = this.host.object(b) ?? this.remembered(b);
+    // Out of view, your last trip's portal stands where the trip's record has it.
+    const at = (g: number) => this.host.object(g) ?? (this.lastTripPortal(g) ? this.lastTrip : null);
+    const o = at(a), q = at(b);
     if (!o?.cell || !q?.cell) return false;
     const ga = toGlobal(o.cell, o.x, o.y), gb = toGlobal(q.cell, q.x, q.y);
     return Math.hypot(ga.x - gb.x, ga.y - gb.y) <= AgentApi.PORTAL_SAME_SPOT_M && Math.abs(o.z - q.z) < AgentApi.FEET_FLOOR_M;
@@ -6797,13 +6776,12 @@ export class AgentApi {
 
   private async useNow(g: number, name: string, opts: { flee?: boolean }, target0: AgentHostObject | null, began: { seq: number; cell: number; at?: number }): Promise<AgentResult> {
     const since = this.seqN;
+    // Before the send: what is used up is no longer in your pack after it.
+    const mine = this.carried(g);
     const mark = this.useMark(g);
     this.lastScroll = /^Scroll of /i.test(name) ? name : null;
     this.host.select(g);
     if (!this.host.use(g)) {
-      // A remembered place, not in view: say where it is rather than "not known to the client".
-      const pl = this.places.get(g);
-      if (pl) return { ok: false, message: `${pl.name} #${g.toString(16)} is a place you remember, not in view now${this.otherSpace(this.host.self()?.cell ?? 0, pl.cell) ? ' (it is somewhere else: another dungeon or the landscape)' : ''}; walk there first, or ac_observe filter=${pl.kind} for one here` };
       return { ok: false, message: `can't use #${g.toString(16)} (not known to the client)` };
     }
     const reacted = (): string | null => {
@@ -6834,7 +6812,8 @@ export class AgentApi {
     await this.settle(answered);
     // The server walks you to a distant object (its MoveTo) and acts only on arrival: a portal 20 m off answered
     // after the 10 s wait ("no reply", then portal space). While you are still closing in, keep waiting.
-    if (!answered()) await this.whileApproaching(g, answered, AgentApi.USE_SERVER_WALK_MS);
+    // A thing you carry is where you are: no walk of the server's to wait out, and no distance to it.
+    if (!answered() && !mine) await this.whileApproaching(g, answered, AgentApi.USE_SERVER_WALK_MS);
     // A vendor answers with its window, which comes after it has turned to face you (and its "Welcome" emote may come
     // first): a reply line alone isn't the shop opening, so a little longer for the window itself.
     if (target0 && classify(target0, false) === 'vendor' && !reacted() && !this.eventsSince(since).some((e) => e.type === 'use-failed')) {
@@ -6850,7 +6829,7 @@ export class AgentApi {
     // A portal the server's walk never took you to: walk into it, as a player does. The server's MoveTo for a portal
     // Use answered UseDone at once and never moved the body from 7 m (Dungeon Fern's portal, 2026-10-12); walk_to then
     // use worked.
-    const po = this.host.object(g);
+    const po = mine ? null : this.host.object(g);
     if (po && classify(po, false) === 'portal' && this.host.screen() !== 'portal-space'
       && !this.eventsSince(since).some((e) => e.type === 'portal') && (this.distanceTo(g) ?? 0) > AgentApi.PORTAL_WALK_IN_M) {
       const w = await this.walkTo(g, { within: 0.5, enterPortal: true, timeoutMs: AgentApi.USE_APPROACH_MS, flee: true });
@@ -6880,7 +6859,7 @@ export class AgentApi {
     const extra = reacted();
     const read = this.host.book?.()?.guid === g ? await this.readBook() : [];
     // Where you ended up: a use that never got there must not read as done (Aun Taguauri "used" from 25 m away).
-    const gap = out.some((l) => l.startsWith('portal') || /In Portal Space/i.test(l)) || this.host.screen() === 'portal-space' ? null : this.distanceTo(g);
+    const gap = mine || out.some((l) => l.startsWith('portal') || /In Portal Space/i.test(l)) || this.host.screen() === 'portal-space' ? null : this.distanceTo(g);
     const short = gap !== null && gap > AgentApi.USE_REACHED_M ? `you are still ${gap.toFixed(1)} m from ${name}: the walk there didn't arrive (ac_walk_to it, then use it)` : null;
     // A note or book on the ground: ACE's are Usable Contained (ItemUseable 8: "A torn note"), read from the pack only.
     const lying = this.host.object(g);
@@ -7341,7 +7320,7 @@ export class AgentApi {
     };
     const at0 = distTo();
     // The way on foot there (the doorway route's length indoors): a long one gets walk_to's budget, not the use's 45 s.
-    const target = this.host.object(guid) ?? this.remembered(guid);
+    const target = this.host.object(guid);
     const wayFrom = (): number => (target?.cell ? this.wayOnFootM(this.host.object(guid) ?? target) : Infinity);
     let way = wayFrom();
     let limit = Math.max(limitMs, AgentApi.useWalkBudgetMs(way));
@@ -7397,8 +7376,9 @@ export class AgentApi {
    * (the server's own MoveTo handles the last stretch).
    */
   private approach(guid: number, within: number, flee = false, timeoutMs = 90_000): Promise<AgentResult> | null {
-    const o = this.host.object(guid) ?? this.remembered(guid);
-    if (!o || !o.cell) return null;
+    const o = this.host.object(guid);
+    // A thing you carry or wear is never walked to, whatever world position the client still holds for it.
+    if (!o || !o.cell || this.carried(guid)) return null;
     // Under attack the server's own straight MoveTo is no way out either: walk it ourselves, through the hits. Nor is it
     // round a wall: outdoors its straight line toward the Arwic Mines portal slid Arcanist into the town wall's corner on
     // every use (2026-10-15), so a line the client's own collision stops short is walked by the planner first.
@@ -7479,15 +7459,8 @@ export class AgentApi {
     return !!this.known && !this.known.has(o.guid);
   }
 
-  /** What a use is judged by (useReachOf), kept with a remembered place so a target out of view still has its range. */
-  private static useBody(o: { useRadius?: number; radius?: number; height?: number }): { useRadius?: number; radius?: number; height?: number } {
-    return o.useRadius === undefined ? {} : { useRadius: o.useRadius, ...(o.radius !== undefined ? { radius: o.radius } : {}), ...(o.height !== undefined ? { height: o.height } : {}) };
-  }
-
-  private remembered(guid: number): AgentHostObject | null {
-    const p = this.places.get(guid);
-    return p ? { guid, name: p.name, itemType: 0, objectDescFlags: 0, cell: p.cell, x: p.x, y: p.y, z: p.z, ...AgentApi.useBody(p) } : null;
-  }
+  /** Carried or worn: it is where you are. */
+  private carried(guid: number): boolean { return this.host.carriedGuids().has(guid >>> 0); }
 
   /** Buffs you know (the highest level of each) that aren't on you now: self-only spells first. */
   private missingBuffs(): string[] {
@@ -9399,7 +9372,8 @@ export class AgentApi {
     const name = this.nameOf(g);
     // Within its use range the server takes it from here. Else it walks you in a straight line: round a wall or to
     // another floor, the planner's way first, with the same drops as walk_to (an explicit order).
-    const lying = this.host.object(g);
+    // Moving a thing you already carry (out of a side pack) walks nowhere.
+    const lying = this.carried(g) ? null : this.host.object(g);
     const magic = (): boolean => this.host.self()?.combatMode === 'magic';
     if (lying && !this.inUseRange(lying, magic())) {
       if (this.floorApart(lying) || this.straightStopsShort(lying, 1.5)) {
@@ -9668,7 +9642,7 @@ export class AgentApi {
       // Necklace and the Heavy Bracelet, 2026-10-16); from beside them it has no walk to make.
       const reach = this.host.objectReach?.(t) ?? 0;
       const gap = this.distanceTo(t);
-      if (gap !== null && gap > AgentApi.GIVE_BESIDE_M + reach) {
+      if (gap !== null && gap > AgentApi.GIVE_BESIDE_M + reach && !this.carried(t)) {
         const w = await this.walkTo(t, { within: AgentApi.GIVE_STAND_M });
         const after = this.distanceTo(t);
         if (!w.ok && (after === null || after > 3 + reach)) return { ok: false, message: `couldn't get beside ${who}: ${w.message}` };
@@ -11090,7 +11064,7 @@ export class AgentApi {
 
   /**
    * A walk target that is a cell id (0xXXYYCCCC: an interior cell, CCCC 0x0100–0xFFFD, or an outdoor one, 0x0001–0x0040)
-   * and no object or remembered place: walk_to takes it as that room or that 24 m square, in any landblock. Null
+   * and no object: walk_to takes it as that room or that 24 m square, in any landblock. Null
    * otherwise (an object id, or a host that can't place a cell). `walk_to target=0xA9B20114` from the street said "no
    * object in view" (Arcanist, Holtburg, 2026-10-16): only the landblock you stood in was taken.
    */
@@ -11098,7 +11072,7 @@ export class AgentApi {
     if (!this.host.cellPoint) return null;
     const n = typeof t === 'number' ? t >>> 0 : /^\s*0x[0-9a-f]{8}\s*$/i.test(t) ? parseInt(t.trim().slice(2), 16) >>> 0 : null;
     const mine = this.host.self()?.cell;
-    if (n === null || this.host.object(n) || this.places.has(n) || !mine) return null;
+    if (n === null || this.host.object(n) || !mine) return null;
     const c = n & 0xffff;
     if (!((c >= 0x100 && c <= 0xfffd) || (c >= 1 && c <= 0x40))) return null;
     if (((mine ^ n) & 0xffff0000) === 0) return n;
@@ -11140,8 +11114,9 @@ export class AgentApi {
   private cameThroughNote(g: number): string | null {
     const t = this.lastTrip, c = this.host.self()?.cell ?? 0;
     if (!t || !c || ((c & 0xffff0000) >>> 0) !== t.toLb) return null;
+    if (this.carried(g)) return null;
     const o = this.host.object(g);
-    if (!(o && classify(o, false) === 'portal') && this.places.get(g)?.kind !== 'portal' && g >>> 0 !== t.guid) return null;
+    if (!(o && classify(o, false) === 'portal') && g >>> 0 !== t.guid) return null;
     if (!this.samePortal(t.guid, g)) return null;
     const ago = Math.max(0, Math.round((this.host.now() - t.entered) / 1000));
     const s = this.self();
@@ -11149,6 +11124,9 @@ export class AgentApi {
     return `you came through ${t.name} ${ago < 120 ? `${ago} s` : `${Math.round(ago / 60)} min`} ago${t.why ? `, ${t.why}` : ''}; you're ${inside} (${s?.coords ? `at ${s.coords}, ` : ''}cell 0x${(c >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and ${t.name} is back where you were`;
   }
   static readonly PORTAL_STEP_M = 4;
+
+  /** `g` is the number of the portal your last trip went by, and nothing you carry. */
+  private lastTripPortal(g: number): boolean { return this.lastTrip?.guid === g >>> 0 && !this.carried(g); }
 
   /** "Portal to X #id (in cell …, N m SE of you) took you there before", or '' when no portal you took went to `lb`'s landblock. */
   private portalToNote(lb: number): string {
@@ -11205,19 +11183,16 @@ export class AgentApi {
   private reachableNamesake(g: number, query: TargetArg): number {
     this.namesakeChoice = '';
     if (typeof query !== 'string') return g;
-    const s = this.host.self(), o = this.host.object(g) ?? this.remembered(g);
+    // A thing you carry is that one: a namesake lying about is no nearer.
+    if (this.carried(g)) return g;
+    const s = this.host.self(), o = this.host.object(g);
     if (!s?.cell || !o?.cell || (s.cell & 0xffff) < 0x100) return g;
     const name = o.name.toLowerCase();
     const me = toGlobal(s.cell, s.x, s.y);
-    // The nearest few by the straight line (each a doorway-route search), the one asked for always among them. Remembered
-    // places of the name in this landblock count too: "walk_to Surface" took the remembered Surface #7029e033, 484 m off
-    // across a one-way drop no walk climbs, over Surface #7029e005 206 m away on Bulwark's side (Aerbax Laboratory
-    // 0x029E, 2026-10-18 13:28:01Z); both were out of view, so the in-view namesakes alone never weighed them.
+    // The nearest few by the straight line (each a doorway-route search), the one asked for always among them.
     const flat = (h: AgentHostObject): number => { if (!h.cell) return Infinity; const p = toGlobal(h.cell, h.x, h.y); return Math.hypot(p.x - me.x, p.y - me.y); };
     const inView = [...this.host.objects()].filter((x) => x.cell && !x.wielderId && !x.containerId && x.name.toLowerCase() === name && !this.released(x));
-    const kept = [...this.places].filter(([pg, p]) => p.name.toLowerCase() === name && ((p.cell ^ s.cell) & 0xffff0000) === 0 && !inView.some((x) => x.guid >>> 0 === pg >>> 0))
-      .map(([pg]) => this.remembered(pg)!).filter(Boolean);
-    const same = [...inView, ...kept].sort((a, b) => flat(a) - flat(b)).slice(0, AgentApi.NAMESAKES_MAX);
+    const same = [...inView].sort((a, b) => flat(a) - flat(b)).slice(0, AgentApi.NAMESAKES_MAX);
     if (!same.some((x) => x.guid === g)) same.push(o);
     if (same.length < 2) return g;
     const cost = (h: AgentHostObject): number => this.wayOnFootM(h);
@@ -11328,6 +11303,8 @@ export class AgentApi {
       const ms = this.monsterLastSeen(target);
       if (ms) return this.walkToMonsterLastSeen(ms, opts);
     }
+    // A thing you carry or wear is where you are: never walked to, whatever old position the client holds for it.
+    if (typeof target === 'number' && this.carried(target)) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(target >>> 0)}: you carry or wear it, so there is nothing to walk to` });
     let within = Math.max(opts.within ?? 2, 0.5);
     /** An object target's reach and portal stand-off taken into `within` as the client comes to know them (each look). */
     let refreshTargetReach = (): void => {};
@@ -11470,8 +11447,15 @@ export class AgentApi {
     } else {
       const g0 = this.need(target, 'world', 'object', false, true);
       if (typeof g0 !== 'number') return Promise.resolve(g0);
+      // The portal your last trip went by (or one on its spot) that is out of view (released or gone) or in another space:
+      // you are through it, as use says (after an outdoor trip the walk would head back to the far side). One in view in
+      // the space you stand in is walked to.
+      const o0 = this.host.object(g0), at = this.liveMe()?.s.cell;
+      const beyond = !o0?.cell || this.released(o0) || (!!at && !!this.otherSpace(at, o0.cell));
+      const came = beyond ? this.cameThroughNote(g0) : null;
+      if (came) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(g0)}: ${came}. No walk goes back to it from here; to go back out, use the way out on this side (ac_observe filter=portal)` });
       // An id nothing answers to (it died, left, or was never seen): say so now, not "target vanished" on the first tick.
-      if (!this.host.object(g0) && !this.remembered(g0)) return Promise.resolve({ ok: false, message: `no object #${g0.toString(16)} in view or remembered (it died, left, or was never seen here; ac_observe lists what is). A cell id (0xXXYYCCCC) works for a room or an outdoor cell of any landblock.` });
+      if (!this.host.object(g0)) return Promise.resolve({ ok: false, message: `no object #${g0.toString(16)} in view (it died, left, or was never seen here; ac_observe lists what is). A cell id (0xXXYYCCCC) works for a room or an outdoor cell of any landblock.` });
       // Of several of that name, the one a walk reaches (a dungeon's two Exits).
       const g = this.reachableNamesake(g0, target);
       namesakeNote = this.namesakeChoice;
@@ -11480,8 +11464,8 @@ export class AgentApi {
       // Measured from its edge, as ACE measures a Use: the middle of a lifestone or a statue is inside its
       // own collision, so no walk reaches it (a 6000-point search, then doors tried all round, 2026-10-09).
       // A portal walked to, not through: stop outside the clearance the walk keeps from portals.
-      // Both as the client knows the target NOW, and again on every look (refreshTargetReach): a target out of view when
-      // the walk sets off (a remembered place) has no reach yet, nor a portal whose Setup isn't loaded. Bulwark's walk_to
+      // Both as the client knows the target NOW, and again on every look (refreshTargetReach): a portal whose Setup
+      // isn't loaded when the walk sets off has no reach yet. Bulwark's walk_to
       // the Qalabar Oasis Settlement Portal #79521003 set off 429 m away and kept "within 2 m" of its middle while the
       // planner's disk round the portal itself (its 1.92 m reach + 0.8, measured once in view) covered 2.72 m: no way in
       // was ever found, for 3+ minutes of searches, 34 m short (Qalaba'r portal ring 0x9521, 2026-10-18 17:01:23Z).
@@ -11490,7 +11474,7 @@ export class AgentApi {
       refreshTargetReach = () => {
         const o = this.host.object(g);
         const r = this.host.objectReach?.(g) ?? 0;
-        const isPortal = (o ? classify(o, false) : this.places.get(g)?.kind) === 'portal';
+        const isPortal = !!o && classify(o, false) === 'portal';
         if (r <= reachKnown + 0.01 && (!isPortal || portalKnown)) return;
         // A walk INTO a portal (enterPortal) goes to `baseWithin` of its middle, inside its touch, and is taken through on the way:
         // not stopped at its reach's edge. It only seemed to go through while arrival was noticed a second late (the body ran on
@@ -11503,14 +11487,21 @@ export class AgentApi {
         within = Math.max(within, w);
       };
       refreshTargetReach();
-      // Out of view, a remembered place is walked to at its last-known position.
+      // What stands somewhere (STANDING_KINDS) and goes out of view under way is still walked to where this walk last saw
+      // it. One the server removed in view (a summoned gateway rotting) is gone, and the walk ends.
+      const atStart = this.host.object(g);
+      const stands = !!atStart && STANDING_KINDS.has(classify(atStart, this.host.isAttackable(g)));
+      let lastSeen: AgentHostObject | null = null;
       // A monster the client dropped on the way (out of your cells' sight 25 s): on to its last-seen place.
       // That chase is bounded as a walk to a lost monster's last spot is (lostChaseGiveUp), from when it was dropped, and
       // back in view it is a plain walk again.
       let droppedChase: (() => string | null) | null = null;
       goalLocal = () => {
-        const o = this.host.object(g) ?? this.remembered(g);
-        if (o) { droppedChase = null; return o; }
+        const o = this.host.object(g);
+        if (o) { droppedChase = null; if (stands && o.cell) lastSeen = o; return o; }
+        // Judged once a tick has ended without it (known), so a port that took it away is seen as a port first.
+        if (lastSeen && !lastSeen.lost && !this.known?.has(g) && this.lastScreen === 'world' && this.host.screen() === 'world') lastSeen = null;
+        if (lastSeen) return lastSeen;
         const at = this.droppedMonsterSpot(g);
         if (at && !droppedChase) droppedChase = this.lostChaseGiveUp(`${at.name} #${g.toString(16)}`, undefined, opts.stayWith);
         return at;
@@ -11532,9 +11523,6 @@ export class AgentApi {
       const ca = coords ? coordsAt() : null;
       if (ca === 'no-room') return Promise.resolve({ ok: false, message: `${label}: that point is in this dungeon's landblock, but no room of the dungeon is under it (rock between the corridors). Pick a point in a room or corridor (ac_map shows them).` });
       const why = me0 ? (coords ? (this.inDungeon(me0.s.cell) && !ca ? 'map coordinates are the landscape, and you are in a dungeon' : null) : tc ? this.otherSpace(me0.s.cell, tc) : null) : null;
-      // The portal you came through (or your routine's Follow took you through): you're on its far side, not lost.
-      const came = why && targetGuid ? this.cameThroughNote(targetGuid) : null;
-      if (came) return Promise.resolve({ ok: false, message: `${label}: ${came}. No walk goes back to it from here; to go back out, use the way out on this side (ac_observe filter=portal)` });
       if (why) {
         const where = tc && (tc & 0xffff) < 0x100 ? (() => { const o = goalLocal()!; const g = toGlobal(tc, o.x, o.y); return ` (it is at ${mapCoordinateText(mapCoordsOfCell(Math.floor(g.x / CELL_LENGTH), Math.floor(g.y / CELL_LENGTH)))})`; })() : '';
         return Promise.resolve({ ok: false, message: `${label}: ${why}${where}. No walk gets there from here: leave by the way out (a portal: ac_observe filter=portal; or /lifestone), then walk.` });
@@ -11552,12 +11540,12 @@ export class AgentApi {
     // to the portal's edge, so the arrival never comes within its reach, and the answer says so. Only use (or enterPortal)
     // goes through a portal.
     let portalGoal: { label: string; guid: number; dist: number } | null = null;
-    // The walk's own target is a portal (in view, or a remembered place of that kind): its neighbours in a portal ring are
+    // The walk's own target is a portal: its neighbours in a portal ring are
     // walked by at their touch, and the goal is not moved out of them (portalGoal is for a point that only sits by one).
     const targetIsPortal = (): boolean => {
       if (!targetGuid) return false;
       const o = this.host.object(targetGuid);
-      return (o ? classify(o, false) : this.places.get(targetGuid)?.kind) === 'portal';
+      return !!o && classify(o, false) === 'portal';
     };
     {
       if (!opts.enterPortal && !targetIsPortal()) {
@@ -11604,15 +11592,13 @@ export class AgentApi {
     // A player (a fellow) moves: the walk takes its last metres at a walk so it stops on them (APPROACH_WALK_M).
     const goalIsPlayer = ((o) => !!o && classify(o, false) === 'player')(targetGuid ? this.host.object(targetGuid) : null);
     // The walk's target is itself a portal (walk_to "Mountain Keep"): its name, for an answer after going through it.
-    // Asked when it is needed, not only at the start: a portal walked to by name from out of view (a remembered place 261 m
-    // off) was no object then, so going through it read "a portal … which this walk was not sent to … a fault to report"
-    // (Bulwark's walk_to "Town Network", Holtburg, 2026-10-17 11:07:31–11:08:15Z; the Dryreach portal #7000707a at 11:08:47).
+    // Kept once seen: the walk may go through it, and the answer then names it (Bulwark's walk_to "Town Network",
+    // Holtburg, 2026-10-17 11:07:31-11:08:15Z; the Dryreach portal #7000707a at 11:08:47).
     let targetPortalSeen: string | null = null;
     const targetPortalName = (): string | null => {
       if (targetPortalSeen || !targetGuid) return targetPortalSeen;
       const o = this.host.object(targetGuid);
       if (o && classify(o, false) === 'portal') targetPortalSeen = o.name;
-      else { const pl = this.places.get(targetGuid); if (pl?.kind === 'portal') targetPortalSeen = pl.name; }
       return targetPortalSeen;
     };
     targetPortalName();
@@ -15741,7 +15727,7 @@ export class AgentApi {
   private useReachOf(goal: AgentHostObject | null): UseReach | null {
     if (!goal) return null;
     let o: AgentHostObject | null = null;
-    // An object goal out of view (a remembered place) is judged by what was remembered of it.
+    // An object goal out of view is judged by what the walk last saw of it.
     if (goal.guid) o = this.host.object(goal.guid) ?? goal;
     else if (goal.cell) {
       const p = toGlobal(goal.cell, goal.x, goal.y), me = this.host.self()?.guid;
@@ -16138,7 +16124,6 @@ export class AgentApi {
     const lb = (nr.fromCell & 0xffff0000) >>> 0;
     const known = new Map<number, { name: string; cell: number }>();
     for (const o of this.host.objects()) if (o.cell && ((o.cell & 0xffff0000) >>> 0) === lb && classify(o, false) === 'portal') known.set(o.guid >>> 0, { name: o.name, cell: o.cell >>> 0 });
-    for (const [g, p] of this.places) if (p.kind === 'portal' && ((p.cell & 0xffff0000) >>> 0) === lb && !known.has(g >>> 0)) known.set(g >>> 0, { name: p.name, cell: p.cell >>> 0 });
     const mine = [...known].filter(([, p]) => cut.reach.has(p.cell));
     const theirs = [...known].filter(([, p]) => !cut.reach.has(p.cell));
     // You are in a part reached only by dropping in: from where a portal you know stands (the way you came in), a walk
@@ -17593,7 +17578,8 @@ export class AgentApi {
     // The server walks you to it in a straight line: round a wall (a corpse over a fence, beyond a building's corner)
     // the planner's way first, as ac_use does (Arwic, 2026-10-15). Likewise to another floor; once walked, a corpse
     // still a floor away is not used from here. Within its use range neither applies: the Use is sent from here.
-    const lying = this.host.object(guid);
+    // A carried pack is where you are: no walk to an old position of it.
+    const lying = this.carried(guid) ? null : this.host.object(guid);
     if (lying && this.host.openContainer()?.guid !== guid && !this.inUseRange(lying)) {
       const apart = this.floorApart(lying);
       if (opts.walked) {
@@ -17948,87 +17934,17 @@ export class AgentApi {
     return lines.length ? `; the server said: ${lines.slice(-3).join(' / ')}` : '';
   }
 
-  /** Wall-clock ms for remembered places (they outlive the page): the host's, else Date.now(). */
+  /** Wall-clock ms for what outlives the page (corpses, deaths, casts): the host's, else Date.now(). */
   private wallNow(): number { return this.host.wallClock?.() ?? Date.now(); }
 
-  private placesKey(s: AgentHostSelf | null): string | null {
-    return s ? `acAgent.places.${s.name}` : null;
-  }
-
-  /** Load the character's remembered places once (browser storage; empty when it is unavailable). */
-  private notePlaces(s: AgentHostSelf | null): { n: number } {
-    const key = this.placesKey(s);
-    if (key && this.placesLoadedFor !== key) {
-      this.placesLoadedFor = key;
-      try {
-        const raw = globalThis.localStorage?.getItem(key);
-        // Only well-formed entries (BUG.routine-partial-profile-crash sweep): rememberedPlaces and the walk / use checks read
-        // these every look, and an entry from storage is whatever an older page (or a hand edit) wrote.
-        const rows: unknown = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(rows)) for (const row of rows) {
-          if (!Array.isArray(row)) continue;
-          const [g, v] = row as [unknown, unknown];
-          if (typeof g === 'number' && isPlaceRecord(v) && !this.places.has(g)) this.places.set(g, v);
-        }
-      } catch { /* storage blocked: memory only */ }
-    }
-    return { n: 0 };
-  }
-
-  private savePlaces(s: AgentHostSelf | null): void {
-    const key = this.placesKey(s);
-    if (!key) return;
-    try { globalThis.localStorage?.setItem(key, JSON.stringify([...this.places.entries()].slice(-300))); } catch { /* storage blocked */ }
-  }
-
   /**
-   * How far off a remembered place is still listed when observe names no radius: about this region (five
-   * landblocks). Holtburg's vendors 25 km away read as places "here" while Arcanist stood in Nanto (2026-10-11);
-   * walk_to still finds any remembered place by name.
+   * Older builds saved a place list by object number for each character (NPCs, vendors, portals, lifestones). The server
+   * gives numbers out again, so it named the wrong thing: delete it from browser storage, once.
    */
-  static readonly REMEMBERED_REGION_M = 1000;
-
-  /**
-   * Remembered places not currently in view, nearest first, as AgentObjects (seenAgo set): within `radius` when
-   * given (observe's own), else within this region; only those the `filter` matches (name or kind, as nearby).
-   */
-  rememberedPlaces(opts: { radius?: number; filter?: string; max?: number } = {}): AgentObject[] {
-    const me = this.me();
-    if (!me) return [];
-    const max = opts.max ?? 8;
-    const radius = opts.radius ?? AgentApi.REMEMBERED_REGION_M;
-    const f = opts.filter?.toLowerCase();
-    const wall = this.wallNow();
-    const out: AgentObject[] = [];
-    const myLb = (me.s.cell & 0xffff0000) >>> 0;
-    const outside = (c: number): boolean => (c & 0xffff) < 0x100;
-    for (const [guid, p] of this.places) {
-      if (this.host.object(guid)) continue;
-      // Only places in the same space: our landblock, or the landscape when we're on it (a dungeon's
-      // cells sit at made-up landblock coordinates, so a distance from the surface means nothing).
-      // With the DAT's word on dungeons, a town building's interior and the landscape are one space too.
-      const separate = this.host.cellSealed ? this.otherSpace(me.s.cell, p.cell) !== null : (p.cell & 0xffff0000) >>> 0 !== myLb && !(outside(me.s.cell) && outside(p.cell));
-      if (separate) continue;
-      const g = toGlobal(p.cell, p.x, p.y);
-      if (Math.hypot(g.x - me.g.x, g.y - me.g.y) > radius) continue;
-      if (f && !p.name.toLowerCase().includes(f) && p.kind !== f) continue;
-      const b = bearing(me.g, g);
-      out.push({
-        guid, name: p.name, kind: p.kind,
-        dist: Math.round(Math.hypot(g.x - me.g.x, g.y - me.g.y) * 10) / 10,
-        bearing: Math.round(b), relBearing: Math.round(relDeg(b - me.heading)), dz: Math.round((p.z - me.s.z) * 10) / 10,
-        ...(p.at !== undefined ? { seenAgo: Math.max(0, Math.round((wall - p.at) / 1000)) } : {}),
-      });
-    }
-    // One entry per place: respawned NPCs come back with new ids at the same spot.
-    const seen = new Set<string>();
-    const unique = out.sort((a, b) => (a.seenAgo ?? Infinity) - (b.seenAgo ?? Infinity)).filter((o) => {
-      const key = `${o.name}@${Math.round(o.bearing / 10)}:${Math.round(o.dist / 3)}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    return unique.sort((a, b) => a.dist - b.dist).slice(0, max);
+  private dropSavedPlaces(s: AgentHostSelf | null): void {
+    if (!s || this.savedPlacesDropped === s.name) return;
+    this.savedPlacesDropped = s.name;
+    try { globalThis.localStorage?.removeItem(`acAgent.places.${s.name}`); } catch { /* storage blocked */ }
   }
 
   /** Movement keys the agent itself holds down (a player's own keys never pass through here: the sentinel leaves them be). */
@@ -18368,6 +18284,7 @@ export class AgentApi {
     this.routine.tick();
     marks?.routineEnd(this.routine.tickMs);
     const s = this.host.self();
+    this.dropSavedPlaces(s);
     if (s) {
       if (s.dead && !this.lastDead) this.push('death', this.recordDeath(s));
       this.lastDead = s.dead;
@@ -18385,7 +18302,6 @@ export class AgentApi {
     if (!this.idled) return;
     this.known = null;
     this.lostLastTick = new Set();
-    this.placesInView = new Map();
     this.creatureTrail.clear();
     this.lastTrailAt = -Infinity;
     this.aggroStall.clear();
@@ -18452,6 +18368,7 @@ export class AgentApi {
     // Whatever moved the body this look (the task, the routine, a held key), it never runs into a portal it wasn't sent to.
     this.enforcePortalSentinel(now, true);
     const s = this.host.self();
+    this.dropSavedPlaces(s);
     if (s && s.cell && now - this.lastTraceAt >= 500) {
       this.lastTraceAt = now;
       const g = toGlobal(s.cell, s.x, s.y);
@@ -18522,9 +18439,6 @@ export class AgentApi {
     // Object arrivals/departures, by diffing the client's object list (no hook into its single-slot callbacks).
     const seen = new Map<number, string>();
     const fresh: AgentHostObject[] = [];
-    const placesChanged = this.notePlaces(s);
-    const placesWere = this.placesInView;
-    this.placesInView = new Map();
     const lostNow = new Set<number>();
     for (const o of this.host.objects()) {
       seen.set(o.guid, o.name);
@@ -18534,22 +18448,6 @@ export class AgentApi {
         this.sawDying.set(o.guid >>> 0, { name: o.name, at: now });
         if (this.sawDying.size > 200) this.sawDying.delete(this.sawDying.keys().next().value!);
       }
-      if (s && o.cell && !o.wielderId && !o.containerId) {
-        const kind = classify(o, this.host.isAttackable(o.guid));
-        if (PLACE_KINDS.has(kind)) {
-          const prev = this.places.get(o.guid);
-          if (!prev || prev.cell !== o.cell || Math.abs(prev.x - o.x) + Math.abs(prev.y - o.y) > 1) {
-            placesChanged.n++;
-            // The same NPC under an older id (a respawn, or the ids a server hands out on every login): forget it.
-            const lb = (o.cell & 0xffff0000) >>> 0;
-            for (const [g, p] of this.places) {
-              if (g !== o.guid && p.name === o.name && (p.cell & 0xffff0000) >>> 0 === lb && Math.hypot(p.x - o.x, p.y - o.y) < 3) this.places.delete(g);
-            }
-          }
-          this.places.set(o.guid, { name: o.name, kind, cell: o.cell, x: o.x, y: o.y, z: o.z, at: this.wallNow(), ...AgentApi.useBody(o) });
-        }
-      }
-      if (this.places.has(o.guid)) this.placesInView.set(o.guid, !!o.lost);
     }
     if (this.known) {
       const carried = fresh.length ? this.host.carriedGuids() : new Set<number>();
@@ -18561,12 +18459,6 @@ export class AgentApi {
       }
       for (const [g, name] of this.known) {
         if (seen.has(g)) continue;
-        // A place going out of view: its last-seen time is saved now, so a reload tells its age right.
-        if (this.places.has(g)) {
-          placesChanged.n++;
-          // Gone while held in view (not released out of range, not mid-portal or logging out): the server removed it.
-          if (placesWere.get(g) === false && this.lastScreen === 'world' && this.host.screen() === 'world') this.places.delete(g);
-        }
         const released = this.lostLastTick.has(g >>> 0);
         const died = this.removalWasDeath(g, name, released);
         this.objectRemoved(g, name, released);
@@ -18574,7 +18466,6 @@ export class AgentApi {
         if (this.gone.size > 200) this.gone.delete(this.gone.keys().next().value!);
       }
     }
-    if (placesChanged.n) this.savePlaces(s);
     this.known = seen;
     this.lostLastTick = lostNow;
     for (const [g, p] of this.pendingLoss) {
@@ -18614,7 +18505,7 @@ export class AgentApi {
         // #7a8c3000 after Bulwark and went in, but the entry named no portal, so his own use of it 35 s later answered
         // "that is outside this dungeon … No walk gets there" from inside (2026-10-19 15:30:47–15:31:18Z).
         if (!this.portalStepped && this.portalUsing) {
-          const o = this.host.object(this.portalUsing.guid) ?? this.remembered(this.portalUsing.guid);
+          const o = this.host.object(this.portalUsing.guid);
           if (o?.cell) this.portalStepped = { guid: this.portalUsing.guid >>> 0, name: o.name, cell: o.cell >>> 0, x: o.x, y: o.y, z: o.z };
         }
         this.portalEnteredAt = this.host.now();

@@ -153,7 +153,7 @@ describe('Hollow Lair movement reports (fake host)', () => {
     });
     it('a cell with no floor, an id nothing answers to: said at once', async () => {
       expect(await api.walkTo(0xa9b40199)).toMatchObject({ ok: false, message: expect.stringMatching(/^walking to cell 0xA9B40199: no floor in that cell/) });
-      expect(await api.walkTo(0x8000fe1a)).toMatchObject({ ok: false, message: expect.stringMatching(/^no object #8000fe1a in view or remembered/) });
+      expect(await api.walkTo(0x8000fe1a)).toMatchObject({ ok: false, message: expect.stringMatching(/^no object #8000fe1a in view \(/) });
     });
   });
 
@@ -284,6 +284,8 @@ describe('Hollow Lair movement reports (fake host)', () => {
       const r = await settle(api, host, api.walkTo('Exit'), 60_000);
       expect(traces.some((l) => /Exit #7a9b4001 is out of reach on foot \(no doorway route\); taking #7a9b4002 of that name, a 60 m way/.test(l)), traces.join('\n')).toBe(true);
       expect(r, traces.join('\n')).toMatchObject({ ok: true });
+      // The answer says which of them it took.
+      expect(r!.message).toMatch(/of 2 named "Exit", took #7a9b4002 /);
       expect(host.me.y).toBeLessThan(-30);
     });
     it('an id is that object, reachable or not', async () => {

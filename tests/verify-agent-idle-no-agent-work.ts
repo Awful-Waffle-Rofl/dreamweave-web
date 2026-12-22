@@ -103,11 +103,13 @@ describe('AgentApi with no agent attached', () => {
     expect(api.eventsSince(mark).map((e) => e.type)).not.toContain('aggro');
   });
 
-  it('attached, the watchers write what they always did (the remembered places), so the idle test above means something', () => {
+  it('attached, the watchers write what they always did (the kinds seen), so the idle test above means something', () => {
     attached = true;
-    host.add({ guid: VENDOR, name: 'Shopkeeper Renald', itemType: 0x10, objectDescFlags: 0x200, x: 70, y: 20 });
+    monster(DRUDGE, 'Drudge Skulker', 80, 60);
     run(api, host, 500, { physics: false });
-    expect([...stored.keys()].some((k) => k.startsWith('acAgent.places.'))).toBe(true);
+    api.pushChat('Drudge Skulker hits you for 5 points of bludgeoning damage!', 0x15);
+    run(api, host, 200, { physics: false });
+    expect([...stored.keys()].some((k) => k.startsWith('acAgent.seenKinds.'))).toBe(true);
   });
 
   it('a routine the player starts runs the agent\'s work while it is loaded, and stops it when it stops', () => {
