@@ -207,6 +207,54 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
     expect(second.ok, second.message).toBe(true);
   });
 
+  it('a ladder cut short three times on a door leaves it out, until another key or pick is carried', async () => {
+    const w = lockedDoorway();
+    host.inv.push({ guid: 0x90000003, name: 'Lockpick', where: 'pack', itemType: ITEM_KEY, objectDescFlags: 0x20000 } as AgentItem);
+    host.skillList = () => [{ id: AgentApi.LOCKPICK_SKILL_ID, training: 'trained' }] as never;
+    host.useWithTarget = (src: number, target: number) => { host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`); api.pushChat('You have failed to pick the lock.'); return true; };
+    const visits = (): number => host.sent.filter((s) => s === `use ${DOOR.toString(16)}`).length;
+    // Each walk is ended by its caller as soon as a pick was sent, before the ladder ends.
+    const cut = async (): Promise<void> => {
+      host.me.x = 74; host.me.y = 40;
+      const before = host.sent.filter((s) => s.startsWith('usewith')).length;
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (host.sent.filter((s) => s.startsWith('usewith')).length > before ? 'the caller stopped the walk' : null) });
+      run(api, host, 90_000);
+      await p;
+    };
+    for (let i = 0; i < 6; i++) await cut();
+    expect(visits(), lines.join('\n')).toBe(3);
+    host.inv.push(key(0x90000001, 'Wrong Key'));
+    await cut();
+    expect(visits()).toBe(4);
+    await cut();
+    expect(visits()).toBe(4);
+  });
+
+  it('a door noted with nothing to try stays left out when what is picked up cannot be used (a pick, untrained)', async () => {
+    const w = lockedDoorway();
+    host.skillList = () => [{ id: AgentApi.LOCKPICK_SKILL_ID, training: 'untrained' }] as never;
+    api.pushChat('The door is locked!');
+    await w.walk();
+    host.inv.push({ guid: 0x90000003, name: 'Lockpick', where: 'pack', itemType: ITEM_KEY, objectDescFlags: 0x20000 } as AgentItem);
+    host.me.x = 74; host.me.y = 40;
+    await w.walk();
+    expect(w.tried()).toEqual([]);
+  });
+
+  it('forgetWalkerMemory empties every field on its list', () => {
+    const inside = api as unknown as Record<string, unknown>;
+    const collections = ['lockedDoors', 'doorKeys', 'doorSkipItems', 'doorTakesNoKey', 'doorUnfinished', 'doorsRefusedByHand', 'chaseBars', 'longStuck', 'aggroStall', 'monsterSeen', 'portalTrips', 'fellowPlaces', 'fellowPortalTaken'];
+    const arrays = ['leapsFailed', 'leapsMade', 'deadEnds'];
+    const single = ['lastNoRoute', 'lastLockedOnly', 'lineHint', 'lastTrip'];
+    for (const f of collections) { const c = inside[f] as Set<number> | Map<number, unknown>; if (c instanceof Set) c.add(1); else c.set(1, {}); }
+    for (const f of arrays) (inside[f] as unknown[]).push({});
+    for (const f of single) inside[f] = {};
+    api.forgetWalkerMemory();
+    for (const f of collections) expect((inside[f] as { size: number }).size, f).toBe(0);
+    for (const f of arrays) expect(inside[f], f).toEqual([]);
+    for (const f of single) expect(inside[f], f).toBeNull();
+  });
+
   it('forgetWalkerMemory: the next walk knows nothing of the door or the keys it refused', async () => {
     const w = lockedDoorway();
     host.inv.push(key(0x90000001, 'Wrong Key'));
