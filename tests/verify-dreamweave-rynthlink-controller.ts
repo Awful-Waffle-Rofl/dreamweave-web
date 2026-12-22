@@ -287,8 +287,7 @@ describe('nothing of Rynth\'s stays applied', () => {
     const r = rynthWorldRig();
     r.start();
     r.rynth.jump(0.5, 0, 6, 4);
-    r.frame();
-    r.frame();
+    r.run(300); // the body is seen at rest before Space goes down
     expect(r.held()).toContain('Space');
     expect(r.calls.some((c) => c[0] === 'jumpState')).toBe(true);
     r.setCharging(true);

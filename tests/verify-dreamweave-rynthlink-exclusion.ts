@@ -157,6 +157,7 @@ describe('Auto Fight and Patrol never run while Rynth is linked', () => {
 
   it('a Fight still gathering when the link opens never starts', async () => {
     const r = rynthWorldRig();
+    r.state.gatherHangs = true;
     r.runtime.bindWorld(r.world);
     r.login();
     r.open();

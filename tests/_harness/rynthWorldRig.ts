@@ -6,8 +6,8 @@
  *
  * The test sets the DreamWeave edition first: the message copy is off without it.
  */
-import { ClientConnection, GameMessageGroup, GameMessageOpcode, serializeDirectMessage, serializeGameAction, type GameActionType } from '@ac/network';
-import { BinaryWriter, CombatMode } from '@ac/shared';
+import { BinaryWriter, ClientConnection, GameMessageGroup, GameMessageOpcode, serializeDirectMessage, serializeGameAction, type GameActionType } from '@ac/network';
+import { CombatMode } from '@ac/shared';
 import { createHostAttack } from '../../packages/renderer/src/agent/hostAttack.js';
 import type { AgentHost } from '../../packages/renderer/src/agent/AgentApi.js';
 import { AttackRequestController, type AttackHeightName } from '../../packages/renderer/src/controllers/AttackRequest.js';
@@ -64,6 +64,8 @@ export function rynthWorldRig() {
   const state = {
     inWorld: false, teleporting: false, zone: 'outside' as 'unknown' | 'outside' | 'inside', dead: false, selected: 0,
     vendorOpen: false, hostBuilds: 0, poseX: 10,
+    /** A Fight's loadout gather never answers; otherwise it fails at once, which a Nav-only run passes over. */
+    gatherHangs: false,
   };
   const chat: ChatLine[] = [];
   const logs: string[] = [];
@@ -135,7 +137,7 @@ export function rynthWorldRig() {
   host.cancelAttack = () => { sendGameAction(0x01b7 as GameActionType, new Uint8Array(0)); };
   let charging = false;
   // The fake declares its jump members as getters, so they are defined over, not assigned.
-  const jumpState: AgentHost['jumpState'] = (now) => { calls.push(['jumpState', now]); return { charging, standing: false, power: 0, airborne: false, body: null, launch: null, touchdown: null, chargeEnd: null }; };
+  const jumpState: AgentHost['jumpState'] = (now) => { calls.push(['jumpState', now]); return { charging, standing: false, power: 0, airborne: false, body: { x: 0, y: 0, z: 0 }, launch: null, touchdown: null, chargeEnd: null }; };
   const cancelJumpCharge = (): void => { calls.push(['cancelJumpCharge']); charging = false; };
   Object.defineProperties(host, { jumpState: { value: jumpState }, cancelJumpCharge: { value: cancelJumpCharge } });
   const agentHost: AgentHost = host;
@@ -151,7 +153,7 @@ export function rynthWorldRig() {
   const autoPlay = new AutoPlayController({
     startRuntime: () => {},
     routine: () => routine as unknown as ReturnType<AutoPlayDeps['routine']>,
-    loadout: () => new Promise<never>(() => {}),
+    loadout: () => (state.gatherHangs ? new Promise<never>(() => {}) : Promise.reject(new Error('no loadout'))),
     threadState: () => state.zone,
     engage: () => true,
     engageRangeM: () => 8,
