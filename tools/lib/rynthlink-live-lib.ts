@@ -189,7 +189,7 @@ export interface SignalHost {
  */
 export function takeSignals(host: SignalHost, finish: () => Promise<unknown>): void {
   let taken = false;
-  for (const signal of ['SIGINT', 'SIGTERM']) {
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     host.removeAllListeners(signal);
     host.on(signal, () => {
       if (taken) return;
