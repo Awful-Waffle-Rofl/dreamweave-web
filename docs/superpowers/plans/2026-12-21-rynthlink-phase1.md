@@ -140,8 +140,15 @@ export class LinkSession {
 - The session reads the account from every CharacterList with `accountOf`, before that message is kept or sent.
   `session.ts` exports `accountFromCharacterList` for it. Names compare case-insensitively. Another account than the
   open link's closes it with `account-changed` first. Null keeps the current account and is logged once.
+- From `sessionEnded()` to the next CharacterList the account is unknown: nothing is sent on an open link (messages are
+  held, within the accept caps; client frames return false) and `open()` waits instead of sending HELLO. That list then
+  releases what is held, or closes the link. Before the first `sessionEnded()` none of this applies.
+- If that first list is unreadable, the account is forgotten and a link that sent HELLO closes with `account-changed`.
+  A waiting link keeps waiting.
+- The latest ServerName (`0xF7E1`) is remembered until `sessionEnded()` and sent after the list on `open()` when the
+  kept messages hold none.
 - From `open()` to HELLO_ACK, at most 4 MiB, 8,000 messages and 15 s from `open()`; past one: `overflow` or `timeout`.
-- On HELLO_ACK: `onState('linked')`, then the latest SERVER_TIME, then the held messages in order, then live traffic.
+- On HELLO_ACK: `onState('linked')`, then the latest SERVER_TIME plus the seconds since it arrived, then the held messages in order, then live traffic.
 - `protocol` other than 1: `protocol`. A HELLO_ACK that is not the documented JSON: `bad-ack`.
 - `send` returning false, or `bufferedBytes` over 8 MiB: `backpressure`. The transport's own `onClose`: `remote`.
 - A close changes nothing that is kept: a link lost at character select gets the list again, one lost in the world is

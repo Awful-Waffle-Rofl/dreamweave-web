@@ -11,6 +11,8 @@ const TOKEN = 'REDACTED';
 const KIB = 1024;
 const MIB = 1024 * 1024;
 const CHARLIST = 0xf658;
+const SERVER_NAME = 0xf7e1;
+const DDD = 0xf7e5;
 
 /** A server message: opcode first, padded to `size`. */
 function msg(opcode: number, size = 4): Uint8Array {
@@ -567,6 +569,7 @@ describe('account and session changes', () => {
     r.s.enteredWorld();
     r.s.sessionEnded();
     r.open();
+    r.login();
     r.host.ack();
     expect(r.s.state).toBe('linked');
   });
@@ -582,8 +585,12 @@ describe('account and session changes', () => {
     expect(r.s.state).toBe('handshake');
     r.s.serverMessage(msg(3));
     r.host.ack();
-    expect(r.host.types()).toEqual([0x01, 0x02]);
-    expect(r.host.opcodes()).toEqual([3]);
+    expect(r.s.state).toBe('linked');
+    // The account of the new game connection is not known yet.
+    expect(r.host.types()).toEqual([0x01]);
+    r.login();
+    expect(r.host.types()).toEqual([0x01, 0x02, 0x02]);
+    expect(r.host.opcodes()).toEqual([3, CHARLIST]);
   });
 
   it('never logs the token', () => {
@@ -592,5 +599,222 @@ describe('account and session changes', () => {
     r.s.close();
     expect(r.logs.length).toBeGreaterThan(0);
     expect(r.logs.join('\n')).not.toContain(TOKEN);
+  });
+});
+
+describe('between a session end and the next character list', () => {
+  const pose = { cell: 1, x: 0, y: 0, z: 0, qw: 1, qx: 0, qy: 0, qz: 0, onGround: true };
+
+  it('nothing is sent on a linked link, and the same account then gets the messages in order', () => {
+    const r = rig();
+    r.link();
+    r.s.sessionEnded();
+    const before = r.host.received.length;
+    r.s.serverMessage(msg(DDD));
+    r.s.serverTime(50);
+    expect([
+      r.s.command('/ra x'), r.s.pose(pose), r.s.selection(1), r.s.ownAction(0x36, new Uint8Array(0)), r.s.actionResult(1, { status: 0, code: 0 }),
+    ]).toEqual([false, false, false, false, false]);
+    expect(r.host.received.length).toBe(before);
+    r.advance(2000);
+    r.login();
+    const after = r.host.received.slice(before);
+    expect(after.map((f) => f.type)).toEqual([0x04, 0x02, 0x02]);
+    expect(after[0].time).toBe(52);
+    expect(r.host.opcodes()).toEqual([CHARLIST, DDD, CHARLIST]);
+    expect(r.s.command('/ra x')).toBe(true);
+  });
+
+  it('another account gets the link closed before anything of it is sent, a refused sign-in included', () => {
+    const r = rig();
+    r.link();
+    r.s.sessionEnded();
+    const before = r.host.received.length;
+    r.s.serverMessage(msg(0xf659));
+    r.s.sessionEnded();
+    r.s.serverMessage(msg(DDD));
+    r.login('beta');
+    expect(r.last()).toEqual(['idle', 'account-changed']);
+    expect(r.host.received.length).toBe(before);
+  });
+
+  it('open() waits for the list before HELLO', () => {
+    const r = rig();
+    r.login();
+    r.s.sessionEnded();
+    r.s.serverMessage(msg(DDD));
+    r.open();
+    expect(r.s.state).toBe('waiting');
+    expect(r.host.received).toEqual([]);
+    r.login('beta');
+    expect(r.s.state).toBe('handshake');
+    expect(r.host.received[0].json).toMatchObject({ account: 'beta' });
+  });
+});
+
+describe('an unreadable character list', () => {
+  it('first after a session end: the account is forgotten and the link closes', () => {
+    const r = rig();
+    r.link();
+    r.s.sessionEnded();
+    const before = r.host.received.length;
+    r.s.serverMessage(msg(CHARLIST));
+    expect(r.last()).toEqual(['idle', 'account-changed']);
+    expect(r.host.received.length).toBe(before);
+    const h = new FakeRynth();
+    r.open(h);
+    expect(r.s.state).toBe('waiting');
+    expect(h.received).toEqual([]);
+    r.login('beta');
+    expect(h.received[0].json).toMatchObject({ account: 'beta' });
+  });
+
+  it('first after a session end with a link still waiting: it keeps waiting', () => {
+    const r = rig();
+    r.login();
+    r.s.sessionEnded();
+    r.open();
+    r.s.serverMessage(msg(CHARLIST));
+    expect(r.s.state).toBe('waiting');
+    expect(r.host.received).toEqual([]);
+  });
+});
+
+describe('the server name', () => {
+  function linked(r: ReturnType<typeof rig>) { r.open(); r.host.ack(); return r.host.opcodes(); }
+
+  it('follows a repeat character list that came without it', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(SERVER_NAME));
+    r.login();
+    r.s.serverMessage(msg(2));
+    expect(linked(r)).toEqual([CHARLIST, SERVER_NAME, 2]);
+  });
+
+  it('is not sent twice', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(2));
+    r.s.serverMessage(msg(SERVER_NAME));
+    expect(linked(r)).toEqual([CHARLIST, 2, SERVER_NAME]);
+  });
+
+  it('is forgotten with the game connection', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(SERVER_NAME));
+    r.s.sessionEnded();
+    r.login();
+    expect(linked(r)).toEqual([CHARLIST]);
+  });
+});
+
+describe('what a transport and onState can do re-entrantly', () => {
+  it('HELLO_ACK delivered inside the HELLO send leaves the link linked', () => {
+    const r = rig();
+    r.login();
+    r.host.onSent = (type) => { if (type === 0x01) r.host.ack(); };
+    r.open();
+    expect(r.s.state).toBe('linked');
+    expect(r.last()).toEqual(['linked', null]);
+    expect(r.host.opcodes()).toEqual([CHARLIST]);
+  });
+
+  it('a close delivered inside the HELLO send leaves it idle', () => {
+    const r = rig();
+    r.login();
+    r.host.onSent = (type) => { if (type === 0x01) r.host.close(); };
+    r.open();
+    expect(r.s.state).toBe('idle');
+    expect(r.last()).toEqual(['idle', 'remote']);
+  });
+
+  it('a refused send whose close opened a new link leaves the new one open', () => {
+    const r = rig();
+    r.link();
+    const h = new FakeRynth();
+    r.hooks.onState = (_st, why) => { if (why === 'remote') r.open(h); };
+    r.host.onRefused = () => r.host.close();
+    r.host.failSends = true;
+    expect(r.s.command('/ra x')).toBe(false);
+    expect(h.closed).toBe(false);
+    expect(r.s.state).toBe('handshake');
+  });
+
+  it('open() re-entered from onState wins, and the other transport is closed', () => {
+    const r = rig();
+    r.link();
+    const outer = new FakeRynth();
+    const inner = new FakeRynth();
+    r.hooks.onState = (_st, why) => { if (why === 'local') { r.hooks.onState = null; r.open(inner); } };
+    r.open(outer);
+    expect(outer.closed).toBe(true);
+    expect(outer.received).toEqual([]);
+    expect(inner.closed).toBe(false);
+    inner.ack();
+    expect(r.s.state).toBe('linked');
+  });
+
+  it('open() over a linked link closes the old transport', () => {
+    const r = rig();
+    r.link();
+    const h = new FakeRynth();
+    r.open(h);
+    expect(r.host.closed).toBe(true);
+    expect(r.states).toContainEqual(['idle', 'local']);
+    expect(h.types()).toEqual([0x01]);
+  });
+
+  it('open() from onState linked: the new transport gets only HELLO', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1));
+    r.s.serverTime(5);
+    r.open();
+    const h = new FakeRynth();
+    r.hooks.onState = (st) => { if (st === 'linked') { r.hooks.onState = null; r.open(h); } };
+    r.host.ack();
+    expect(h.types()).toEqual([0x01]);
+  });
+
+  it('a link opened during the flush gets none of the rest before its own HELLO_ACK', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1));
+    r.s.serverMessage(msg(2));
+    r.open();
+    const h = new FakeRynth();
+    r.hooks.onState = (_st, why) => { if (why === 'remote') r.open(h); };
+    r.host.onSent = (type) => { if (type === 0x02) r.host.close(); };
+    r.host.ack();
+    expect(h.types()).toEqual([0x01]);
+    h.ack();
+    expect(h.opcodes()).toEqual([CHARLIST, 1, 2]);
+  });
+
+  it('a message arriving during the flush, with the hold at its cap, is not an overflow', () => {
+    const r = rig();
+    r.login();
+    r.open();
+    for (let i = 1; i <= 3; i++) r.s.serverMessage(msg(i, MIB));
+    r.s.serverMessage(msg(4, MIB - LIST));
+    r.hooks.onState = (st) => { if (st === 'linked') r.s.serverMessage(msg(5)); };
+    r.host.ack();
+    expect(r.s.state).toBe('linked');
+    expect(r.host.opcodes()).toEqual([CHARLIST, 1, 2, 3, 4, 5]);
+  });
+});
+
+describe('server time held for the ACK', () => {
+  it('is aged by the time it waited, in seconds', () => {
+    const r = rig();
+    r.login();
+    r.s.serverTime(100);
+    r.advance(5000);
+    r.open();
+    r.advance(2500);
+    r.host.ack();
+    expect(r.host.received[1].time).toBe(107.5);
   });
 });
