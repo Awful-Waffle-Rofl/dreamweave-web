@@ -141,7 +141,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
   const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'grade', 'aniso', 'foliage', 'sky', 'clouds', 'skydetail', 'haze', 'horizon', 'water', 'waterdetail', 'grass', 'sunGlare', 'godRays', 'vividGrade', 'softGlow', 'multiPassAlpha'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
-    expect(GFX_FEATURES.length).toBe(24); // the distance rule added installFogOrigin; multiPassAlpha added installMultiPassAlpha; softGlow added installSoftGlow; main added installGrass (W3 grass PoC); W4 added installGodRays, W2 added installSunGlare, V4 added installDetailFade, V5 installFoliage, E14 installHazeColour, V3 installContactShadows, V1 installMipChain, E5 installGrade, E11 installWater
+    expect(GFX_FEATURES.length).toBe(25); // hover highlight added installHoverHighlight (outside GfxEffects); the distance rule added installFogOrigin; multiPassAlpha added installMultiPassAlpha; softGlow added installSoftGlow; main added installGrass (W3 grass PoC); W4 added installGodRays, W2 added installSunGlare, V4 added installDetailFade, V5 installFoliage, E14 installHazeColour, V3 installContactShadows, V1 installMipChain, E5 installGrade, E11 installWater
     const bad: string[] = [];
     let rows = 0;
     const seen = new Set<unknown>();

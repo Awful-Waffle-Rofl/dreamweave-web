@@ -23,6 +23,7 @@ import { gradeRecord } from '@ac/world-geom/records/grade.js';
 import { godRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { UI_EFFECTS_FIRE } from '../packages/renderer/src/dreamweave/gfx/lights/elementLight.ts';
 import { WeaponGlowAdopter } from '../packages/renderer/src/dreamweave/acgl2/weaponGlow.ts';
+import type { HoverHighlightAdopter } from '../packages/renderer/src/dreamweave/acgl2/hoverHighlightAdopter.ts';
 import { skyFog } from '@ac/world-geom/records/skyLight.js';
 import { NavWaypointOverlay } from '../packages/renderer/src/dreamweave/nav/NavWaypointOverlay.ts';
 import { pinWorld } from '../packages/renderer/src/dreamweave/pins/pinPlacement.ts';
@@ -383,7 +384,7 @@ function fakeAcgl2(opts: { health?: Acgl2Health; linkFail?: string | null; throw
 
 const FAKE_DATS = { cell: { getFileData: () => null }, portal: { getFileData: () => null, hasFile: () => false }, region: {} } as unknown as Acgl2Dats;
 
-function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter } = {}) {
+function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayFrame) => void; search?: string; acgl2?: ReturnType<typeof fakeAcgl2>; outdoors?: boolean; hub?: Acgl2FeedHub; loadFails?: boolean; dats?: Acgl2Dats | null; skyPresent?: boolean; worldParticles?: WorldParticleAdopter; horizon?: HorizonAdopter; markers?: MarkerAdopter; skyGradient?: SkyGradientAdopter; skyPresentFn?: () => boolean; skyClouds?: SkyCloudAdopter; skyDetail?: SkyDetailAdopter; skyVeil?: SkyVeilAdopter; objects?: NonNullable<Parameters<typeof installAcgl2>[0]['objects']>; weaponGlow?: WeaponGlowAdopter; hoverHighlight?: HoverHighlightAdopter } = {}) {
   const scene = new TestNode();
   const camera = new TestCamera();
   const sky = new TestNode(); scene.add(sky);
@@ -426,6 +427,7 @@ function rig(opts: { notices?: Array<string | null>; overlay?: (f: Acgl2OverlayF
     overlay: opts.overlay,
     objects: opts.objects,
     weaponGlow: opts.weaponGlow,
+    hoverHighlight: opts.hoverHighlight,
     load: () => { loads.n++; return opts.loadFails ? Promise.reject(new Error('chunk 404')) : Promise.resolve((init) => { loads.inits.push(init as typeof loads.inits[number]); return a; }); },
     log: (m) => { logs.push(m); },
     now: (() => { let t = 0; return () => (t += 0.5); })(),
@@ -1552,5 +1554,40 @@ describe('E7: the weapon glow adopter is called by the install hook (feed -> ado
     expect(g.calls[4]).toEqual([7, FIRE_DEF]);
     g.r.inst.setEnabled(false);
     expect(g.calls[5]).toEqual([7, null]);
+  });
+});
+
+describe('the hover highlight adopter is called by the install hook (feed update -> adopter -> release)', () => {
+  function hoverRig(over: { frameThrows?: boolean; noFeed?: boolean } = {}) {
+    const log: string[] = [];
+    const feed = { attach() {}, detach() {}, release() { log.push('feed.release'); }, update() { log.push('feed.update'); }, forEachHeldCopy() {}, handleOf: () => -1, counts: {} } as unknown as NonNullable<Parameters<typeof installAcgl2>[0]['objects']>['feed'];
+    const adopter = { frame() { log.push('hover.frame'); if (over.frameThrows) throw new Error('boom'); }, release() { log.push('hover.release'); } } as unknown as HoverHighlightAdopter;
+    const a = fakeAcgl2();
+    (a as unknown as { serverObjects: unknown }).serverObjects = { litObjects: 0, setGlow: () => true }; // the layer the feed attaches to (as the weapon glow rig gives it)
+    const r = rig({ acgl2: a, objects: over.noFeed ? undefined : { feed }, hoverHighlight: adopter });
+    return { r, log };
+  }
+  it('frame runs after the feed update in a drawn frame', async () => {
+    const h = hoverRig();
+    expect(await h.r.enable()).toBe(true);
+    h.log.length = 0;
+    h.r.frame();
+    expect(h.log.indexOf('feed.update')).toBeGreaterThan(-1);
+    expect(h.log.indexOf('hover.frame')).toBeGreaterThan(h.log.indexOf('feed.update'));
+  });
+  it('release is called when there is no object feed', async () => {
+    const h = hoverRig({ noFeed: true });
+    expect(await h.r.enable()).toBe(true);
+    h.log.length = 0;
+    h.r.frame();
+    expect(h.log).toContain('hover.release');
+    expect(h.log).not.toContain('hover.frame');
+  });
+  it('release is called when frame throws, and the frame is not failed', async () => {
+    const h = hoverRig({ frameThrows: true });
+    expect(await h.r.enable()).toBe(true);
+    h.log.length = 0;
+    h.r.frame();
+    expect(h.log.filter((x) => x.startsWith('hover.'))).toEqual(['hover.frame', 'hover.release']);
   });
 });

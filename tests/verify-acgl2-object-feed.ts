@@ -733,6 +733,37 @@ describe('E7: the weapon glow reads the real feed (forEachHeldCopy, handleOf)', 
     expect(none).toEqual([]);
   });
 
+  /** A creature with one wielded item, both with their own guids and setup ids. */
+  function holderOf(holderGuid: number, itemGuid: number) {
+    const holder = plain(holderGuid, holderGuid & 0xffff | 0x02000000, ItemType.Creature, 50);
+    const item = plain(itemGuid, itemGuid & 0xffff | 0x02000000, ItemType.MeleeWeapon, 0); (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = holder.guid;
+    (item as { physics: unknown }).physics = { scale: 1 };
+    const copy = new TestNode(); copy.name = 'wielded_3'; copy.userData.wieldedGuid = item.guid;
+    hangCopy(holder.mesh.getObjectByName('part_1')!, copy);
+    return { holder, item };
+  }
+  const heldOf = (r: Rig, holder: number): Array<[number, number]> => { const out: Array<[number, number]> = []; r.feed.forEachHeldCopyOf(holder, (h, g) => { out.push([h, g]); }); return out; };
+
+  it('forEachHeldCopyOf (the hover highlight\'s withHeld) visits only the named holder\'s attached copies; a refused copy (handle -1) and an unknown guid visit nothing', () => {
+    const a = holderOf(0x80000110, 0x80000111), b = holderOf(0x80000120, 0x80000121);
+    const r = rig([a.holder, a.item, b.holder, b.item]);
+    r.run(3);
+    expect(r.layer.attached.size).toBe(2); // control: both copies are in the layer
+    const handleOfItem = (g: number): number => { let found = -1; r.feed.forEachHeldCopy((h, ig) => { if (ig === g) found = h; }); return found; };
+    const ha = handleOfItem(a.item.guid), hb = handleOfItem(b.item.guid);
+    expect(ha).toBeGreaterThan(-1); expect(hb).toBeGreaterThan(-1); expect(ha).not.toBe(hb);
+    expect(heldOf(r, a.holder.guid)).toEqual([[ha, a.item.guid]]);
+    expect(heldOf(r, b.holder.guid)).toEqual([[hb, b.item.guid]]);
+    expect(heldOf(r, 0x80000999)).toEqual([]);
+    // refused: the holder record keeps the entry with no handle
+    const c = holderOf(0x80000130, 0x80000131);
+    const q = rig([c.holder, c.item]);
+    q.layer.refuseAttachSetups.add(c.item.setupId);
+    q.run(3);
+    expect(q.layer.attached.size).toBe(0);
+    expect(heldOf(q, c.holder.guid)).toEqual([]);
+  });
+
   it('a fire sword in a creature\'s hand reaches setGlow on the copy\'s own handle with the Fire definition; the held copy of a plain sword does not; the next scan after the copy is taken off clears it', () => {
     const { holder, item } = holderWithSword();
     const r = rig([holder, item]);
@@ -1918,6 +1949,21 @@ describe('the local player (A4.7b)', () => {
     const ad = new WeaponGlowAdopter({ ownItemUiEffects: (g) => (g === item.guid ? UI_EFFECTS_FIRE : undefined), objectOf: () => undefined, liveProjectiles: () => [] }, record);
     ad.frame({ setGlow: (h, def) => { calls.push([h, def ? Array.from(def) : null]); return true; } }, r.feed, 100);
     expect(calls).toEqual([[itemH, [0, 0.6, 0, 1.0, 0.55, 0.22, 1.8, 8]]]);
+  });
+
+  it('forEachHeldCopyOf with the local player\'s guid takes the selfRec branch and visits the copies in the player\'s hand', () => {
+    const item = plain(0x80000011, 0x02000011, ItemType.MeleeWeapon, 0) as Fed;
+    (item as { mesh: unknown }).mesh = null; (item as { wielderId: number }).wielderId = GUID;
+    const { r, w } = selfRig({ objs: [item] });
+    addCopy(w, item.guid);
+    r.run(3);
+    const itemH = [...r.layer.attached.keys()][0]!;
+    const seen: Array<[number, number]> = [];
+    r.feed.forEachHeldCopyOf(GUID, (h, g) => { seen.push([h, g]); });
+    expect(seen).toEqual([[itemH, item.guid]]);
+    const other: Array<[number, number]> = [];
+    r.feed.forEachHeldCopyOf(GUID + 1, (h, g) => { other.push([h, g]); });
+    expect(other).toEqual([]);
   });
 
   it('C1b-3e-3 / #680: the session-end teardown (OwnObject.end, the code main.ts runs) takes the own player out of acgl2 with its torch: the feed unfiles it with leaveWorld, so its lights leave the pool', () => {

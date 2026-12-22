@@ -13,6 +13,7 @@ import type { WorldParticleAdopter, WorldParticleManager } from './worldParticle
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
 import type { WeaponGlowAdopter, WeaponGlowTarget } from './weaponGlow.js';
+import type { HoverHighlightAdopter } from './hoverHighlightAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -132,6 +133,8 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
   setListFix?(on: boolean): void;
+  /** The hover highlight (optional: an older core lacks it): mark the objects at `handles[0..n)` (n <= 4; 0 clears). style 0 off, 1 tint (the core treats every nonzero style as tint; the host sends only 0 and 1). */
+  setHighlight?(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
   /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
@@ -249,6 +252,8 @@ export interface Acgl2InstallDeps {
   markers?: MarkerAdopter;
   /** The elemental weapon lights (E7; optional): the wielded items and missiles in flight whose UiEffects name an element carry a light acgl2 casts on the ground and into the cells, while the `lights` effect is on. See weaponGlow.ts. */
   weaponGlow?: WeaponGlowAdopter;
+  /** The hover highlight (optional): the object under the pointer, marked in acgl2 (hoverHighlightAdopter.ts). Needs the object feed. */
+  hoverHighlight?: HoverHighlightAdopter;
   /** The sky gradient sphere (M6; optional): drawn by acgl2 under the retail sky objects while it draws those. See skyGradientAdopter.ts. */
   skyGradient?: SkyGradientAdopter;
   /** The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects. See skyCloudAdopter.ts. */
@@ -488,6 +493,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.horizon?.release();
     deps.markers?.release();
     deps.weaponGlow?.release();
+    deps.hoverHighlight?.release();
     deps.skyGradient?.release();
     deps.skyClouds?.release();
     deps.skyDetail?.release();
@@ -681,7 +687,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           try { deps.weaponGlow.release(); } catch { /* the adopter forgets its books regardless */ }
         }
       }
-    } else deps.weaponGlow?.release(); // no object feed this frame: no held copy to light, and the ones it lit are gone
+      // The hover highlight rides the same posed objects; the adopter calls acgl2 only when the handles or the look changed.
+      if (deps.hoverHighlight) {
+        try { deps.hoverHighlight.frame(a, deps.objects.feed); } catch (err) {
+          log('[acgl2] hover highlight threw', err);
+          try { deps.hoverHighlight.release(); } catch { /* the adopter forgets its books regardless */ }
+        }
+      }
+    } else { deps.weaponGlow?.release(); deps.hoverHighlight?.release(); } // no object feed this frame: no held copy to light, and the ones it lit are gone
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
     if (held && (a.updateStaticsFrom || a.updateStatics)) {
