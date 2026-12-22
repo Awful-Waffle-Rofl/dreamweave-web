@@ -57,6 +57,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
+import { distanceAnchor } from '@ac/world-geom/distanceAnchor.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -23379,6 +23380,7 @@ async function main() {
       checkPlayerDeath();
 
       framePhases.mark(PHASE.fx);
+      distanceAnchor.update(playerWorldX, playerWorldZ); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
       // Terrain streaming (based on player position, not camera) — always stream terrain
       // even when in surface buildings so outdoor terrain is visible through doors/windows
       const tdx = playerWorldX - lastTerrainX;

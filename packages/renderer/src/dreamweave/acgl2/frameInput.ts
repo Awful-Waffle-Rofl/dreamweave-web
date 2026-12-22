@@ -1,5 +1,6 @@
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { GrassInput } from '@ac/acgl2/grass/contract.js';
+import { distanceAnchor, type DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
@@ -22,6 +23,8 @@ export const SCROLL_CLOCK_PERIOD_S = 10000;
 
 /** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
+  /** The distance anchor (`distanceAnchor.ts`, written by the host once per frame from the character). Absent: the shared one. */
+  anchor?: DistanceAnchorView;
   /** The world camera record (`records/camera`, written by SceneManager.publishCameraPose and applyGameFov). */
   camera: CameraRecord;
   /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
@@ -133,6 +136,9 @@ export class FrameInputBuilder {
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
   private readonly cam: CellCamera;
+  private readonly anchorSrc: DistanceAnchorView;
+  private readonly anchorPos = new Float64Array(3);
+  private readonly anchorBlock = new Int32Array(2);
   private readonly out: FrameInput;
   private frameNo = 0;
 
@@ -152,6 +158,7 @@ export class FrameInputBuilder {
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
+    this.anchorSrc = src.anchor ?? distanceAnchor;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -185,6 +192,12 @@ export class FrameInputBuilder {
       env.fog = { color: this.fogColor, near: fog.near, far: fog.far };
     } else env.fog = null;
 
+    const an = this.anchorSrc;
+    if (an.placed) {
+      this.anchorPos[0] = an.pos[0]; this.anchorPos[1] = an.pos[1]; this.anchorPos[2] = an.pos[2];
+      this.anchorBlock[0] = an.block[0]; this.anchorBlock[1] = an.block[1];
+      this.out.anchorPos = this.anchorPos; this.out.anchorBlock = this.anchorBlock;
+    } else { this.out.anchorPos = undefined; this.out.anchorBlock = undefined; }
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.objectDistance2dSq = this.src.objectDistance2dSq ? this.src.objectDistance2dSq() : undefined;
