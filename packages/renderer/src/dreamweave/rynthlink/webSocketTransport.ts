@@ -6,6 +6,7 @@
  * Only 127.0.0.1 is ever dialled: the page hands Rynth the player's whole server stream.
  */
 import { MAX_FRAME_BYTES } from './contracts.js';
+import { pagePermission } from './permission.js';
 import type { LinkTransport } from './transport.js';
 
 export const RYNTH_BRIDGE_URL = 'ws://127.0.0.1:9191';
@@ -207,6 +208,8 @@ export function openWebSocketTransport(o: {
   url?: string;
   make?: (url: string) => WebSocketLike;
   timeoutMs?: number;
+  /** While true at the time limit, the attempt is left open for another one. By default: the browser is asking. */
+  holdOpen?: () => boolean;
   schedule?: (fn: () => void, ms: number) => () => void;
   log?: (line: string) => void;
   /** Gives up an attempt that is still opening; an open transport is the caller's to close. */
@@ -216,6 +219,7 @@ export function openWebSocketTransport(o: {
     url = RYNTH_BRIDGE_URL,
     make = (u: string) => new WebSocket(u) as unknown as WebSocketLike,
     timeoutMs = OPEN_TIMEOUT_MS,
+    holdOpen = () => pagePermission().state === 'prompt',
     schedule = afterDelay,
     log = (line: string) => console.warn(line),
     signal,
@@ -265,7 +269,14 @@ export function openWebSocketTransport(o: {
     socket.onmessage = (e) => transport.receive(e.data);
     socket.onclose = () => lost('closed');
     socket.onerror = () => lost('socket error');
-    cancel = schedule(() => abandon(named('timeout', 'rynthlink: the connection timed out')), timeoutMs);
+    const limit = (): void => {
+      cancel = schedule(() => {
+        // The browser's question is still up: the answer is the player's, and this socket waits for it.
+        if (holdOpen()) limit();
+        else abandon(named('timeout', 'rynthlink: the connection timed out'));
+      }, timeoutMs);
+    };
+    limit();
     signal?.addEventListener('abort', giveUp);
   });
 }

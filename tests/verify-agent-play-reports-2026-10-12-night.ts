@@ -395,7 +395,7 @@ describe('agent play reports 2026-10-12 (night)', () => {
   describe('6. a shopkeeper behind his counter: the walk goes to the counter and says so', () => {
     it('arrives at the spot the route ends on (across), not stuck at the counter for 45 s', async () => {
       host.wall = (_x, y) => y > 39.5; // the counter
-      host.add({ guid: 0x7a9b4141, name: 'Shopkeeper Renald the Elder', itemType: 0x10, objectDescFlags: 0x200, cell: 0xa9b40141, x: 80, y: 41, z: 94 });
+      host.add({ guid: 0x7a9b4141, name: 'Shopkeeper Renald the Elder', itemType: 0x10, objectDescFlags: 0x200, cell: 0xa9b40141, x: 80, y: 41, z: 94, radius: 0.48, height: 1.835, useRadius: 5 });
       host.route = () => [{ x: 80, y: 38.6, z: 94, across: true }, { x: 80, y: 41, z: 94 }].slice(0, 1) as never;
       const r = (await settle(api, host, api.walkTo(0x7a9b4141, { within: 1 }), 20_000))!;
       expect(r.ok).toBe(true);
@@ -448,7 +448,9 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('6
     expect(spot.at.y).toBeCloseTo(20.3, 1);
   });
   it('the route from the lifestone ends there (across), not through the 1 m counter sill inside the shop', () => {
-    const r = findRouteViaOutside(g, 0xA9B40019, { x: 81.3, y: 11.8, z: 94 }, 0xA9B40141, RENALD)!;
+    // His use radius (ACE world: 5 m) reaches him from the spot.
+    const useReach = { at: RENALD, range: 5, radius: 0.48, height: 1.835, selfRadius: 0.48, selfHeight: 1.835 };
+    const r = findRouteViaOutside(g, 0xA9B40019, { x: 81.3, y: 11.8, z: 94 }, 0xA9B40141, RENALD, { useReach })!;
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ across: true });
     expect(Math.hypot(r[0].x - RENALD.x, r[0].y - RENALD.y)).toBeLessThan(2.5);

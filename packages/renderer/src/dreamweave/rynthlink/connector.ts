@@ -4,10 +4,18 @@
  *
  * A link is opened at character select, once the character list has named the account, so HELLO goes out at once (the
  * bridge drops a socket without one). A failed or lost link is tried again while still at character select. Nothing is
- * tried in the world: Rynth must see the login.
+ * linked in the world: Rynth must see the login.
+ *
+ * The browser's permission to reach this PC (permission.ts) decides the rest. While it is not answered (`prompt`) a
+ * failed attempt is never tried again by a timer: Chrome blocks the site after its question is closed three times.
+ * Ticking the box then asks at once, in the world too, on a socket that is closed as soon as it opens. While it is
+ * blocked (`denied`) nothing is tried.
  */
 import { ChatMessageType, chatColorFor } from '@ac/shared';
+import type { ChatSender } from '../ui/chatTextLayer.js';
+import type { RynthWorldDeps } from './controller.js';
 import { RYNTH_COPY } from './copy.js';
+import { pagePermission, type RynthPermission } from './permission.js';
 import type { RynthRuntime } from './runtime.js';
 import type { CloseReason, LinkState } from './session.js';
 import type { LinkTransport } from './transport.js';
@@ -66,6 +74,9 @@ export interface RynthStatus { kind: RynthStatusKind; text: string }
 /** Why there is no link. The words depend on where the player is. */
 type Problem = 'notFound' | 'unexpected' | 'late' | 'lost';
 
+/** Lines held for the next chat log; past this the oldest printed one goes (Rynth prints as much as it likes). */
+export const HELD_MAX = 200;
+
 export interface RynthConnector {
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
@@ -74,13 +85,21 @@ export interface RynthConnector {
   onChange(fn: () => void): () => void;
   /** Where the chat line goes. */
   bindChat(say: (line: string) => void): void;
-  /** The chat log of this world entry has been built: a line due for it can be said. */
+  /** The chat log of this world entry has been built: the lines held for it are said, in order. */
   chatLogBuilt(): void;
+  /**
+   * Every RynthLink line goes through here. In the world `write` runs at once. Otherwise the log on the page, if any,
+   * is one about to be thrown away: `write` waits for the next one, and is dropped if `still` is then false. With no
+   * `still` (what Rynth printed) it belongs to its session: dropped once that has ended.
+   */
+  line(write: () => void, still?: () => boolean): void;
 }
 
 export interface RynthConnectorDeps {
   runtime: Pick<RynthRuntime, 'state' | 'late' | 'accountKnown' | 'open' | 'close' | 'observe'>;
   setting: RynthLinkSetting;
+  /** The browser's permission to reach this PC; the page's own when not given. */
+  permission?: RynthPermission;
   /** Aborting `signal` gives up an attempt that is still opening. */
   openTransport(signal: AbortSignal): Promise<LinkTransport>;
   /** Runs `fn` after `ms` unless the returned function is called first. */
@@ -89,6 +108,7 @@ export interface RynthConnectorDeps {
 }
 
 export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
+  const permission = d.permission ?? pagePermission();
   let inWorld = false;
   /** The attempt in flight; its result counts only while it is this one. */
   let attempting: AbortController | null = null;
@@ -101,13 +121,26 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** The world was entered during a handshake: the line waits for its end. */
   let lineAfterHandshake = false;
   let say: ((line: string) => void) | null = null;
-  let unsaid: string | null = null;
-  /** The chat log of this entry exists. The one before it is still attached at PlayerCreate, and is thrown away. */
+  /** A world's chat log is up. From character select until the next one is built, lines are held. */
   let logBuilt = false;
+  let held: Array<{ write(): void; still(): boolean; printed: boolean }> = [];
+  /** Moved on when a session's lines stop being anyone's to read: the next one may be another account's. */
+  let session = 0;
+  /** The game connection has ended and no character list has come since. */
+  let ended = false;
+  /** Moved on with each world entry's end: a "not connected" line not yet said is then about a past one. */
+  let entry = 0;
   const listeners = new Set<() => void>();
 
+  /** No link came of an attempt: what to check depends on what the browser says. */
+  const notFoundText = (): string => {
+    if (permission.state === 'prompt') return RYNTH_COPY.noAnswer;
+    if (permission.state === 'granted') return inWorld ? RYNTH_COPY.notFoundAllowedWorld : RYNTH_COPY.notFoundAllowed;
+    return inWorld ? RYNTH_COPY.notFoundWorld : RYNTH_COPY.notFound;
+  };
+
   const problemText = (p: Problem): string => {
-    if (p === 'notFound') return inWorld ? RYNTH_COPY.notFoundWorld : RYNTH_COPY.notFound;
+    if (p === 'notFound') return notFoundText();
     if (p === 'unexpected') return inWorld ? RYNTH_COPY.unexpectedWorld : RYNTH_COPY.unexpected;
     return p === 'late' ? RYNTH_COPY.late : RYNTH_COPY.lost;
   };
@@ -115,6 +148,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   const status = (): RynthStatus => {
     if (!d.setting.get()) return { kind: 'off', text: RYNTH_COPY.statusOff };
     if (d.runtime.state === 'linked') return { kind: 'connected', text: RYNTH_COPY.statusConnected };
+    if (permission.state === 'denied') return { kind: 'problem', text: RYNTH_COPY.blocked };
+    if (attempting && permission.state === 'prompt') return { kind: 'connecting', text: RYNTH_COPY.asking };
     if (problem !== null) return { kind: 'problem', text: problemText(problem) };
     if (attempting || cancelRetry || d.runtime.state !== 'idle') return { kind: 'connecting', text: RYNTH_COPY.statusConnecting };
     return { kind: 'waiting', text: RYNTH_COPY.statusWaiting };
@@ -146,7 +181,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     if (cancelRetry) return;
     cancelRetry = d.schedule(() => {
       cancelRetry = null;
-      attempt();
+      // Armed before the player reset the permission, or by a link that dropped: an attempt now would ask again.
+      if (permission.state !== 'prompt') attempt();
       publish();
     }, RETRY_MS);
   };
@@ -154,8 +190,11 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** A link may be opened now: nothing else is linked or opening, and HELLO with the whole login would go out. */
   const wanted = (): boolean => d.setting.get() && d.runtime.state === 'idle' && !d.runtime.late && d.runtime.accountKnown;
 
-  const attempt = (): void => {
-    if (attempting || cancelRetry || !wanted()) return;
+  /** `ask`: from the player's own tick, to bring up the browser's question even where no link can be made now. */
+  const attempt = (ask = false): void => {
+    if (attempting || cancelRetry || permission.state === 'denied') return;
+    const asking = ask && permission.state === 'prompt' && d.setting.get() && d.runtime.state === 'idle';
+    if (!wanted() && !asking) return;
     const mine = new AbortController();
     attempting = mine;
     publish();
@@ -171,7 +210,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
         if (attempting !== mine) return;
         attempting = null;
         problem = 'notFound';
-        retryLater();
+        // Never by a timer while the question is unanswered: each new one the player closes counts towards a block.
+        if (!inWorld && (permission.state === 'granted' || permission.state === 'unknown')) retryLater();
         publish();
       },
     );
@@ -181,17 +221,23 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     lineAfterHandshake = false;
     if (told) return;
     told = true;
+    const byPermission = {
+      granted: RYNTH_COPY.notConnectedAllowed,
+      prompt: attempting ? RYNTH_COPY.notConnectedWaiting : RYNTH_COPY.notConnectedNoAnswer,
+      denied: RYNTH_COPY.notConnectedBlocked,
+      unknown: RYNTH_COPY.notConnected,
+    }[permission.state];
     const line = problem === 'unexpected' ? RYNTH_COPY.notConnectedUnexpected
-      : problem === 'late' ? RYNTH_COPY.late : RYNTH_COPY.notConnected;
-    unsaid = line;
-    flush();
+      : problem === 'late' ? RYNTH_COPY.late : byPermission;
+    const mine = entry;
+    hold(() => say?.(line), () => mine === entry && d.setting.get() && d.runtime.state !== 'linked');
   };
 
-  const flush = (): void => {
-    const line = unsaid;
-    if (line === null || !say || !logBuilt) return;
-    unsaid = null;
-    say(line);
+  const hold = (write: () => void, still?: () => boolean): void => {
+    if (logBuilt) { write(); return; }
+    const mine = session;
+    held.push({ write, still: still ?? (() => mine === session), printed: !still });
+    if (held.length > HELD_MAX) held.splice(Math.max(0, held.findIndex((h) => h.printed)), 1);
   };
 
   const closed = (why: CloseReason): void => {
@@ -227,8 +273,10 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       inWorld = false;
       told = false;
       logBuilt = false;
+      entry++;
+      // What was printed between a disconnect and this list is for no one: the list may be another account's.
+      if (ended) { ended = false; session++; }
       lineAfterHandshake = false;
-      unsaid = null;
       if (d.runtime.state === 'idle' && !attempting && !cancelRetry) {
         problem = null;
         attempt();
@@ -238,7 +286,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     worldEntered() {
       inWorld = true;
       stopRetry();
-      giveUp();
+      // An open question stays on screen, so its attempt stays too: its answer is still to be heard.
+      if (permission.state !== 'prompt') giveUp();
       // `problem` stays: the row is only now on screen.
       if (d.setting.get() && d.runtime.state !== 'linked') {
         if (d.runtime.state === 'handshake') lineAfterHandshake = true;
@@ -248,22 +297,37 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     sessionEnded() {
       inWorld = false;
+      logBuilt = false;
+      entry++;
+      session++;
+      ended = true;
       stopRetry();
       giveUp();
       problem = null;
       lineAfterHandshake = false;
-      unsaid = null;
       publish();
     },
   });
 
-  /** The setting is now `on`, changed here or in another tab. */
-  const apply = (on: boolean): void => {
+  permission.watch(() => {
+    if (permission.state === 'denied') {
+      stopRetry();
+      giveUp();
+      problem = null;
+    } else if (permission.state === 'granted') {
+      if (problem === 'notFound') problem = null;
+      stopRetry();
+      attempt(); // at character select; in the world `wanted` says no
+    }
+    publish();
+  });
+
+  /** The setting is now `on`, changed here or in another tab. `ask`: by the player's own tick, in this page. */
+  const apply = (on: boolean, ask = false): void => {
     stopRetry();
     problem = null;
     lineAfterHandshake = false;
-    unsaid = null;
-    if (on) attempt();
+    if (on) attempt(ask);
     else {
       giveUp();
       d.runtime.close();
@@ -276,7 +340,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     get enabled() { return d.setting.get(); },
     setEnabled(on) {
       d.setting.set(on);
-      apply(on);
+      apply(on, true);
     },
     status,
     onChange(fn) {
@@ -285,12 +349,14 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     bindChat(next) {
       say = next;
-      flush();
     },
     chatLogBuilt() {
       logBuilt = true;
-      flush();
+      for (const h of held.splice(0)) {
+        try { if (h.still()) h.write(); } catch (error) { d.log(`rynthlink: a chat line threw ${error instanceof Error ? error.name : typeof error}`); }
+      }
     },
+    line: hold,
   };
 }
 
@@ -301,4 +367,15 @@ export function bindRynthChat(connector: RynthConnector, ui: {
 }): void {
   connector.bindChat((line) => ui.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System));
   ui.onChatLogBuilt = () => connector.chatLogBuilt();
+}
+
+/** The world controller's `chatLine` on the client's own log, held as the connector's lines are (main.ts). */
+export function rynthChatLine(connector: Pick<RynthConnector, 'line'> | null, ui: {
+  addSystemMessage(text: string, color: string, type: number, targetWindowId: number, speech: null, preset: null, sender: ChatSender | null): void;
+}): RynthWorldDeps['chatLine'] {
+  return (text, color, type, sender, still) => {
+    const write = (): void => ui.addSystemMessage(text, color, type, 0, null, null, sender);
+    if (connector) connector.line(write, still);
+    else write();
+  };
 }
