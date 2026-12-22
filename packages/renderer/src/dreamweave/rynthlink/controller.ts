@@ -362,8 +362,10 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   const selectPending = (): void => {
     if (pendingSelect === null) return;
     const { id, had } = pendingSelect;
-    // A selection changed since is someone's newer choice (the player's): it stands.
-    if (gate.state() !== 'open' || d.selectedId() !== had || (id === 0 && had === 0)) { pendingSelect = null; return; }
+    const now = d.selectedId();
+    // Another object picked since is someone's newer choice (the player's): it stands. Nothing selected is no choice: the
+    // target died or left, and that is when Rynth picks its next one.
+    if (gate.state() !== 'open' || (now !== had && now !== 0) || (id === 0 && now === 0)) { pendingSelect = null; return; }
     if (!admitSend()) return;
     pendingSelect = null;
     pose?.noteRynthSelect(id);

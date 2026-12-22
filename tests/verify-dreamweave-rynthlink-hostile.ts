@@ -252,6 +252,16 @@ describe('a waiting selection', () => {
     expect(rig.state.selected).toBe(BAT);
   });
 
+  it('is applied when the target of its arrival has gone (died in the same frame)', () => {
+    const rig = started();
+    rig.state.selected = BAT;
+    rig.rynth.select(RAT);
+    rig.state.selected = 0;
+    rig.frame();
+    expect(selects(rig)).toEqual([RAT]);
+    expect(rig.state.selected).toBe(RAT);
+  });
+
   it('is dropped when Rynth lets go (death)', () => {
     const rig = started();
     rig.rynth.select(RAT);
