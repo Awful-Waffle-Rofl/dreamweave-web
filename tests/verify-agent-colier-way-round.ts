@@ -113,8 +113,8 @@ describe.skipIf(!haveDat)('the real Colier Mine (0x01AE): the long way round is 
     let known = false;
     const near = (): boolean => (known ||= Math.hypot(host.me.x - seen.x, host.me.y - seen.y) <= KNOWN_WITHIN_M && Math.abs(host.me.z - seen.z) < 3);
     const object = host.object.bind(host), objects = host.objects.bind(host);
-    host.object = (g) => (g === SHUT_BY_HAND_NEVER && !near() ? undefined : object(g));
-    host.objects = () => objects().filter((o) => o.guid !== SHUT_BY_HAND_NEVER || near());
+    host.object = (g) => (g === SHUT_BY_HAND_NEVER && !near() ? null : object(g));
+    host.objects = () => new Map([...objects()].filter((o) => o.guid !== SHUT_BY_HAND_NEVER || near()).map((o) => [o.guid, o])).values();
     return host;
   }
 
