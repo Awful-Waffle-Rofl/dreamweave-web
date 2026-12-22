@@ -179,7 +179,7 @@ import { createFarTerrainDriver } from './dreamweave/gfx/farTerrain.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, tipsUrlOverrideActive, visibleModal } from './dreamweave/tips/index.js';
 import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, slowPromptArmed, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
 import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
-import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
+import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, createAutoPlayDebugRun, createAutoPlayZoneGetter, guardAgentAutoplay, guardRynthLink, guardStartAgent, guardStartAutoPlay, guardStartTestAgent, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { skyFog, skyLights } from '@ac/world-geom/records/skyLight.js';
@@ -646,7 +646,8 @@ import { createSplitpea } from './ui/splitpea/SplitpeaPlugin.js';
 import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair } from './session/PlayerModuleSave.js';
 import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
 import { createNetConnection } from './network/NetWorkerClient.js';
-import { tapConnection } from './dreamweave/rynthlink/tap.js';
+import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from './dreamweave/rynthlink/controller.js';
+import { rynthConnection, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -4439,6 +4440,8 @@ async function main() {
   });
   /** DreamWeave auto-play's switch (Auto Fight), built under autoPlayAllowed() beside the Thread-zone feed; null otherwise. */
   let autoPlay: AutoPlayController | null = null;
+  /** DreamWeave RynthLink's world (dreamweave/rynthlink/controller.ts); null with its switch off. */
+  let rynthWorld: RynthWorld | null = null;
   /** The Patrol route the controller last reported (agent global metres) and its next point; empty while Patrol is off. */
   let patrolRoute: ReadonlyArray<RoutePoint> = [];
   let patrolNext = 0;
@@ -4465,7 +4468,7 @@ async function main() {
   cameraController.onMovementEvent = () => {
     if (movementSync && gameStarted) movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow());
     // DreamWeave auto-play: the player's own movement input takes over (dreamweave/autoplay/takeover.ts).
-    if (autoPlay) { const sources = cameraController.recentMovementEventSources; const last = sources[sources.length - 1]; if (last) autoPlay.onMovementSource(last); }
+    if (autoPlay) { const sources = cameraController.recentMovementEventSources; const last = sources[sources.length - 1]; if (last) { autoPlay.onMovementSource(last); rynthWorld?.noteSource(last); } }
   };
   /**
    * BUG.cast-while-moving-keeps-moving — CommandInterpreter::
@@ -7013,6 +7016,7 @@ async function main() {
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
     autoPlay?.sessionEnded(); // DreamWeave fork: a held portal line is not said after a logout
+    rynthWorld?.worldEnded(); // DreamWeave RynthLink: nothing of Rynth's stays applied
     plannerHolder.dispose(); // DreamWeave fork: so is the auto-play planning worker, ended with the session
     if (isDreamWeave()) { closeWebPagePanel(); closeReportIssueForm(); reportIssueSender?.reset(); } // DreamWeave fork: the previous character's signed-in market page and open report form go with the session
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
@@ -9317,7 +9321,7 @@ async function main() {
     eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
     inThread: (url) => createConnection(url, { loginProfile: loginCase.profile(activeEra.login) }),
   });
-  if (!doorConnection) tapConnection(aceConnection); // RynthLink: first listener; the door's connection is tapped where it is made
+  if (!doorConnection) rynthConnection(aceConnection); // RynthLink: first listener; the door's connection is tapped where it is made
   /** BUG.login-credential-case — the connection logs in with the password case loginCase holds now. */
   const syncLoginProfile = (): void => {
     if (aceConnection.loginProfile.passwordCase !== loginCase.current) aceConnection.loginProfile = loginCase.profile(activeEra.login);
@@ -10296,6 +10300,7 @@ async function main() {
       routine: () => autoPlayRuntime?.agent.routine ?? null,
       loadout: () => (autoPlayRuntime ? gatherLoadout(autoPlayRuntime.loadoutGame) : Promise.reject(new Error('the auto-play runtime is not running'))),
       threadState: () => threadZoneFeed.state,
+      blocked: () => autoPlayBlock(rynthWorld), // DreamWeave RynthLink: never both at once
       // The straight bolt line (not the missile arc): walls, dungeon cells, outdoor statics and terrain.
       engage: createEngageFilter({
         lineOfFire: apSpans.wrap('ap:lof', (guid: number) => serverObjectManager?.lineOfFire(guid) ?? null),
@@ -14197,18 +14202,23 @@ async function main() {
         // @ 005640a0's per-type text (ServerMessageText.confirmationRequestText).
         const dialogText = confirmationRequestText(data.confirmationType, data.text);
         if (dialogText === null) return;
-        gameUI.showConfirmationDialog(dialogText, (accepted: boolean) => {
+        const respond = (accepted: boolean): void => {
+          rynthWorld?.confirmationClosed();
           if (!sendGameAction) return;
           // GameActionConfirmationResponse.cs: ConfirmationType int32 + context u32 + response int32.
           const payload = buildConfirmationResponsePayload(data.confirmationType, data.context, accepted);
           sendGameAction(GameActionType.ConfirmationResponse, payload);
           console.log(`[AC] Sent ConfirmationResponse: type=${data.confirmationType} response=${accepted}`);
-        });
+        };
+        gameUI.showConfirmationDialog(dialogText, respond);
+        // DreamWeave RynthLink: Rynth may answer this dialog while it is the one on screen.
+        rynthWorld?.confirmationOpened(data.confirmationType, data.context, serverDialog(() => gameUI.confirmationPlate, () => gameUI.hideConfirmationDialog(), respond));
       },
       onConfirmationDone: (data) => {
         // Server forces the prompt closed (e.g. timeout or peer disconnect).
         console.log(`[AC] ConfirmationDone type=${data.confirmationType} context=0x${data.contextId.toString(16)}`);
         gameUI.hideConfirmationDialog();
+        rynthWorld?.confirmationClosed();
       },
 
       // ── Salvage result (GameEventSalvageOperationsResult) ─────────
@@ -16799,6 +16809,7 @@ async function main() {
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       // Mag-Tools' /mt, where the automation is (elsewhere /mt stays retail's unknown command).
       // DreamWeave fork: one routing function (dreamweave/automationEntry.ts) a test can call; none is asked when unavailable.
+      if (rynthWorld?.chat(message)) return; // DreamWeave RynthLink: its own commands, taken only while it is linked
       if (automationChatHandled(message, {
         available: gameUI.automationAvailable,
         ub: (m) => !!ubRuntime?.onChatSend(m),
@@ -20021,7 +20032,8 @@ async function main() {
           try { localStorage.setItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`, JSON.stringify(j)); return true; } catch { return false; }
         },
       };
-      return { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord };
+      // prime and cancelSwing: for a driver of the host alone (RynthLink).
+      return { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord, prime: agentPrimeMoveState, cancelSwing: () => agentHostAttack.cancel() };
     }
     let agentHostParts: ReturnType<typeof buildAgentHost> | null = null;
     /** This page's one agent host, built by whichever caller asks first. */
@@ -20496,6 +20508,9 @@ async function main() {
           describe: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? { name: o.name, wcid: o.weenieClassId } : null; },
         }));
         if (agentAutoplay) agentSurface.autoplay = agentAutoplay;
+        // RynthLink, TEST surface only: a script outside the page plays Rynth (dreamweave/rynthlink/runtime.ts).
+        const rynth = rynthRuntime();
+        if (rynth) agentSurface.rynth = { connect: rynthTestConnector(rynth) };
         (window as unknown as { __acAgent: unknown }).__acAgent = agentSurface;
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
@@ -20503,6 +20518,35 @@ async function main() {
     // DreamWeave fork: the agent TEST build routes ?agent to its own start while automationAllowed() is false (guardStartTestAgent).
     const startTestAgent = guardStartTestAgent(startAgentImplCore);
     if (agentApiEnabled(window.location.search)) { if (automationAllowed()) startAgent(true); else startTestAgent(); }
+
+    // DreamWeave fork, RynthLink: the player's own rynth-host plays the character (dreamweave/rynthlink/controller.ts).
+    // null with the switch off. Built here, after agentHostParts, so ensureAgentHost may be called whenever a link asks.
+    rynthWorld = guardRynthLink(() => createRynthWorld({
+      now: () => performance.now(),
+      inWorld: () => gameStarted,
+      teleporting: () => teleportBusy.value || gameUI.worldHiddenByPortalSpace,
+      zone: () => threadZoneFeed.state,
+      dead: () => playerState.isDead || (animController?.dead ?? false),
+      camera: cameraController,
+      poseFrame: () => (gameStarted && movementSync ? movementSync.peekFrame(syncPositionNow()) : null),
+      onGround: () => !isPlayerAirborne,
+      selectedId: () => selectedObjectId(),
+      select: (guid) => selectGuid(guid),
+      // As Escape: willingly lost first, so Auto Target picks nothing in its place.
+      clearSelection: () => { attackRequest?.setSelectionWillinglyLost(); currentTargetGuid = null; selectionLighting.clear(); gameUI.hudState.target = null; },
+      host: () => ensureAgentHost(),
+      attackRequest: () => attackRequest,
+      sendGameAction: (type, payload) => sendGameAction?.(type, payload) ?? false,
+      inventoryBusy: () => inventoryRequests.refusal() !== null,
+      place: (itemId, r) => runPlacement(itemId, r, 'rynth'),
+      releaseGroundObject: () => releaseGroundObject(),
+      vendorOpen: () => gameUI.isVendorVisible,
+      vendorGuid: () => activeVendorGuid,
+      autoPlay: () => autoPlay,
+      chatLine: (text, color, type, sender) => gameUI.addSystemMessage(text, color, type, 0, null, null, sender),
+      log: (line) => console.warn(`[AC] ${line}`),
+    }));
+    rynthRuntime()?.bindWorld(rynthWorld);
 
     /**
      * The session's end ('disconnected'). BUG.beforeunload-silent-disconnect — `pageHideDrop`: the
@@ -22516,6 +22560,7 @@ async function main() {
     // release the drive makes is launched by the frame that made it, at the power this frame's own clock gives (jumpPowerAt(now)).
     agentJumpFrame?.(now);
     autoPlay?.tick({ teleporting: teleportBusy.value || gameUI.worldHiddenByPortalSpace });
+    rynthWorld?.frame(now); // DreamWeave RynthLink: after auto-play's zone is invalidated, before the jump key's release is read below
     portalUseCheck(now);
     const dt = Math.max(0, now - lastTime) / 1000;
     lastTime = now;

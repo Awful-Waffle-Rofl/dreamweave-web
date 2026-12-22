@@ -59,8 +59,12 @@ export interface HostAttackDeps {
 export function createHostAttack(d: HostAttackDeps): {
   attack(guid: number, power: number, height: AttackHeightName): void;
   pending(): boolean;
+  /** Drops a swing still waiting on the stance switch (RynthLink's cancel; Auto Fight's own cancel does not call it). */
+  cancel(): void;
 } {
   let enteringUntil = 0;
+  /** How many cancels there have been: a swing scheduled before the last one stays unsent. */
+  let cancels = 0;
   return {
     attack(guid, power, height) {
       d.setSliderPower?.(power);
@@ -69,8 +73,13 @@ export function createHostAttack(d: HostAttackDeps): {
       if (!plan.sendAttack) return;
       d.changeCombatMode(plan.mode);
       enteringUntil = d.now() + AUTO_ENTER_DELAY_MS + AUTO_ENTER_GRACE_MS;
-      d.schedule(() => { if ((!d.canSwing || d.canSwing(guid)) && !d.busy?.() && !d.inAir?.()) d.swing(guid, power, height); else enteringUntil = 0; }, AUTO_ENTER_DELAY_MS);
+      const asked = cancels;
+      d.schedule(() => {
+        if (asked !== cancels) return;
+        if ((!d.canSwing || d.canSwing(guid)) && !d.busy?.() && !d.inAir?.()) d.swing(guid, power, height); else enteringUntil = 0;
+      }, AUTO_ENTER_DELAY_MS);
     },
     pending: () => d.now() < enteringUntil || d.requestPending(),
+    cancel: () => { cancels++; enteringUntil = 0; },
   };
 }

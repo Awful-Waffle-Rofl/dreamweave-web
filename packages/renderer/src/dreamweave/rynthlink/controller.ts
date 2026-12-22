@@ -1,0 +1,353 @@
+/**
+ * DreamWeave fork, RynthLink: the part that lives with the world (design "Behaviour"). It puts the gate, Rynth's movement,
+ * the action table and the pose feed over the client's own operations, carries out Rynth's frames and takes the player's
+ * Rynth commands from chat. main.ts only hands it the operations; every decision is here, where a test can drive it.
+ *
+ * Nothing runs while no link is `linked`. Everything of Rynth's is let go of when the link closes, the gate leaves open
+ * (a teleport, a Thread, leaving the world), the character dies or the world ends.
+ *
+ * Rynth and Auto Fight / Patrol never run together: a link that becomes linked stops a run, and `blocksAutoPlay` refuses a
+ * new one (autoPlayBlock, the AutoPlayController's `blocked`).
+ *
+ * The agent host is built by whoever asks first (main.ts ensureAgentHost), so it is asked for only when a linked Rynth
+ * needs it: never at construction, never without a link.
+ */
+import { ChatMessageType, chatColorFor } from '@ac/shared';
+import type { AgentHost } from '../../agent/AgentApi.js';
+import type { AttackRequestController } from '../../controllers/AttackRequest.js';
+import type { CameraController, MovementEventSource } from '../../scene/CameraController.js';
+import { agentYawHost } from '../autoplay/agentYawHost.js';
+import type { ThreadZoneState } from '../autoplay/threadZone.js';
+import { PLAIN_SENDER, type ChatSender } from '../ui/chatTextLayer.js';
+import { createActions, type ActionDeps } from './actions.js';
+import { RESULT, type RynthFrame, type RynthTap } from './contracts.js';
+import { closeLine, RYNTH_COPY } from './copy.js';
+import { createGate, type Gate } from './gate.js';
+import { controllerMoving, createMovement } from './movement.js';
+import { createPoseFeed, type PoseDeps, type PoseFeed } from './pose.js';
+import type { CloseReason, LinkSession, LinkState } from './session.js';
+
+/** The longest PRINT line shown. */
+export const PRINT_MAX = 2000;
+/** The command Rynth is sent on entering a Thread, when its prefix is one of Rynth's. */
+const STOP_PREFIX = '/ra';
+const STOP_LINE = '/ra stop';
+
+/** The link as the world uses it (runtime.ts). */
+export interface RynthLinkPort extends Pick<LinkSession, 'state' | 'commandPrefixes' | 'command' | 'pose' | 'selection' | 'actionResult'> {
+  asRynth: RynthTap['asRynth'];
+}
+
+/** The agent host's parts Rynth uses (main.ts ensureAgentHost). */
+export interface RynthHostParts {
+  agentHost: AgentHost;
+  /** One standing MoveToState before the session's first automated action (main.ts agentPrimeMoveState). */
+  prime(): void;
+  /** Drops an attack still waiting on the stance switch (agent/hostAttack.ts cancel). */
+  cancelSwing(): void;
+}
+
+/** The camera controller as Rynth's movement drives and reads it. */
+export type RynthCamera = Parameters<typeof agentYawHost>[0] & Parameters<typeof controllerMoving>[0] & Pick<CameraController,
+  'simulateKeyDown' | 'simulateKeyUp' | 'isCodeHeldElsewhere' | 'mouseRunHeld' | 'autoRun' | 'toggleAutoRun' | 'stopMoving' | 'runIsDefault'>;
+
+export interface RynthWorldDeps {
+  /** ms, the frame loop's clock. */
+  now(): number;
+  inWorld(): boolean;
+  teleporting(): boolean;
+  /** The auto-play Thread zone feed's state. */
+  zone(): ThreadZoneState;
+  dead(): boolean;
+  camera: RynthCamera;
+  /** The pose as the client reports it to the server; null with no body. */
+  poseFrame: PoseDeps['frame'];
+  onGround(): boolean;
+  /** The player's selection, 0 for none. */
+  selectedId(): number;
+  select(guid: number): void;
+  clearSelection(): void;
+  /** Builds the agent host on the first call. */
+  host(): RynthHostParts;
+  /** The attack key's request controller; null before the world has one. */
+  attackRequest(): Pick<AttackRequestController, 'reset' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
+  sendGameAction: ActionDeps['sendGameAction'];
+  inventoryBusy: ActionDeps['inventoryBusy'];
+  place: ActionDeps['place'];
+  releaseGroundObject: ActionDeps['releaseGroundObject'];
+  vendorOpen(): boolean;
+  vendorGuid(): number;
+  autoPlay(): { readonly state: { fight: boolean; patrol: boolean }; setRun(attack: boolean, nav: boolean): Promise<void> } | null;
+  /** One chat line (GameUI.addSystemMessage). */
+  chatLine(text: string, color: string, type: number, sender: ChatSender | null): void;
+  log(line: string): void;
+}
+
+/** The server's yes / no dialog as the world keeps it. */
+export interface ServerDialog {
+  /** Answers as the dialog's own button does, and closes it if it is still the one on screen. */
+  answer(yes: boolean): void;
+  /** False once it has been answered, closed or replaced by another dialog. */
+  shown(): boolean;
+}
+
+/**
+ * The dialog the client has just shown for a server confirmation. `plate` reads the client's one confirmation dialog
+ * element (GameUI.confirmationPlate), `hide` closes it, `respond` is the dialog's own answer callback.
+ */
+export function serverDialog(plate: () => unknown, hide: () => void, respond: (yes: boolean) => void): ServerDialog {
+  const mine = plate();
+  const shown = (): boolean => !!mine && plate() === mine;
+  return {
+    shown,
+    answer: (yes) => {
+      if (shown()) hide();
+      respond(yes);
+    },
+  };
+}
+
+/** PRINT text is untrusted: control characters out (line breaks and tabs become a space), cut at PRINT_MAX. */
+export function plainPrint(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\t\r\n\u2028\u2029]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, PRINT_MAX);
+}
+
+export interface RynthWorld {
+  /** Once a frame, before the frame reads the jump key's release. */
+  frame(nowMs: number): void;
+  /** True: the line was Rynth's and is not sent to the server. */
+  chat(line: string): boolean;
+  noteSource(s: MovementEventSource): void;
+  confirmationOpened(type: number, context: number, dialog: ServerDialog): void;
+  confirmationClosed(): void;
+  worldEnded(): void;
+  /** True exactly while a link is linked. */
+  blocksAutoPlay(): boolean;
+  /** The runtime's handlers: the link this world is bound to (null: unbound), its state changes and its frames. */
+  attach(port: RynthLinkPort | null): void;
+  linkState(state: LinkState, why: CloseReason | null): void;
+  linkFrame(f: RynthFrame): void;
+}
+
+/** The AutoPlayController's `blocked`: the refusal line while Rynth is linked, else null. */
+export function autoPlayBlock(world: Pick<RynthWorld, 'blocksAutoPlay'> | null): string | null {
+  return world?.blocksAutoPlay() ? RYNTH_COPY.autoPlayBlocked : null;
+}
+
+export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
+  let port: RynthLinkPort | null = null;
+  let pose: PoseFeed | null = null;
+  let parts: RynthHostParts | null = null;
+  let actions: ReturnType<typeof createActions> | null = null;
+  let dialog: { type: number; context: number; dialog: ServerDialog } | null = null;
+  /** The Thread the character is in has been told to Rynth and the player. */
+  let threadNoted = false;
+  let wasDead = false;
+
+  const linked = (): RynthLinkPort | null => (port?.state === 'linked' ? port : null);
+  const host = (): RynthHostParts => (parts ??= d.host());
+  const say = (text: string): void => d.chatLine(text, chatColorFor(ChatMessageType.System), ChatMessageType.System, null);
+
+  const movement = createMovement({
+    key: (code, down) => { if (down) d.camera.simulateKeyDown(code, 'agent'); else d.camera.simulateKeyUp(code, 'agent'); },
+    playerHolds: (code) => d.camera.isCodeHeldElsewhere(code),
+    moving: (code) => controllerMoving(d.camera, code),
+    mouseRunning: () => d.camera.mouseRunHeld,
+    autoRunning: () => d.camera.autoRun,
+    toggleAutoRun: () => d.camera.toggleAutoRun('synthetic_autorun'),
+    stopMoving: () => d.camera.stopMoving('agent'),
+    setYaw: (yaw) => agentYawHost(d.camera).setYaw(yaw),
+    runIsDefault: () => d.camera.runIsDefault,
+    jump: {
+      state: (nowMs) => host().agentHost.jumpState!(nowMs),
+      cancelCharge: () => host().agentHost.cancelJumpCharge?.(),
+    },
+    gate: () => gate.state(),
+    dead: () => d.dead(),
+    onFaced: () => pose?.sendNow(),
+  });
+
+  /** Lets go of everything of Rynth's that would go on by itself. */
+  const release = (): void => {
+    movement.releaseAll();
+    parts?.cancelSwing();
+  };
+
+  const newGate = (): Gate => {
+    const g = createGate({
+      inWorld: () => d.inWorld(),
+      teleporting: () => d.teleporting(),
+      zone: () => d.zone(),
+      now: () => d.now(),
+      onSlow: () => say(RYNTH_COPY.zoneSlow),
+    });
+    g.onChange = (s) => { if (s !== 'open') release(); };
+    return g;
+  };
+  let gate = newGate();
+
+  const newPose = (p: RynthLinkPort): PoseFeed => createPoseFeed({
+    frame: () => d.poseFrame(),
+    yaw: () => d.camera.playerYaw,
+    onGround: () => d.onGround(),
+    target: () => d.selectedId(),
+    sendPose: (x) => p.pose(x),
+    sendSelection: (id) => p.selection(id),
+  });
+
+  /** Built on the first action: the table reads the agent host as it is made. */
+  const table = (p: RynthLinkPort): ReturnType<typeof createActions> => (actions ??= createActions({
+    gate: () => gate.state(),
+    asRynth: (fn) => p.asRynth(fn),
+    host: host().agentHost,
+    sendGameAction: (type, payload) => d.sendGameAction(type, payload),
+    prime: () => host().prime(),
+    inventoryBusy: () => d.inventoryBusy(),
+    attackCharging: () => {
+      const a = d.attackRequest();
+      return !!a && a.buildInProgress && !a.currentBuildIsAutomatic;
+    },
+    // Rynth's cancel only: the charging build, the deferred retarget and the repeat, then the swing behind a stance switch.
+    stopSwing: () => {
+      d.attackRequest()?.reset();
+      host().cancelSwing();
+    },
+    place: (itemId, r) => d.place(itemId, r),
+    releaseGroundObject: () => d.releaseGroundObject(),
+    openVendor: () => (d.vendorOpen() ? d.vendorGuid() >>> 0 : 0),
+    confirmation: () => {
+      const open = dialog;
+      return open && open.dialog.shown() ? { type: open.type, context: open.context, answer: (yes) => open.dialog.answer(yes) } : null;
+    },
+    now: () => d.now(),
+    log: (line) => d.log(line),
+  }));
+
+  /** Once per Thread entry: Rynth is told to stop, the player is told why. A teleport inside it is no new entry. */
+  const watchThread = (p: RynthLinkPort): void => {
+    const zone = d.zone();
+    if (!d.inWorld() || zone === 'outside') { threadNoted = false; return; }
+    if (threadNoted || zone !== 'inside' || gate.state() !== 'thread') return;
+    threadNoted = true;
+    if (p.commandPrefixes.some((x) => x.toLowerCase() === STOP_PREFIX)) p.command(STOP_LINE);
+    say(RYNTH_COPY.thread);
+  };
+
+  const onLinked = (p: RynthLinkPort): void => {
+    pose = newPose(p);
+    say(RYNTH_COPY.connected);
+    const auto = d.autoPlay();
+    if (auto && (auto.state.fight || auto.state.patrol)) {
+      void auto.setRun(false, false);
+      say(RYNTH_COPY.autoPlayStopped);
+    }
+  };
+
+  const selectFor = (id: number): void => {
+    if (gate.state() !== 'open') return;
+    if (id === 0 && d.selectedId() === 0) return;
+    pose?.noteRynthSelect(id);
+    if (id === 0) d.clearSelection();
+    else d.select(id);
+  };
+
+  return {
+    frame(nowMs) {
+      const p = linked();
+      if (!p) return;
+      gate.tick();
+      const dead = d.dead();
+      if (dead && !wasDead) release();
+      wasDead = dead;
+      watchThread(p);
+      movement.tick(nowMs);
+      pose?.tick(nowMs);
+    },
+
+    chat(line) {
+      const p = linked();
+      if (!p) return false;
+      const word = line.trim().split(/\s+/)[0].toLowerCase();
+      if (!word || !p.commandPrefixes.some((x) => x.toLowerCase() === word)) return false;
+      p.command(line);
+      gate.playerCommand();
+      if (d.zone() === 'inside') say(RYNTH_COPY.thread);
+      return true;
+    },
+
+    noteSource(s) {
+      if (linked()) movement.noteSource(s);
+    },
+
+    confirmationOpened(type, context, shown) { dialog = { type, context, dialog: shown }; },
+    confirmationClosed() { dialog = null; },
+
+    worldEnded() {
+      release();
+      dialog = null;
+      threadNoted = false;
+      wasDead = false;
+      // A new gate: after a Thread, leaving the world ends the hold, whether or not a frame runs before the next login.
+      gate = newGate();
+      // The next character's first pose and target are said again.
+      const p = linked();
+      pose = p ? newPose(p) : null;
+    },
+
+    blocksAutoPlay: () => !!linked(),
+
+    attach(next) {
+      if (port && !next) {
+        release();
+        pose = null;
+      }
+      port = next;
+      actions = null;
+      const p = linked();
+      if (p) onLinked(p);
+    },
+
+    linkState(state, why) {
+      if (state === 'linked') {
+        if (port) onLinked(port);
+        return;
+      }
+      if (state !== 'idle') return;
+      release();
+      pose = null;
+      if (why) say(closeLine(why));
+    },
+
+    linkFrame(f) {
+      const p = linked();
+      if (!p) return;
+      switch (f.kind) {
+        case 'sendAction': {
+          const outcome = table(p).run(f.type, f.payload);
+          if (f.id !== null) p.actionResult(f.id, outcome);
+          return;
+        }
+        case 'malformed':
+          if (f.id !== null) p.actionResult(f.id, { status: RESULT.refused, code: 0 });
+          return;
+        case 'key': case 'autorun': case 'stop': case 'face': case 'jump':
+          movement.frame(f);
+          return;
+        case 'select':
+          selectFor(f.objectId >>> 0);
+          return;
+        case 'print': {
+          const text = plainPrint(f.text);
+          if (!text) return;
+          const type = ChatMessageType[f.chatType] !== undefined ? f.chatType : ChatMessageType.System;
+          // PLAIN_SENDER: no coordinate or name link is made of it.
+          d.chatLine(text, chatColorFor(type), type, PLAIN_SENDER);
+          return;
+        }
+        default:
+          return;
+      }
+    },
+  };
+}
