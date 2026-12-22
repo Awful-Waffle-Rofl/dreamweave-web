@@ -205,7 +205,7 @@ const BUY_CONFIRM_POLL_MS = 1000;
 /** How often the pack is asked once a buy the server has not answered is past BUY_CONFIRM_MS (each ask is a chat line). */
 const BUY_WATCH_POLL_MS = 5000;
 /** The page's replies that settle a buy: it sent nothing, or the server refused. Anything else may still sell. */
-const BUY_SETTLED = /was not bought|the buy was refused|doesn't sell|no vendor window/;
+const BUY_SETTLED = /was not bought|the buy was refused|doesn't sell|no vendor window|vendor window did not open|is no vendor/;
 /** The most units one `/test give` takes (WaffleACE AutoTestArgs.MaxGive). */
 const MAX_GIVE_UNITS = 250;
 

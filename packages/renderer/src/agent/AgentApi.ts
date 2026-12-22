@@ -10689,7 +10689,7 @@ export class AgentApi {
   static readonly SERVICE_RETRY_MS = 3000;
 
   /** A line that says a buy was refused (ACE Vendor.BuyItems_ValidateTransaction's words and its kin). */
-  static readonly BUY_REFUSAL = /\btoo (encumbered|busy)\b|\bnot enough\b|\bcannot\b|\bcan't\b|\bunable\b|\brefuse|\bone rank at a time\b|\bwithin range\b|\bmisconfigured\b|\binvalid amount\b/i;
+  static readonly BUY_REFUSAL = /\btoo (encumbered|busy)\b|\bnot (have )?enough\b|\bcannot\b|\bcan't\b|\bunable\b|\brefuse|\bone rank at a time\b|\bwithin range\b|\bmisconfigured\b|\binvalid amount\b/i;
 
   private async buyOnce(item: TargetArg, amount: number, row: { service: boolean }): Promise<AgentResult> {
     const v = this.host.vendor();
@@ -10736,7 +10736,9 @@ export class AgentApi {
       return { ok: false, message: `${name} was not bought: not enough pyreals: it costs ${cost.toLocaleString('en-US')}, you have ${(this.host.self()?.pyreals ?? purse).toLocaleString('en-US')}${AgentApi.NOTES_NOTE}` };
     }
     // Goods with no word of refusal: silence is not a no. The server may still take the money and hand them over.
-    if (!it.service && !refused() && !why.some((l) => AgentApi.BUY_REFUSAL.test(l))) {
+    // Only the server's own lines can refuse, as for a sale: a bystander's "I can't find it" is no answer to the buy.
+    const serverRefused = this.eventsSince(since).some((e) => e.type === 'chat' && !e.plugin && /^\((system|other)\) (?!\[Agent\])/.test(e.text) && AgentApi.BUY_REFUSAL.test(e.text.replace(/^\(\w+\) /, '')));
+    if (!it.service && !refused() && !serverRefused) {
       return { ok: false, message: [`${v.name} has not answered about ${name} yet: it may still sell it. Check your pack and purse before buying it again`, ...why.map((l) => `  ${l}`)].join('\n') };
     }
     return { ok: false, message: [`${name} was not bought (no money taken)`, ...(why.length ? why.map((l) => `  ${l}`) : [`  no answer from ${v.name}: it may be busy (a service it is still casting); try again in a few seconds`])].join('\n') };

@@ -276,6 +276,19 @@ describe('executor: buy', () => {
     expect(w.now).toBeLessThan(BUY_BUDGET_S * 1000);
   });
 
+  it('a reply that says nothing was sent because the shop window is not there ends at once', async () => {
+    for (const text of ["Apple Seller's vendor window did not open (ac_use Apple Seller answered):\ntoo far", 'Apple Seller #70000800 is no vendor (vendor= names the shopkeeper whose window to open)']) {
+      const { w, agent, ports } = rig();
+      agent.buyOk = false;
+      agent.lands = false;
+      agent.buyText = text;
+      const rec = await runPlan(planOf([buy]), ports, OPTS);
+      expect(rec.failure?.reason).toMatch(/^notbought: /);
+      expect(w.now).toBeLessThan(BUY_BUDGET_S * 1000);
+      expect(agent.buys).toHaveLength(1);
+    }
+  });
+
   it('the pack decides, not the reply: an ok reply with nothing in the pack fails', async () => {
     const { w, agent, ports } = rig();
     agent.lands = false;
@@ -463,7 +476,7 @@ describe('wire: the runner\'s buy through the page\'s own ac_buy and buyAt', () 
   afterEach(() => { vi.useRealTimers(); });
 
   /** The server answers the one buy message `answersAfterMs` later (null: never). */
-  async function wire(answersAfterMs: number | null, chat?: string) {
+  async function wire(answersAfterMs: number | null, chat?: string, chatType?: number) {
     vi.useFakeTimers();
     const VENDOR = 0x70000800, ROW = 0x80000002;
     const host = new FakeHost();
@@ -476,7 +489,7 @@ describe('wire: the runner\'s buy through the page\'s own ac_buy and buyAt', () 
     host.vendorOpen = view;
     host.vendorBuy = (g, n) => {
       host.sent.push(`buy ${g.toString(16)} x${n}`);
-      if (chat !== undefined) setTimeout(() => api.pushChat(chat), 500);
+      if (chat !== undefined) setTimeout(() => api.pushChat(chat, chatType), 500);
       if (answersAfterMs !== null) setTimeout(() => { w.inv.set(String(ITEM), (w.inv.get(String(ITEM)) ?? 0) + n); host.me.pyreals! -= 233 * n; }, answersAfterMs);
       return true;
     };
@@ -517,6 +530,24 @@ describe('wire: the runner\'s buy through the page\'s own ac_buy and buyAt', () 
     expect(replies[0]).toContain('no answer from the smith');
     expect(host.sent).toEqual(['buy 80000002 x1']);
     expect(rec).toMatchObject({ result: 'pass' });
+  });
+
+  it('a bystander\'s refusal words are no answer: one buy, the item arrives, and nothing is claimed', async () => {
+    const { rec, host, w, replies } = await wire(8000, 'Ann says, "I can\'t find it"', 0x02);
+    expect(replies[0]).toMatch(/has not answered about Rest Key yet/);
+    expect(replies[0]).toContain("I can't find it");
+    expect(replies[0]).not.toMatch(/not bought|no money taken/);
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+    expect(w.inv.get(String(ITEM))).toBe(1);
+    expect(rec).toMatchObject({ result: 'pass' });
+  });
+
+  it('the server\'s own refusal still ends the buy at once', async () => {
+    const { rec, host, replies, tookMs } = await wire(null, 'You do not have enough pack space to buy that!', 0x00);
+    expect(replies[0]).toMatch(/Rest Key was not bought \(no money taken\)/);
+    expect(rec.failure?.reason).toMatch(/^notbought: .*not have enough pack space/s);
+    expect(host.sent).toEqual(['buy 80000002 x1']);
+    expect(tookMs).toBeLessThan(60_000);
   });
 
   it('an answer after 40 s is still waited for, with no second buy', async () => {
