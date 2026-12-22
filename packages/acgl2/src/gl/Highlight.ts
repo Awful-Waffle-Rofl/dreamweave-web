@@ -88,17 +88,25 @@ export class HighlightUbo {
 
   /** The request, COPIED at `set` (the host reuses its scratch array), re-resolved against the world's rows by every `refresh`. */
   private readonly handles = new Int32Array(HIGHLIGHT_MAX_HANDLES);
-  private n = 0; private style = 0; private r = 0; private g = 0; private b = 0; private strength = 0; private pulseHz = 0;
+  private n = 0;
+  /** The look. Public so `Acgl2.setHighlight` stores its arguments straight into the fields: a double handed down another call boundary that V8 does not inline is boxed, one allocation each. */
+  style = 0; r = 0; g = 0; b = 0; strength = 0; pulseHz = 0;
 
   /**
    * Take a new request (copying the handles: the caller may overwrite its array at once) and resolve and upload it now. The host calls this only when its handle set or look changes;
    * `refresh` keeps the ranges right in between. Returns true when it uploaded.
    */
   set(dyn: HighlightRows, handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): boolean {
+    this.style = style; this.r = r; this.g = g; this.b = b; this.strength = strength; this.pulseHz = pulseHz;
+    this.takeHandles(handles, n);
+    return this.refresh(dyn);
+  }
+
+  /** Copy the handles (the first four at most, and no more than `n`); the look fields are stored by the caller. */
+  takeHandles(handles: Int32Array, n: number): void {
     const count = n >= 0 ? Math.min(Math.floor(n), HIGHLIGHT_MAX_HANDLES, handles.length) : 0; // NaN fails `n >= 0`
     for (let i = 0; i < count; i++) this.handles[i] = handles[i];
-    this.n = count; this.style = style; this.r = r; this.g = g; this.b = b; this.strength = strength; this.pulseHz = pulseHz;
-    return this.refresh(dyn);
+    this.n = count;
   }
 
   /**

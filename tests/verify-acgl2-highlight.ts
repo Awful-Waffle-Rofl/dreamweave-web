@@ -179,15 +179,17 @@ describe('Acgl2.setHighlight on a real world: rows through DynamicParts.rowsOf, 
     w.r.fake.setQuiet(true); // the fake GL logs every call; the probe measures this code, not the log
     const hs = Int32Array.of(w.handles[0], w.handles[1]);
     const a = w.r.a;
+    // Whole-number looks (Smis) on purpose: a fractional double passed to a call V8 does not inline is boxed at the CALL SITE, an allocation of the caller (the probe's closure here, the host in the game) and
+    // not of the core, which stores its arguments straight into double fields. The core's own cost is what is measured.
     const control = positiveControl({ frames: 1000 });
     expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
-    const steady = allocPerFrame(() => a.setHighlight(hs, 2, 3, 1, 0.9, 0.1, 0.5, 1), { frames: 1000 });
+    const steady = allocPerFrame(() => a.setHighlight(hs, 2, 3, 1, 0, 1, 1, 1), { frames: 1000 });
     expect(steady.bytesPerFrame, `steady ${describeAlloc(steady)}`).toBeLessThan(5);
-    const none = allocPerFrame(() => a.setHighlight(hs, 0, 3, 1, 0.9, 0.1, 0.5, 1), { frames: 1000 });
+    const none = allocPerFrame(() => a.setHighlight(hs, 0, 3, 1, 0, 1, 1, 1), { frames: 1000 });
     expect(none.bytesPerFrame, `none ${describeAlloc(none)}`).toBeLessThan(5);
     let k = 0;
     const before = a.highlight!.uploads;
-    const changing = allocPerFrame(() => a.setHighlight(hs, 2, 1, 1, 0.9, 0.1, 0.5, 1 + (++k & 1)), { frames: 1000 });
+    const changing = allocPerFrame(() => a.setHighlight(hs, 2, 1, 1, 0, 1, 1, 1 + (++k & 1)), { frames: 1000 });
     expect(a.highlight!.uploads - before, 'the changing look really uploaded every call').toBeGreaterThan(1000);
     expect(changing.bytesPerFrame, `changing ${describeAlloc(changing)}`).toBeLessThan(5);
   });

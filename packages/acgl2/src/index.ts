@@ -793,7 +793,9 @@ export class Acgl2 {
     const dyn = this.world?.dyn;
     const ubo = this.highlight;
     if (!ubo || !dyn) return;
-    ubo.set(dyn, handles, n, style, r, g, b, strength, pulseHz);
+    ubo.style = style; ubo.r = r; ubo.g = g; ubo.b = b; ubo.strength = strength; ubo.pulseHz = pulseHz; // stored here, not passed on: no double crosses a call boundary
+    ubo.takeHandles(handles, n);
+    ubo.refresh(dyn);
   }
 
   /** The frame's re-resolve of the held highlight (see `setHighlight`). */
