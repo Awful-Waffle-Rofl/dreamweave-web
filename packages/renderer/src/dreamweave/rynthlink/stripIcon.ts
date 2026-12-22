@@ -1,0 +1,102 @@
+/**
+ * DreamWeave fork, RynthLink: Rynth's icon in the status strip, in the slot retail's mini-game icon has
+ * (GameUI.renderIndicatorsStrip). Its look and its words come from the connector; a click asks for what the look offers.
+ * The emblem is RynthCore's (MIT; NOTICE.md).
+ */
+import type { RynthConnector, RynthLight } from './connector.js';
+import { RYNTH_COPY } from './copy.js';
+
+/** What the icon needs of the HUD. */
+export interface RynthStripHost {
+  /** The HUD's own tooltip (GameUI.tagHudTooltip): a changed text on the one shown takes it down. */
+  tag(el: HTMLElement, text: string): void;
+  /** Whether that tooltip is up for `el`. */
+  shown(el: HTMLElement): boolean;
+  /** Puts it up at once. */
+  show(el: HTMLElement, x: number, y: number): void;
+  /** The gold X's way out, with this question in place of its own. */
+  logOut(question: string): void;
+  confirm(question: string, answer: (yes: boolean) => void): void;
+}
+
+export const rynthEmblemUrl = (): string => new URL('./art/rynth-emblem-80.png', import.meta.url).href;
+
+/** A dark rim, so that the gold reads on yellow and the gem on green. */
+const RIM = 'drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000) drop-shadow(0 0 0.6px #000)';
+const ground = (centre: string, edge: string): string => `radial-gradient(circle 13px at center, ${centre} 1px, ${edge} 13px)`;
+const LOOKS: Readonly<Record<RynthLight, { ground: string; emblem: string }>> = {
+  dull: { ground: ground('#1b1710', '#0b0906'), emblem: 'grayscale(0.5) brightness(0.5)' },
+  ready: { ground: ground('#e2b62a', '#7a5a08'), emblem: RIM },
+  connected: { ground: ground('#2fae3a', '#0c4a14'), emblem: RIM },
+};
+
+/** The status line, what a click does where it does anything, and what this is. */
+export function rynthIconText(connector: RynthConnector): string {
+  const light = connector.light();
+  const short = connector.shortStatus();
+  const click = !connector.enabled ? RYNTH_COPY.iconOn
+    : light === 'connected' ? RYNTH_COPY.iconDisconnect
+    : light === 'ready' ? RYNTH_COPY.iconLogOut
+    : !connector.canLook ? null
+    : short === null ? RYNTH_COPY.iconLook : RYNTH_COPY.iconLookAgain;
+  return [short ?? connector.status().text, click, RYNTH_COPY.iconAbout].filter((line) => line !== null).join('\n');
+}
+
+/** The last icon mounted for a connector leaves when the next is: the strip is rebuilt without telling what it held. */
+const leaving = new WeakMap<RynthConnector, () => void>();
+
+export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector, host: RynthStripHost): void {
+  leaving.get(connector)?.();
+  slot.replaceChildren();
+  slot.id = 'hud-indicator-rynth';
+  slot.setAttribute('role', 'button');
+  slot.setAttribute('aria-label', RYNTH_COPY.rowLabel);
+  // Clipped to the slot: the emblem's shadow must not paint over the strip's border lines.
+  Object.assign(slot.style, { pointerEvents: 'auto', cursor: 'pointer', overflow: 'hidden' });
+  // 17 in the 20 px slot, from an 80 px picture, so that it stays sharp at the larger UI scales.
+  const emblem = slot.ownerDocument.createElement('div');
+  Object.assign(emblem.style, {
+    position: 'absolute', left: '1.5px', top: '1.5px', width: '17px', height: '17px', pointerEvents: 'none',
+    backgroundImage: `url("${rynthEmblemUrl()}")`, backgroundSize: '17px 17px', backgroundRepeat: 'no-repeat',
+  });
+  slot.appendChild(emblem);
+
+  let at = { x: 0, y: 0 };
+  const paint = (): void => {
+    const light = connector.light();
+    slot.dataset.rynthLight = light;
+    slot.style.backgroundImage = LOOKS[light].ground;
+    emblem.style.filter = LOOKS[light].emblem;
+    const up = host.shown(slot);
+    host.tag(slot, rynthIconText(connector));
+    if (up && !host.shown(slot)) host.show(slot, at.x, at.y);
+  };
+
+  const keep = (e: MouseEvent): void => { at = { x: e.clientX, y: e.clientY }; };
+  slot.addEventListener('mousemove', keep);
+  // The press stays here: the world behind does not get it, and the focused field and any held key are left alone.
+  slot.addEventListener('pointerdown', (e) => e.stopPropagation());
+  slot.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  slot.addEventListener('click', (e) => {
+    e.stopPropagation();
+    keep(e);
+    const light = connector.light();
+    if (!connector.enabled) connector.setEnabled(true);
+    else if (light === 'connected') {
+      host.confirm(RYNTH_COPY.askDisconnect, (yes) => { if (yes) connector.setEnabled(false); });
+      return;
+    } else if (light === 'ready') {
+      host.logOut(RYNTH_COPY.askLogOut);
+      return;
+    } else connector.lookAgain();
+    host.tag(slot, rynthIconText(connector));
+    host.show(slot, at.x, at.y);
+  });
+
+  const leave = connector.onChange(() => {
+    if (!slot.isConnected) { leave(); return; }
+    paint();
+  });
+  leaving.set(connector, leave);
+  paint();
+}

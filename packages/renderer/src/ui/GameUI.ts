@@ -68,6 +68,7 @@ import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
 import { addRynthLinkRow } from '../dreamweave/rynthlink/settingsRow.js';
 import { rynthConnector } from '../dreamweave/rynthlink/runtime.js';
+import { mountRynthStripIcon } from '../dreamweave/rynthlink/stripIcon.js';
 import { portalFastExitOn } from '../dreamweave/perf/perfSwitch.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
 import { ART_PIXEL, artRenderingForUrl } from '../dreamweave/ui/art/artRendering.js';
@@ -12823,13 +12824,25 @@ export class GameUI {
     // SWEEP1999.magic MAG-4 — one magic indicator in an era with one effects window.
     if (this.clientRules.combinedEffectsTitle !== null) eraHiddenIndicators.add('effects-harmful');
     // DreamWeave (owner ruling 2026-12-04): no mini-game (chess) icon in any era; the strip
-    // collapses over its slot like an era-hidden icon.
-    eraHiddenIndicators.add('minigame');
+    // collapses over its slot like an era-hidden icon. With RynthLink the slot stays, for Rynth's icon.
+    const rynth = rynthLinkAllowed() ? rynthConnector() : null;
+    if (rynth) eraHiddenIndicators.delete('minigame');
+    else eraHiddenIndicators.add('minigame');
     for (const ind of indicatorDefs) {
       const icon = this.indicatorsHandle?.elements.get(ind.elementId);
       if (!icon) continue;
       icon.id = `hud-indicator-${ind.id}`;
       if (eraHiddenIndicators.has(ind.id)) { icon.style.display = 'none'; continue; }
+      if (rynth && ind.id === 'minigame') {
+        mountRynthStripIcon(icon, rynth, {
+          tag: (el, text) => this.tagHudTooltip(el, text),
+          shown: (el) => !!this.hudTooltipHover?.shown && this.hudTooltipHover.entered === el,
+          show: (el, x, y) => this.startHudTooltipAtMouse(el, x, y),
+          logOut: (question) => { this.requestEndCharacterSession(question); },
+          confirm: (question, answer) => this.showConfirmationDialog(question, answer),
+        });
+        continue;
+      }
       // Retail authors no tooltip on any indicator (no tooltip attribute in
       // 0x21000071, UIElement::MouseHover @ 00462520 shows none).
       icon.removeAttribute('title');
@@ -40865,13 +40878,14 @@ export class GameUI {
    * MakeLogoutConfirmationDialog @ 004eb6a0: the Yes / No dialog
    * ID_Client_EndCharacterSessionConfirm (table 0x23000001), one at a time;
    * Yes (RecvNotice_CloseDialog @ 004ea4f0) is the confirmed logout.
-   * Returns false when the dialog was already open.
+   * Returns false when the dialog was already open. `question` asks something else before the same logout
+   * (DreamWeave RynthLink's icon).
    */
-  requestEndCharacterSession(): boolean {
+  requestEndCharacterSession(question?: string): boolean {
     if (this.logoutContext) return false;
     const hash = acStringHash(END_CHARACTER_SESSION_CONFIRM_TOKEN);
     // (The 1999 Leave World prompt, GameOptionsPanel_ListenToMessage, is this same text.)
-    const text = getStringFromTable(0x23000001, hash) ?? getString(hash) ?? END_CHARACTER_SESSION_CONFIRM_FALLBACK;
+    const text = question ?? getStringFromTable(0x23000001, hash) ?? getString(hash) ?? END_CHARACTER_SESSION_CONFIRM_FALLBACK;
     this.showConfirmationDialog(text, (accepted) => {
       if (accepted) this.callbacks.onLogout?.();
     });

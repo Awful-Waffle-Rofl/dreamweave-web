@@ -36,6 +36,7 @@ function addresses and describes behaviour in prose.
 | [GoArrow](https://github.com/Xanius/GoArrow-VVSEdition) (Ben Howell 2007, Xanius 2018) | MIT | Its arrow images, close box and toolbar glyph (`packages/renderer/src/ui/goarrow/arrows/`, LICENSE.txt there); its behaviour rebuilt in TypeScript, facts only (docs/plugin-specs/goarrow.md). Its bundled location database is not used: ours is generated from each era's world data (`tools/build-goarrow-locations.ts`) |
 | [Mag-Tools](https://github.com/Mag-nus/Mag-Plugins) | LGPL-2.1 | Behaviour, option names and output text only, rebuilt in our own TypeScript (`packages/shared/src/magtools/`; docs/plugin-specs/magtools.md); no code or images |
 | Virindi Chat System 5 | closed | Behaviour from its wiki only, no code or art: its chat routing rebuilt in our own TypeScript (`packages/shared/src/vcs5/`, `packages/renderer/src/ui/automation/VcsWindow.ts`; docs/plugin-specs/vcs5.md) |
+| RynthCore (Copyright (c) 2026 Tom Bohar) | MIT | Its emblem, on the Connect Rynth status strip icon (`packages/renderer/src/dreamweave/rynthlink/art/rynth-emblem-80.png`); licence text below |
 | [three.js](https://threejs.org/) | MIT | 3D rendering |
 | [ws](https://github.com/websockets/ws) | MIT | WebSocket server in the bridge |
 
@@ -93,3 +94,32 @@ for the miss labels (Inter 800).
 
 The woff2 is the Latin 700 subset published in the `@fontsource/space-grotesk` 5.3.1 package (fetched once with `npm pack`;
 not an npm dependency of this repository).
+
+## RynthCore emblem
+
+The emblem on the Connect Rynth icon (`packages/renderer/src/dreamweave/rynthlink/art/rynth-emblem-80.png`) is
+RynthCore's logo with its dark background removed, used under the MIT License:
+
+```
+MIT License
+
+Copyright (c) 2026 Tom Bohar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
