@@ -22,7 +22,7 @@ import { CELL_SIZE } from '../packages/acgl2/src/world/World.js';
 import { MAX_CELL_2D_DEGRADE_DISTANCE, selectDegradeLevel, selectDegradeLevelBanded } from '../packages/world-geom/src/degrade.js';
 import { buildingGateKey } from '../packages/world-geom/src/gateQuery.js';
 import { applySurfaceCellVisibility, type BuildingGate, type BuildingInteriorLod, type SurfaceCellBlock, type SurfaceView } from '../packages/world-geom/src/buildingGates.js';
-import { addChain, addMesh, blockId, frame, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const lod = (g: number, mode: number, min: number, ideal: number, max: number): never => ({ gfxObjId: g, degradeMode: mode, minDist: min, idealDist: ideal, maxDist: max }) as never;
 const TAU = Math.PI * 2;
@@ -358,22 +358,32 @@ describe('the far-building interior takes the shell\'s level (P6 review: one his
   const SPHERES = [0, 0, 0, 0.5, 0, 0, 0, 0.5];
   const DEG = [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 12, 12), lod(3, 1, 12, 1e9, 1e9)];
 
-  function scene(): { w: World6; part: number; lodRec: BuildingInteriorLod; mesh: { visible: boolean }; block: Map<number, SurfaceCellBlock<{ visible: boolean }>>; gate: BuildingGate } {
+  interface Scene6 { w: World6; part: number; part1: number; lodRec: BuildingInteriorLod; meshes: Array<{ visible: boolean }>; block: Map<number, SurfaceCellBlock<{ visible: boolean }>>; gates: BuildingGate[]; mesh: { visible: boolean }; gate: BuildingGate }
+  /**
+   * A building filed through `addObject` the way WorldLoader files it: `gateBase` set, the punch handed over per part by `punchOf`. `punchOn` is which Setup part indices carry a punch
+   * (default part 0 only). With `second`, the building has a part 1 at 8 m further from the walker, whose own level differs from part 0's. One gate per entry of `portals` (its `queryKey` is BASE | portal).
+   */
+  function scene(portals: number[] = [0], punchOn: number[] = [0], second = false): Scene6 {
     const w = world();
     const pun = w.r.w.addPunchMesh(100, 12, SIDES, PORTALS, SPHERES);
+    const chain1 = addChain(w.r, [w.near, w.mid, -1], DEG); // part 1's own chain (its own GfxObj id), same levels
+    const rec = makeRec(0x02000001, second ? [w.chains.near, chain1] : [w.chains.near], { offsets: [[0, 0, 0], [0, 0, -8]], indices: [0, 1] });
+    const punched = new Set(rec.parts.filter((p) => punchOn.includes(p.index)).map((p) => p.gfxId));
     w.r.w.gateBase = BASE;
-    const part = w.r.w.addPart(w.slot, w.chains.near, matrix(CH.x, 0, CH.z), CH.x, 0, CH.z, PART_BUILDING, pun);
+    const rows = w.r.w.addObject(w.slot, rec, matrix(CH.x, 0, CH.z), PART_BUILDING, (gfxId) => (punched.has(gfxId) ? pun : -1));
     w.r.w.gateBase = -1;
-    expect(part).toBeGreaterThanOrEqual(0);
+    expect(rows).toBe(second ? 2 : 1);
     // the interior record: the same chain (levels 6 / 12 m), only level 0 keeps its doorway portal nodes; the sort centre is the part's (AC x, y = three z)
     const chain = { infoId: 1, degrades: DEG, levelIds: [1, 2, 3], sortCenter: { x: 0, y: 0, z: 0 } };
     const lodRec: BuildingInteriorLod = { cx: CH.x, cy: CH.z, cz: 0, invScale: 1, levelHasPortals: [true, false, false], chain: chain as never };
-    const mesh = { visible: false };
-    const gate: BuildingGate = { cells: [1], queryKey: BASE, polys: [{ plane: { nx: 0, ny: 1, nz: 0, d: -CH.z }, requirePositive: true, center: { x: CH.x, y: CH.z, z: 0 }, radius: 2 }], interiorLod: lodRec };
-    return { w, part, lodRec, mesh, gate, block: new Map([[1, { meshes: new Map([[1, mesh]]), stabSet: new Set([1]), gates: [gate] }]]) };
+    const meshes = portals.map(() => ({ visible: false }));
+    const gates: BuildingGate[] = portals.map((pi, k) => ({ cells: [k + 1], queryKey: BASE | pi, polys: [{ plane: { nx: 0, ny: 1, nz: 0, d: -CH.z }, requirePositive: true, center: { x: CH.x, y: CH.z, z: 0 }, radius: 2 }], interiorLod: lodRec }));
+    const block = new Map([[1, { meshes: new Map(portals.map((_, k) => [k + 1, meshes[k]] as const)), stabSet: new Set(portals.map((_, k) => k + 1)), gates }]]);
+    const first = (w.r.w as unknown as { dynCap: number }).dynCap; // the static rows start after the dynamic band: the building's rows are the first two
+    return { w, part: first, part1: first + 1, lodRec, meshes, gates, block, mesh: meshes[0], gate: gates[0] };
   }
-  /** The gate pass for a character at AC (x, y) and a camera at AC (x, y) (front: y above the doorway plane at CH.z, back: below). */
-  function gatePass(s: ReturnType<typeof scene>, chr: { x: number; y: number }, cam: { x: number; y: number }): boolean {
+  /** The gate pass for a character at AC (x, y) and a camera at AC (x, y) (front: y above the doorway plane at CH.z, back: below): what each of the scene's doorways shows. */
+  function gatePasses(s: Scene6, chr: { x: number; y: number }, cam: { x: number; y: number }): boolean[] {
     const open = Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 }));
     const view: SurfaceView = {
       viewpoints: [{ x: cam.x, y: cam.y, z: 1 }], frustum: open, distanceOrigin: { x: chr.x, y: chr.y, z: 0 },
@@ -382,27 +392,52 @@ describe('the far-building interior takes the shell\'s level (P6 review: one his
       shellLevel: (k) => s.w.r.w.shellLevelOf(k),
     };
     applySurfaceCellVisibility(s.block, -1, new Set(), view);
-    return s.mesh.visible;
+    return s.meshes.map((m) => m.visible);
   }
-  const cullAt = (s: ReturnType<typeof scene>, dz: number): void => { s.w.r.w.cull(lookFrame([CH.x, 3, CH.z + dz + 3], [CH.x, 1.5, CH.z], [CH.x, 0, CH.z + dz])); };
+  const gatePass = (s: Scene6, chr: { x: number; y: number }, cam: { x: number; y: number }): boolean => gatePasses(s, chr, cam)[0];
+  const cullAt = (s: Scene6, dz: number): void => { s.w.r.w.cull(lookFrame([CH.x, 3, CH.z + dz + 3], [CH.x, 1.5, CH.z], [CH.x, 0, CH.z + dz])); };
 
-  it('the character walks into (t, t+h) with the shell held at level 0, the gate stays closed for several frames, then opens: the doorway has the shell\'s level (drawn), not a fresh pick', () => {
-    const s = scene();
+  /** The held-level walk: shell at 0 inside the band, gate shut for 4 frames, then open: every doorway shows (the shell's level 0), then both go to level 1 together. */
+  function heldWalk(s: Scene6): void {
     cullAt(s, 5); // inside level 0's range: the shell is level 0
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
     cullAt(s, 7); // inside the band (6, 8): the shell is HELD at level 0, a fresh pick says level 1
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
     expect(selectDegradeLevel(DEG, 7, 0, 0)).toBe(1);
     // the camera behind the doorway plane for 4 frames: the gate is shut, the doorway's rule is never asked; the shell keeps updating
-    for (let k = 0; k < 4; k++) { cullAt(s, 7); expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z - 3 }), `closed frame ${k}`).toBe(false); }
+    for (let k = 0; k < 4; k++) { cullAt(s, 7); expect(gatePasses(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z - 3 }), `closed frame ${k}`).toEqual(s.meshes.map(() => false)); }
     // the camera comes round to the enterable side: the doorway's level is the shell's (0): its portal polygons draw
     cullAt(s, 7);
-    expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z + 4 })).toBe(true);
+    expect(gatePasses(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z + 4 })).toEqual(s.meshes.map(() => true));
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
     // and the character leaves the band: both go to level 1 together
     cullAt(s, 8);
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(1);
-    expect(gatePass(s, { x: CH.x, y: CH.z + 8 }, { x: CH.x, y: CH.z + 5 })).toBe(false);
+    expect(gatePasses(s, { x: CH.x, y: CH.z + 8 }, { x: CH.x, y: CH.z + 5 })).toEqual(s.meshes.map(() => false));
+  }
+
+  it('the character walks into (t, t+h) with the shell held at level 0, the gate stays closed for several frames, then opens: the doorway has the shell\'s level (drawn), not a fresh pick', () => {
+    heldWalk(scene());
+  });
+
+  for (const portal of [1, 7]) {
+    it(`the same walk for a doorway of portal ${portal} (queryKey = BASE | ${portal}): the key's portal byte is masked off to find the shell`, () => {
+      heldWalk(scene([portal]));
+    });
+  }
+
+  it('a building with doorways 7, 1 and 0 in one block (the first one asked decides for the record): all three take the shell\'s held level', () => {
+    heldWalk(scene([7, 1, 0]));
+  });
+
+  it('part 0 carries NO punch and part 1 (8 m further out, its own level) does: the doorway still takes PART 0\'s level, not the first punched part\'s', () => {
+    const s = scene([0], [1], true);
+    cullAt(s, 5); // part 0 at 5 m: level 0; part 1 at 13 m: level 2
+    cullAt(s, 7); // part 0 held at 0 inside the band; part 1 at 15 m: level 2
+    expect(s.w.r.w.bandLevelOf(s.part)).toBe(0);
+    expect(s.w.r.w.bandLevelOf(s.part1)).toBe(2);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
+    expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z + 4 })).toBe(true);
   });
 
   it('the shell has no history yet (never drawn): the doorway takes the plain level', () => {
@@ -413,7 +448,7 @@ describe('the far-building interior takes the shell\'s level (P6 review: one his
     expect(s.w.r.w.shellLevelOf(0x12345678)).toBe(255); // a key nothing is filed under
   });
 
-  it('the shell of a freed block is not a shell: the key is forgotten, and a part filed again under it is the shell', () => {
+  it('the shell of a freed block is not a shell: the key is forgotten, and a building filed again under it is the shell', () => {
     const s = scene();
     cullAt(s, 5);
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
@@ -421,13 +456,12 @@ describe('the far-building interior takes the shell\'s level (P6 review: one his
     expect(s.w.r.w.shellLevelOf(BASE)).toBe(255);
     const slot2 = s.w.r.w.addBlock(blockId(0, 0)); // the block streams back in: its building is filed under the same key again
     const pun = s.w.r.w.addPunchMesh(100, 12, SIDES, PORTALS, SPHERES);
+    const rec = makeRec(0x02000002, [s.w.chains.near]);
     s.w.r.w.gateBase = BASE;
-    const again = s.w.r.w.addPart(slot2, s.w.chains.near, matrix(CH.x, 0, CH.z), CH.x, 0, CH.z, PART_BUILDING, pun);
+    expect(s.w.r.w.addObject(slot2, rec, matrix(CH.x, 0, CH.z), PART_BUILDING, () => pun)).toBe(1);
     s.w.r.w.gateBase = -1;
-    expect(again).toBeGreaterThanOrEqual(0);
     expect(s.w.r.w.shellLevelOf(BASE), 'no history yet for the new part').toBe(255);
     cullAt(s, 5);
-    expect(s.w.r.w.shellLevelOf(BASE)).toBe(s.w.r.w.bandLevelOf(again));
-    expect(s.w.r.w.bandLevelOf(again)).toBe(0);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
   });
 });

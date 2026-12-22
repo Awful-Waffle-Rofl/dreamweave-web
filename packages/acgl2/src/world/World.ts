@@ -334,8 +334,15 @@ export class World implements GrassTerrainSource {
   private partSpheres = new Map<number, Float64Array>();
   /** Per part: the doorway key base (`buildingGateKey(block, building, 0)`) of a building part whose punch carries portal indices; the polygon's key is the base plus its portal index. */
   private partGate = new Map<number, number>();
-  /** The reverse of `partGate`: a doorway key base to the FIRST part filed under it (a building's part 0, the shell the host's far-interior rule must agree with). */
+  /**
+   * A doorway key base to the row of the building's PART 0 (the Setup part with index 0), the shell the host's far-interior rule must agree with: `farBuildingInterior.ts`
+   * `resolveBuildingInteriorLod` builds its record from Setup part 0 (`getPartPlacements(setup)[0]`) and requires that part's level 0 to hold portal nodes. It is NOT keyed by the punch:
+   * the punch (`WorldLoader.punchFor`, filed through `addObject`'s `punchOf`) lands on EVERY part whose GfxObj has portal polygons and can be refused for part 0 itself (a polygon
+   * on the x/y = +-12 edge, a portal index past the building's list), so the first part with a punch is not always part 0. `partShell` is the reverse (row to base), the check that
+   * a freed or reused row is no longer a shell.
+   */
   private gateShell = new Map<number, number>();
+  private partShell = new Map<number, number>();
   /** The key base the loader sets around a building's `addObject` (-1 none): every part added with a punch carrying portal indices takes it. */
   gateBase = -1;
   /**
@@ -811,14 +818,13 @@ export class World implements GrassTerrainSource {
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0; this.objRow[i] = i;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
-    if (this.partGate.size > 0) { const old = this.partGate.get(i); if (old !== undefined && this.gateShell.get(old) === i) this.gateShell.delete(old); this.partGate.delete(i); }
+    if (this.partGate.size > 0) this.partGate.delete(i);
+    if (this.partShell.size > 0) { const old = this.partShell.get(i); if (old !== undefined && this.gateShell.get(old) === i) this.gateShell.delete(old); this.partShell.delete(i); }
     if (this.partSpheres.size > 0) this.partSpheres.delete(i);
     if (punch >= 0 && this.punchSides[punch]) {
       this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
       if (this.gateBase !== -1 && this.punchPortals[punch]) {
         this.partGate.set(i, this.gateBase);
-        const cur = this.gateShell.get(this.gateBase); // a freed part keeps its entries: the first LIVE part of the key is the shell
-        if (cur === undefined || this.alive[cur] === 0 || this.partGate.get(cur) !== this.gateBase) this.gateShell.set(this.gateBase, i);
         const sp = this.punchSpheres[punch];
         if (sp) { const o = new Float64Array(sp.length); const sc = Math.max(sx, sy, sz); for (let q = 0; q + 3 < sp.length; q += 4) { const x = sp[q], y = sp[q + 1], z = sp[q + 2]; o[q] = m[0] * x + m[4] * y + m[8] * z + m[12]; o[q + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]; o[q + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]; o[q + 3] = sp[q + 3] * sc; } this.partSpheres.set(i, o); }
       }
@@ -849,6 +855,7 @@ export class World implements GrassTerrainSource {
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
+      if (i >= 0 && p.index === 0 && this.gateBase !== -1) { this.gateShell.set(this.gateBase, i); this.partShell.set(i, this.gateBase); } // the building's part 0, punch or not (see `gateShell`)
       if (i >= 0) { rows[n] = i; n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
@@ -2181,8 +2188,8 @@ export class World implements GrassTerrainSource {
   /** The level the degrade band last settled on for part `i` (255: none yet): tests and diagnostics. */
   bandLevelOf(i: number): number { return this.bandLvl[i]; }
 
-  /** The band level of the shell part filed under doorway key base `base` (the building's part 0): 255 when no part is filed under it or the band has no history for it yet. */
-  shellLevelOf(base: number): number { const i = this.gateShell.get(base); return i === undefined || this.alive[i] === 0 || this.partGate.get(i) !== base ? 255 : this.bandLvl[i]; }
+  /** The band level of the building's part 0 filed under doorway key base `base` (`gateShell`): 255 when no part is filed under it or the band has no history for it yet. */
+  shellLevelOf(base: number): number { const i = this.gateShell.get(base); return i === undefined || this.alive[i] === 0 || this.partShell.get(i) !== base ? 255 : this.bandLvl[i]; }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
