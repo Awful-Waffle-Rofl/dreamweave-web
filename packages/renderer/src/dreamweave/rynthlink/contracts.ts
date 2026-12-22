@@ -15,6 +15,8 @@ export const ERR_TOO_BUSY = 0x1d;
 export type GateState = 'open' | 'wait' | 'thread' | 'offline';
 export interface Pose { cell: number; x: number; y: number; z: number; qw: number; qx: number; qy: number; qz: number; onGround: boolean }
 export interface TapSink {
+  /** Asked before a message is copied: false and it is neither copied nor handed over. */
+  wants?(opcode: number): boolean;
   serverMessage(bytes: Uint8Array): void;
   serverTime(ticks: number, atMs: number): void;
   ownAction(type: number, payload: Uint8Array): void;

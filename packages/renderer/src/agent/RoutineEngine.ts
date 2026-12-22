@@ -2721,15 +2721,25 @@ export class RoutineEngine {
       return 'take';
     };
     // VTank's corpse timings (CorpseOpenTimeoutSeconds, CorpseItemAppearanceTimeoutSeconds, CorpseLootItemMaxAttempts)
-    // for the macro; a rule's loot keeps the agent's own. Either way the corpse is closed when done.
+    // for the macro; a rule's loot keeps the agent's own. Either way the corpse is closed when done. The looting's own
+    // walks take no drop and no leap: a corpse below a ledge is left where it is (counted as not reached).
     const opts = p.macro ? {
       openTimeoutMs: Math.max(250, (Number(st.CorpseOpenTimeoutSeconds) || 1.5) * 1000),
       appearMs: Math.min(300, Math.max(0, Number(st.CorpseItemAppearanceTimeoutSeconds) || 0)) * 1000,
       itemTries: Math.min(100, Math.max(1, Math.round(Number(st.CorpseLootItemMaxAttempts) || 20))),
       close: true,
-    } : { close: true };
+      noDrops: true,
+    } : { close: true, noDrops: true };
     const since = this.api.currentSeq();
     const r = await this.api.loot(corpse.guid, null, decide, opts);
+    // Not reached (no Use was sent): the corpse is still to be looted. A walk cut short by a fight or another order is no
+    // attempt. No way there counts as one, on the small count an unnamed loot has (CORPSE_UNNAMED_ATTEMPTS: each try is a
+    // whole walk), after which it is set aside for the blacklist time.
+    if (r.unreached) {
+      if (r.attacked || r.interrupted || !book.unnamedFailed(corpse.guid, now())) return r;
+      if (kill) kill.looted = true;
+      return { ...r, message: `${r.message}; skipping it for ${bs.blacklistSeconds} s` };
+    }
     // Refused by the server: "in use" skips it 10 s; a loot-rights refusal sets it aside until the server could open
     // it to you (corpseBook.ts denied). Before, every refusal skipped 10 s, so another player's corpse was asked for
     // again and again (17 refusals in 5 min, trace d98e7a4e082e5f81, 2026-11-25; BUG.macro-loot-rights-loop).

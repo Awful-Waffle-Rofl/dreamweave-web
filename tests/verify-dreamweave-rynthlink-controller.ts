@@ -74,7 +74,7 @@ describe('a whole session', () => {
     expect(commands(r)).toEqual(['/ra start', '  /RYNTH status']);
 
     r.rynth.print(ChatMessageType.Tell, 'buffing');
-    expect(r.chat.at(-1)).toEqual({ text: 'buffing', color: chatColorFor(ChatMessageType.Tell), type: ChatMessageType.Tell, sender: PLAIN_SENDER });
+    expect(r.chat.at(-1)).toEqual({ text: '[Rynth] buffing', color: chatColorFor(ChatMessageType.Broadcast), type: ChatMessageType.Broadcast, sender: PLAIN_SENDER });
   });
 
   it('stops being the world\'s once another is bound, and takes no chat without a link', () => {
@@ -457,18 +457,19 @@ describe('PRINT is shown as text and nothing else', () => {
     r.chat.length = 0;
     r.rynth.print(999, '<img src=x onerror=alert(1)> <Tell:IIDString:1:Bob>Bob<\\Tell> /ra stop');
     expect(r.chat[0]).toEqual({
-      text: '<img src=x onerror=alert(1)> <Tell:IIDString:1:Bob>Bob<\\Tell> /ra stop',
-      color: chatColorFor(ChatMessageType.System), type: ChatMessageType.System, sender: PLAIN_SENDER,
+      text: '[Rynth] <img src=x onerror=alert(1)> <Tell:IIDString:1:Bob>Bob<\\Tell> /ra stop',
+      color: chatColorFor(ChatMessageType.Broadcast), type: ChatMessageType.Broadcast, sender: PLAIN_SENDER,
     });
     expect(commands(r)).toEqual([]);
     expect(r.sent).toEqual([]);
     r.rynth.print(0x1a, 'a\u0000b\u0007c\u001b[31md\u007f\u0085e\r\nf\tg\u2028h');
-    expect(r.chat[1]).toMatchObject({ text: 'abc[31mde f g h', type: ChatMessageType.System });
+    expect(r.lines().slice(1)).toEqual(['[Rynth] abc[31mde', '[Rynth] f g', '[Rynth] h']);
+    expect(r.chat[1].type).toBe(ChatMessageType.Broadcast);
     r.rynth.print(ChatMessageType.Broadcast, 'x'.repeat(100_000));
-    expect(r.chat[2].text).toBe('x'.repeat(PRINT_MAX));
+    expect(r.chat[4].text).toBe(`[Rynth] ${'x'.repeat(PRINT_MAX)}`);
     expect(PRINT_MAX).toBe(2000);
     r.rynth.print(0, '\u0001\u0002');
-    expect(r.chat).toHaveLength(3);
+    expect(r.chat).toHaveLength(5);
   });
 
   it('on the real chat panel a PRINT line makes no coordinate link, where a system line does', async () => {
@@ -592,6 +593,7 @@ describe('a selection made for Rynth leaves the player\'s armed use alone', () =
   it('SELECT', () => {
     const r = armed();
     r.rynth.select(RAT);
+    r.frame();
     untouched(r, RAT);
   });
 

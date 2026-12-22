@@ -149,7 +149,7 @@ reported as the player's own, and that is harmless: Rynth counts only use, use w
 - **Another account signs in in the same tab:** the link closes, because HELLO names the account and is sent once.
   The page connects again for the new account if the token still works.
 - **Rynth closes or crashes:** keys are released and the player is told. The page retries only while at character
-  select, with growing pauses, because a link made in the world has missed the login.
+  select, every 5 seconds, because a link made in the world has missed the login.
 
 `TapSink.sessionEnded()` means the game connection ended; it releases control and clears the buffers, and never closes
 the link by itself.
@@ -263,6 +263,20 @@ With no link, those words behave as they do today.
   (`deploy/web/entrypoint.sh` and `tools/lib/web-release.mjs`), with both pinning tests updated. The comment there
   says no other host is ever added; approving this design approves this one. The policy change and the release switch
   both come after a live check with the real Rynth.
+
+### A hostile peer on the port
+
+Any program on the player's PC can listen on the bridge's port, so nothing it sends is trusted.
+Whoever listens on that port can play the character, server commands included (a `Talk` that starts with `@`); what
+follows limits what it can do beyond that.
+
+- Chat prefixes: only `/ra /rynth /vt /mt /ub /rnav /rdef /ginv /lua /rn /ro /rsort /rv /rq` are accepted from HELLO_ACK
+  (rynth-host and its plugins). Others are ignored, so it cannot claim `@passwd` or `/tell`. `/myquests` is a server
+  command and is not one of them. While linked, `/vt`, `/mt` and `/ub` go to Rynth instead of this client's own.
+- A second: 50 actions and selections, 20 controls put down (letting go and STOP are never held back), 200 printed
+  lines. An action payload is at most 16 KiB.
+- A printed line starts with `[Rynth` and never has the colour of a tell or of a system message.
+- With no link and the character in the world, server messages are not copied at all.
 
 ## Testing
 
