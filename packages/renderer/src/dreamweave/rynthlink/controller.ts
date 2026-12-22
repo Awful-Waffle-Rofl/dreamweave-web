@@ -125,20 +125,39 @@ export function serverDialog(plate: () => unknown, hide: () => void, respond: (y
   };
 }
 
+/** The longest run of spaces shown: what Rynth's help and usage lines put between columns. */
+const PRINT_SPACES_MAX = 3;
+/** What Rynth writes beyond ASCII. */
+const ASCII_FOR: Readonly<Record<string, string>> = {
+  '\u2012': '-', '\u2013': '-', '\u2014': '-', '\u2015': '-', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"',
+  '\u2022': '*', '\u2026': '...', '\u2190': '<-', '\u2192': '->',
+};
+
 /**
- * PRINT text is untrusted: control and direction-override characters out (line breaks and tabs become a space), cut at
- * PRINT_MAX.
+ * PRINT text is untrusted, and the chat panel wraps it: a long blank gap would put what follows alone at the start of a
+ * visual line, where it reads as another line. So only printable ASCII is left (the chat font gives a character it lacks
+ * no width, which would hide a gap's parts), every kind of space and invisible filler is a space, and runs of them are cut.
  */
 export function plainPrint(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[\t\r\n\u2028\u2029]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, PRINT_MAX);
+  return text.replace(/[\u2012-\u2015\u2018\u2019\u201c\u201d\u2022\u2026\u2190\u2192]/g, (c) => ASCII_FOR[c]!)
+    .normalize('NFKD')
+    .replace(/[\s\u00ad\u115f\u1160\u2800\u3164\uffa0]/g, ' ')
+    .replace(/[^ -~]/g, '')
+    .replace(new RegExp(` {${PRINT_SPACES_MAX + 1},}`, 'g'), ' '.repeat(PRINT_SPACES_MAX))
+    .slice(0, PRINT_MAX);
 }
 
 /** The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out. */
 export function printLines(text: string): string[] {
-  return text.slice(0, PRINT_PER_SECOND * PRINT_MAX).split(/\r\n|[\r\n\u2028\u2029]/, PRINT_PER_SECOND + 1)
-    .map(plainPrint).filter(Boolean)
-    .map((line) => (line.startsWith('[Rynth') ? line : `[Rynth] ${line}`));
+  const out: string[] = [];
+  // Blank lines are passed over before the count, so they cannot push the rows after them out unsaid.
+  for (const [raw] of text.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const line = plainPrint(raw);
+    if (!line.trim()) continue;
+    out.push(line.startsWith('[Rynth') ? line : `[Rynth] ${line}`);
+    if (out.length > PRINT_PER_SECOND) break;
+  }
+  return out;
 }
 
 export interface RynthWorld {
@@ -202,8 +221,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   const admitSend = createRateWindow(MAX_RUNS_PER_WINDOW, RATE_WINDOW_MS, () => d.now());
   const admitPrint = createRateWindow(PRINT_PER_SECOND, RATE_WINDOW_MS, () => d.now());
   const admitPrintCut = createRateWindow(1, RATE_WINDOW_MS, () => d.now());
-  /** The last SELECT not yet applied: of a frame's many only one goes. */
-  let pendingSelect: number | null = null;
+  /** The last SELECT not yet applied (of a frame's many only one goes), and what was selected when it came. */
+  let pendingSelect: { id: number; had: number } | null = null;
 
   const movement = createMovement({
     admit: createRateWindow(KEY_PRESSES_PER_SECOND, RATE_WINDOW_MS, () => d.now()),
@@ -341,9 +360,10 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   /** A selection can send a health query, so it counts as an action does; over the limit it waits. */
   const selectPending = (): void => {
-    const id = pendingSelect;
-    if (id === null) return;
-    if (gate.state() !== 'open' || (id === 0 && d.selectedId() === 0)) { pendingSelect = null; return; }
+    if (pendingSelect === null) return;
+    const { id, had } = pendingSelect;
+    // A selection changed since is someone's newer choice (the player's): it stands.
+    if (gate.state() !== 'open' || d.selectedId() !== had || (id === 0 && had === 0)) { pendingSelect = null; return; }
     if (!admitSend()) return;
     pendingSelect = null;
     pose?.noteRynthSelect(id);
@@ -450,7 +470,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
           movement.frame(f);
           return;
         case 'select':
-          pendingSelect = f.objectId >>> 0;
+          pendingSelect = { id: f.objectId >>> 0, had: d.selectedId() };
           return;
         case 'print': {
           const known = ChatMessageType[f.chatType] !== undefined;
