@@ -17,7 +17,7 @@ export const preSmoothAlpha = (fragment: string): string => {
   once(fragment, smoothFns, 'the a2cSmooth functions');
   const lines = fragment.match(/ {2}if \(u_pass == 4 && s0\.z > 0\.0\) \{[^\n]*\n/g) ?? [];
   expect(lines.length, 'exactly one u_pass == 4 line').toBe(1);
-  let f = fragment.replace(smoothFns, '').replace(lines[0], '');
+  let f = fragment.replace(smoothFns, '').replace(lines[0]!, '');
   const withFour = '( pass != 1 && pass != 3 && pass != 4 )';
   expect(f.split(withFour).length - 1, 'the detail path tests pass 4 once').toBeLessThanOrEqual(1);
   f = f.replace(withFour, '( pass != 1 && pass != 3 )');
