@@ -173,6 +173,11 @@
     "god-rays": [
       "eastham-square-godrays"
     ],
+    "forest": [
+      "forest-34da-n",
+      "forest-34da-e",
+      "forest-34da-w"
+    ],
     "sky-sun": [
       "eastham-square-sun"
     ],

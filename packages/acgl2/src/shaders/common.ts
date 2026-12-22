@@ -166,6 +166,8 @@ float a2cCoverage( float a, float ref ) {
 `;
 /** u_pass of the A2C clip pipelines (draw/Pipelines.ts `makeA2cPipelines`): the clip pass (1) with the coverage ramp. */
 export const PASS_CLIP_A2C = 3;
+/** u_pass of the alpha list (texture alpha times the translucencies, no test): the `PIPE_MESH_ALPHA` pipelines, and the clip pipelines of the `multiPassAlpha` effect (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). */
+export const PASS_ALPHA = 2;
 
 /** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
 export function texelSample(p: ShaderParams, rgb: string): string {

@@ -57,7 +57,7 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
-import { distanceAnchor, stepDistanceAnchor } from '@ac/world-geom/distanceAnchor.js';
+import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
 import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
@@ -3930,6 +3930,7 @@ async function main() {
   // CORE.18.b — the character's feet height as of the last frame (the
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
+  const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -23393,7 +23394,8 @@ async function main() {
       checkPlayerDeath();
 
       framePhases.mark(PHASE.fx);
-      stepDistanceAnchor(distanceAnchor, { gameStarted, mapView: sceneManager.isFogSystemDisabled, x: playerWorldX, feetY: playerFeetY, z: playerWorldZ }); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
+      anchorStep.gameStarted = gameStarted; anchorStep.mapView = sceneManager.isFogSystemDisabled; anchorStep.x = playerWorldX; anchorStep.feetY = playerFeetY; anchorStep.z = playerWorldZ;
+      stepDistanceAnchor(distanceAnchor, anchorStep); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
       // Terrain streaming (based on the character, not the camera): always stream terrain
       // even when in surface buildings so outdoor terrain is visible through doors/windows.
       // Owner distance rule (P2): the terrain grid is centred on the distance anchor's block,

@@ -60,6 +60,11 @@ export interface GfxEffects {
   /** Soft glow edges (Medium and up): particles, additive surfaces and the player ring fade out where they sink into terrain or a wall, instead of stopping on a hard line (acgl2/softGlowHost.ts). */
   softGlow: boolean;
   /**
+   * Multiple Pass Alpha (Medium and up): tree needles and leaves, fences and grilles (the alpha-tested clip-map surfaces) blend by their texture alpha instead of cutting out at the test reference, drawn
+   * last with no depth write, as retail's `Render.MultiPassAlpha` option does (acgl2/multiPassAlphaHost.ts); canopies read fuller and softer. Classic keeps retail's default (off).
+   */
+  multiPassAlpha: boolean;
+  /**
    * Horizon ring (Medium and up, owner): a low-poly, vertex-coloured terrain ring from the edge of the drawn landscape out
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
@@ -81,7 +86,7 @@ export interface GfxEffects {
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, multiPassAlpha: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
 });
 
 export interface GfxState {
