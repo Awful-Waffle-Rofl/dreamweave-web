@@ -41,6 +41,16 @@ const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 const CHARACTER_LIST = 0xf658;
 const SERVER_NAME = 0xf7e1;
 
+/**
+ * The only words Rynth may claim from the chat box: what rynth-host and its plugins use. A line starting with one goes
+ * to Rynth and not to the server, so whatever else listens on the port must not be able to claim `@passwd` or `/tell`.
+ * `/vt`, `/mt` and `/ub` are words of Rynth that shadow this client's own while linked; none of the list is a server
+ * command or a chat command.
+ */
+export const COMMAND_PREFIXES: ReadonlySet<string> = new Set([
+  '/ra', '/rynth', '/vt', '/mt', '/ub', '/rnav', '/rdef', '/ginv', '/lua', '/rn', '/ro', '/rsort', '/rv', '/rq',
+]);
+
 const opcodeOf = (b: Uint8Array): number | null =>
   b.length >= 4 ? new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true) : null;
 
@@ -248,6 +258,8 @@ export class LinkSession {
 
   private receive(type: number, body: Uint8Array): void {
     if (this.current === 'waiting') return;
+    // Only one is read: a second is dropped before its JSON is parsed.
+    if (this.current === 'linked' && type === FRAME.helloAck) return;
     const f = decodeRynthFrame(type, body);
     if (this.current === 'linked') {
       if (f.kind !== 'helloAck' && f.kind !== 'unknown') this.deps.onFrame(f);
@@ -262,7 +274,9 @@ export class LinkSession {
 
   private accept(prefixes: string[], features: string[]): void {
     const t = this.transport;
-    this.prefixes = prefixes;
+    const asked = new Set(prefixes.map((p) => p.toLowerCase()));
+    this.prefixes = [...asked].filter((p) => COMMAND_PREFIXES.has(p));
+    if (this.prefixes.length < asked.size) this.deps.log(`rynthlink: ignored ${asked.size - this.prefixes.length} command prefixes that are not Rynth's`);
     this.tracked = features.includes('action_results');
     this.flushing = true;
     // What is held goes out even when onState throws: nothing else would send it.
