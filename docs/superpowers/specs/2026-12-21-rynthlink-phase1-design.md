@@ -267,10 +267,12 @@ With no link, those words behave as they do today.
 ### A hostile peer on the port
 
 Any program on the player's PC can listen on the bridge's port, so nothing it sends is trusted.
+Whoever listens on that port can play the character, server commands included (a `Talk` that starts with `@`); what
+follows limits what it can do beyond that.
 
-- Chat prefixes: only `/ra /rynth /rnav /rdef /ginv /lua /rn /ro /rsort /rv /rq` are accepted from HELLO_ACK
+- Chat prefixes: only `/ra /rynth /vt /mt /ub /rnav /rdef /ginv /lua /rn /ro /rsort /rv /rq` are accepted from HELLO_ACK
   (rynth-host and its plugins). Others are ignored, so it cannot claim `@passwd` or `/tell`. `/myquests` is a server
-  command and is not one of them. The plugins' `/vt`, `/mt` and `/ub` are left out: this client has its own.
+  command and is not one of them. While linked, `/vt`, `/mt` and `/ub` go to Rynth instead of this client's own.
 - A second: 50 actions and selections, 20 controls put down (letting go and STOP are never held back), 200 printed
   lines. An action payload is at most 16 KiB.
 - A printed line starts with `[Rynth` and never has the colour of a tell or of a system message.

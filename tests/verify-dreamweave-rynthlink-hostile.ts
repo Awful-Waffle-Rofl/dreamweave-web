@@ -39,18 +39,27 @@ describe('HELLO_ACK command prefixes', () => {
     const rig = rynthWorldRig();
     rig.login();
     rig.open();
-    rig.rynth.ack({ commandPrefixes: ['@passwd', '/passwd', '/tell', 'hello', '/vt', '/mt', '/ub', '/myquests', '/RA', '/lua'] });
+    rig.rynth.ack({ commandPrefixes: ['@passwd', '/passwd', '/tell', 'hello', '/myquests', '/RA', '/lua', '/vt', '/mt', '/ub'] });
     rig.runtime.bindWorld(rig.world);
     rig.enterWorld();
     rig.frame();
-    for (const line of ['@passwd a b', '/passwd a b', '/tell Ann, hi', 'hello there', '/vt start', '/mt help', '/ub help', '/myquests', '/rax']) {
+    for (const line of ['@passwd a b', '/passwd a b', '/tell Ann, hi', 'hello there', '/myquests', '/rax']) {
       expect(rig.world.chat(line), line).toBe(false);
     }
     expect(rig.world.chat('/ra help')).toBe(true);
     expect(rig.world.chat('/LUA x')).toBe(true);
-    expect(rig.rynth.received.filter((r) => r.type === 0x05).map((r) => r.text)).toEqual(['/ra help', '/LUA x']);
-    expect(rig.logs.filter((l) => l.includes('command prefixes'))).toEqual(['rynthlink: ignored 8 command prefixes that are not Rynth\'s']);
+    for (const line of ['/vt start', '/mt help', '/ub help']) expect(rig.world.chat(line), line).toBe(true);
+    expect(rig.rynth.received.filter((r) => r.type === 0x05).map((r) => r.text)).toEqual(['/ra help', '/LUA x', '/vt start', '/mt help', '/ub help']);
+    expect(rig.logs.filter((l) => l.includes('command prefixes'))).toEqual(['rynthlink: ignored 5 command prefixes that are not Rynth\'s']);
     expect(rig.runtime.state).toBe('linked');
+  });
+
+  it('does not parse a second HELLO_ACK', () => {
+    const rig = started();
+    const parse = vi.spyOn(JSON, 'parse');
+    rig.rynth.ack({ commandPrefixes: ['/tell'] });
+    expect(parse).not.toHaveBeenCalled();
+    expect(rig.world.chat('/ra help')).toBe(true);
   });
 });
 

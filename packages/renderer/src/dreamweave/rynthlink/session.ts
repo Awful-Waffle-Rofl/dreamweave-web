@@ -44,10 +44,11 @@ const SERVER_NAME = 0xf7e1;
 /**
  * The only words Rynth may claim from the chat box: what rynth-host and its plugins use. A line starting with one goes
  * to Rynth and not to the server, so whatever else listens on the port must not be able to claim `@passwd` or `/tell`.
- * `/vt`, `/mt` and `/ub` are left out: they are this client's own commands (automationEntry.ts).
+ * `/vt`, `/mt` and `/ub` are words of Rynth that shadow this client's own while linked; none of the list is a server
+ * command or a chat command.
  */
 export const COMMAND_PREFIXES: ReadonlySet<string> = new Set([
-  '/ra', '/rynth', '/rnav', '/rdef', '/ginv', '/lua', '/rn', '/ro', '/rsort', '/rv', '/rq',
+  '/ra', '/rynth', '/vt', '/mt', '/ub', '/rnav', '/rdef', '/ginv', '/lua', '/rn', '/ro', '/rsort', '/rv', '/rq',
 ]);
 
 const opcodeOf = (b: Uint8Array): number | null =>
@@ -257,6 +258,8 @@ export class LinkSession {
 
   private receive(type: number, body: Uint8Array): void {
     if (this.current === 'waiting') return;
+    // Only one is read: a second is dropped before its JSON is parsed.
+    if (this.current === 'linked' && type === FRAME.helloAck) return;
     const f = decodeRynthFrame(type, body);
     if (this.current === 'linked') {
       if (f.kind !== 'helloAck' && f.kind !== 'unknown') this.deps.onFrame(f);
