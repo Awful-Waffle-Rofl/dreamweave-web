@@ -13,7 +13,7 @@ import {
 } from '../packages/acgl2/src/gl/Lights.js';
 import { retailHardwarePointLight, retailLightRange } from '../packages/world-geom/src/lightingMath.js';
 import { validatePartMeta } from '../packages/acgl2/src/gl/DataTextures.js';
-import { UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
+import { UBO_BINDING_HIGHLIGHT, UBO_BINDING_LIGHTS } from '../packages/acgl2/src/gl/Units.js';
 import { cellDelayedObjectLight, cellShade, cellVertexLight, hardwareLightTerm, type MirrorLight, type Rgb } from '../packages/acgl2/src/shaders/cellLightMirror.js';
 import { GLSL_CELL_DELAYED_LIGHT } from '../packages/acgl2/src/shaders/cell.js';
 import { vertexLight } from '../packages/acgl2/src/shaders/common.js';
@@ -306,7 +306,7 @@ describe('acgl2 LightUbo', () => {
     const from = fake.log.length;
     a.drawList(new Int32Array(0), 0);
     const binds = fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1]);
-    expect(binds).toEqual([0, UBO_BINDING_LIGHTS]);
+    expect(binds).toEqual([0, UBO_BINDING_LIGHTS, UBO_BINDING_HIGHLIGHT]); // Frame, Lights, and the hover highlight's block (gl/Highlight.ts), in the order the draw paths bind them
   });
 });
 
