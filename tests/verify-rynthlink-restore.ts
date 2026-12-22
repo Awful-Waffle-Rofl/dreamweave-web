@@ -1,12 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  flipAway, markerPath, readMarker, recoverMarker, restoreByRoutes, serialized, switchRoutes, takeCrashes, writeMarker, type RouteOps, type Found, recoverThenOpen, secondPassword, setWhereKnown,
+  flipAway, LEFT_OFF_BANNER, markerPath, readMarker, recoverMarker, restoreCommand, RUN_ID, serverId, startCheck, type Server, restoreByRoutes, serialized, switchRoutes, takeCrashes, writeMarker, type RouteOps, type Found, recoverThenOpen, secondPassword, setWhereKnown,
 } from '../tools/lib/rynthlink-restore-lib.js';
 import { takeSignals } from '../tools/lib/rynthlink-live-lib.js';
+import { closeOwnPageWithBrowser } from '../tools/lib/game-session.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'rl-restore-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -32,6 +35,19 @@ function server(value: boolean, broken: { page?: boolean | 'until reloaded' | 'h
 }
 const lines = (): { said: string[]; say: (line: string) => void } => { const said: string[] = []; return { said, say: (l) => { said.push(l); } }; };
 
+const HERE: Server = { host: 'local', port: '9090', world: 'Alpha' };
+const recover = (path: string, world: ReturnType<typeof server>, o: Partial<Parameters<typeof recoverMarker>[1]> = {}) => {
+  const { said, say } = lines();
+  return { said, done: recoverMarker(path, { here: async () => HERE, routesFor: world.routes, say, ...o }) };
+};
+/** A marker as another run left it. */
+const left = (over: Partial<{ at: string; server: Server | null; pid: number; original: boolean }> = {}): string => {
+  const path = fresh();
+  writeMarker(path, true, HERE);
+  writeFileSync(path, JSON.stringify({ original: true, at: new Date().toISOString(), server: HERE, pid: 0, run: 'earlier', ...over }));
+  return path;
+};
+
 describe('the marker', () => {
   it('is on disk, with the command to restore by hand said, before the switch is changed; the next start restores', async () => {
     const path = fresh();
@@ -39,17 +55,18 @@ describe('the marker', () => {
     const { said, say } = lines();
     let markerAtFlip: boolean | null = null;
     // The run dies right after the server has taken the change.
-    await expect(flipAway(path, true, say, async () => {
+    await expect(flipAway(path, true, HERE, say, async () => {
       markerAtFlip = existsSync(path);
       world.s.value = false;
       throw new Error('killed');
     })).rejects.toThrow('killed');
     expect(markerAtFlip).toBe(true);
     expect(said.join('\n')).toContain('@modifybool web_rynth_enabled true');
-    expect(readMarker(path)?.original).toBe(true);
+    expect(said.join('\n')).toContain(`delete the marker file ${path}`);
+    expect(readMarker(path)).toMatchObject({ original: true, server: HERE, pid: process.pid, run: RUN_ID });
 
-    const next = lines();
-    expect(await recoverMarker(path, world.routes, next.say)).toBe('restored');
+    const next = recover(path, world);
+    expect(await next.done).toBe('restored');
     expect([world.s.value, existsSync(path)]).toEqual([true, false]);
     expect(next.said[0]).toMatch(/AN EARLIER RUN .* RESTORING IT BEFORE ANYTHING ELSE/);
   });
@@ -57,38 +74,146 @@ describe('the marker', () => {
   it('keeps the first value when flipped again, and does nothing where there is none', async () => {
     const path = fresh();
     const world = server(true);
-    expect(await recoverMarker(path, world.routes, lines().say)).toBe('none');
+    expect(await recover(path, world).done).toBe('none');
     expect(world.s.calls).toEqual([]);
-    await flipAway(path, true, lines().say, async () => {});
-    await flipAway(path, false, lines().say, async () => {});
+    await flipAway(path, true, HERE, lines().say, async () => {});
+    await flipAway(path, false, HERE, lines().say, async () => {});
     expect(readMarker(path)?.original).toBe(true);
   });
 
-  it('stays until the switch reads back, and says so loudly', async () => {
-    const path = fresh();
-    writeMarker(path, true);
+  it('stays until the switch reads back, and says so loudly, with the file to delete', async () => {
+    const path = left();
     const world = server(false, { page: true, second: true });
-    const { said, say } = lines();
-    expect(await recoverMarker(path, world.routes, say)).toBe('left-off');
+    const run = recover(path, world);
+    expect(await run.done).toBe('left-off');
     expect([world.s.value, existsSync(path)]).toEqual([false, true]);
-    expect(said.at(-1)).toContain('MAY STILL BE OFF FOR EVERYBODY');
+    expect(run.said.at(-1)).toContain(LEFT_OFF_BANNER(true, path));
+    expect(restoreCommand(true, path)).toContain(`then delete the marker file ${path}`);
   });
 
-  it('counts a marker that cannot be read as a switch to turn on, and can be pointed elsewhere', () => {
+  it('names no server or time where it cannot be read, and can be pointed elsewhere', () => {
     const path = fresh();
-    writeMarker(path, false);
+    writeMarker(path, false, HERE);
     expect(readMarker(path)?.original).toBe(false);
     writeFileSync(path, '{"orig');
-    expect(readMarker(path)?.original).toBe(true);
+    expect(readMarker(path)).toMatchObject({ original: true, at: '', server: null });
     expect(markerPath({ RL_SWITCH_MARKER: path })).toBe(path);
     expect(markerPath({})).toMatch(/rynth-switch-off\.json$/);
+  });
+
+  it('names a server by where the page connects', () => {
+    expect(serverId('http://localhost:3000/?ace&bridge=ws://127.0.0.1:9090&account=a', 'Alpha')).toEqual(HERE);
+    expect(serverId('http://localhost:3000/?ace', null)).toEqual({ host: 'local', port: '3000', world: null });
+    expect(serverId('http://localhost:3000/?bridge=ws://play.example.com:9090', null).host).not.toBe('local');
+  });
+});
+
+describe('a marker is acted on only from here and now', () => {
+  const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
+  it.each([
+    ['another host', { server: { ...HERE, host: 'play.example.com' } }, /play\.example\.com/],
+    ['another port', { server: { ...HERE, port: '9097' } }, /9097/],
+    ['another world', { server: { ...HERE, world: 'Beta' } }, /world Beta/],
+    ['two hours old', { at: ago(2 * 3_600_000 + 1000) }, /not within the last 2 hours/],
+    ['from the future', { at: ago(-3_600_000) }, /not within the last 2 hours/],
+    ['no server', { server: null }, /does not say which server/],
+  ])('%s: nothing is touched and the reason is said', async (_name, over, reason) => {
+    const path = left(over);
+    const world = server(false);
+    const run = recover(path, world);
+    expect(await run.done).toBe('refused');
+    expect([world.s.calls, world.s.value, existsSync(path)]).toEqual([[], false, true]);
+    expect(run.said.join('\n')).toMatch(reason);
+    expect(run.said.join('\n')).toContain(`delete the marker file ${path}`);
+  });
+
+  it.each([
+    ['nearly two hours old', { at: ago(2 * 3_600_000 - 60_000) }],
+    ['a world it does not name', { server: { ...HERE, world: null } }],
+  ])('%s is restored', async (_name, over) => {
+    expect(await recover(left(over), server(false)).done).toBe('restored');
+  });
+
+  it('keeps the restore at start within its time', async () => {
+    const world = server(false, { page: 'hangs', none: true });
+    world.ops.reload = () => new Promise<never>(() => {});
+    const run = recover(left(), world, { ms: 60 });
+    expect(await run.done).toBe('left-off');
+  }, 2000);
+
+  it('opens nothing and goes no further where the marker is refused', async () => {
+    const order: string[] = [];
+    const found = await recoverThenOpen({ wantOpen: true, recover: async () => { order.push('recover'); return 'refused'; }, open: async () => { order.push('open'); } });
+    expect([found, order]).toEqual(['refused', ['recover']]);
+  });
+});
+
+describe('before anything logs in', () => {
+  it('says a marker, and does not start beside the run that wrote it', () => {
+    const { said, say } = lines();
+    expect(startCheck(fresh(), say, () => true)).toBeNull();
+    expect(said).toEqual([]);
+    const path = left({ pid: 4242 });
+    expect(startCheck(path, say, (pid) => pid === 4242)).toMatch(/still running \(process 4242/);
+    expect(said[0]).toContain('A MARKER EXISTS');
+    expect(startCheck(path, say, () => false)).toBeNull();
+    expect(startCheck(left({ pid: process.pid }), say, () => true)).toBeNull();
+    expect(said.length).toBe(3);
+  });
+
+  const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  /** The tool itself, pointed at a page nobody serves: what it says and how it ends before it would log in. */
+  const tool = (script: string, args: string[], url: string, marker: string): { code: number | null; out: string } => {
+    const r = spawnSync(process.execPath, ['--import', 'tsx', script, ...args], {
+      cwd: repo, encoding: 'utf8', timeout: 45_000, env: { ...process.env, AC_URL: url, RL_SWITCH_MARKER: marker },
+    });
+    return { code: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  const local = 'http://localhost:1/?ace&bridge=ws://localhost:9090&account=Tested';
+  const real = (args: string[], marker: string) => tool('tools/rynthlink-real.ts', ['--real', 'package.json', ...args], local, marker);
+
+  it('rynthlink-live says a marker exists before it logs in', () => {
+    const r = tool('tools/rynthlink-live.ts', [], 'http://play.example.com/?ace&account=Tested', left());
+    expect(r.out).toContain('A MARKER EXISTS');
+  }, 60_000);
+
+  it('neither tool starts while the marker\'s run is alive', () => {
+    const alive = left({ pid: process.pid });
+    for (const r of [real([], alive), tool('tools/rynthlink-live.ts', [], local, alive)]) {
+      expect([r.code, /is still running/.test(r.out)]).toEqual([2, true]);
+    }
+  }, 120_000);
+
+  it('refuses the tested account as the second one', () => {
+    const r = real(['--second-admin', 'tested'], fresh());
+    expect([r.code, /must be another account/.test(r.out)]).toEqual([2, true]);
+  }, 60_000);
+});
+
+describe('a crash with the session library\'s own handler there', () => {
+  it('reaches finish with the pages still open, before and after another session', async () => {
+    const host = new EventEmitter() as EventEmitter & { exit(code: number): void };
+    host.exit = () => {};
+    const pages = [{ closed: false }, { closed: false }].map((p) => Object.assign(p, {
+      isClosed: () => p.closed, close: async () => { p.closed = true; },
+    }));
+    const open: boolean[][] = [];
+    const arm = (): void => takeCrashes(host, async () => { open.push(pages.map((p) => !p.closed)); });
+    const session = (page: (typeof pages)[number]): void => { closeOwnPageWithBrowser({ close: async () => {} } as never, page as never, host as never); };
+    session(pages[0]);
+    arm();
+    session(pages[1]);
+    arm();
+    host.emit('uncaughtException', new Error('boom'));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(open).toEqual([[true, true]]);
   });
 });
 
 describe('the restore routes', () => {
   const restore = async (world: ReturnType<typeof server>, deadline?: () => number) => {
     const { said, say } = lines();
-    return { ...(await restoreByRoutes(true, world.routes(true), { say, deadline })), said };
+    return { ...(await restoreByRoutes(true, world.routes(true), { say, path: 'marker.json', deadline })), said };
   };
 
   it('goes by the tested page, with the command said first', async () => {

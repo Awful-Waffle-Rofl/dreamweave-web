@@ -38,7 +38,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, PRESS_CHARSEL_ENTER_JS, REPO, createCharacterIfNeeded, enterWorld, gameUrl, inWorld, isTrue, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, OPEN_CHARGEN_IF_EMPTY_JS, PRESS_CHARSEL_ENTER_JS, REPO, createCharacterIfNeeded, enterWorld, gameUrl, inWorld, isTrue, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
 import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
@@ -55,8 +55,9 @@ import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
   parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
 } from './lib/rynthlink-switch-lib.ts';
-import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, readMarker, recoverMarker, recoverThenOpen, restoreByRoutes, restoreCommand, secondPassword, serialized, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
-import { ask, fetchSwitch, pageOps, population } from './lib/rynthlink-switch-page.ts';
+import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
+import { ask, fetchSwitch, pageOps, population, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
 const PORT = 9191;
@@ -124,7 +125,7 @@ async function restoreOnce(page: Page, pageUrl: string): Promise<void> {
   if (switchOriginal === null) return;
   const original = switchOriginal;
   await flips.idle(5000);
-  const { via, tried } = await restoreByRoutes(original, switchRoutes(original, pageOps(page, pageUrl, second)), { say: log, deadline: () => hurriedBy });
+  const { via, tried } = await restoreByRoutes(original, switchRoutes(original, pageOps(page, pageUrl, second)), { say: log, path: MARKER, deadline: () => hurriedBy });
   if (via) {
     switchOriginal = null;
     switchLeftOff = false;
@@ -133,14 +134,14 @@ async function restoreOnce(page: Page, pageUrl: string): Promise<void> {
     return;
   }
   switchLeftOff = true;
-  log(LEFT_OFF_BANNER(original));
+  log(LEFT_OFF_BANNER(original, MARKER));
   record('WR', 'the server switch is restored and read back', 'FAIL', { wanted: original, tried });
 }
 /**
  * The second Admin session, kept in the world so that it can act at once. It counts as the same server only when the
  * first session sees the population rise by it.
  */
-async function openSecond(first: Page, name: string): Promise<Awaited<ReturnType<typeof enterWorld>> | null> {
+async function openSecond(first: Page, name: string, rearm: () => void): Promise<Awaited<ReturnType<typeof enterWorld>> | null> {
   if (process.env.AC_URL) throw new Error('--second-admin builds the second URL from the account name, so it cannot be used with AC_URL');
   const url = gameUrl({ autoenter: false, params: [['fastboot', '0']], env: { ...process.env, AC_ACCOUNT: name, AC_PASSWORD: secondPassword(process.env, name) } });
   assertLocalTarget('rl-real', url);
@@ -148,11 +149,17 @@ async function openSecond(first: Page, name: string): Promise<Awaited<ReturnType
   const before = await population(first);
   const create = createCharacterIfNeeded(queueCharacterName(name));
   let pressed = false;
+  let armed = false;
   const other = await enterWorld({
     ...sessionArgs(), url, reloadEveryMs: 0, timeoutMs: 180_000, pollMs: 500,
     onPoll: async (p) => {
+      // The new browser has added the library's handlers by now: ours go on again, during the login already.
+      if (!armed) { rearm(); armed = true; }
       await create(p);
-      if (!pressed && (await isTrue(p, AT_CHAR_SELECT_JS))) pressed = !!(await ev(p, PRESS_CHARSEL_ENTER_JS));
+      if (pressed || !(await isTrue(p, AT_CHAR_SELECT_JS))) return;
+      // With autoenter off, an account with no character stays on an empty list.
+      if (await isTrue(p, OPEN_CHARGEN_IF_EMPTY_JS)) return;
+      pressed = !!(await ev(p, PRESS_CHARSEL_ENTER_JS));
     },
   });
   await assertLocalCrowdPage(other.page);
@@ -1176,7 +1183,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       if (value) await type();
       else {
         switchOriginal = true;
-        await flipAway(MARKER, true, log, type);
+        await flipAway(MARKER, true, await serverHere(page, pageUrl), log, type);
       }
       return answer;
     });
@@ -1319,15 +1326,18 @@ async function main(): Promise<number> {
   // Admin commands go to whatever server the URL names, and Rynth plays on it: anything but the local one ends here.
   assertLocalTarget('rl-real', url);
   try { assertLocalCrowdTarget(url); } catch (e) { console.error(`[rl-real] refusing non-local target: ${clean(e)}`); return 2; }
-  // Said before anything that can fail: an earlier run may have left the switch off.
-  if (readMarker(MARKER)) log(`!!!!!!!!!! AN EARLIER RUN LEFT ${SWITCH_KEY} CHANGED (${MARKER}). It is restored first; by hand: ${restoreCommand(true)} !!!!!!!!!!`);
+  // Said before anything that can fail or log in: an earlier run may have left the switch off.
+  const busy = startCheck(MARKER, log);
+  if (busy) { console.error(`[rl-real] ${busy}`); return 2; }
+  // The same account twice would have the server boot the tested session.
+  if (secondName && secondName.toLowerCase() === accountOf(url)?.toLowerCase()) { console.error('[rl-real] --second-admin must be another account than the tested one'); return 2; }
   if (!(await portFree(PORT))) { console.error(`[rl-real] port ${PORT} is in use: another Rynth or bridge is running, and this run would talk to it`); return 2; }
 
   let session;
   let pressed = false;
   try {
     session = await enterWorld({
-      ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
+      ...sessionArgs(), url, needsStaff: true, initScript: WORLD_SCRIPT, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
       // The URL asks for no autoenter, so the run presses Enter at character select itself.
       onPoll: async (page) => {
         if (!pressed && (await isTrue(page, AT_CHAR_SELECT_JS))) pressed = !!(await ev(page, PRESS_CHARSEL_ENTER_JS));
@@ -1378,35 +1388,40 @@ async function main(): Promise<number> {
     rigFault = true;
     hurriedBy = Math.min(hurriedBy, Date.now() + 22_000);
     log(`${reason}: restoring, stopping Rynth and cleaning up`);
-    await finish(20_000);
-    await closeAll();
+    try { await finish(20_000); } finally { await closeAll(); }
   };
   const onSignals = (): void => takeSignals(process, () => cutShort('interrupted by a signal'));
+  const onCrashes = (): void => takeCrashes(process, (e) => cutShort(`crashed: ${clean(e)}`));
   onSignals();
-  takeCrashes(process, (e) => cutShort(`crashed: ${clean(e)}`));
+  onCrashes();
 
   try {
     const stamp = await ev<string>(page, `document.querySelector('meta[name="acjs-agent"]')?.getAttribute('content') ?? ''`);
     if (stamp !== 'on') throw new Error('this page is not an agent test build, so it has no RynthLink: start the dev server with ACJS_AGENT_TEST_BUILD=1');
     permission = await allowLocalNetwork(page, pageUrl);
     log(`browser permission for this computer: ${JSON.stringify(permission)}`);
+    log(`server: ${JSON.stringify(await serverHere(page, pageUrl))}`);
     const found = await recoverThenOpen({
       wantOpen: wanted('W'),
       recover: async () => {
-        const recovered = recoverMarker(MARKER, (original) => switchRoutes(original, pageOps(page, pageUrl, second)), log);
+        const recovered = recoverMarker(MARKER, {
+          here: () => serverHere(page, pageUrl), routesFor: (original) => switchRoutes(original, pageOps(page, pageUrl, second)), say: log, deadline: () => hurriedBy,
+        });
         // A signal during the restore waits for it, as it does for any other restore.
         restoring = recovered.then(() => {}).finally(() => { restoring = null; });
         return recovered;
       },
       open: async () => {
         if (!secondName) return;
-        other = await openSecond(page, secondName);
+        // A second browser brings the driver's and the library's own handlers back.
+        const rearm = (): void => { onSignals(); onCrashes(); };
+        other = await openSecond(page, secondName, rearm);
         second = other?.page ?? null;
-        // A second browser brings the driver's own signal handlers back.
-        onSignals();
+        rearm();
       },
     });
     if (found !== 'none') record('WR', 'a switch an earlier run left changed is restored', verdictOf(found === 'restored'), { found });
+    if (found === 'refused') throw new Error('a marker that is not acted on by itself is there: see above');
     if (found === 'left-off') {
       switchLeftOff = true;
       throw new Error('the switch an earlier run left changed could not be put back');
@@ -1477,7 +1492,7 @@ async function main(): Promise<number> {
   if (wOnlyNotGreen(only ?? null, steps, switchNotRun)) rigFault = true;
   const code = exitCode(steps, rigFault);
   log(`exit ${code}, ${steps.filter((x) => x.verdict === 'SKIPPED').length} step(s) skipped, ${steps.filter((x) => x.verdict === 'FAIL').length} failed`);
-  if (switchLeftOff) log(LEFT_OFF_BANNER(true));
+  if (switchLeftOff) log(LEFT_OFF_BANNER(true, MARKER));
   return code;
 }
 

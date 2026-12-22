@@ -29,8 +29,8 @@ import {
   answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, lineCount, objects, rowStatus, settingsRow, sleep, until, worn, zone,
   allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
-import { markerPath, recoverMarker, switchRoutes } from './lib/rynthlink-restore-lib.ts';
-import { pageOps } from './lib/rynthlink-switch-page.ts';
+import { markerPath, recoverMarker, startCheck, switchRoutes } from './lib/rynthlink-restore-lib.ts';
+import { pageOps, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
@@ -629,6 +629,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
 }
 
 async function main(): Promise<number> {
+  // Said before anything logs in.
+  const busy = startCheck(markerPath(), log);
+  if (busy) { console.error(`[rl-check] ${busy}`); return 2; }
   const url = gameUrl({ autoenter: false, params: [['fastboot', '0'], ['diag', '1']] });
   // Admin commands go to whatever server the URL names, so anything else than the local one ends here, with no browser.
   assertLocalTarget('rl-check', url);
@@ -645,7 +648,7 @@ async function main(): Promise<number> {
   let session;
   try {
     session = await enterWorld({
-      ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
+      ...sessionArgs(), url, needsStaff: true, initScript: WORLD_SCRIPT, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
       consoleFilter: /rynthlink|Rynth action|the world threw|sink threw/i,
       onPoll: async (page) => {
         if (pressed || !(await isTrue(page, `${AT_CHAR_SELECT_JS} && typeof window.__acRynth === 'function'`))) return;
@@ -670,7 +673,10 @@ async function main(): Promise<number> {
     return 2;
   }
   // A marker means a run of rynthlink-real.ts left the server's switch off: put back before anything else.
-  if ((await recoverMarker(markerPath(), (original) => switchRoutes(original, pageOps(page, pageUrl, null)), log)) === 'left-off') {
+  const found = await recoverMarker(markerPath(), {
+    here: () => serverHere(page, pageUrl), routesFor: (original) => switchRoutes(original, pageOps(page, pageUrl, null)), say: log,
+  });
+  if (found === 'left-off' || found === 'refused') {
     await browser.close().catch(() => {});
     return 2;
   }

@@ -3,7 +3,7 @@ import type { Page } from 'playwright';
 import { PRESS_CHARSEL_ENTER_JS, inWorld, waitForCharSelect } from './game-session.ts';
 import { chat, ev, sleep, until } from './rynthlink-page.ts';
 import { parseKnown, parsePopulation, parseSwitch, SWITCH_KEY } from './rynthlink-switch-lib.ts';
-import { setWhereKnown, type RouteOps } from './rynthlink-restore-lib.ts';
+import { serverId, setWhereKnown, type RouteOps, type Server } from './rynthlink-restore-lib.ts';
 
 /** Keeps every chat line as it is added: the log trims itself, so a position in it does not name a line. Returns how many. */
 const TAP = `(() => { if (!window.__rlTap) { const lines = window.__rlTap = [];
@@ -20,6 +20,12 @@ export async function ask<T>(page: Page, line: string, read: (lines: string[]) =
 }
 export const fetchSwitch = (page: Page): Promise<boolean | null> => ask(page, `@fetchbool ${SWITCH_KEY}`, parseSwitch);
 export const population = (page: Page): Promise<number | null> => ask(page, '@pop', parsePopulation);
+
+/** For a session's initScript: keeps the world's name, which the client only logs. */
+export const WORLD_SCRIPT = `(() => { const log = console.log; console.log = function (...args) {
+  const m = /\\[AC\\] ServerName .{1,3} world="([^"]+)"/.exec(String(args[0])); if (m) window.__rlWorld = m[1];
+  return log.apply(this, args); }; })()`;
+export const serverHere = async (page: Page, pageUrl: string): Promise<Server> => serverId(pageUrl, await ev<string | null>(page, 'window.__rlWorld ?? null'));
 
 /** In the world, from character select where it is there. */
 async function enter(page: Page): Promise<void> {
