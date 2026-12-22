@@ -353,11 +353,19 @@ async function main(argv: string[]): Promise<number> {
       const t0 = Date.now();
       while (Date.now() - t0 < stillSecs * 1000) {
         const png = PNG.sync.read(await page.screenshot({ clip }));
-        if (prev) shots.push({ t: Math.round((Date.now() - t0) / 100) / 10, diff: bandDiff(prev, png, 0, png.height, 10) });
+        if (prev) {
+          const dv = bandDiff(prev, png, 0, png.height, 10);
+          shots.push({ t: Math.round((Date.now() - t0) / 100) / 10, diff: dv });
+          if (dv > 40000) { // a large change on a still camera: keep both frames and the books at that moment
+            const tag = String(shots[shots.length - 1]!.t).replace('.', '_');
+            writeFileSync(join(out, `spike-${tag}-prev.png`), PNG.sync.write(prev)); writeFileSync(join(out, `spike-${tag}-cur.png`), PNG.sync.write(png));
+            shots[shots.length - 1]!.books = await page.evaluate(BOOKS_JS);
+          }
+        }
         if (shots.length % 5 === 0) { const b = await page.evaluate(BOOKS_JS); shots[shots.length - 1] && (shots[shots.length - 1]!.books = b); }
         if (shots.length === 3 || shots.length === 20) writeFileSync(join(out, `still-${shots.length}.png`), PNG.sync.write(png));
         prev = png;
-        await page.waitForTimeout(700);
+        await page.waitForTimeout(300);
       }
       report.stillShots = shots;
       const samples = (await sampler) as Array<[number, number, number | null, number | null, number[] | null]>;
