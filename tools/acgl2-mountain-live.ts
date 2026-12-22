@@ -181,6 +181,32 @@ async function main(argv: string[]): Promise<number> {
       log(`[mf] ringz near ${r.near} far ${r.far} zSky ${r.zSky.toFixed(1)}; yaw: [total, ordinary, skyClassed, clipped] ${r.yaws.map((y) => `${y[0]}:${y[1]}/${y[2]}/${y[3]}/${y[4]}`).join(' ')}`);
     }
 
+    if (argv.includes('--series')) {
+      // Paired before / after of the far-plane change at one pose: per yaw the same render with the far plane forced to the build's value WITHOUT the ring-aware part (`--before-far`, default 6192, what the
+      // branch point sets) and with the build's own plane (after). God rays on, level camera. Writes <out>/pair-NN.png (before above after, the horizon band) and per-yaw counts.
+      const wrapped = await page.evaluate(INSTALL_FAR_JS);
+      if (wrapped !== true) throw new Error('the horizon ring is not on the debug instance');
+      const beforeFar = Number(flag('before-far', '6192'));
+      const y0n = Number(flag('yfrom', '260')), y1n = Number(flag('yto', '345')), ys = Number(flag('ystep', '5'));
+      const H = LIVE_VIEWPORT.height, by0 = Math.floor(H * 0.22), by1 = Math.floor(H * 0.58);
+      const read = async (look: { az: number; alt: number; hfov: number }): Promise<PNG> => { const u = (await page.evaluate(SHOT_JS(look))) as string; return PNG.sync.read(Buffer.from(u.slice(u.indexOf(',') + 1), 'base64')); };
+      const rowsS: Array<Record<string, unknown>> = [];
+      let idx = 0;
+      report.gfxGodRays = await page.evaluate(`window.__ac.gfx.get().effects.godRays`);
+      for (let az = y0n; az <= y1n; az += ys) {
+        const look = { az: az % 360, alt: Number(flag('alt', '2')), hfov: 90 };
+        await page.evaluate(SET_ARM_JS(beforeFar, false, false)); const before = await read(look); const before2 = await read(look);
+        await page.evaluate(SET_ARM_JS(null, false, false)); const farUsed = (await page.evaluate(`window.__ac.sceneManager.cameraRecord.far`)) as number; await page.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`); const after = await read(look);
+        const h = by1 - by0, pair = new PNG({ width: before.width, height: h * 2 + 4 });
+        pair.data.fill(255);
+        PNG.bitblt(before, pair, 0, by0, before.width, h, 0, 0); PNG.bitblt(after, pair, 0, by0, after.width, h, 0, h + 4);
+        writeFileSync(join(out, `pair-${String(idx++).padStart(2, '0')}.png`), PNG.sync.write(pair));
+        rowsS.push({ az, noiseBeforeVsBefore2: bandDiff(before, before2, by0, by1), beforeVsAfter: bandDiff(before, after, by0, by1), farAfter: farUsed });
+      }
+      report.series = rowsS;
+      log(`[mf] series godRays=${String(report.gfxGodRays)} beforeFar=${beforeFar}: ${rowsS.map((r) => `${r.az}:n${r.noiseBeforeVsBefore2}/d${r.beforeVsAfter}/far${r.farAfter}`).join(' ')}`);
+    }
+
     if (argv.includes('--gr')) {
       // Does the far plane's "sky" depth (god rays) explain the far-plane sensitivity of the ring? Pass 1 god rays ON (base, base2, nohz, far2), pass 2 god rays OFF (gr0, gr0b, gr0far2); per-yaw counts inside the ring's own pixels.
       const wrapped = await page.evaluate(INSTALL_FAR_JS);
