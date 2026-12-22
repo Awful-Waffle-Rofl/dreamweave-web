@@ -298,6 +298,7 @@ import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
+import { TeleportHandoff, type NavBody } from './dreamweave/nav/navHost.js';
 import { wireWindowSnap, type WindowSnapWiring } from './dreamweave/ui/snap/wireWindowSnap.js';
 import { PinBeamOverlay } from './dreamweave/pins/PinBeamOverlay.js';
 import { pinViewerIndoors, pinWorldGate, type PinWorldGateInput } from './dreamweave/pins/pinViewer.js';
@@ -649,7 +650,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from './dreamweave/rynthlink/controller.js';
 import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
-import { bindRynthChat } from './dreamweave/rynthlink/connector.js';
+import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -4113,6 +4114,11 @@ async function main() {
     return false;
   }
   let pendingTeleport = false;  // Set by PlayerTeleport, consumed by next UpdatePosition
+  /** The one way a teleport's position places the player, so the nav trip watch hears every one (dreamweave/nav/navHost.ts). */
+  const serverTeleports = new TeleportHandoff((d) => {
+    pendingTeleport = false;
+    handleTeleportToPosition(d.landblock, d.x, d.y, d.z, d.rw, d.rx, d.ry, d.rz);
+  });
   /**
    * TELEMETRY.portal-use-failed — a portal and the player as the portal telemetry reports them: the
    * portal's flags, PhysicsState, use radius and reach, and player → portal in the server's frame
@@ -10232,20 +10238,17 @@ async function main() {
     log: (text) => console.warn(`[AC] ${text}`),
   });
   // DreamWeave Nav-to (dreamweave/nav): the route feed, subscribed at LoginComplete beside the pin feed.
+  const navBody: NavBody = {
+    inWorld: () => gameStarted && !pendingTeleport && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value,
+    movement: () => movementSync,
+    position: () => syncPositionNow(playerFeetY),
+  };
   navSession = wireNav({
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
-    // The trip watch judges the route by where the player is: only while in the world, as landblock-local metres.
-    sample: (out) => {
-      if (!gameStarted || pendingTeleport || gameUI.worldHiddenByPortalSpace || teleportBusy.value) return false;
-      const cell = (playerInDungeon ? dungeonLandblockId : currentSurfaceCellId) >>> 0;
-      if (cell === 0) return false;
-      out.cell = cell;
-      out.x = playerWorldX - ((cell >>> 24) & 0xff) * 192;
-      out.y = playerWorldZ - ((cell >>> 16) & 0xff) * 192;
-      out.z = playerFeetY;
-      return true;
-    },
+    // The trip watch judges the route by where the player is and where the server teleports them (dreamweave/nav/navHost.ts).
+    body: navBody,
+    teleports: serverTeleports,
     pins: pinsSession.store,
     tracker: questTrackerStore,
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
@@ -11823,10 +11826,7 @@ async function main() {
           movementSync.forcePositionSequence = data.forcePositionSequence;
 
           // If we're teleporting, process the new position (portal entry, dungeon transition)
-          if (pendingTeleport && gameStarted) {
-            pendingTeleport = false;
-            handleTeleportToPosition(data.landblock, data.x, data.y, data.z, data.rw, data.rx, data.ry, data.rz);
-            if (isDreamWeave()) navSession?.onTeleport(data.landblock, data.x, data.y, data.z); // nav-to trip watch
+          if (serverTeleports.take(data, pendingTeleport && gameStarted)) {
             // SmartBox::TeleportPlayer → PlayerPositionUpdated(1) →
             // CommandInterpreter::PlayerTeleported @ 006b32b0: a MoveToState
             // from the arrival. It stamps the event clock but not the last
@@ -20572,7 +20572,7 @@ async function main() {
       vendorOpen: () => gameUI.isVendorVisible,
       vendorGuid: () => activeVendorGuid,
       autoPlay: () => autoPlay,
-      chatLine: (text, color, type, sender) => gameUI.addSystemMessage(text, color, type, 0, null, null, sender),
+      chatLine: rynthChatLine(rynthConnector(), gameUI), // held for the next chat log while no world is on screen
       log: (line) => console.warn(`[AC] ${line}`),
     }));
     rynthRuntime()?.bindWorld(rynthWorld);

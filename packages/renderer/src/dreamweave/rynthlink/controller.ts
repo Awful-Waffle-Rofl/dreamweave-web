@@ -81,8 +81,11 @@ export interface RynthWorldDeps {
   vendorOpen(): boolean;
   vendorGuid(): number;
   autoPlay(): { readonly state: { fight: boolean; patrol: boolean }; setRun(attack: boolean, nav: boolean): Promise<void> } | null;
-  /** One chat line (GameUI.addSystemMessage). */
-  chatLine(text: string, color: string, type: number, sender: ChatSender | null): void;
+  /**
+   * One chat line (GameUI.addSystemMessage). Said at once in the world; otherwise held for the next chat log, and then
+   * dropped if `still` is false (connector.ts).
+   */
+  chatLine(text: string, color: string, type: number, sender: ChatSender | null, still?: () => boolean): void;
   log(line: string): void;
 }
 
@@ -168,7 +171,10 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   const linked = (): RynthLinkPort | null => (port?.state === 'linked' ? port : null);
   const host = (): RynthHostParts => (parts ??= d.host());
-  const say = (text: string): void => d.chatLine(text, chatColorFor(ChatMessageType.System), ChatMessageType.System, null);
+  const say = (text: string, still: () => boolean = () => !!linked()): void =>
+    d.chatLine(text, chatColorFor(ChatMessageType.System), ChatMessageType.System, null, still);
+  /** Moved on with each line about the link itself: a held one that a later one has overtaken is not said. */
+  let news = 0;
 
   const movement = createMovement({
     key: (code, down) => { if (down) d.camera.simulateKeyDown(code, 'agent'); else d.camera.simulateKeyUp(code, 'agent'); },
@@ -293,8 +299,11 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     const auto = d.autoPlay();
     const running = !!auto && (auto.state.fight || auto.state.patrol);
     if (auto && running) void auto.setRun(false, false);
-    say(RYNTH_COPY.connected);
-    if (running) say(RYNTH_COPY.autoPlayStopped);
+    const mine = ++news;
+    const current = (): boolean => mine === news && !!linked();
+    say(RYNTH_COPY.connected, current);
+    // It happened, whatever the link has done since.
+    if (running) say(RYNTH_COPY.autoPlayStopped, () => true);
   };
 
   const selectFor = (id: number): void => {
@@ -378,7 +387,10 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       // At character select an attempt that never linked is tried again and again: no line for each.
       // "Disconnected" is only for a link that was made; in the world, why one was never made is still said.
       const line = why ? closeLine(why) : null;
-      if (line && (wasLinked || (d.inWorld() && line !== RYNTH_COPY.closed))) say(line);
+      if (line && (wasLinked || (d.inWorld() && line !== RYNTH_COPY.closed))) {
+        const mine = ++news;
+        say(line, () => mine === news && !linked());
+      }
       wasLinked = false;
     },
 

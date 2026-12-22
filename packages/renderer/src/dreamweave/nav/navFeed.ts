@@ -139,14 +139,14 @@ export class NavFeed {
     this.dispatch({ type: 'landing', at: { ...this.me }, from, now: this.now() });
   }
 
-  /** A pin feed or the quest tracker changed: the trip's pin may have. */
-  pinsChanged(): void {
+  /** A pin feed or the quest tracker changed: the trip's pin may have. `questMovedOn`: the tracked quest is on another step. */
+  pinsChanged(questMovedOn = false): void {
     const t = this.watch.trip;
     if (!t) return;
     const pin = this.deps.pinFor?.(t.indicator);
     if (pin === undefined) return;
     this.look();
-    this.dispatch({ type: 'pin', indicator: t.indicator, pin, ...(this.meKnown ? { me: { ...this.me } } : {}), now: this.now() });
+    this.dispatch({ type: 'pin', indicator: t.indicator, pin, ...(questMovedOn && t.indicator === 0 ? { movedOn: true } : {}), ...(this.meKnown ? { me: { ...this.me } } : {}), now: this.now() });
   }
 
   /** The quest tracker's message changed. */
@@ -188,7 +188,7 @@ export class NavFeed {
     this.deps.store.clear();
   }
 
-  private now(): number { return (this.deps.now ?? (() => performance.now()))(); }
+  private now(): number { return this.deps.now ? this.deps.now() : performance.now(); }
 
   /** Refreshes the sampled place, if the player is in the world. */
   private look(): boolean {

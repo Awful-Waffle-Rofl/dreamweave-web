@@ -10,7 +10,7 @@ import type { NavPart } from '../packages/renderer/src/dreamweave/nav/NavWaypoin
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { pinBeamGeometry } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { landblockX, landblockY } from '@ac/shared';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './helpers/navMessageStore.js';
 import { NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import {
   NAV_BEAM_HEIGHT, NAV_BEAM_RADIUS, NAV_COLUMN_HEIGHT, NAV_COLUMN_RADIUS, NavWaypointOverlay, quantiseNavDistance,

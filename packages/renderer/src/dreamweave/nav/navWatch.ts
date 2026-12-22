@@ -98,7 +98,7 @@ export type WatchInput =
   | { type: 'landing'; at: WatchPos; from?: WatchPos | null; now: number }
   | { type: 'position'; at: WatchPos; now: number }
   /** `me`: where the player stands now, when the host knows better than the last `position` fed (a vanished pin is judged by it). */
-  | { type: 'pin'; indicator: number; pin: WatchPin | null; me?: WatchPos | null; now: number }
+  | { type: 'pin'; indicator: number; pin: WatchPin | null; me?: WatchPos | null; movedOn?: boolean; now: number }
   | { type: 'tracker'; now: number }
   /** The agent's portal for the current step would not take. */
   | { type: 'portalRefused'; now: number }
@@ -280,7 +280,7 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
       return;
     case 'pin':
       if (input.me) s.me = copyPos(input.me);
-      if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.now);
+      if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.movedOn === true, input.now);
       return;
     case 'tracker': trackerChanged(s); return;
     case 'portalRefused': portalRefused(s, out); return;
@@ -449,7 +449,7 @@ function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
   return true;
 }
 
-function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number): void {
+function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
   const t = s.trip!;
   const before = t.pin;
   t.pin = pin && copyPin(pin);
@@ -457,7 +457,7 @@ function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number):
   if (pin === null) {
     t.pinSettleAt = null;
     if (before === null || before === undefined) return;
-    pinGone(s, out, before);
+    pinGone(s, out, before, movedOn);
     return;
   }
   // The first report of a pin not known when the request went out is its baseline.
@@ -467,7 +467,8 @@ function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number):
   if (!before || !samePlace(before, pin)) t.pinSettleAt = now + PIN_SETTLE_MS;
 }
 
-function pinGone(s: WatchState, out: Out, last: WatchPin): void {
+/** `movedOn`: the pin went with its quest step, so ending the trip says nothing (the cleared route reads as a plain stop). */
+function pinGone(s: WatchState, out: Out, last: WatchPin, movedOn: boolean): void {
   const t = s.trip!;
   const route = s.route;
   const step = route.kind === 'route' ? route.steps[route.steps.length - 1]! : null;
@@ -479,8 +480,8 @@ function pinGone(s: WatchState, out: Out, last: WatchPin): void {
     arrived(s);
     return;
   }
-  out.note = NOTE_TARGET_GONE;
-  end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.TargetGone });
+  if (!movedOn) out.note = NOTE_TARGET_GONE;
+  end(s, { kind: 'cleared', indicator: t.indicator, reason: movedOn ? NavClearReason.Stopped : NavClearReason.TargetGone });
 }
 
 /** Remembered, even while a request waits: the plan on its way may be from before the change. `pump` decides when to ask. */

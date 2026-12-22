@@ -8,6 +8,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NAV_ROUTE, NavClearReason, NavOp, NavStepFlag, parseNavRoute } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { wireNav } from '../packages/renderer/src/dreamweave/nav/wireNav.js';
+import { TeleportHandoff, navPositionReader, type ServerTeleport } from '../packages/renderer/src/dreamweave/nav/navHost.js';
+import { MovementSync, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
 import type { WatchPos } from '../packages/renderer/src/dreamweave/nav/navWatch.js';
 import { PinStore } from '../packages/renderer/src/dreamweave/pins/pinStore.js';
 import { PinFlag, type PinEntry } from '../packages/renderer/src/dreamweave/pins/pinWire.js';
@@ -45,6 +47,18 @@ const trackerMsg = (pin: TrackerPin | null, n = 0): QuestTrackerUpdate => ({
   },
 });
 
+/** The client's body standing at `at`, as main.ts's syncPositionNow would name it: world metres, and the env cell only indoors. */
+const bodyAt = (at: WatchPos, inDungeon = false): PlayerPosition => {
+  const indoors = (at.cell & 0xffff) >= 0x100;
+  return {
+    worldX: ((at.cell >>> 24) & 0xff) * 192 + at.x, worldZ: ((at.cell >>> 16) & 0xff) * 192 + at.y, groundY: at.z, playerYaw: 0,
+    landblock: inDungeon ? at.cell : 0, localX: 0, localY: 0, localZ: 0,
+    inDungeon, surfaceCell: indoors && !inDungeon ? at.cell : 0, onGround: true,
+  };
+};
+const teleportTo = (at: WatchPos): ServerTeleport => ({ landblock: at.cell, x: at.x, y: at.y, z: at.z, rw: 1, rx: 0, ry: 0, rz: 0 });
+const movement = new MovementSync({ sendMessage: () => {} }, () => 1);
+
 /** A session with a clock, a player and a server that says only what the test makes it say. */
 function rig() {
   let now = 1000;
@@ -54,9 +68,13 @@ function rig() {
   const pins = new PinStore();
   const tracker = new QuestTrackerStore(() => now);
   let place: WatchPos | null = { ...somewhere };
+  const placed: ServerTeleport[] = [];
+  const teleports = new TeleportHandoff((d) => { placed.push(d); });
   const session = wireNav({
     send: (b) => { sent.push(b); }, log: () => {}, say: (t) => { said.push(t); },
-    sample: (out) => { if (!place) return false; Object.assign(out, place); return true; },
+    // The real position reader and the real MovementSync frame: only the body's world coordinates are the test's.
+    body: { inWorld: () => place !== null, movement: () => movement, position: () => bodyAt(place!, (place!.cell & 0xffff) >= 0x100) },
+    teleports,
     pins, tracker,
     now: () => now,
     after: (fn, ms) => { const e = { at: now + ms, fn, live: true }; timers.push(e); return () => { e.live = false; }; },
@@ -91,12 +109,12 @@ function rig() {
   session.onLoginComplete();
   const starts = (): number => sent.filter((b) => b[8] === NavOp.Start).length;
   return {
-    session, sent, said, pins, tracker, pass, say, starts,
+    session, sent, said, pins, tracker, pass, say, starts, teleports, placed,
     go: (at: WatchPos | null) => { place = at ? { ...at } : null; },
     /** The server's teleport: the message, the tunnel, then the new area on screen. */
     teleport(to: WatchPos, tunnelMs = 1000): void {
       place = null;
-      session.onTeleport(to.cell, to.x, to.y, to.z);
+      teleports.take(teleportTo(to), true);
       pass(tunnelMs);
       place = { ...to };
       pass(2000);
@@ -181,7 +199,7 @@ describe('nav trip: what the client judges by', () => {
     r.session.feed.startNav(2);
     r.say('snapshot');
     r.go(null);
-    r.session.onTeleport(somewhere.cell, somewhere.x, somewhere.y, somewhere.z);
+    r.teleports.take(teleportTo(somewhere), true);
     expect(r.state).toEqual({ kind: 'pending', indicator: 2 });
     r.pass(30_000);
     expect(r.starts()).toBe(1);
@@ -383,5 +401,134 @@ describe('nav trip: session and buttons', () => {
       'The route planner is not ready. Press Directions to try again.', 'The route planner is not ready. Press Directions to try again.',
       'Route lost. Press Directions to try again.',
     ]);
+  });
+});
+
+describe('nav trip: what main.ts hands the watch (navHost.ts)', () => {
+  const read = (pos: PlayerPosition, inWorld = true, sync: MovementSync | null = movement): WatchPos | null => {
+    const out: WatchPos = { cell: 0, x: 0, y: 0, z: 0 };
+    return navPositionReader({ inWorld: () => inWorld, movement: () => sync, position: () => pos })(out) ? out : null;
+  };
+  const rounded = (p: WatchPos | null) => p && { cell: p.cell, x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10, z: p.z };
+
+  it('outdoors (no env cell): the land cell under the body and landblock-local metres', () => {
+    expect(rounded(read(bodyAt({ cell: 0xa9b40000, x: 30, y: 100, z: 12 })))).toEqual({ cell: 0xa9b4000d, x: 30, y: 100, z: 12 });
+  });
+
+  it('in a building and in a dungeon: the env cell, local to its own landblock', () => {
+    const inside: WatchPos = { cell: 0xa9b40102, x: 30, y: 100, z: 14 };
+    expect(rounded(read(bodyAt(inside)))).toEqual(inside);
+    const down: WatchPos = { cell: 0x01e2010a, x: 70, y: -40, z: -6 };
+    expect(rounded(read(bodyAt(down, true)))).toEqual(down);
+  });
+
+  it('across a landblock edge the landblock changes and x starts again', () => {
+    const lb = 0xa9b4;
+    const west = read(bodyAt({ cell: (lb << 16) >>> 0, x: 191.5, y: 5, z: 0 }))!;
+    const east = read(bodyAt({ cell: (lb << 16) >>> 0, x: 192.5, y: 5, z: 0 }))!;
+    expect([west.cell >>> 16, east.cell >>> 16]).toEqual([0xa9b4, 0xaab4]);
+    expect([Math.round(west.x * 10), Math.round(east.x * 10)]).toEqual([1915, 5]);
+  });
+
+  it('nothing to report: not in the world, no movement sync, a dungeon with no cell', () => {
+    const pos = bodyAt({ cell: 0xa9b40000, x: 30, y: 100, z: 12 });
+    expect([read(pos, false), read(pos, true, null), read({ ...pos, inDungeon: true, landblock: 0 })]).toEqual([null, null, null]);
+  });
+
+  it('a teleport places the player and then tells the watch, with the message\'s own values; a forced correction does neither', () => {
+    const order: unknown[] = [];
+    const handoff = new TeleportHandoff((d) => { order.push(['place', d.landblock]); });
+    handoff.listen((d) => { order.push(['nav', d.landblock, d.x, d.y, d.z]); });
+    expect(handoff.take(teleportTo(somewhere), false)).toBe(false);
+    expect(order).toEqual([]);
+    expect(handoff.take(teleportTo(somewhere), true)).toBe(true);
+    expect(order).toEqual([['place', somewhere.cell], ['nav', somewhere.cell, somewhere.x, somewhere.y, somewhere.z]]);
+  });
+
+  it('a forced correction during a trip is not a landing: nothing is asked again', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleports.take(teleportTo(somewhere), false);
+    r.pass(60_000);
+    expect([r.starts(), r.current, r.placed]).toEqual([1, 0, []]);
+  });
+
+  it('outdoors, a wrong teleport is asked again once the player is on screen', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleport(somewhere); // open country: not where the recall lands
+    r.pass(5000);
+    expect(r.starts()).toBe(2);
+  });
+
+  it('outdoors, walking onto the target is arrival', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleport(dungeonLanding);
+    r.teleport(townLanding);
+    expect((target.cell & 0xffff) < 0x100).toBe(true); // the case that matters: no env cell
+    r.go(target);
+    r.pass(250);
+    expect(r.state.kind).toBe('cleared');
+  });
+
+  it('a pin that clears 10 m out is judged from where the player is, though no position was fed since', () => {
+    const r = rig();
+    r.setPins(pinEntry(target));
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.go({ ...target, x: target.x + 10 });
+    r.setPins(); // before the next look
+    expect(r.state).toEqual({ kind: 'cleared', indicator: 2, reason: NavClearReason.Arrived });
+  });
+
+  it('a quest pin in another realm is not arrived at by standing on its place', () => {
+    const r = rig();
+    r.tracker.apply(trackerMsg({ ...questPin(target), otherRealm: true }));
+    r.session.feed.startNav(0);
+    r.say('snapshot', { indicator: 0 });
+    r.teleport(dungeonLanding);
+    r.teleport(townLanding);
+    r.go(target);
+    r.pass(1000);
+    expect(r.state.kind).not.toBe('cleared');
+  });
+
+  it('a quest step that moves on to a step with no place ends the trip quietly', () => {
+    const r = rig();
+    r.tracker.apply(trackerMsg(questPin(target)));
+    r.session.feed.startNav(0);
+    r.say('snapshot', { indicator: 0 });
+    const next = trackerMsg(null, 1) as Extract<QuestTrackerUpdate, { kind: 'tracker' }>;
+    r.tracker.apply({ ...next, quest: { ...next.quest, currentStep: 1 } });
+    expect(r.state).toEqual({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
+    expect(r.said).toEqual([]);
+  });
+
+  it('the same step\'s pin vanishing is still a lost target', () => {
+    const r = rig();
+    r.tracker.apply(trackerMsg(questPin(target)));
+    r.session.feed.startNav(0);
+    r.say('snapshot', { indicator: 0 });
+    r.tracker.apply(trackerMsg(null, 1));
+    expect(r.state).toEqual({ kind: 'cleared', indicator: 0, reason: NavClearReason.TargetGone });
+  });
+
+  it('after a reconnect to a server that does not echo ids, a gone target is not told in chat on the old server\'s word', () => {
+    const r = rig();
+    r.setPins(pinEntry(target));
+    r.session.feed.startNav(2);
+    r.say('snapshot'); // this server echoes the request id
+    r.session.teardown();
+    r.session.onLoginComplete();
+    r.setPins(pinEntry(target));
+    r.session.feed.startNav(2);
+    r.say('snapshot', { id: 0 });
+    r.setPins();
+    expect(r.state).toMatchObject({ kind: 'cleared', reason: NavClearReason.TargetGone });
+    expect(r.said).toEqual([]);
   });
 });
