@@ -1,0 +1,159 @@
+/**
+ * The pure rules of tools/rynthlink-real.ts. Every verdict is made of what the page shows and what the server sends,
+ * and each has a condition that shows the step could have failed (nothing of the kind was happening before).
+ */
+import { verdictOf, type Verdict } from './rynthlink-live-lib.ts';
+
+/** What is typed to make RynthAi do each thing, and what it needs. A missing entry skips the steps that need it. */
+export interface RynthCommands {
+  /** R2: typed lines that are answered in the chat window. */
+  answers: string[];
+  buffStart?: string[];
+  fightStart?: string[];
+  /** R7: typed to walk the route ROUTE_POINTS describes. */
+  routeStart?: string[];
+  stop: string;
+  /** Spells the character must know (taught if it does not, and taken away again). */
+  spells: number[];
+}
+
+export const DEFAULT_COMMANDS: RynthCommands = { answers: ['/ra help', '/rynth'], stop: '/ra stop', spells: [] };
+
+/** The commands file merged over the defaults; anything of the wrong shape is refused. */
+export function parseCommands(json: unknown): RynthCommands {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) throw new Error('commands: not an object');
+  const out: Record<string, unknown> = { ...DEFAULT_COMMANDS };
+  const isLines = (v: unknown): boolean => Array.isArray(v) && v.length > 0 && v.every((l) => typeof l === 'string' && l.startsWith('/'));
+  for (const [key, value] of Object.entries(json)) {
+    if (key === 'answers' || key === 'buffStart' || key === 'fightStart' || key === 'routeStart') {
+      if (!isLines(value)) throw new Error(`commands: ${key} must be a list of lines that begin with /`);
+    } else if (key === 'stop') {
+      if (typeof value !== 'string' || !value.startsWith('/')) throw new Error('commands: stop must be a line that begins with /');
+    } else if (key === 'spells') {
+      if (!Array.isArray(value) || !value.every((n) => Number.isInteger(n) && n > 0)) throw new Error('commands: spells must be a list of spell ids');
+    } else throw new Error(`commands: unknown key ${key}`);
+    out[key] = value;
+  }
+  return out as unknown as RynthCommands;
+}
+
+/** A sample of the character: when, where it told the server it is, and how many attacks the server has started. */
+export interface Sample { t: number; cell: number; x: number; y: number; attacks: number }
+
+const gx = (s: Pick<Sample, 'cell' | 'x'>): number => ((s.cell >>> 24) & 0xff) * 192 + s.x;
+const gy = (s: Pick<Sample, 'cell' | 'y'>): number => ((s.cell >>> 16) & 0xff) * 192 + s.y;
+export const metres = (a: Pick<Sample, 'cell' | 'x' | 'y'>, b: Pick<Sample, 'cell' | 'x' | 'y'>): number => Math.hypot(gx(b) - gx(a), gy(b) - gy(a));
+
+/** Attacks started and metres moved over the samples from `fromT` on. `samples` counts what that rests on. */
+export function activity(all: readonly Sample[], fromT = -Infinity): { samples: number; attacks: number; movedM: number } {
+  const seen = all.filter((s) => s.t >= fromT);
+  if (seen.length < 2) return { samples: seen.length, attacks: 0, movedM: 0 };
+  return {
+    samples: seen.length, attacks: seen.at(-1)!.attacks - seen[0].attacks,
+    movedM: Math.max(...seen.map((s) => metres(seen[0], s))),
+  };
+}
+
+/** Nothing happened over a window long enough to say so. */
+export const quiet = (a: { samples: number; attacks: number; movedM: number }, minSamples = 5): boolean => a.samples >= minSamples && a.attacks === 0 && a.movedM < 0.5;
+
+/** The longest stretch, in seconds, with no attack, no movement of half a metre and no kill. */
+export function longestStill(all: ReadonlyArray<Sample & { kills: number }>): number {
+  let since = all[0];
+  let longest = 0;
+  for (const s of all) {
+    if (s.attacks !== since.attacks || s.kills !== since.kills || metres(since, s) >= 0.5) since = s;
+    else longest = Math.max(longest, (s.t - since.t) / 1000);
+  }
+  return longest;
+}
+
+/** R1. No link and no Connected row before Rynth runs; after it, linked already at character select. */
+export function linkVerdict(v: { before: { openSockets: number; row: string }; openAtSelect: number; row: string; connectedLines: number }): Verdict {
+  return verdictOf(v.before.openSockets === 0 && v.before.row !== 'Connected.' && v.openAtSelect === 1 && v.row === 'Connected.' && v.connectedLines === 1);
+}
+
+/** R2. Each command got new chat lines a quiet window did not, and no command went to the server, which a plain line does. */
+export function commandsVerdict(v: { quietLines: number; answers: ReadonlyArray<{ newLines: number; sentToServer: boolean }>; probeSentToServer: boolean }): Verdict {
+  return verdictOf(v.quietLines === 0 && v.answers.length > 0 && v.answers.every((a) => a.newLines > 0 && !a.sentToServer) && v.probeSentToServer);
+}
+
+/** R3. */
+export function buffVerdict(v: { newInQuiet: number; newEnchantments: number; manaSpent: number }): Verdict {
+  return verdictOf(v.newInQuiet === 0 && v.newEnchantments >= 3 && v.manaSpent > 0);
+}
+
+/** R4. Kills counted only with a corpse to show for each, after a quiet start with nothing else to fight. */
+export function fightVerdict(v: { spawned: number; otherHostiles: number; quietBefore: boolean; dead: number; corpses: number; attacks: number; seconds: number }): Verdict {
+  return verdictOf(v.spawned === 5 && v.otherHostiles === 0 && v.quietBefore && v.dead >= 3 && v.corpses >= 3 && v.attacks > 0 && v.seconds <= 120);
+}
+
+/** R5. Something that was seen inside a corpse is in the pack now and was not before, and no corpse is left open. */
+export function lootVerdict(v: { seenInCorpses: number; takenFromCorpses: number; corpseOpenAtEnd: boolean }): Verdict {
+  return verdictOf(v.seenInCorpses > 0 && v.takenFromCorpses > 0 && !v.corpseOpenAtEnd);
+}
+
+/**
+ * How many things seen inside a corpse have reached the pack: a new item under the same guid, or, for a stack that
+ * merged into one already carried, more of that name than before.
+ */
+export function takenFromCorpses(
+  seen: ReadonlyArray<{ guid: number; name: string }>, guidsBefore: ReadonlySet<number>, countsBefore: ReadonlyMap<string, number>,
+  pack: ReadonlyArray<{ guid: number; name: string; count: number }>,
+): number {
+  const now = new Map<string, number>();
+  for (const i of pack) now.set(i.name, (now.get(i.name) ?? 0) + i.count);
+  const carried = new Set(pack.map((i) => i.guid));
+  return seen.filter((s) => (carried.has(s.guid) && !guidsBefore.has(s.guid))
+    || (!carried.has(s.guid) && s.name !== '' && (now.get(s.name) ?? 0) > (countsBefore.get(s.name) ?? 0))).length;
+}
+
+type Activity = { samples: number; attacks: number; movedM: number };
+
+/** R6. It was doing something; from 5 s after the stop it does nothing for 10 s. */
+export function stopVerdict(v: { before: Activity; after: Activity }): Verdict {
+  return verdictOf((v.before.attacks > 0 || v.before.movedM > 1) && quiet(v.after));
+}
+
+/** R7. Not at the end beforehand; every point reached, in order; then still. */
+export function routeVerdict(v: { startFromEndM: number; reached: number; points: number; after: Activity }): Verdict {
+  return verdictOf(v.startFromEndM > 5 && v.points > 0 && v.reached === v.points && quiet(v.after));
+}
+
+/** R8. */
+export function killedVerdict(v: {
+  attackingBefore: boolean; portFreed: boolean; lostLines: number; after: Activity; autoFightStarted: boolean; linkedAgain: boolean;
+}): Verdict {
+  return verdictOf(v.attackingBefore && v.portFreed && v.lostLines === 1 && quiet(v.after) && v.autoFightStarted && v.linkedAgain);
+}
+
+/** R9. That Auto Fight can start at all is R8's half. */
+export function refusesVerdict(v: { row: string; blockedLines: number; pressed: string | null }): Verdict {
+  return verdictOf(v.row === 'Connected.' && v.blockedLines === 1 && v.pressed === 'false');
+}
+
+/** Bytes waiting to be sent on the link: enough samples, never large, and not higher at the end than at the start. */
+export function waitingSteady(samples: readonly number[]): boolean {
+  if (samples.length < 20) return false;
+  const quarter = Math.floor(samples.length / 4);
+  const mean = (a: readonly number[]): number => a.reduce((x, y) => x + y, 0) / a.length;
+  return Math.max(...samples) <= 65_536 && mean(samples.slice(-quarter)) <= mean(samples.slice(0, quarter)) + 4096;
+}
+
+/** R10. The limits on frame rate and memory are this tool's: a third of the frames or half as much memory again. */
+export function soakVerdict(v: {
+  seconds: number; pageErrors: number; fps: { before: number; after: number }; heapMb: { before: number; after: number };
+  waiting: readonly number[]; longestStillS: number; kills: number;
+}): Verdict {
+  return verdictOf(v.seconds >= 300 && v.pageErrors === 0 && v.fps.before > 0 && v.fps.after >= v.fps.before * 0.67
+    && v.heapMb.before > 0 && v.heapMb.after <= v.heapMb.before * 1.5 + 100 && waitingSteady(v.waiting) && v.longestStillS < 30 && v.kills > 0);
+}
+
+/** R11. Fighting outside; inside, something to fight and nothing done; after leaving, nothing starts by itself. */
+export function threadVerdict(v: {
+  attackingOutside: boolean; entered: boolean; hostilesInside: number; threadLines: number; inside: Activity; newEnchantmentsInside: number;
+  left: boolean; after: Activity;
+}): Verdict {
+  return verdictOf(v.attackingOutside && v.entered && v.hostilesInside > 0 && v.threadLines === 1 && quiet(v.inside)
+    && v.newEnchantmentsInside === 0 && v.left && quiet(v.after));
+}

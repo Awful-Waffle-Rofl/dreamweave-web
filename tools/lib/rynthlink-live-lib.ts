@@ -137,16 +137,16 @@ export function armedKeptVerdict(v: {
     && v.cursor.afterRynth === v.cursor.armed && v.usesDuringRynth === 0 && v.attackAccepted && v.spentByPlayer > 0);
 }
 
-/** A cast counts only when something shows it happened: mana spent or an enchantment event. */
+/** A cast counts only when the server's enchantment event shows it took: mana alone can move for other reasons. */
 export function castVerdict(v: { knowsSpell: boolean; accepted: boolean; manaSpent: number; enchantmentEvents: number }): Verdict {
   if (!v.knowsSpell) return 'SKIPPED';
-  return verdictOf(v.accepted && (v.manaSpent > 0 || v.enchantmentEvents > 0));
+  return verdictOf(v.accepted && v.enchantmentEvents > 0);
 }
 
 /** The row's status and hint are readable on the dark panel: light grey, not faded by themselves or anything around them. */
 export const ROW_TEXT = 'rgb(229, 229, 229) opacity 1';
-export function rowTextVerdict(colours: { status?: string; hint?: string }): Verdict {
-  return verdictOf(colours.status === ROW_TEXT && colours.hint === ROW_TEXT);
+export function rowTextVerdict(row: { status?: string; hint?: string; statusChars?: number; hintChars?: number }): Verdict {
+  return verdictOf(row.status === ROW_TEXT && row.hint === ROW_TEXT && (row.statusChars ?? 0) > 0 && (row.hintChars ?? 0) > 0);
 }
 
 /** Cleanup passes only when it ran to the end and left nothing. */

@@ -105,11 +105,11 @@ describe('step verdicts', () => {
     expect(armedKeptVerdict({ ...kit, spentByPlayer: 0 })).toBe('FAIL');
   });
 
-  it('skips a cast with no spell and wants proof of the cast', () => {
+  it('skips a cast with no spell and wants the enchantment event', () => {
     const cast = { knowsSpell: true, accepted: true, manaSpent: 0, enchantmentEvents: 0 };
     expect(castVerdict({ ...cast, knowsSpell: false })).toBe('SKIPPED');
     expect(castVerdict(cast)).toBe('FAIL');
-    expect(castVerdict({ ...cast, manaSpent: 15 })).toBe('PASS');
+    expect(castVerdict({ ...cast, manaSpent: 15 })).toBe('FAIL');
     expect(castVerdict({ ...cast, enchantmentEvents: 1 })).toBe('PASS');
     expect(castVerdict({ ...cast, accepted: false, enchantmentEvents: 1 })).toBe('FAIL');
   });
@@ -123,9 +123,12 @@ describe('step verdicts', () => {
 
   it('wants the row text light grey and not faded', () => {
     expect(ROW_TEXT).toBe('rgb(229, 229, 229) opacity 1');
-    expect(rowTextVerdict({ status: ROW_TEXT, hint: ROW_TEXT })).toBe('PASS');
-    expect(rowTextVerdict({ status: 'rgb(0, 0, 0) opacity 1', hint: ROW_TEXT })).toBe('FAIL');
-    expect(rowTextVerdict({ status: ROW_TEXT, hint: 'rgb(229, 229, 229) opacity 0.75' })).toBe('FAIL');
+    const row = { status: ROW_TEXT, hint: ROW_TEXT, statusChars: 10, hintChars: 40 };
+    expect(rowTextVerdict(row)).toBe('PASS');
+    expect(rowTextVerdict({ ...row, statusChars: 0 })).toBe('FAIL');
+    expect(rowTextVerdict({ ...row, hintChars: 0 })).toBe('FAIL');
+    expect(rowTextVerdict({ ...row, status: 'rgb(0, 0, 0) opacity 1' })).toBe('FAIL');
+    expect(rowTextVerdict({ ...row, hint: 'rgb(229, 229, 229) opacity 0.75' })).toBe('FAIL');
     expect(rowTextVerdict({})).toBe('FAIL');
   });
 

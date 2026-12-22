@@ -223,6 +223,22 @@ the Settings row. `--only core` or `--only ws` runs half. `--control` breaks the
 fail. It writes `verification/rynthlink/` (report and screenshots, ignored by git). Exit 0: nothing failed, 1: a step
 or the cleanup failed, 2: rig fault. The number of skipped steps is printed beside the exit code.
 
+### RynthLink with the real Rynth
+
+`tools/rynthlink-real.ts` lets the page's own connector link to a real Rynth: no test hook, no scripted frames, so no
+test build. `--real <run-rynth.sh>` names the script that runs Rynth and its bridge (`--origin <page origin>`, one
+`READY ...` line, stops on SIGTERM). What is typed to drive RynthAi comes from `commands.json` beside it, or
+`--commands <json>`; a step with no command is skipped. The job is pinned to the machine the script may run on:
+
+```
+sim submit --class batch --machine main --no-page --mem 6 --budget 40m --source commit:<sha> --repo dreamweave-web \
+  --label rynthlink-real --pull verification/rynthlink -- bash tools/acgl2-live-twin.sh node --import tsx \
+  tools/rynthlink-real.ts --real <run-rynth.sh>
+```
+
+Run the tool with `node --import tsx`, not `npx tsx`, so that a cancelled job's signal reaches it and it cleans up.
+The Thread step needs an Admin account (`--account`). `--only R3,R4` runs those steps (R1 always runs).
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:

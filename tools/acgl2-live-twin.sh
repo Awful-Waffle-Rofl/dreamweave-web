@@ -22,7 +22,14 @@ LOGDIR=$(mktemp -d "${TMPDIR:-/tmp}/acgl2-live-twin.XXXXXX") || exit 2
 VP=""
 TP=""
 cleanup() {
-  [ -n "$TP" ] && kill "$TP" 2>/dev/null
+  # The tool gets the signal first and is waited for (at most 3 minutes), so it cleans up while the dev server still serves it.
+  if [ -n "$TP" ] && kill -0 "$TP" 2>/dev/null; then
+    kill "$TP" 2>/dev/null
+    local end=$((SECONDS + 180))
+    while kill -0 "$TP" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+    kill -9 "$TP" 2>/dev/null
+    wait "$TP" 2>/dev/null
+  fi
   [ -n "$VP" ] && kill "$VP" 2>/dev/null
   return 0
 }
