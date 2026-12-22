@@ -124,6 +124,7 @@ class Rig {
       prime: () => { this.call('prime'); },
       inventoryBusy: () => this.inventoryBusy,
       attackCharging: () => this.attackCharging,
+      stopSwing: () => { this.call('stopSwing'); },
       place: (item, r) => { this.call('place', item, r); return this.send(r.kind === 'merge' ? 0x0054 : r.kind === 'split' ? 0x0055 : 0x0019); },
       releaseGroundObject: () => { this.call('releaseGroundObject'); this.send(0x0195); },
       openVendor: () => this.vendorGuid,
@@ -165,7 +166,7 @@ const TABLE: Row[] = [
   { type: 0x00cd, what: 'give', payload: bytes(u32(FRIEND), u32(ARROWS), i32(7)), calls: [['give', FRIEND, ARROWS, 7]] },
   { type: 0x001b, what: 'drop', payload: u32(SWORD), calls: [['drop', SWORD]] },
   { type: 0x0195, what: 'stop viewing the open container', payload: u32(CHEST), calls: [['releaseGroundObject']] },
-  { type: 0x01b7, what: 'cancel attack', payload: NONE, calls: [['cancelAttack']] },
+  { type: 0x01b7, what: 'cancel attack', payload: NONE, calls: [['stopSwing'], ['cancelAttack']] },
   raw(0x01bf, 'query health', u32(RAT)),
   raw(0x01df, 'emote', str('waves')),
   raw(0x01e1, 'soul emote', str('bows')),
@@ -424,7 +425,7 @@ describe('attack', () => {
     run(0x01b7, NONE);
     rig.host.pending = true; // the client still counts an unanswered request
     run(0x0008, at(RAT));
-    expect(rig.calls.map((c) => c[0])).toEqual(['attack', 'cancelAttack', 'attack']);
+    expect(rig.calls.map((c) => c[0])).toEqual(['attack', 'stopSwing', 'cancelAttack', 'attack']);
   });
 
   it('a swing still charging on the power bar is pending though nothing went out', () => {
@@ -438,8 +439,6 @@ describe('attack', () => {
   it('a stance change that goes out counts while the swing is pending behind it', () => {
     rig.host.attack = () => { rig.send(0x0053); rig.host.pending = true; };
     expect(run(0x0008, at(RAT))).toEqual(OK);
-    // the host's timer is running whatever the target is: something went out and something is pending
-    expect(run(0x0008, at(CHEST))).toEqual(OK);
   });
 
   it('a stance change with no swing pending behind it is not an accepted attack', () => {
@@ -523,6 +522,7 @@ describe('attack through the real host attack and attack request controller', ()
     rig.host.attackPending = () => hostAttack.pending();
     // What main.ts is to pass: a manual power bar build, which attackChainPending does not cover.
     rig.deps.attackCharging = () => controller.buildInProgress && !controller.currentBuildIsAutomatic;
+    rig.deps.stopSwing = () => controller.reset();
   });
 
   const attacks = (): number => rig.wire.filter((s) => s.type === 0x0008).length;
@@ -534,6 +534,34 @@ describe('attack through the real host attack and attack request controller', ()
     expect(rig.host.attackPending()).toBe(false);
     for (let i = 0; i < 20; i++) { advance(100); expect(ask(), `tick ${i}`).toEqual(OK); }
     expect(attacks()).toBe(1);
+  });
+
+  it('a cancel while the bar charges: no swing follows it', () => {
+    expect(ask()).toEqual(OK);
+    expect(run(0x01b7, NONE)).toEqual(OK);
+    for (let i = 0; i < 20; i++) advance(100);
+    expect(attacks()).toBe(0);
+    expect(rig.wire.filter((s) => s.type === 0x01b7)).toHaveLength(1);
+  });
+
+  it.each([
+    ['peace', 'cannot be attacked', CombatMode.NonCombat, CHEST], ['peace', 'is dying', CombatMode.NonCombat, BAT],
+    ['melee', 'cannot be attacked', CombatMode.Melee, CHEST], ['melee', 'is dying', CombatMode.Melee, BAT],
+  ] as const)('from %s at a target that %s: not accepted, and nothing is touched', (_from, _what, from, target) => {
+    stance = from;
+    slider = 0.3;
+    rig.host.dying.add(BAT);
+    let asked = 0;
+    const attack = rig.host.attack;
+    rig.host.attack = (g, p, h) => { asked++; attack(g, p, h); };
+    const at = bytes(u32(target), u32(2), f32(0.8));
+    expect(run(0x0008, at)).toEqual(NO);
+    rig.host.busy = () => true;
+    expect(run(0x000a, at)).toEqual(BUSY);
+    for (let i = 0; i < 20; i++) advance(100);
+    expect(asked).toBe(0);
+    expect(rig.wire).toEqual([]);
+    expect([selected, slider, stance]).toEqual([0, 0.3, from]);
   });
 
   it('from peace: the stance change, the delayed swing and the charge are one accepted attack', () => {
@@ -604,6 +632,29 @@ describe('use and use with target send synchronously inside asRynth', () => {
   it('a use with target the client gates is not accepted', () => {
     rig.host.useWithTarget = () => false;
     expect(run(0x0035, bytes(u32(UST), u32(SWORD)))).toEqual(NO);
+  });
+});
+
+describe('use of yourself', () => {
+  // The client never sends one (input/UseSubjectFor.ts): no server answers it, so both sides would stay busy.
+  it.each([false, true])('is refused with nothing sent (client busy: %s)', (busy) => {
+    rig.host.busy = () => busy;
+    expect(run(0x0036, u32(ME))).toEqual(NO);
+    expect(rig.calls).toEqual([]);
+    expect(rig.wire).toEqual([]);
+  });
+});
+
+describe('a long list of objects', () => {
+  it('reads who you are, your things and the open container once a run', () => {
+    const reads = { self: 0, carriedGuids: 0, openContainer: 0, vendor: 0 };
+    for (const name of Object.keys(reads) as Array<keyof typeof reads>) {
+      const read = rig.host[name] as () => unknown;
+      Object.assign(rig.host, { [name]: () => { reads[name]++; return read(); } });
+    }
+    const items = Array.from({ length: 200 }, (_, i) => u32(i % 2 ? SWORD : LOOT));
+    expect(run(0x027d, bytes(u32(UST), u32(items.length), ...items))).toEqual(OK);
+    expect(reads).toEqual({ self: 1, carriedGuids: 1, openContainer: 1, vendor: 1 });
   });
 });
 

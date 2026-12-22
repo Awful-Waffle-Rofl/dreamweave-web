@@ -34,6 +34,12 @@ export interface ActionDeps {
    * Nothing is sent until the bar is up, and host.attackPending() (attackChainPending) does not count it.
    */
   attackCharging(): boolean;
+  /**
+   * Stop a swing not yet sent, which host.cancelAttack (the CancelAttack message alone) leaves running. main.ts wires
+   * `attackRequest?.reset()` (the charging bar) plus createHostAttack's `cancel()` (the swing scheduled after a stance
+   * change; PR 6 adds it to agent/hostAttack.ts).
+   */
+  stopSwing(): void;
   /** main.ts runPlacement. */
   place(itemId: number, r: PlacementResult): boolean;
   releaseGroundObject(): void;
@@ -46,6 +52,12 @@ export interface ActionDeps {
   log(line: string): void;
 }
 
+/** Who you are and what you carry, read at most once a run: the host builds each answer afresh. */
+interface Look {
+  self(): ReturnType<AgentHost['self']>;
+  carried(): Set<number>;
+}
+
 /** A parsed request. Parsing reads the payload only; every look at the client is inside `run` and `pending`. */
 interface Plan {
   /** Objects the request names; one that does not exist refuses it. */
@@ -53,7 +65,7 @@ interface Plan {
   /** Action types that count as this request going out; the request's own when absent. */
   sends?: readonly number[];
   /** Do it. A returned outcome is the answer when nothing went out and nothing is pending. */
-  run(): ActionOutcome | void;
+  run(look: Look): ActionOutcome | void;
   /** The operation left something to be sent later. `sent` is every game action type sent inside `run`. */
   pending?(sent: readonly number[]): boolean;
   accepted?(): void;
@@ -119,15 +131,29 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
   /** The target of the last attack accepted, for the "same target" rule. */
   let swingTarget = 0;
 
-  /** The client's own target search (targetResolves): you, the world, your things, the open container, the shop. */
-  const exists = (guid: number): boolean => {
-    const self = host.self();
-    if (!self) return true; // nothing to judge by yet
-    if (guid === 0) return false;
-    if (guid === self.guid || host.object(guid) || host.carriedGuids().has(guid)) return true;
+  const look = (): Look => {
+    let self: ReturnType<AgentHost['self']> | undefined;
+    let carried: Set<number> | undefined;
+    return {
+      self: () => (self === undefined ? (self = host.self()) : self),
+      carried: () => (carried ??= host.carriedGuids()),
+    };
+  };
+
+  /** The open container, what lies in it, and the shop's wares. */
+  const openOrForSale = (): Set<number> => {
     const open = host.openContainer();
-    if (open && (open.guid === guid || open.items.some((i) => i.guid === guid))) return true;
-    return !!host.vendor()?.items.some((i) => i.guid === guid);
+    const inside = open ? [open.guid, ...open.items.map((i) => i.guid)] : [];
+    return new Set([...inside, ...(host.vendor()?.items.map((i) => i.guid) ?? [])]);
+  };
+
+  /** The client's own target search (targetResolves): you, the world, your things, the open container, the shop. */
+  const allExist = (guids: number[], seen: Look): boolean => {
+    const self = seen.self();
+    if (!self) return true; // nothing to judge by yet
+    let others: Set<number> | undefined; // a salvage list can be long: built once
+    return guids.every((guid) => guid !== 0 && (guid === self.guid || seen.carried().has(guid)
+      || !!host.object(guid) || (others ??= openOrForSale()).has(guid)));
   };
 
   const rateLimited = (): boolean => {
@@ -160,6 +186,8 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
           sends: ATTACK_SENDS,
           run: () => {
             if (target === swingTarget && swinging()) return accepted(); // Rynth may ask every tick
+            // No swing would follow, but the host would still change stance, selection and slider, and show red lines.
+            if (!host.isAttackable(target) || host.isDying(target)) return;
             host.attack(target, power, height);
           },
           pending: (sent) => (sent.includes(GameActionType.ChangeCombatMode) && host.attackPending())
@@ -197,8 +225,8 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         return {
           objects: [item],
           sends: WIELD_SENDS,
-          run: () => {
-            if (!host.carriedGuids().has(item)) return refused();
+          run: (seen) => {
+            if (!seen.carried().has(item)) return refused();
             host.wieldAt?.(item, mask);
           },
         };
@@ -210,7 +238,15 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
       case GameActionType.Use: {
         const object = r.u32();
         // Not host.use: that can wield, open a trade or raise a dialog, and always reports success.
-        return { objects: [object], run: () => { deps.prime(); deps.sendGameAction(type, payload); } };
+        return {
+          objects: [object],
+          run: (seen) => {
+            // The client never sends a Use of yourself (input/UseSubjectFor.ts): unanswered, it leaves both sides busy.
+            if (seen.self()?.guid === object) return refused();
+            deps.prime();
+            deps.sendGameAction(type, payload);
+          },
+        };
       }
       case GameActionType.CastUntargetedSpell: {
         const spell = r.u32();
@@ -224,8 +260,9 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         const mode = COMBAT_MODES[r.u32()];
         if (!mode) throw new RangeError('combat mode');
         return {
-          run: () => {
-            if (host.self()?.combatMode === mode) return accepted();
+          run: (seen) => {
+            // Also when another change is parked (PendingCombatMode): accepted, and the parked one still applies later.
+            if (seen.self()?.combatMode === mode) return accepted();
             if (host.combatModeRefusal?.(mode)) return refused();
             host.setCombatMode(mode);
           },
@@ -255,7 +292,7 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         };
       }
       case GameActionType.CancelAttack:
-        return { run: () => { swingTarget = 0; host.cancelAttack(); } };
+        return { run: () => { swingTarget = 0; deps.stopSwing(); host.cancelAttack(); } };
       case GameActionType.ConfirmationResponse: {
         const kind = r.u32(), context = r.u32(), answer = r.u32();
         return {
@@ -286,8 +323,8 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         const partner = r.u32();
         return {
           objects: [partner],
-          run: () => {
-            const mode = host.self()?.combatMode;
+          run: (seen) => {
+            const mode = seen.self()?.combatMode;
             const inPeace = mode !== 'melee' && mode !== 'missile' && mode !== 'magic';
             if (!attemptToOpenTradeNegotiations(inPeace, partner).send) return refused(inPeace ? 0 : WeenieError.TradeNonCombatMode);
             deps.sendGameAction(type, payload);
@@ -308,10 +345,11 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
   }
 
   function perform(type: number, plan: Plan): ActionOutcome {
-    if (plan.objects && !plan.objects.every(exists)) return refused(WeenieError.NoObject);
+    const seen = look();
+    if (plan.objects && !allExist(plan.objects, seen)) return refused(WeenieError.NoObject);
     // `sent` lists every game action sent inside, a movement message or a health query included: only this
     // request's own types say it went out.
-    const { value: verdict, sent } = deps.asRynth(() => plan.run());
+    const { value: verdict, sent } = deps.asRynth(() => plan.run(seen));
     const sends: readonly number[] = plan.sends ?? [type];
     if (sent.some((t) => sends.includes(t)) || plan.pending?.(sent)) return accepted();
     // What run() answered; else nothing went out, and the client may only be busy.
