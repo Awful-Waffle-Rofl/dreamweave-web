@@ -1337,7 +1337,7 @@ describe('distance rule P2: the object ring loads and shows as today, and hides 
   });
 
   it('a block is shown whenever the plain ring (no viewer) shows it, over a walk forward, back and across a corner', () => {
-    const banded = walker(), plain = walker();
+    const banded = walker(), plain = walker({ plain: true });
     const cz = 0x31 * B;
     const path: Array<[number, number]> = [];
     for (let x = LINE - 150; x <= LINE + 150; x += 7) path.push([x, Z]);
