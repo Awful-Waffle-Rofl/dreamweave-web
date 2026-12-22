@@ -200,7 +200,7 @@ describe('terrain LOD rings: an anchor flip or a teleport re-plans from scratch'
     plans.restore();
   });
 
-  it('a teleport (anchor reset and placed 5 blocks away) re-plans, and a teleport that cuts a plan off midway ends on the fresh world\'s keys', () => {
+  it('a teleport (the anchor re-places 3 blocks away) re-plans, and a teleport that cuts a plan off midway ends on the fresh world\'s keys', () => {
     const s = scene();
     const anchor = anchorAt(CHAR[0], CHAR[1]);
     settle(s, frameAt(CHAR, 0, 10, anchor));
