@@ -609,3 +609,48 @@ describe('version-0 .utl files (no UTL header, no expression line, no length cod
     expect(() => parseUtl(['1', 'X', '0;1;4242', 'a', ''].join('\r\n'))).toThrow(/type 4242/);
   });
 });
+
+describe('a corpse the walk does not reach is not marked looted (NAV-W1)', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  const G = 0x800050f1;
+  const tick = async (ms: number) => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+  const uses = () => host.sent.filter((x) => x === `use ${G.toString(16)}`).length;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    host.use = (g: number) => { host.sent.push(`use ${g.toString(16)}`); host.container = host.container?.guid === g ? null : { guid: g, items: [] }; return true; };
+    // Your own kill, 3 m up, with no way up.
+    host.add({ guid: G, name: 'Corpse of Drudge Skulker', objectDescFlags: 0x2000, x: 80, y: 23, z: 97 });
+    host.appraisals.set(G, 'Corpse of Drudge Skulker\nKilled by Claude Test.');
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); });
+  const level = () => { host.objs.get(G)!.z = 94; };
+  // Corpses are picked up to 20 m off; -Min past this one's distance, so the macro makes no approach walk of its own and every walk counted is the loot's.
+  const APPROACH = { LootAllCorpses: true, 'CorpseApproachRange-Max': 20, 'CorpseApproachRange-Min': 10 };
+
+  it('no way there: tried three times, then set aside for the blacklist time, then tried again', async () => {
+    const walk = vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: false, message: 'no walkable way there' });
+    api.routine.start(corpseProfile({ ...APPROACH, BlacklistCorpseOpenTimeoutSeconds: 300 }));
+    await tick(200_000);
+    expect(walk).toHaveBeenCalledTimes(3);
+    expect(uses()).toBe(0);
+    expect(api.routine.history().join('\n')).toMatch(/couldn't reach .*; skipping it for 300 s/);
+    walk.mockRestore();
+    level();
+    await tick(200_000);
+    expect(uses()).toBe(2); // opened, and closed when done
+  });
+
+  it('a walk cut short by a fight is no attempt: looted once the way is clear', async () => {
+    const walk = vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: false, message: "you're under attack", attacked: true });
+    api.routine.start(corpseProfile({ ...APPROACH, BlacklistCorpseOpenTimeoutSeconds: 3600 }));
+    await tick(60_000);
+    expect(walk.mock.calls.length).toBeGreaterThan(3);
+    walk.mockRestore();
+    level();
+    await tick(60_000);
+    expect(uses()).toBe(2);
+  });
+});
