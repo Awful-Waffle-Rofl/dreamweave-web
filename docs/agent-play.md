@@ -273,11 +273,21 @@ flips it in W4 while that page is at character select; without it W4 is skipped.
 server console (`accountcreate <name> <password> 5`).
 
 A switch left off is off for everybody, so before the first off the run writes a marker file
-(`~/.cache/dreamweave-web/rynth-switch-off.json`, or `RL_SWITCH_MARKER`) and prints the command that restores by hand:
-`@modifybool web_rynth_enabled true` from an Admin, or `modifybool web_rynth_enabled true` at the server console. The
-restore goes by the tested page, then the second session, then the tested page reloaded, and reads the value back.
-Signals, a hang-up and crashes end through it. A run that is killed outright leaves the marker, and the next start of
-either live check on that computer restores first. Past `--max-minutes` (default 30) no further step starts, so keep
+(`~/.cache/dreamweave-web/rynth-switch-off.json`, or `RL_SWITCH_MARKER`) with the server, the time, the process and the
+run, and prints the command that restores by hand: `@modifybool web_rynth_enabled true` from an Admin, or
+`modifybool web_rynth_enabled true` at the server console, then delete the marker file. The restore goes by the tested
+page, then the second session, then the tested page reloaded, and reads the value back. Signals, a hang-up and crashes
+end through it. A run that is killed outright leaves the marker, and the next start of either live check on that
+computer acts on it:
+
+- It restores by itself only where the marker is about this server (address, port and world name) and less than 2
+  hours old. Otherwise it prints the marker, changes nothing and stops: somebody may have turned the switch off on
+  purpose since.
+- While the run that wrote the marker is still running, it does not start.
+- It sends no change to a server that does not have the setting. Do not type the command on one either: such a server
+  stores the name as false, and the switch is then off once the server learns it (read in ACE's source).
+
+The second account must not be the tested one. Past `--max-minutes` (default 30) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)
