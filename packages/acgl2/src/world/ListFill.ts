@@ -114,8 +114,8 @@ export interface ListOut {
   alphaKey: Float32Array;
   /**
    * The runs of `opaqueList` records whose pipeline is a CLIP pipeline (mesh or cell), as [start, end) record-index pairs: `clipRanges[2 * i]`, `clipRanges[2 * i + 1]`, `i < clipRangeCount`.
-   * One run per stretch of consecutive clip records (a flush's clip entries, cut where a faded part's row, which draws with the alpha pipeline, sits between two); never across the indoor
-   * split. `Acgl2.multiPassAlphaDepth` redraws exactly these, depth only, when Multiple Pass Alpha is on.
+   * One run per stretch of consecutive clip records (a flush's clip entries, cut where a faded part's row, which draws with the alpha pipeline, sits between two). A run is not cut at the indoor
+   * split, so it can straddle it: `Acgl2.multiPassAlphaDepth` clips each run to the span it is drawing. It redraws exactly these, depth only, when Multiple Pass Alpha is on.
    */
   clipRanges: Int32Array;
   clipRangeCount: number;

@@ -2208,8 +2208,8 @@ export class Acgl2 {
     let drew = false;
     try {
       for (let i = 0; i < n; i++) {
-        const a = r[2 * i], b = r[2 * i + 1];
-        if (a < from || b > count) continue; // the other span's run (the indoor split), or none of this list's
+        const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span redraws its own part of it
+        if (a >= b) continue; // none of this span's
         this.executor.execute(list, b, ctx, a);
         drew = true;
       }

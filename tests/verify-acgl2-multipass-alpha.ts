@@ -312,6 +312,30 @@ describe('the real frame path (Acgl2.beginFrame / drawOpaque / drawAlpha on the 
     expect(st.length).toBe(w.opaqueCount + clips); // and nothing else is drawn twice (the faded row is not redrawn in colour)
   });
 
+  it('a clip run that straddles the indoor split is redrawn in both spans, each part clipped to its span (ranges [3, 9]; spans [0, 6) and [6, 9))', () => {
+    const o = drawFrame({ multiPassAlpha: true });
+    const acg = o.r.a as unknown as {
+      multiPassAlphaDepth: (c: { depth: ExecPipeline[] }, w: { clipRanges: Int32Array; clipRangeCount: number }, list: Int32Array, from: number, count: number, ctx: ExecContext) => void;
+      executor: { execute: (...a: unknown[]) => unknown };
+    };
+    const calls: number[][] = [];
+    const real = acg.executor.execute;
+    acg.executor.execute = (_list: unknown, count: unknown, _ctx: unknown, from: unknown): unknown => { calls.push([from as number, count as number]); return undefined; };
+    try {
+      const list = new Int32Array(64 * REC_INTS);
+      const run = (ranges: number[], from: number, count: number): number[][] => {
+        calls.length = 0;
+        acg.multiPassAlphaDepth.call(o.r.a, { depth: [] }, { clipRanges: Int32Array.from(ranges), clipRangeCount: ranges.length / 2 }, list, from, count, o.ctx);
+        return calls.map((c) => [...c]);
+      };
+      expect(run([3, 9], 0, 6)).toEqual([[3, 6]]); // the landscape span: the run's first part
+      expect(run([3, 9], 6, 9)).toEqual([[6, 9]]); // the cell span: the rest of it
+      expect(run([3, 9], 0, 9)).toEqual([[3, 9]]); // no split: the whole run, as before
+      expect(run([3, 5, 7, 9], 6, 9)).toEqual([[7, 9]]); // a run wholly in the other span is still skipped (control: the clamp does not draw everything)
+      expect(run([10, 12], 0, 9)).toEqual([]); // and one past the list
+    } finally { acg.executor.execute = real; }
+  });
+
   it('a throw inside the depth pass puts the blended table back and leaves the colour mask on (the pass cleans up in a finally)', () => {
     const o = drawFrame({ multiPassAlpha: true });
     const r = o.r;
