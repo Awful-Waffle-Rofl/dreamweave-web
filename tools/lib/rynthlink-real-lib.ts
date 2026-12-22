@@ -25,7 +25,7 @@ export interface RynthCommands {
 }
 
 const off = (name: string): string => `/vt opt set ${name} false`;
-/** From the sandbox's COMMANDS.md (RynthSuite 44e83da); a commands file replaces any of these. */
+/** The commands as RynthAi takes them (RynthSuite 44e83da); a commands file replaces any of these. */
 export const DEFAULT_COMMANDS: RynthCommands = {
   answers: ['/ra help', '/rynth'],
   lockdown: [
@@ -89,6 +89,29 @@ export function reachedInOrder(path: ReadonlyArray<{ x: number; y: number }>, po
   return n;
 }
 
+/** The server's own position for the character, from `@myloc`: "Location: 0x<cell> [x y z] ...". */
+export function parseMyLoc(lines: readonly string[]): { cell: number; x: number; y: number } | null {
+  for (const line of lines) {
+    const m = /Location: 0x([0-9a-f]{8}) \[(-?[\d.]+) (-?[\d.]+) (-?[\d.]+)\]/i.exec(line);
+    if (m) return { cell: parseInt(m[1], 16) >>> 0, x: Number(m[2]), y: Number(m[3]) };
+  }
+  return null;
+}
+
+/** The numbers in what RynthAi says of itself (`/ra navdebug`, `/ra why`); nothing else of those lines is kept. */
+export function parseRynthSees(lines: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const line of lines) {
+    const pose = /Pose: cell=0x([0-9a-f]+) local=\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)/i.exec(line);
+    if (pose) Object.assign(out, { cell: parseInt(pose[1], 16) >>> 0, x: Number(pose[2]), y: Number(pose[3]), z: Number(pose[4]) });
+    const targets = /targets: total=(\d+) ring=(\d+) possible=(\d+) losBlk=(\d+)/.exec(line);
+    if (targets) Object.assign(out, { total: Number(targets[1]), ring: Number(targets[2]), possible: Number(targets[3]), losBlocked: Number(targets[4]) });
+    const closest = /closest: .* @ ([\d.]+)yd/.exec(line);
+    if (closest) out.closestM = Math.round(Number(closest[1]) * 0.9144 * 10) / 10;
+  }
+  return out;
+}
+
 /** Whether a corpse's description names `character` as the killer (ACE: "Killed by <name>.", an admin's name with a +). */
 export function isOwnKill(description: string, character: string): boolean {
   const name = character.replace(/^\+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -141,18 +164,19 @@ export function navFile(cell: number, points: ReadonlyArray<{ x: number; y: numb
 export const hasManaStone = (names: readonly string[]): boolean => names.some((n) => /mana stone/i.test(n));
 
 /** A sample of the character: when, where it told the server it is, and how many attacks the server has started. */
-export interface Sample { t: number; cell: number; x: number; y: number; attacks: number }
+/** `attacks` counts every AttackDone, refused and cancelled ones too; `hits` only those without an error. */
+export interface Sample { t: number; cell: number; x: number; y: number; attacks: number; hits: number }
 
 const gx = (s: Pick<Sample, 'cell' | 'x'>): number => ((s.cell >>> 24) & 0xff) * 192 + s.x;
 const gy = (s: Pick<Sample, 'cell' | 'y'>): number => ((s.cell >>> 16) & 0xff) * 192 + s.y;
 export const metres = (a: Pick<Sample, 'cell' | 'x' | 'y'>, b: Pick<Sample, 'cell' | 'x' | 'y'>): number => Math.hypot(gx(b) - gx(a), gy(b) - gy(a));
 
 /** Attacks started and metres moved over the samples from `fromT` on. `samples` counts what that rests on. */
-export function activity(all: readonly Sample[], fromT = -Infinity): { samples: number; attacks: number; movedM: number } {
+export function activity(all: readonly Sample[], fromT = -Infinity): { samples: number; attacks: number; hits: number; movedM: number } {
   const seen = all.filter((s) => s.t >= fromT);
-  if (seen.length < 2) return { samples: seen.length, attacks: 0, movedM: 0 };
+  if (seen.length < 2) return { samples: seen.length, attacks: 0, hits: 0, movedM: 0 };
   return {
-    samples: seen.length, attacks: seen.at(-1)!.attacks - seen[0].attacks,
+    samples: seen.length, attacks: seen.at(-1)!.attacks - seen[0].attacks, hits: seen.at(-1)!.hits - seen[0].hits,
     movedM: Math.max(...seen.map((s) => metres(seen[0], s))),
   };
 }
@@ -167,7 +191,7 @@ export function longestStill(all: ReadonlyArray<Sample & { kills: number; return
   for (const s of all) {
     // A return to the field moves the character without it doing anything: the place is new, the clock runs on.
     if (s.returns !== since.returns) since = { ...s, t: since.t };
-    if (s.attacks !== since.attacks || s.kills !== since.kills || metres(since, s) >= 0.5) since = s;
+    if (s.hits !== since.hits || s.kills !== since.kills || metres(since, s) >= 0.5) since = s;
     else longest = Math.max(longest, (s.t - since.t) / 1000);
   }
   return longest;
@@ -226,13 +250,17 @@ type Activity = { samples: number; attacks: number; movedM: number };
  * to attack.
  */
 export function stopVerdict(v: { before: Activity; after: Activity; aliveAfter: number }): Verdict {
-  return verdictOf(v.before.attacks > 0 && quiet(v.after) && v.aliveAfter > 0);
+  return verdictOf(v.before.hits > 0 && quiet(v.after) && v.aliveAfter > 0);
 }
 
 /** R7. Not at the end beforehand; every point reached, in order; then still. */
-export function routeVerdict(v: { startFromEndM: number; reached: number; points: number; after: Activity }): Verdict {
+export function routeVerdict(v: {
+  startFromEndM: number; reached: number; points: number; after: Activity; endFromLastPointM: number; frameErrorM: number; serverEndFromLastPointM: number;
+}): Verdict {
   // The upper bound refuses a stale position: the route's end is 20 m from where it starts.
-  return verdictOf(v.startFromEndM > 5 && v.startFromEndM < 40 && v.points > 0 && v.reached === v.points && quiet(v.after));
+  return verdictOf(v.startFromEndM > 5 && v.startFromEndM < 40 && v.points > 0 && v.reached === v.points && quiet(v.after)
+    // The points are judged on the client's own body; where it ended is judged on what the server has as well.
+    && v.frameErrorM < 1 && v.endFromLastPointM <= 3 && v.serverEndFromLastPointM <= 3);
 }
 
 /**
@@ -243,7 +271,7 @@ export function killedVerdict(v: {
   before: Activity; portFreed: boolean; lostLines: number; after: Activity; aliveAfter: number; autoFightStarted: boolean; linkedAgain: boolean;
   lockdown: { asked: number; confirmed: number };
 }): Verdict {
-  return verdictOf(v.before.attacks > 0 && v.portFreed && v.lostLines === 1 && quiet(v.after) && v.aliveAfter > 0 && v.autoFightStarted && v.linkedAgain
+  return verdictOf(v.before.hits > 0 && v.portFreed && v.lostLines === 1 && quiet(v.after) && v.aliveAfter > 0 && v.autoFightStarted && v.linkedAgain
     && v.lockdown.asked > 0 && v.lockdown.confirmed === v.lockdown.asked);
 }
 

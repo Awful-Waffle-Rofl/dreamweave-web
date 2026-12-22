@@ -228,10 +228,13 @@ const findBuff = (page: Page): Promise<{ id: number; name: string } | null> => e
  * deleted with no creature of the run present. An item's health target is cleared by selecting the player and then the
  * item: the client drops its old health query (guid 0) when the selection moves to a thing that has no health.
  */
-async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }> {
+async function cleanUp(page: Page, deadline = Infinity, progress: () => void = () => {}): Promise<{ deleted: number; left: string[] }> {
+  let late = 0;
+  /** A signal leaves only the sender's grace: past `deadline` what is not reached is reported as left. */
+  const outOfTime = (): boolean => Date.now() > deadline && ++late > 0;
   if (!(await inWorld(page))) {
     await ev(page, PRESS_CHARSEL_ENTER_JS).catch(() => false);
-    await waitForWorld(page, { timeoutMs: 60_000, reloadEveryMs: 0 });
+    await waitForWorld(page, { timeoutMs: Math.max(1000, Math.min(60_000, deadline - Date.now())), reloadEveryMs: 0 });
   }
   await autoRunHook(page, false).catch(() => {});
   await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
@@ -246,6 +249,7 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
       if (item && made.has(item.id >>> 0) && !seen.has(item.id)) { seen.add(item.id); window.acDebug.unwield(1 << bit); } } })()`);
   await sleep(page, 2000);
   for (const guid of spawned) {
+    if (outOfTime()) continue;
     if (!(await present(guid))) { left.push(`creature ${guid} is gone from sight (a corpse may remain)`); continue; }
     await page.keyboard.press('Escape');
     await sleep(page, 400);
@@ -260,7 +264,9 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
   const exists = async (guid: number): Promise<boolean> =>
     (await carried(page)).some((i) => i.guid === guid) || (await worn(guid)) || (lying.has(guid) && present(guid));
   const self = await ev<number>(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
+  progress();
   for (const [guid, type] of [...made, ...lying]) {
+    if (outOfTime()) continue;
     if (!(await exists(guid))) continue;
     let gone = false;
     let targetLeft = 0;
@@ -285,6 +291,7 @@ async function cleanUp(page: Page): Promise<{ deleted: number; left: string[] }>
   if (taughtSpell && !(await answered(page, `@removespell ${SPELL_STRENGTH_SELF}`, 'removed from spellbook.'))) left.push(`spell ${SPELL_STRENGTH_SELF} may still be known`);
   if (compsSwitchedOff && !(await answered(page, '@requirecomps on', COMPS_ON))) left.push('spell components still not required');
   if (autoTargetWas !== null) await ev(page, `window.__ac.gameUI.optionsSettings.autoTarget = ${autoTargetWas}`);
+  if (late) left.push(`${late} thing(s) not reached before the deadline`);
   return { deleted, left };
 }
 
@@ -587,9 +594,9 @@ async function main(): Promise<number> {
   let cleanup: { deleted: number; left: string[] } | null = null;
   let cleaning: Promise<void> | null = null;
   /** Cleanup, once, as a step of its own: a run that leaves something behind is a failed run. */
-  const finishCleanup = (): Promise<void> => cleaning ??= (async () => {
+  const finishCleanup = (graceMs = 0): Promise<void> => cleaning ??= (async () => {
     let error = '';
-    try { cleanup = await cleanUp(page); } catch (e) { error = clean(e); }
+    try { cleanup = await cleanUp(page, graceMs ? Date.now() + graceMs : Infinity, writeReport); } catch (e) { error = clean(e); }
     record('C', 'cleanup removes everything the run made', cleanupVerdict(cleanup), cleanup ? { ...(cleanup as { deleted: number; left: string[] }) } : { error });
   })();
   /** The browser profile is shared by later runs: the setting never stays on. */
@@ -609,8 +616,10 @@ async function main(): Promise<number> {
     aborting = true;
     rigFault = true;
     log('interrupted: cleaning up');
-    if (only !== 'ws') await finishCleanup();
+    // The setting and a first report before anything long: the sender kills after its grace.
     await removeSetting();
+    writeReport();
+    if (only !== 'ws') await finishCleanup(20_000);
     writeReport();
     await browser.close().catch(() => {});
   });

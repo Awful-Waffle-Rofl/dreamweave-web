@@ -6,12 +6,14 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet, reachedInOrder,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 
-const still = { samples: 10, attacks: 0, movedM: 0 };
-const busy = { samples: 10, attacks: 3, movedM: 4 };
+const still = { samples: 10, attacks: 0, hits: 0, movedM: 0 };
+const busy = { samples: 10, attacks: 3, hits: 3, movedM: 4 };
+/** Attacks the server ended with an error only: refused or cancelled. */
+const refused = { samples: 10, attacks: 3, hits: 0, movedM: 0 };
 
 /** Every single change listed must turn a PASS into a FAIL. */
 function eachBreaks<T>(rule: (v: T) => string, good: T, breaks: Array<Partial<T>>): void {
@@ -54,11 +56,12 @@ describe('real Rynth verdicts', () => {
   it('wants something going on before a stop, a route or a kill, and quiet after', () => {
     // Movement alone is no fight, and nothing left to attack proves nothing about stopping.
     eachBreaks(stopVerdict, { before: busy, after: still, aliveAfter: 2 }, [
-      { before: still }, { before: { samples: 10, attacks: 0, movedM: 9 } }, { after: busy }, { after: { ...still, samples: 2 } }, { aliveAfter: 0 },
+      { before: still }, { before: { samples: 10, attacks: 0, hits: 0, movedM: 9 } }, { before: refused }, { after: busy }, { after: refused }, { after: { ...still, samples: 2 } }, { aliveAfter: 0 },
     ]);
-    eachBreaks(routeVerdict, { startFromEndM: 22, reached: 4, points: 4, after: still }, [{ startFromEndM: 1 }, { startFromEndM: 9000 }, { reached: 3 }, { points: 0, reached: 0 }, { after: busy }]);
+    eachBreaks(routeVerdict, { startFromEndM: 22, reached: 4, points: 4, after: still, endFromLastPointM: 0.4, frameErrorM: 0, serverEndFromLastPointM: 0.6 }, [
+      { endFromLastPointM: 3.1 }, { frameErrorM: 1 }, { serverEndFromLastPointM: 3.1 }, { serverEndFromLastPointM: Infinity },{ startFromEndM: 1 }, { startFromEndM: 9000 }, { reached: 3 }, { points: 0, reached: 0 }, { after: busy }]);
     eachBreaks(killedVerdict, { before: busy, portFreed: true, lostLines: 1, after: still, aliveAfter: 1, autoFightStarted: true, linkedAgain: true, lockdown: { asked: 20, confirmed: 20 } }, [
-      { before: still }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { aliveAfter: 0 }, { autoFightStarted: false }, { linkedAgain: false },
+      { before: still }, { before: refused }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { aliveAfter: 0 }, { autoFightStarted: false }, { linkedAgain: false },
       { lockdown: { asked: 20, confirmed: 19 } }, { lockdown: { asked: 0, confirmed: 0 } },
     ]);
     eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null }, [{ row: 'Off.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }]);
@@ -84,9 +87,9 @@ describe('real Rynth verdicts', () => {
   });
 
   it('reads activity and stillness from samples', () => {
-    const s = (t: number, x: number, attacks: number, kills = 0) => ({ t: t * 1000, cell: 0xaab10027, x, y: 0, attacks, kills });
-    expect(activity([s(0, 0, 0), s(1, 3, 2), s(2, 3, 2)])).toEqual({ samples: 3, attacks: 2, movedM: 3 });
-    expect(activity([s(0, 0, 0), s(1, 3, 2), s(2, 3, 2)], 1000)).toEqual({ samples: 2, attacks: 0, movedM: 0 });
+    const s = (t: number, x: number, attacks: number, kills = 0) => ({ t: t * 1000, cell: 0xaab10027, x, y: 0, attacks, hits: attacks, kills });
+    expect(activity([s(0, 0, 0), s(1, 3, 2), s(2, 3, 2)])).toEqual({ samples: 3, attacks: 2, hits: 2, movedM: 3 });
+    expect(activity([s(0, 0, 0), s(1, 3, 2), s(2, 3, 2)], 1000)).toEqual({ samples: 2, attacks: 0, hits: 0, movedM: 0 });
     expect(quiet(activity([s(0, 0, 0)]))).toBe(false);
     expect(longestStill([s(0, 0, 0), s(10, 0, 1), s(20, 0, 1), s(50, 0, 1), s(51, 0, 2)])).toBe(40);
     expect(longestStill([s(0, 0, 0), s(20, 0, 0, 1), s(40, 2, 0, 1)])).toBe(0);
@@ -156,8 +159,17 @@ describe('real Rynth verdicts', () => {
   });
 
   it('keeps counting a stall across a return to the field', () => {
-    const at = (t: number, y: number, returns: number) => ({ t, cell: 0xaab10027, x: 96, y, attacks: 1, kills: 1, returns });
+    const at = (t: number, y: number, returns: number) => ({ t, cell: 0xaab10027, x: 96, y, attacks: 1, hits: 1, kills: 1, returns });
     expect(longestStill([at(0, 144, 0), at(20_000, 144, 0), at(22_000, 100, 1), at(40_000, 100, 1)])).toBe(40);
+  });
+
+  it('reads the server position and only numbers from what RynthAi says', () => {
+    expect(parseMyLoc(['CurrentLandblock: AAB1', 'Location: 0xAAB10027 [106.5 154.25 126.0] 1 0 0 0'])).toEqual({ cell: 0xaab10027, x: 106.5, y: 154.25 });
+    expect(parseMyLoc(['Location unknown'])).toBeNull();
+    expect(parseRynthSees([
+      '[RynthAi]   Pose: cell=0xAAB2000F local=(36.10,155.00,104.50)', '[RynthAi] targets: total=9 ring=3 possible=0 losBlk=3  scanned=4',
+      "[RynthAi]   closest: 'Some Name' @ 5.0yd",
+    ])).toEqual({ cell: 0xaab2000f, x: 36.1, y: 155, z: 104.5, total: 9, ring: 3, possible: 0, losBlocked: 3, closestM: 4.6 });
   });
 
   it('sees a mana stone', () => {

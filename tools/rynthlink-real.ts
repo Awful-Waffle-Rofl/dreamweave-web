@@ -34,12 +34,12 @@ import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import { RynthProcess, portFree } from './lib/rynth-process.ts';
 import {
-  answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, objects, rowStatus, settingsRow, sleep, until, worn, zone,
+  answered, autoPressed, autoRunHook, carried, chat as sendChat, chatCount, ev, objects, rowStatus, settingsRow, sleep, until, worn, zone,
 } from './lib/rynthlink-page.ts';
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
+  longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 
 const PORT = 9191;
@@ -60,6 +60,8 @@ const HOME = { cell: FIELD_CELL, x: 96, y: 144 };
 /** Where the soak's drift has been: the field, and the cells north of it in the next landblock. */
 const SWEEP = [FIELD, '@teleloc 0xAAB20021 [96 12 126] 1 0 0 0', '@teleloc 0xAAB2000C [36 84 126] 1 0 0 0', '@teleloc 0xAAB2000F [36 156 126] 1 0 0 0'];
 const ITEMS_FILL = '/ra items fill';
+/** Twenty metres south of the field: the dummies are out of a swing's reach from here. */
+const AWAY = '@teleloc 0xAAB10026 [96 124 126] 1 0 0 0';
 /** Records the body's place in its landblock ten times a second: the frame the route is written in (MovementSync.frameOf). */
 const SAMPLE_PATH = `(() => { window.__rlPath = []; clearInterval(window.__rlPathTimer); window.__rlPathTimer = setInterval(() => {
   const c = window.acDebug.collisionState(); window.__rlPath.push({ x: c.x - Math.floor(c.x / 192) * 192, y: c.z - Math.floor(c.z / 192) * 192 }); }, 100); })()`;
@@ -78,6 +80,8 @@ const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 30);
 /** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
 const cleanupOnly = process.argv.includes('--cleanup-only');
+/** Guids of creatures an earlier run made (`createdCreatures` in its report): what --cleanup-only may delete. */
+const namedCreatures = (arg('--creatures') ?? '').split(',').map(Number).filter((g) => Number.isInteger(g) && g > 0);
 /** Guids of items an earlier run left in this character's pack: cleanup treats them as this run's. */
 const leftovers = (arg('--leftovers') ?? '').split(',').map(Number).filter((g) => Number.isInteger(g) && g > 0);
 const wanted = (id: string): boolean => !only || only.includes(id);
@@ -96,6 +100,7 @@ function record(id: string, name: string, verdict: StepResult['verdict'], eviden
 
 /** Attacks the server started, errors the page threw, logins completed. */
 let attacks = 0;
+let hits = 0;
 let pageErrors = 0;
 let logins = 0;
 /** The world name the server sent; RynthAi keeps its per-character files under it. */
@@ -118,9 +123,11 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
 function listen(page: Page): void {
   page.on('console', (m) => {
     const text = m.text();
-    // A swing, of any outcome: ACE sends CommenceAttack for repeat swings only. A swing that ends the attack (a kill) is
-    // reported by AttackDone with ActionCancelled, one inside a repeat with no error (Player_Melee.cs).
+    // ACE ends a swing inside a repeat with a plain AttackDone. It sends ActionCancelled when an attack ends, after a
+    // killing swing as after a refusal. `attacks` takes all of them ("nothing happens"), `hits` the plain ones ("it
+    // fights"); a kill in one swing shows as a corpse that names the character.
     if (/\[AttackDone\] /.test(text)) attacks++;
+    if (/\[AttackDone\] errorType=0x0\b/.test(text)) hits++;
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
@@ -139,7 +146,7 @@ const waitingBytes = (page: Page): Promise<number> => ev(page, '(window.__rlSock
 /** Where the page last told the server the character is. */
 const position = async (page: Page): Promise<Sample> => {
   const f = await ev<{ cellId: number; x: number; y: number } | null>(page, 'window.__ac.movementSync?.lastSentFrame ?? null');
-  return { t: Date.now(), cell: f?.cellId ?? 0, x: f?.x ?? 0, y: f?.y ?? 0, attacks };
+  return { t: Date.now(), cell: f?.cellId ?? 0, x: f?.x ?? 0, y: f?.y ?? 0, attacks, hits };
 };
 /** One sample a second for `ms`. */
 async function watch(page: Page, ms: number): Promise<Sample[]> {
@@ -239,7 +246,7 @@ async function spawnOne(page: Page, foe: { wcid: number; name: string } = FOE): 
   if (aborted) throw new Error(`not spawning: ${aborted}`);
   const list = async () => (await objects(page)).filter((o) => (o.type & 0x10) !== 0);
   const before = new Set((await list()).map((o) => o.guid));
-  const fresh = async () => (await list()).filter((o) => !before.has(o.guid));
+  const fresh = async () => { const out = []; for (const o of await list()) if (!before.has(o.guid) && (await metresTo(page, o.guid)) <= NEAR_M) out.push(o); return out; };
   await chat(page, `@create ${foe.wcid}`);
   await until(page, async () => pickCreated(await fresh(), foe.name).candidates > 0, 8000);
   // A moment for a second one to show: with two, neither can be taken for this run's.
@@ -250,6 +257,13 @@ async function spawnOne(page: Page, foe: { wcid: number; name: string } = FOE): 
   return picked.guid;
 }
 const spawn = async (page: Page, n: number, foe = FOE): Promise<number[]> => { const out: number[] = []; for (let i = 0; i < n; i++) out.push(await spawnOne(page, foe)); return out; };
+/** Metres from the character to a world object, both as the client has them. */
+const metresTo = async (page: Page, guid: number): Promise<number> => {
+  const at = await ev<{ landblock: number; x: number; y: number } | null>(page, `window.acDebug.objectAcPosition(${guid})?.position ?? null`);
+  return at ? metres(await position(page), { cell: at.landblock, x: at.x, y: at.y }) : Infinity;
+};
+/** A creature just made stands this close; anything further was not this @create's. */
+const NEAR_M = 10;
 const creatures = (page: Page, wcid: number): Promise<number[]> => ev(page, `(() => { const out = [];
   window.__ac.serverObjectManager.getAllObjects().forEach((o, guid) => { if (o.weenieClassId === ${wcid} && (o.itemType & 0x10)) out.push(guid >>> 0); });
   return out; })()`);
@@ -258,22 +272,35 @@ async function createLoose(page: Page, foe: { wcid: number; name: string }, befo
   if (aborted) throw new Error(`not spawning: ${aborted}`);
   await chat(page, `@create ${foe.wcid}`);
   await sleep(page, 700);
-  for (const guid of await creatures(page, foe.wcid)) if (!before.has(guid)) spawned.set(guid, foe.name);
+  let claim = 0;
+  let best = NEAR_M;
+  for (const guid of await creatures(page, foe.wcid)) {
+    if (before.has(guid) || spawned.has(guid)) continue;
+    const away = await metresTo(page, guid);
+    if (away <= best) { claim = guid; best = away; }
+  }
+  if (claim) spawned.set(claim, foe.name);
 }
-/**
- * Where the client has the character and the run's creatures, and what RynthAi says it sees (`/ra targets`): a position
- * of ours that differs from the distance Rynth works with would be our fault.
- */
+/** What RynthAi reports of its own place and targets, as numbers. */
+async function askRynth(page: Page): Promise<Record<string, number>> {
+  const before = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
+  await typeLine(page, '/ra navdebug');
+  await sleep(page, 1000);
+  await typeLine(page, '/ra why');
+  await sleep(page, 1500);
+  return parseRynthSees(await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${before}).map((e) => e.textContent)`));
+}
+/** Both sides of a stall: where the client has the character and each of the run's creatures, and what RynthAi has. */
 async function whatStandsAround(page: Page, notMine: ReadonlySet<number>): Promise<Record<string, unknown>> {
-  const lines = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
-  const client = await ev<{ me: unknown; foes: unknown[] }>(page, `(() => { const c = window.acDebug.collisionState();
-    const mine = new Set(${JSON.stringify([...spawned.keys()].filter((g) => !notMine.has(g)))});
-    const foes = []; window.__ac.serverObjectManager.getAllObjects().forEach((o, guid) => { if (mine.has(guid >>> 0) && o.record) foes.push({ guid: guid >>> 0, pos: Array.from(o.record.pos) }); });
-    return { me: { x: c.x, y: c.y, z: c.z, cell: window.__ac.movementSync?.lastSentCellId ?? 0 }, foes }; })()`);
-  await typeLine(page, '/ra targets');
-  await sleep(page, 2000);
-  const rynthSays = await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${lines}).map((e) => e.textContent).filter((t) => t.includes('[RynthAi]')).slice(0, 8).map((t) => t.slice(0, 160))`);
-  return { ...client, rynthSays };
+  const sent = await position(page);
+  const body = await ev<{ x: number; y: number }>(page, '(() => { const c = window.acDebug.collisionState(); return { x: c.x - Math.floor(c.x / 192) * 192, y: c.z - Math.floor(c.z / 192) * 192 }; })()');
+  const foes: Array<{ guid: number; cell: number; x: number; y: number; metres: number }> = [];
+  for (const guid of spawned.keys()) {
+    if (notMine.has(guid)) continue;
+    const at = await ev<{ landblock: number; x: number; y: number } | null>(page, `window.acDebug.objectAcPosition(${guid})?.position ?? null`);
+    if (at) foes.push({ guid, cell: at.landblock, x: round(at.x, 1), y: round(at.y, 1), metres: round(metres(sent, { cell: at.landblock, x: at.x, y: at.y }), 1) });
+  }
+  return { client: { cell: sent.cell, sent: { x: round(sent.x, 2), y: round(sent.y, 2) }, body: { x: round(body.x, 2), y: round(body.y, 2) }, foes }, rynth: await askRynth(page) };
 }
 /** At least `n` of that creature alive. */
 const ensureFoes = async (page: Page, n: number, foe = FOE): Promise<void> => { const have = (await alive(page, foe.name)).length; if (have < n) await spawn(page, n - have, foe); };
@@ -298,8 +325,13 @@ async function noManaStones(page: Page): Promise<void> {
   throw new Error(aborted);
 }
 
-async function goTo(page: Page, spot: string): Promise<void> {
-  await chat(page, spot);
+/** What a step types: refused once the run is stopping. Cleanup types with `sendChat`. */
+async function chat(page: Page, line: string): Promise<void> {
+  if (aborted) throw new Error(`not typing: ${aborted}`);
+  await sendChat(page, line);
+}
+async function goTo(page: Page, spot: string, send = chat): Promise<void> {
+  await send(page, spot);
   await sleep(page, 6000);
   await until(page, async () => (await zone(page)) === 'outside', 15_000);
   // A tap forward: the page sends where it is only when it moves, and a teleport alone may leave the old position.
@@ -315,7 +347,7 @@ async function deleteCreature(page: Page, guid: number): Promise<boolean> {
   await ev(page, `window.acDebug.select(${guid})`);
   await sleep(page, 500);
   if ((await ev<number>(page, '(window.acDebug.getTarget() ?? 0) >>> 0')) !== guid) return false;
-  await chat(page, '@delete Creature');
+  await sendChat(page, '@delete Creature');
   return until(page, async () => !(await objects(page)).some((o) => o.guid === guid), 4000);
 }
 
@@ -332,7 +364,7 @@ async function deleteThing(page: Page, self: number, guid: number, types: readon
   await ev(page, `window.__ac.gameUI.onExamineObject(${guid})`);
   await sleep(page, 900);
   for (const type of types) {
-    await chat(page, `@delete ${type}`);
+    await sendChat(page, `@delete ${type}`);
     if (await until(page, gone, 2500)) { await page.keyboard.press('Escape'); return true; }
   }
   await page.keyboard.press('Escape');
@@ -355,28 +387,34 @@ async function removeLeftovers(page: Page): Promise<void> {
   log(`leftovers: ${deleted} of ${leftovers.length} deleted`);
 }
 
-/** K. No creature of the run's weenie is left near the field. One is made first, so that finding none means something. */
+/**
+ * K. None of the named creatures of earlier runs is left near the field. At every spot one is made and must be seen, so
+ * that finding nothing there means something; only the named ones and these controls are deleted.
+ */
 async function sweep(page: Page): Promise<void> {
-  await goTo(page, FIELD);
-  const control = await spawnOne(page);
-  const seenControl = (await creatures(page, FOE.wcid)).includes(control);
+  const controls = { made: 0, seen: 0, deleted: 0 };
   const found = new Set<number>();
   const deleted = new Set<number>();
-  const namesakes = new Set<number>();
+  const others = new Set<number>();
   for (const spot of SWEEP) {
     await goTo(page, spot);
     await sleep(page, 4000);
-    const mine = await creatures(page, FOE.wcid);
-    for (const o of await objects(page)) if (o.name === FOE.name && (o.type & 0x10) && !mine.includes(o.guid)) namesakes.add(o.guid);
-    for (const guid of mine) {
+    const control = await spawnOne(page);
+    controls.made++;
+    const here = await creatures(page, FOE.wcid);
+    if (here.includes(control)) controls.seen++;
+    for (const guid of here) {
+      if (guid === control) continue;
+      if (!namedCreatures.includes(guid)) { others.add(guid); continue; }
       found.add(guid);
-      spawned.set(guid, FOE.name);
       if (await deleteCreature(page, guid)) deleted.add(guid);
     }
+    if (await deleteCreature(page, control)) controls.deleted++;
   }
-  record('K', 'no creature of the run is left near the field', verdictOf(seenControl && found.size > 0 && deleted.size === found.size), {
-    weenie: FOE.wcid, controlSeen: seenControl, foundIncludingTheControl: found.size, deleted: deleted.size, spots: SWEEP.length,
-    otherWeeniesOfThatNameLeftAlone: namesakes.size,
+  record('K', 'no named creature of an earlier run is left near the field', verdictOf(controls.made === SWEEP.length && controls.seen === controls.made
+    && controls.deleted === controls.made && deleted.size === found.size), {
+    weenie: FOE.wcid, spots: SWEEP.length, controls, named: namedCreatures.length, namedFound: found.size, namedDeleted: deleted.size,
+    othersOfTheWeenieLeftAlone: others.size,
   });
 }
 
@@ -384,7 +422,7 @@ async function sweep(page: Page): Promise<void> {
  * The run's creatures first, then what was switched off, then its own corpses and the things it made or looted. With a
  * `deadline` (a signal: only the sender's grace is left) it stops there and reports what it did not get to.
  */
-async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: number; left: string[] }> {
+async function cleanUp(page: Page, deadline = Infinity, progress: () => void = () => {}): Promise<{ deleted: number; left: string[] }> {
   if (await ev<boolean>(page, PRESS_CHARSEL_ENTER_JS).catch(() => false)) await sleep(page, 10_000);
   // A page that is not in the world shows nothing, which is not the same as nothing being there.
   if (!(await inWorld(page))) return { deleted: 0, left: ['the character is not in the world: nothing was checked'] };
@@ -394,13 +432,14 @@ async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: numb
   const outOfTime = (): boolean => Date.now() > deadline && ++late > 0;
   await autoRunHook(page, false).catch(() => {});
   await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
-  if ((await zone(page)) === 'inside') { await chat(page, '@dd end'); await until(page, async () => (await zone(page)) === 'outside', 60_000); }
+  if ((await zone(page)) === 'inside') { await sendChat(page, '@dd end'); await until(page, async () => (await zone(page)) === 'outside', 60_000); }
   // Creatures are only in sight near where they were made.
-  if (spawned.size) await goTo(page, FIELD);
+  if (spawned.size) await goTo(page, FIELD, sendChat);
   for (const guid of await alive(page)) {
     if (outOfTime()) continue;
     if (await deleteCreature(page, guid)) deleted++; else left.push(`creature ${guid}`);
   }
+  progress();
   if (compsSwitchedOff && !(await answered(page, '@requirecomps on', LINE.compsOn))) left.push('spell components may still not be required');
   const self = await selfGuid(page);
   const present = async (guid: number): Promise<boolean> => (await objects(page)).some((o) => o.guid === guid);
@@ -419,6 +458,7 @@ async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: numb
     await sleep(page, 2000);
   }
   const items = await ev<Array<{ guid: number; type: number }>>(page, 'window.__ac.playerState.inventory.getAll().map((i) => ({ guid: i.id >>> 0, type: Number(i.itemType) || 0 }))');
+  progress();
   const plan = packCleanup(snapshot?.pack ?? null, new Set(made.keys()), items.map((i) => i.guid));
   for (const guid of plan.items) {
     if (outOfTime()) continue;
@@ -428,6 +468,7 @@ async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: numb
     if (await deleteThing(page, self, guid, types, gone)) deleted++; else left.push(`item ${guid} (tried ${types.join('/')})`);
   }
   if (plan.unaccounted.length) left.push(`${plan.unaccounted.length} new item(s) the run cannot account for, not touched`);
+  progress();
   for (const id of taught) {
     if (outOfTime()) continue;
     if (!(await answered(page, `@removespell ${id}`, 'removed from spellbook.'))) left.push(`spell ${id} may still be known`);
@@ -533,19 +574,24 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   try {
     await noManaStones(page);
     const before = { openSockets: await openSockets(page), row: await rowNow(page) };
-    const connectedBefore = await chatCount(page, LINE.connected);
+    /** Rendered lines of the current chat log holding the connected line, and how many of them are in view. */
+    const connectedShown = (): Promise<{ inLog: number; inView: number }> => ev(page, `(() => { const log = document.getElementById('chat-messages'); const box = log.getBoundingClientRect();
+      const found = [...log.children].filter((e) => e.getClientRects().length && e.textContent.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))}));
+      return { inLog: found.length, inView: found.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; }).length }; })()`);
+    const connectedBefore = (await connectedShown()).inLog;
     const added = (): Promise<Array<Record<string, unknown>>> => ev(page, `window.__rlChat.filter((c) => c.text.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).map((c) => ({
       atMs: c.at, linesInLogThen: c.linesThen, inWorldThen: c.inWorld, lineStillInItsLog: c.node.parentNode === c.log, logStillOnPage: c.log.isConnected,
       logIsTheChat: c.log === document.getElementById('chat-messages'), linesInChatNow: document.getElementById('chat-messages')?.children.length ?? 0, nowMs: Math.round(performance.now()) }))`);
     const addedBefore = (await added()).length;
     const up = await startAndLink();
     if (!up.ok) throw new Error(`Rynth did not start: ${up.reason}`);
-    const connectedLines = (await chatCount(page, LINE.connected)) - connectedBefore;
+    const shown = await connectedShown();
+    const connectedLines = shown.inLog - connectedBefore;
     const connectedAdded = (await added()).slice(addedBefore);
     const row = await rowNow(page);
     const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
     record('R1', 'the page links itself to the real Rynth', verdict, {
-      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
+      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesInViewNow: shown.inView, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
     });
     record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
       optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName, manaTappingOff: up.manaTappingOff, packWeaponsListed: up.itemsListed,
@@ -620,6 +666,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const seenByTheCheck = await otherHostiles(page, new Set(), 40);
     const quietBefore = quiet(activity(await watch(page, 6000)));
     const attacksFrom = attacks;
+    const hitsFrom = hits;
     const from = Date.now();
     const rulesBefore = await chatCount(page, 'Priority 0 now means');
     const macroStarted = await startRynthAi([...cmds.lootStart, ...cmds.fightStart]);
@@ -638,7 +685,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const seconds = round((Date.now() - from) / 1000, 1);
     const started = attacks - attacksFrom;
     const own = [...foeCorpses].filter((c) => ownership.get(c)).length;
-    record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, ownCorpses: own, attacks: started, seconds }), {
+    const fought = hits - hitsFrom;
+    record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, ownCorpses: own, attacks: fought + own, seconds }), {
+      swingsWithoutError: fought,
       corpsesNamingThisCharacter: own,
       macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
     });
@@ -668,9 +717,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
   const startFight = async (): Promise<{ before: ReturnType<typeof activity> }> => {
     await goTo(page, FIELD);
     await ensureFoes(page, 2, DUMMY);
-    const from = attacks;
+    const from = hits;
     await startRynthAi(cmds.fightStart);
-    await until(page, () => attacks >= from + 2, 40_000);
+    await until(page, () => hits >= from + 2, 40_000);
     return { before: activity(await watch(page, 6000)) };
   };
   const removeDummies = async (): Promise<void> => { for (const g of await alive(page, DUMMY.name)) await deleteCreature(page, g); };
@@ -711,8 +760,16 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await typeAll(page, cmds.routeStop);
     await sleep(page, 5000);
     const after = activity(await watch(page, 10_000));
-    record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after }), {
-      macroStarted, routeLoaded, frameErrorM, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM: round(metres(await position(page), at(ROUTE_POINTS.at(-1)!)), 1), after,
+    const last = at(ROUTE_POINTS.at(-1)!);
+    const endFromLastPointM = round(metres(await position(page), last), 1);
+    const linesBefore = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
+    await chat(page, '@myloc');
+    await sleep(page, 2000);
+    const server = parseMyLoc(await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${linesBefore}).map((e) => e.textContent)`));
+    const serverEndFromLastPointM = server ? round(metres(server, last), 1) : -1;
+    record('R7', name, routeVerdict({ startFromEndM, reached, points: ROUTE_POINTS.length, after, endFromLastPointM, frameErrorM, serverEndFromLastPointM: server ? serverEndFromLastPointM : Infinity }), {
+      serverEndFromLastPointM,
+      macroStarted, routeLoaded, frameErrorM, startFromEndM, reached, points: ROUTE_POINTS.length, seconds, endFromLastPointM, after,
     });
   });
 
@@ -764,11 +821,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await goTo(page, FIELD);
     // A creature every four seconds keeps it busy. No dummies: RynthAi keeps a target until it dies, so it would kill nothing.
     const notMine = new Set(await creatures(page, FOE.wcid));
-    await noteCorpses(page);
-    const corpsesBefore = foeCorpses.size;
+    const ownKills = async (): Promise<number> => { await noteCorpses(page); await ownCorpses(page); return [...foeCorpses].filter((c) => ownership.get(c)).length; };
+    const killsBefore = await ownKills();
     const before = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
     const errorsFrom = pageErrors;
-    const attacksFrom = attacks;
+    const hitsFrom = hits;
     const lostFrom = await chatCount(page, LINE.lost);
     await startRynthAi(cmds.fightStart);
     const from = Date.now();
@@ -790,12 +847,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
         await createLoose(page, FOE, notMine);
         created++;
       }
-      await noteCorpses(page);
-      kills = foeCorpses.size - corpsesBefore;
+      kills = (await ownKills()) - killsBefore;
       await noManaStones(page);
       waiting.push(await waitingBytes(page));
       samples.push({ ...(await position(page)), kills, returns });
-      const active = `${attacks}/${kills}`;
+      const active = `${hits}/${kills}`;
       if (active !== activeAt) { activeAt = active; lastActive = Date.now(); }
       else if (!stall && Date.now() - lastActive > 20_000) stall = await whatStandsAround(page, notMine);
     }
@@ -803,14 +859,14 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const after = { fps: round(await fps(), 1), heapMb: round(await heap(), 0) };
     const linkOpen = (await openSockets(page)) === 1;
     const lostLines = (await chatCount(page, LINE.lost)) - lostFrom;
-    const started = attacks - attacksFrom;
+    const swings = hits - hitsFrom;
+    const fights = swings + kills;
     await stopRynthAi();
     await sleep(page, 2000);
-    for (const g of await creatures(page, FOE.wcid)) if (!notMine.has(g)) spawned.set(g, FOE.name);
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
-    record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: started, linkOpen, lostLines }), {
-      attacksPerMinute: round(started / (seconds / 60), 1), lostLines,
+    record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: fights, linkOpen, lostLines }), {
+      fightsPerMinute: round(fights / (seconds / 60), 1), swingsWithoutError: swings, lostLines,
       seconds, pageErrors: errors, before, after, creaturesAskedFor: created, kills, returnsToTheField: returns, stall, longestStillS, waitingBytes: { samples: waiting.length, max: Math.max(...waiting), last: waiting.at(-1) },
       linkStillOpen: linkOpen,
     });
@@ -826,20 +882,33 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     if (!gem) { record('R11', name, 'FAIL', { reason: 'no Thread gem came: `@dd give` needs an Admin account (submit with --account for one)' }); return; }
     made.set(gem, ''); // Its type comes from its item type, as for loot.
     const { before } = await startFight();
-    const attackingOutside = before.attacks > 0;
-    // RynthAi stays on; only what it swings at goes, so that the gem is not used in the middle of an attack.
-    await removeDummies();
-    await sleep(page, 4000);
-    const linesBefore = await ev<number>(page, "document.querySelectorAll('#chat-messages > *').length");
+    const attackingOutside = before.hits > 0;
+    // The dummies stay, so that there is something to swing at as the character goes in. The gem is refused in the middle
+    // of a swing, so it is used just after one ends, again and again.
+    const refusals = (): Promise<number> => ev(page, `[...document.querySelectorAll('#chat-messages > *')].filter((e) => e.textContent.includes('while attacking')).length`);
+    const refusedFrom = await refusals();
     let entered = false;
-    for (let attempt = 0; attempt < 3 && !entered; attempt++) {
+    let uses = 0;
+    let swingingAtEntry = false;
+    while (uses < 10 && !entered) {
+      const from = attacks;
+      swingingAtEntry = await until(page, () => attacks > from, 6000);
       await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      uses++;
+      entered = await until(page, async () => (await zone(page)) === 'inside', 6000);
+    }
+    const refusedMidSwing = (await refusals()) - refusedFrom;
+    if (!entered) {
+      // Refused every time: out of the dummies' reach, which stay alive, and the gem once more.
+      await goTo(page, AWAY);
+      swingingAtEntry = false;
+      await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      uses++;
       entered = await until(page, async () => (await zone(page)) === 'inside', 15_000);
     }
     if (!entered) {
-      const said = await ev<string[]>(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${linesBefore}).slice(-8).map((e) => e.textContent.slice(0, 160))`);
       await stopRynthAi();
-      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, chatAfterUse: said });
+      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, uses, refusedMidSwing });
       return;
     }
     await sleep(page, 6000);
@@ -857,7 +926,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await ensureFoes(page, 2, DUMMY);
     const after = activity(await watch(page, 15_000));
     record('R11', name, threadVerdict({ attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after }), {
-      attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
+      attackingOutside, entered, uses, refusedMidSwing, swingingAtEntry, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
     });
     await stopRynthAi();
   });
@@ -898,7 +967,7 @@ async function main(): Promise<number> {
   const writeReport = (): void => {
     mkdirSync(OUT, { recursive: true });
     writeFileSync(resolve(OUT, 'real-report.json'), JSON.stringify({
-      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, only: only ?? null, steps, cleanup,
+      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, only: only ?? null, createdCreatures: [...spawned.keys()], steps, cleanup,
     }, null, 2));
   };
   /** Rynth first, so that nothing acts while things are deleted; then the game; then the setting and the port. */
@@ -906,11 +975,12 @@ async function main(): Promise<number> {
     aborted ||= 'the run is finishing';
     // Under a signal the sender kills after its grace (30 s for the queue): stop quickly and clean what matters first.
     await rynth.close(graceMs ? 3000 : undefined).catch(() => false);
-    let error = '';
-    try { cleanup = await cleanUp(page, graceMs ? Date.now() + graceMs : Infinity); } catch (e) { error = clean(e); }
-    record('C', 'cleanup removes everything the run made', cleanupVerdict(cleanup), cleanup ? { ...(cleanup as { deleted: number; left: string[] }) } : { error });
     const value = await ev<string | null>(page, `(localStorage.removeItem('${SETTING}'), localStorage.getItem('${SETTING}'))`).catch((e) => clean(e));
     record('S', 'the RynthLink setting is off again', verdictOf(value === null), { readBack: value });
+    writeReport();
+    let error = '';
+    try { cleanup = await cleanUp(page, graceMs ? Date.now() + graceMs : Infinity, writeReport); } catch (e) { error = clean(e); }
+    record('C', 'cleanup removes everything the run made', cleanupVerdict(cleanup), cleanup ? { ...(cleanup as { deleted: number; left: string[] }) } : { error });
     writeReport();
     const free = await portFree(PORT);
     record('P', 'Rynth is stopped and its port free', verdictOf(!rynth.running && free), { running: rynth.running, portFree: free });
@@ -949,7 +1019,8 @@ async function main(): Promise<number> {
     snapshot = { pack: new Set(had.filter((g) => !leftovers.includes(g))), corpses: new Set((await objects(page)).filter((o) => o.name === CORPSE).map((o) => o.guid)) };
     if (cleanupOnly) {
       const stillThere = (await carried(page)).filter((i) => leftovers.includes(i.guid)).map((i) => i.guid);
-      record('F', 'what earlier runs left in the pack is gone', verdictOf(leftovers.length > 0 && stillThere.length === 0), { named: leftovers.length, stillThere });
+      const foundNamed = leftovers.filter((g) => had.includes(g)).length;
+      record('F', 'what earlier runs left in the pack is gone', verdictOf(leftovers.length > 0 && foundNamed === leftovers.length && stillThere.length === 0), { named: leftovers.length, foundNamed, stillThere });
       await sweep(page);
     } else {
       for (const gear of GEAR) {
