@@ -42,6 +42,15 @@ export function parseSwitch(lines: readonly string[]): boolean | null {
   return null;
 }
 
+/** Whether the server has the setting at all, from the same answer: only one that has it can describe it. */
+export function parseKnown(lines: readonly string[]): boolean | null {
+  for (const line of lines) {
+    const m = new RegExp(`${SWITCH_KEY} - (.*): (True|False)\\s*$`).exec(line);
+    if (m) return !['', 'No Description'].includes(m[1].trim());
+  }
+  return null;
+}
+
 /**
  * What `@modifybool` answered. Setting the value the switch already has sends nothing to any client, so only 'changed'
  * means that an update is on its way.

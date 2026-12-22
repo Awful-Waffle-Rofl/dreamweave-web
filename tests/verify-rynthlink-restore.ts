@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  flipAway, markerPath, readMarker, recoverMarker, restoreByRoutes, serialized, switchRoutes, takeCrashes, writeMarker, type RouteOps, type Found, recoverThenOpen, secondPassword,
+  flipAway, markerPath, readMarker, recoverMarker, restoreByRoutes, serialized, switchRoutes, takeCrashes, writeMarker, type RouteOps, type Found, recoverThenOpen, secondPassword, setWhereKnown,
 } from '../tools/lib/rynthlink-restore-lib.js';
 import { takeSignals } from '../tools/lib/rynthlink-live-lib.js';
 
@@ -149,6 +149,16 @@ describe('the start of a run', () => {
     const queue = { AC_ACCOUNT_2: 'Second', AC_PASSWORD_2: '<granted>' };
     expect([secondPassword(queue, 'second'), secondPassword(queue, 'another'), secondPassword({ ...queue, RL_SECOND_PASSWORD: '<named>' }, 'second'),
       secondPassword({}, 'second')]).toEqual(['<granted>', undefined, '<named>', undefined]);
+  });
+});
+
+describe('a server without the setting', () => {
+  it.each([[true, 1], [false, 0], [null, 0]])('is sent a change only when it has the setting (%s)', async (known, sends) => {
+    let sent = 0;
+    const set = setWhereKnown({ known: async () => known, send: async () => { sent++; }, read: async () => true });
+    if (sends) await expect(set).resolves.toBe(true);
+    else await expect(set).rejects.toThrow('nothing was sent');
+    expect(sent).toBe(sends);
   });
 });
 

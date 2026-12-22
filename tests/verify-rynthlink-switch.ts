@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, parseChange, parsePopulation, parseSwitch, sameServer,
+  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, parseChange, parseKnown, parsePopulation, parseSwitch, sameServer,
   stillOffVerdict, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
 } from '../tools/lib/rynthlink-switch-lib.js';
 import { buildZoneSubscribeMessage } from '../packages/renderer/src/dreamweave/autoplay/threadZone.js';
@@ -76,6 +76,13 @@ describe('the server switch step', () => {
     expect(parseChange(['noise', 'Bool property successfully updated!'])).toBe('changed');
     expect(parseChange(['Bool property is already False for web_rynth_enabled!'])).toBe('already');
     expect(parseChange(['Bool property is already False for another_switch!', 'Long property successfully updated!'])).toBeNull();
+  });
+
+  it('tells a server that has the setting from one that only answers for its name', () => {
+    expect(parseKnown(['web_rynth_enabled - DreamWeave web client only: if FALSE ...: False'])).toBe(true);
+    expect(parseKnown(['web_rynth_enabled - No Description: False'])).toBe(false);
+    expect(parseKnown(['web_rynth_enabled - : False'])).toBe(false);
+    expect(parseKnown(['Unknown command: fetchbool'])).toBeNull();
   });
 
   it('judges each part of the step', () => {

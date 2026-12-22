@@ -2,8 +2,8 @@
 import type { Page } from 'playwright';
 import { PRESS_CHARSEL_ENTER_JS, inWorld, waitForCharSelect } from './game-session.ts';
 import { chat, ev, sleep, until } from './rynthlink-page.ts';
-import { parsePopulation, parseSwitch, SWITCH_KEY } from './rynthlink-switch-lib.ts';
-import type { RouteOps } from './rynthlink-restore-lib.ts';
+import { parseKnown, parsePopulation, parseSwitch, SWITCH_KEY } from './rynthlink-switch-lib.ts';
+import { setWhereKnown, type RouteOps } from './rynthlink-restore-lib.ts';
 
 /** Keeps every chat line as it is added: the log trims itself, so a position in it does not name a line. Returns how many. */
 const TAP = `(() => { if (!window.__rlTap) { const lines = window.__rlTap = [];
@@ -28,11 +28,11 @@ async function enter(page: Page): Promise<void> {
   if (!(await until(page, () => inWorld(page), 30_000))) throw new Error('the world did not come back');
   await sleep(page, 1000);
 }
-const setAndRead = async (page: Page, value: boolean): Promise<boolean | null> => {
-  await chat(page, `@modifybool ${SWITCH_KEY} ${value}`);
-  await sleep(page, 500);
-  return fetchSwitch(page);
-};
+const setAndRead = (page: Page, value: boolean): Promise<boolean | null> => setWhereKnown({
+  known: () => ask(page, `@fetchbool ${SWITCH_KEY}`, parseKnown),
+  send: async () => { await chat(page, `@modifybool ${SWITCH_KEY} ${value}`); await sleep(page, 500); },
+  read: () => fetchSwitch(page),
+});
 
 export function pageOps(page: Page, pageUrl: string, second: Page | null): RouteOps {
   return {

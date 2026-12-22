@@ -74,6 +74,20 @@ export async function restoreByRoutes(
   return { via: null, tried };
 }
 
+/**
+ * Changes the switch only on a server that has it. One that does not keeps what it is asked about before refusing the
+ * change, as false, and stores it: the switch would then be off once that server learns it (read in ACE's
+ * PropertyManager, InGameModifyBool and DoWork).
+ */
+export async function setWhereKnown(
+  io: { known: () => Promise<boolean | null>; send: () => Promise<void>; read: () => Promise<boolean | null> },
+): Promise<boolean | null> {
+  const known = await io.known();
+  if (known !== true) throw new Error(known === false ? `this server does not have ${SWITCH_KEY}: nothing was sent` : 'no answer to @fetchbool: nothing was sent');
+  await io.send();
+  return io.read();
+}
+
 /** What each route does, apart from the pages, so that the order and the reload can be tested. */
 export type RouteOps = {
   page: (value: boolean) => Promise<boolean | null>;
