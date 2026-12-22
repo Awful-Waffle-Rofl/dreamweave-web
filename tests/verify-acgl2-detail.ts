@@ -132,8 +132,8 @@ describe('acgl2 detail textures: the GPU object', () => {
 
 describe('acgl2 detail textures: what the programs receive', () => {
   it('the Frame block carries the building and environment tilings (floats 36 and 37); omitted = 0', () => {
-    expect(FRAME_FLOATS).toBe(44);
-    expect(FRAME_BYTES).toBe(176);
+    expect(FRAME_FLOATS).toBe(56);
+    expect(FRAME_BYTES).toBe(224);
     expect([FRAME_OFFSET.detailBuilding, FRAME_OFFSET.detailEnvironment]).toEqual([36, 37]);
     const base = { view: new Float64Array(16), proj: new Float32Array(16), sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [1, 1, 1], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0 };
     const out = new Float32Array(FRAME_FLOATS).fill(9);

@@ -22,6 +22,7 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import { TEX_UNIT_MARKER } from '../gl/Units.js';
+import { SOFT_DECAL } from '../draw/Pipelines.js';
 
 /** Floats per vertex: position, normal, colour. */
 const FLOATS = 9;
@@ -75,12 +76,14 @@ export interface MarkerItem {
   order: number;
   /** Indices to draw (a mesh's drawRange); 0 = all. */
   count: number;
+  /** Soft glow edges (shaders/softDepth.ts), while the frame has a depth snapshot live (`Acgl2.drawAlpha` / `drawMarkers`): 1 = the alpha fades where the item sinks into the opaque world (a soft particle); 3 = a ground DECAL: depth test off and the alpha follows a window around the surface (SOFT_DECAL, softDepth.ts), so a decal a little under or over the terrain fades instead of being cut on a line; 0 = the hard depth-tested edge. */
+  soft: number;
 }
 
 function resetItem(it: MarkerItem): MarkerItem {
   it.mesh = MARKER_QUAD; it.x = it.y = it.z = it.yaw = 0; it.sx = it.sy = it.sz = 1;
   it.r = it.g = it.b = it.a = 1; it.blend = MARKER_BLEND_NORMAL; it.shade = MARKER_SHADE_COLOR; it.tex = -1; it.cull = MARKER_CULL_NONE;
-  it.far = false; it.depth = MARKER_DEPTH_DEFAULT; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0;
+  it.far = false; it.depth = MARKER_DEPTH_DEFAULT; it.offsetFactor = it.offsetUnits = 0; it.order = 0; it.count = 0; it.soft = 0;
   return it;
 }
 
@@ -112,6 +115,8 @@ export interface MarkerPassDeps {
   program(): LinkedProgram | null;
   /** Bind the Frame block (the world's uniform buffers). */
   bindFrame(): void;
+  /** The frame has a depth snapshot live (soft glow edges): an item with `soft` set fades against it. Absent: never. */
+  softLive?(): boolean;
 }
 
 export interface MarkerStats {
@@ -234,6 +239,13 @@ export class MarkerPass {
     this.litGround[0] = ground[0]; this.litGround[1] = ground[1]; this.litGround[2] = ground[2];
   }
 
+  /** How many of this frame's queued items ask for the soft glow fade (the frame takes a depth snapshot only when some do or the alpha list can fade). */
+  softItems(): number {
+    let n = 0;
+    for (let i = 0; i < this.count; i++) if (this.items[i].soft !== 0) n++;
+    return n;
+  }
+
   /** Start this frame's list (the host calls it once per frame it adopts, before the `next()` calls). */
   begin(): void { this.count = 0; }
 
@@ -310,18 +322,21 @@ export class MarkerPass {
   }
 
   /** The pipeline for a blend, cull and polygon offset (built once per combination; `applyPipeline` sets every state it names). */
-  private pipelineFor(it: MarkerItem, prog: LinkedProgram): ExecPipeline {
+  private pipelineFor(it: MarkerItem, prog: LinkedProgram, soft: number): ExecPipeline {
     const gl = this.d.gl;
     const wantOffset = it.offsetFactor !== 0 || it.offsetUnits !== 0;
-    const key = it.blend | (it.cull << 2) | (it.depth << 4) | (this.offsetSlot(wantOffset, it.offsetFactor, it.offsetUnits) << 6);
+    // A decal (soft 3) draws with the depth test OFF: the shader's depth window decides what shows, so the terrain in front of it fades the decal instead of cutting it on a line.
+    const depthMode = soft === SOFT_DECAL ? MARKER_DEPTH_OFF : it.depth;
+    const key = it.blend | (it.cull << 2) | (depthMode << 4) | (this.offsetSlot(wantOffset, it.offsetFactor, it.offsetUnits) << 6) | (soft << 24);
     let p = this.pipelines.get(key);
     if (!p) {
       p = {
-        program: prog, depthTest: it.depth !== MARKER_DEPTH_OFF, depthWrite: it.depth === MARKER_DEPTH_WRITE || (it.depth === MARKER_DEPTH_DEFAULT && it.blend === MARKER_BLEND_OPAQUE), depthFunc: gl.LESS, cullBack: it.cull !== MARKER_CULL_NONE, colorWrite: true, pass: 0,
+        program: prog, depthTest: depthMode !== MARKER_DEPTH_OFF, depthWrite: depthMode === MARKER_DEPTH_WRITE || (depthMode === MARKER_DEPTH_DEFAULT && it.blend === MARKER_BLEND_OPAQUE), depthFunc: gl.LESS, cullBack: it.cull !== MARKER_CULL_NONE, colorWrite: true, pass: 0,
         blend: it.blend === MARKER_BLEND_OPAQUE ? null
           : it.blend === MARKER_BLEND_ADDITIVE ? { src: gl.SRC_ALPHA, dst: gl.ONE, srcA: gl.ONE, dstA: gl.ONE }
             : { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ONE, dstA: gl.ONE_MINUS_SRC_ALPHA },
         polygonOffset: wantOffset ? { factor: it.offsetFactor, units: it.offsetUnits } : undefined,
+        soft,
       };
       this.pipelines.set(key, p);
     }
@@ -380,6 +395,7 @@ export class MarkerPass {
     cache.useProgram(prog.handle); // the per-frame uniforms below belong to this program
     cache.uniform3fv(L.vx, this.vx); cache.uniform3fv(L.vy, this.vy); cache.uniform3fv(L.vz, this.vz);
     cache.uniform4fv(L.litSky, this.litSky); cache.uniform4fv(L.litGround, this.litGround);
+    const softOn = this.d.softLive?.() === true;
     let boundTex: WebGLTexture | null = null;
     let lastPipe: ExecPipeline | null = null;
     for (let k = 0; k < n; k++) {
@@ -394,7 +410,9 @@ export class MarkerPass {
         if (t.dirty || !t.gl) this.uploadTexture(t);
         tex = t.gl;
       }
-      const pipe = this.pipelineFor(it, prog);
+      // The fade runs only while the frame has a depth snapshot live; without one (the effect off, or the blit refused) an item that asked draws as it always did: depth-tested, hard edge.
+      const soft = softOn ? it.soft : 0;
+      const pipe = this.pipelineFor(it, prog, soft);
       if (pipe !== lastPipe) {
         this.d.executor.applyPipeline(pipe);
         if (it.cull === MARKER_CULL_FRONT) cache.cullFace(gl.FRONT);

@@ -14,7 +14,7 @@
 import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';
-import { PASS_CLIP_A2C } from '../shaders/common.js';
+import { PASS_ALPHA, PASS_CLIP_A2C } from '../shaders/common.js';
 
 export const PIPE_MESH_OPAQUE = 0;
 export const PIPE_MESH_CLIP = 1;
@@ -58,6 +58,17 @@ export const PIPE_SHADOW = 17;
 export const PIPE_SHADOW_CLIP = 18;
 export const PIPELINE_COUNT = 19;
 
+/** `ExecPipeline.soft` values: fade the output alpha (SRC_ALPHA blends) or the output colour (ONE / ONE). */
+export const SOFT_ALPHA = 1;
+export const SOFT_COLOUR = 2;
+/** A ground decal (a marker item, never a list pipeline): the alpha follows a depth window around the surface (shaders/softDepth.ts softDecal), and the item draws with the depth test off. */
+export const SOFT_DECAL = 3;
+
+/** The soft mode a PARTICLE takes on each alpha-list pipeline (every blend a sprite can draw with that the fade can act on): the INV_SRC_ALPHA blends are left alone. */
+export function particleSoftMode(pipeline: number): number {
+  return pipeline === PIPE_MESH_ALPHA || pipeline === PIPE_MESH_ALPHA_ADD ? SOFT_ALPHA : pipeline === PIPE_MESH_ADD_ONE ? SOFT_COLOUR : 0;
+}
+
 /** Surface pipeline (a `ModelLib.batches` row) -> the cell program's pipeline for the same blend; a pipeline with no cell variant maps to itself. */
 export const CELL_PIPELINE_OF: Int32Array = (() => {
   const m = new Int32Array(PIPELINE_COUNT);
@@ -72,6 +83,8 @@ export const CELL_PIPELINE_OF: Int32Array = (() => {
 export interface PipelineOptions {
   /** V4: the detail-fade variants (`meshFade`, `meshMultiFade`, `cellFade`, `cellMultiFade`): the Executor binds them for records with a fade code. */
   fadePrograms?: ProgramSet | null;
+  /** The soft glow variants (shaders/softDepth.ts, Acgl2.softProgramsReady): present only while the effect is on and they have linked. The additive pipelines draw with them; every other pipeline keeps its program. */
+  softPrograms?: ProgramSet | null;
   /**
    * V5: the foliage-sway variants (`meshSway`, `meshMultiSway`, `shadowSway`, and `meshFadeSway` / `meshMultiFadeSway` once linked) stand in for `mesh`, `meshMulti`, `shadow` and the fade
    * pair. Passed only while the host's `foliage` switch is on and the set is linked, so with it off the table is today's, program for program. A fade variant the set lacks (the fade+sway
@@ -81,7 +94,7 @@ export interface PipelineOptions {
 }
 
 export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: ProgramSet, opts: PipelineOptions = {}): ExecPipeline[] {
-  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null;
+  const fadePrograms = opts.fadePrograms ?? null, sway = opts.swayPrograms ?? null, softSet = opts.softPrograms ?? null;
   const mesh = sway?.programs.get('meshSway') ?? programs.get('mesh');
   const meshMulti = sway?.programs.get('meshMultiSway') ?? programs.programs.get('meshMulti');
   const punch = programs.get('punch');
@@ -110,12 +123,20 @@ export function makeStandardPipelines(gl: WebGL2RenderingContext, programs: Prog
   out[PIPE_SHADOW] = { ...base, program: shadow, pass: 0, colorWrite: false, cullBack: false };
   out[PIPE_SHADOW_CLIP] = { ...base, program: shadow, pass: 1, colorWrite: false, cullBack: false };
   const alphaBase = { ...base, program: mesh, programMulti: meshMulti, programFade: meshFade, programMultiFade: meshMultiFade, pass: 2, depthWrite: false } as const;
-  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE } };
-  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE } };
+  // Soft glow edges (shaders/softDepth.ts): the additive blends of a dat surface fade where they sink into the opaque world (alpha for SRC_ALPHA / ONE, the colour for ONE / ONE). Dormant until SoftDepth has a snapshot live.
+  // The soft variants replace `program` and `programMulti` (the fade variants stay: a record with a fade code is drawn by them, far from the camera). A pipeline whose variant is missing keeps the plain program and mode 0.
+  const softMesh = softSet?.programs.get(sway ? 'meshSwaySoft' : 'meshSoft'), softMeshMulti = softSet?.programs.get(sway ? 'meshMultiSwaySoft' : 'meshMultiSoft');
+  const softOf = (mode: number): Partial<ExecPipeline> => (softMesh ? { program: softMesh, programMulti: softMeshMulti ?? meshMulti, soft: mode } : {});
+  out[PIPE_MESH_ALPHA_ADD] = { ...alphaBase, blend: { src: gl.SRC_ALPHA, dst: gl.ONE }, ...softOf(SOFT_ALPHA) };
+  out[PIPE_MESH_ADD_ONE] = { ...alphaBase, blend: { src: gl.ONE, dst: gl.ONE }, ...softOf(SOFT_COLOUR) };
   out[PIPE_MESH_INVALPHA] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.SRC_ALPHA } };
   out[PIPE_MESH_INVALPHA_ADD] = { ...alphaBase, blend: { src: gl.ONE_MINUS_SRC_ALPHA, dst: gl.ONE } };
   // The cell program's variants: the same state as the mesh pipeline of the same blend, with the cell program.
-  const cellOf = (meshPipe: number): ExecPipeline => ({ ...out[meshPipe], program: cell, programMulti: cellMulti, programFade: cellFade, programMultiFade: cellMultiFade });
+  const softCell = softSet?.programs.get('cellSoft'), softCellMulti = softSet?.programs.get('cellMultiSoft');
+  const cellOf = (meshPipe: number): ExecPipeline => {
+    const soft = out[meshPipe].soft;
+    return { ...out[meshPipe], program: soft && softCell ? softCell : cell, programMulti: soft && softCell ? softCellMulti ?? cellMulti : cellMulti, programFade: cellFade, programMultiFade: cellMultiFade, ...(soft && !softCell ? { soft: 0 } : {}) };
+  };
   for (const mp of [PIPE_MESH_CLIP, PIPE_MESH_ALPHA, PIPE_MESH_ALPHA_ADD, PIPE_MESH_ADD_ONE, PIPE_MESH_INVALPHA, PIPE_MESH_INVALPHA_ADD]) out[CELL_PIPELINE_OF[mp]] = cellOf(mp);
   return out;
 }
@@ -142,6 +163,52 @@ export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecP
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
     out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+  }
+  return out;
+}
+
+/**
+ * The `multiPassAlpha` effect's table (retail's `Render.MultiPassAlpha` option): the standard table with the two CLIP pipelines (mesh and cell) drawn the way retail draws a clip-map subset
+ * with the option on. Every other entry is the same object.
+ *
+ * Retail (decomp, `D3DPolyRender::DrawMesh @ 0059d4a0`): with the option on, a clip-map subset (mask bit 8) goes to the delayed clip list through `AddMeshToAlphaList @ 0059c230` with its last
+ * two flags true; `FlushAlphaList @ 0059d2e0` (once, at the end of the world draw, clip list then alpha list, each in the order the subsets were added) hands the entry's flag to
+ * `RenderMeshSubset @ 0059ca10` -> `SetSurface @ 0059c4d0` as its fourth argument, and with that set SetSurface (a) takes the blend SRCALPHA / INVSRCALPHA (ONE as the destination for an
+ * additive surface), (b) skips the `type & 4` branch that turns the alpha test on, and (c) because the blend is on and the test is off, passes `local_8 = false` to `SetDepthBufferMode`: the
+ * depth TEST stays (`zfuncVal`, LESS), the depth WRITE goes off. One draw per subset; "multiple pass" is the extra, delayed pass the clip subsets take, not several draws of one.
+ *
+ * DEVIATION (flagged, owner's call after the live look): by default (`mpaDepthFirst`, on) acgl2 draws the depth-only twin below FIRST, so this blend runs against a depth buffer that already holds the nearest surviving card of every pixel, and the depth
+ * func is LEQUAL, not retail's LESS. Each pixel then blends only the nearest card (sharp needles, retail's soft cut-out edge kept) where retail layers every card of the canopy and averages them. With `depthFirst` false (the `mpaDepthFirst`
+ * debug switch off) the table is retail's own LESS, drawn BEFORE the depth-only redraw (the order #871 shipped); there a farther card drawn later in the list passes the depth test (only the opaque depth is in the buffer yet) and blends over a nearer one.
+ *
+ * The result is the state of acgl2's alpha pipeline (`PIPE_MESH_ALPHA`: u_pass 2 = texture alpha times the surface and part translucency, no test; blend SRC_ALPHA / ONE_MINUS_SRC_ALPHA; depth test,
+ * no depth write), applied to the clip rows, so nothing is added to a shader: the same programs, `u_pass` 2 instead of 1, and the table's order is unchanged (a clip row still sorts after every
+ * opaque row and before every alpha row, as retail's flush runs the clip list first). Deviation: the destination ALPHA channel is kept (ZERO / ONE), as `makeA2cPipelines` keeps it, because the
+ * canvas is premultiplied and retail's back buffer has no alpha to disturb; the colour factors are retail's. The detail pass is skipped on these rows (`u_pass` 2 draws none), as retail's flush
+ * passes `false` for the detail flag of every delayed entry.
+ */
+export function makeMultiPassAlphaPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[], depthFirst = true): ExecPipeline[] {
+  const out = std.slice();
+  for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+    out[p] = { ...std[p], pass: PASS_ALPHA, depthWrite: false, ...(depthFirst ? { depthFunc: gl.LEQUAL } : null), alphaToCoverage: false, blend: { src: gl.SRC_ALPHA, dst: gl.ONE_MINUS_SRC_ALPHA, srcA: gl.ZERO, dstA: gl.ONE } };
+  }
+  return out;
+}
+
+/**
+ * The depth-only twin of the `multiPassAlpha` clip draw: the standard table with the two CLIP pipelines (mesh and cell) set to write DEPTH ONLY, through the same alpha test (`u_pass` 1, the
+ * same programs, so the same cut-out shape), colour off, depth write on, depth func LEQUAL. Retail's delayed clip entries write no depth (`SetSurface @ 0059c4d0`, see
+ * `makeMultiPassAlphaPipelines`), but acgl2's post stages read the world's depth buffer where retail has no such stage: the god rays' sky mask (`post/godRays.ts`), the sun glare's occlusion
+ * test, the soft-glow depth snapshot. By default `Acgl2.runWorldList` runs a span of the opaque list through THIS table first (the opaque rows draw in colour as always, the clip rows only write
+ * depth), then draws the clip ranges again through the blended table (`makeMultiPassAlphaPipelines`, LEQUAL, depth write off). Two reasons for the order: the blend then shows only the nearest
+ * surviving card of each pixel (sharp, with the alpha test's soft edge: a deliberate deviation from retail, which layers every card), and the world depth buffer keeps the canopy for the post
+ * stages that read it where retail has none. LEQUAL, not LESS: the blended draw of the card that wrote a pixel's depth must pass against its own depth. With `mpaDepthFirst` off the same table
+ * is drawn AFTER the blended pass (clip ranges only), as #871 did.
+ */
+export function makeMultiPassAlphaDepthPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
+  const out = std.slice();
+  for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
+    out[p] = { ...std[p], colorWrite: false, depthWrite: true, depthTest: true, depthFunc: gl.LEQUAL, blend: null, alphaToCoverage: false };
   }
   return out;
 }

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassTerrainSource,
+  GRASS_BLOCK_FLOATS, GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, GRASS_WIN_BACK, UBO_BINDING_GRASS, type GrassFieldApi, type GrassInput, type GrassTerrainSource,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GRASS_MIN_DENSITY, GrassPass, grassLattice, type GrassLattice } from '../packages/acgl2/src/grass/GrassPass.js';
 import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE, grassHash, grassHash2, grassPlacement, grassU01 } from '../packages/acgl2/src/shaders/grass.js';
@@ -89,8 +89,8 @@ describe('a frame that asks', () => {
     // (mode, first, count, instances): a strip of GRASS_VERTS_PER_BLADE vertices per lattice point
     expect(draws[0].args.slice(1)).toEqual([0, GRASS_VERTS_PER_BLADE, lat.side * lat.side]);
     expect(GRASS_VERTS_PER_BLADE).toBe(7);
-    expect(r.a.grassStats).toMatchObject({ instances: 247 * 247, draws: 1 });
-    expect(lat.side).toBe(247); // 50 m at the 6 per m2 default: spacing 0.408 m, 123 points a side of the centre
+    expect(r.a.grassStats).toMatchObject({ instances: 175 * 175, draws: 1 });
+    expect(lat.side).toBe(175); // 50 m at the 3 per m2 default: spacing 0.577 m, 87 points a side of the centre
   });
   it('the block is uploaded once, whole, bound at the Grass binding; a still camera does not upload it again; a camera that crosses a 24 m cell does', () => {
     const { r, run } = session();
@@ -123,8 +123,9 @@ describe('a frame that asks', () => {
     expect(u[1]).toBeGreaterThanOrEqual(0); expect(u[1]).toBeLessThan(1);
     // lattice side and half side: radius 40 at spacing 0.5 is 80 points each way
     expect(ints[3]).toBe(80); expect(ints[2]).toBe(161);
-    // the window: camera cell (4, 9), its south-west cell is 3 back: vertex (1, 6) -> (24, 144) m, camera (101.7, 233.4)
-    expect(u[4]).toBeCloseTo(24 - 101.7, 4); expect(u[5]).toBeCloseTo(144 - 233.4, 4);
+    // the window: camera cell (4, 9), its south-west cell is GRASS_WIN_BACK back: vertex (4 - BACK, 9 - BACK) -> (24 * (4 - BACK), 24 * (9 - BACK)) m, camera (101.7, 233.4)
+    expect(u[4]).toBeCloseTo(24 * (4 - GRASS_WIN_BACK) - 101.7, 4); expect(u[5]).toBeCloseTo(24 * (9 - GRASS_WIN_BACK) - 233.4, 4);
+    expect(u[13]).toBe(0); expect(u[14]).toBe(0); // no anchor: the lattice centre is the camera
     expect(u[6]).toBeCloseTo(12, 6); expect(u[7]).toBeCloseTo(77.25, 6);
     expect(u[8]).toBeCloseTo(0.55, 6); expect(u[9]).toBeCloseTo(0.09, 6); expect(u[10]).toBe(0.5); expect(u[11]).toBe(2);
     expect(u[12]).toBeCloseTo(0.3, 6);
@@ -135,7 +136,7 @@ describe('a frame that asks', () => {
     const calls = run({ grass: input() }, [48000.123, 40, 47000.456]);
     const ints = lastUniform(calls, 'uniform4iv'), u = lastUniform(calls, 'uniform4fv');
     expect(Number.isInteger(ints[0]) && Number.isInteger(ints[1])).toBe(true);
-    expect((ints[0] + u[0]) / Math.sqrt(6)).toBeCloseTo(48000.123, 2); // the sum is checked in doubles here; the shader never forms it
+    expect((ints[0] + u[0]) / Math.sqrt(GRASS_DEFAULTS.density)).toBeCloseTo(48000.123, 2); // the sum is checked in doubles here; the shader never forms it
     expect(Math.abs(u[0])).toBeLessThan(1); expect(Math.abs(u[1])).toBeLessThan(1);
     expect(Math.abs(u[4])).toBeLessThan(192); expect(Math.abs(u[5])).toBeLessThan(192);
   });
@@ -243,7 +244,7 @@ describe('GrassPass on its own', () => {
   });
   it('stage asks the field with the camera\'s cell (floor of x and z over 24 m, not y), and draw uploads only after the field says it changed', () => {
     const s = stub(); const { fake, p } = pass(s);
-    expect(p.stage(input(), [10, 99, 20], src)).toBe(247 * 247);
+    expect(p.stage(input(), [10, 99, 20], src)).toBe(175 * 175);
     expect(s.calls).toEqual([[0, 0]]);
     p.stage(input(), [-1, 99, 48], src);
     expect(s.calls[1]).toEqual([-1, 2]); // the cell, rounded down: a negative coordinate is the cell below
@@ -266,7 +267,7 @@ describe('GrassPass on its own', () => {
     expect(applied[0].polygonOffset).toBeUndefined();
     expect(applied[1]).toBe(applied[0]);
   });
-  it('the lattice: default 247 per side, a huge density is widened into the instance cap, junk falls to the floors, the radius is clamped', () => {
+  it('the lattice: 6 per m2 gives 247 per side, a huge density is widened into the instance cap, junk falls to the floors, the radius is clamped', () => {
     const out: GrassLattice = { spacing: 0, half: 0, side: 0, radius: 0 };
     expect(grassLattice(6, 50, out)).toMatchObject({ half: 123, side: 247, radius: 50 });
     expect(out.spacing).toBeCloseTo(1 / Math.sqrt(6), 12);
@@ -275,6 +276,21 @@ describe('GrassPass on its own', () => {
     expect(grassLattice(NaN, NaN, out)).toMatchObject({ radius: 1 });
     expect(out.spacing).toBeCloseTo(1 / Math.sqrt(GRASS_MIN_DENSITY), 9);
     expect(grassLattice(-3, 5000, out).radius).toBe(GRASS_MAX_RADIUS_M);
+  });
+  it('the lattice the pass stages is grassLattice of the frame\'s density and radius, for every pair (junk, the cap and the clamps included)', () => {
+    const out: GrassLattice = { spacing: 0, half: 0, side: 0, radius: 0 };
+    for (const [d, r] of [[6, 50], [4, 40], [1e6, 70], [500, 70], [26, 50], [NaN, NaN], [-3, 5000], [0.2, 2]] as const) {
+      const { run } = session();
+      const g = input({ density: d, radiusM: r });
+      run({ grass: g }, [101.7, 12, 233.4]);
+      const calls = run({ grass: g }, [101.7, 12, 233.4]);
+      const ints = lastUniform(calls, 'uniform4iv'), u = lastUniform(calls, 'uniform4fv');
+      const want = grassLattice(d, r, out);
+      expect(u[2], `${d} ${r} spacing`).toBe(Math.fround(want.spacing));
+      expect(u[3], `${d} ${r} radius`).toBe(Math.fround(want.radius));
+      expect(ints[2], `${d} ${r} side`).toBe(want.side);
+      expect(ints[3], `${d} ${r} half`).toBe(want.half);
+    }
   });
   it('dispose unbinds the Grass binding before the buffer is deleted and frees both objects', () => {
     const s = stub(); const unbound: unknown[] = [];
@@ -380,7 +396,7 @@ describe('cleanups', () => {
     p.stage(input(), [10, 99, 20], src);
     const b = p.stats;
     expect(b).toBe(a);
-    expect(b.instances).toBe(247 * 247);
+    expect(b.instances).toBe(175 * 175);
     const { r, run } = session();
     run({ grass: input() }); run({ grass: input() });
     const x = r.a.grassStats;
@@ -388,11 +404,24 @@ describe('cleanups', () => {
     expect(r.a.grassDrawing).toBe(true);
     expect(r.a.grassStats).toBe(x);
   });
+  it('GrassPass.stats carries the field\'s ground-read books (groundCells, loadedCells, groundArmed): the console read that explains a placement that fell back to the old look', () => {
+    const s = stub();
+    Object.assign(s.field, { groundCells: 64, loadedCells: 64, groundArmed: true });
+    const { p } = pass(s);
+    p.stage(input(), [10, 99, 20], src);
+    expect(p.stats).toMatchObject({ groundCells: 64, loadedCells: 64, groundArmed: true });
+    Object.assign(s.field, { groundCells: 0, loadedCells: 9, groundArmed: false });
+    expect(p.stats).toMatchObject({ groundCells: 0, loadedCells: 9, groundArmed: false });
+    // a field that reports none (a stand-in, an older field) reads 0 / 0 / false here; the host turns an absent counter into null (verify-acgl2-host-install)
+    const bare = pass(stub()).p;
+    bare.stage(input(), [10, 99, 20], src);
+    expect(bare.stats).toMatchObject({ groundCells: 0, loadedCells: 0, groundArmed: false });
+  });
   it('UBO_BINDING_GRASS sits beside the other UBO bindings in gl/Units.ts, is the same value the contract exports, and is unique among them', () => {
     expect(Units.UBO_BINDING_GRASS).toBe(3);
     expect(UBO_BINDING_GRASS).toBe(Units.UBO_BINDING_GRASS);
     const ubos = Object.entries(Units).filter(([k]) => k.startsWith('UBO_BINDING_')).map(([, v]) => v);
-    expect(ubos.sort()).toEqual([0, 1, 2, 3]);
+    expect(ubos.sort()).toEqual([0, 1, 2, 3, 4]); // 4 = UBO_BINDING_HIGHLIGHT (gl/Highlight.ts)
   });
 });
 

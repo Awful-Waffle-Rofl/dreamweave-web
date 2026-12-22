@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, GRASS_STYLES, grassInputForStyle } from '@ac/acgl2/grass/contract.js';
 
 /** The shipped look's input at `timeSec` (the default style's table row). */
-const shipped = (timeSec: number): object => grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec });
+const shipped = (timeSec: number): object => ({ ...grassInputForStyle(GRASS_DEFAULT_STYLE, { ...GRASS_DEFAULTS, timeSec }), receiveShadow: false }); // the `shadows` effect is not in these frames: the receiver is not asked for
 import { createGrassRecord } from '@ac/world-geom/records/grass.js';
 import { acgl2GrassFromSearch, createAcgl2Handle } from '../packages/renderer/src/dreamweave/acgl2/switch.ts';
 import { GrassHost, grassHost, installGrass } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
@@ -76,8 +76,9 @@ describe('GrassHost gate', () => {
     h.endFrame();
     expect(h.input(true, 1)).toBeNull();
   });
-  it('the effect is in no preset', () => {
-    for (const p of ['classic', 'low', 'medium', 'high'] as const) expect(presetEffects(p).grass).toBe(false);
+  it('the effect is in the High preset only (owner ruling 2026-12-21)', () => {
+    for (const p of ['classic', 'low', 'medium'] as const) expect(presetEffects(p).grass).toBe(false);
+    expect(presetEffects('high').grass).toBe(true);
   });
 });
 

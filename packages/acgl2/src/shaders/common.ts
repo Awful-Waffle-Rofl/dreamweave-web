@@ -45,6 +45,7 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogParams;
   vec4 u_detailTiling;
   vec4 u_look;
+  vec4 u_fogOrigin;
 };
 // The hemisphere ambient tint (Frame.look.x = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
 // ground colour at n.y = -1, sky colour at n.y = +1, linear in between (n.y * 0.5 + 0.5). 1.0 exactly when off, so the ambient times it is bit-identical to the ambient.
@@ -54,6 +55,12 @@ vec3 hemiTint(vec3 n) {
   return mix(vec3(0.80, 0.68, 0.55), vec3(1.02, 1.08, 1.28), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
 }
 `;
+/**
+ * The Frame block as the VIVID grade variants declare it (W1): two more vec4s at the end (u_gradeA, u_gradeB: shaders/gradeMath.ts). Only the vivid twins use it, in BOTH their stages (a block must
+ * match across the stages of one program); every other program keeps GLSL_BLOCKS, byte for byte. The buffer is larger than the plain programs' declaration, which GL allows.
+ */
+export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_fogOrigin;\n};', '  vec4 u_fogOrigin;\n  vec4 u_gradeA;\n  vec4 u_gradeB;\n};');
+
 
 /**
  * The Lights uniform block (layout documented in gl/Lights.ts): point lights and light sets, for the programs that light per vertex from
@@ -160,6 +167,8 @@ float a2cCoverage( float a, float ref ) {
 `;
 /** u_pass of the A2C clip pipelines (draw/Pipelines.ts `makeA2cPipelines`): the clip pass (1) with the coverage ramp. */
 export const PASS_CLIP_A2C = 3;
+/** u_pass of the alpha list (texture alpha times the translucencies, no test): the `PIPE_MESH_ALPHA` pipelines, and the clip pipelines of the `multiPassAlpha` effect (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). */
+export const PASS_ALPHA = 2;
 
 /** The sample of a colour array: gamma-space bytes as retail reads them. With `linearTex` the sampler has decoded them, so they are encoded again (three.js's sRGBTransferOETF). */
 export function texelSample(p: ShaderParams, rgb: string): string {
@@ -182,9 +191,25 @@ export function reencode(p: ShaderParams, v: string): string {
  * (D3DRS_RANGEFOGENABLE = 1: retail and the pre-acgl2 client fog by the length of the view-space position, not the view depth), and `w` is the clip
  * w, which only makes the screen-space interpolation come out affine (the ratio of the two interpolated components is the interpolated factor).
  */
-export const GLSL_VERTEX_FOG = `vec2 vertexFog(float range, float w) {
+export const GLSL_VERTEX_FOG = `out vec4 v_fogRel;
+vec2 vertexFog(float range, float w) {
   float f = u_fogColor.w > 0.5 ? clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
   return vec2(f * w, w);
+}
+`;
+
+/**
+ * Fragment-stage fog from the CHARACTER (the distance rule: fog is a distance decision, so it measures from the character, not from the camera that turns on its boom). The vertex stage
+ * leaves `v_fogRel = vec4(rel, scale)` beside the per-vertex `v_fog`: the camera-relative position (a varying is linear in it, so the fragment gets the exact pixel position) and the range
+ * scale (1; a particle that fogs four times as fast 4; one that does not fog 0, which keeps its fog factor at 0 whatever the origin). `Frame.fogOrigin` is the character minus the camera with
+ * w = 1 while the frame fogs per pixel (Enhanced presets with an anchor); with w = 0 (Classic, Map View, before login, a second viewport) `fragFog` returns the vertex stage's `v_fog` untouched,
+ * so those frames take today's per-vertex retail fog bit for bit. Same near, same far, same linear ramp as `vertexFog`; the result is the same `vec2(f * w, w)` shape (w = 1: f is exact per pixel).
+ */
+export const GLSL_FRAGMENT_FOG = `in vec4 v_fogRel;
+vec2 fragFog(vec2 vertexFactor, vec4 r) {
+  if (u_fogOrigin.w < 0.5) return vertexFactor;
+  float f = u_fogColor.w > 0.5 ? clamp((length(r.xyz - u_fogOrigin.xyz) * r.w - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  return vec2(f, 1.0);
 }
 `;
 
@@ -456,4 +481,41 @@ export const GLSL_DETAIL_TILING_MESH = `float detailTiling() { return abs( g_par
 
 /** Vertex-stage detail tiling for a `cell` part: Frame.detail.y for the cell's own structure (light set below the object range), 0 for a stab. */
 export const GLSL_DETAIL_TILING_CELL = `float detailTiling() { return g_partMeta.y < ${LIGHT_SET_OBJECT_BASE - 1}.0 - 0.5 ? u_detailTiling.y : 0.0; }
+`;
+
+/**
+ * ---- Hover highlight (the `mesh` and `cell` program families only) --------------------------------------------------------------------------------------------------
+ * The `Highlight` block (layout: gl/Highlight.ts) holds up to four [first, end) part-row ranges, a colour with a strength and a style. The vertex stage tests the drawn part's row (`g_part`) against
+ * the ranges and passes a flat flag (`v_hl`); the fragment stage tints from uniforms alone, so changing the look is a buffer write, never a shader rebuild. Style 0 (and the flag 0 that every part
+ * gets when it is not hovered) takes none of the new code: `hlTint` returns its input and the colour path is `retailColorCeil` / `retailColorDetailCeil` and friends exactly as before.
+ * The tint adds the colour to the lit term BEFORE retail's clamp, and `hlCeil` lifts the clamp's ceiling for a hovered fragment to at least 1 + strength * pulse (the most the tint can add to a channel), so a surface already at
+ * retail's 1.0 (every lit surface in a sealed interior, where the HDR ceiling is 1) still shows the full tint and indoors looks like outdoors. A fragment that is not hovered keeps its ceiling exactly; a luminous one keeps retail's 1.0 in `retailColorCeil`.
+ * Pulse: with pulseHz > 0 the added colour is scaled by 0.65 + 0.35 sin(2 pi hz t), t = Frame.fogParams.w (the frame clock the host wraps at 10000 s, so a rate that does not divide it steps once at the wrap).
+ */
+export const GLSL_HIGHLIGHT_BLOCK = `layout(std140) uniform Highlight {
+  ivec4 u_hlRange[2];
+  vec4 u_hlLook;
+  vec4 u_hlParams;
+};
+`;
+
+/** Vertex stage: 1 when part row `part` lies in one of the four ranges (an empty range [0, 0) matches nothing), 0 otherwise and whenever the style is off. The comparison is a float function (rows stay exact far below 2^24) so tests can evaluate the shipped text. */
+export const GLSL_HIGHLIGHT_VERTEX = `float hlInRange(float part, float first, float end) { return ( part >= first && part < end ) ? 1.0 : 0.0; }
+float hlHitF(float part, vec4 a, vec4 b) {
+  if (u_hlParams.x < 0.5) return 0.0;
+  return ( hlInRange(part, a.x, a.y) + hlInRange(part, a.z, a.w) + hlInRange(part, b.x, b.y) + hlInRange(part, b.z, b.w) > 0.5 ) ? 1.0 : 0.0;
+}
+int hlHit(int part) { return hlHitF(float(part), vec4(u_hlRange[0]), vec4(u_hlRange[1])) > 0.5 ? 1 : 0; }
+`;
+
+/** The pulse factor (1 when steady), the tint's lit term and the light ceiling for the colour path (`lightMax` untouched unless hovered). `on` is the flat flag as a float; the tint applies under any nonzero style (the packer writes 1). */
+export const GLSL_HIGHLIGHT_FRAGMENT = `float hlPulse(float t) { return u_hlParams.y > 0.0 ? 0.65 + 0.35 * sin(6.2831853 * u_hlParams.y * t) : 1.0; }
+vec3 hlTint(vec3 lit, float on, float t) {
+  if (on > 0.5 && u_hlParams.x > 0.5) return lit + u_hlLook.xyz * ( u_hlLook.w * hlPulse(t) );
+  return lit;
+}
+float hlCeil(float lightMax, float on, float t) {
+  if (on > 0.5 && u_hlParams.x > 0.5) return max( lightMax, 1.0 + u_hlLook.w * hlPulse(t) );
+  return lightMax;
+}
 `;

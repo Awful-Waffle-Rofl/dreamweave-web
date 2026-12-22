@@ -66,6 +66,11 @@ export interface ExecPipeline {
   colorWrite: boolean;
   /** Written to u_pass when the program has one: 0 opaque, 1 clip, 2 alpha. */
   pass: number;
+  /**
+   * Soft glow edges (shaders/softDepth.ts), written to `u_softMode` when the program has one: 0 or absent = no fade, 1 = fade the output alpha, 2 = fade the output colour (the ONE / ONE blend). Only an
+   * alpha-list pipeline sets it, and the fade runs only while `SoftDepth` has a snapshot live (its per-frame vector is zero otherwise), so a frame without the effect draws exactly as before.
+   */
+  soft?: number;
   polygonOffset?: { factor: number; units: number };
   /**
    * The stencil state of a pipeline that uses the stencil buffer (the portal punch's mark and erase passes): test `func` against `ref` under `funcMask`, `zpass` the op when the depth test
@@ -116,7 +121,7 @@ export interface ExecSummary {
   multiFallback: boolean;
 }
 
-interface ProgramLast { part: number; slot: number; pass: number }
+interface ProgramLast { part: number; slot: number; pass: number; soft: number }
 
 /**
  * The pixel box (x, y, width, height; GL origin bottom left) of the NDC rectangle at `r[o .. o + 4)` on a `w` x `h` target, written to `out`: grown by a pixel each side (it bounds the portal and
@@ -158,17 +163,24 @@ export class Executor {
 
   private lastOf(p: LinkedProgram): ProgramLast {
     let l = this.last.get(p);
-    if (!l) { l = { part: -1, slot: -1, pass: -1 }; this.last.set(p, l); }
+    if (!l) { l = { part: -1, slot: -1, pass: -1, soft: -1 }; this.last.set(p, l); }
     return l;
   }
 
   /** Set a pipeline's program and fixed-function state through the cache (what `execute` does per record), for a caller that draws its own way (the particle pass). */
   applyPipeline(pl: ExecPipeline): void { this.apply(pl, pl.program); }
 
+  /**
+   * Called with every program `apply` binds, right after it is made current and before any draw with it (only when the pipeline or the program changes, never per record). The host of the
+   * executor uses it to put per-frame state on programs it cannot list in advance (the shadow receiver: `ShadowPass.armProgram`). Null: nothing.
+   */
+  programHook: ((prog: LinkedProgram) => void) | null = null;
+
   private apply(pl: ExecPipeline, prog: LinkedProgram): void {
     const c = this.cache;
     const gl = c.gl;
     c.useProgram(prog.handle);
+    if (this.programHook !== null) this.programHook(prog);
     if (pl.blend) {
       c.setBlend(true);
       c.blendFuncSeparate(pl.blend.src, pl.blend.dst, pl.blend.srcA ?? pl.blend.src, pl.blend.dstA ?? pl.blend.dst); // the alpha channel follows the colour's factors unless the pipeline says otherwise (a viewport's image target does)
@@ -192,9 +204,10 @@ export class Executor {
     c.colorMask(pl.colorWrite, pl.colorWrite, pl.colorWrite, pl.colorWrite);
     if (pl.polygonOffset) c.setPolygonOffset(true, pl.polygonOffset.factor, pl.polygonOffset.units);
     else c.setPolygonOffset(false);
-    if (prog.uPass) {
+    if (prog.uPass || prog.uSoft) {
       const l = this.lastOf(prog);
-      if (l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
+      if (prog.uPass && l.pass !== pl.pass) { c.uniform1i(prog.uPass, pl.pass); l.pass = pl.pass; }
+      if (prog.uSoft) { const s = pl.soft ?? 0; if (l.soft !== s) { c.uniform1i(prog.uSoft, s); l.soft = s; } }
     }
   }
 

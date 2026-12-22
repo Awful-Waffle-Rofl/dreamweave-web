@@ -15,6 +15,8 @@ import { FRAME_BYTES, FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/
 import { PART_SWAY_FLAG, PART_UV_FLAG, SWAY_Q_MAX, packSwayZ, swayPhase, unpackSwayZ } from '../packages/acgl2/src/gl/DataTextures.js';
 import { GLSL_SWAY_CORE, SWAY_ROOT_FRACTION, SWAY_TIP_K, SWAY_TIP_MAX, partSwayFetch } from '../packages/acgl2/src/shaders/common.js';
 import { createHash } from 'node:crypto';
+import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
+import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
 import { fadeProgramSources, programSources, swayProgramSources } from '../packages/acgl2/src/shaders/index.js';
 import { ShadowPass } from '../packages/acgl2/src/draw/ShadowPass.js';
 import { makeStandardPipelines } from '../packages/acgl2/src/draw/Pipelines.js';
@@ -31,6 +33,9 @@ import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts'
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { preDistanceFog } from './_harness/preDistanceFog.ts';
+import { preHighlight } from './_harness/preHighlight.ts';
+import { preMpaDepthCut } from './_harness/preMpaDepthCut.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
@@ -334,7 +339,10 @@ describe('the shader consumers: who displaces by partSway', () => {
 
   it('CLASSIC RUNS TODAY\'S SHADERS: every base program (vertex and fragment, the gl_DrawID forms too) is byte-identical to origin/acgl2 before V5', () => {
     expect(programs.map((p) => p.name).sort()).toEqual(Object.keys(PARENT).sort());
-    for (const p of programs) expect([hash(p.vertex), hash(p.fragment)], p.name).toEqual(PARENT[p.name]);
+    // sky: the moon box (PR #861) changed its fragment on purpose; the pin compares the fragment with those edits undone, so any other sky change still fails
+    // land: the grass placement PR moved the cell-layer decode into shared GLSL (land.ts GLSL_LAND_LAYER_DECODE); same rule, tests/_harness/preSharedLandFragment.ts
+    // every program also has the hover highlight PR's edits (tests/_harness/preHighlight.ts) and then the distance-rule fog PR's edits undone first (tests/_harness/preDistanceFog.ts)
+    for (const p of programs) { const frag = preDistanceFog(preHighlight(preMpaDepthCut(p.fragment))); expect([hash(preDistanceFog(preHighlight(preMpaDepthCut(p.vertex)))), hash(p.name === 'sky' ? preMoonBoxSky(frag) : p.name === 'land' ? preSharedLandFragment(frag) : frag)], p.name).toEqual(PARENT[p.name]); }
   });
 
   it('no base program mentions the sway: no partSway, no g_partY, no sway record read', () => {
@@ -445,7 +453,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
   };
   it('FRAME_OFFSET has no sway slot, a `sway` field handed to packFrame changes no float, and no two features share a Frame float (the look vec4 keeps its slots for the other features)', () => {
     expect('sway' in FRAME_OFFSET).toBe(false);
-    expect(FRAME_FLOATS).toBe(44);
+    expect(FRAME_FLOATS).toBe(56);
     const a = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(c, { ...base, sway: true } as never);
     expect([...c]).toEqual([...a]);

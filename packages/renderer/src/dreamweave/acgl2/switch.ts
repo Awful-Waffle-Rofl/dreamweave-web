@@ -151,6 +151,8 @@ export interface DoorwayQueryHandle {
   begin(cam: ArrayLike<number>): void;
   /** The doorway `key` drew no samples last frame (its gate stays closed). */
   hidden(key: number): boolean;
+  /** The degrade level the building shell filed under doorway key base `base` last settled on (255: none yet, or acgl2 holds no such shell). */
+  shellLevel(base: number): number;
   /** Switch the rule on or off (off drops every verdict). */
   setOn(on: boolean): void;
   /** The view changed shape (canvas size or pixel ratio): forget every verdict and drop the answers in flight. */
@@ -172,9 +174,9 @@ export interface Acgl2Knobs {
   gpuProbe: 'none' | 'discard' | 'scissor';
   /**
    * The post chain's diagnostics switch (F1): `target` draws the world through the chain's offscreen target with no stage (the resolve and the composite alone), `identity` adds the built-in identity stage
-   * (one more fullscreen copy). A measurement and test arm, never a look; the effects switch the chain on through their own stages. Read every frame.
+   * (one more fullscreen copy), `depth` is `target` that also resolves the scene depth. A measurement and test arm, never a look; the effects switch the chain on through their own stages. Read every frame.
    */
-  post: 'none' | 'target' | 'identity';
+  post: 'none' | 'target' | 'identity' | 'depth';
   /**
    * The lightweight sun shadow (M6): acgl2 draws its near casters depth-only into the near cascade map and its `land` and `mesh` programs sample it with one hardware-PCF tap. On a frame where
    * it runs, the host fits the near cascade itself and hands the map over. `?acgl2shadow=1` (also `on`, `true`, `yes`) forces it on, `?acgl2shadow=0` (also `off`, `false`, `no`) forces it off,
@@ -192,6 +194,17 @@ export interface Acgl2Knobs {
    * `__ac.acgl2.knobs.grassStyle` per shot. Only matters while grass is on.
    */
   grassStyle: number | null;
+  /**
+   * Whether the passive grass receives the sun shadow (one shadow-map tap at each blade's root, acgl2 shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): `?acgl2grassshadow=1` forces it on, `0` forces it off
+   * (the grass programs are then compiled without the receiver: the cost of grass as it was), absent or `null` follows the `shadows` Enhanced effect (High). Read every frame, so the live tools set
+   * `__ac.acgl2.knobs.grassShadow` per arm. Only matters while grass is on.
+   */
+  grassShadow: boolean | null;
+  /**
+   * `false` places the passive grass as it was before it followed the drawn ground (the bilinear mix of the corner densities; acgl2 grass/contract.ts `GrassInput.ground`). A runtime knob only, set by the live
+   * tools (`__ac.acgl2.knobs.grassGround`; the cost A/B's old arm); absent or anything else is the shipped placement. Read every frame. Only matters while grass is on.
+   */
+  grassGround?: boolean | null;
 }
 
 /**
@@ -227,6 +240,16 @@ export function acgl2GrassStyleFromSearch(search: string): number | null {
   return n < GRASS_STYLE_COUNT ? n : null;
 }
 
+/** `?acgl2grassshadow`: `1|on|true|yes` -> true, `0|off|false|no` -> false, anything else or absent -> null (follow the `shadows` effect). */
+export function acgl2GrassShadowFromSearch(search: string): boolean | null {
+  const raw = new URLSearchParams(search).get('acgl2grassshadow');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (/^(1|true|on|yes)$/i.test(t)) return true;
+  if (/^(0|false|off|no)$/i.test(t)) return false;
+  return null;
+}
+
 /** Whether acgl2 takes over the sun shadow this frame, as far as the knobs go: an explicit `shadow` wins, else on (the host's `shadows` effect still gates the fit). */
 export function shadowWanted(knobs: { readonly shadow: boolean | null }): boolean {
   return knobs.shadow ?? true;
@@ -242,7 +265,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

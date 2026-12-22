@@ -112,6 +112,13 @@ export interface ListOut {
   alphaCount: number;
   /** Per alpha record, its part's CYpt (`PartRec.sortKey`): the key the particle draws are merged into the alpha list by (`Acgl2.drawAlpha`). Same length in records as `alphaList`. */
   alphaKey: Float32Array;
+  /**
+   * The runs of `opaqueList` records whose pipeline is a CLIP pipeline (mesh or cell), as [start, end) record-index pairs: `clipRanges[2 * i]`, `clipRanges[2 * i + 1]`, `i < clipRangeCount`.
+   * One run per stretch of consecutive clip records (a flush's clip entries, cut where a faded part's row, which draws with the alpha pipeline, sits between two). A run is not cut at the indoor
+   * split, so it can straddle it: `Acgl2.multiPassAlphaSpan` (and, in the legacy order, `multiPassAlphaDepth`) clips each run to the span it is drawing. It draws exactly these a second time, blended, after the depth-only pass, when Multiple Pass Alpha is on.
+   */
+  clipRanges: Int32Array;
+  clipRangeCount: number;
   growEvents: number;
 }
 
@@ -399,6 +406,7 @@ export class ListFill {
 
   private armLandscape(): void {
     const camX = this.cam[0], camZ = this.cam[1];
+    // The retail draw order stays on the CAMERA block on purpose: it orders the draw only and picks no LOD or seam (the terrain LOD rings centre on the distance anchor, World.cull).
     const vbx = Math.floor(camX / 192), vby = Math.floor(camZ / 192);
     let r = 0;
     for (let a = 0; a < this.usedBlockN; a++) {
@@ -478,8 +486,9 @@ export class ListFill {
     if (out.opaqueList.length < (n + nClip) * REC_INTS) { out.growEvents++; out.opaqueList = new Int32Array(Math.max((n + nClip) * REC_INTS, out.opaqueList.length * 2)); }
     if (out.alphaList.length < nAlpha * REC_INTS) { out.growEvents++; out.alphaList = new Int32Array(Math.max(nAlpha * REC_INTS, out.alphaList.length * 2)); }
     if (out.alphaKey.length < nAlpha) { out.alphaKey = new Float32Array(Math.max(nAlpha, out.alphaKey.length * 2)); }
-    const dst = out.opaqueList, src = this.srtRec;
-    let p = 0, split = -1, an = 0, asplit = -1;
+    if (out.clipRanges.length < nClip * 2) { out.growEvents++; out.clipRanges = new Int32Array(Math.max(nClip * 2, out.clipRanges.length * 2)); }
+    const dst = out.opaqueList, src = this.srtRec, ranges = out.clipRanges;
+    let p = 0, split = -1, an = 0, asplit = -1, rc = 0;
     for (let seg = 0; seg <= fc; seg++) {
       const from = segStart[seg], to = segStart[seg + 1];
       if (cellSplit && split < 0 && this.lateInSeg[seg] > 0) { split = p + (to - from) - this.lateInSeg[seg]; asplit = an; } // the viewer's cells are the segment's last records
@@ -488,8 +497,14 @@ export class ListFill {
       if (seg === fc) break;
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_FRAME_END) { split = p; asplit = an; }
       for (let k = plan.flushStart[seg]; k < plan.flushEnd[seg]; k++) {
-        if (plan.kinds[k] === ENTRY_CLIP) p = this.emit(plan, k, batches, dst, p);
-        else {
+        if (plan.kinds[k] === ENTRY_CLIP) {
+          const at = p;
+          p = this.emit(plan, k, batches, dst, p);
+          const pl = dst[at * REC_INTS];
+          if (pl === PIPE_MESH_CLIP || pl === PIPE_CELL_CLIP) { // a clip entry whose row drew with another pipeline (a faded part's: the alpha state) is not a clip record: it ends the run
+            if (rc > 0 && ranges[2 * rc - 1] === at) ranges[2 * rc - 1] = p; else { ranges[2 * rc] = at; ranges[2 * rc + 1] = p; rc++; }
+          }
+        } else {
           const part = this.partOf(plan, k), rec = this.partObj[part];
           out.alphaKey[an] = rec === undefined ? 0 : rec.sortKey;
           an = this.emit(plan, k, batches, out.alphaList, an);
@@ -497,7 +512,7 @@ export class ListFill {
       }
       if (cellSplit && split < 0 && plan.flushReason[seg] === FLUSH_LANDSCAPE_END) { split = p; asplit = an; }
     }
-    out.opaqueCount = p; out.alphaCount = an;
+    out.opaqueCount = p; out.alphaCount = an; out.clipRangeCount = rc;
     out.opaqueSplit = split < 0 ? p : split;
     out.alphaSplit = asplit < 0 ? an : asplit;
   }

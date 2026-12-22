@@ -31,7 +31,7 @@ import { farLimitBoom } from '../packages/renderer/src/dreamweave/perf/cameraFar
 import { RealmError, parseRealmLine, restoreRealmTask } from '../tools/lib/perf-realm.ts';
 import { sweepNames } from '../tools/gen-particle-sweep.ts';
 
-const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'a9b4-census-medium', 'crowd-ml-n40-day-classic', 'crowd-ml-n40-day-low', 'crowd-ml-n40-day-medium', 'far-interior-hill-classic', 'autoplay-fight', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'dungeon-1-east', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'eastham-square-medium', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'inn-a9b4-low', 'inn-a9b4-medium', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'town-hub-west', 'town-hub-west-rain', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-noon'];
+const SEEDS = ['a9b4-census', 'a9b4-census-classic', 'a9b4-census-low', 'a9b4-census-medium', 'autoplay-fight', 'crowd-ml-n40-day-classic', 'crowd-ml-n40-day-low', 'crowd-ml-n40-day-medium', 'crowd-npcs', 'drift-hub-east', 'drift-hub-wall', 'dungeon-1', 'dungeon-1-east', 'dungeon-1-medium', 'eastham-square', 'eastham-square-classic', 'eastham-square-low', 'eastham-square-medium', 'far-interior-hill-classic', 'holtburg-away', 'holtburg-town-view', 'inn-a9b4', 'inn-a9b4-classic', 'inn-a9b4-low', 'inn-a9b4-medium', 'ml-fight', 'ml-fight-replay', 'ml-fight-replay-combat', 'ml-fight-replay-x2', 'ml-fight-replay-x2-combat', 'tent-a1a4', 'tent-a1a4-h120', 'tent-a1a4-h195', 'tent-a1a4-h345', 'tent-a1a4-h96', 'tower-5950', 'town-40fps', 'town-hub-west', 'town-hub-west-rain', 'town-noon'];
 /** The nine scenarios tools/gen-crowd-scenarios.ts writes (the crowd perf matrix); every per-scenario check below runs over them too. */
 const CROWD_MATRIX = ['crowd-ml-n0-day', 'crowd-ml-n0-night', 'crowd-ml-n20-day', 'crowd-ml-n20-night', 'crowd-ml-n40-day', 'crowd-ml-n40-night', 'crowd-exc-n0', 'crowd-exc-n20', 'crowd-exc-n40'];
 /** The eleven density-realm (control 0 and ten steps) scenarios tools/gen-ml-fight-replay.ts writes (tests/verify-perf-density.ts pins them). */
@@ -48,15 +48,25 @@ const SKY_NIGHT = ['eastham-square-night', 'inn-a9b4-night'];
 const OWNER_BUGS = ['door-hill-a9b4', 'door-th-0', 'door-th-0-back', 'door-th-in15', 'door-th-out15', 'owner-bug-cottage-doorway', 'owner-bug-seethrough'];
 /** The rain twin of the eastham sky scene (Rainy day group inside the storm window, sky emitters shown): the live sky particle check's scenario. */
 const SKY_RAIN = ['eastham-square-rain'];
+const SKY_SUN = ['eastham-square-sun'];
+/** W4: the god rays cost scene (the sun in the picture over the tree line, Clear day group, tod 0.78). */
+const GOD_RAYS = ['eastham-square-godrays'];
+// The Multiple Pass Alpha live check's forest views (tools/acgl2-multipass-alpha-live.ts): landblock 0x34DA, facing north, east and west.
+const FOREST = ['forest-34da-e', 'forest-34da-n', 'forest-34da-w'];
 /** The seven milestone A/B scenes (tools/acgl2-milestone-shots.ts; docs/acgl2-milestone.md): one per watch-list item that has no scenario of its own. */
 const MILESTONE = ['ms-drift-hub', 'ms-drift-021e', 'ms-drift-026e', 'ms-hand-cast', 'ms-magma-006e', 'ms-pulse-statics', 'ms-sky-particles-night'];
 /** The Enhanced water scenes: the Holtburg river bank and the sea coast on Low (level 1, E11: the water on/off A/B) and on Medium (level 2, E12: the level 2 on/off A/B), and their screenshots. */
 const WATER = ['water-river', 'water-coast', 'water-river-medium', 'water-coast-medium'];
-/** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road) and one flat open field on 0xA6B3; tests/verify-grass-scenes.ts pins them. */
-const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat'];
+/** The acgl2 grass PoC scenes (W4): three on the 0xA9B3 grassland south of Holtburg (field, building edge, road), one flat open field on 0xA6B3 and the placement investigation poses (rock, portal platforms, Eastham west lawn, the owner's saved and exact spots); tests/verify-grass-scenes.ts pins them. */
+const GRASS = ['grass-holtburg-field', 'grass-holtburg-edge', 'grass-holtburg-road', 'grass-open-flat', 'grass-holtburg-rock', 'grass-holtburg-portal-net', 'grass-holtburg-portal-spire', 'grass-eastham-west', 'grass-holtburg-saved', 'grass-holtburg-owner', 'grass-holtburg-owner-n'];
 /** The Holtburg census spot turned to face closed doors (W3, 2026-12-19): the A/B of doorway.doorclose.off needs closed doors in view (eastham-square has none that shut anything). */
 const DOOR_CLOSE = ['a9b4-census-doorsview'];
-const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...SKY_RAIN, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
+/** The grass sun-shadow cost scene: Eastham grass in the shade of two buildings at timeOfDay 0.78 (the receiver's A/B, tools/gfx-ab.ts --effects grassShadowRecv). */
+const GRASS_SHADE = ['grass-eastham-shade'];
+const SHADOW_DIST = ['shadow-dist-eastham', 'shadow-dist-holtburg'];
+/** The owner's Holtburg pose for the distant-mountain flicker probe (tools/acgl2-mountain-live.ts): High, draw distance 15, Adaptive Degrade off and on, plus the night and rain twins (short fog) of the far-plane cost A/B. */
+const MOUNTAIN_OWNER = ['mountain-owner', 'mountain-owner-adapt', 'mountain-owner-night', 'mountain-owner-rain'];
+const ALL = [...SEEDS, ...SKY_NIGHT, ...WATER, ...GRASS, ...GRASS_SHADE, ...SHADOW_DIST, ...MOUNTAIN_OWNER, ...SKY_RAIN, ...SKY_SUN, ...GOD_RAYS, ...FOREST, ...OWNER_BUGS, ...DOOR_CLOSE, ...MILESTONE, ...CROWD_MATRIX, ...DENSITY, ...DENSITY_COMBAT, ...DENSITY_DUP_COMBAT, ...REALM_SCENES_FILES, ...PARTICLE_SWEEP].sort();
 const seed = (): PerfScenario => JSON.parse(readFileSync(join(SCENARIO_DIR, 'holtburg-town-view.json'), 'utf8')) as PerfScenario;
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const bad = (mut: (s: Record<string, any>) => void): string[] => { const s = clone(seed()) as unknown as Record<string, any>; mut(s); return validateScenario(s); };
@@ -105,7 +115,7 @@ describe('seeds', () => {
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-combat');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2');
     expect(loadSet('nightly')).not.toContain('ml-fight-replay-x2-combat');
-    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass')].sort()).toEqual(ALL);
+    expect([...loadSet('nightly'), ...loadSet('crowd'), ...loadSet('pinned'), ...loadSet('classic'), ...loadSet('drift-hub'), ...loadSet('town-hub'), ...loadSet('tent-poses'), ...loadSet('captures'), ...loadSet('autoplay'), ...loadSet('crowd-matrix'), ...loadSet('density'), ...loadSet('density-combat'), ...loadSet('density-100-combat-rotation'), ...loadSet('realm-scenes'), ...loadSet('realm-scenes-setup'), ...loadSet('particle-sweep'), ...loadSet('eastham'), ...loadSet('a9b4-presets'), ...loadSet('inn-presets'), ...loadSet('sky-night'), ...loadSet('sky-rain'), ...loadSet('sky-sun'), ...loadSet('god-rays'), ...loadSet('water'), ...loadSet('crowd-presets'), ...loadSet('owner-bugs'), ...loadSet('door-close'), ...loadSet('dungeon-east'), ...loadSet('milestone'), ...loadSet('grass'), ...loadSet('grass-shadow'), ...loadSet('shadow-dist'), ...loadSet('mountain'), ...loadSet('forest')].sort()).toEqual(ALL);
     expect(loadSet('density-combat')).toEqual(DENSITY_COMBAT);
     expect(loadSet('density')).toEqual(DENSITY);
     for (const n of DENSITY) expect(loadSet('nightly')).not.toContain(n);
@@ -316,8 +326,8 @@ describe('import and canonical form', () => {
   });
   it('check passes on the shipped library and fails on a broken file; list prints scenarios and sets', () => {
     expect(cmdCheck('all')).toEqual([]);
-    // eighteen sets (thirty in all: the milestone set, the grass set and the door-close set were added last): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, water, crowd-presets, owner-bugs, door-close and dungeon-east)
-    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(30);
+    // eighteen sets (thirty-five in all; the mountain set and the shadow-dist set were added after them; the milestone, grass, grass-shadow, door-close, sky-sun and god-rays sets were added last; the forest set, the Multiple Pass Alpha live views, after them): smoke, town, crowd, pinned, classic, drift-hub, town-hub, tent-poses, captures, autoplay, nightly, crowd-matrix, density, density-combat, density-100-combat-rotation, realm-scenes, realm-scenes-setup, particle-sweep (and, after them, eastham, a9b4-presets, inn-presets, sky-night, sky-rain, sky-sun, god-rays, water, crowd-presets, owner-bugs, door-close and dungeon-east)
+    expect(cmdList().filter((l) => l.startsWith('set '))).toHaveLength(36);
     const dir = mkdtempSync(join(tmpdir(), 'perf-scn-'));
     const s = clone(seed()) as any; s.pins.degmul = 9;
     writeFileSync(join(dir, 'holtburg-town-view.json'), JSON.stringify(s));

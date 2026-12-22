@@ -5,6 +5,7 @@ import { grassHost } from './grassHost.js';
 import { makeGpuPassHandle, type GpuPassTimerLike } from './gpuPassHandle.js';
 import { shadowRecord } from '@ac/world-geom/records/shadow.js';
 import { gradeRecord as sharedGrade } from '@ac/world-geom/records/grade.js';
+import { godRaysRecord as sharedGodRays, type GodRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { noteAcgl2Frame } from './frameCount.js';
 import { Acgl2FrameError, drawAcgl2Frame, type Acgl2FrameApi, type FrameBackground, type Acgl2OverlayFrame } from './frame.js';
 import type { SkyWeatherEmitters, SkyWeatherTarget } from './skyWeather.js';
@@ -12,6 +13,7 @@ import type { WorldParticleAdopter, WorldParticleManager } from './worldParticle
 import type { HorizonAdopter, HorizonRingTarget } from './horizonAdopter.js';
 import type { MarkerAdopter, MarkerTarget } from './markerAdopter.js';
 import type { WeaponGlowAdopter, WeaponGlowTarget } from './weaponGlow.js';
+import type { HoverHighlightAdopter } from './hoverHighlightAdopter.js';
 import type { SkyGradientAdopter, SkyGradientTarget } from './skyGradientAdopter.js';
 import type { SkyCloudAdopter, SkyCloudTarget } from './skyCloudAdopter.js';
 import type { SkyDetailAdopter, SkyDetailTarget } from './skyDetailAdopter.js';
@@ -54,6 +56,7 @@ export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): Doorw
     usesGl,
     begin: (cam) => a.beginDoorwayQueries?.(cam),
     hidden: (key) => a.doorwayHidden?.(key) === true,
+    shellLevel: (base) => a.shellLevelOf?.(base) ?? 255,
     setOn: (on) => a.setDoorwayQueriesOn?.(on),
     reset: () => a.resetDoorwayQueries?.(),
     setDry: (on) => a.setDoorwayQueriesDry?.(on),
@@ -75,7 +78,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** U0b: the per-pass GPU timer (optional: a fake has none and the handle has no `gpuPass`). */
   readonly gpuTimer?: GpuPassTimerLike;
   /** F1: the post chain the world frame goes through while a stage is enabled (`debug` is the diagnostics switch the host copies from `knobs.post` every frame). Optional: a fake has none and the frame is the canvas draw. */
-  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
+  readonly post?: PostFrameApi & { debug: PostDebugMode; /** E3: the colour grade is on this frame (the host writes it from the grade record before `active()`). */ grade?: boolean; /** W4: the god rays record (where the sun is on the screen, the strength): the host hands the chain the record every frame, before `active()`. */ godRays?: GodRaysRecord; /** W1: the vivid grade parameters the grade stage uploads (null = the plain grade). */ gradeParams?: ArrayLike<number> | null; /** Free the chain's targets and programs (the registry stays): called when acgl2 is switched off, because the idle release only runs while frames are drawn. */ release?(): void };
   programsReady(): boolean;
   finishPrograms(): string | null;
   /** What is left that would land on the first frame, and the upload drain that needs no draw (C0w; optional: an older core lacks them and the tunnel is not held for acgl2). */
@@ -122,6 +125,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDoorwayQueriesDry?(on: boolean): void;
   beginDoorwayQueries?(cam: ArrayLike<number>): void;
   doorwayHidden?(key: number): boolean;
+  shellLevelOf?(base: number): number;
   readonly doorwayQueries?: DoorwayQueriesLike | null;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
   readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
@@ -129,12 +133,15 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDynFeed?(level: number): void;
   /** H12 (`knobs.objects.listFix`): reuse a static landscape part's visit while the camera state is unchanged (`World.reuseStatic`). */
   setListFix?(on: boolean): void;
+  /** The hover highlight (optional: an older core lacks it): mark the objects at `handles[0..n)` (n <= 4; 0 clears). style 0 off, 1 tint (the core treats every nonzero style as tint; the host sends only 0 and 1). */
+  setHighlight?(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void;
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
   /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
-  drawShadowCasters?(size: number, map: ArrayLike<number>): number;
+  drawShadowCasters?(size: number, map: ArrayLike<number>, whole?: boolean, anchored?: boolean): number;
   /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
   releaseShadowMap?(): void;
+  readonly shadowMapCap?: number;
   setShadowReceiver?(r: { map: ArrayLike<number>; sun: ArrayLike<number>; strength: number; offset: number; bias: number } | null): void;
   /** The appearance layer (A3.1): `set(handle, { perPartTextureOverrides, paletteColors })` dresses an object. Absent: recoloured objects stay on three. */
   readonly appearance?: Acgl2ObjectDresser | null;
@@ -162,8 +169,10 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   readonly waterStats?: Readonly<Record<string, number>> | null;
   /** The Enhanced passive grass (optional: an older core lacks it): the lattice is staged now, the pass's counters (null while no frame asks) and why the grass was turned off (null: it was not). */
   readonly grassDrawing?: boolean;
-  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string } | null;
+  readonly grassStats?: { readonly instances: number; readonly draws: number; readonly rebuilds: number; readonly style?: number; readonly samples?: number; readonly edge?: string; readonly groundCells?: number; readonly loadedCells?: number; readonly groundArmed?: boolean } | null;
   readonly grassProgramFailure?: string | null;
+  /** The live grass programs carry the sun-shadow receiver (compiled in); absent on an older core. */
+  readonly grassReceiver?: boolean;
   /** Enhanced water level 2 (E12; optional): the level 2 program draws the terrain now, why level 2 was turned off (null: it was not), and the sky probe's state (null while level 2 is not asked for). */
   readonly water2Drawing?: boolean;
   readonly water2ProgramFailure?: string | null;
@@ -243,6 +252,8 @@ export interface Acgl2InstallDeps {
   markers?: MarkerAdopter;
   /** The elemental weapon lights (E7; optional): the wielded items and missiles in flight whose UiEffects name an element carry a light acgl2 casts on the ground and into the cells, while the `lights` effect is on. See weaponGlow.ts. */
   weaponGlow?: WeaponGlowAdopter;
+  /** The hover highlight (optional): the object under the pointer, marked in acgl2 (hoverHighlightAdopter.ts). Needs the object feed. */
+  hoverHighlight?: HoverHighlightAdopter;
   /** The sky gradient sphere (M6; optional): drawn by acgl2 under the retail sky objects while it draws those. See skyGradientAdopter.ts. */
   skyGradient?: SkyGradientAdopter;
   /** The cloud detail (M6; optional): the `clouds` Enhanced layer, drawn by acgl2 on the cloud layers of the sky objects. See skyCloudAdopter.ts. */
@@ -346,7 +357,7 @@ export interface Acgl2Info {
     level2?: { drawing: boolean; failure: string | null; probe: { ready: boolean; size: number; faces: number; cycles: number; restarts: number } | null };
   } | null;
   /** The Enhanced passive grass: drawing now, the lattice points submitted and the draw calls of the last frame, the terrain window's repacks, and why it was turned off (null: it was not); null on a core without grass. Built on request only. */
-  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; style?: number; samples?: number; edge?: string } | null;
+  grass?: { drawing: boolean; instances: number; draws: number; rebuilds: number; failure: string | null; recv?: boolean; style?: number; samples?: number; edge?: string; groundCells?: number | null; loadedCells?: number | null; groundArmed?: boolean | null } | null;
   /** The env cells' counters and the looping statics' (C3-an census), null while not built or without the report. */
   cells?: Acgl2CellStats | null;
   /** The last cell frame: its mode (0 outdoors, 1 indoor view, 2 dungeon), how many cells drew, how many were in the light pool, and the static lights pooled (the bake's input). Null while not built. */
@@ -403,7 +414,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
   expose();
 
   // The frame clock a scrolling texture (a TextureVelocity part) runs on, wrapped so it keeps float32 precision; a host source of its own wins.
-  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle), ...deps.sources, camera: host.cameraRecord });
+  const inputs = new FrameInputBuilder({ timeSec: () => (now() / 1000) % SCROLL_CLOCK_PERIOD_S, grass: (t) => grassHost.input(handle.knobs.grass, t, handle.knobs.grassStyle, handle.knobs.grassShadow, handle.knobs.grassGround ?? null), ...deps.sources, camera: host.cameraRecord });
   /** The host says the player is in a dungeon: the predicate the cell feed takes its mode 2 from (`CellFrameSources.dungeon.active`). Read from the host, not from the last cell frame, so a frame whose cell frame was not taken, or that acgl2 cannot draw, clears the same way (the scene background: nothing outdoors draws in a dungeon). */
   const inDungeon = (): boolean => deps.cells !== undefined && deps.cells.sources.dungeon.active();
   let factory: Acgl2Factory | null = null;
@@ -482,6 +493,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     deps.horizon?.release();
     deps.markers?.release();
     deps.weaponGlow?.release();
+    deps.hoverHighlight?.release();
     deps.skyGradient?.release();
     deps.skyClouds?.release();
     deps.skyDetail?.release();
@@ -601,7 +613,9 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       return;
     }
     shIdle = 0;
-    if (a.drawShadowCasters(rec.size, rec.map) < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
+    const drew = a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects, rec.charAnchored);
+    rec.sizeCap = a.shadowMapCap ?? 0; // a fallback side (GPU limit / framebuffer): the host fits for it from the next frame
+    if (drew < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
     a.setShadowReceiver(shRecv);
@@ -673,7 +687,14 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
           try { deps.weaponGlow.release(); } catch { /* the adopter forgets its books regardless */ }
         }
       }
-    } else deps.weaponGlow?.release(); // no object feed this frame: no held copy to light, and the ones it lit are gone
+      // The hover highlight rides the same posed objects; the adopter calls acgl2 only when the handles or the look changed.
+      if (deps.hoverHighlight) {
+        try { deps.hoverHighlight.frame(a, deps.objects.feed); } catch (err) {
+          log('[acgl2] hover highlight threw', err);
+          try { deps.hoverHighlight.release(); } catch { /* the adopter forgets its books regardless */ }
+        }
+      }
+    } else { deps.weaponGlow?.release(); deps.hoverHighlight?.release(); } // no object feed this frame: no held copy to light, and the ones it lit are gone
     // The looping statics: stepped before beginFrame by retail's own gate (drawn or not).
     const held = deps.statics === true && feedState === 'attached' ? a.statics : null;
     if (held && (a.updateStaticsFrom || a.updateStatics)) {
@@ -742,7 +763,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       try { const cp = host.cameraRecord.pos; camArr[0] = cp[0]; camArr[1] = cp[1]; camArr[2] = cp[2]; deps.skyWeather.frame(a as unknown as SkyWeatherTarget, camArr, now(), skyOn); } catch (err) { log('[acgl2] sky weather threw', err); }
     }
     try {
-      if (a.post) { a.post.debug = handle.knobs.post; a.post.grade = (deps.sources.grade ?? sharedGrade).on; }
+      if (a.post) { a.post.debug = handle.knobs.post; const gr = deps.sources.grade ?? sharedGrade; a.post.grade = gr.on; a.post.gradeParams = gr.on && gr.vivid ? gr.params : null; a.post.godRays = deps.sources.godRays ?? sharedGodRays; }
       const res = drawAcgl2Frame({
         world, background, acgl2: a, sky: skyOn, post: a.post ?? null,
         dungeon: inDungeon(),
@@ -859,8 +880,10 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
         } : undefined,
       } : null,
       grass: instance && instance.grassDrawing !== undefined ? {
-        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null,
+        drawing: instance.grassDrawing, instances: instance.grassStats?.instances ?? 0, draws: instance.grassStats?.draws ?? 0, rebuilds: instance.grassStats?.rebuilds ?? 0, failure: instance.grassProgramFailure ?? null, recv: instance.grassReceiver === true,
         style: instance.grassStats?.style ?? 0, samples: instance.grassStats?.samples ?? 0, edge: instance.grassStats?.edge ?? 'none',
+        // The ground-read books: null = the core did not report the counter (an older core, or a served module graph that is older than this file), never 0, which means a pack that found none.
+        groundCells: instance.grassStats?.groundCells ?? null, loadedCells: instance.grassStats?.loadedCells ?? null, groundArmed: instance.grassStats?.groundArmed ?? null,
       } : null,
       cells: instance?.cellStats ? { ...instance.cellStats } : null,
       cellFrame: instance?.cellFrameRecord ? { mode: instance.cellFrameRecord.mode, drawn: instance.cellFrameRecord.drawn, pool: instance.cellFrameRecord.pool, staticLights: instance.staticLights?.count ?? 0, bakes: instance.cellBake?.stats.bakes ?? 0, rebakes: instance.cellBake?.stats.rebakes ?? 0 } : null,

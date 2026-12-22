@@ -2,8 +2,12 @@
  * Enhanced passive grass (PoC): the pass. One attribute-less instanced draw of short blades on grassy terrain near the camera (shaders/grass.ts has the program and what it does per point;
  * grass/contract.ts the shared contract). NOT retail.
  *
- * `stage` (called by `Acgl2.beginFrame` once the `grass` program has linked) repacks the terrain window when the camera crossed a cell or a block attached or dropped (`GrassField.update`) and
- * works out the per-frame uniforms: the camera's lattice tile as an integer pair and its fraction of a tile past it, the window origin relative to the camera and the tunables. All of that is
+ * `stage` (called by `Acgl2.beginFrame` once the `grass` program has linked) repacks the terrain window when its centre cell moved or a block attached or dropped (`GrassField.update`) and
+ * works out the per-frame uniforms: the lattice centre's tile as an integer pair and its fraction of a tile past it, the window origin relative to the centre, the centre relative to the camera and the tunables.
+ *
+ * The distance rule ("decide on far-distance rendering based on character location and not camera location"): the CENTRE is the character (`FrameInput.anchorChar`), not the camera. The lattice, the draw radius, the
+ * density thinning, the edge fade and the terrain window all measure from it, so turning the camera on its boom changes none of them; only the blades' positions are made camera-relative (`u_g` anchorX / anchorZ).
+ * The window centre cell follows the character with one cell of hysteresis (GRASS_WIN_HYST_CELLS). No anchor (before login, Map View): the centre is the camera and the window follows its cell exactly, as before. All of that is
  * done in doubles here, so big world coordinates never reach float32 and a blade's hash stays the same as the camera moves. `draw` (in `drawOpaque`, after the opaque world and before the contact
  * shadows) binds the pipeline, uploads the `Grass` block only when the window changed (or after a context loss), writes the uniforms and issues the one `drawArraysInstanced`.
  *
@@ -21,11 +25,12 @@ import type { GlStateCache } from '../gl/GlStateCache.js';
 import type { LinkedProgram } from '../gl/ProgramSet.js';
 import type { Executor, ExecPipeline } from '../draw/Executor.js';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, GRASS_STYLES, UBO_BINDING_GRASS, grassStyleDef,
+  GRASS_BLOCK_FLOATS, GRASS_CELL_M, GRASS_MAX_RADIUS_M, GRASS_STYLES, GRASS_WIN_HYST_CELLS, UBO_BINDING_GRASS, grassStyleDef,
   type GrassFieldApi, type GrassInput, type GrassStats, type GrassStyleDef, type GrassStyleProgram, type GrassTerrainSource,
 } from './contract.js';
 import { GRASS_I, GRASS_MAX_INSTANCES, GRASS_U, GRASS_VERTS_PER_BLADE } from '../shaders/grass.js';
 import { GRASS_S, GRASS_W, grassBladeVerts, grassCardVerts, grassShellVerts } from '../shaders/grassStyles.js';
+import { writeAnchorRel } from '../anchorRel.js';
 
 /** The lowest density the pass honours (blades per square metre): a knob of 0 or less would otherwise make an infinite spacing. */
 export const GRASS_MIN_DENSITY = 0.05;
@@ -54,6 +59,15 @@ export interface GrassLattice { spacing: number; half: number; side: number; rad
  * than GRASS_MAX_INSTANCES points widens the spacing (a lower density) instead, so the draw cannot grow without bound. Non-finite fields fall back to the defaults' values. Writes into `out`.
  */
 export function grassLattice(density: number, radiusM: number, out: GrassLattice): GrassLattice {
+  return latticeOf({ density, radius: radiusM }, out);
+}
+
+/** What `latticeOf` reads: a density and a radius, in an object so the per-frame caller (`GrassPass`) hands them over through a field, never as call arguments (a double argument to a non-inlined call is a boxed 16 B HeapNumber). */
+interface LatticeRequest { density: number; radius: number }
+
+/** `grassLattice` over a request object (the same arithmetic). */
+function latticeOf(req: LatticeRequest, out: GrassLattice): GrassLattice {
+  const density = req.density, radiusM = req.radius;
   const d = Number.isFinite(density) ? Math.max(density, GRASS_MIN_DENSITY) : GRASS_MIN_DENSITY;
   const r = Number.isFinite(radiusM) ? Math.min(Math.max(radiusM, GRASS_MIN_RADIUS_M), GRASS_MAX_RADIUS_M) : GRASS_MIN_RADIUS_M;
   let spacing = 1 / Math.sqrt(d);
@@ -94,6 +108,14 @@ export class GrassPass {
   private draws = 0;
   private styleId = 0;
   private samples = 0;
+  /** The lattice centre this frame, [x, y, z] (f64): the character (`anchorChar`) or, with no anchor, the camera. */
+  private readonly ctr = new Float64Array(3);
+  /** The centre minus the camera, [x, y, z] (f64): zero with no anchor. */
+  private readonly rel = new Float64Array(3);
+  /** The window centre cell (whole numbers; `wSet` false until the first frame). It follows the character's cell with GRASS_WIN_HYST_CELLS of hysteresis. */
+  private wcx = 0;
+  private wcz = 0;
+  private wSet = false;
   private edge: 'none' | 'a2c' | 'dither' = 'none';
   private soft = false;
   private dirty = true;
@@ -108,11 +130,11 @@ export class GrassPass {
 
   constructor(private readonly d: GrassDeps) {}
 
-  private readonly statsOut: GrassStats = { instances: 0, draws: 0, style: 0, samples: 0, edge: 'none', rebuilds: 0 };
+  private readonly statsOut: GrassStats = { instances: 0, draws: 0, style: 0, samples: 0, edge: 'none', rebuilds: 0, groundCells: 0, loadedCells: 0, groundArmed: false };
   /** The counters (one object, refreshed in place on each read: it allocates nothing, so do not keep it across frames). */
   get stats(): GrassStats {
     const s = this.statsOut;
-    s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds;
+    s.instances = this.n; s.draws = this.draws; s.rebuilds = this.d.field.rebuilds; s.groundCells = this.d.field.groundCells ?? 0; s.loadedCells = this.d.field.loadedCells ?? 0; s.groundArmed = this.d.field.groundArmed ?? false;
     s.style = this.styleId; s.samples = this.samples; s.edge = this.edge;
     return s;
   }
@@ -125,21 +147,24 @@ export class GrassPass {
    * them, 80 B per frame, in the old `fillLattice(l, sp, lat, cam, tx, tz, height, width, farDensity, wind, fade, time)`), while a store into a double field of a long-lived object allocates nothing. Initialised with
    * non-integers so the fields are double from the start.
    */
-  private readonly tun = { height: 0.5, width: 0.5, farDensity: 0.5, wind: 0.5, fade: 0.5, time: 0.5 };
+  private readonly tun = { height: 0.5, width: 0.5, farDensity: 0.5, wind: 0.5, fade: 0.5, time: 0.5, density: 0.5, radius: 0.5 };
 
-  /** Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset and the tunables (`this.tun`). Takes only integers and objects: it allocates nothing. */
+  /**
+   * Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset, the centre's offset from the camera and the tunables (`this.tun`). The tile and
+   * fraction are the lattice CENTRE's (`this.ctr`: the character, or the camera with no anchor), the window offset is the window origin minus that centre, `cam` supplies only the height. Takes only integers and objects: it allocates nothing.
+   */
   private fillLattice(l: Layer, lat: GrassLattice, cam: ArrayLike<number>, tx: number, tz: number): void {
-    const field = this.d.field;
+    const field = this.d.field, ctr = this.ctr, rel = this.rel;
     const sp = lat.spacing;
     const { height, width, farDensity, wind, fade, time } = this.tun;
     const u = l.uni, i = l.ints;
     i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
-    u[GRASS_U.fracX] = cam[0] / sp - tx; u[GRASS_U.fracZ] = cam[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
-    u[GRASS_U.winX] = field.originVx * GRASS_CELL_M - cam[0]; u[GRASS_U.winZ] = field.originVz * GRASS_CELL_M - cam[2];
+    u[GRASS_U.fracX] = ctr[0] / sp - tx; u[GRASS_U.fracZ] = ctr[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
+    u[GRASS_U.winX] = field.originVx * GRASS_CELL_M - ctr[0]; u[GRASS_U.winZ] = field.originVz * GRASS_CELL_M - ctr[2];
     u[GRASS_U.camY] = cam[1]; u[GRASS_U.time] = time;
     u[GRASS_U.height] = Number.isFinite(height) ? Math.max(height, 0) : 0; u[GRASS_U.width] = Number.isFinite(width) ? Math.max(width, 0) : 0;
     u[GRASS_U.farDensity] = clamp01(farDensity); u[GRASS_U.wind] = Number.isFinite(wind) ? Math.max(wind, 0) : 0;
-    u[GRASS_U.fade] = clamp01(fade); u[13] = 0; u[14] = 0; u[15] = 0;
+    u[GRASS_U.fade] = clamp01(fade); u[GRASS_U.anchorX] = rel[0]; u[GRASS_U.anchorZ] = rel[2]; u[15] = 0;
   }
 
   /** Fill the style part of a styled layer (u_gW, u_gS) from the table entry; the alpha mode (slot 0) is written at draw time. */
@@ -155,14 +180,23 @@ export class GrassPass {
   }
 
   /**
-   * Repack the window (when the camera's cell or the source's generation changed) and compute this frame's uniforms. `cam` is the frame's camera position (f64). Returns the instances that will
-   * draw (0 for no input). Allocates nothing.
+   * Repack the window (when its centre cell or the source's generation changed) and compute this frame's uniforms. `cam` is the frame's camera position (f64); `anchor` the frame's `anchorChar` (the
+   * character, f64) or undefined: the lattice centre is the character when it is given (placed by `writeAnchorRel`: the character, or at its x and z with the height pulled in to ANCHOR_REL_MAX_M past that, and not at all beyond ANCHOR_MISMATCH_MAX_M), else the camera. Returns the instances that will draw (0 for no input). Allocates nothing.
    */
-  stage(input: GrassInput | null | undefined, cam: ArrayLike<number>, src: GrassTerrainSource): number {
+  stage(input: GrassInput | null | undefined, cam: ArrayLike<number>, src: GrassTerrainSource, anchor?: ArrayLike<number>): number {
     this.n = 0; this.layerCount = 0; this.soft = false;
     if (!input) return 0;
     const field = this.d.field;
-    if (field.updateCell(Math.floor(cam[0] / GRASS_CELL_M), Math.floor(cam[2] / GRASS_CELL_M), src)) this.dirty = true; // cells, not the camera's doubles: see GrassField.updateCell
+    field.setGround?.(input.ground !== false);
+    const ctr = this.ctr, rel = this.rel;
+    const anchored = writeAnchorRel(anchor, cam, rel, 0);
+    ctr[0] = cam[0] + rel[0]; ctr[1] = cam[1] + rel[1]; ctr[2] = cam[2] + rel[2];
+    // The window centre cell: the character's cell, moving only when the character is more than GRASS_WIN_HYST_CELLS cells from it on an axis (a Schmitt band: walking back and forth over a cell line never re-packs).
+    // With no anchor there is no band: the window follows the camera's cell as it always did.
+    const cx = Math.floor(ctr[0] / GRASS_CELL_M) | 0, cz = Math.floor(ctr[2] / GRASS_CELL_M) | 0; // int32: the window centre cell is a whole number everywhere it travels (no double field, no boxed argument)
+    const h = anchored ? GRASS_WIN_HYST_CELLS : 0;
+    if (!this.wSet || Math.abs(cx - this.wcx) > h || Math.abs(cz - this.wcz) > h) { this.wcx = cx; this.wcz = cz; this.wSet = true; }
+    if (field.updateCell(this.wcx, this.wcz, src)) this.dirty = true; // cells, not the camera's doubles: see GrassField.updateCell
     const time = Number.isFinite(input.timeSec) ? input.timeSec : 0;
     const styled = input.style !== undefined;
     const def = styled ? grassStyleDef(input.style) : GRASS_STYLES[0]!;
@@ -173,10 +207,11 @@ export class GrassPass {
     tun.time = time;
     if (!styled || def.program === 'grass') {
       // Today's blades: one draw of the `grass` program, the frame's own tunables.
-      grassLattice(input.density, input.radiusM, lat);
+      tun.density = input.density; tun.radius = input.radiusM;
+      latticeOf(tun, lat);
       const sp = lat.spacing;
       tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction;
-      this.fillLattice(l0, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp));
+      this.fillLattice(l0, lat, cam, Math.floor(ctr[0] / sp) | 0, Math.floor(ctr[2] / sp) | 0);
       l0.prog = 'grass'; l0.styled = false; l0.soft = false; l0.verts = GRASS_VERTS_PER_BLADE; l0.n = lat.side * lat.side;
       this.layerCount = 1;
     } else {
@@ -199,11 +234,12 @@ export class GrassPass {
     const lat = this.lat;
     const shell = d.program === 'grassShell';
     const tun = this.tun;
-    grassLattice(shell ? 1 / (d.shellGridM * d.shellGridM) : parent ? parent.layer2Density : input!.density, parent ? parent.layer2RadiusM : input!.radiusM, lat);
+    tun.density = shell ? 1 / (d.shellGridM * d.shellGridM) : parent ? parent.layer2Density : input!.density; tun.radius = parent ? parent.layer2RadiusM : input!.radiusM;
+    latticeOf(tun, lat);
     const sp = lat.spacing;
     if (input) { tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction; }
     else { tun.height = d.heightM; tun.width = d.widthM; tun.farDensity = d.farDensity; tun.wind = d.wind; tun.fade = d.fadeFraction; }
-    this.fillLattice(l, lat, cam, Math.floor(cam[0] / sp), Math.floor(cam[2] / sp));
+    this.fillLattice(l, lat, cam, Math.floor(this.ctr[0] / sp) | 0, Math.floor(this.ctr[2] / sp) | 0);
     this.fillStyle(l, d);
     l.prog = d.program; l.styled = true;
     l.soft = d.program === 'grassCard' || d.tipFade > 0;

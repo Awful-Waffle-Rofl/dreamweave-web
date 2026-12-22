@@ -1,28 +1,32 @@
 /**
- * Enhanced passive grass (PoC): the shared contract. NOT retail. Short blades drawn on grassy landscape terrain near the camera, generated on the GPU from the
- * instance id plus a small camera-centred window of terrain data; no per-blade CPU work. The parts build against this file only:
+ * Enhanced passive grass (PoC): the shared contract. NOT retail. Short blades drawn on grassy landscape terrain near the character (the camera when the frame has no anchor), generated on the GPU from the
+ * instance id plus a small character-centred window of terrain data; no per-blade CPU work. The parts build against this file only:
  *
  * - `GrassField` (grass/GrassField.ts): pure data, no GL. Packs the window block (heights, grass density, road, the cell split direction and the building mask)
- *   from the terrain the World already holds, rewriting it only when the camera's cell changes.
+ *   from the terrain the World already holds, rewriting it only when the window centre cell changes.
  * - `GrassPass` (grass/GrassPass.ts) and the `grass` program (shaders/grass.ts): one attribute-less instanced draw, after the opaque terrain.
  * - The host (renderer dreamweave/acgl2/grassHost.ts): the `grass` Enhanced effect and the `?acgl2grass` knob decide whether `FrameInput.grass` is set.
  *
  * Off = nothing: no `FrameInput.grass` (the Classic preset, and any frame with the effect off) means no field, no program compile, no buffer and no GL call.
  *
- * Why a uniform block and not a texture: all 16 texture units are taken (gl/Units.ts), and the window is small (81 vertices + 64 cells = 145 vec4, 2320 bytes),
+ * Why a uniform block and not a texture: all 16 texture units are taken (gl/Units.ts), and the window is small (100 vertices + 81 cells = 181 vec4, 2896 bytes),
  * so it rides uniform buffer binding UBO_BINDING_GRASS.
  */
 
 /** Terrain cell edge, metres (a landblock is 8 x 8 cells of 24 m). */
 export const GRASS_CELL_M = 24;
 /** The window is GRASS_WIN_CELLS x GRASS_WIN_CELLS terrain cells (and one more vertex per side). */
-export const GRASS_WIN_CELLS = 8;
+export const GRASS_WIN_CELLS = 9;
 export const GRASS_WIN_VERTS = GRASS_WIN_CELLS + 1;
 /**
- * The window's south-west cell is the camera's cell minus GRASS_WIN_BACK on each axis, so with the camera anywhere in its cell the window reaches at least
- * GRASS_WIN_BACK * 24 = 72 m behind and (GRASS_WIN_CELLS - GRASS_WIN_BACK - 1) * 24 = 96 m ahead: enough for any radius up to GRASS_MAX_RADIUS_M.
+ * The window's south-west cell is the window CENTRE cell minus GRASS_WIN_BACK on each axis, so the window is centred on that cell (4 cells each side). The centre cell follows the character
+ * (the distance rule: grass is decided from where the character is, never from the camera) with GRASS_WIN_HYST_CELLS of hysteresis: it stays put while the character is within one cell of it, so
+ * the character can stand anywhere from one cell behind to one cell ahead of the centre cell, i.e. in a 3 cell (72 m) span. The window must reach GRASS_MAX_RADIUS_M past both ends of that span:
+ * 72 m + 2 * 70 m = 212 m <= 9 * 24 = 216 m. (The old 8 cell window, 3 back, was enough only without the hysteresis: it reaches 72 m behind and 96 m ahead of the camera cell.)
  */
-export const GRASS_WIN_BACK = 3;
+export const GRASS_WIN_BACK = 4;
+/** The window centre cell moves only when the character's cell is MORE than this many cells away from it on an axis (one 24 m cell: the owner's grass gap). With no anchor the window follows the camera's cell exactly. */
+export const GRASS_WIN_HYST_CELLS = 1;
 /** The largest draw radius the window supports, metres. */
 export const GRASS_MAX_RADIUS_M = 70;
 
@@ -30,12 +34,15 @@ export const GRASS_MAX_RADIUS_M = 70;
 export { UBO_BINDING_GRASS } from '../gl/Units.js';
 /**
  * The `Grass` block, std140, all vec4:
- *   vec4 g_vtx[81]   per window vertex (col + row * 9, col along world +X, row along world +Z):
+ *   vec4 g_vtx[100]  per window vertex (col + row * 10, col along world +X, row along world +Z):
  *                    x = terrain height (m, absolute: the land height table value), y = grass density 0..1 (GRASS_DENSITY_BY_TYPE of the vertex's own terrain type, road vertices included; 0 for water or an unloaded block),
  *                    z = 1 on a road vertex (bits 0-1 of its terrain byte nonzero) else 0, w = the vertex's terrain type (0..31).
- *   vec4 g_cell[64]  per window cell (col + row * 8): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
+ *   vec4 g_cell[81]  per window cell (col + row * 9): x = 1 when world-geom `computeCellSplitDir(blockX, blockY, cellX, cellY)` is true, which is the diagonal NW-SE
  *                    (triangles sw-nw-se and se-nw-ne, LandblockMesh.buildGeometry), else 0 (diagonal SW-NE: sw-nw-ne and sw-ne-se); here S = row 0, W = col 0 of the cell;
- *                    y = 1 when the landcell holds a building (world-geom `buildingCellMask` of the landblock's buildings) or the block is not loaded, else 0; z, w = 0.
+ *                    y = 1 when the landcell holds a building (world-geom `buildingCellMask` of the landblock's buildings) or the block is not loaded, else 0;
+ *                    z = the landcell's block slot + 1 (the slot the `land` program reads its per-cell layers by; 0 = unknown, then the vertex densities decide alone), w = cellX + 8 * cellY (0..63) inside that block.
+ *                    With z the grass program reads the SAME per-cell layer texture, alpha maps and block-offset texture the `land` program composites the ground from (shaders/grassGround.ts), so a blade grows
+ *                    only where the drawn ground is grass.
  * The block's float count is GRASS_BLOCK_FLOATS; GrassField.data is exactly that long.
  */
 export const GRASS_VTX_VEC4 = GRASS_WIN_VERTS * GRASS_WIN_VERTS;
@@ -54,6 +61,12 @@ export function grassCellIndex(col: number, row: number): number { return col + 
  * snow, ice, dirt, water 16-20) is bare. A road vertex keeps the density of its own type (the dat gives a road vertex a grass type with the road bits set): only the road SURFACE is bare, by `GRASS_ROAD_CUTOFF`.
  */
 export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 0.6 });
+/**
+ * Soft edge of the placement gate: the share of the drawn ground that is a grass type (the land composite's weights summed over the grass types, shaders/grassGround.ts `grassGroundBlend`) below
+ * GRASS_COVER_LO grows nothing, above GRASS_COVER_HI grows the type's full density, and in between rises smoothly (smoothstep), so a grass-to-rock blend thins out over the blend instead of ending on a line.
+ */
+export const GRASS_COVER_LO = 0.4;
+export const GRASS_COVER_HI = 0.8;
 /**
  * A blade is rejected where the bilinear road weight (g_vtx.z, 1 on a road vertex, interpolated over the 24 m cell) is above this. 0.6 leaves about 9.6 m bare on each side of a line of road vertices
  * (the weight falls 1/24 per metre) and keeps the verge: the road mesh is one cell wide and the road weight is the only thing that says where it is.
@@ -83,11 +96,28 @@ export interface GrassInput {
    * and compiles only the program(s) it draws with (`grassProgramsNeeded`; a look change compiles the missing ones once); 0 draws today's blades. The host fills the tunables above from the style's table entry (`grassInputForStyle`).
    */
   style?: number | undefined;
+  /**
+   * Receive the sun shadow (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): the grass programs are compiled WITH one shadow-map tap at each blade's root (the whole blade takes that factor), and the draw
+   * runs inside the shadow pass's receiver span. Absent or false: the programs are compiled WITHOUT it (the source is what it was before the receiver existed): no receiver text, no uniform writes, no
+   * sampler binds. A change compiles a replacement set while the live one keeps drawing, and swaps once it has linked (no frame without grass). The host sets it from the `shadows` effect (High). Whether a
+   * given frame HAS a shadow is the shadow pass's own state (`u_shA.x`): a frame with none takes the uniform branch and pays one compare.
+   */
+  receiveShadow?: boolean | undefined;
+  /**
+   * Place blades by the ground the land shader draws (shaders/grassGround.ts). Absent or true: on (the shipped placement). False: the placement as it was before it existed, the bilinear mix of the four corner
+   * densities of the cell (the field packs no block slot, so the program takes its fallback), for the paired cost A/B and a before/after shot (`__ac.acgl2.knobs.grassGround = false`).
+   */
+  ground?: boolean | undefined;
 }
+
+/** Blades per square metre at full density of today's blade look (style 0) and the PoC defaults. Halved from 6 on the owner's word that the grass was twice too thick (2026-12-21). */
+export const GRASS_DEFAULT_DENSITY = 3;
+/** The shipped look's lattice density (style 5, procedural cards): halved from 2.2 with the rest (owner, 2026-12-21). */
+export const GRASS_DEFAULT_CARD_DENSITY = 1.1;
 
 /** The PoC defaults (the knob and the effect start from these). */
 export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.freeze({
-  density: 6, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
+  density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
 });
 
 /** The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). */
@@ -148,7 +178,7 @@ const NO: Omit<GrassStyleDef, 'name' | 'summary' | 'program'> = {
 
 /** Number of looks, and the table (index = the `?acgl2grassstyle` value). Style 0 mirrors GRASS_DEFAULTS and draws through the unchanged `grass` program. */
 export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
-  { ...NO, name: 'current', summary: 'today: 7-vertex blades, 6 per m2, 6 cm wide, 0.4 m tall', program: 'grass', density: 6, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1 },
+  { ...NO, name: 'current', summary: 'today: 7-vertex blades, 3 per m2, 6 cm wide, 0.4 m tall', program: 'grass', density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1 },
   { ...NO, name: 'thin blades', summary: 'thin curved blades, rounded normals, ground-matched colour', program: 'grassBlade', density: 36, radiusM: 28, heightM: 0.3, widthM: 0.015, fadeFraction: 0.25, farDensity: 0.35,
     pairs: 4, heightVar: 0.17, colorJitter: 0.18, curve: 0.35 },
   { ...NO, name: 'tufts', summary: 'clumps of 4-6 thin blades fanning out from one root', program: 'grassBlade', density: 5, radiusM: 40, heightM: 0.32, widthM: 0.018, fadeFraction: 0.25, farDensity: 0.4,
@@ -157,7 +187,7 @@ export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
     pairs: 4, heightVar: 0.17, colorJitter: 0.18, curve: 0.35, tipFade: 0.4 },
   { ...NO, name: 'patches', summary: 'tufts gated by a 9 m world noise: bare gaps, denser clumps, colour by patch', program: 'grassBlade', density: 7, radiusM: 40, heightM: 0.32, widthM: 0.018, fadeFraction: 0.25, farDensity: 0.4,
     pairs: 3, tuftMin: 4, tuftMax: 6, heightVar: 0.2, colorJitter: 0.18, curve: 0.4, patchPeriodM: 9, patchLow: 0.4, patchHigh: 0.6 },
-  { ...NO, name: 'procedural cards', summary: '3 crossed 0.4 m quads per card, the fragment shader draws the blades (alpha tested)', program: 'grassCard', density: 2.2, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
+  { ...NO, name: 'procedural cards', summary: '3 crossed 0.4 m quads per card, the fragment shader draws the blades (alpha tested), 1.1 cards per m2', program: 'grassCard', density: GRASS_DEFAULT_CARD_DENSITY, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
     colorJitter: 0.18, curve: 0.3, tipFade: 0.2, cardQuads: 3, cardWidthM: 0.4, cardBlades: 6 },
   { ...NO, name: 'shell fuzz', summary: '8 shells of the terrain 4 cm apart, hashed strand mask, a short lawn', program: 'grassShell', radiusM: 22, heightM: 0.32, fadeFraction: 0.3, farDensity: 1,
     colorJitter: 0.18, shells: 8, shellStepM: 0.04, strandM: 0.028, shellGridM: 1 },
@@ -227,6 +257,11 @@ export interface GrassTerrainSource {
   grassBuildingCell(bx: number, by: number, cellX: number, cellY: number): boolean;
   /** A counter that changes whenever any block's terrain attaches or drops or its building cells are set: GrassField repacks when it moves. */
   grassGeneration(): number;
+  /**
+   * The slot of block (bx, by) in the world's block tables (the one the `land` program reads its cell layers and block origin by), or -1 when the block has none. Optional: a source without it packs
+   * slot 0 (unknown) and the grass falls back to the vertex densities alone.
+   */
+  grassBlockSlot?(bx: number, by: number): number;
 }
 
 /** GrassField's surface (grass/GrassField.ts), which GrassPass and Acgl2 use. */
@@ -236,9 +271,17 @@ export interface GrassFieldApi {
   /** World vertex coordinates of the window's south-west vertex (integers: world x = originVx * 24 m, world z = originVz * 24 m). */
   readonly originVx: number;
   readonly originVz: number;
-  /** Repack when the camera's cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
+  /** Window cells packed with a block slot in the last repack (GrassStats.groundCells). */
+  readonly groundCells?: number;
+  /** Window cells (of 81) whose block has terrain loaded in the last repack (GrassStats.loadedCells). */
+  readonly loadedCells?: number;
+  /** Whether the last repack packed block slots (GrassStats.groundArmed). */
+  readonly groundArmed?: boolean;
+  /** Pack the land's block slots into the window (true, the default) or leave them 0 (the old placement); a change repacks at the next `update`. Optional: a test's stand-in may omit it. */
+  setGround?(on: boolean): void;
+  /** Repack when the window centre cell or the source's generation changed since the last call. Returns true when `data` changed (upload it). Allocates nothing. */
   update(camX: number, camZ: number, src: GrassTerrainSource): boolean;
-  /** `update` for the camera's cell (`floor(camX / GRASS_CELL_M)`, `floor(camZ / GRASS_CELL_M)`): whole numbers, so calling it every frame boxes nothing. */
+  /** `update` for a window centre cell (`floor(x / GRASS_CELL_M)`, `floor(z / GRASS_CELL_M)`; GrassPass keeps the hysteresis): whole numbers, so calling it every frame boxes nothing. */
   updateCell(cellX: number, cellZ: number, src: GrassTerrainSource): boolean;
   readonly rebuilds: number;
 }
@@ -252,6 +295,18 @@ export interface GrassStats {
   style: number;
   samples: number;
   edge: 'none' | 'a2c' | 'dither';
-  /** Window rebuilds since creation (the camera's cell changed, or a block in the window attached or dropped). */
+  /** Window rebuilds since creation (the window centre cell changed, or a block in the window attached or dropped). */
   rebuilds: number;
+  /**
+   * Window cells (of 81) that carry the land's block slot, i.e. take the ground read (shaders/grassGround.ts) in the last window pack. 0 with the ground knob off, or when the blocks in the window have no terrain
+   * slot yet: the placement is then the vertex densities alone (the old look). Read it in the console: `acDebug.acgl2Info().grass.groundCells`.
+   */
+  groundCells: number;
+  /**
+   * Window cells (of 81) whose block has terrain loaded in the last window pack. With `groundArmed` true, `groundCells` equals this (a loaded block always has a slot); a gap, or a `groundCells` of 0 with this above 0,
+   * means the ground read is switched off or the pack never saw the slots. 0 loaded cells means the window is over blocks that have not attached yet.
+   */
+  loadedCells: number;
+  /** The last window pack carried the land's block slots (the ground knob is not off). False: the placement is the old bilinear one by request. */
+  groundArmed: boolean;
 }

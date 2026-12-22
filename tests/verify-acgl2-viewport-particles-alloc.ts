@@ -58,12 +58,12 @@ function rigFrame(withParticles: boolean) {
     main.start(emitter({}), hs[0], -1, { x: 0.1, y: 0, z: 0.5 }, { rng, inLandCell: false });
     main.start(emitter({ particleType: 3, startTrans: 0, finalTrans: 0 }), hs[2], -1, { x: 0, y: 0, z: 0 }, { rng, inLandCell: false });
   }
-  const clock = new Float64Array(1);
+  const clock = new Int32Array(1); // whole seconds, an Int32Array so the `timeSec` handed to `view.render` is a Smi: a double argument boxes a 16 B heap number per frame whenever V8 does not inline the call
   let n = 0;
   const once = (): void => {
     n++;
-    clock[0] += 0.016;
-    cam[0] = 0.24 + 0.5 * Math.sin(clock[0] * 0.3);
+    clock[0] += 1;
+    cam[0] = 0.24 + 0.5 * Math.sin(n * 0.016 * 0.3);
     view.setCamera(cam, n % 360);
     poseAll(n);
     main.update(0.016);

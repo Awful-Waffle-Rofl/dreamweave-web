@@ -57,11 +57,24 @@ export interface GfxEffects {
   haze: boolean;
   /** Far shading: reduced-LOD terrain blocks are lit from the full-resolution slopes, so distant hills keep their shape (farshading/index.ts). */
   farShading: boolean;
+  /** Soft glow edges (Medium and up): particles and additive surfaces fade out where they sink into terrain or a wall, instead of stopping on a hard line (acgl2/softGlowHost.ts). */
+  softGlow: boolean;
+  /**
+   * Multiple Pass Alpha (Medium and up): tree needles and leaves, fences and grilles (the alpha-tested clip-map surfaces) blend by their texture alpha instead of cutting out at the test reference, drawn
+   * last with no depth write, as retail's `Render.MultiPassAlpha` option does (acgl2/multiPassAlphaHost.ts); canopies read fuller and softer. Classic keeps retail's default (off).
+   */
+  multiPassAlpha: boolean;
   /**
    * Horizon ring (Medium and up, owner): a low-poly, vertex-coloured terrain ring from the edge of the drawn landscape out
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
   horizon: boolean;
+  /** God rays (High): screen-space light shafts from the sun disc through trees and buildings, a post stage on frames with the sun on or near the screen (acgl2/godRaysHost.ts). */
+  godRays: boolean;
+  /** Sun glare (High): a soft additive glare around the visible sun disc, drawn as a depth-tested marker (acgl2/sunGlareHost.ts). */
+  sunGlare: boolean;
+  /** Vivid colour grade (High, W1): the grade runs with a brighter, warmer, more contrasty preset (Warm / Vivid / Golden hour; default Vivid) in place of today's constants. Needs `grade`. */
+  vividGrade: boolean;
   /**
    * Passive grass (PoC, owner approval pending): short blades on grassy terrain near the camera (acgl2 grass/, dreamweave/acgl2/grassHost.ts). Medium and High only: a Low or Classic frame never has it,
    * whatever this says. Not in any preset yet, so it is an override that defaults off.
@@ -71,7 +84,7 @@ export interface GfxEffects {
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, horizon: false, grass: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, multiPassAlpha: false, horizon: false, grass: false, sunGlare: false, godRays: false, vividGrade: false,
 });
 
 export interface GfxState {
