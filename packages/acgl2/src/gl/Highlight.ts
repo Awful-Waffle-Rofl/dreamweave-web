@@ -84,10 +84,28 @@ export class HighlightUbo {
     cache.note(3);
   }
 
-  /** Pack the request and upload it when the bytes differ from the last upload. Returns true when it uploaded. */
+  /** The request, COPIED at `set` (the host reuses its scratch array), re-resolved against the world's rows by every `refresh`. */
+  private readonly handles = new Int32Array(HIGHLIGHT_MAX_HANDLES);
+  private n = 0; private style = 0; private r = 0; private g = 0; private b = 0; private strength = 0; private pulseHz = 0;
+
+  /**
+   * Take a new request (copying the handles: the caller may overwrite its array at once) and resolve and upload it now. The host calls this only when its handle set or look changes;
+   * `refresh` keeps the ranges right in between. Returns true when it uploaded.
+   */
   set(dyn: HighlightRows, handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): boolean {
+    const count = n >= 0 ? Math.min(Math.floor(n), HIGHLIGHT_MAX_HANDLES, handles.length) : 0; // NaN fails `n >= 0`
+    for (let i = 0; i < count; i++) this.handles[i] = handles[i];
+    this.n = count; this.style = style; this.r = r; this.g = g; this.b = b; this.strength = strength; this.pulseHz = pulseHz;
+    return this.refresh(dyn);
+  }
+
+  /**
+   * Re-resolve the held handles to row ranges (at most four `rowsOf` calls; a handle whose object is gone drops out, one whose rows moved follows them) and upload when the packed bytes
+   * differ from the last upload. Called every frame by the draw paths: a steady hover and nothing hovered make no GL call. Allocates nothing. Returns true when it uploaded.
+   */
+  refresh(dyn: HighlightRows): boolean {
     const blk = this.block;
-    blk.pack(dyn, handles, n, style, r, g, b, strength, pulseHz);
+    blk.pack(dyn, this.handles, this.n, this.style, this.r, this.g, this.b, this.strength, this.pulseHz);
     const a = blk.ints, s = this.sent;
     let same = true;
     for (let i = 0; i < 16; i++) if (a[i] !== s[i]) { same = false; break; }

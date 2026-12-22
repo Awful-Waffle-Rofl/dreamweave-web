@@ -778,9 +778,11 @@ export class Acgl2 {
   };
 
   /**
-   * The hover highlight (prototype): tint the objects named by `handles[0..n)` (at most 4; the rest are ignored; a dead handle is skipped). Call it EVERY frame: it
-   * resolves the handles to part-row ranges (`DynamicParts.rowsOf`), packs the `Highlight` block (gl/Highlight.ts) and uploads it only when the packed bytes changed, so a steady
-   * hover, and nothing hovered after the first frame (n = 0, style 0 or no live handle: the all-zero block the buffer starts with), cost no GL call. It allocates nothing.
+   * The hover highlight (prototype): tint the objects named by `handles[0..n)` (at most 4; the rest are ignored; a dead handle is skipped). Call it when the handle set or the look
+   * CHANGES (calling it every frame is fine too). The handles are COPIED, so the caller may reuse its array. The core keeps the request and re-resolves the handles to part-row ranges
+   * (`DynamicParts.rowsOf`) itself on every world draw, so an object that moves in the band, is freed, or whose handle is reused is followed without another call. The `Highlight` block
+   * (gl/Highlight.ts) is uploaded only when the packed bytes changed, so a steady hover, and nothing hovered (n = 0, style 0 or no live handle: the all-zero block the buffer starts with), cost no GL
+   * call. Neither the call nor the per-frame re-resolve allocates.
    *   style     0 off; any other value (NaN excepted) is the tint, added to the lit term before retail's clamp. (The owner dropped glow and rim; the lane is kept so the host needs no change.)
    *   r, g, b   the colour (0..1, not clamped); `strength` its weight (above 0, else off); `pulseHz` 0 for steady, else the rate of a 0.65 +/- 0.35 sine on the frame clock.
    * Only the `mesh` and `cell` programs read it (objects, held items, env cells); land, particles, shadows, markers and the viewport scenes' own passes are untouched. Switching the
@@ -792,6 +794,12 @@ export class Acgl2 {
     const ubo = this.highlight;
     if (!ubo || !dyn) return;
     ubo.set(dyn, handles, n, style, r, g, b, strength, pulseHz);
+  }
+
+  /** The frame's re-resolve of the held highlight (see `setHighlight`). */
+  private refreshHighlight(): void {
+    const dyn = this.world?.dyn;
+    if (dyn) this.highlight?.refresh(dyn);
   }
 
   /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
@@ -1176,6 +1184,7 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const tex = this.textures;
     if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
     try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
@@ -2323,6 +2332,7 @@ export class Acgl2 {
     if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
     this.shadowPass?.enterWorld();

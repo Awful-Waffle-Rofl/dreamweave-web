@@ -10,7 +10,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import * as units from '../packages/acgl2/src/gl/Units.js';
-import { HIGHLIGHT_BYTES, HIGHLIGHT_MAX_HANDLES, HIGHLIGHT_WORD, HighlightBlock, type HighlightRows } from '../packages/acgl2/src/gl/Highlight.js';
+import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
+import { createFakeGl } from './_harness/acgl2FakeGl.ts';
+import { HIGHLIGHT_BYTES, HIGHLIGHT_MAX_HANDLES, HIGHLIGHT_WORD, HighlightBlock, HighlightUbo, type HighlightRows } from '../packages/acgl2/src/gl/Highlight.js';
 import { GLSL_HIGHLIGHT_BLOCK } from '../packages/acgl2/src/shaders/common.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { programSources } from '../packages/acgl2/src/shaders/index.js';
@@ -106,6 +108,8 @@ function world(partsOf: number[]): World {
   });
   return { r, handles, first, count };
 }
+/** One world draw with an empty list: the path that re-resolves the held highlight (`Acgl2.drawList`). */
+const drawFrame = (r: Rig): void => { r.a.drawList(new Int32Array(0), 0, r.a.standardPipelines()!); };
 const subDataCalls = (r: Rig): Array<{ offset: number; ints: Int32Array }> =>
   r.fake.log.filter((c) => c.name === 'bufferSubData' && c.args[0] === r.fake.gl.COPY_WRITE_BUFFER && c.args[2] instanceof Int32Array && (c.args[2] as Int32Array).length === 16)
     .map((c) => ({ offset: c.args[1] as number, ints: c.args[2] as Int32Array }));
@@ -186,6 +190,68 @@ describe('Acgl2.setHighlight on a real world: rows through DynamicParts.rowsOf, 
     const changing = allocPerFrame(() => a.setHighlight(hs, 2, 1, 1, 0.9, 0.1, 0.5, 1 + (++k & 1)), { frames: 1000 });
     expect(a.highlight!.uploads - before, 'the changing look really uploaded every call').toBeGreaterThan(1000);
     expect(changing.bytesPerFrame, `changing ${describeAlloc(changing)}`).toBeLessThan(5);
+  });
+  it('the handles are COPIED: overwriting the caller\'s array after the call changes nothing, at the next frame or ever', () => {
+    const w = world([3, 2]);
+    const hs = Int32Array.of(w.handles[0], w.handles[1]);
+    w.r.a.setHighlight(hs, 2, 1, 1, 1, 0, 1, 0);
+    const before = subDataCalls(w.r).at(-1)!.ints.slice();
+    expect([...before.subarray(0, 4)]).toEqual([0, 3, 3, 5]);
+    hs.fill(-1); // the host reuses its scratch array
+    drawFrame(w.r);
+    drawFrame(w.r);
+    expect(w.r.a.highlight!.uploads, 'no upload: the ranges are the same').toBe(1);
+    expect([...subDataCalls(w.r).at(-1)!.ints]).toEqual([...before]);
+    // positive control: a request that names the overwritten handles does change it
+    w.r.a.setHighlight(hs, 2, 1, 1, 1, 0, 1, 0);
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 4)]).toEqual([0, 0, 0, 0]);
+  });
+  it('the ranges are re-resolved every frame with no new setHighlight call: a freed handle drops its range, a reused slot is another handle, the others stay', () => {
+    const w = world([3, 2, 4]);
+    const hs = Int32Array.of(w.handles[0], w.handles[1], w.handles[2]);
+    w.r.a.setHighlight(hs, 3, 1, 1, 1, 0, 1, 0);
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 8)]).toEqual([0, 3, 3, 5, 5, 9, 0, 0]);
+    drawFrame(w.r);
+    expect(w.r.a.highlight!.uploads, 'a steady frame uploads nothing').toBe(1);
+    expect(w.r.w.dyn!.removeObject(w.handles[1])).toBe(true);
+    drawFrame(w.r); // no setHighlight call
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 8)], 'the freed object\'s range is gone, the next one moved up').toEqual([0, 3, 5, 9, 0, 0, 0, 0]);
+    expect(w.r.a.highlight!.uploads).toBe(2);
+    // the slot is reused by a NEW object: the old handle must not name it (generation), so nothing is highlighted on its rows
+    const c = addChain(w.r, [addMesh(w.r, [PIPE_MESH_OPAQUE])]);
+    const again = w.r.w.dyn!.addObject(makeRec(300, [c, c]));
+    expect(again).not.toBe(w.handles[1]);
+    drawFrame(w.r);
+    expect([...subDataCalls(w.r).at(-1)!.ints.subarray(0, 8)]).toEqual([0, 3, 5, 9, 0, 0, 0, 0]);
+    expect(w.r.a.highlight!.uploads, 'the reused slot added no range').toBe(2);
+    // all freed: the block returns to zero once
+    expect(w.r.w.dyn!.removeObject(w.handles[0])).toBe(true); expect(w.r.w.dyn!.removeObject(w.handles[2])).toBe(true);
+    drawFrame(w.r);
+    expect([...subDataCalls(w.r).at(-1)!.ints]).toEqual(new Array(16).fill(0));
+    expect(w.r.a.highlight!.uploads).toBe(3);
+  });
+  it('an object whose rows MOVE is followed with no new call (the ubo against a mutable row table); the re-resolve allocates nothing', () => {
+    const fake = createFakeGl();
+    const cache = new GlStateCache(fake.gl);
+    const ubo = new HighlightUbo(fake.gl, cache);
+    const rows: Record<number, [number, number]> = { 5: [10, 3], 6: [20, 2] };
+    const dyn = table(rows);
+    expect(ubo.set(dyn, Int32Array.of(5, 6), 2, 1, 1, 1, 0, 1, 0)).toBe(true);
+    const sent = (): number[] => [...fake.log.filter((c) => c.name === 'bufferSubData' && c.args[2] instanceof Int32Array).at(-1)!.args[2] as Int32Array].slice(0, 8);
+    expect(sent()).toEqual([10, 13, 20, 22, 0, 0, 0, 0]);
+    expect(ubo.refresh(dyn)).toBe(false);
+    rows[5] = [40, 3]; // a refile / compaction: the same handle, other rows
+    expect(ubo.refresh(dyn)).toBe(true);
+    expect(sent()).toEqual([40, 43, 20, 22, 0, 0, 0, 0]);
+    delete rows[6]; // freed
+    expect(ubo.refresh(dyn)).toBe(true);
+    expect(sent()).toEqual([40, 43, 0, 0, 0, 0, 0, 0]);
+    expect(ubo.refresh(dyn)).toBe(false);
+    fake.setQuiet(true);
+    const control = positiveControl({ frames: 1000 });
+    expect(control.bytesPerFrame, describeAlloc(control)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    const steady = allocPerFrame(() => { ubo.refresh(dyn); }, { frames: 1000 });
+    expect(steady.bytesPerFrame, `refresh ${describeAlloc(steady)}`).toBeLessThan(5);
   });
   it('the block is bound to its binding point when the core is built, before any frame: a viewport pass that draws first must find a buffer (the real-GL smoke caught INVALID_OPERATION without it)', () => {
     const r = rig();
