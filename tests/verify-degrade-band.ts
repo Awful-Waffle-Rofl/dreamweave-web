@@ -162,7 +162,14 @@ const bandedOf = (_c: unknown, distance: number, invScale: number, prev: number)
 /** The interior rule's answer for a camera at AC `cam` and (optionally) the character at AC `chr`. */
 function shown(rec: BuildingInteriorLod, d: ReturnType<typeof doorway>, cam: { x: number; y: number; z: number }, chr: { x: number; y: number; z: number } | null): boolean {
   const view: SurfaceView = { viewpoints: [cam], frustum: openFrustum(), interiorLevel: levelOf(rec.chain), interiorLevelBanded: bandedOf };
-  if (chr) view.distanceOrigin = chr;
+  if (chr) {
+    view.distanceOrigin = chr;
+    // The exterior shell (acgl2 World.bandedLevel) moves its own history every frame it is in view; the doorway takes it as the band's previous level (SurfaceView.shellLevel).
+    const shell = d.gate as BuildingGate & { shellLevel?: number };
+    shell.shellLevel = bandedOf(null, Math.hypot(rec.cx - chr.x, rec.cy - chr.y, rec.cz - chr.z) * rec.invScale, rec.invScale, shell.shellLevel ?? NaN);
+    view.shellLevel = () => shell.shellLevel ?? 255;
+    d.gate.queryKey = 0x40000;
+  }
   applySurfaceCellVisibility(d.block, -1, new Set(), view);
   return d.mesh.visible;
 }

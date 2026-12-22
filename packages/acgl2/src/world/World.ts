@@ -334,6 +334,8 @@ export class World implements GrassTerrainSource {
   private partSpheres = new Map<number, Float64Array>();
   /** Per part: the doorway key base (`buildingGateKey(block, building, 0)`) of a building part whose punch carries portal indices; the polygon's key is the base plus its portal index. */
   private partGate = new Map<number, number>();
+  /** The reverse of `partGate`: a doorway key base to the FIRST part filed under it (a building's part 0, the shell the host's far-interior rule must agree with). */
+  private gateShell = new Map<number, number>();
   /** The key base the loader sets around a building's `addObject` (-1 none): every part added with a punch carrying portal indices takes it. */
   gateBase = -1;
   /**
@@ -809,12 +811,14 @@ export class World implements GrassTerrainSource {
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
     this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0; this.objRow[i] = i;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
-    if (this.partGate.size > 0) this.partGate.delete(i);
+    if (this.partGate.size > 0) { const old = this.partGate.get(i); if (old !== undefined && this.gateShell.get(old) === i) this.gateShell.delete(old); this.partGate.delete(i); }
     if (this.partSpheres.size > 0) this.partSpheres.delete(i);
     if (punch >= 0 && this.punchSides[punch]) {
       this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
       if (this.gateBase !== -1 && this.punchPortals[punch]) {
         this.partGate.set(i, this.gateBase);
+        const cur = this.gateShell.get(this.gateBase); // a freed part keeps its entries: the first LIVE part of the key is the shell
+        if (cur === undefined || this.alive[cur] === 0 || this.partGate.get(cur) !== this.gateBase) this.gateShell.set(this.gateBase, i);
         const sp = this.punchSpheres[punch];
         if (sp) { const o = new Float64Array(sp.length); const sc = Math.max(sx, sy, sz); for (let q = 0; q + 3 < sp.length; q += 4) { const x = sp[q], y = sp[q + 1], z = sp[q + 2]; o[q] = m[0] * x + m[4] * y + m[8] * z + m[12]; o[q + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]; o[q + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]; o[q + 3] = sp[q + 3] * sc; } this.partSpheres.set(i, o); }
       }
@@ -1560,17 +1564,17 @@ export class World implements GrassTerrainSource {
     if (deg && (this.flags[i] & PART_NO_DEGRADE) === 0) { // PART_NO_DEGRADE: the local player's own parts stay at level 0 (CPhysicsPart::UpdateViewerDistance @ 0050e030)
       if (this.viewOff !== 0) level = this.bandedLevel(i, deg); // measured from the character, with the band (`bandedLevel`); the walk below is today's rule for a frame without an anchor
       else {
-      const raw = fv[FV_RAW];
-      const n = deg.length, bias = fv[FV_DEG_MUL];
-      const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
-      const d = shifted >= 0 ? shifted : 0;
-      level = n === 0 ? 0 : n - 1;
-      if (bias >= 0) {
-        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
-      } else {
-        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
-      }
-      this.bandLvl[i] = level; // the band's history stays current while there is no anchor, so an anchor that appears (login, Map View closing) continues from the level the part has
+        const raw = fv[FV_RAW];
+        const n = deg.length, bias = fv[FV_DEG_MUL];
+        const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
+        const d = shifted >= 0 ? shifted : 0;
+        level = n === 0 ? 0 : n - 1;
+        if (bias >= 0) {
+          for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
+        } else {
+          for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
+        }
+        this.bandLvl[i] = level; // the band's history stays current while there is no anchor, so an anchor that appears (login, Map View closing) continues from the level the part has
       }
     }
     const mi = chain.levelMesh[level];
@@ -2176,6 +2180,9 @@ export class World implements GrassTerrainSource {
 
   /** The level the degrade band last settled on for part `i` (255: none yet): tests and diagnostics. */
   bandLevelOf(i: number): number { return this.bandLvl[i]; }
+
+  /** The band level of the shell part filed under doorway key base `base` (the building's part 0): 255 when no part is filed under it or the band has no history for it yet. */
+  shellLevelOf(base: number): number { const i = this.gateShell.get(base); return i === undefined || this.alive[i] === 0 || this.partGate.get(i) !== base ? 255 : this.bandLvl[i]; }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }

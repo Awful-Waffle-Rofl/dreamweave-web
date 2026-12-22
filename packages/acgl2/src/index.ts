@@ -2501,6 +2501,9 @@ export class Acgl2 {
   /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
   doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
 
+  /** The degrade level the building shell filed under doorway key base `base` (the key of its portal 0) last settled on, 255 when it has none: the host's far-interior rule takes its level from it (`World.shellLevelOf`). */
+  shellLevelOf(base: number): number { return this.world ? this.world.shellLevelOf(base) : 255; }
+
   /**
    * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
    * The state the probe leaves (colour mask, depth mask and func) is put back to the opaque list's defaults.

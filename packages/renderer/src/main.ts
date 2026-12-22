@@ -3092,6 +3092,7 @@ async function main() {
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
   const farInteriorLevelBanded: NonNullable<SurfaceView['interiorLevelBanded']> = (chain, distance, invScale, prevLevel) => degradeLod.levelForBanded(chain, distance, invScale, prevLevel);
+  const farInteriorShellLevel: NonNullable<SurfaceView['shellLevel']> = (base) => acgl2Handle?.doorwayQuery?.shellLevel(base) ?? 255;
   // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
   // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
   let closedDoorDebug: boolean | null = null;
@@ -3179,6 +3180,7 @@ async function main() {
     const farInteriorWanted = farInteriorDebug ?? farInteriorOn();
     surfaceView.interiorLevel = farInteriorWanted ? farInteriorLevel : undefined;
     surfaceView.interiorLevelBanded = farInteriorWanted ? farInteriorLevelBanded : undefined;
+    surfaceView.shellLevel = farInteriorWanted ? farInteriorShellLevel : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;

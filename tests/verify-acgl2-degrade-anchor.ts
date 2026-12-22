@@ -18,6 +18,10 @@ import { describe, expect, it } from 'vitest';
 import type { FrameInput } from '../packages/acgl2/src/index.js';
 import { PIPE_MESH_ALPHA, PIPE_MESH_OPAQUE } from '../packages/acgl2/src/index.js';
 import { PART_BUILDING } from '../packages/acgl2/src/world/PartFlags.js';
+import { CELL_SIZE } from '../packages/acgl2/src/world/World.js';
+import { MAX_CELL_2D_DEGRADE_DISTANCE, selectDegradeLevel, selectDegradeLevelBanded } from '../packages/world-geom/src/degrade.js';
+import { buildingGateKey } from '../packages/world-geom/src/gateQuery.js';
+import { applySurfaceCellVisibility, type BuildingGate, type BuildingInteriorLod, type SurfaceCellBlock, type SurfaceView } from '../packages/world-geom/src/buildingGates.js';
 import { addChain, addMesh, blockId, frame, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
 const lod = (g: number, mode: number, min: number, ideal: number, max: number): never => ({ gfxObjId: g, degradeMode: mode, minDist: min, idealDist: ideal, maxDist: max }) as never;
@@ -300,5 +304,130 @@ describe('no anchor: today\'s rule (before login, Map View, logout)', () => {
     expect(seeIt([60, 2, 96], [93, 0, 96])).toBe(0); // the character 7 m away: level 1 today, held at 0 by the band
     expect(seeIt([60, 2, 96], null)).toBe(2); // Map View again: the camera 40 m away, today's rule at once (no band)
     expect(seeIt([60, 2, 96], [93, 0, 96])).toBe(1); // the anchor is back: the character is 7 m away, finer exactly where today is: level 1 (7 < 12)
+  });
+});
+
+describe('the 50 m measure switch (land-cell centre in 2-D beyond MAX_CELL_2D_DEGRADE_DISTANCE, else 3-D to the sort centre) with the band', () => {
+  it('an off-centre part walked in and out across the switch: the level is never coarser than the plain pick at the character, never finer than the band allows, and equals the banded rule on the hand-measured distance', () => {
+    const r = rig({ dynamicParts: 4 });
+    const slot = r.w.addBlock(blockId(0, 0));
+    const mesh = addMesh(r, [PIPE_MESH_OPAQUE], { radius: 0.5 });
+    // thresholds 50 and 100 m: the first sits ON the 50 m switch (h = 5 and 10)
+    const deg = [lod(1, 1, 0, 50, 50), lod(2, 1, 50, 100, 100), lod(3, 1, 100, 1e9, 1e9)];
+    const chain = addChain(r, [mesh, mesh, -1], deg);
+    const THR = [50, 100], H = [5, 10];
+    // a part 9 m off the middle of its land cell (the cell centre is at 12 + 24 k): the 2-D cell-centre distance and the 3-D distance to the part differ by up to 9 m
+    const px = 3 * CELL_SIZE + CELL_SIZE / 2 + 9, pz = 3 * CELL_SIZE + CELL_SIZE / 2 + 7;
+    const part = r.w.addPart(slot, chain, matrix(px, 0, pz), px, 0, pz, 0);
+    expect(part).toBeGreaterThanOrEqual(0);
+    const lcx = (Math.floor(px / CELL_SIZE) + 0.5) * CELL_SIZE, lcz = (Math.floor(pz / CELL_SIZE) + 0.5) * CELL_SIZE;
+    const measure = (cx: number): { d: number; twoD: boolean } => {
+      const cell = Math.hypot(lcx - cx, lcz - pz);
+      return cell > MAX_CELL_2D_DEGRADE_DISTANCE ? { d: cell, twoD: true } : { d: Math.hypot(px - cx, 0 - 0, pz - pz), twoD: false };
+    };
+    const xs: number[] = [];
+    for (let x = px - 110; x <= px - 5; x += 0.5) xs.push(x); // walking in along the row of the part
+    for (let x = px - 5; x >= px - 110; x -= 0.5) xs.push(x); // and back out
+    let prev = NaN, switches = 0, lastTwoD: boolean | null = null, biggestJump = 0, lastD = NaN;
+    const levels = new Set<number>();
+    for (const cx of xs) {
+      const f = lookFrame([cx - 3, 3, pz], [cx + 20, 1.5, pz], [cx, 0, pz]);
+      r.w.cull(f);
+      const got = r.w.bandLevelOf(part);
+      const { d, twoD } = measure(cx);
+      const plain = r.w.pickLevel(part, cx, 0, pz, 0, 625, 0);
+      expect(plain, `x ${cx}: the harness measure is the world's`).toBe(selectDegradeLevel(deg, d, 0, 0));
+      const lowest = d < THR[0] + H[0] ? 0 : d < THR[1] + H[1] ? 1 : 2;
+      expect(got, `x ${cx} d ${d.toFixed(2)}: not coarser than the plain pick`).toBeLessThanOrEqual(plain);
+      expect(got, `x ${cx} d ${d.toFixed(2)}: within the band`).toBeGreaterThanOrEqual(lowest);
+      expect(got, `x ${cx}: the banded rule on the measured distance`).toBe(selectDegradeLevelBanded(deg, d, 0, 0, 1, prev));
+      if (lastTwoD !== null && lastTwoD !== twoD) { switches++; biggestJump = Math.max(biggestJump, Math.abs(d - lastD)); }
+      lastTwoD = twoD; lastD = d; prev = got; levels.add(got);
+    }
+    expect(switches, 'the walk crosses the 3-D / 2-D switch (in and out of it)').toBeGreaterThanOrEqual(2);
+    expect(biggestJump, 'the two measures disagree at the switch by more than a plain step (positive control: the case the band has to absorb)').toBeGreaterThan(2);
+    expect(levels, 'every level is visited').toEqual(new Set([0, 1, 2]));
+  });
+});
+
+describe('the far-building interior takes the shell\'s level (P6 review: one history, not two)', () => {
+  // a building shell: part 0 under doorway key base BASE with a one-polygon punch; the doorway rule reads the shell through the same key (SurfaceView.shellLevel)
+  const BASE = buildingGateKey(0x00ce, 3, 0);
+  const SIDES = [0, 6, 1, 0, 0, 0, 1, 6, 6, 1, 0, 0, 0, 0];
+  const PORTALS = [0, 1];
+  const SPHERES = [0, 0, 0, 0.5, 0, 0, 0, 0.5];
+  const DEG = [lod(1, 1, 0, 6, 6), lod(2, 1, 6, 12, 12), lod(3, 1, 12, 1e9, 1e9)];
+
+  function scene(): { w: World6; part: number; lodRec: BuildingInteriorLod; mesh: { visible: boolean }; block: Map<number, SurfaceCellBlock<{ visible: boolean }>>; gate: BuildingGate } {
+    const w = world();
+    const pun = w.r.w.addPunchMesh(100, 12, SIDES, PORTALS, SPHERES);
+    w.r.w.gateBase = BASE;
+    const part = w.r.w.addPart(w.slot, w.chains.near, matrix(CH.x, 0, CH.z), CH.x, 0, CH.z, PART_BUILDING, pun);
+    w.r.w.gateBase = -1;
+    expect(part).toBeGreaterThanOrEqual(0);
+    // the interior record: the same chain (levels 6 / 12 m), only level 0 keeps its doorway portal nodes; the sort centre is the part's (AC x, y = three z)
+    const chain = { infoId: 1, degrades: DEG, levelIds: [1, 2, 3], sortCenter: { x: 0, y: 0, z: 0 } };
+    const lodRec: BuildingInteriorLod = { cx: CH.x, cy: CH.z, cz: 0, invScale: 1, levelHasPortals: [true, false, false], chain: chain as never };
+    const mesh = { visible: false };
+    const gate: BuildingGate = { cells: [1], queryKey: BASE, polys: [{ plane: { nx: 0, ny: 1, nz: 0, d: -CH.z }, requirePositive: true, center: { x: CH.x, y: CH.z, z: 0 }, radius: 2 }], interiorLod: lodRec };
+    return { w, part, lodRec, mesh, gate, block: new Map([[1, { meshes: new Map([[1, mesh]]), stabSet: new Set([1]), gates: [gate] }]]) };
+  }
+  /** The gate pass for a character at AC (x, y) and a camera at AC (x, y) (front: y above the doorway plane at CH.z, back: below). */
+  function gatePass(s: ReturnType<typeof scene>, chr: { x: number; y: number }, cam: { x: number; y: number }): boolean {
+    const open = Array.from({ length: 6 }, () => ({ nx: 0, ny: 0, nz: 0, d: 1 }));
+    const view: SurfaceView = {
+      viewpoints: [{ x: cam.x, y: cam.y, z: 1 }], frustum: open, distanceOrigin: { x: chr.x, y: chr.y, z: 0 },
+      interiorLevel: (_c, d) => selectDegradeLevel(DEG, d, 0, 0),
+      interiorLevelBanded: (_c, d, inv, prev) => selectDegradeLevelBanded(DEG, d, 0, 0, inv, prev),
+      shellLevel: (k) => s.w.r.w.shellLevelOf(k),
+    };
+    applySurfaceCellVisibility(s.block, -1, new Set(), view);
+    return s.mesh.visible;
+  }
+  const cullAt = (s: ReturnType<typeof scene>, dz: number): void => { s.w.r.w.cull(lookFrame([CH.x, 3, CH.z + dz + 3], [CH.x, 1.5, CH.z], [CH.x, 0, CH.z + dz])); };
+
+  it('the character walks into (t, t+h) with the shell held at level 0, the gate stays closed for several frames, then opens: the doorway has the shell\'s level (drawn), not a fresh pick', () => {
+    const s = scene();
+    cullAt(s, 5); // inside level 0's range: the shell is level 0
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
+    cullAt(s, 7); // inside the band (6, 8): the shell is HELD at level 0, a fresh pick says level 1
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
+    expect(selectDegradeLevel(DEG, 7, 0, 0)).toBe(1);
+    // the camera behind the doorway plane for 4 frames: the gate is shut, the doorway's rule is never asked; the shell keeps updating
+    for (let k = 0; k < 4; k++) { cullAt(s, 7); expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z - 3 }), `closed frame ${k}`).toBe(false); }
+    // the camera comes round to the enterable side: the doorway's level is the shell's (0): its portal polygons draw
+    cullAt(s, 7);
+    expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z + 4 })).toBe(true);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
+    // and the character leaves the band: both go to level 1 together
+    cullAt(s, 8);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(1);
+    expect(gatePass(s, { x: CH.x, y: CH.z + 8 }, { x: CH.x, y: CH.z + 5 })).toBe(false);
+  });
+
+  it('the shell has no history yet (never drawn): the doorway takes the plain level', () => {
+    const s = scene();
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(255);
+    expect(gatePass(s, { x: CH.x, y: CH.z + 7 }, { x: CH.x, y: CH.z + 4 })).toBe(false); // plain at 7 m: level 1, no portals
+    expect(gatePass(s, { x: CH.x, y: CH.z + 5 }, { x: CH.x, y: CH.z + 4 })).toBe(true); // plain at 5 m: level 0
+    expect(s.w.r.w.shellLevelOf(0x12345678)).toBe(255); // a key nothing is filed under
+  });
+
+  it('the shell of a freed block is not a shell: the key is forgotten, and a part filed again under it is the shell', () => {
+    const s = scene();
+    cullAt(s, 5);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(0);
+    s.w.r.w.removeBlock(blockId(0, 0));
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(255);
+    const slot2 = s.w.r.w.addBlock(blockId(0, 0)); // the block streams back in: its building is filed under the same key again
+    const pun = s.w.r.w.addPunchMesh(100, 12, SIDES, PORTALS, SPHERES);
+    s.w.r.w.gateBase = BASE;
+    const again = s.w.r.w.addPart(slot2, s.w.chains.near, matrix(CH.x, 0, CH.z), CH.x, 0, CH.z, PART_BUILDING, pun);
+    s.w.r.w.gateBase = -1;
+    expect(again).toBeGreaterThanOrEqual(0);
+    expect(s.w.r.w.shellLevelOf(BASE), 'no history yet for the new part').toBe(255);
+    cullAt(s, 5);
+    expect(s.w.r.w.shellLevelOf(BASE)).toBe(s.w.r.w.bandLevelOf(again));
+    expect(s.w.r.w.bandLevelOf(again)).toBe(0);
   });
 });
