@@ -143,8 +143,8 @@ ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: a
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, litHl, emissive, fragFog(v_fog, v_fogRel), additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
-  else rgb = retailColor(texel.rgb, litHl, emissive, fragFog(v_fog, v_fogRel), additive);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetailCeil(texel.rgb, litHl, emissive, fragFog(v_fog, v_fogRel), additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass, hlCeil(1.0, float(v_hl), u_fogParams.w));
+  else rgb = retailColorCeil(texel.rgb, litHl, emissive, fragFog(v_fog, v_fogRel), additive, hlCeil(1.0, float(v_hl), u_fogParams.w));
   o_color = vec4(rgb, alpha);
 }
 `;
