@@ -9,6 +9,7 @@ export const RYNTH_COPY = {
   closed: 'Rynth disconnected.',
   late: 'Rynth connected too late to see your login. Log out to character select, then connect again.',
   unexpected: 'Rynth did not answer as expected. Check that it is up to date.',
+  printCut: 'Rynth printed more than is shown here. Some lines were left out.',
   thread: 'Rynth is off inside Threads.',
   zoneSlow: 'Rynth is waiting for the server to say whether you are in a Thread.',
   autoPlayStopped: 'Auto Fight and Patrol stopped: Rynth is connected.',

@@ -19367,6 +19367,8 @@ async function main() {
         // ItemUseable: a door with the No bit opens only by its lever or switch (agent: notByHand).
         ...(o.usable ? { useability: o.usable >>> 0 } : {}),
         ...(o.collisionHeight ? { height: o.collisionHeight } : {}),
+        ...(o.collisionRadius ? { radius: o.collisionRadius } : {}),
+        useRadius: o.useRadius,
         // BUG.ghost-objects — its cell is released (world/ObjectMaint.ts): only where it was last seen.
         ...(o.lostCell ? { lost: true } : {}),
         // When the server last placed it (the agent's now() is performance.now() too).

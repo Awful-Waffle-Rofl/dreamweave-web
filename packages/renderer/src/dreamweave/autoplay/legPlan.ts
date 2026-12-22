@@ -29,7 +29,8 @@ export function cellGraphLegDeps(g: CellGraph): LegDeps {
       }
       return bestDz <= 1.5 ? best : null;
     },
-    // The walk's own search (host.route, with noDrops): body-sized openings first, then any opening, counter spots.
+    // The walker's search (host.route, with noDrops) without its use-range limit, so a hint still draws the way to a counter or
+    // window spot: body-sized openings first, then a spot outside a low opening, then any opening.
     route: (fc, from, tc, to) => findRouteViaOutside(g, fc, from, tc, to, { maxDrop: 0 }),
   };
 }

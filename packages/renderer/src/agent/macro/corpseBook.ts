@@ -117,8 +117,9 @@ export function corpseBookSettings(st: Record<string, string | number | boolean 
 }
 
 /**
- * How many times a corpse whose items never got their names (AgentApi.loot answers `unnamed`) is looted before it is set aside for the blacklist time.
- * Its own small count, not BlacklistCorpseOpenAttemptCount (30 by default): each try waits out the name cap (3 s), so 30 would cost minutes.
+ * How many times a corpse whose items never got their names (AgentApi.loot answers `unnamed`), or that the walk did not reach (`unreached`), is tried
+ * before it is set aside for the blacklist time. Its own small count, not BlacklistCorpseOpenAttemptCount (30 by default): each try waits out the name
+ * cap (3 s) or a whole walk, so 30 would cost minutes.
  */
 export const CORPSE_UNNAMED_ATTEMPTS = 3;
 
@@ -233,7 +234,7 @@ export class CorpseBook {
     e.blacklistedAt = now;
     return true;
   }
-  /** A loot that left items on the corpse for want of a name. True when that was the last try and it is now skipped for the blacklist time. */
+  /** A loot that left items on the corpse for want of a name, or a corpse not reached. True when that was the last try and it is now skipped for the blacklist time. */
   unnamedFailed(g: number, now: number): boolean {
     const e = this.entry(g, now);
     e.unnamedTries = (e.unnamedTries ?? 0) + 1;
