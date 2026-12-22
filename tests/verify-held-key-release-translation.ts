@@ -138,3 +138,19 @@ describe('Cmd coming up releases keys whose keyups macOS swallowed', () => {
     expect(cc.autoRun).toBe(true);
   });
 });
+
+/** An outside driver of the keys asks before it releases one: does the player still hold it? */
+describe('isCodeHeldElsewhere reports the physical keys holding a code', () => {
+  it('true while any physical key holds the code, false after the last key-up', () => {
+    const { cc, el } = bound();
+    cc.simulateKeyDown('KeyW'); // the driver's own press is no physical key
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+    el.dispatchEvent(key('keydown', 'KeyW'));
+    el.dispatchEvent(key('keydown', 'ArrowUp'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(key('keyup', 'KeyW'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(key('keyup', 'ArrowUp'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+  });
+});

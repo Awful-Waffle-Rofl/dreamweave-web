@@ -19282,10 +19282,10 @@ async function main() {
     // window.__acAgent) and only under autoPlayAllowed(). Lazy: the auto-play toggle calls it on first use, so a player
     // who never turns auto-play on pays nothing per frame. The plugin surfaces below stay unbuilt (pluginSurfacesAllowed).
     const startAutoPlayRuntime = guardStartAutoPlay(() => startAgentImplCore(false));
-    function startAgentImplCore(exposeApi: boolean): void {
-      if (exposeApi) agentApiExposed = true;
-      if (agentStarted) return;
-      agentStarted = true;
+    // DreamWeave fork: the AgentHost, apart from the AgentApi, routine engine and plugin surfaces that
+    // startAgentImplCore builds on it, for a driver that must not start those. Call ensureAgentHost(), not this:
+    // building twice would wrap gameUI.showExaminationWindow twice. The body keeps the indentation it had there.
+    function buildAgentHost() {
       const examined = new Map<number, string>();
       const EXAMINED_CAP = 500;
       // A landblock's cell graph for the agent's routes and map coordinates. One read while a streamed file was still in
@@ -20021,6 +20021,18 @@ async function main() {
           try { localStorage.setItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`, JSON.stringify(j)); return true; } catch { return false; }
         },
       };
+      return { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord };
+    }
+    let agentHostParts: ReturnType<typeof buildAgentHost> | null = null;
+    /** This page's one agent host, built by whichever caller asks first. */
+    function ensureAgentHost(): ReturnType<typeof buildAgentHost> {
+      return (agentHostParts ??= buildAgentHost());
+    }
+    function startAgentImplCore(exposeApi: boolean): void {
+      if (exposeApi) agentApiExposed = true;
+      if (agentStarted) return;
+      agentStarted = true;
+      const { agentHost, agentCellGraph, agentCellGraphReady, agentItemRecord } = ensureAgentHost();
       const agentApi = new AgentApi(agentHost);
       // What VTank's [Default] profile and auto-play's loadout read (agent/macro/defaultLoadout.ts): what you carry, examined, and your skills.
       const loadoutGame: LoadoutGame = {
