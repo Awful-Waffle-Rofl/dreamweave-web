@@ -101,6 +101,11 @@ export interface AgentPort {
    * normal-play behaviour.
    */
   dataOpenerDoors?(guids: number[] | null): Promise<number | null | void>;
+  /**
+   * Switch the page's bigger standing-search slice on or off (AgentApi.setPlaytestSearchSlice, 0.7 of a frame up to 50 ms instead of the normal-play 0.4 and 25 ms). A strict run
+   * sends `true` where it tells the page its door data and `false` when the attempt ends, so the bigger slice never outlives its run on a kept page or reaches a player.
+   */
+  playtestSearchSlice?(on: boolean): Promise<boolean | null | void>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**

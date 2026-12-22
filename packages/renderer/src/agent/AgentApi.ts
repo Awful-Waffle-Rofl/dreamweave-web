@@ -4784,6 +4784,22 @@ export class AgentApi {
     this.dataOpenerDoors = guids ? new Set(guids.map((g) => g >>> 0)) : null;
     return this.dataOpenerDoors?.size ?? 0;
   }
+  /**
+   * A strict playtest's bigger standing-search slice (PLAYTEST_SEARCH_FRAME_SHARE and PLAYTEST_SEARCH_FRAME_MAX_MS instead of SEARCH_FRAME_SHARE and
+   * SEARCH_FRAME_MAX_MS): off outside a playtest, which announces it at the start of a guide and clears it when the attempt ends.
+   */
+  private playtestSearchSlice = false;
+  /** The playtest switches the bigger slice on (true) or back to the normal-play one (false, or nothing). Returns whether it is on. */
+  setPlaytestSearchSlice(on: boolean | null | undefined): boolean {
+    this.playtestSearchSlice = on === true;
+    return this.playtestSearchSlice;
+  }
+  /** The slice (ms) a standing search may use in a frame of `frameMs`: the normal-play share, or the playtest's when it is switched on. */
+  searchSliceMs(frameMs: number): number {
+    const share = this.playtestSearchSlice ? AgentApi.PLAYTEST_SEARCH_FRAME_SHARE : AgentApi.SEARCH_FRAME_SHARE;
+    const max = this.playtestSearchSlice ? AgentApi.PLAYTEST_SEARCH_FRAME_MAX_MS : AgentApi.SEARCH_FRAME_MAX_MS;
+    return Math.min(max, Math.max(AgentApi.SEARCH_FRAME_MIN_MS, frameMs * share));
+  }
   /** How often (ms) the tick looks for a door found locked that stands open now. */
   static readonly LOCKED_DOOR_WATCH_MS = 1000;
   private lockedWatchAt = -Infinity;
@@ -10220,14 +10236,17 @@ export class AgentApi {
    * The share of each frame a standing search may use (the body isn't moving, so a slower frame costs nothing),
    * between SEARCH_FRAME_MIN_MS and SEARCH_FRAME_MAX_MS. A fixed 6 ms a frame searched only ~55 points a second in a 10 fps headless window,
    * and the 15 s cap then cut off searches that found the way (Bulwark in Holtburg's south houses, 2026-10-10).
-   * It was 0.4 and 25 ms. The same doorway search found its way in 1,967 points and 5.5 s in one strict run and was cut at 1,597 points
-   * (6.1 s) in the next, on a slower page: a search's points a second go with the slice, and TIER_SEARCH_WALL_MS is a time, so a heavier frame
-   * left the same search fewer points. 0.7 and 50 ms give a standing search about twice the points in a 100 ms frame (50 ms where it had 25)
-   * and cost the standing body nothing; a walk that moves does not search (this is the one place a PathSearch is stepped, with the keys up).
+   * This is the normal-play slice: 0.4 and 25 ms. A strict playtest raises it to PLAYTEST_SEARCH_FRAME_SHARE and PLAYTEST_SEARCH_FRAME_MAX_MS
+   * (setPlaytestSearchSlice): the same doorway search found its way in 1,967 points and 5.5 s in one strict run and was cut at 1,597 points
+   * (6.1 s) in the next, on a slower page, since a search's points a second go with the slice and TIER_SEARCH_WALL_MS is a time. The bigger slice
+   * is for testing only (owner ruling): `frameMs` feeds back, so on a player's page it would cost frame rate while the body stands searching.
    */
-  static readonly SEARCH_FRAME_SHARE = 0.7;
+  static readonly SEARCH_FRAME_SHARE = 0.4;
   static readonly SEARCH_FRAME_MIN_MS = 6;
-  static readonly SEARCH_FRAME_MAX_MS = 50;
+  static readonly SEARCH_FRAME_MAX_MS = 25;
+  /** The slice a strict playtest asks for (setPlaytestSearchSlice): about twice the points a second in a 100 ms frame. */
+  static readonly PLAYTEST_SEARCH_FRAME_SHARE = 0.7;
+  static readonly PLAYTEST_SEARCH_FRAME_MAX_MS = 50;
 
   /** One raise toward `upTo`, with what changed: the routine's train action. */
   raiseOnce(stat: string, upTo: number): { ok: true; name: string; from: number; to: number; cost: number } | { ok: false; message: string; reached: boolean } {
@@ -14079,7 +14098,7 @@ export class AgentApi {
           }
         }
         let fresh = false;
-        if (!r) { timedFrames++; timedFrameMs += frameMs; r = sr.step(Math.min(AgentApi.SEARCH_FRAME_MAX_MS, Math.max(AgentApi.SEARCH_FRAME_MIN_MS, frameMs * AgentApi.SEARCH_FRAME_SHARE))); fresh = !!r; }
+        if (!r) { timedFrames++; timedFrameMs += frameMs; r = sr.step(this.searchSliceMs(frameMs)); fresh = !!r; }
         if (!r && underAttack && now - timedAt > AgentApi.FLEE_SEARCH_MS) {
           // Hit while standing searching: a player under attack doesn't stand still to think. Take what the search
           // has (below) after a moment.
@@ -18507,6 +18526,8 @@ export class AgentApi {
       approachState: () => this.approachState(),
       // The strict playtest tells the page which doors its data names an opener for (setDataOpenerDoors): nothing is sent in normal play.
       dataOpenerDoors: (guids: number[] | null) => this.setDataOpenerDoors(guids),
+      // The strict playtest switches the bigger standing-search slice on for its run and off when the attempt ends (setPlaytestSearchSlice): nothing is sent in normal play.
+      playtestSearchSlice: (on: boolean | null) => this.setPlaytestSearchSlice(on),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),

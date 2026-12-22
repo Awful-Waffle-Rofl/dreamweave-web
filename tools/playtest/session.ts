@@ -223,6 +223,13 @@ export function makeAgentPort(profile: string): AgentPort {
       const n = await new AgentClient(d).call<unknown>('dataOpenerDoors', [guids]);
       return typeof n === 'number' ? n : null;
     },
+    // The strict run's bigger standing-search slice (AgentApi.setPlaytestSearchSlice). No daemon: nothing to tell. An error is thrown to the executor, which logs it.
+    playtestSearchSlice: async (on) => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      const r = await new AgentClient(d).call<unknown>('playtestSearchSlice', [on]);
+      return typeof r === 'boolean' ? r : null;
+    },
     pickUp: (item) => tool('ac_pick_up', { item }),
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
     autoplay: async (opts) => {

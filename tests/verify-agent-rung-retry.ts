@@ -2,7 +2,7 @@
  * The standing doorway search indoors (AgentApi.walkTo), from the strict FacilityHubColier run 7 (2026-12-22): the runner's walk-in to a creature inside a
  * house stood its doorway search for 6 s (TIER_SEARCH_WALL_MS), was cut at 1,597 points where run 4's search of the same doorway had found its way in
  * 1,967 points and 5.5 s, and the walk then reported the doorway as "something stands in it" and left it out for good.
- *  (a) a standing search gets a bigger slice of a slow frame (SEARCH_FRAME_SHARE 0.7, SEARCH_FRAME_MAX_MS 50, was 0.4 and 25), so the search that needs
+ *  (a) a standing search gets a bigger slice of a slow frame (a strict playtest's PLAYTEST_SEARCH_FRAME_SHARE 0.7 and PLAYTEST_SEARCH_FRAME_MAX_MS 50, against the normal-play 0.4 and 25), so the search that needs
  *      more than the old slice's points in 6 s is found, and the search's trace says the frame time and points a second it measured;
  *  (b) a doorway whose indoor rung was cut at 6 s is deferred, not shut: with no other route it is given back and its retry stands RETRY_RUNG_WALL_MS;
  *  (c) the retry is bounded: a doorway is deferred once per walk, and a retry cut again leaves it out for good (the walk is not a loop of searches);
@@ -30,6 +30,8 @@ describe('the standing doorway search: throughput, the deferred rung cut, its bo
     vi.useFakeTimers();
     host = new FakeHost();
     api = new AgentApi(host);
+    // The bigger standing-search slice is a strict playtest's (AgentApi.setPlaytestSearchSlice); these tests are about it.
+    api.setPlaytestSearchSlice(true);
     lines = [];
     vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push({ t: host.t, text: String(m) }); });
   });

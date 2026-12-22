@@ -3,6 +3,7 @@
  * host: perception, the event ring, the motor tasks and the no-cheating
  * refusals. docs/agent-play.md.
  */
+import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentApi, agentApiEnabled, automationUiEnabled, bearing, classify, compassToYaw, MAP_COORD_ORIGIN, parseMapCoords, relDeg, toGlobal, yawToCompass,
@@ -330,25 +331,58 @@ describe('AgentApi', () => {
     run(api, host, 2000); // 100 ms frames
     step.mockRestore();
     expect(budgets.length).toBeGreaterThan(0);
-    // 70% of 100 ms, capped at 50 (it was 40% and 25 ms: the same doorway search that found its way in 5.5 s in one strict run was cut at 6.1 s
-    // in the next, on a slower page, 1,597 points against 1,967; the standing body gives up nothing for a bigger slice).
-    expect(budgets.every((b) => b === 50)).toBe(true);
-    expect(AgentApi.SEARCH_FRAME_SHARE).toBe(0.7);
-    expect(AgentApi.SEARCH_FRAME_MAX_MS).toBe(50);
+    // The normal-play default: 40% of 100 ms, capped at 25 (the bigger slice is a strict playtest's, below).
+    expect(budgets.every((b) => b === 25)).toBe(true);
+    expect(AgentApi.SEARCH_FRAME_SHARE).toBe(0.4);
+    expect(AgentApi.SEARCH_FRAME_MAX_MS).toBe(25);
   });
 
-  it('a standing search\'s slice follows the frame: 70% of a 30 ms frame, and never under the 6 ms floor', () => {
+  /** The budgets (ms) a standing search was given over 60 frames of `frameMs`, with the playtest slice set to `on` first (undefined: never touched). */
+  function slices(frameMs: number, on?: boolean): number[] {
+    if (on !== undefined) api.setPlaytestSearchSlice(on);
     host.wall = (x, y) => Math.abs(y - 30) < 0.4;
     host.add({ guid: 0x80000045, name: 'Beyond', x: 80, y: 40 });
     const budgets: number[] = [];
     const step = vi.spyOn(PathSearch.prototype, 'step').mockImplementation((ms?: number) => { budgets.push(ms ?? 0); return null; });
     void api.walkTo('Beyond', { timeoutMs: 5_000 });
-    for (let i = 0; i < 60; i++) { host.t += 30; vi.advanceTimersByTime(30); api.tick(); }
+    for (let i = 0; i < 60; i++) { host.t += frameMs; vi.advanceTimersByTime(frameMs); api.tick(); }
     step.mockRestore();
-    expect(budgets.length).toBeGreaterThan(0);
+    return budgets;
+  }
+
+  it('the playtest setter switches the standing-search slice to 0.7 of a frame up to 50 ms, and clearing it restores the normal-play 0.4 and 25 ms', () => {
+    expect(api.setPlaytestSearchSlice(true)).toBe(true);
+    const on = slices(100);
+    expect(on.length).toBeGreaterThan(0);
+    expect(on.every((b) => b === 50), JSON.stringify(on.slice(0, 6))).toBe(true);
+    expect(AgentApi.PLAYTEST_SEARCH_FRAME_SHARE).toBe(0.7);
+    expect(AgentApi.PLAYTEST_SEARCH_FRAME_MAX_MS).toBe(50);
+    expect(api.setPlaytestSearchSlice(false)).toBe(false);
+    expect(api.searchSliceMs(100)).toBe(25);
+    expect(api.setPlaytestSearchSlice(null)).toBe(false);
+    expect(api.searchSliceMs(100)).toBe(25);
+  });
+
+  it('a standing search\'s slice follows the frame: 40% of a 30 ms frame by default, 70% with the playtest slice, and never under the 6 ms floor', () => {
+    expect(api.searchSliceMs(30)).toBeCloseTo(12, 9);
+    expect(api.searchSliceMs(5)).toBe(AgentApi.SEARCH_FRAME_MIN_MS);
+    api.setPlaytestSearchSlice(true);
+    expect(api.searchSliceMs(30)).toBeCloseTo(21, 9);
+    expect(api.searchSliceMs(5)).toBe(AgentApi.SEARCH_FRAME_MIN_MS);
+    expect(api.searchSliceMs(1000)).toBe(50);
+    const walked = slices(30);
     // The first step after the plan sees the walk's own first frame; every later one a 30 ms frame.
-    expect(budgets.slice(2).every((b) => Math.abs(b - 21) < 1e-9), JSON.stringify(budgets.slice(0, 8))).toBe(true);
-    expect(Math.min(...budgets)).toBeGreaterThanOrEqual(AgentApi.SEARCH_FRAME_MIN_MS);
+    expect(walked.slice(2).every((b) => Math.abs(b - 21) < 1e-9), JSON.stringify(walked.slice(0, 8))).toBe(true);
+  });
+
+  it('the page\'s agent surface carries playtestSearchSlice, a read method (the clear reaches the page while a player has control)', () => {
+    const surface = api.surface() as Record<string, (on: boolean | null) => unknown>;
+    expect(typeof surface.playtestSearchSlice).toBe('function');
+    expect(surface.playtestSearchSlice(true)).toBe(true);
+    expect(api.searchSliceMs(100)).toBe(50);
+    expect(surface.playtestSearchSlice(null)).toBe(false);
+    expect(api.searchSliceMs(100)).toBe(25);
+    expect(READ_METHODS.has('playtestSearchSlice')).toBe(true);
   });
 
   it('walkTo never stands searching longer than SEARCH_WALL_MS a search, nor past its timeout by more than SEARCH_CREDIT_MS', async () => {

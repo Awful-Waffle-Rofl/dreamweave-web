@@ -593,10 +593,24 @@ class Attempt implements AttemptApi {
    */
   private async announceOpeners(): Promise<void> {
     await this.sendOpeners(this.gate !== null && this.o.leverDoors !== undefined ? openerDoorGuids(this.o.leverDoors) : null);
+    await this.sendSearchSlice(this.gate !== null);
   }
 
-  /** The attempt is over, however it ended: leave the page as it was found (no set). */
-  async clearOpeners(): Promise<void> { await this.sendOpeners(null); }
+  /** The attempt is over, however it ended: leave the page as it was found (no set, the normal-play search slice). */
+  async clearOpeners(): Promise<void> {
+    await this.sendOpeners(null);
+    await this.sendSearchSlice(false);
+  }
+
+  /**
+   * A strict run walks with the bigger standing-search slice (AgentApi.setPlaytestSearchSlice: the owner's ruling covers testing only, so a player's page never has it); any other run
+   * sends `false`, which clears what an earlier run left on a kept page. A failure is logged, never thrown: the walker then searches with the normal-play slice.
+   */
+  private async sendSearchSlice(on: boolean): Promise<void> {
+    const ag = this.ports.agent;
+    if (ag.playtestSearchSlice === undefined) return;
+    try { await ag.playtestSearchSlice(on); } catch (e) { this.log(`the page was not ${on ? 'given' : 'taken back'} the bigger search slice: ${e instanceof Error ? e.message : String(e)}`); }
+  }
 
   private async sendOpeners(set: number[] | null): Promise<void> {
     const ag = this.ports.agent;
