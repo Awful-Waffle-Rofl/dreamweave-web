@@ -81,7 +81,7 @@ describe('a carried item is used where you stand', () => {
       expect(asked.n()).toBe(0);
       expectStoodStill();
       expect(host.sent).toContain(`use ${GEM.toString(16)}`);
-      expect(r?.ok).toBe(true);
+      expect(r?.ok, r?.message).toBe(true);
     });
   }
 
@@ -115,7 +115,7 @@ describe('a carried item is used where you stand', () => {
 
   it('a namesake lying in view is not taken for the one you carry', async () => {
     host.me.cell = 0x86020100;
-    host.wall = undefined;
+    host.wall = null;
     carry(GEM, 'Portal Gem');
     host.add({ guid: GEM, name: 'Portal Gem', itemType: 0x800, cell: 0x86020100, x: 80, y: 120 });
     host.add({ guid: GEM + 2, name: 'Portal Gem', itemType: 0x800, cell: 0x86020100, x: 80, y: 30 });
@@ -168,7 +168,7 @@ describe('after the last portal trip, the portal by name, out of view', () => {
   const PORTAL = 0x7a9b4080;
   const NOTE = 'you came through Portal to Town Network 3 s ago';
   beforeEach(() => {
-    host.wall = undefined;
+    host.wall = null;
     host.cellSealed = (c) => (c & 0xffff) >= 0x100;
     host.add({ guid: PORTAL, name: 'Portal to Town Network', itemType: 0x10000, objectDescFlags: PORTAL_FLAG, x: 80, y: 30 });
     run(api, host, 200);
@@ -215,7 +215,7 @@ describe('a target that goes out of view during a walk', () => {
     ['an NPC', { itemType: CREATURE, objectDescFlags: 0 }],
     ['a portal', { itemType: 0x10000, objectDescFlags: PORTAL_FLAG }],
   ];
-  beforeEach(() => { host.wall = undefined; });
+  beforeEach(() => { host.wall = null; });
 
   for (const [what, k] of kinds) {
     it(`${what}: the walk goes on to where it was`, async () => {

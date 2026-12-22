@@ -170,7 +170,8 @@ describe('agent play reports 2026-10-12 (night)', () => {
       run(api, host, 200, { physics: false });
       intoDungeon();
       run(api, host, 200, { physics: false });
-      const r = await api.walkTo('Holtburg Dungeon Directions');
+      // By its number: still held by the client, and not in view from in here.
+      const r = await api.walkTo(0x7a8b5001);
       expect(r.ok).toBe(false);
       expect(r.message).toMatch(/that is outside this dungeon .* \(it is at [\d.]+N, [\d.]+E\)\. No walk gets there from here: leave by the way out/);
       expect(host.keys.has('KeyW')).toBe(false);

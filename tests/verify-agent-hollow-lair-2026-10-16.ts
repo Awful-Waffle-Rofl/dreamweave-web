@@ -153,7 +153,7 @@ describe('Hollow Lair movement reports (fake host)', () => {
     });
     it('a cell with no floor, an id nothing answers to: said at once', async () => {
       expect(await api.walkTo(0xa9b40199)).toMatchObject({ ok: false, message: expect.stringMatching(/^walking to cell 0xA9B40199: no floor in that cell/) });
-      expect(await api.walkTo(0x8000fe1a)).toMatchObject({ ok: false, message: expect.stringMatching(/^no object #8000fe1a in view or remembered/) });
+      expect(await api.walkTo(0x8000fe1a)).toMatchObject({ ok: false, message: expect.stringMatching(/^no object #8000fe1a in view \(/) });
     });
   });
 

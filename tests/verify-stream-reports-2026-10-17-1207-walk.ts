@@ -185,7 +185,7 @@ describe('the 12:07Z stream reports: walks and uses', () => {
         },
       });
       expect(ported, `${r?.message}\n${traces.join('\n')}`).toBe(true);
-      expect(r).toMatchObject({ ok: true });
+      expect(r, r?.message).toMatchObject({ ok: true });
       expect(r!.message).toMatch(/^went through Portal to Town Network #7a9b4080, the portal this walk went to/);
       expect(r!.message).not.toMatch(/fault to report/);
     });

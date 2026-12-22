@@ -6812,7 +6812,8 @@ export class AgentApi {
     await this.settle(answered);
     // The server walks you to a distant object (its MoveTo) and acts only on arrival: a portal 20 m off answered
     // after the 10 s wait ("no reply", then portal space). While you are still closing in, keep waiting.
-    if (!answered()) await this.whileApproaching(g, answered, AgentApi.USE_SERVER_WALK_MS);
+    // A thing you carry is where you are: no walk of the server's to wait out, and no distance to it.
+    if (!answered() && !mine) await this.whileApproaching(g, answered, AgentApi.USE_SERVER_WALK_MS);
     // A vendor answers with its window, which comes after it has turned to face you (and its "Welcome" emote may come
     // first): a reply line alone isn't the shop opening, so a little longer for the window itself.
     if (target0 && classify(target0, false) === 'vendor' && !reacted() && !this.eventsSince(since).some((e) => e.type === 'use-failed')) {
@@ -6858,7 +6859,7 @@ export class AgentApi {
     const extra = reacted();
     const read = this.host.book?.()?.guid === g ? await this.readBook() : [];
     // Where you ended up: a use that never got there must not read as done (Aun Taguauri "used" from 25 m away).
-    const gap = out.some((l) => l.startsWith('portal') || /In Portal Space/i.test(l)) || this.host.screen() === 'portal-space' ? null : this.distanceTo(g);
+    const gap = mine || out.some((l) => l.startsWith('portal') || /In Portal Space/i.test(l)) || this.host.screen() === 'portal-space' ? null : this.distanceTo(g);
     const short = gap !== null && gap > AgentApi.USE_REACHED_M ? `you are still ${gap.toFixed(1)} m from ${name}: the walk there didn't arrive (ac_walk_to it, then use it)` : null;
     // A note or book on the ground: ACE's are Usable Contained (ItemUseable 8: "A torn note"), read from the pack only.
     const lying = this.host.object(g);
@@ -11491,7 +11492,8 @@ export class AgentApi {
       goalLocal = () => {
         const o = this.host.object(g);
         if (o) { droppedChase = null; if (stands && o.cell) lastSeen = o; return o; }
-        if (lastSeen && !lastSeen.lost && this.lastScreen === 'world' && this.host.screen() === 'world') lastSeen = null;
+        // Judged once a tick has ended without it (known), so a port that took it away is seen as a port first.
+        if (lastSeen && !lastSeen.lost && !this.known?.has(g) && this.lastScreen === 'world' && this.host.screen() === 'world') lastSeen = null;
         if (lastSeen) return lastSeen;
         const at = this.droppedMonsterSpot(g);
         if (at && !droppedChase) droppedChase = this.lostChaseGiveUp(`${at.name} #${g.toString(16)}`, undefined, opts.stayWith);
