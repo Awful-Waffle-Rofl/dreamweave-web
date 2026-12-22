@@ -223,11 +223,14 @@ async function main(argv: string[]): Promise<number> {
         await pinWorldLook(bp, 2500, { timeOfDay: Number(sc2.pins.timeOfDay), dayGroup: sc2.pins.dayGroup as number | string });
         await page.evaluate(HIDE_SKY_PARTICLES_JS);
         await page.waitForTimeout(6000);
+        // The plane the unmodified build would have here: the retail 4000 or the fog end plus the margin (192), whichever is further (--before-far forces one value for every scene).
+        const fogEndNow = (await page.evaluate(`(window.__ac.gfxDebug.info().haze || {}).fogEnd`)) as number;
+        const beforeScene = flag('before-far', '') !== '' ? beforeFar : Math.max(4000, fogEndNow + 192);
         const acc: Record<string, { dt: number[]; fm: number[] }> = { before: { dt: [], fm: [] }, after: { dt: [], fm: [] } };
         const farSeen: Record<string, number> = {};
         for (let c = 0; c < chunks; c++) {
           for (const arm of (c % 2 === 0 ? ['before', 'after'] : ['after', 'before']) as Array<'before' | 'after'>) {
-            await page.evaluate(SET_ARM_JS(arm === 'before' ? beforeFar : null, false, false));
+            await page.evaluate(SET_ARM_JS(arm === 'before' ? beforeScene : null, false, false));
             await page.waitForTimeout(700);
             farSeen[arm] = (await page.evaluate(`window.__ac.sceneManager.cameraRecord.far`)) as number;
             const r = (await page.evaluate(SAMP(chunkMs))) as { dt: number[]; fm: number[] };
@@ -236,7 +239,7 @@ async function main(argv: string[]): Promise<number> {
         }
         await page.evaluate(SET_ARM_JS(null, false, false));
         const row = (a: 'before' | 'after') => ({ frames: acc[a]!.dt.length, far: farSeen[a], medianDtMs: +q(acc[a]!.dt, 0.5).toFixed(3), p95DtMs: +q(acc[a]!.dt, 0.95).toFixed(3), meanCpuFrameMs: +(acc[a]!.fm.reduce((x, y) => x + y, 0) / Math.max(1, acc[a]!.fm.length)).toFixed(3), medianCpuFrameMs: +q(acc[a]!.fm, 0.5).toFixed(3) });
-        costs.push({ scene: name, chunks, chunkMs, before: row('before'), after: row('after') });
+        costs.push({ scene: name, fogEnd: fogEndNow, chunks, chunkMs, before: row('before'), after: row('after') });
         log(`[mf] cost ${name}: ${JSON.stringify(costs[costs.length - 1])}`);
       }
       report.cost = costs;
