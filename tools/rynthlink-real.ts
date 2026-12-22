@@ -18,8 +18,12 @@
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
  * Step W (the server switch) needs an Admin account and a server with `web_rynth_enabled`; it is skipped, and said so,
- * where the server does not answer for it. `--others-ok` runs it with other characters in the world; `--flip <script>`
- * (`<script> web_rynth_enabled true|false`) lets it change the switch while this page is at character select (W4).
+ * where the server does not answer for it. `--others-ok` runs it with other characters in the world.
+ * `--second-admin <account>` (password: RL_SECOND_PASSWORD, else the queue's AC_PASSWORD_2 where it granted that
+ * account as the second, else the account name) opens a second session with another
+ * Admin account on the same server: a way to put the switch back that does not go through the tested page, and what
+ * W4 needs. Before the switch is first changed a marker file is written (tools/lib/rynthlink-restore-lib.ts) and the
+ * restore command printed; while it exists, every start of this tool and of rynthlink-live.ts restores first.
  * `--cleanup-only` does only that, and deletes the creatures named with `--creatures <guid,guid>` (`createdCreatures` in an
  * earlier report) where they are near the field; Rynth is not started.
  * The job budget must be well over `--max-minutes` (default 30): past it no further step starts and the run cleans up
@@ -34,7 +38,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, PRESS_CHARSEL_ENTER_JS, REPO, enterWorld, gameUrl, inWorld, isTrue, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, PRESS_CHARSEL_ENTER_JS, REPO, createCharacterIfNeeded, enterWorld, gameUrl, inWorld, isTrue, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
 import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
@@ -48,9 +52,12 @@ import {
   longestStill, lootVerdict, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder, refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, type RynthCommands, type Sample,
 } from './lib/rynthlink-real-lib.ts';
 import {
-  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, parsePopulation, parseSwitch, stillOffVerdict, SWITCH_KEY,
-  switchRefusal, switchUnavailable, SWITCH_LINES,
+  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
+  switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
 } from './lib/rynthlink-switch-lib.ts';
+import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, readMarker, recoverMarker, recoverThenOpen, restoreByRoutes, restoreCommand, secondPassword, serialized, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
+import { fetchSwitch, pageOps, population } from './lib/rynthlink-switch-page.ts';
+import { queueCharacterName } from './lib/queue-context.ts';
 
 const PORT = 9191;
 const SETTING = 'dw.rynthLink';
@@ -94,13 +101,14 @@ const maxMinutes = Number(arg('--max-minutes') ?? 30);
 const cleanupOnly = process.argv.includes('--cleanup-only');
 /** W: run although other characters are in the world. */
 const othersOk = process.argv.includes('--others-ok');
-/** W4: a command that flips the switch from outside this page: `<script> web_rynth_enabled true|false`, exit 0 once done. */
-const flipScript = arg('--flip');
-const flipOutside = async (value: boolean): Promise<void> => {
-  if (aborted) throw new Error(`not flipping: ${aborted}`);
-  switchOriginal ??= true;
-  await promisify(execFile)(flipScript!, [SWITCH_KEY, String(value)], { timeout: 30_000 });
-};
+/** A second Admin account: its session puts the switch back if this page cannot, and flips it in W4. */
+const secondName = arg('--second-admin');
+let second: Page | null = null;
+/** Outlives the run: see tools/lib/rynthlink-restore-lib.ts. */
+const MARKER = markerPath();
+const flips = serialized();
+/** Set by a signal or a crash: the sender kills after its grace, so restore and cleanup end by then. */
+let hurriedBy = Infinity;
 /** What the game connection has carried of the switch's messages, and the zone's, which shows the reading works. */
 const policySeen = { subscribes: 0, zoneAnswers: 0, policyAnswers: 0 };
 /** Every frame of the Rynth link by type, for what went to Rynth before a close. */
@@ -109,34 +117,55 @@ const rynthFrames: Array<{ fromPage: boolean; type: number }> = [];
 let switchOriginal: boolean | null = null;
 let switchNotRun = '';
 let switchLeftOff = false;
-const RESTORE_BANNER = `!!!!!!!!!! THE SERVER SWITCH ${SWITCH_KEY} MAY STILL BE OFF FOR EVERYBODY. RESTORE IT BY HAND: @modifybool ${SWITCH_KEY} true !!!!!!!!!!`;
-/** The chat lines that come after `act`. */
-async function linesAfter(page: Page, act: () => Promise<void>): Promise<string[]> {
-  const from = await chatLines(page);
-  await act();
-  await sleep(page, 2000);
-  return ev(page, `[...document.querySelectorAll('#chat-messages > *')].slice(${from}).map((e) => e.textContent)`);
-}
-const fetchSwitch = async (page: Page): Promise<boolean | null> => parseSwitch(await linesAfter(page, () => sendChat(page, `@fetchbool ${SWITCH_KEY}`)));
 let restoring: Promise<void> | null = null;
-/** Puts the switch back and reads it back, from the world. Safe to call again; a failure is a failed step and the loudest line. */
-const restoreSwitch = (page: Page): Promise<void> => restoring ??= restoreOnce(page).finally(() => { restoring = null; });
-async function restoreOnce(page: Page): Promise<void> {
+/** Puts the switch back and reads it back, by each route in turn. Safe to call again. */
+const restoreSwitch = (page: Page, pageUrl: string): Promise<void> => restoring ??= restoreOnce(page, pageUrl).finally(() => { restoring = null; });
+async function restoreOnce(page: Page, pageUrl: string): Promise<void> {
   if (switchOriginal === null) return;
   const original = switchOriginal;
-  let back: boolean | null = null;
-  for (let attempt = 0; attempt < 2 && back !== original; attempt++) {
-    try {
-      if (!(await inWorld(page))) await enterAgain(page);
-      await sendChat(page, `@modifybool ${SWITCH_KEY} ${original}`);
-      await sleep(page, 1000);
-      back = await fetchSwitch(page);
-    } catch (e) { log(`restoring the switch: ${clean(e)}`); }
+  await flips.idle(5000);
+  const { via, tried } = await restoreByRoutes(original, switchRoutes(original, pageOps(page, pageUrl, second)), { say: log, deadline: () => hurriedBy });
+  if (via) {
+    switchOriginal = null;
+    switchLeftOff = false;
+    clearMarker(MARKER);
+    record('WR', 'the server switch is restored and read back', 'PASS', { via, tried });
+    return;
   }
-  if (back === original) { switchOriginal = null; record('WR', 'the server switch is restored and read back', 'PASS', { readBack: back }); return; }
   switchLeftOff = true;
-  log(RESTORE_BANNER);
-  record('WR', 'the server switch is restored and read back', 'FAIL', { wanted: original, readBack: back });
+  log(LEFT_OFF_BANNER(original));
+  record('WR', 'the server switch is restored and read back', 'FAIL', { wanted: original, tried });
+}
+/**
+ * The second Admin session, kept in the world so that it can act at once. It counts as the same server only when the
+ * first session sees the population rise by it.
+ */
+async function openSecond(first: Page, name: string): Promise<Awaited<ReturnType<typeof enterWorld>> | null> {
+  if (process.env.AC_URL) throw new Error('--second-admin builds the second URL from the account name, so it cannot be used with AC_URL');
+  const url = gameUrl({ autoenter: false, params: [['fastboot', '0']], env: { ...process.env, AC_ACCOUNT: name, AC_PASSWORD: secondPassword(process.env, name) } });
+  assertLocalTarget('rl-real', url);
+  assertLocalCrowdTarget(url);
+  const before = await population(first);
+  const create = createCharacterIfNeeded(queueCharacterName(name));
+  let pressed = false;
+  const other = await enterWorld({
+    ...sessionArgs(), url, reloadEveryMs: 0, timeoutMs: 180_000, pollMs: 500,
+    onPoll: async (p) => {
+      await create(p);
+      if (!pressed && (await isTrue(p, AT_CHAR_SELECT_JS))) pressed = !!(await ev(p, PRESS_CHARSEL_ENTER_JS));
+    },
+  });
+  await assertLocalCrowdPage(other.page);
+  await sleep(first, 2000);
+  const same = sameServer(before, await population(first));
+  // The control for the Admin check below: the same question on the first session, which step W needs to be Admin.
+  const firstAnswered = (await fetchSwitch(first)) !== null;
+  const admin = same && (await fetchSwitch(other.page)) !== null;
+  record('WA', 'the second Admin session, on the same server', !same ? 'FAIL' : admin ? 'PASS' : 'SKIPPED',
+    { sameServer: same, firstAnswered, admin, ...(same && !admin ? { reason: 'no answer to @fetchbool: not an Admin account, so it is closed and not used' } : {}) });
+  if (same && admin) return other;
+  await other.browser.close().catch(() => {});
+  return null;
 }
 
 /** With --cleanup-only: first make one creature and one pack item, and name both as an earlier run's leftovers. */
@@ -1113,14 +1142,16 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
 
   // W: the server's switch. It is changed only after the server has answered for it, and restored on every path.
   await step(page, 'W', 'the server switch turns Rynth off and on', async () => {
+    /** This run's own characters in the world while the tested page is in it. */
+    const own = (): number => 1 + (second ? 1 : 0);
     const off = async (): Promise<string | null> => {
       const unavailable = switchUnavailable(policySeen);
       if (unavailable) return unavailable;
       await goTo(page, FIELD);
       const value = await fetchSwitch(page);
-      const population = parsePopulation(await linesAfter(page, () => chat(page, '@pop')));
-      log(`the switch reads ${value}, world population ${population}`);
-      return switchRefusal({ value, population, othersOk });
+      const inWorldNow = await population(page);
+      log(`the switch reads ${value}, world population ${inWorldNow}`);
+      return switchRefusal({ value, population: inWorldNow, own: own(), othersOk });
     };
     const why = await off();
     if (why) {
@@ -1130,7 +1161,25 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       return;
     }
     record('W0', 'the server answers for the switch', 'PASS', { ...policySeen });
-    const flip = async (value: boolean): Promise<void> => { await chat(page, `@modifybool ${SWITCH_KEY} ${value}`); };
+    // The step's own questions take their turn with the flips, and stop on an abort: a restore must not be typed over.
+    const asking = <T>(fn: () => Promise<T>): Promise<T> => flips.run(async () => {
+      if (aborted) throw new Error(`not asking: ${aborted}`);
+      return fn();
+    });
+    // Looked for again before every off.
+    const othersNow = async (asker: Page, mine: number): Promise<string | null> => othersRefusal({ population: await asking(() => population(asker)), own: mine, othersOk });
+    const flip = (value: boolean, on: Page = page): Promise<void> => flips.run(async () => {
+      if (aborted) throw new Error(`not flipping: ${aborted}`);
+      const type = (): Promise<void> => sendChat(on, `@modifybool ${SWITCH_KEY} ${value}`);
+      if (value) return type();
+      switchOriginal = true;
+      await flipAway(MARKER, true, log, type);
+    });
+    // Out of the world and a reload are stopped by an abort, so that neither takes the page from under a restore.
+    const leave = async (): Promise<void> => {
+      if (aborted) throw new Error(`not logging out: ${aborted}`);
+      await logOut(page);
+    };
     const socketsMade = (): Promise<number> => ev(page, '(window.__rlSockets ?? []).length');
     const closedWithin = async (from: number): Promise<number | null> => (await until(page, async () => (await openSockets(page)) === 0, 10_000)) ? Date.now() - from : null;
     const ticked = async (): Promise<boolean> => {
@@ -1139,12 +1188,14 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       return box;
     };
     const fights = async (): Promise<boolean> => (await startFight()).before.hits > 0;
-    switchOriginal = true;
     try {
       // W1
       const fought = await fights();
       const offBefore = await chatCount(page, LINE.serverOff);
       const lostBefore = await chatCount(page, LINE.lost);
+      const others = await othersNow(page, own());
+      if (others) { switchNotRun = others; skip('W1', 'off in the middle of a fight', others); return; }
+      const openAtFlip = await openSockets(page);
       const t0 = Date.now();
       await flip(false);
       const closedMs = await closedWithin(t0);
@@ -1159,13 +1210,13 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await autoRunHook(page, false);
       const autoStopped = await until(page, async () => (await autoPressed(page)) === 'false', 5000);
       await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
-      const w1 = { fought, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
+      const w1 = { fought, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
         lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
       record('W1', 'off in the middle of a fight', offVerdict(w1), w1);
 
       // W2
       const madeBefore = await socketsMade();
-      await logOut(page);
+      await leave();
       await sleep(page, 8000);
       await enterAgain(page);
       await ensureFoes(page, 2, DUMMY);
@@ -1188,30 +1239,47 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), w3);
       await stopRynthAi();
 
-      // W4: this page cannot type at character select, so another Admin has to flip the switch there.
-      if (!flipScript) skip('W4', 'off and on at character select', 'needs a second Admin to flip the switch while this page is at character select: --flip <script>');
+      // W4: this page cannot type at character select, so the second Admin session flips the switch there.
+      if (!second) skip('W4', 'off and on at character select', 'needs a second Admin session to flip the switch while this page is at character select: --second-admin <account>');
       else {
-        await logOut(page);
+        const other = second;
+        await leave();
         await until(page, async () => (await openSockets(page)) === 1, 20_000);
-        const openBefore = await openSockets(page);
-        const at = Date.now();
-        await flipOutside(false);
-        const closed = await closedWithin(at);
-        await flipOutside(true);
-        const reopened = await until(page, async () => (await openSockets(page)) === 1, 20_000);
-        await enterAgain(page);
-        const w4 = { openBefore, closedMs: closed, reopened, row: await rowNow(page) };
-        record('W4', 'off and on at character select', atSelectVerdict(w4), w4);
+        const inTheWay = await othersNow(other, 1);
+        if (inTheWay) skip('W4', 'off and on at character select', inTheWay);
+        else {
+          const openBefore = await openSockets(page);
+          await flip(false, other);
+          // The 2 s start when the server has the new value, not when the command was typed.
+          const serverHasIt = await until(other, async () => (await asking(() => fetchSwitch(other))) === false, 10_000);
+          const closedMs4 = serverHasIt ? await closedWithin(Date.now()) : null;
+          await flip(true, other);
+          const reopened = await until(page, async () => (await openSockets(page)) === 1, 20_000);
+          const w4 = { openBefore, serverHasIt, closedMs: closedMs4, reopened, row: '' };
+          await enterAgain(page);
+          w4.row = await rowNow(page);
+          record('W4', 'off and on at character select', atSelectVerdict(w4), w4);
+        }
+        if (inTheWay) await enterAgain(page);
       }
 
-      // W5
+      // W5: RynthAi is left running into the switch, and into a fresh page.
       await goTo(page, FIELD);
+      // W4 linked again: stop and lock down as W3 did before anything fights.
+      await stopRynthAi();
+      await lockDown();
+      const fought5 = await fights();
+      const inTheWay = await othersNow(page, own());
+      if (inTheWay) { skip('W5', 'a fresh page with the switch off', inTheWay); return; }
       await flip(false);
       await closedWithin(Date.now());
-      await logOut(page);
+      await leave();
       const framesFrom = rynthFrames.length;
+      const answersFrom = policySeen.policyAnswers;
+      if (aborted) throw new Error(`not reloading: ${aborted}`);
       await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
-      if (!(await waitForCharSelect(page, { timeoutMs: 120_000, reloadEveryMs: 40_000, reloadVia: 'goto', url: pageUrl, pollMs: 500 }))) throw new Error('no character select after the reload');
+      // No reload from the wait: it would take the page from under a restore.
+      if (!(await waitForCharSelect(page, { timeoutMs: 120_000, reloadEveryMs: 0, pollMs: 500 }))) throw new Error('no character select after the reload');
       await sleep(page, 3000);
       const attacksFrom = attacks;
       await enterAgain(page);
@@ -1223,14 +1291,17 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const frames = rynthFrames.slice(framesFrom);
       const byType = (fromPage: boolean): Record<string, number> => frames.filter((f) => f.fromPage === fromPage).reduce<Record<string, number>>(
         (out, f) => ({ ...out, [`0x${f.type.toString(16).padStart(2, '0')}`]: (out[`0x${f.type.toString(16).padStart(2, '0')}`] ?? 0) + 1 }), {});
-      const w5 = { after: quietAfter, openAtEnd: await openSockets(page), attacksSinceEntry: attacks - attacksFrom };
+      const w5 = {
+        fought: fought5, socketsMade: sockets.length, newAnswers: policySeen.policyAnswers - answersFrom, row: await rowNow(page), offRow: SWITCH_LINES.off,
+        rynthRunning: rynth.running, after: quietAfter, openAtEnd: await openSockets(page), attacksSinceEntry: attacks - attacksFrom,
+      };
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {
         ...w5,
-        socketOpenMs: sockets.map((s) => (s.openedAt && s.closedAt ? Math.round(s.closedAt - s.openedAt) : null)),
+        socketOpenMs: sockets.map((x) => (x.openedAt && x.closedAt ? Math.round(x.closedAt - x.openedAt) : null)),
         toRynthBeforeTheClose: byType(true), fromRynthBeforeTheClose: byType(false),
       });
     } finally {
-      await restoreSwitch(page);
+      await restoreSwitch(page, pageUrl);
     }
   });
 }
@@ -1243,6 +1314,8 @@ async function main(): Promise<number> {
   // Admin commands go to whatever server the URL names, and Rynth plays on it: anything but the local one ends here.
   assertLocalTarget('rl-real', url);
   try { assertLocalCrowdTarget(url); } catch (e) { console.error(`[rl-real] refusing non-local target: ${clean(e)}`); return 2; }
+  // Said before anything that can fail: an earlier run may have left the switch off.
+  if (readMarker(MARKER)) log(`!!!!!!!!!! AN EARLIER RUN LEFT ${SWITCH_KEY} CHANGED (${MARKER}). It is restored first; by hand: ${restoreCommand(true)} !!!!!!!!!!`);
   if (!(await portFree(PORT))) { console.error(`[rl-real] port ${PORT} is in use: another Rynth or bridge is running, and this run would talk to it`); return 2; }
 
   let session;
@@ -1278,33 +1351,61 @@ async function main(): Promise<number> {
   const finish = (graceMs = 0): Promise<void> => finishing ??= (async () => {
     aborted ||= 'the run is finishing';
     // First, and before anything slow: a switch left off is off for everybody on the server.
-    await restoreSwitch(page);
+    await restoreSwitch(page, pageUrl);
     // Under a signal the sender kills after its grace (30 s for the queue): stop quickly and clean what matters first.
     await rynth.close(graceMs ? 3000 : undefined).catch(() => false);
     const value = await ev<string | null>(page, `(localStorage.removeItem('${SETTING}'), localStorage.getItem('${SETTING}'))`).catch((e) => clean(e));
     record('S', 'the RynthLink setting is off again', verdictOf(value === null), { readBack: value });
     writeReport();
     let error = '';
-    try { cleanup = await cleanUp(page, graceMs ? Date.now() + graceMs : Infinity, writeReport); } catch (e) { error = clean(e); }
+    try { cleanup = await cleanUp(page, hurriedBy, writeReport); } catch (e) { error = clean(e); }
     record('C', 'cleanup removes everything the run made', cleanupVerdict(cleanup), cleanup ? { ...(cleanup as { deleted: number; left: string[] }) } : { error });
     writeReport();
     const free = await portFree(PORT);
     record('P', 'Rynth is stopped and its port free', verdictOf(!rynth.running && free), { running: rynth.running, portFree: free });
     writeReport();
   })();
-  takeSignals(process, async () => {
-    aborted = 'interrupted by a signal';
+  let other: Awaited<ReturnType<typeof openSecond>> = null;
+  const closeAll = async (): Promise<void> => { await other?.browser.close().catch(() => {}); await browser.close().catch(() => {}); };
+  /** A signal, a crash or a hang-up: everything goes through finish(), within the sender's grace. */
+  const cutShort = async (reason: string): Promise<void> => {
+    aborted = reason;
     rigFault = true;
-    log('interrupted: stopping Rynth and cleaning up');
+    hurriedBy = Math.min(hurriedBy, Date.now() + 22_000);
+    log(`${reason}: restoring, stopping Rynth and cleaning up`);
     await finish(20_000);
-    await browser.close().catch(() => {});
-  });
+    await closeAll();
+  };
+  const onSignals = (): void => takeSignals(process, () => cutShort('interrupted by a signal'));
+  onSignals();
+  takeCrashes(process, (e) => cutShort(`crashed: ${clean(e)}`));
 
   try {
     const stamp = await ev<string>(page, `document.querySelector('meta[name="acjs-agent"]')?.getAttribute('content') ?? ''`);
     if (stamp !== 'on') throw new Error('this page is not an agent test build, so it has no RynthLink: start the dev server with ACJS_AGENT_TEST_BUILD=1');
     permission = await allowLocalNetwork(page, pageUrl);
     log(`browser permission for this computer: ${JSON.stringify(permission)}`);
+    const found = await recoverThenOpen({
+      wantOpen: wanted('W'),
+      recover: async () => {
+        const recovered = recoverMarker(MARKER, (original) => switchRoutes(original, pageOps(page, pageUrl, second)), log);
+        // A signal during the restore waits for it, as it does for any other restore.
+        restoring = recovered.then(() => {}).finally(() => { restoring = null; });
+        return recovered;
+      },
+      open: async () => {
+        if (!secondName) return;
+        other = await openSecond(page, secondName);
+        second = other?.page ?? null;
+        // A second browser brings the driver's own signal handlers back.
+        onSignals();
+      },
+    });
+    if (found !== 'none') record('WR', 'a switch an earlier run left changed is restored', verdictOf(found === 'restored'), { found });
+    if (found === 'left-off') {
+      switchLeftOff = true;
+      throw new Error('the switch an earlier run left changed could not be put back');
+    }
     listen(page);
     await page.addInitScript(WATCH_SOCKETS);
     // Out of the world before the reload, or the server still has the character in it.
@@ -1332,7 +1433,9 @@ async function main(): Promise<number> {
       // A run that names only creatures has nothing to say about the pack.
       if (!leftovers.length) skip('F', 'what earlier runs left in the pack is gone', 'no --leftovers given');
       else record('F', 'what earlier runs left in the pack is gone', verdictOf(leftovers.length > 0 && foundNamed === leftovers.length && stillThere.length === 0), { named: leftovers.length, foundNamed, stillThere });
-      await sweep(page);
+      // With no creature named there is nothing to say about creatures.
+      if (namedCreatures.length) await sweep(page);
+      else skip('K', 'no named creature of an earlier run is left near the field', 'no --creatures given');
     } else {
       for (const gear of GEAR) {
         await chat(page, `@ci ${gear.wcid}`);
@@ -1362,14 +1465,14 @@ async function main(): Promise<number> {
     console.error(`[rl-real] rig fault: ${scrub(String((e as Error)?.stack ?? e)).slice(0, 900)}`);
   } finally {
     await finish();
-    await browser.close().catch(() => {});
+    await closeAll();
   }
   if (switchNotRun) log(`!!!!!!!! W DID NOT RUN: ${switchNotRun}`);
   // A run of W alone that could not run it must not read as a pass.
-  if (switchNotRun && only?.length === 1 && only[0] === 'W') rigFault = true;
+  if (wOnlyNotGreen(only ?? null, steps, switchNotRun)) rigFault = true;
   const code = exitCode(steps, rigFault);
   log(`exit ${code}, ${steps.filter((x) => x.verdict === 'SKIPPED').length} step(s) skipped, ${steps.filter((x) => x.verdict === 'FAIL').length} failed`);
-  if (switchLeftOff) log(RESTORE_BANNER);
+  if (switchLeftOff) log(LEFT_OFF_BANNER(true));
   return code;
 }
 

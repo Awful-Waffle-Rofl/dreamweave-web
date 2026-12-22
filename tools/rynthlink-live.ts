@@ -29,6 +29,8 @@ import {
   answered, autoPressed, autoRunHook, carried, chat, chatCount, ev, lineCount, objects, rowStatus, settingsRow, sleep, until, worn, zone,
   allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
+import { markerPath, recoverMarker, switchRoutes } from './lib/rynthlink-restore-lib.ts';
+import { pageOps } from './lib/rynthlink-switch-page.ts';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
@@ -417,7 +419,11 @@ const TRACE_START = `(() => { const out = window.__rlTrace = [];
   window.__rlLog = console.log; console.log = (...args) => { const line = String(args[0]);
     if (/\\[AC\\] Sent |select|UseDone|AttackDone/i.test(line)) note('client: ' + line.slice(0, 110));
     return window.__rlLog.apply(console, args); }; })()`;
-const TRACE_STOP = `(() => { clearInterval(window.__rlTick); if (window.__rlLog) console.log = window.__rlLog; window.__rlLog = null; window.__rlNote = null; return window.__rlTrace ?? []; })()`;
+const TRACE_STOP = `(() => { clearInterval(window.__rlTick); if (window.__rlLog) console.log = window.__rlLog; window.__rlLog = null; window.__rlNote = null;
+  if (window.__rlSend) { WebSocket.prototype.send = window.__rlSend; window.__rlSend = null; }
+  const hud = window.__ac.gameUI.hudState;
+  if (hud.__rlTrapped) { const held = hud.target; delete hud.target; hud.target = held; hud.__rlTrapped = false; }
+  return window.__rlTrace ?? []; })()`;
 
 /** Deletes one of this run's dummies; one that cannot be is left for cleanup to report. */
 async function removeDummy(page: Page, guid: number): Promise<void> {
@@ -660,6 +666,11 @@ async function main(): Promise<number> {
   // And what the page really connected to, before the first admin command.
   try { await assertLocalCrowdPage(page); } catch (e) {
     console.error(`[rl-check] ${clean(e)}`);
+    await browser.close().catch(() => {});
+    return 2;
+  }
+  // A marker means a run of rynthlink-real.ts left the server's switch off: put back before anything else.
+  if ((await recoverMarker(markerPath(), (original) => switchRoutes(original, pageOps(page, pageUrl, null)), log)) === 'left-off') {
     await browser.close().catch(() => {});
     return 2;
   }
@@ -996,7 +1007,8 @@ async function main(): Promise<number> {
     await step('10', 'query health keeps the target bar', async () => {
       if (!a || !b) { record('10', 'query health keeps the target bar', 'SKIPPED', { reason: 'no two creatures' }); return; }
       // The other one first, so the second select is a new selection and asks the server for A's health.
-      await ev(page, TRACE_START);
+      // The trace wraps the page's own functions, so only the run that is after the trace has it.
+      if (only === 'health') await ev(page, TRACE_START);
       const framesFrom = link.frames.length;
       const asked: Array<{ t: number; what: string }> = [];
       await ev(page, `window.acDebug.select(${b})`);

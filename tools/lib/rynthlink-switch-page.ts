@@ -1,0 +1,46 @@
+/** Step W's reading and typing on a page, and the ways it puts the switch back. */
+import type { Page } from 'playwright';
+import { PRESS_CHARSEL_ENTER_JS, inWorld, waitForCharSelect } from './game-session.ts';
+import { chat, ev, sleep, until } from './rynthlink-page.ts';
+import { parsePopulation, parseSwitch, SWITCH_KEY } from './rynthlink-switch-lib.ts';
+import type { RouteOps } from './rynthlink-restore-lib.ts';
+
+/** Keeps every chat line as it is added: the log trims itself, so a position in it does not name a line. Returns how many. */
+const TAP = `(() => { if (!window.__rlTap) { const lines = window.__rlTap = [];
+  new MutationObserver((records) => { for (const r of records) if (r.target.id === 'chat-messages') for (const n of r.addedNodes) lines.push(n.textContent || ''); })
+    .observe(document, { childList: true, subtree: true }); } return window.__rlTap.length; })()`;
+
+/** Types `line` and returns what `read` makes of the lines that came after it, as soon as it makes anything. */
+export async function ask<T>(page: Page, line: string, read: (lines: string[]) => T | null, ms = 4000): Promise<T | null> {
+  const from = await ev<number>(page, TAP);
+  await chat(page, line);
+  let out: T | null = null;
+  await until(page, async () => (out = read(await ev<string[]>(page, `window.__rlTap.slice(${from})`))) !== null, ms);
+  return out;
+}
+export const fetchSwitch = (page: Page): Promise<boolean | null> => ask(page, `@fetchbool ${SWITCH_KEY}`, parseSwitch);
+export const population = (page: Page): Promise<number | null> => ask(page, '@pop', parsePopulation);
+
+/** In the world, from character select where it is there. */
+async function enter(page: Page): Promise<void> {
+  if (await inWorld(page)) return;
+  if (!(await until(page, () => ev<boolean>(page, PRESS_CHARSEL_ENTER_JS), 10_000))) throw new Error('no Enter button at character select');
+  if (!(await until(page, () => inWorld(page), 30_000))) throw new Error('the world did not come back');
+  await sleep(page, 1000);
+}
+const setAndRead = async (page: Page, value: boolean): Promise<boolean | null> => {
+  await chat(page, `@modifybool ${SWITCH_KEY} ${value}`);
+  await sleep(page, 500);
+  return fetchSwitch(page);
+};
+
+export function pageOps(page: Page, pageUrl: string, second: Page | null): RouteOps {
+  return {
+    page: async (value) => { await enter(page); return setAndRead(page, value); },
+    ...(second ? { second: async (value: boolean) => { await enter(second); return setAndRead(second, value); } } : {}),
+    reload: async () => {
+      await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
+      if (!(await waitForCharSelect(page, { timeoutMs: 60_000, reloadEveryMs: 0, pollMs: 500 }))) throw new Error('no character select after the reload');
+    },
+  };
+}

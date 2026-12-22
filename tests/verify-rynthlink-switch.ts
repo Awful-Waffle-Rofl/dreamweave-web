@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, parsePopulation, parseSwitch, stillOffVerdict,
-  switchRefusal, switchUnavailable, SWITCH_LINES,
+  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, parsePopulation, parseSwitch, sameServer,
+  stillOffVerdict, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
 } from '../tools/lib/rynthlink-switch-lib.js';
 import { buildZoneSubscribeMessage } from '../packages/renderer/src/dreamweave/autoplay/threadZone.js';
 import { buildPolicySubscribeMessage, parsePolicyUpdate, RYNTH_POLICY_UPDATE } from '../packages/renderer/src/dreamweave/rynthlink/policy.js';
@@ -63,7 +63,7 @@ describe('the server switch step', () => {
     expect(parseSwitch(['Unknown command: fetchbool'])).toBeNull();
     expect(parsePopulation(['Current world population: 1,204'])).toBe(1204);
     expect(parsePopulation([])).toBeNull();
-    const ok = { value: true as boolean | null, population: 1 as number | null, othersOk: false };
+    const ok = { value: true as boolean | null, population: 1 as number | null, own: 1, othersOk: false };
     expect(switchRefusal(ok)).toBeNull();
     expect(switchRefusal({ ...ok, population: 3, othersOk: true })).toBeNull();
     expect(switchRefusal({ ...ok, value: null })).toMatch(/Admin/);
@@ -74,10 +74,10 @@ describe('the server switch step', () => {
 
   it('judges each part of the step', () => {
     eachBreaks(offVerdict, {
-      fought: true, closedMs: 800 as number | null, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
+      fought: true, openAtFlip: 1, closedMs: 800 as number | null, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
       autoStarted: true, autoStopped: true,
     }, [
-      { fought: false }, { closedMs: null }, { closedMs: 2001 }, { after: busy }, { after: { ...still, samples: 5 } }, { aliveAfter: 0 }, { row: 'Connected.' },
+      { fought: false }, { openAtFlip: 0 }, { closedMs: null }, { closedMs: 2001 }, { after: busy }, { after: { ...still, samples: 5 } }, { aliveAfter: 0 }, { row: 'Connected.' },
       { offLines: 0 }, { offLines: 2 }, { lostLines: 1 }, { ticked: false }, { autoStarted: false }, { autoStopped: false },
     ]);
     eachBreaks(stillOffVerdict, { socketsMade: 0, open: 0, after: still }, [{ socketsMade: 1 }, { open: 1 }, { after: busy }]);
@@ -87,6 +87,33 @@ describe('the server switch step', () => {
     eachBreaks(atSelectVerdict, { openBefore: 1, closedMs: 900 as number | null, reopened: true, row: 'Connected.' }, [
       { openBefore: 0 }, { closedMs: null }, { closedMs: 2500 }, { reopened: false }, { row: 'Off.' },
     ]);
-    eachBreaks(freshPageVerdict, { after: still, openAtEnd: 0, attacksSinceEntry: 0 }, [{ after: busy }, { openAtEnd: 1 }, { attacksSinceEntry: 1 }]);
+    eachBreaks(freshPageVerdict, {
+      fought: true, socketsMade: 1, newAnswers: 1, row: 'off', offRow: 'off', rynthRunning: true, after: still, openAtEnd: 0, attacksSinceEntry: 0,
+    }, [
+      { fought: false }, { socketsMade: 0 }, { newAnswers: 0 }, { row: 'Connected.' }, { rynthRunning: false }, { after: busy }, { openAtEnd: 1 },
+      { attacksSinceEntry: 1 },
+    ]);
+  });
+
+  it('does not count this run\'s own two characters as others, and counts everybody else', () => {
+    expect(othersRefusal({ population: 2, own: 2, othersOk: false })).toBeNull();
+    expect(othersRefusal({ population: 3, own: 2, othersOk: false })).toMatch(/1 other/);
+    expect(othersRefusal({ population: 3, own: 2, othersOk: true })).toBeNull();
+    expect(othersRefusal({ population: null, own: 2, othersOk: true })).toMatch(/did not say/);
+  });
+
+  it('is not green when a run of W alone skipped a part of W', () => {
+    const ran = [{ id: 'W0', verdict: 'PASS' }, { id: 'W1', verdict: 'PASS' }];
+    const skipped = [...ran, { id: 'W4', verdict: 'SKIPPED' }];
+    expect(wOnlyNotGreen(['W'], ran, '')).toBe(false);
+    expect(wOnlyNotGreen(['W'], skipped, '')).toBe(true);
+    expect(wOnlyNotGreen(['W'], [], 'the server has no switch')).toBe(true);
+    // In a longer run a skipped part of W is reported and the run is judged by the rest.
+    expect(wOnlyNotGreen(['W', 'R1'], skipped, '')).toBe(false);
+    expect(wOnlyNotGreen(null, skipped, 'why')).toBe(false);
+  });
+
+  it('takes a second session for the same server only when the first saw it arrive', () => {
+    expect([sameServer(1, 2), sameServer(1, 1), sameServer(1, 3), sameServer(null, 2), sameServer(1, null)]).toEqual([true, false, false, false, false]);
   });
 });

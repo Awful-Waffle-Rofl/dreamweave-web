@@ -52,22 +52,37 @@ export function parsePopulation(lines: readonly string[]): number | null {
 }
 
 /** Why the switch is not to be touched, or null. The server cannot say who plays with the web client. */
-export function switchRefusal(v: { value: boolean | null; population: number | null; othersOk: boolean }): string | null {
+export function switchRefusal(v: { value: boolean | null; population: number | null; own: number; othersOk: boolean }): string | null {
   if (v.value === null) return 'no answer to @fetchbool: this needs an Admin account';
   if (!v.value) return 'the switch is already off on this server: it is not touched';
+  return othersRefusal(v);
+}
+
+/** Asked again before every off: who plays can change during a run. `own` is how many of this run's characters are in the world. */
+export function othersRefusal(v: { population: number | null; own: number; othersOk: boolean }): string | null {
   if (v.population === null) return 'the server did not say who is in the world';
-  if (v.population > 1 && !v.othersOk) return `${v.population - 1} other character(s) are in the world and the server cannot say which play with the web client (--others-ok runs anyway)`;
+  if (v.population > v.own && !v.othersOk) return `${v.population - v.own} other character(s) are in the world and the server cannot say which play with the web client (--others-ok runs anyway)`;
   return null;
 }
+
+/** A run asked for W alone that did not do all of W must not read as a pass. */
+export function wOnlyNotGreen(only: readonly string[] | null, steps: ReadonlyArray<{ id: string; verdict: string }>, notRun: string): boolean {
+  if (only?.length !== 1 || only[0] !== 'W') return false;
+  return !!notRun || steps.some((s) => s.id.startsWith('W') && s.verdict === 'SKIPPED');
+}
+
+/** Whether the second session is on the first one's server: the first saw the population rise by exactly that one. */
+export const sameServer = (before: number | null, after: number | null): boolean => before !== null && after === before + 1;
 
 type Activity = { samples: number; attacks: number; movedM: number };
 
 /** W1. Off in a fight: closed within 2 s, then 10 s of nothing, said once, the box kept, Auto Fight usable. */
 export function offVerdict(v: {
-  fought: boolean; closedMs: number | null; after: Activity; aliveAfter: number; row: string; offRow: string; offLines: number; lostLines: number;
+  fought: boolean; openAtFlip: number; closedMs: number | null; after: Activity; aliveAfter: number; row: string; offRow: string; offLines: number; lostLines: number;
   ticked: boolean; autoStarted: boolean; autoStopped: boolean;
 }): Verdict {
-  return verdictOf(v.fought && v.closedMs !== null && v.closedMs <= 2000 && quiet(v.after, 8) && v.aliveAfter > 0 && v.row === v.offRow
+  // A link that was already gone when the switch was flipped proves nothing about the switch.
+  return verdictOf(v.fought && v.openAtFlip === 1 && v.closedMs !== null && v.closedMs <= 2000 && quiet(v.after, 8) && v.aliveAfter > 0 && v.row === v.offRow
     && v.offLines === 1 && v.lostLines === 0 && v.ticked && v.autoStarted && v.autoStopped);
 }
 
@@ -86,7 +101,14 @@ export function atSelectVerdict(v: { openBefore: number; closedMs: number | null
   return verdictOf(v.openBefore === 1 && v.closedMs !== null && v.closedMs <= 2000 && v.reopened && v.row === 'Connected.');
 }
 
-/** W5. A page that loads while the switch is off: the link may open before the server is asked, and nothing acts. */
-export function freshPageVerdict(v: { after: Activity; openAtEnd: number; attacksSinceEntry: number }): Verdict {
-  return verdictOf(quiet(v.after, 8) && v.openAtEnd === 0 && v.attacksSinceEntry === 0);
+/**
+ * W5. A page that loads while the switch is off, with RynthAi left running into it: the link opens, the server answers
+ * the new page, the connector drops the link and says so in its row, and nothing acts although Rynth is still up.
+ */
+export function freshPageVerdict(v: {
+  fought: boolean; socketsMade: number; newAnswers: number; row: string; offRow: string; rynthRunning: boolean;
+  after: Activity; openAtEnd: number; attacksSinceEntry: number;
+}): Verdict {
+  return verdictOf(v.fought && v.socketsMade >= 1 && v.newAnswers >= 1 && v.row === v.offRow && v.rynthRunning
+    && quiet(v.after, 8) && v.openAtEnd === 0 && v.attacksSinceEntry === 0);
 }
