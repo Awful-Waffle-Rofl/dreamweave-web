@@ -94,9 +94,12 @@ const MODES: StepMode[] = ['real', 'kill', 'shortcut', 'skip', 'gap'];
 export function formatCoverage(rows: CoverageRow[]): string[] {
   // travel / pickups columns exist only when the plans were made with those options (the default table is unchanged).
   const extra: Array<'travel' | 'pickups'> = (['travel', 'pickups'] as const).filter((k) => rows.some((r) => r[k] !== undefined));
-  const header = ['guide', 'tier', 'mode', 'steps', ...MODES, ...extra];
-  const body = rows.map((r) => [r.guideId, r.tier, r.mode, String(r.steps), ...MODES.map((m) => String(r.counts[m])), ...extra.map((k) => String(r[k] ?? 0))]);
-  const total = ['TOTAL', '', '', String(rows.reduce((n, r) => n + r.steps, 0)), ...MODES.map((m) => String(rows.reduce((n, r) => n + r.counts[m], 0))), ...extra.map((k) => String(rows.reduce((n, r) => n + (r[k] ?? 0), 0)))];
+  // Its own column, so a parked guide keeps its mode and gap count in view. Only when a row is parked: the table is otherwise unchanged.
+  const parked = rows.filter((r) => r.parked === true);
+  const mark = (cell: string): string[] => (parked.length > 0 ? [cell] : []);
+  const header = ['guide', 'tier', 'mode', 'steps', ...MODES, ...extra, ...mark('parked')];
+  const body = rows.map((r) => [r.guideId, r.tier, r.mode, String(r.steps), ...MODES.map((m) => String(r.counts[m])), ...extra.map((k) => String(r[k] ?? 0)), ...mark(r.parked === true ? 'parked' : '')]);
+  const total = ['TOTAL', '', '', String(rows.reduce((n, r) => n + r.steps, 0)), ...MODES.map((m) => String(rows.reduce((n, r) => n + r.counts[m], 0))), ...extra.map((k) => String(rows.reduce((n, r) => n + (r[k] ?? 0), 0))), ...mark(String(parked.length))];
   const guideModes = new Map<string, number>();
   for (const r of rows) guideModes.set(r.mode, (guideModes.get(r.mode) ?? 0) + 1);
   const all = [header, ...body, total];
@@ -104,6 +107,7 @@ export function formatCoverage(rows: CoverageRow[]): string[] {
   const fmt = (row: string[]): string => row.map((cell, c) => (c >= 3 ? cell.padStart(widths[c]) : cell.padEnd(widths[c]))).join('  ').trimEnd();
   const lines = [fmt(header), widths.map((w) => '-'.repeat(w)).join('  '), ...body.map(fmt), widths.map((w) => '-'.repeat(w)).join('  '), fmt(total)];
   lines.push(`guides by mode: ${['full', 'wired', 'partial-gap', 'none'].map((m) => `${m}=${guideModes.get(m) ?? 0}`).join(' ')}`);
+  if (parked.length > 0) lines.push(`parked (not run): ${parked.length}, of them partial-gap: ${parked.filter((r) => r.mode === 'partial-gap').length}`);
   return lines;
 }
 

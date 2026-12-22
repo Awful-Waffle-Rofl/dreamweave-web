@@ -5,12 +5,14 @@
  */
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { runPlan, type ExecPorts } from '../tools/playtest/executor.ts';
 import { parsePlaybook, playbookIssues, type Condition, type Guide, type Playbook, type PlaybookSpawn } from '../tools/playtest/playbook.ts';
 import { parkedReason, planGuide, planLines } from '../tools/playtest/planner.ts';
+import { sessionShares } from '../tools/playtest/run-guides.ts';
 import { buildReport, renderSummary, roundStats } from '../tools/playtest/report.ts';
 
 const RANDOM = 100;
@@ -49,15 +51,43 @@ describe('which strict plans are parked', () => {
   it('a plan that walks to at least one target with a fixed place is not parked', () => {
     expect(parkedOf({ kill: RANDOM, need: 1 }, { randomSpawns: [] })).toBeUndefined();
     expect(parkedOf({ kill: FIXED, need: 1 })).toBeUndefined();
-    expect(parkedOf({ kill: [FIXED, RANDOM], need: 1 })).toBeUndefined();   // a kill walks to its first creature
+    expect(parkedOf({ kill: [FIXED, RANDOM], need: 1 })).toBeUndefined();
     expect(parkedOf({ hasItem: ITEM }, drops(RANDOM, FIXED))).toBeUndefined();   // a drop walks to all of them
     expect(parkedOf({ anyOf: [{ kill: FIXED, need: 1 }, { kill: RANDOM, need: 1 }] })).toBeUndefined();
   });
 
-  it('it judges the walk the plan makes: another accepted target with a fixed place does not unpark it', () => {
-    expect(parkedOf({ kill: [RANDOM, FIXED], need: 1 })).toBe(REASON);
+  it('it judges the walk the plan makes: a talk walks to its first NPC, whatever else it accepts', () => {
     expect(parkedOf({ talk: [RANDOM, FIXED] })).toBe(REASON);
-    expect(parkedOf({ anyOf: [{ kill: RANDOM, need: 1 }, { kill: FIXED, need: 1 }] })).toBe(REASON);
+  });
+
+  const walkOf = (done: Condition): string[] => planGuide(pbOf([guideOf('G', [done])]), 'G', { strict: true }).steps[0].actions.flatMap((a) => (a.kind === 'shard' ? [a.verb] : a.kind === 'fight' ? [`fight ${a.creature}`] : []));
+  const killRandom: Condition = { kill: RANDOM, need: 1 };
+  const killFixed: Condition = { kill: FIXED, need: 1 };
+
+  it('anyOf: an option with no hunt beats one with a hunt, in either order', () => {
+    for (const anyOf of [[killRandom, killFixed], [killFixed, killRandom]]) {
+      expect(parkedOf({ anyOf })).toBeUndefined();
+      expect(walkOf({ anyOf })).toEqual([`navto npc ${FIXED}`, `fight ${FIXED}`]);
+    }
+  });
+
+  it('anyOf: an option that cannot run does not beat a hunting one', () => {
+    expect(parkedOf({ anyOf: [{ manual: 'x' } as unknown as Condition, killRandom] })).toBe(REASON);
+    expect(parkedOf({ anyOf: [{ stamp: 'nobody-writes-this' }, killRandom] })).toBe(REASON);
+  });
+
+  it('a kill list whose first creature is random walks to the first one with a fixed place', () => {
+    expect(walkOf({ kill: [RANDOM, NOWHERE, FIXED, NPC], need: 2 })).toEqual([`navto npc ${FIXED}`, `fight ${FIXED}`]);
+    expect(parkedOf({ kill: [RANDOM, NOWHERE, FIXED], need: 2 })).toBeUndefined();
+  });
+
+  it('any other kill list plans as before: first creature not random, or none with a fixed place', () => {
+    expect(walkOf({ kill: [NOWHERE, FIXED], need: 1 })).toEqual([`navto npc ${NOWHERE}`, `fight ${NOWHERE}`]);
+    expect(walkOf({ kill: [RANDOM, NOWHERE], need: 1 })).toEqual([`navto npc ${RANDOM}`, `fight ${RANDOM}`]);
+    expect(parkedOf({ kill: [RANDOM, NOWHERE], need: 1 })).toBe(REASON);
+    const noKey = pbOf([guideOf('G', [{ kill: [RANDOM, FIXED], need: 1 }])]);
+    delete noKey.randomSpawns;
+    expect(planGuide(noKey, 'G', { strict: true }).steps[0].actions[0]).toMatchObject({ verb: `navto npc ${RANDOM}` });
   });
 
   it('a walked list with no fixed place is parked, naming a random one', () => {
@@ -140,19 +170,22 @@ describe('a run of a parked guide', () => {
   });
 });
 
-describe('run-guides.ts on parked guides only', () => {
+// Resolved as a module, so a worktree that borrows its parent's node_modules finds it too.
+const TSX = createRequire(import.meta.url).resolve('tsx/cli');
+
+describe('run-guides.ts with parked guides', () => {
   const dir = mkdtempSync(join(tmpdir(), 'parked-'));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const pbPath = join(dir, 'pb.json');
-  writeFileSync(pbPath, JSON.stringify(pbOf([guideOf('G', [{ kill: RANDOM, need: 1 }]), guideOf('H', [{ talk: RANDOM }])])));
+  writeFileSync(pbPath, JSON.stringify(pbOf([guideOf('G', [{ kill: RANDOM, need: 1 }]), guideOf('H', [{ talk: RANDOM }]), guideOf('R', [{ kill: FIXED, need: 1 }]), guideOf('Z', [{ kill: RANDOM, need: 1 }, { stamp: 'nobody-writes-this' }])])));
 
   // No --character and a server address nothing listens on: a run that tried to log in or open a session could not exit 4.
-  const run = (out: string, ...select: string[]) => spawnSync(resolve('node_modules/.bin/tsx'), ['tools/playtest/run-guides.ts', '--playbook', pbPath, '--strict', '--out', join(dir, out), ...select], {
+  const run = (out: string, ...select: string[]) => spawnSync(process.execPath, [TSX, 'tools/playtest/run-guides.ts', '--playbook', pbPath, '--strict', '--out', join(dir, out), ...select], {
     encoding: 'utf8', timeout: 60_000, env: { ...process.env, AC_CHARACTER: '', AC_URL: '', AC_BASE: '', AC_BRIDGE: '' },
   });
-  const reportOf = (out: string) => JSON.parse(readFileSync(join(dir, out, 'report.json'), 'utf8')) as { totals: { skipped: number; fail: number }; guides: Array<{ id: string; result: string; failure: { reason: string } }>; pending: string[] };
+  const reportOf = (out: string) => JSON.parse(readFileSync(join(dir, out, 'report.json'), 'utf8')) as { server: { guidesSha: string | null }; totals: { skipped: number; fail: number }; guides: Array<{ id: string; result: string; failure: { reason: string } }>; pending: string[] };
 
-  for (const [name, select, ids] of [['--guide', ['--guide', 'G'], ['G']], ['--all', ['--all'], ['G', 'H']], ['--tier', ['--tier', 'A'], ['G', 'H']]] as const) {
+  for (const [name, select, ids] of [['--guide', ['--guide', 'G'], ['G']], ['--list-like', ['--guide', 'G,H,Z'], ['G', 'H', 'Z']]] as const) {
     it(`${name}: exit 4 (all skipped), each listed with the reason`, () => {
       const r = run(name.slice(2), ...select);
       expect(r.stderr).toBe('');
@@ -163,4 +196,57 @@ describe('run-guides.ts on parked guides only', () => {
       expect(r.stdout).toContain(`- skipped, not run, ${REASON}: ${ids.join(', ')}`);
     }, 90_000);
   }
+
+  it('--resume: the earlier report is loaded and its records are kept, one per guide', () => {
+    expect(run('first', '--guide', 'G').status).toBe(4);
+    const first = JSON.parse(readFileSync(join(dir, 'first', 'report.json'), 'utf8'));
+    // What an older client left: a record of another guide, and a real run of G itself.
+    first.guides = [{ ...first.guides[0], result: 'fail', parked: undefined, failure: { step: 's0', reason: 'old run', dumpDir: null } }, { ...first.guides[0], id: 'R', result: 'pass', parked: undefined, failure: null }];
+    first.server.guidesSha = 'abc';
+    const prior = join(dir, 'prior.json');
+    writeFileSync(prior, JSON.stringify(first));
+    const r = run('resumed', '--guide', 'G,H', '--resume', prior);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(1);   // the kept failure still counts
+    const report = reportOf('resumed');
+    expect(report.guides.map((g) => [g.id, g.result])).toEqual([['G', 'fail'], ['R', 'pass'], ['H', 'skipped']]);
+    expect(report.server.guidesSha).toBe('abc');
+  }, 90_000);
+
+  it('--resume: a report of another playbook or mode is refused and nothing is written', () => {
+    const prior = join(dir, 'other.json');
+    expect(run('seed', '--guide', 'G').status).toBe(4);
+    const seed = JSON.parse(readFileSync(join(dir, 'seed', 'report.json'), 'utf8'));
+    seed.server.playbookSha = 'ffffffffffffffff';
+    writeFileSync(prior, JSON.stringify(seed));
+    const r = run('refused', '--guide', 'G', '--resume', prior);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('do not describe these guides');
+    expect(() => reportOf('refused')).toThrow();
+  }, 90_000);
+
+  it('--sessions counts only the guides that will run', () => {
+    const r = run('sessions', '--guide', 'G,H,R', '--sessions', '3');
+    expect(r.stdout).toContain('--sessions 3: only 1 session opened');
+    expect(r.stderr).toContain('--character (or AC_CHARACTER) is required');   // one session: no AC_ACCOUNT_2 asked for
+    expect(r.status).toBe(2);
+  }, 90_000);
+
+  it('the sessions share the guides that will run; the parked ones are only recorded, by the first', () => {
+    const plans = ['G', 'P', 'H', 'Q', 'I'].map((guideId) => ({ guideId, ...(guideId === 'P' || guideId === 'Q' ? { parked: REASON } : {}) }));
+    expect(sessionShares(plans, 2)).toEqual([['G', 'I', 'P', 'Q'], ['H']]);
+    expect(sessionShares(plans.filter((p) => p.parked === undefined), 2)).toEqual([['G', 'I'], ['H']]);
+  });
+
+  it('--plan-only marks parked guides in the table and keeps their gap', () => {
+    const r = run('plan', '--guide', 'G,R,Z', '--plan-only');
+    const lines = r.stdout.split('\n');
+    const row = (id: string): string[] => lines.find((l) => l.startsWith(`${id} `) && !l.includes('tier='))!.split(/\s+/);
+    expect(lines.find((l) => l.startsWith('guide '))).toMatch(/\bparked$/);
+    expect(row('G').at(-1)).toBe('parked');
+    expect(row('R').at(-1)).not.toBe('parked');
+    expect(row('Z').slice(2, 3)).toEqual(['partial-gap']);
+    expect(row('Z').at(-1)).toBe('parked');
+    expect(lines).toContain('parked (not run): 2, of them partial-gap: 1');
+  }, 90_000);
 });

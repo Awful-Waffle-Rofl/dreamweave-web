@@ -1154,7 +1154,7 @@ function planEnter(ctx: Ctx, key: string): Leaf {
 
 /**
  * The target of `pb.randomSpawns` (no fixed place: only an `encounter` spot spawns it) that `actions` walk to with no walked target that has one, or undefined. It
- * judges what the plan DOES, one `navto|goto npc|item` walk at a time: the guide may accept something else with a fixed place, which this plan does not walk to.
+ * judges what the plan DOES, one `navto|goto npc|item` walk at a time (`killTarget` and `leafBetter` are where a plan turns to a fixed place the guide also accepts).
  * A walked list counts when it names such a target and no target with a fixed place (`pb.spawns`); a target that spawns nowhere at all is no way on either.
  */
 function huntOnly(pb: Playbook, actions: readonly Action[]): number | undefined {
@@ -1177,6 +1177,13 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   return hunts === undefined ? l : { ...l, hunts };
 }
 
+/** The creature a strict `kill` walks to: the first of the list, unless it spawns only at random spots and a later one has a fixed place (`pb.spawns`). */
+function killTarget(pb: Playbook, kill: WcidOrList): number {
+  const list = Array.isArray(kill) ? kill : [kill];
+  if (pb.randomSpawns?.includes(list[0]) !== true) return list[0];
+  return list.find((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? list[0];
+}
+
 function planLeaf(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
@@ -1195,7 +1202,10 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
     }
     return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
-  if ('kill' in c && ctx.opts.strict) return leaf('kill', [...navtoTravel(`npc ${first(c.kill)}`), { kind: 'fight', creature: first(c.kill), count: c.need }]);
+  if ('kill' in c && ctx.opts.strict) {
+    const creature = killTarget(ctx.pb, c.kill);
+    return leaf('kill', [...navtoTravel(`npc ${creature}`), { kind: 'fight', creature, count: c.need }]);
+  }
   if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
   if ('talk' in c) {
     const npc = first(c.talk);
@@ -1244,8 +1254,10 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
   return best;
 }
 
-/** True when leaf `l` is strictly better than `best` for an anyOf: higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
+/** True when leaf `l` is strictly better than `best` for an anyOf: of two that can run, the one with no hunt (`Leaf.hunts`); else higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
 function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  const runs = (x: Leaf): boolean => x.mode !== 'gap' && x.mode !== 'skip';
+  if (runs(l) && runs(best) && (l.hunts === undefined) !== (best.hunts === undefined)) return l.hunts === undefined;
   if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
   if (l.organic !== best.organic) return l.organic;
   if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
@@ -1660,6 +1672,8 @@ export interface CoverageRow {
   mode: GuideMode;
   steps: number;
   counts: Record<StepMode, number>;
+  /** The plan is parked (`Plan.parked`): a run skips it, whatever its mode and counts say. */
+  parked?: true;
   /** Steps with a travel route (only present when the plan was made with `travel`). */
   travel?: number;
   /** Steps with a ground pickup (only present when the plan was made with `pickups`). */
@@ -1678,6 +1692,7 @@ export function coverageRowFor(plan: Plan, opts: PlanOptions): CoverageRow {
   const counts: Record<StepMode, number> = { real: 0, kill: 0, shortcut: 0, skip: 0, gap: 0 };
   for (const s of plan.steps) counts[s.mode]++;
   const row: CoverageRow = { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  if (plan.parked !== undefined) row.parked = true;
   if (opts.travel) row.travel = plan.steps.filter((s) => s.travel === true).length;
   if (opts.pickups) row.pickups = plan.steps.filter((s) => s.pickup === true).length;
   return row;
