@@ -94,48 +94,27 @@ export interface QuestDirectionsDeps {
   nav(): NavState;
   /** Starts the route to the quest pin (nav indicator 0); false when no Start went out (a debounced repeat, a send failure, no session). */
   start(): boolean;
-  /** Stops the held route. */
+  /** Drops the held route (on the client: the server keeps none). */
   stop(): void;
   /** Milliseconds on any monotonic clock. */
   now(): number;
   /**
    * True while the route follower (autoplay/travelController.ts) is running a trip. The route it follows is the follower's, not Directions':
-   * while this holds, `sync` adopts no route and a cancel sends no Stop (the server answers a Stop with Cleared(Stopped), which the follower
-   * reads as the trip's failure).
+   * while this holds, a cancel does not stop it (a stopped route reads as Cleared(Stopped), which the follower takes as the trip's failure).
    */
   tripRunning(): boolean;
 }
-
-/** After a Stop goes out, a quest route still held (or about to be answered) is not adopted again for this long. */
-const ADOPT_BLACKOUT_MS = 2000;
 
 /**
  * Directions for the tracked quest's current step: local state only (no wire field). `request` is the toggle's "on", with the step it was
  * asked for; every later `sync` (the pin watch calls it each frame with the tracker's current step) ends it when the step or quest changed,
  * the route ended or was replaced by another indicator's, or the server never answered. `version` bumps on every change, so a panel can
  * tell a redraw is due.
- *
- * A quest route (indicator 0) that appears with no request behind it is ADOPTED rather than left ownerless: a Start whose answer came after
- * the wait ran out, or one the player typed as `/navto quest`. Adopting gives it the gold pin, the Directions button state and the legs.
- * Nothing is adopted just after our own Stop (the old route is still held until its Cleared arrives), nor while a trip runs (deps.tripRunning).
  */
 export class QuestDirections {
   version = 0;
   private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
   private lastPin: TrackerPin | null = null;
-  /** No adoption before this time (set when a Stop goes out): the secondary guard, for an answer to our own just-stopped Start. */
-  private noAdoptUntil = 0;
-  /**
-   * The exact nav state object of a quest route that is no longer ours to adopt: the one we stopped, or the one held when the tracked step
-   * changed. A slow or dropped Stop leaves it held; a route that arrives later is a NEW object (the store builds one per change) and is adopted.
-   * Dropped once the store is seen holding no quest route.
-   */
-  private ignoreNav: NavState | null = null;
-  /** The quest and step last passed to sync ('' / -1: none), to tell when the tracked step changed under a held route. */
-  private keyQuest = '';
-  private keyStep = -1;
-  private keySub = -1;
-
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
   /** Directions are on (asked for and not yet ended). */
@@ -156,9 +135,8 @@ export class QuestDirections {
   }
 
   /**
-   * Ends Directions; `stopRoute` also sends Stop when the quest's route is held OR its Start has gone out and not been answered (the server's
-   * Pending or route for it is still on its way, and would otherwise run with nobody to follow it). No Stop goes out while a trip runs (the
-   * route is the follower's); a held route is then just not adopted again.
+   * Ends Directions; `stopRoute` also drops the quest's route when it is held OR its request has gone out and not been answered. Nothing is
+   * dropped while a trip runs (the route is the follower's).
    */
   cancel(stopRoute: boolean): void {
     const r = this.req;
@@ -169,9 +147,7 @@ export class QuestDirections {
     this.lastPin = null;
     this.version++;
     if (!stopRoute || !(live || unanswered)) return;
-    if (this.deps.tripRunning()) { if (live) this.ignoreNav = this.deps.nav(); return; }
-    this.noAdoptUntil = this.deps.now() + ADOPT_BLACKOUT_MS;
-    if (live) this.ignoreNav = this.deps.nav();
+    if (this.deps.tripRunning()) return;
     this.deps.stop();
   }
 
@@ -181,14 +157,7 @@ export class QuestDirections {
    */
   sync(questId: string, stepIndex: number, subIndex = -1): void {
     const r = this.req;
-    const nav0 = this.deps.nav();
-    if (!isQuestRoute(nav0)) this.ignoreNav = null;
-    // The tracked step moved on while a quest route was held and nobody owns it: that route belongs to the old step, so it is not adopted.
-    else if (!r && this.keyQuest !== '' && this.keyStep >= 0 && (questId !== this.keyQuest || stepIndex !== this.keyStep || subIndex !== this.keySub)) this.ignoreNav = nav0;
-    this.keyQuest = questId;
-    this.keyStep = stepIndex;
-    this.keySub = subIndex;
-    if (!r) { this.adopt(questId, stepIndex, subIndex); return; }
+    if (!r) return;
     if (questId !== r.questId || stepIndex !== r.stepIndex || subIndex !== r.subIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
     const nav = this.deps.nav();
     if (isQuestRoute(nav)) { r.seen = true; return; }
@@ -198,14 +167,6 @@ export class QuestDirections {
     if (r.seen) { this.cancel(false); return; } // arrived or stopped
     if (nav !== r.stateAtSend && nav.kind === 'cleared') { this.cancel(false); return; } // the server refused it outright (the note stays in the store)
     if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
-  }
-
-  private adopt(questId: string, stepIndex: number, subIndex: number): void {
-    if (questId === '' || stepIndex < 0) return;
-    const nav = this.deps.nav();
-    if (!isQuestRoute(nav) || nav === this.ignoreNav || this.deps.now() < this.noAdoptUntil || this.deps.tripRunning()) return;
-    this.req = { questId, stepIndex, subIndex, sentMs: this.deps.now(), seen: true, stateAtSend: nav };
-    this.version++;
   }
 
   /**

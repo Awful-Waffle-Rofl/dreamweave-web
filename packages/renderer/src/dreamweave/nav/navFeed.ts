@@ -1,17 +1,23 @@
 /**
- * Nav-to feed: the session glue between the wire (navWire.ts) and the store (navStore.ts). Pure apart from the injected
- * `send` and `log`; main.ts hands it every connection event.
+ * Nav-to feed: the host of the trip watch (navWatch.ts), between the wire (navWire.ts) and the store (navStore.ts). The server
+ * answers one request with one route and nothing more; the watch is the only judge of the trip. Pure apart from the injected
+ * `send`, `log`, clock and timers.
  *
- *  - subscribeNav(): sends Subscribe once per session; reset() re-arms it (a disconnect or a teardown).
- *  - onConnectionEvent(): a 'direct' message with the NavRoute opcode is parsed and applied. A parse error keeps the
- *    state and is logged once per session. Only 'disconnected' ends the session.
- *  - startNav / stopNav: build and send one request. The client keeps no optimistic route; the server answers.
- *    A second Start for the indicator already awaiting an answer is dropped (double click). Any route message for another indicator, or any answer,
- *    ends that wait (the server handles one route at a time), and so does START_WAIT_MS without an answer: a Start the server's rate
- *    gate dropped must not wedge the button.
- *  - A Cleared note ("You have arrived.") expires CLEARED_NOTE_MS after it arrived: the store goes back to empty.
+ *  - subscribeNav(): sends Subscribe once per session (the on/off check); reset() re-arms it.
+ *  - onConnectionEvent(): a 'direct' message with the NavRoute opcode is parsed and given to the watch, which takes only the
+ *    answer it is waiting for. A parse error keeps the state and is logged once per session. 'disconnected' ends the session.
+ *  - startNav sends the request the watch asks for (false for a bad indicator, a repeat press while the same one is awaited, or a
+ *    failed send). stopNav is local: nothing goes out.
+ *  - landing / pinsChanged / trackerChanged: what the watch judges the trip by (wireNav.ts connects them).
+ *  - While a trip is held the feed looks every POLL_MS at where the player is (`sample`) and at the watch's next deadline.
+ *    A look that changes nothing allocates and publishes nothing.
+ *  - A Cleared note ("You have arrived.") expires CLEARED_NOTE_MS after it appeared: the store goes back to empty.
  */
 import { NAV_ROUTE, NavOp, buildNavRequestMessage, parseNavRoute } from './navWire.js';
+import {
+  NOTE_TARGET_GONE, initialWatchState, positionMatters, watchDeadline, watchStep,
+  type WatchInput, type WatchPin, type WatchPos, type WatchRequest, type WatchResult, type WatchState,
+} from './navWatch.js';
 import type { NavStore } from './navStore.js';
 
 export interface NavFeedDeps {
@@ -23,35 +29,51 @@ export interface NavFeedDeps {
   now?: () => number;
   /** Schedules `fn` after `ms` and returns the cancel (default: setTimeout). */
   after?: (fn: () => void, ms: number) => () => void;
+  /** Calls `fn` every `ms` and returns the cancel (default: setInterval). */
+  every?: (fn: () => void, ms: number) => () => void;
+  /** Writes where the player is into `out`; false while the player is not in the world (portal space, a teleport in flight). */
+  sample?: (out: WatchPos) => boolean;
+  /** The trip pin of an indicator: null when it is not there, undefined when not known yet. */
+  pinFor?: (indicator: number) => WatchPin | null | undefined;
+  /** Shows a line in chat: only for a notice no panel row is left to carry. */
+  say?: (text: string) => void;
 }
 
-/** A Start with no answer for this long is forgotten, so the same indicator can be started again. */
+/** A Start with no route or refusal for this long is given up by Directions (questDirections.ts). */
 export const START_WAIT_MS = 5000;
 /** A Cleared note is shown this long. */
 export const CLEARED_NOTE_MS = 8000;
+/** How often a held trip looks at the player and the clock: four looks as a runner crosses the 10 m arrival circle. */
+export const POLL_MS = 250;
 
 const defaultAfter = (fn: () => void, ms: number): (() => void) => { const t = setTimeout(fn, ms); return () => { clearTimeout(t); }; };
+const defaultEvery = (fn: () => void, ms: number): (() => void) => { const t = setInterval(fn, ms); return () => { clearInterval(t); }; };
 
 const SESSION_END_EVENTS = new Set(['disconnected']);
 
-/** One request the feed was asked to send (a playtest's travel trace reads these, so a Stop nobody expected names who sent it). */
+/** One request the feed was asked to send (a playtest's travel trace reads these, so a stop nobody expected names who asked). */
 export interface NavSendEvent {
   op: 'subscribe' | 'start' | 'stop';
-  /** The caller's tag (`travel`, `questDirections`, `questsPinsPanel`, ...); `unknown` for a caller that gave none. */
+  /** The caller's tag (`travel`, `questDirections`, ...); `watch:<reason>` for the watch's own asks; `unknown` for none. */
   from: string;
   /** The indicator a Start asked for; null for the other requests. */
   indicator: number | null;
-  /** Whether a request went out; false: refused before sending (`why`) or the send threw. */
+  /** Whether a request went out; false: nothing went out (`why`). */
   sent: boolean;
-  why?: 'bad-indicator' | 'debounced' | 'send-failed';
+  /** `local`: a stop, which is the client's own business now. */
+  why?: 'bad-indicator' | 'debounced' | 'send-failed' | 'local';
 }
 
 export class NavFeed {
   private subscribed = false;
   private errorLogged = false;
-  /** The indicator whose Start has gone out and has not been answered yet; null when none. */
-  private startInFlight: number | null = null;
-  private startSentAt = 0;
+  private watch: WatchState = initialWatchState();
+  /** The last sampled place, reused so that looking costs nothing. */
+  private readonly me: WatchPos = { cell: 0, x: 0, y: 0, z: 0 };
+  private meKnown = false;
+  /** The server has echoed a request id: it is the one that answers once and no longer chats about a trip. */
+  private echoesIds = false;
+  private cancelPoll: (() => void) | null = null;
   private cancelNote: (() => void) | null = null;
   /** Called after every subscribe, start and stop request, sent or not. Left null in a player build; the agent TEST build's travel trace sets it. */
   onSend: ((e: NavSendEvent) => void) | null = null;
@@ -70,25 +92,50 @@ export class NavFeed {
     return true;
   }
 
-  /** Whether a Start went out (false for a bad indicator, a debounced repeat, or a send failure). */
+  /** Whether a Start went out. */
   startNav(indicator: number, from = 'unknown'): boolean {
     if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
-    const now = this.now();
-    if (this.startInFlight === indicator && now - this.startSentAt < START_WAIT_MS) { this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
-    const sent = this.trySend(buildNavRequestMessage(NavOp.Start, indicator), 'start');
+    const pin = this.deps.pinFor?.(indicator);
+    // autoPlay false for every trip for now: the follower still ends an agent trip on Cleared(Arrived), so the on-foot rule stays on.
+    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay: false, ...(pin !== undefined ? { pin } : {}), now: this.now() });
+    if (!r.send) { this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
+    const sent = this.sendRequest(r.send);
     this.report({ op: 'start', from, indicator, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
+    // Nothing went out: nothing is kept.
     if (!sent) return false;
-    this.startInFlight = indicator;
-    this.startSentAt = now;
+    this.commit(r);
     return true;
   }
 
-  /** Drops the route (the server answers Cleared, Stopped). */
+  /** Drops the trip. Nothing is sent: the server holds no route. */
   stopNav(from = 'unknown'): boolean {
-    this.startInFlight = null;
-    const sent = this.trySend(buildNavRequestMessage(NavOp.Stop), 'stop');
-    this.report({ op: 'stop', from, indicator: null, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
-    return sent;
+    this.report({ op: 'stop', from, indicator: null, sent: false, why: 'local' });
+    this.dispatch({ type: 'stop', now: this.now() });
+    return true;
+  }
+
+  /** The server's teleport message: its own full cell id and landblock-local point. */
+  landing(cell: number, x: number, y: number, z: number): void {
+    const from = this.meKnown ? { ...this.me } : null;
+    // Until it is seen again the player is at the landing: a second teleport is measured from there.
+    this.me.cell = cell >>> 0; this.me.x = x; this.me.y = y; this.me.z = z;
+    this.meKnown = true;
+    this.dispatch({ type: 'landing', at: { ...this.me }, from, now: this.now() });
+  }
+
+  /** A pin feed or the quest tracker changed: the trip's pin may have. `questMovedOn`: the tracked quest is on another step. */
+  pinsChanged(questMovedOn = false): void {
+    const t = this.watch.trip;
+    if (!t) return;
+    const pin = this.deps.pinFor?.(t.indicator);
+    if (pin === undefined) return;
+    this.look();
+    this.dispatch({ type: 'pin', indicator: t.indicator, pin, ...(questMovedOn && t.indicator === 0 ? { movedOn: true } : {}), ...(this.meKnown ? { me: { ...this.me } } : {}), now: this.now() });
+  }
+
+  /** The quest tracker's message changed. */
+  trackerChanged(): void {
+    if (this.watch.trip) this.dispatch({ type: 'tracker', now: this.now() });
   }
 
   /** Feed every connection event here; returns whether it was a nav route message. */
@@ -106,20 +153,74 @@ export class NavFeed {
       }
       return true;
     }
-    const msg = r.msg;
-    // Any route message ends the wait, for any indicator: the server handles one route at a time, and a Start it dropped never gets its own answer.
-    // The one exception is the server's Pending for the very indicator waited on: that is the acknowledgement, still not the answer.
-    if (!(msg.kind === 'pending' && msg.indicator === this.startInFlight)) this.startInFlight = null;
-    this.cancelNote?.();
-    this.cancelNote = null;
-    this.deps.store.apply(msg);
-    if (msg.kind === 'cleared') this.scheduleNoteExpiry();
+    if (r.msg.requestId !== 0) this.echoesIds = true;
+    this.dispatch({ type: 'answer', msg: r.msg, requestId: r.msg.requestId, now: this.now() });
     return true;
   }
 
-  private now(): number { return (this.deps.now ?? (() => performance.now()))(); }
+  /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
+  reset(): void {
+    this.subscribed = false;
+    this.errorLogged = false;
+    this.echoesIds = false;
+    this.meKnown = false;
+    this.watch = watchStep(this.watch, { type: 'reset', now: this.now() }).state;
+    this.cancelPoll?.();
+    this.cancelPoll = null;
+    this.cancelNote?.();
+    this.cancelNote = null;
+    this.deps.store.clear();
+  }
 
-  /** Drops the Cleared state just applied after CLEARED_NOTE_MS, unless something replaced it first. */
+  private now(): number { return this.deps.now ? this.deps.now() : performance.now(); }
+
+  /** Refreshes the sampled place, if the player is in the world. */
+  private look(): boolean {
+    if (!this.deps.sample?.(this.me)) return false;
+    this.meKnown = true;
+    return true;
+  }
+
+  private judgePosition(): void {
+    if (!positionMatters(this.watch, this.me)) return;
+    this.dispatch({ type: 'position', at: { ...this.me }, now: this.now() });
+  }
+
+  private readonly poll = (): void => {
+    if (this.look()) this.judgePosition();
+    const at = watchDeadline(this.watch);
+    if (at !== null && this.now() >= at) this.dispatch({ type: 'tick', now: this.now() });
+  };
+
+  private dispatch(input: WatchInput): void {
+    const trip = this.watch.trip;
+    const r = watchStep(this.watch, input);
+    if (r.send) {
+      const sent = this.sendRequest(r.send);
+      this.report({ op: 'start', from: `watch:${r.send.reason}`, indicator: r.send.indicator, sent, ...(sent ? {} : { why: 'send-failed' as const }) });
+    }
+    this.commit(r);
+    // A vanished player pin takes its panel row with it, so the note has nowhere to show. An old server says it in chat itself.
+    if (r.note === NOTE_TARGET_GONE && trip && trip.indicator > 0 && this.echoesIds) this.deps.say?.(r.note);
+  }
+
+  private commit(r: WatchResult): void {
+    const was = this.watch.route;
+    this.watch = r.state;
+    if (r.state.trip && !this.cancelPoll) this.cancelPoll = (this.deps.every ?? defaultEvery)(this.poll, POLL_MS);
+    // A trip still in portal space has nothing to look for once it is over.
+    if (!r.state.trip && this.cancelPoll) { this.cancelPoll(); this.cancelPoll = null; }
+    // Publish only what the watch changed: a note that expired out of the store must not come back.
+    if (r.state.route === was) return;
+    const held = this.deps.store.state;
+    this.deps.store.take(r.state.route);
+    if (this.deps.store.state === held) return;
+    this.cancelNote?.();
+    this.cancelNote = null;
+    this.scheduleNoteExpiry();
+  }
+
+  /** Drops the Cleared state just published after CLEARED_NOTE_MS, unless something replaced it first. */
   private scheduleNoteExpiry(): void {
     const held = this.deps.store.state;
     if (held.kind !== 'cleared') return;
@@ -129,14 +230,8 @@ export class NavFeed {
     }, CLEARED_NOTE_MS);
   }
 
-  /** The session ended (disconnect, logout, world exit): clear the store and re-arm the subscribe. */
-  reset(): void {
-    this.subscribed = false;
-    this.errorLogged = false;
-    this.startInFlight = null;
-    this.cancelNote?.();
-    this.cancelNote = null;
-    this.deps.store.clear();
+  private sendRequest(q: WatchRequest): boolean {
+    return this.trySend(buildNavRequestMessage(NavOp.Start, q.indicator, q.requestId), 'start');
   }
 
   private report(e: NavSendEvent): void {

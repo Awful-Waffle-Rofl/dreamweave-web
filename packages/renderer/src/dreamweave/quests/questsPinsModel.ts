@@ -13,6 +13,7 @@ import type { TrackerRowView, TrackerView } from './questTrackerPanelModel.js';
 import type { PinsPanelRow } from '../pins/pinsPanelModel.js';
 import { MAP_COORDS_SOURCE, parseMapCoordsText } from '@ac/shared';
 import { NavClearReason, NavStepFlag, NavStepKind } from '../nav/navWire.js';
+import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NOTE_NOT_READY, NOTE_NO_ANSWER, NOTE_ROUTE_LOST } from '../nav/navWatch.js';
 import type { NavState } from '../nav/navStore.js';
 import { formatDistance, stepLine } from '../nav/navStepText.js';
 
@@ -412,6 +413,9 @@ export function navClearedText(reason: number): string | null {
     case NavClearReason.TargetGone: return 'Target is gone.';
     case NavClearReason.GraphFailed: return 'Route planner unavailable.';
     case NavClearReason.Arrived: return 'You have arrived.';
+    case NavClearReason.NotReady: case NavClearReason.TooSoon: return NOTE_NOT_READY;
+    case CLIENT_ROUTE_LOST: return NOTE_ROUTE_LOST;
+    case CLIENT_NO_ANSWER: return NOTE_NO_ANSWER;
     default: return null;
   }
 }

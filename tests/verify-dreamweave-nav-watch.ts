@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_REQUEST_ID, NOTE_NOT_READY, NOTE_NO_ANSWER, NOTE_ROUTE_LOST, NOTE_TARGET_GONE, REASON_NOT_READY, REASON_TOO_SOON,
+  CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, MAX_REQUEST_ID, NOTE_NOT_READY, NOTE_NO_ANSWER, NOTE_ROUTE_LOST, NOTE_TARGET_GONE,
   initialWatchState, watchStep,
   type WatchInput, type WatchPin, type WatchPos, type WatchRequest, type WatchResult, type WatchState,
 } from '../packages/renderer/src/dreamweave/nav/navWatch.js';
@@ -71,7 +71,7 @@ class Sim {
   }
 
   answer(msg: Partial<NavRouteMsg>, requestId = this.last.requestId): void {
-    this.feed({ type: 'answer', requestId, msg: { kind: 'snapshot', indicator: 1, serverNowUnix: 0, current: 0, reason: 0, steps: [], ...msg } });
+    this.feed({ type: 'answer', requestId, msg: { kind: 'snapshot', indicator: 1, serverNowUnix: 0, current: 0, reason: 0, requestId, steps: [], ...msg } });
   }
 
   snapshot(steps: NavStep[], requestId?: number): void { this.answer({ steps }, requestId); }
@@ -500,7 +500,7 @@ describe('the ask-again table', () => {
     expect([asked(s), s.failedSteps]).toEqual([1, 1]);
   });
 
-  it.each([REASON_NOT_READY, REASON_TOO_SOON])('reason %i: retries every 2 s for up to 20 s, then says so', (reason) => {
+  it.each([NavClearReason.NotReady, NavClearReason.TooSoon])('reason %i: retries every 2 s for up to 20 s, then says so', (reason) => {
     const s = new Sim();
     s.start();
     for (let i = 0; i < 30 && s.route.kind === 'pending'; i++) {
@@ -516,7 +516,7 @@ describe('the ask-again table', () => {
   it('a retry that succeeds ends the chain', () => {
     const s = new Sim();
     s.start();
-    s.cleared(REASON_NOT_READY);
+    s.cleared(NavClearReason.NotReady);
     s.pass(2000);
     s.snapshot(jumpRoute());
     s.pass(60_000);
@@ -533,7 +533,7 @@ describe('the ask-again table', () => {
     s.pass(9900);
     expect(s.notes).toEqual([]);
     s.pass(100);
-    expect([s.notes, s.route.kind]).toEqual([[NOTE_NO_ANSWER], 'none']);
+    expect([s.notes, s.route]).toEqual([[NOTE_NO_ANSWER], { kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER }]);
     s.pass(60_000);
     expect(asked(s)).toBe(1);
   });
@@ -580,7 +580,7 @@ describe('limits', () => {
     }
     expect(asked(s)).toBe(5);
     expect(s.notes).toEqual([NOTE_ROUTE_LOST]);
-    expect(s.route).toEqual({ kind: 'none' });
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_ROUTE_LOST });
     s.pass(120_000);
     expect(asked(s)).toBe(5);
     // Pressing Directions again starts over.
@@ -615,7 +615,7 @@ describe('limits', () => {
     s.feed({ type: 'stop' });
     s.position(elsewhere);
     s.pass(10_000);
-    expect([asked(s), s.route.kind]).toEqual([0, 'none']);
+    expect([asked(s), s.route]).toEqual([0, { kind: 'cleared', indicator: 1, reason: NavClearReason.Stopped }]);
   });
 
   it('the previous state is not changed', () => {
@@ -834,7 +834,7 @@ describe('review 910', () => {
   it('a pin moved during a "not ready" chain sends pin-moved, not a retry', () => {
     const s = new Sim();
     s.start({ pin: pinAt(target) });
-    s.cleared(REASON_NOT_READY);
+    s.cleared(NavClearReason.NotReady);
     s.pin(pinAt(elsewhere));
     s.pass(2000);
     expect(s.sent.map((q) => q.reason)).toEqual(['start', 'pin-moved']);

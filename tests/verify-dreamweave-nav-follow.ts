@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
-import { NavStore, type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
+import { type NavState } from '../packages/renderer/src/dreamweave/nav/navStore.js';
 import {
   ARRIVE_M, ELEVATED_GOAL_M, CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, MAX_TRIES, TRAVEL_FAIL_REASONS, decideFollow, parseGem, parseRecall, portalName, stepKey, stepPoint,
   type FollowAction, type FollowLast, type FollowMe,
@@ -39,8 +40,8 @@ const decide = (state: NavState, over: Partial<{ indicator: number | null; me: F
 const last = (over: Partial<FollowLast>): FollowLast => ({ step: 1, action: 'usePortal', result: 'ok', tries: 1, waitedMs: 0, ...over });
 const clearedState = (reason: number, indicator = 2): NavState => {
   const s = new NavStore();
-  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, steps: GOLDEN.steps });
-  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, steps: [] });
+  s.apply({ kind: 'snapshot', indicator, serverNowUnix: 0, current: 0, reason: 0, requestId: 0, steps: GOLDEN.steps });
+  s.apply({ kind: 'cleared', indicator, serverNowUnix: 0, current: 0, reason, requestId: 0, steps: [] });
   return s.state;
 };
 const failedReason = (a: FollowAction): string => (a.kind === 'failed' ? a.reason : `(${a.kind})`);

@@ -4,8 +4,8 @@
  * when the trip has arrived or ended, and when to ask for a new route.
  *
  * Pure: `watchStep` takes the held watch state and ONE input (with its clock value) and returns the next state, what to show and
- * whether to send a request now. No DOM, no timers, no network. Not wired in yet: the host will send `send`, show `note`, draw
- * `state.route`, and feed every input below, with a `tick` often enough for the delays (a few times a second).
+ * whether to send a request now. No DOM, no timers, no network. The host is navFeed.ts: it sends `send`, stores
+ * `state.route`, and feeds every input below, with a `tick` whenever `watchDeadline` falls due.
  *
  * What the host must keep to:
  *  - `landing` is the server's teleport message (its own cell and point), never a forced-position correction; `from` is where the
@@ -17,10 +17,10 @@ import { ELEVATED_GOAL_M, LANDBLOCK_M } from './navFollow.js';
 import type { NavState } from './navStore.js';
 import { NavClearReason, NavStepFlag, NavStepKind, type NavRouteMsg, type NavStep } from './navWire.js';
 
-/** Clear reason 9 of the new server (graph or quest location still loading): navWire learns it when this module is wired in. */
-export const REASON_NOT_READY = 9;
-/** Clear reason 10 of the new server (rate limit, or a plan already running): as above. */
-export const REASON_TOO_SOON = 10;
+/** Cleared reasons the watch itself gives, never on the wire: high in the byte so a new server reason cannot collide soon. */
+export const CLIENT_ROUTE_LOST = 200;
+/** As above: the request and its resend both went unanswered. */
+export const CLIENT_NO_ANSWER = 201;
 
 /** A hand walker is at the target within this many metres on the map (owner decision 1; wider than the walker's 3 m, short of the next room). */
 export const HAND_ARRIVE_M = 5;
@@ -100,7 +100,8 @@ export type WatchInput =
   | { type: 'answer'; msg: NavRouteMsg; requestId: number; now: number }
   | { type: 'landing'; at: WatchPos; from?: WatchPos | null; now: number }
   | { type: 'position'; at: WatchPos; now: number }
-  | { type: 'pin'; indicator: number; pin: WatchPin | null; now: number }
+  /** `me`: where the player stands now, when the host knows better than the last `position` fed (a vanished pin is judged by it). */
+  | { type: 'pin'; indicator: number; pin: WatchPin | null; me?: WatchPos | null; movedOn?: boolean; now: number }
   | { type: 'tracker'; now: number }
   /** The agent's portal for the current step would not take. */
   | { type: 'portalRefused'; now: number }
@@ -262,8 +263,9 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
   switch (input.type) {
     case 'start': start(s, out, input); return;
     case 'autoPlay': if (t) t.autoPlay = input.on; return;
-    // A feature turned off stays turned off.
-    case 'stop': end(s, s.route.kind === 'disabled' ? s.route : { kind: 'none' }); return;
+    // A cancelled trip reads as a Stop answered by the server did: the panels show nothing and a follower knows it was stopped.
+    // With no trip there is nothing to stop, and "Nav is turned off" stays standing.
+    case 'stop': if (t) end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.Stopped }); return;
     case 'reset': end(s, { kind: 'none' }); s.inPortal = false; s.me = null; s.autoAsks = []; s.lastSentAt = null; return;
     case 'answer': answer(s, out, input.msg, input.requestId, input.now); return;
     case 'landing': landing(s, copyPos(input.at), input.from ? copyPos(input.from) : s.me, input.now); return;
@@ -272,7 +274,10 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
       s.inPortal = false;
       arriveOnFoot(s, s.me);
       return;
-    case 'pin': if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.now); return;
+    case 'pin':
+      if (input.me) s.me = copyPos(input.me);
+      if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.movedOn === true, input.now);
+      return;
     case 'tracker': trackerChanged(s); return;
     case 'portalRefused': portalRefused(s, out); return;
     case 'walkArrived':
@@ -359,7 +364,7 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
   // Stopped and Arrived are an old server's verdicts on the trip, which are no longer its to give.
   if (msg.reason === NavClearReason.Stopped || msg.reason === NavClearReason.Arrived) return;
   t.waiting = null;
-  if (msg.reason === REASON_NOT_READY || msg.reason === REASON_TOO_SOON) {
+  if (msg.reason === NavClearReason.NotReady || msg.reason === NavClearReason.TooSoon) {
     const since = t.retry?.since ?? now;
     if (now - since >= RETRY_WINDOW_MS) {
       out.note = NOTE_NOT_READY;
@@ -412,7 +417,7 @@ function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
   return true;
 }
 
-function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number): void {
+function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
   const t = s.trip!;
   const before = t.pin;
   t.pin = pin && copyPin(pin);
@@ -420,7 +425,7 @@ function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number):
   if (pin === null) {
     t.pinSettleAt = null;
     if (before === null || before === undefined) return;
-    pinGone(s, out, before);
+    pinGone(s, out, before, movedOn);
     return;
   }
   // The first report of a pin not known when the request went out is its baseline.
@@ -430,7 +435,8 @@ function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number):
   if (!before || !samePlace(before, pin)) t.pinSettleAt = now + PIN_SETTLE_MS;
 }
 
-function pinGone(s: WatchState, out: Out, last: WatchPin): void {
+/** `movedOn`: the pin went with its quest step, so ending the trip says nothing (the cleared route reads as a plain stop). */
+function pinGone(s: WatchState, out: Out, last: WatchPin, movedOn: boolean): void {
   const t = s.trip!;
   const route = s.route;
   const step = route.kind === 'route' ? route.steps[route.steps.length - 1]! : null;
@@ -442,8 +448,8 @@ function pinGone(s: WatchState, out: Out, last: WatchPin): void {
     arrived(s);
     return;
   }
-  out.note = NOTE_TARGET_GONE;
-  end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.TargetGone });
+  if (!movedOn) out.note = NOTE_TARGET_GONE;
+  end(s, { kind: 'cleared', indicator: t.indicator, reason: movedOn ? NavClearReason.Stopped : NavClearReason.TargetGone });
 }
 
 /** Remembered, even while a request waits: the plan on its way may be from before the change. `pump` decides when to ask. */
@@ -479,7 +485,7 @@ function pump(s: WatchState, out: Out, now: number): void {
       return;
     }
     out.note = NOTE_NO_ANSWER;
-    end(s, { kind: 'none' });
+    end(s, { kind: 'cleared', indicator: t.indicator, reason: CLIENT_NO_ANSWER });
     return;
   }
 
@@ -507,7 +513,7 @@ function pump(s: WatchState, out: Out, now: number): void {
   s.autoAsks = s.autoAsks.filter((at) => now - at < AUTO_ASK_WINDOW_MS);
   if (s.autoAsks.length >= AUTO_ASK_LIMIT) {
     out.note = NOTE_ROUTE_LOST;
-    end(s, { kind: 'none' });
+    end(s, { kind: 'cleared', indicator: t.indicator, reason: CLIENT_ROUTE_LOST });
     return;
   }
   s.autoAsks.push(now);

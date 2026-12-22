@@ -49,7 +49,7 @@ describe('nav v1: parse goldens', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.msg).toEqual({
-      kind: 'snapshot', indicator: 2, serverNowUnix: NOW, current: 1, reason: 0,
+      kind: 'snapshot', indicator: 2, serverNowUnix: NOW, current: 1, reason: 0, requestId: 0,
       steps: [
         {
           kind: NavStepKind.Recall, flags: NavStepFlag.NoWaypoint | NavStepFlag.ToIndoor, cell: 0xa9b4001c, x: 100.5, y: 50.25, z: 12,
@@ -68,13 +68,13 @@ describe('nav v1: parse goldens', () => {
   });
   it('parse_goldenCleared / Disabled / Pending', () => {
     expect(parseNavRoute(GOLDEN.cleared_arrived)).toEqual({
-      ok: true, msg: { kind: 'cleared', indicator: 0, serverNowUnix: NOW, current: 0, reason: NavClearReason.Arrived, steps: [] },
+      ok: true, msg: { kind: 'cleared', indicator: 0, serverNowUnix: NOW, current: 0, reason: NavClearReason.Arrived, requestId: 0, steps: [] },
     });
     expect(parseNavRoute(GOLDEN.disabled)).toEqual({
-      ok: true, msg: { kind: 'disabled', indicator: 0, serverNowUnix: NOW, current: 0, reason: 0, steps: [] },
+      ok: true, msg: { kind: 'disabled', indicator: 0, serverNowUnix: NOW, current: 0, reason: 0, requestId: 0, steps: [] },
     });
     expect(parseNavRoute(GOLDEN.pending)).toEqual({
-      ok: true, msg: { kind: 'pending', indicator: 5, serverNowUnix: NOW, current: 0, reason: 0, steps: [] },
+      ok: true, msg: { kind: 'pending', indicator: 5, serverNowUnix: NOW, current: 0, reason: 0, requestId: 0, steps: [] },
     });
   });
 });
@@ -137,5 +137,18 @@ describe('nav v1: request builder', () => {
   it('buildRequest_carriesIndicator; Subscribe forces 0', () => {
     expect(Array.from(body(buildNavRequestMessage(NavOp.Start, 3)))).toEqual([1, 0, 0, 0, 1, 3, 0, 0]);
     expect(Array.from(body(buildNavRequestMessage(NavOp.Subscribe, 4)))).toEqual([1, 0, 0, 0, 0, 0, 0, 0]);
+  });
+});
+
+describe('nav v1: the request id', () => {
+  it('a Start carries it at request byte 6 and the answer echoes it at header byte 14', () => {
+    const sent = buildNavRequestMessage(NavOp.Start, 2, 0x1234);
+    expect(sent.subarray(4)).toEqual(GOLDEN.req_start_id);
+    expect(parseNavRoute(GOLDEN.cleared_not_ready_id)).toEqual({
+      ok: true, msg: { kind: 'cleared', indicator: 2, serverNowUnix: NOW, current: 0, reason: NavClearReason.NotReady, requestId: 0x1234, steps: [] },
+    });
+  });
+  it('the two new clear reasons are 9 and 10', () => {
+    expect([NavClearReason.NotReady, NavClearReason.TooSoon]).toEqual([9, 10]);
   });
 });

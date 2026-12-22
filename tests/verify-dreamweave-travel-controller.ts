@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import { CONFIRM_ARRIVE_MS, CONFIRM_JUMP_MS, stepPoint, type FollowMe } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import {
   ABORT_GRACE_MS, DEFAULT_TRAVEL_LIMITS, PROGRESS_POLL_MS, START_GAP_MS, TravelController, type ActionControl, type HostResult, type TravelHost, type TravelLimits, type TravelOutcome,

@@ -2,8 +2,8 @@
  * DreamWeave Nav-to route feed, v1 wire (browser side, no UI).
  *
  * The contract is frozen in the ACE repo at Docs/WebClient/nav-route-v1.md:
- *  - C2S 0x44570014 NavRequest: an 8-byte body (version, op, indicator, reserved);
- *  - S2C 0x44570015 NavRoute: a 16-byte header, then `count` length-prefixed step entries.
+ *  - C2S 0x44570014 NavRequest: an 8-byte body (version, op, indicator, requestId u16 at byte 6);
+ *  - S2C 0x44570015 NavRoute: a 16-byte header (requestId u16 echoed at byte 14), then `count` length-prefixed step entries.
  * The parse function takes the payload only (the opcode already consumed); the build function includes the opcode.
  *
  * The inbound payload is untrusted: every failure is a typed result, never a throw. Pure: no DOM, no network, no clock.
@@ -18,6 +18,10 @@ export enum NavStepKind { Walk = 0, Portal = 1, Talk = 2, Recall = 3, Gem = 4 }
 export enum NavStepFlag { Locked = 1, Indoor = 2, NoWaypoint = 4, ToIndoor = 8 }
 export enum NavClearReason {
   None = 0, Stopped = 1, Arrived = 2, TargetGone = 3, NoRoute = 4, OtherRealm = 5, NotHere = 6, GraphFailed = 7, Disabled = 8,
+  /** The portal graph or a quest location is still loading: ask again. */
+  NotReady = 9,
+  /** Over the rate limit, or a plan is already running: ask again. */
+  TooSoon = 10,
 }
 export enum NavRouteKind { Snapshot = 0, Cleared = 1, Disabled = 2, Pending = 3 }
 export enum NavOp { Subscribe = 0, Start = 1, Stop = 2 }
@@ -52,6 +56,8 @@ export interface NavRouteMsg {
   current: number;
   /** Cleared: the NavClearReason; else 0. */
   reason: number;
+  /** The request this answers, echoed; 0 from an older server, which does not. */
+  requestId: number;
   /** Empty unless kind is 'snapshot'. */
   steps: NavStep[];
 }
@@ -96,8 +102,9 @@ function parse(bytes: Uint8Array): NavRouteParse {
   const serverNowUnix = dv.getUint32(8, true);
   const current = dv.getUint8(12);
   const reason = dv.getUint8(13);
+  const requestId = dv.getUint16(14, true);
   // Entries on a message that is not a Snapshot are ignored.
-  if (kind !== 'snapshot') return { ok: true, msg: { kind, indicator, serverNowUnix, current: 0, reason, steps: [] } };
+  if (kind !== 'snapshot') return { ok: true, msg: { kind, indicator, serverNowUnix, current: 0, reason, requestId, steps: [] } };
   if (count > MAX_STEPS) return bad('count', `count ${count} exceeds ${MAX_STEPS}`);
 
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -138,17 +145,17 @@ function parse(bytes: Uint8Array): NavRouteParse {
     });
     pos = end; // skips any unknown trailing bytes inside the entry
   }
-  return { ok: true, msg: { kind, indicator, serverNowUnix, current, reason, steps } };
+  return { ok: true, msg: { kind, indicator, serverNowUnix, current, reason, requestId, steps } };
 }
 
-/** The full C2S NavRequest message: opcode, then version, op, indicator, reserved. Subscribe sends indicator 0. */
-export function buildNavRequestMessage(op: NavOp, indicator = 0): Uint8Array {
+/** The full C2S NavRequest message: opcode, then version, op, indicator, requestId. Subscribe sends indicator 0. */
+export function buildNavRequestMessage(op: NavOp, indicator = 0, requestId = 0): Uint8Array {
   const b = new Uint8Array(12);
   const v = new DataView(b.buffer);
   v.setUint32(0, NAV_REQUEST, true);
   v.setUint32(4, NAV_WIRE_VERSION, true);
   v.setUint8(8, op);
   v.setUint8(9, op === NavOp.Subscribe ? 0 : indicator & 255);
-  v.setUint16(10, 0, true);
+  v.setUint16(10, requestId, true);
   return b;
 }

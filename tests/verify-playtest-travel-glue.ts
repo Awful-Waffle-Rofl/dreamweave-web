@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NavClearReason, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { publishRunning as publishTripRunning, tripRunning as readTripRunning } from '../packages/renderer/src/dreamweave/autoplay/agentTripState.js';
 import { agentTravelMarker, makeAgentTravel, DEFAULT_AGENT_TRAVEL_MS, TRACE_POSITION_MS, type AgentTravelHostHooks, type AgentTravelNav, type TravelTraceEvent } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
