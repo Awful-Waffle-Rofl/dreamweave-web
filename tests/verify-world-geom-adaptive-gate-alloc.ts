@@ -34,26 +34,32 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
     expect(positiveControl().bytesPerFrame).toBeGreaterThan(res.bytesPerFrame);
   }, 60_000);
 
-  it('DegMulController.tick through a gate (steps accepted and denied) allocates nothing once warm', () => {
-    const g = new AdaptiveGate();
-    const c = new DegMulController();
-    c.gate = g;
-    let i = 0;
-    const st = g.input; // as above: no captured double
-    const step = (): void => {
-      i++; st[0] += 16.7;
-      if ((i % 1200) < 300) st[1] += 1.8; // a turn now and then, so steps are denied
-      g.observe(true, 1, 5 + ((i / 2500) | 0) % 2, 5);
-      c.tick((i % 2400) < 1200 ? 4 : 40, true); // very low, then very high frame rates: steps down, then up
+  it('DegMulController.tick through a gate (steps accepted and denied) costs no more per frame than the same controller without one', () => {
+    // The controller's own return value is a double (boxed when tick is not inlined: retail's path, untouched here), so the gate is measured as the difference to the ungated twin.
+    const build = (gated: boolean) => {
+      const g = new AdaptiveGate();
+      const c = new DegMulController();
+      if (gated) c.gate = g;
+      let i = 0;
+      const st = g.input; // no captured double
+      const step = (): void => {
+        i++; st[0] += 16.7;
+        if ((i % 1200) < 300) st[1] += 1.8; // a turn now and then, so steps are denied
+        if (gated) g.observe(true, 1, 5 + ((i / 2500) | 0) % 2, 5);
+        c.tick((i % 2400) < 1200 ? 4 : 40, true); // very low, then very high frame rates: steps down, then up
+      };
+      return { g, c, step };
     };
-    for (let k = 0; k < 6000; k++) step();
-    const res = allocPerFrame(step);
+    const twin = build(false), gated = build(true);
+    for (let k = 0; k < 6000; k++) { twin.step(); gated.step(); }
+    const base = allocPerFrame(twin.step);
+    const res = allocPerFrame(gated.step);
     expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(-1);
-    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    expect(res.bytesPerFrame - base.bytesPerFrame, `gated ${describeAlloc(res)} vs ungated ${describeAlloc(base)}`).toBeLessThan(8);
     let keep: Float64Array | null = null;
-    const withAlloc = allocPerFrame(() => { step(); keep = new Float64Array(4); });
+    const withAlloc = allocPerFrame(() => { gated.step(); keep = new Float64Array(4); });
     void keep;
     expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
-    expect(c.gate!.commits, 'control: the run did commit steps').toBeGreaterThan(3);
+    expect(gated.g.commits, 'control: the run did commit steps').toBeGreaterThan(3);
   }, 60_000);
 });

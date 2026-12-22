@@ -5,10 +5,15 @@
  *  - dynamic resolution's draw-distance steps (down on a CPU-bound or last-resort window, up with headroom): the same; the pixel ratio is not gated.
  * Each test pairs the gated run with an ungated control that DOES step on the same frames, so a gate that blocked everything (or a controller that never proposed) fails.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { DegMulController } from '../packages/renderer/src/models/DegradeLod.js';
 import { DynamicResolution, EVAL_MS } from '../packages/renderer/src/scene/DynamicResolution.js';
 import { ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, AdaptiveGate } from '../packages/world-geom/src/adaptiveGate.js';
+
+import { setRenderAdaptConfig } from '../packages/renderer/src/scene/RenderScale.js';
+import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+
+afterEach(() => setRenderAdaptConfig({ dynamic: false, software: false }));
 
 const FRAME_MS = 16;
 const TURN = 90; // deg/s, well over the gate's threshold
@@ -162,6 +167,17 @@ describe('dynamic resolution\'s draw-distance steps go through the gate', () => 
     expect(d[1] - d[0]).toBeGreaterThanOrEqual(ADAPTIVE_HOLD_MS);
   });
 
+  it('a window with no distance proposal in between restarts the hold: 4.5 s CPU-bound, 6 s of an in-band (not CPU-set) machine, then 4.5 s CPU-bound again takes no step', () => {
+    const r = rig(true);
+    const inBand: Model = () => ({ cpu: 5, gpu: 30 }); // median 30 ms: between UP_MS and DOWN_MS, not CPU-explained: proposes nothing
+    r.run(4500, cpuBound, 0);
+    r.run(6000, inBand, 0);
+    r.run(4500, cpuBound, 0);
+    expect(r.steps).toEqual([]);
+    r.run(30_000, cpuBound, 0);
+    expect(r.ctrl.distanceSteps, 'control: the same machine does step once it holds').toBeGreaterThanOrEqual(1);
+  });
+
   it('a chunk move mid-turn takes the step at the next window, once, and the turn then blocks the rest', () => {
     const r = rig(true);
     r.run(3000, cpuBound, TURN);
@@ -207,5 +223,32 @@ describe('dynamic resolution\'s draw-distance steps go through the gate', () => 
     g.run(20_000, cpuBound, TURN); u.run(20_000, cpuBound, TURN);
     expect(g.steps).toEqual(u.steps);
     expect(g.ctrl.distanceSteps).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('the host\'s own wiring: SceneManager hands its draw-distance gate to dynamic resolution and reports the steps it takes', () => {
+  /** A real SceneManager with dynamic resolution on, a CPU-bound machine at the pixel floor, and the camera turning (or not); the draw-distance steps it reported. */
+  function run(turn: number, ms: number): number[] {
+    setRenderAdaptConfig({ dynamic: true, software: true }); // software: starts at the floor
+    const sm = new SceneManager();
+    sm.renderer = { setPixelRatio: () => {}, setSize: () => {} } as never;
+    sm.resize(1400, 900);
+    const dyn = sm.dynamicResolution!;
+    dyn.setMaxDistanceSteps(2);
+    const reported: number[] = [];
+    sm.onDrawDistanceSteps = (steps) => reported.push(steps);
+    const g = sm.distanceStepGate;
+    let t = 0, yaw = 0;
+    while (t < ms) {
+      t += 50; yaw += turn * 0.05;
+      g.input[0] = t; g.input[1] = yaw;
+      g.observe(true, 1, 5, 5);
+      dyn.frame(t, true, 45);
+    }
+    return reported;
+  }
+  it('turning: the CPU-bound step is not reported; standing still it is (control, same machine)', () => {
+    expect(run(TURN, 30_000)).toEqual([]);
+    expect(run(0, 30_000)[0]).toBe(1);
   });
 });
