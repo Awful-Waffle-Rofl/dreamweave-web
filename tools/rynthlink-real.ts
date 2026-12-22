@@ -14,6 +14,7 @@
  * Runs only through the sim queue, on the machine the script may run on, behind tools/acgl2-live-twin.sh, against a
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
+ * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
  * The job budget must be well over `--max-minutes` (default 30): past it no further step starts and the run cleans up
  * in its own time. A signal leaves only the sender's grace (the queue's is 30 s), so then cleanup is cut to what
  * matters most and the rest is reported as left.
@@ -52,6 +53,7 @@ const CORPSE = `Corpse of ${FOE.name}`;
 /** A practice dummy: it stands still, never fights back and does not die. R6 and R8 attack it. */
 const DUMMY = { wcid: 1000300, name: 'Ironhide Target Drudge' };
 const GEAR = [{ wcid: 352, name: 'Short Sword', type: 'MeleeWeapon', wield: true }, { wcid: 2472, name: 'Wand', type: 'Caster', wield: false }];
+const ITEMS_FILL = '/ra items fill';
 const LINE = {
   connected: 'Rynth is connected. Type /ra help for its commands.',
   lost: 'Rynth disconnected. Log out to character select to connect again.',
@@ -65,6 +67,8 @@ const arg = (name: string): string | undefined => { const i = process.argv.index
 const script = arg('--real');
 const only = arg('--only')?.split(',');
 const maxMinutes = Number(arg('--max-minutes') ?? 30);
+/** Guids of items an earlier run left in this character's pack: cleanup treats them as this run's. */
+const leftovers = (arg('--leftovers') ?? '').split(',').map(Number).filter((g) => Number.isInteger(g) && g > 0);
 const wanted = (id: string): boolean => !only || only.includes(id);
 let runDeadline = Infinity;
 
@@ -178,22 +182,44 @@ const corpses = async (page: Page): Promise<number[]> => (!snapshot ? []
 const alive = async (page: Page, name?: string): Promise<number[]> => (await objects(page))
   .filter((o) => spawned.has(o.guid) && (!name || o.name === name)).map((o) => o.guid);
 
-/** Appraises a corpse and reads who killed it off the examination window. */
+/** Keeps what the client hands its examination window, by guid: the window is drawn, so there is no text to read. */
+const WRAP_EXAMINE = `(() => { const ui = window.__ac.gameUI; window.__rlExamined ||= {};
+  for (const name of ['showExaminationWindow', 'refreshExaminationWindow']) { const real = ui[name]; if (real.__rl) continue;
+    const wrapped = function (view) { try { window.__rlExamined[view.guid >>> 0] = JSON.stringify(view); } catch {} return real.apply(this, arguments); };
+    wrapped.__rl = true; ui[name] = wrapped; } })()`;
+
+/** Appraises a corpse and reads who killed it. */
 async function ownCorpse(page: Page, guid: number): Promise<boolean> {
   const known = ownership.get(guid);
   if (known !== undefined) return known;
-  const shown = (): Promise<string> => ev(page, "(document.body.innerText.match(/Killed by [^\\n]*?\\./g) ?? []).join(' ')");
-  await page.keyboard.press('Escape');
-  // An earlier corpse's text must be gone, or it would be read as this one's.
-  if (!(await until(page, async () => (await shown()) === '', 3000))) return false;
-  await ev(page, `window.__ac.gameUI.onExamineObject(${guid})`);
-  if (!(await until(page, async () => (await shown()) !== '', 4000))) return false;
+  await ev(page, WRAP_EXAMINE);
+  const shown = (): Promise<string> => ev(page, `window.__rlExamined[${guid}] ?? ''`);
+  await ev(page, `delete window.__rlExamined[${guid}]; window.__ac.gameUI.onExamineObject(${guid})`);
+  // The first reply may come before the description: wait for the line itself.
+  if (!(await until(page, async () => /Killed by /.test(await shown()), 3000))) return false;
   const own = isOwnKill(await shown(), await ev<string>(page, 'String(window.__ac.playerState.name)'));
   ownership.set(guid, own);
-  await page.keyboard.press('Escape');
   return own;
 }
 const ownCorpses = async (page: Page): Promise<number[]> => { const out: number[] = []; for (const c of await corpses(page)) if (await ownCorpse(page, c)) out.push(c); return out; };
+
+/** Every new corpse of the run's creature ever seen: an emptied one is gone 15 s later. */
+const foeCorpses = new Set<number>();
+/** What the server has shown inside those corpses, by name. */
+const corpseItems = new Map<number, string>();
+/**
+ * The server only lets a character take from a corpse it has a claim to, so what was seen inside one of these and is new
+ * in the pack is this run's.
+ */
+async function noteCorpses(page: Page): Promise<void> {
+  for (const corpse of await corpses(page)) foeCorpses.add(corpse);
+  for (const corpse of foeCorpses) {
+    for (const guid of viewed.get(corpse) ?? []) {
+      made.set(guid, made.get(guid) ?? '');
+      if (!corpseItems.has(guid)) corpseItems.set(guid, await nameOf(page, guid));
+    }
+  }
+}
 
 async function spawnOne(page: Page, foe: { wcid: number; name: string } = FOE): Promise<number> {
   if (aborted) throw new Error(`not spawning: ${aborted}`);
@@ -221,8 +247,12 @@ async function saidAfter(page: Page, text: string, act: () => Promise<void>, ms 
   return (await chatCount(page, text)) - before;
 }
 
+/** RynthAi loaded this run's profile with mana tapping off, so a looted stone does no harm. */
+let manaTappingOff = false;
+
 /** Stops the run before RynthAi could drain the pack into a mana stone. */
 async function noManaStones(page: Page): Promise<void> {
+  if (manaTappingOff) return;
   if (!hasManaStone((await carried(page)).map((i) => i.name))) return;
   aborted = 'a mana stone is in the pack: RynthAi would destroy items into it';
   await typeLine(page, '/ra stop');
@@ -295,6 +325,7 @@ async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: numb
   const self = await ev<number>(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
   const present = async (guid: number): Promise<boolean> => (await objects(page)).some((o) => o.guid === guid);
   if (snapshot) {
+    await noteCorpses(page);
     for (const guid of await corpses(page)) {
       if (outOfTime()) continue;
       if (!(await ownCorpse(page, guid))) continue; // Somebody else's kill, or one that cannot be told: it stays.
@@ -393,14 +424,26 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const z = await ev<number>(page, 'window.__ac.movementSync?.lastSentFrame?.z ?? 126');
     if (aborted) throw new Error(`not starting Rynth: ${aborted}`);
     const started = await rynth.start(origin);
-    if (!started.ok) return { ...started, openAtSelect: 0, asked: 0, confirmed: 0 };
+    if (!started.ok) return { ...started, openAtSelect: 0, asked: 0, confirmed: 0, itemsListed: false, manaTappingOff: false };
     const suite = join(dirname(script!), 'suite', 'RynthAi');
     mkdirSync(join(suite, 'MonsterProfiles', worldName), { recursive: true });
     writeFileSync(join(suite, 'MonsterProfiles', worldName, `${fileNameOf(who)}.json`), monsterRules(FOE.name, DUMMY.name));
+    // Mana tapping is on for a new profile, has no chat command, and destroys items into a looted stone.
+    const profile = join(suite, 'SettingsProfiles', worldName, fileNameOf(who), 'Default.json');
+    mkdirSync(dirname(profile), { recursive: true });
+    writeFileSync(profile, `${JSON.stringify({ EnableManaTapping: false, ManaTapMacroOff: false })}\n`);
     mkdirSync(join(suite, 'NavProfiles'), { recursive: true });
     writeFileSync(join(suite, 'NavProfiles', 'walk.nav'), navFile(FIELD_CELL, ROUTE_POINTS, z));
     const openAtSelect = await relink(page);
-    return { ...started, openAtSelect, ...(await lockDown()) };
+    const locked = await lockDown();
+    // A profile written beforehand is not "new", so RynthAi does not list the pack's weapons by itself.
+    const itemsListed = (await saidAfter(page, 'from your pack.', () => typeLine(page, ITEMS_FILL), 8000)) > 0;
+    // RynthAi saves the whole profile over ours: tapping still off in the saved one shows that it loaded ours.
+    manaTappingOff = await until(page, async () => {
+      try { const saved = JSON.parse(readFileSync(profile, 'utf8').replace(/^\uFEFF/, '')); return saved.EnableManaTapping === false && Object.keys(saved).length > 10; }
+      catch { return false; }
+    }, 15_000);
+    return { ...started, openAtSelect, ...locked, itemsListed, manaTappingOff };
   };
   let linked = false;
 
@@ -421,7 +464,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesEverAdded: connectedAdded,
     });
     record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
-      optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName,
+      optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName, manaTappingOff: up.manaTappingOff, packWeaponsListed: up.itemsListed,
     });
     // What the later steps stand on is the link and the lock-down; a missing chat line fails R1 alone.
     linked = up.openAtSelect === 1 && row === 'Connected.' && up.asked > 0 && up.confirmed === up.asked;
@@ -478,19 +521,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     });
   });
 
-  const corpseItems = new Map<number, string>();
   const stacksBefore = new Map<string, number>();
   let guidsBefore = new Set<number>();
-  /** What the server has shown inside this character's own corpses, by name. */
-  const noteCorpseItems = async (): Promise<void> => {
-    for (const corpse of await ownCorpses(page)) {
-      for (const guid of viewed.get(corpse) ?? []) {
-        if (corpseItems.has(guid)) continue;
-        corpseItems.set(guid, await nameOf(page, guid));
-        made.set(guid, '');
-      }
-    }
-  };
 
   await step(page, 'R4', 'RynthAi kills without player input', async () => {
     const name = 'RynthAi kills without player input';
@@ -514,13 +546,14 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       await sleep(page, 1000);
       const now = new Set(await alive(page));
       dead = foes.filter((g) => !now.has(g)).length;
-      bodies = (await corpses(page)).length;
-      await noteCorpseItems();
+      await noteCorpses(page);
+      await ownCorpses(page);
+      bodies = foeCorpses.size;
       await noManaStones(page);
     }
     const seconds = round((Date.now() - from) / 1000, 1);
     const started = attacks - attacksFrom;
-    const own = (await ownCorpses(page)).length;
+    const own = [...foeCorpses].filter((c) => ownership.get(c)).length;
     record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, ownCorpses: own, attacks: started, seconds }), {
       corpsesNamingThisCharacter: own,
       macroStarted, monsterRulesRead: (await chatCount(page, 'Priority 0 now means')) > rulesBefore, spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: started, seconds,
@@ -535,7 +568,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const from = Date.now();
     while (Date.now() - from < 60_000) {
       await sleep(page, 1000);
-      await noteCorpseItems();
+      await noteCorpses(page);
       await noManaStones(page);
       taken = takenFromCorpses([...corpseItems].map(([guid, n]) => ({ guid, name: n })), guidsBefore, stacksBefore, await pack(page));
       if (taken > 0 && (await openContainer(page)) === 0) break;
@@ -543,7 +576,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     const open = await openContainer(page);
     await stopRynthAi();
     record('R5', name, lootVerdict({ seenInCorpses: corpseItems.size, takenFromCorpses: taken, corpseOpenAtEnd: open !== 0 }), {
-      corpsesOpened: (await ownCorpses(page)).filter((c) => viewed.has(c)).length, itemsSeenInCorpses: corpseItems.size, takenIntoThePack: taken, containerOpenAtEnd: open !== 0,
+      corpsesOpened: [...foeCorpses].filter((c) => viewed.has(c)).length, itemsSeenInCorpses: corpseItems.size, takenIntoThePack: taken, containerOpenAtEnd: open !== 0,
     });
   });
 
@@ -794,7 +827,8 @@ async function main(): Promise<number> {
     await goTo(page, FIELD);
     if (!(await inWorld(page))) throw new Error('not in the world: what the character has cannot be read');
     const had = [...(await carried(page)).map((i) => i.guid), ...(await ev<number[]>(page, 'window.__ac.playerState.equipment.getAll().map((i) => i.id >>> 0)'))];
-    snapshot = { pack: new Set(had), corpses: new Set((await objects(page)).filter((o) => o.name === CORPSE).map((o) => o.guid)) };
+    for (const guid of leftovers) if (had.includes(guid)) made.set(guid, '');
+    snapshot = { pack: new Set(had.filter((g) => !leftovers.includes(g))), corpses: new Set((await objects(page)).filter((o) => o.name === CORPSE).map((o) => o.guid)) };
     for (const gear of GEAR) {
       await chat(page, `@ci ${gear.wcid}`);
       let got = 0;
