@@ -251,8 +251,9 @@ sim submit --class batch --machine <machine> --account <admin account> --no-page
 
 Run the tool with `node --import tsx`, not `npx tsx`, so that a cancelled job's signal reaches it and it cleans up. The
 Thread step needs an Admin account (`@dd give`); without one it fails, so leave it out with `--only`. `--only R3,R4`
-runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no Rynth: it deletes what `--leftovers`
-names and this tool's creatures near the test field. Past `--max-minutes` (default 30) no further step starts, so keep
+runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no Rynth: it deletes the items named with
+`--leftovers` and the creatures named with `--creatures` (`createdCreatures` in an earlier run's report), and nothing else
+beyond the control it makes at each spot. Past `--max-minutes` (default 30) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)

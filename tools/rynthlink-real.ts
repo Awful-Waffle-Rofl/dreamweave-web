@@ -17,7 +17,8 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
- * `--cleanup-only` does only that and removes this tool's creatures near the field; Rynth is not started.
+ * `--cleanup-only` does only that, and deletes the creatures named with `--creatures <guid,guid>` (`createdCreatures` in an
+ * earlier report) where they are near the field; Rynth is not started.
  * The job budget must be well over `--max-minutes` (default 30): past it no further step starts and the run cleans up
  * in its own time. A signal leaves only the sender's grace (the queue's is 30 s), so then cleanup is cut to what
  * matters most and the rest is reported as left.
