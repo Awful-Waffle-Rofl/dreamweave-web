@@ -61,6 +61,10 @@ in the renderer package, not here. Scope of the world model today: outdoors, noo
    The terrain LOD rings (8/4/2/1 cells per side) centre on `FrameInput.anchorBlock` (the distance anchor: the character's block with 48 m hysteresis, so a camera that
    swings on its boom never re-plans them) and on the camera's block when the frame carries no anchor (before login, after logout, Map View). A flip between the two re-plans from
    scratch; `tests/verify-acgl2-terrain-lod-anchor.ts` pins it.
+   Object detail decisions measure from the CHARACTER the same way (`FrameInput.anchorChar`, P6): the part degrade level (and the level that hides a part) and the billboard level, with a band
+   (`selectDegradeLevelBandedIn`): a part turns finer exactly where the camera rule does and coarser only `max(2 m, 10%)` of the crossed threshold past it, from the part's own last level
+   (`World.bandLevelOf`). The draw-sort key (CYpt), the frustum and the billboard heading stay the camera's (`distanceOf(i, 0)`); with no anchor every decision is the camera's, as before.
+   `tests/verify-acgl2-degrade-anchor.ts` (yaw sweep with a no-anchor control, walk, jitter, sort key, billboard) and `-alloc.ts` pin it.
    A terrain LOD plan (the anchor block changed) allocates once when it is made (bounded by the block count) and then only for
    the meshes it builds, `LOD_BUILDS_PER_FRAME` per frame, nearest blocks first; each group of touching changing blocks switches in one frame,
    so a switched block never sits next to a neighbour still on its old mesh (no seam). The switch waits for the group's builds: a few

@@ -55,6 +55,7 @@ export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): Doorw
     usesGl,
     begin: (cam) => a.beginDoorwayQueries?.(cam),
     hidden: (key) => a.doorwayHidden?.(key) === true,
+    shellLevel: (base) => a.shellLevelOf?.(base) ?? 255,
     setOn: (on) => a.setDoorwayQueriesOn?.(on),
     reset: () => a.resetDoorwayQueries?.(),
     setDry: (on) => a.setDoorwayQueriesDry?.(on),
@@ -123,6 +124,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDoorwayQueriesDry?(on: boolean): void;
   beginDoorwayQueries?(cam: ArrayLike<number>): void;
   doorwayHidden?(key: number): boolean;
+  shellLevelOf?(base: number): number;
   readonly doorwayQueries?: DoorwayQueriesLike | null;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
   readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;
@@ -133,7 +135,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   /** M6 (`knobs.objects.feedFx`): draw a dynamic part larger than the grid's cap from the wide list (`DynamicParts.widePartsOn`). */
   setWideParts?(on: boolean): void;
   /** M6 sun shadow (`knobs.shadow`): draw the near-cascade casters into acgl2's own map (`size` texels a side, `map` = world -> [0,1]^3), and set the receiver the `land` and `mesh` programs sample. Absent on an older core. */
-  drawShadowCasters?(size: number, map: ArrayLike<number>, whole?: boolean): number;
+  drawShadowCasters?(size: number, map: ArrayLike<number>, whole?: boolean, anchored?: boolean): number;
   /** Free the near map after shadows have been idle (`SHADOW_IDLE_FRAMES`); the next `drawShadowCasters` allocates it again. */
   releaseShadowMap?(): void;
   readonly shadowMapCap?: number;
@@ -605,7 +607,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
       return;
     }
     shIdle = 0;
-    const drew = a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects);
+    const drew = a.drawShadowCasters(rec.size, rec.map, rec.wholeObjects, rec.charAnchored);
     rec.sizeCap = a.shadowMapCap ?? 0; // a fallback side (GPU limit / framebuffer): the host fits for it from the next frame
     if (drew < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;

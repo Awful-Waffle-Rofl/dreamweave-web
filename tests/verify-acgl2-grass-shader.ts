@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { LandblockMesh } from '../packages/world-geom/src/LandblockMesh.ts';
 import { GRASS_I, GRASS_U, grassBilinear, grassRoadBare, GRASS_TINTS, GRASS_TINT_DEFAULT, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_VERTS_PER_BLADE, grassFragment, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassTerrainHeight, grassTerrainSlope, grassU01, grassVertex } from '../packages/acgl2/src/shaders/grass.js';
 import { grassProgramSources } from '../packages/acgl2/src/shaders/index.js';
-import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, grassVtxIndex } from '../packages/acgl2/src/grass/contract.js';
+import { GRASS_BLOCK_FLOATS, GRASS_CELL_VEC4, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_BACK, grassVtxIndex } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { glslFunction } from './_harness/glslEval.ts';
@@ -118,7 +118,8 @@ describe('the program text', () => {
   const norm = (s: string): string => s.replace(/\s+/g, ' ');
   it('declares the Grass block with the contract sizes, and the loose uniforms GrassPass writes', () => {
     expect(norm(v)).toContain(`layout(std140) uniform Grass { vec4 g_vtx[${GRASS_VTX_VEC4}]; vec4 g_cell[${GRASS_CELL_VEC4}]; };`);
-    expect(GRASS_BLOCK_FLOATS).toBe((81 + 64) * 4);
+    expect(GRASS_VTX_VEC4).toBe(100); expect(GRASS_CELL_VEC4).toBe(81); // a 9 x 9 cell window, 10 x 10 vertices (the character-centred window with a cell of hysteresis: contract.ts GRASS_WIN_BACK)
+    expect(GRASS_BLOCK_FLOATS).toBe((100 + 81) * 4);
     expect(v).toContain('uniform ivec4 u_gI;');
     expect(v).toContain('uniform vec4 u_g[4];');
   });
@@ -165,7 +166,7 @@ describe('the program text', () => {
 describe('the uniform slots: one table, pinned by number, shared by GrassPass.stage and the shader text', () => {
   it('the slot numbers are the documented layout (a swap of two of them on either side shows here, not only in a picture)', () => {
     expect({ ...GRASS_U }).toEqual({
-      fracX: 0, fracZ: 1, spacing: 2, radius: 3, winX: 4, winZ: 5, camY: 6, time: 7, height: 8, width: 9, farDensity: 10, wind: 11, fade: 12,
+      fracX: 0, fracZ: 1, spacing: 2, radius: 3, winX: 4, winZ: 5, camY: 6, time: 7, height: 8, width: 9, farDensity: 10, wind: 11, fade: 12, anchorX: 13, anchorZ: 14,
     });
     expect({ ...GRASS_I }).toEqual({ tileX: 0, tileZ: 1, side: 2, half: 3 });
     expect(new Set(Object.values(GRASS_U)).size).toBe(Object.keys(GRASS_U).length); // no two meanings share a slot
@@ -239,13 +240,13 @@ describe('the placement step: the JS twin', () => {
 describe('the road: only the road surface is bare, the verge keeps its grass', () => {
   const GRASSLAND = 1, LUSH = 3;
   const byteOf = (type: number, road = 0): number => (type << 2) | road;
-  // Block (5, 5), camera cell (43, 43): window origin vertex 40, so window column c is block column c. A road runs north-south through block column 2 (world x = 42 * 24): its vertices are LushGrass
+  // Block (5, 5), window centre cell (40 + GRASS_WIN_BACK, same): window origin vertex 40, so window column c is block column c. A road runs north-south through block column 2 (world x = 42 * 24): its vertices are LushGrass
   // with road bits (as the dat's 0xA9B3 road does), the verge beside them Grassland.
   function window(): GrassField {
     const src = new FakeSrc();
     src.put(5, 5, block(() => 0, (c) => (c === 2 ? byteOf(LUSH, 1) : byteOf(GRASSLAND))));
     const f = new GrassField();
-    f.update(43 * 24, 43 * 24, src);
+    f.update((40 + GRASS_WIN_BACK) * 24, (40 + GRASS_WIN_BACK) * 24, src);
     return f;
   }
   const vo = (c: number, r: number): number => grassVtxIndex(c, r) * 4;

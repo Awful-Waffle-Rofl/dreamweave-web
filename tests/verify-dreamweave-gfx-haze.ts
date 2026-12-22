@@ -5,7 +5,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
-import { FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
+import { BASE_NEAR_M, FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, RING_REACH_PAD_M, SKY_DEPTH_EPS, effectiveFogEnd, farPlaneFor, farState, ringReachM, scaledFogNear, scaledTarget, skyClearPlane } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
 
 describe('fog reach math', () => {
@@ -71,6 +73,38 @@ describe('fog reach math', () => {
     expect(farPlaneFor(6000, 4000)).toBe(6192);
     expect(farPlaneFor(6000, 7000)).toBe(7000); // a camera whose own plane is further never comes in
     expect(farPlaneFor(0, 4000)).toBe(4000);
+  });
+  it('a horizon ring never reads as sky to the god rays: the plane clears the ring reach and the sky depth threshold, under floor AND round-to-nearest depth storage', () => {
+    // The depth the GL stores (24 bits) for a surface z metres down the view axis, near n, far f: the god rays call a texel sky at or above GODRAYS_SKY_DEPTH. Drivers floor or round the last bit.
+    const storedWith = (q: (x: number) => number) => (z: number, n: number, f: number): number => q(((f / (f - n)) * (1 - n / z)) * (2 ** 24 - 1)) / (2 ** 24 - 1);
+    const variants = { floor: storedWith(Math.floor), round: storedWith(Math.round) };
+    expect(SKY_DEPTH_EPS).toBeCloseTo(1 - GODRAYS_SKY_DEPTH, 12); // the two constants cannot drift apart
+    const outer = 6384, reach = ringReachM(outer), near = 0.1;
+    expect(reach).toBe(outer + RING_REACH_PAD_M);
+    const old = farPlaneFor(6000, 4000); // no ring: the plane at the fog end + MARGIN_M (6192)
+    expect(old).toBe(6192);
+    // The defect: with that plane the ring's far peaks (6006 m and beyond along the view axis) store a depth the god rays call sky.
+    for (const [name, stored] of Object.entries(variants)) {
+      expect(stored(6384, near, old), name).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+      expect(stored(6100, near, old), name).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+    }
+    const plane = farPlaneFor(6000, 4000, { reachM: reach, near });
+    expect(plane).toBeGreaterThan(reach); // no planar cut through the ring either
+    // 7411.3 m: the farthest ring vertex measured from a camera inside the anchor's hysteresis (horizon test): it must still be below the sky threshold under BOTH storages.
+    for (const [name, stored] of Object.entries(variants)) for (const z of [3000, 5900, 6006, 6192, 6384, 7411.3, reach]) expect(stored(z, near, plane), `${name} z=${z}`).toBeLessThan(GODRAYS_SKY_DEPTH);
+    expect(skyClearPlane(reach, near)).toBeLessThanOrEqual(plane);
+    // Positive control: the reach this branch first used (outer + 5 blocks = 7344 m) is below that vertex, and a plane built on it stores 7411.3 m as sky under round-to-nearest.
+    const understated = outer + 5 * MARGIN_M;
+    expect(understated).toBeLessThan(7411.3);
+    expect(variants.round(7411.3, near, farPlaneFor(6000, 4000, { reachM: understated, near }))).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+  });
+  it('BASE_NEAR_M is the un-zoomed retail near plane (the two cannot drift apart)', () => {
+    expect(BASE_NEAR_M).toBe(RETAIL_ZNEAR);
+  });
+  it('the ring-aware plane never moves a plane that already clears: a far camera and a no-ring frame keep their old values', () => {
+    expect(farPlaneFor(6000, 20000, { reachM: 6768, near: 0.1 })).toBe(20000);
+    expect(farPlaneFor(2400, 4000, undefined)).toBe(4000);
+    expect(skyClearPlane(1e9, 0.1)).toBe(1e9); // a reach past near / eps has no finite plane: the reach itself
   });
   it('FogEase moves linearly and clamps at the target', () => {
     const e = new FogEase(1.0);
@@ -321,6 +355,36 @@ describe('installHaze', () => {
   }
 
   beforeEach(() => { farState.ringOuterM = null; farState.fogEndM = 2400; });
+
+  it('mountain flicker: with the horizon ring drawn the world camera far plane clears the ring (no cut through its far peaks, no god-ray sky read), and it falls back when the ring is dropped', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384; farState.ringDrawnM = 6384;
+    try {
+      r.enable();
+      r.frames(1.5);
+      expect(r.camera.far).toBeGreaterThanOrEqual(skyClearPlane(ringReachM(6384), r.camera.near));
+      expect(r.camera.far).toBeGreaterThan(ringReachM(6384));
+      farState.ringDrawnM = null; farState.ringOuterM = null;
+      r.frames(3);
+      expect(r.camera.far).toBeLessThan(6384); // no ring: back to the fog end plus the margin
+    } finally { farState.ringDrawnM = null; farState.ringOuterM = null; }
+  });
+
+  it('the portal-arrival zoom (near shrunk to 0.01) does not swing the ring plane: it is computed for the base near', async () => {
+    const r = await rig();
+    farState.ringOuterM = 6384; farState.ringDrawnM = 6384;
+    try {
+      r.enable();
+      r.frames(1.5);
+      const settled = r.camera.far;
+      expect(settled).toBeCloseTo(farPlaneFor(6000, 4000, { reachM: ringReachM(6384), near: BASE_NEAR_M }), 3);
+      r.camera.setLens(r.camera.fovDeg, r.camera.aspect, 0.01, settled);
+      r.camera.update();
+      r.frames(1);
+      expect(r.camera.near).toBe(0.01); // the zoom's own near is left alone
+      expect(r.camera.far).toBeCloseTo(settled, 3); // 11.7 km if the plane followed the zoomed near
+    } finally { farState.ringDrawnM = null; farState.ringOuterM = null; }
+  });
 
   it('F5 (#677 review): the far plane haze writes is in the record, with its projection, in the SAME frame, and the drop back to retail too', async () => {
     const r = await rig();

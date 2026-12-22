@@ -151,6 +151,8 @@ export interface DoorwayQueryHandle {
   begin(cam: ArrayLike<number>): void;
   /** The doorway `key` drew no samples last frame (its gate stays closed). */
   hidden(key: number): boolean;
+  /** The degrade level the building shell filed under doorway key base `base` last settled on (255: none yet, or acgl2 holds no such shell). */
+  shellLevel(base: number): number;
   /** Switch the rule on or off (off drops every verdict). */
   setOn(on: boolean): void;
   /** The view changed shape (canvas size or pixel ratio): forget every verdict and drop the answers in flight. */

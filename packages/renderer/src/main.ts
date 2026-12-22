@@ -59,8 +59,9 @@ import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type S
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
 import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
+import { attachAdaptiveGates, feedAdaptiveGates } from './scene/adaptiveGateFeed.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
-import { cameraGateView } from './scene/cameraGateView.js';
+import { cameraGateView, gateDistanceOrigin } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
 import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
@@ -3091,6 +3092,8 @@ async function main() {
   // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
+  const farInteriorLevelBanded: NonNullable<SurfaceView['interiorLevelBanded']> = (chain, distance, invScale, prevLevel) => degradeLod.levelForBanded(chain, distance, invScale, prevLevel);
+  const farInteriorShellLevel: NonNullable<SurfaceView['shellLevel']> = (base) => acgl2Handle?.doorwayQuery?.shellLevel(base) ?? 255;
   // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
   // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
   let closedDoorDebug: boolean | null = null;
@@ -3174,7 +3177,11 @@ async function main() {
     // and a viewpoint is on its enterable side. Gate data is in AC world
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     cameraGateView(sceneManager.cameraRecord, surfaceView);
-    surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
+    gateDistanceOrigin(distanceAnchor, surfaceView); // the far-interior distance is the character's (the doorway side and the frustum stay the camera's)
+    const farInteriorWanted = farInteriorDebug ?? farInteriorOn();
+    surfaceView.interiorLevel = farInteriorWanted ? farInteriorLevel : undefined;
+    surfaceView.interiorLevelBanded = farInteriorWanted ? farInteriorLevelBanded : undefined;
+    surfaceView.shellLevel = farInteriorWanted ? farInteriorShellLevel : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
@@ -3931,6 +3938,8 @@ async function main() {
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
   const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
+  /** Distance rule P10: Adaptive Degrade's deg_mul steps and dynamic resolution's draw-distance steps go through adaptive gates (world-geom/adaptiveGate.ts); fed once per frame below. */
+  const adaptiveGates = attachAdaptiveGates(degradeLod.controller, sceneManager.distanceStepGate);
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -23645,6 +23654,8 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
+    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final (scene/adaptiveGateFeed.ts).
+    feedAdaptiveGates(adaptiveGates, now, sceneManager.cameraRecord.quat, distanceAnchor);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.

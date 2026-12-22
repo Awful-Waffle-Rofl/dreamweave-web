@@ -2,7 +2,7 @@
  * A tiny evaluator for the GLSL subset a lighting helper function uses, so a test can run the shipped GLSL text
  * numerically and compare it with its TS reference (instead of pinning the text, which compares the constant
  * with itself). Supported: one function `<type> name( [const in] <type> arg, ... ) { ... }`; statements
- * `float|vec3 x = e;`, `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
+ * `float|vec3 x = e;`, `x = e;` (a local declared above), `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
  * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, vec2, vec3, vec4 (float, bool, vec2, vec3 and vec4 locals), any, lessThan, greaterThan (a bool vector is a 0/1 array), unary `!`, a
  * mat4 times a vec4 (a mat4 is a 16-number column-major array, like the GL uniform), and `v.x = e;` / `v.z -= e;` on a local vector (copy on write). Anything else throws, so an unsupported edit to the
@@ -177,6 +177,11 @@ export function glslFunction(src: string, ctx: GlslEvalContext = {}): (...args: 
       const minus = isOp('-'); if (minus) eat('-'); eat('='); const e = expr(); eat(';');
       const n = t.v, k = SWIZZLE[f];
       return (env) => { const cur = env.get(n); if (!isVec(cur ?? 0)) throw new Error(`glslEval: ${n} is not a local vector`); const v = [...(cur as readonly number[])]; v[k] = minus ? v[k] - num(e(env)) : num(e(env)); env.set(n, v); };
+    }
+    if (t.t === 'id' && peek(1)?.t === 'op' && peek(1)!.v === '=') {
+      // `v = e;` on a local that was declared above (a whole-value reassignment)
+      eat(); eat('='); const e = expr(); eat(';'); const n = t.v;
+      return (env) => { if (!env.has(n)) throw new Error(`glslEval: assignment to unknown local ${n}`); env.set(n, e(env)); };
     }
     if (t.t === 'id' && (t.v === 'float' || t.v === 'bool' || t.v === 'vec3' || t.v === 'vec2' || t.v === 'vec4')) {
       eat(); const n = eat().v as string; eat('='); const e = expr(); eat(';');

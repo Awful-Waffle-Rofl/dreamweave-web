@@ -628,6 +628,57 @@ function main(): unknown {
     }
   }
 
+  // 8b2b. Grass distance rule (P9), on the real GL: the grass lattice, its draw radius and its edge fade are measured from the CHARACTER (`stage`'s anchor), not the camera, while every blade stays at its world place.
+  //       The same flat grassland block and 2 m x 2 m patch as 8b2 (identity view: camera-relative x, z in metres are the clip coordinates), radius 3 m, no thinning, the fade starting at 2.7 m. Frames: C0 no anchor
+  //       (the camera is the centre: the patch is full of blades); C1 the character 0.4 m from the camera (the patch is still inside its radius: the SAME blades at the same world places, so the frame must be byte-identical
+  //       to C0 - a build that drew them at the centre-relative place, forgetting the offset, shifts them); C2 the camera ON the character (byte-identical to C0); C3 the character 6 m east (the patch is 5 to 7 m from it,
+  //       outside its radius: nothing may draw - a camera-radial radius would draw the whole patch); C4 the character 2.5 m east (blades only where within 3 m of it: none in the patch's western fifth, blades in its eastern half).
+  {
+    const BX = 100, BY = 100, CAMY = 20.5;
+    const cam = [BX * 192 + 96, CAMY, BY * 192 + 96];
+    const blockT: GrassBlockTerrain = { heights: new Array(81).fill(10), terrain: new Array(81).fill(1 << 2) };
+    const src: GrassTerrainSource = { grassTerrain: (bx, by) => (bx === BX && by === BY ? blockT : null), grassBuildingCell: () => false, grassGeneration: () => 1 };
+    const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
+    const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1];
+    const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
+    for (const style of [0, 1, 5, 6]) {
+      const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      const progs = grassProgramsNeeded(input);
+      const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
+      const fail = set.finish();
+      const pass = new GrassPass({ gl, cache: a.cache, executor: inner.executor, field: new GrassField(), program: (n = 'grass') => set.programs.get(n) ?? null, bindFrame: () => { a.ubos!.bind(); } });
+      const tag = `style ${style} (${progs.join('+')})`;
+      results.push({ name: `grass distance ${tag}: the grass programs link on this driver`, samples: [], ok: fail === null, note: fail ?? 'ok' });
+      if (fail === null) {
+        const render = (dx: number, dz: number | null): Uint8Array => {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.depthMask(true);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+          a.invalidateGlState(); a.cache.resetFrame();
+          e.frame({ ...scene, view: input.style === 6 ? TOP_DOWN : ident() }, [0, 0, 0], cam);
+          pass.stage(input, Float64Array.from(cam), src, dz === null ? undefined : Float64Array.from([cam[0] + dx, cam[1] - 0.5, cam[2] + dz]));
+          pass.draw(0);
+          e.err(`grass distance ${tag}: draw (character offset ${dz === null ? 'none' : `${dx}, ${dz}`})`);
+          const b = new Uint8Array(W * H * 4);
+          gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, b);
+          return b;
+        };
+        const count = (b: Uint8Array, x0: number, x1: number): number => { let n = 0; for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) n++; } return n; };
+        const c0 = render(0, null), c1 = render(0.4, 0.1), c2 = render(0, 0), c3 = render(6, 0), c4 = render(2.5, 0);
+        const n0 = count(c0, 0, W);
+        results.push({ name: `grass distance ${tag}: control - with no anchor the scene draws blades (a frame of nothing would pass the identity checks)`, samples: [], ok: n0 > 200, note: `${n0} blade pixels` });
+        results.push({ name: `grass distance ${tag}: the camera on the character is byte-identical to no anchor`, samples: [], ok: eq(c2, c0) });
+        // (a shell's upper layers fade by their own distance from the centre, which a 0.4 m shift does change: the shell is checked by the other frames only)
+        if (style !== 6) results.push({ name: `grass distance ${tag}: a character 0.4 m from the camera draws the same blades at the same world places (byte-identical to no anchor)`, samples: [], ok: eq(c1, c0), note: `${count(c1, 0, W)} blade pixels vs ${n0}` });
+        results.push({ name: `grass distance ${tag}: a character 6 m east (the patch is outside its radius) draws nothing in the patch`, samples: [], ok: count(c3, 0, W) === 0, note: `${count(c3, 0, W)} blade pixels` });
+        // 2.5 m east: the patch's x in [-1, 1] m is 1.5 to 3.5 m from the character, so blades stop at x = -0.5 (distance 3): the west fifth of the window (screen columns 0..12 side-on; 0..W/4 top-down) is bare, the east half is not
+        const west = count(c4, 0, Math.floor(W * 0.2)), east = count(c4, W / 2, W);
+        results.push({ name: `grass distance ${tag}: a character 2.5 m east draws blades only within its radius: the western fifth of the patch is bare and the eastern half is not`, samples: [], ok: west === 0 && east > 50, note: `west ${west}, east ${east}` });
+      }
+      pass.dispose(); set.dispose();
+    }
+  }
+
   // 8b3. Grass placement over the DRAWN ground, on the real GL (shaders/grassGround.ts): the grass programs read the land's own per-cell layer texture (RGBA32UI), alpha-map array and block-offset texture.
   //      One block of flat land seen obliquely from the south: vertex columns 0..3 are Grassland, 4..8 BarrenRock, so cells 0..2 are grass, cells 4..7 are rock, and cell 3 (screen x 16..48 of 64) is a BLEND
   //      cell (corners grass, rock, rock, grass) whose overlay is a rock layer laid over the grass base by the alpha map. The planner is the land's own (`buildTerrainGeometry` over a synthetic

@@ -166,6 +166,9 @@ export interface FrameInput {
   /**
    * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
    * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
+   * Read by: the passive grass (lattice centre, draw radius, edge fade and terrain window centre) and the level 2 water (ripple and foam distance fades), through `writeAnchorRel` (anchorRel.ts), which ignores it
+   * when it is more than ANCHOR_REL_MAX_M from `cameraPos` (a frame mismatch).
+   * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
   env: {
@@ -1016,19 +1019,20 @@ export class Acgl2 {
    * packages/world-geom/src/shadowFit.ts). The caller's GL state is left for the next pass to rebind (the framebuffer, the viewport). Returns the records drawn (0 = the map was
    * cleared and nothing is in the light box), or -1 when it did NOT clear and draw (the world or programs are not ready, acgl2 is unhealthy, no frame has begun, or the map could not
    * be allocated): the host then must not set a receiver, because the map holds nothing of this frame.
+   * `anchored` (the host's fit is the character-anchored region, `ShadowRecord.charAnchored`) with `whole`: a caster is decided by its distance from the character (`FrameInput.anchorChar`) and the camera frustum, not by whether its shadow fits the map (draw/ShadowPass.ts).
    */
-  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false): number {
+  drawShadowCasters(size: number, map: ArrayLike<number>, whole = false, anchored = false): number {
     const t = this.gpuTimer;
     t.begin(GPU_PASS.shadow);
-    try { return this.drawShadowCastersBody(size, map, whole); } finally { t.end(); }
+    try { return this.drawShadowCastersBody(size, map, whole, anchored); } finally { t.end(); }
   }
 
-  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean): number {
+  private drawShadowCastersBody(size: number, map: ArrayLike<number>, whole: boolean, anchored: boolean): number {
     const pl = this.standardPipelines(); // first: it may finish the programs, which replaces the shadow pass
     const w = this.world, sp = this.shadowPass;
     if (!this.healthState.ok || !w || !sp || !pl || !this.arena || !this.textures || !this.parts || !this.surfaces || !this.ubos || !this.frameBegun) return -1;
     if (!sp.ensureMap(size)) return -1;
-    const n = sp.build(w, map, this.frameCamera, whole);
+    const n = sp.build(w, map, this.frameCamera, whole, anchored ? this.lastFrame : null);
     w.stats.shadowCasters = n;
     // The map is cleared here, every frame: nothing else writes it.
     this.cache.bindDrawFramebuffer(sp.mapFramebuffer);
@@ -1968,7 +1972,7 @@ export class Acgl2 {
       if (this.grassProgState !== 'ready') return;
       if (this.grassPass === null) this.grassPass = this.makeGrassPass();
       // No landscape this frame (a sealed dungeon frame, or the host hid it): stage nothing, but keep the pass, the field and the program, so a cell-mode flip back does not recompile or repack.
-      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w);
+      this.grassPass.stage(w.landscapeDraws ? gi : null, f.cameraPos, w, f.anchorChar); // lattice, radius, fade and window measure from the character when the frame has an anchor
     } catch (e) { this.grassFail(`grass frame threw: ${e instanceof Error ? e.message : String(e)}`); }
   }
 
@@ -2069,7 +2073,7 @@ export class Acgl2 {
       if (level2) this.water2Frame(f); else if (this.water2Progs !== null || this.waterProbe !== null) this.water2Release();
       // the sky reflection's weight: the probe's cube once all six faces exist, and not while a server environs override owns the sky (the old build faded it out then)
       sys.skyOn = this.waterProbe !== null && this.waterProbe.ready && !(f.sky?.fogOverrideActive === true) ? 1 : 0;
-      sys.beginFrame(wf, f.cameraPos);
+      sys.beginFrame(wf, f.cameraPos, f.anchorChar); // the ripple and foam fades measure from the character when the frame has an anchor
       if (this.waterProgState === 'none') {
         this.waterProgs = this.newSet(waterProgramSources(this.shaderParams));
         this.waterProgState = 'compiling';
@@ -2512,6 +2516,9 @@ export class Acgl2 {
 
   /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
   doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
+
+  /** The degrade level the building shell filed under doorway key base `base` (the key of its portal 0) last settled on, 255 when it has none: the host's far-interior rule takes its level from it (`World.shellLevelOf`). */
+  shellLevelOf(base: number): number { return this.world ? this.world.shellLevelOf(base) : 255; }
 
   /**
    * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
