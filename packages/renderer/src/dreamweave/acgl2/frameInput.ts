@@ -6,6 +6,7 @@ import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { softGlowRecord as sharedSoftGlow, type SoftGlowRecord } from '@ac/world-geom/records/softGlow.js';
+import { multiPassAlphaRecord as sharedMultiPassAlpha, type MultiPassAlphaRecord } from '@ac/world-geom/records/multiPassAlpha.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
@@ -44,6 +45,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   farShading?: FarShadingRecord;
   /** The soft glow record (`records/softGlow`): the fade distance of the glow edges this frame, 0 = off (softGlowHost.ts writes it). Absent: the shared one. */
   softGlow?: SoftGlowRecord;
+  /** The multi-pass alpha record (`records/multiPassAlpha`): whether the `multiPassAlpha` effect is on this frame (multiPassAlphaHost.ts writes it); joined with the retail Options row. Absent: the shared one. */
+  multiPassAlphaEffect?: MultiPassAlphaRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
@@ -129,6 +132,7 @@ export class FrameInputBuilder {
   };
   private readonly farShadingRec: FarShadingRecord;
   private readonly softGlowRec: SoftGlowRecord;
+  private readonly multiPassAlphaRec: MultiPassAlphaRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
@@ -149,6 +153,7 @@ export class FrameInputBuilder {
     this.waterRec = src.water ?? sharedWater;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.softGlowRec = src.softGlow ?? sharedSoftGlow;
+    this.multiPassAlphaRec = src.multiPassAlphaEffect ?? sharedMultiPassAlpha;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
@@ -227,7 +232,8 @@ export class FrameInputBuilder {
     this.out.softGlow = this.softGlowRec.fadeM;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
-    this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
+    // The retail Options row (Render.MultiPassAlpha) OR the `multiPassAlpha` effect: either draws the clip list blended (acgl2 draw/Pipelines.ts makeMultiPassAlphaPipelines). `||` short-circuits: no call when the effect is on.
+    this.out.multiPassAlpha = this.multiPassAlphaRec.on || (src.multiPassAlpha ? src.multiPassAlpha() : false);
     if (src.timeSec) this.out.timeSec = src.timeSec();
     this.out.grass = src.grass ? src.grass(this.out.timeSec ?? 0) : null;
     this.out.sky = sky && src.sky ? src.sky() : undefined;

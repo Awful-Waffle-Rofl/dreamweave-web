@@ -36,7 +36,12 @@ const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: num
 const LAMP_ID = 0x02000005;
 /** Stab models: a 1 m cube, and a lamp (a cube whose Setup carries one white LightInfo, intensity 1, falloff 10, 1 m above its origin). */
 const ANIM_LAMP_ID = 0x02000006;
-const MODELS: Record<number, { gfx: number; box: Box; lit: boolean; anim?: number }> = {
+/** The surface id of the clip-map test model below: `StubLib.surfaceBinding` files it on the clip list (the dat-free rig has no surface types to read). */
+const CLIP_SURF = 0x08000002;
+const CLIP_MODEL = 0x02000007;
+const MODELS: Record<number, { gfx: number; box: Box; lit: boolean; anim?: number; surf?: number }> = {
+  /** A 1 m cube whose one surface is a clip-map surface (a tree card): its records draw with the clip pipeline. */
+  [CLIP_MODEL]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: false, surf: CLIP_SURF },
   0x02000002: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: false },
   [LAMP_ID]: { gfx: 0x01000002, box: box(-0.5, -0.5, -0.5, 0.5, 0.5, 0.5), lit: true },
   /** A brazier with a default animation: acgl2 does not file it (three keeps drawing it), but its light still belongs to the cell's pool. */
@@ -76,6 +81,14 @@ function dungeon(): Map<number, CellData> {
 
 class StubLib extends ModelLib {
   private readonly made = new Map<number, ObjectRec>();
+  override surfaceBinding(surfaceId: number, clamp: boolean): ReturnType<ModelLib['surfaceBinding']> {
+    const b = super.surfaceBinding(surfaceId, clamp);
+    if (surfaceId === CLIP_SURF) { // file this surface's own slot on the clip list: the binding, and the per-slot pipeline the batch rows read
+      Object.assign(b, { list: 'clip', pipeline: PIPE_MESH_CLIP });
+      (this as unknown as { slotPipeline: Record<number, number> }).slotPipeline[b.slot] = PIPE_MESH_CLIP;
+    }
+    return b;
+  }
   override setupOf(id: number): never {
     const m = MODELS[id];
     if (!m) return null as never;
@@ -103,7 +116,7 @@ class StubLib extends ModelLib {
       uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
       indices: Uint32Array.from([0, 1, 2, 0, 2, 3]), surfaceIndices: [0, 0], doubleSided: [false, false],
     };
-    const { chain } = this.addCellObject(geom, [0x08000001]);
+    const { chain } = this.addCellObject(geom, [m.surf ?? 0x08000001]);
     const rec: ObjectRec = { objId, parts: [{ gfxId: m.gfx, chain, local: IDENTITY, index: 0, scale: null }], key: objId, refs: 0 };
     this.made.set(objId, rec);
     return rec;
@@ -1544,5 +1557,94 @@ describe('BUG.indoor-view-other-building-cells: an indoor frame draws only the v
     r.a.setCellFrame(indoorFrame(true, 0)); // an outdoor frame
     r.a.beginFrame(frameInput(CAM));
     expect(r.w.cellDrawsWithLandscape(CELL_C)).toBe(false);
+  });
+});
+
+describe('Multiple Pass Alpha in the indoor split: the depth-only redraw runs once per span, around the depth clear', () => {
+  /** A at x 10..14 holds a cube and a clip-map card (a tree); B holds a cube. */
+  const withClip = (): Map<number, CellData> => new Map<number, CellData>([
+    [CELL_A, cellData({ x: 10, y: 10, z: 0 }, 0x0102, [{ id: 0x02000002, frame: frameAt(11, 11, 1) }, { id: CLIP_MODEL, frame: frameAt(12, 12, 1) }])],
+    [CELL_B, cellData({ x: 14, y: 10, z: 0 }, 0x0101, [{ id: 0x02000002, frame: frameAt(16, 12, 1) }])],
+    [CELL_C, cellData({ x: 100, y: 100, z: 0 }, 0xffff, [])],
+  ]);
+  /** The landscape's own clip part, in the cells' block. */
+  function addOutdoorClip(r: Rig): number {
+    const slot = r.w.ensureCellBlock(CELL_A);
+    const rec = r.lib.objectFor(CLIP_MODEL, false)!;
+    const i = r.w.addPart(slot, rec.parts[0].chain, new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, OX + 20, 1, OZ + 20, 1]), OX + 20, 1, OZ + 20);
+    expect(i).toBeGreaterThanOrEqual(0);
+    return i;
+  }
+
+  type Ev = 'clear' | 'colour' | 'blended' | 'depth';
+  /** The draw events of a log in order: a colour draw, a blended clip draw (u_pass 2 with the depth mask off), a depth-only draw (colour mask off), and the depth clear. */
+  function events(log: ReadonlyArray<{ name: string; args: unknown[] }>): Ev[] {
+    let pass = -1, colour = true, depthMask = true;
+    const out: Ev[] = [];
+    for (const c of log) {
+      if (c.name === 'uniform1i' && (c.args[0] as { name?: string })?.name === 'u_pass') pass = c.args[1] as number;
+      else if (c.name === 'colorMask') colour = c.args[0] === true;
+      else if (c.name === 'depthMask') depthMask = c.args[0] as boolean;
+      else if (c.name === 'clear') out.push('clear');
+      else if (c.name === 'drawElements' || c.name === 'drawElementsInstanced') out.push(!colour ? 'depth' : pass === 2 && !depthMask ? 'blended' : 'colour');
+    }
+    return out;
+  }
+
+  it('control: the rig puts clip records on both sides of the split (the landscape one on the mesh clip pipeline, the cell one on the cell clip pipeline)', () => {
+    const r = rig(withClip());
+    r.cl.loadCell(CELL_A);
+    addOutdoorClip(r);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.beginFrame(frameInput(CAM));
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    expect(split).toBeGreaterThan(0);
+    expect(split).toBeLessThan(r.w.opaqueCount);
+    expect(recs.slice(0, split).some((x) => x.pipeline === PIPE_MESH_CLIP)).toBe(true);
+    expect(recs.slice(split).some((x) => x.pipeline === PIPE_CELL_CLIP)).toBe(true);
+  });
+
+  it('on: the landscape\'s clip records are drawn blended then redrawn depth only BEFORE the depth clear, the cells\' AFTER it; one redraw per clip record, none crossing the clear', () => {
+    const r = rig(withClip());
+    r.cl.loadCell(CELL_A);
+    addOutdoorClip(r);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame({ ...frameInput(CAM), multiPassAlpha: true });
+    const recs = opaqueRecords(r), split = r.w.opaqueSplit;
+    const landClip = recs.slice(0, split).filter((x) => x.pipeline === PIPE_MESH_CLIP).length;
+    const cellClip = recs.slice(split).filter((x) => x.pipeline === PIPE_CELL_CLIP).length;
+    expect(landClip).toBeGreaterThan(0);
+    expect(cellClip).toBeGreaterThan(0);
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const ev = events(r.fake.since(from));
+    const at = ev.indexOf('clear');
+    expect(ev.filter((e) => e === 'clear')).toHaveLength(1);
+    const before = ev.slice(0, at), after = ev.slice(at + 1);
+    expect(before.filter((e) => e === 'depth')).toHaveLength(landClip);
+    expect(after.filter((e) => e === 'depth')).toHaveLength(cellClip);
+    expect(before.filter((e) => e === 'blended')).toHaveLength(landClip);
+    expect(after.filter((e) => e === 'blended')).toHaveLength(cellClip);
+    // each span: its redraws come after its last blended draw
+    expect(before.lastIndexOf('blended')).toBeLessThan(before.indexOf('depth'));
+    expect(after.lastIndexOf('blended')).toBeLessThan(after.indexOf('depth'));
+    expect(r.a.multiPassAlphaStats.depthPasses).toBe(2); // one per span
+  });
+
+  it('off: the same split frame has no blended and no depth-only draw, and the same single clear', () => {
+    const r = rig(withClip());
+    r.cl.loadCell(CELL_A);
+    addOutdoorClip(r);
+    r.a.setCellFrame(cellFrame(1, true, [CELL_A]));
+    r.a.invalidateGlState();
+    r.a.beginFrame(frameInput(CAM));
+    const from = r.fake.log.length;
+    r.a.drawOpaque(TARGET);
+    const ev = events(r.fake.since(from));
+    expect(ev).not.toContain('blended');
+    expect(ev).not.toContain('depth');
+    expect(ev.filter((e) => e === 'clear')).toHaveLength(1);
+    expect(r.a.multiPassAlphaStats.depthPasses).toBe(0);
   });
 });

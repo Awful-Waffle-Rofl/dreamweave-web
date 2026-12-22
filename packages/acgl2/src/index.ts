@@ -20,7 +20,7 @@ import { fadeProgramSources, grassProgramSources, multiProgramSources, programSo
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
@@ -320,8 +320,9 @@ export interface FrameInput {
    */
   landscapeDetailTextures?: boolean;
   /**
-   * PENDING: Multiple Pass Alpha (D3DPolyRender::DrawMesh @ 0059d4a0 sends the alpha-flagged meshes to the delayed alpha list only when it is on). Alpha order is
-   * M4 scope, so acgl2 only records it in `Acgl2.options`. false when omitted.
+   * Multiple Pass Alpha (retail's `Render.MultiPassAlpha`, `D3DPolyRender::DrawMesh @ 0059d4a0`): true draws every alpha-tested (clip-map) surface blended instead of cut out, the way retail's
+   * delayed clip list does with the option on: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, no alpha test, no depth write (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). The host joins the retail
+   * Options row with the `multiPassAlpha` effect. It wins over `foliageA2c` for the clip draw. Also recorded in `Acgl2.options`. false when omitted.
    */
   multiPassAlpha?: boolean;
   /**
@@ -552,6 +553,12 @@ export class Acgl2 {
   private a2cTable: { base: readonly ExecPipeline[]; table: ExecPipeline[] } | null = null;
   /** The `foliage` effect this frame (`FrameInput.foliageA2c`). */
   private foliageWanted = false;
+  /** The multi-pass alpha table (the standard one with the clip pipelines blended, `makeMultiPassAlphaPipelines`), built on first use and rebuilt with the standard table. */
+  private mpaTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; depth: ExecPipeline[] } | null = null;
+  /** Multiple Pass Alpha this frame (`FrameInput.multiPassAlpha`: the retail Options row or the `multiPassAlpha` effect). */
+  private mpaWanted = false;
+  /** Multi-pass alpha report: world lists drawn with the blended clip table. */
+  readonly multiPassAlphaStats = { lists: 0, depthPasses: 0 };
   /** The `SAMPLES` of the last framebuffer asked about (see `targetSamples`). */
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
   /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
@@ -888,7 +895,7 @@ export class Acgl2 {
 
   /** The standard table holds program handles: rebuild it over what is bound now (before the programs finish, `finishPrograms` builds it). */
   private rebuildTable(): void {
-    this.a2cTable = null;
+    this.a2cTable = null; this.mpaTable = null;
     this.pipelines = this.programs && this.programsDone && this.healthState.ok ? makeStandardPipelines(this.gl, this.programs, this.pipelineOptions()) : null;
   }
 
@@ -1049,7 +1056,7 @@ export class Acgl2 {
       this.vividUnbind(); // the main set's new programs have no vivid twin yet: every set draws its plain twins until they all have
       this.programsDone = false;
       this.pipelines = null;
-      this.a2cTable = null;
+      this.a2cTable = null; this.mpaTable = null;
     }
   }
 
@@ -1632,8 +1639,8 @@ export class Acgl2 {
   private wantMip: MipFilter = 'linear';
 
   /**
-   * The graphics options the last frame carried that acgl2 does not act on (the 1999 landscape detail box: retail's pass is off in the EoL client; Multiple
-   * Pass Alpha: alpha order is M4): read by the steps that will and by the host-contract tests. Written in place each `beginFrame`.
+   * The graphics options the last frame carried (the 1999 landscape detail box, which acgl2 does not act on: retail's pass is off in the EoL client; Multiple Pass Alpha, which it does,
+   * see `FrameInput.multiPassAlpha`): read by the host-contract tests. Written in place each `beginFrame`.
    */
   readonly options = { landscapeDetailTextures: true, multiPassAlpha: false };
 
@@ -1805,7 +1812,9 @@ export class Acgl2 {
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
-    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
+    this.mpaWanted = f.multiPassAlpha === true;
+    // The coverage-preserving alpha mips keep the share of texels above the alpha-test reference; a blended clip row has no test, and retail's plain box mips already average its alpha, so they stay off while Multiple Pass Alpha draws.
+    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted && !this.mpaWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
@@ -2180,6 +2189,46 @@ export class Acgl2 {
     return c.table;
   }
 
+  /**
+   * The table a world list draws with while Multiple Pass Alpha is on (`FrameInput.multiPassAlpha`): the standard one with the clip pipelines blended (`makeMultiPassAlphaPipelines`). It wins over the
+   * foliage effect's alpha-to-coverage clip (the retail option and the sharpened-alpha antialiasing are two answers to the same hard edge, and retail has only the first), and needs no multisampled target.
+   */
+  private multiPassAlphaPipelines(std: readonly ExecPipeline[]): readonly ExecPipeline[] {
+    let c = this.mpaTable;
+    if (c === null || c.base !== std) { c = { base: std, table: makeMultiPassAlphaPipelines(this.gl, std), depth: makeMultiPassAlphaDepthPipelines(this.gl, std) }; this.mpaTable = c; }
+    this.multiPassAlphaStats.lists++;
+    return c.table;
+  }
+
+  /**
+   * Multiple Pass Alpha's depth pass: the clip records of `list[from, count)` again, depth only (`makeMultiPassAlphaDepthPipelines`), right after the blended draw that wrote no depth. The records
+   * are the runs `ListFill` noted while it emitted the list (`World.clipRanges`), so nothing but a clip record is drawn and no list is scanned or copied. `ctx.pipelines` is swapped for the span
+   * and put back, so the frame allocates nothing (the table was built with the blended one).
+   *
+   * What it does NOT reproduce, knowingly (no fix): the list is drawn segment by segment (a retail flush each: that segment's immediates, then its clip records), and this pass runs once over the
+   * whole span, AFTER every segment. So a clip record of an early segment is redrawn against a depth buffer that already holds the later segments' immediates: where a later immediate is
+   * FARTHER than the canopy card, the colour pass (which wrote no canopy depth, as retail's) let that immediate overdraw the card's colour, while this pass now writes the card's depth in front of
+   * it. The colour is retail's and the depth is the canopy's; the two disagree at those pixels, and a post stage that reads the depth there (god rays, glare, soft glow) sees the canopy over
+   * a surface that is drawn over it. The mismatch is confined to pixels where a nearer-segment canopy and a later, farther immediate overlap. In the indoor split the same holds per span (the
+   * landscape's before the depth clear, the cells' after it). Doing it per segment would put the depth write back between the segments, which is what the option off does, but costs one
+   * state change per segment: not done.
+   */
+  private multiPassAlphaDepth(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
+    const r = w.clipRanges, n = w.clipRangeCount;
+    const keepPl = ctx.pipelines;
+    ctx.pipelines = c.depth;
+    let drew = false;
+    try {
+      for (let i = 0; i < n; i++) {
+        const a = Math.max(r[2 * i], from), b = Math.min(r[2 * i + 1], count); // a run can straddle the indoor split (ListFill does not cut it there): each span redraws its own part of it
+        if (a >= b) continue; // none of this span's
+        this.executor.execute(list, b, ctx, a);
+        drew = true;
+      }
+    } finally { ctx.pipelines = keepPl; this.cache.colorMask(true, true, true, true); }
+    if (drew) this.multiPassAlphaStats.depthPasses++;
+  }
+
   private bindTarget(t: DrawTarget): void {
     this.cache.bindDrawFramebuffer(t.framebuffer);
     this.cache.viewport(0, 0, t.width, t.height);
@@ -2210,7 +2259,7 @@ export class Acgl2 {
     const prof = w.profile;
     const t0 = prof ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0;
     this.bindTarget(t);
-    const plWorld = this.foliageWanted ? this.worldPipelines(pl, t) : pl;
+    const plWorld = this.mpaWanted ? this.multiPassAlphaPipelines(pl) : this.foliageWanted ? this.worldPipelines(pl, t) : pl;
     this.arena.upload(this.cache);
     this.textures.flush();
     this.parts.flush();
@@ -2240,11 +2289,13 @@ export class Acgl2 {
     const ps0 = this.particles;
     if (ps0 !== null) ps0.envClip = cc === null ? null : this.envParticleClip(w, cc);
     this.waterSwapIn(plWorld); // the table the list draws with: the A2C copy (a separate array) when the foliage effect is on and the target is multisampled, else the standard one
+    const depthPass = this.mpaWanted && list === w.opaqueList && this.mpaTable !== null ? this.mpaTable : null; // Multiple Pass Alpha, the opaque list: the clip rows get a depth-only redraw after the blended draw
     try {
     if (mixParticles) this.executeWithParticles(list, from, count, ctx, w, this.landAlphaDrawn ? 0 : -1);
-    else if (splitAt < 0) this.executor.execute(list, count, ctx, from);
+    else if (splitAt < 0) { this.executor.execute(list, count, ctx, from); if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, from, count, ctx); }
     else {
       this.executor.execute(list, splitAt, ctx);
+      if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, 0, splitAt, ctx);
       this.horizon?.draw(this.frameCamera); // the horizon ring belongs to the landscape: before the depth clear, or through a door it would overdraw the nearer hills and trees
       // The particles of a land-cell emitter belong to the landscape pass (a retail particle is drawn with the cell its object is in), so they go in before the
       // depth clear and an outdoor emitter behind a hill in the backdrop stays hidden; env-cell emitters follow the cells.
@@ -2263,6 +2314,7 @@ export class Acgl2 {
       this.gl.clear(this.gl.DEPTH_BUFFER_BIT);
       this.cache.note();
       this.executor.execute(list, count, ctx, splitAt);
+      if (depthPass !== null) this.multiPassAlphaDepth(depthPass, w, list, splitAt, count, ctx);
       if (backdrop) ps!.drawRecords(0, 0, ps!.recordCount(0), 0);
     }
     } finally { this.executor.partClip = null; if (this.particles !== null) this.particles.envClip = null; if (cc !== null) this.cache.setScissorTest(false); this.shadowPass?.leave(); this.waterSwapOut(plWorld); }
@@ -2559,7 +2611,7 @@ export class Acgl2 {
     if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const gl = this.gl;
     const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
-    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.sampleProbe = null; this.programFailure = null;
+    this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.mpaTable = null; this.sampleProbe = null; this.programFailure = null;
     this.softDepth.contextLost();
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
     this.gradeFailure = null; this.gradeUsing = false; this.gradeAsked = false; this.gradeEpoch++;

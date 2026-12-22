@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "name": "forest-34da-e",
+  "teleport": "@teleloc 0x34DA001C [84 84 40] 0.7071 0 0 -0.7071",
+  "heading": 90,
+  "pitch": -3,
+  "cameraDistance": 2.87,
+  "preset": "high",
+  "tier": {
+    "landscapeDrawDistance": 15,
+    "degradeDistance": 100,
+    "adaptiveDegrade": true,
+    "adaptiveDegradeBias": 1
+  },
+  "pins": {
+    "degmul": 1,
+    "renderAdapt": 0,
+    "timeOfDay": 0.5,
+    "dayGroup": 0,
+    "skyEmitters": "hidden"
+  },
+  "population": {
+    "mode": "live"
+  },
+  "measure": {
+    "settleMs": 15000,
+    "secs": 20,
+    "throttle": 1,
+    "motion": "still"
+  },
+  "source": {
+    "capturedFrom": "local",
+    "buildId": "seed",
+    "at": "2026-12-16T00:00:00.000Z"
+  },
+  "notes": "Forest for the Multiple Pass Alpha live check (tools/acgl2-multipass-alpha-live.ts): landblock 0x34DA holds 34 forestfloor cells (tools/probe-grass-terrain.ts), the map spot 72.5N 60.8W lies at its west edge. Local (84, 84), cell 0x1C; z 40 is the dat height there (38 m, bilinear on the 9 x 9 table) plus 2 so the player settles onto the ground. Facing east. High preset, noon pins as the grass scenes. Framing unverified until a run."
+}
