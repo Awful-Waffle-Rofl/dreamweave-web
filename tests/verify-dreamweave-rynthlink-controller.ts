@@ -866,6 +866,15 @@ describe('an attack request left with no key held is dropped while linked', () =
     expect(swings(r)).toEqual([]);
   });
 
+  it('abandonHeld leaves a bar that builds by itself', () => {
+    const r = started();
+    r.pressAttack(RAT);
+    r.attack.currentBuildIsAutomatic = true; // no client path reaches this with a request held: the method's own rule
+    r.attack.abandonHeld();
+    expect(r.attack.attackRequestInProgress).toBe(false);
+    expect(r.attack.buildInProgress).toBe(true);
+  });
+
   it('a repeat the server is running is kept', () => {
     const r = started();
     r.pressAttack(RAT);
