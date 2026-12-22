@@ -207,6 +207,37 @@ async function main(argv: string[]): Promise<number> {
       log(`[mf] series godRays=${String(report.gfxGodRays)} beforeFar=${beforeFar}: ${rowsS.map((r) => `${r.az}:n${r.noiseBeforeVsBefore2}/d${r.beforeVsAfter}/far${r.farAfter}`).join(' ')}`);
     }
 
+    if (argv.includes('--cost')) {
+      // Paired cost of the plane change: the far plane forced to the branch point's value (before) vs the build's own (after), interleaved in short chunks in ONE page, per scene. Submit it exclusive on a perf machine.
+      const wrapped = await page.evaluate(INSTALL_FAR_JS);
+      if (wrapped !== true) throw new Error('the horizon ring is not on the debug instance');
+      const beforeFar = Number(flag('before-far', '6192'));
+      const names = flag('cost-scenes', scenario).split(',').filter(Boolean);
+      const chunks = Number(flag('chunks', '12')), chunkMs = Number(flag('chunk-ms', '3000'));
+      const SAMP = (ms: number): string => `new Promise((resolve) => { const dt = [], fm = []; const t0 = performance.now(); let last = t0; const step = () => { const now = performance.now(); dt.push(now - last); const a = window.__ac && window.__ac.acgl2; fm.push(a && typeof a.frameMs === 'number' ? a.frameMs : 0); last = now; if (now - t0 < ${ms}) requestAnimationFrame(step); else resolve({ dt, fm }); }; requestAnimationFrame(step); })`;
+      const q = (xs: number[], f: number): number => { const t = [...xs].sort((a, b) => a - b); return t[Math.min(t.length - 1, Math.floor(f * t.length))]!; };
+      const costs: Array<Record<string, unknown>> = [];
+      for (const name of names) {
+        if (name !== scenario) { const sc2 = deps.loadScenario(name); const w2 = await deps.goto(pp, { ...sc2, name: `mountain-cost-${name}`, measure: { ...sc2.measure, settleMs: 8000 } }); if (!w2.arrived) throw new Error(`${name}: the teleport did not arrive`); await pinWorldLook(bp, 2500, { timeOfDay: DUSK_TOD, dayGroup: DUSK_DAY_GROUP }); await page.waitForTimeout(6000); }
+        const acc: Record<string, { dt: number[]; fm: number[] }> = { before: { dt: [], fm: [] }, after: { dt: [], fm: [] } };
+        const farSeen: Record<string, number> = {};
+        for (let c = 0; c < chunks; c++) {
+          for (const arm of (c % 2 === 0 ? ['before', 'after'] : ['after', 'before']) as Array<'before' | 'after'>) {
+            await page.evaluate(SET_ARM_JS(arm === 'before' ? beforeFar : null, false, false));
+            await page.waitForTimeout(700);
+            farSeen[arm] = (await page.evaluate(`window.__ac.sceneManager.cameraRecord.far`)) as number;
+            const r = (await page.evaluate(SAMP(chunkMs))) as { dt: number[]; fm: number[] };
+            acc[arm]!.dt.push(...r.dt.slice(5)); acc[arm]!.fm.push(...r.fm.slice(5));
+          }
+        }
+        await page.evaluate(SET_ARM_JS(null, false, false));
+        const row = (a: 'before' | 'after') => ({ frames: acc[a]!.dt.length, far: farSeen[a], medianDtMs: +q(acc[a]!.dt, 0.5).toFixed(3), p95DtMs: +q(acc[a]!.dt, 0.95).toFixed(3), meanCpuFrameMs: +(acc[a]!.fm.reduce((x, y) => x + y, 0) / Math.max(1, acc[a]!.fm.length)).toFixed(3), medianCpuFrameMs: +q(acc[a]!.fm, 0.5).toFixed(3) });
+        costs.push({ scene: name, chunks, chunkMs, before: row('before'), after: row('after') });
+        log(`[mf] cost ${name}: ${JSON.stringify(costs[costs.length - 1])}`);
+      }
+      report.cost = costs;
+    }
+
     if (argv.includes('--gr')) {
       // Does the far plane's "sky" depth (god rays) explain the far-plane sensitivity of the ring? Pass 1 god rays ON (base, base2, nohz, far2), pass 2 god rays OFF (gr0, gr0b, gr0far2); per-yaw counts inside the ring's own pixels.
       const wrapped = await page.evaluate(INSTALL_FAR_JS);
