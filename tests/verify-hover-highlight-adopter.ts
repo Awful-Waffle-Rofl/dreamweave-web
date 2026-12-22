@@ -71,31 +71,65 @@ describe('HoverHighlightAdopter', () => {
     w.adopter.frame(w.target, w.feed);
     expect(w.walks.n).toBe(1); // control: a held item does walk
   });
-  it('a core whose setHighlight throws is asked once: the books end at nothing, release does not throw, and later frames do not call it again', () => {
+  /** What the install does around the adopter: log a throw out of `frame`, then `release()`. */
+  function installLike(w: ReturnType<typeof world>) {
+    const logs: unknown[] = [];
+    const step = (t: HoverHighlightTarget): void => { try { w.adopter.frame(t, w.feed); } catch (e) { logs.push(e); try { w.adopter.release(); } catch { /* the install ignores it */ } } };
+    return { logs, step };
+  }
+  it('a throw is recorded as sent: no retry on the next frame, the next CHANGE tries again and the tint is back', () => {
     const w = world();
-    let calls = 0;
-    const bad: HoverHighlightTarget = { setHighlight: () => { calls++; throw new Error('core down'); } };
+    const sent: number[] = [];
+    let failures = 1;
+    const flaky: HoverHighlightTarget = { setHighlight: (_h, n) => { sent.push(n); if (failures-- > 0) throw new Error('transient'); } };
     w.rec.guid = DOOR;
-    expect(() => w.adopter.frame(bad, w.feed)).toThrow('core down');
-    expect(w.adopter.marked).toBe(0);
-    expect(() => w.adopter.release()).not.toThrow(); // what the install does after the throw
-    for (let i = 0; i < 5; i++) w.adopter.frame(bad, w.feed);
-    expect(calls).toBe(1);
-    // a different (rebuilt) core is told again
-    w.adopter.frame(w.target, w.feed);
-    expect(w.calls.map((c) => c.n)).toEqual([1]);
+    expect(() => w.adopter.frame(flaky, w.feed)).toThrow('transient');
+    expect(w.adopter.marked).toBe(1); // as sent
+    for (let i = 0; i < 5; i++) w.adopter.frame(flaky, w.feed);
+    expect(sent).toEqual([1]); // no per-frame retry
+    w.rec.strength = 0.9; // a change
+    w.adopter.frame(flaky, w.feed);
+    expect(sent).toEqual([1, 1]); // tried again, and it took
+    expect(w.adopter.marked).toBe(1);
   });
-  it('release books end at nothing even when the clearing call throws', () => {
+  it('with the install around it (log, then release) a transient throw costs one clear attempt and the tint comes back on the next frame', () => {
     const w = world();
+    const sent: number[] = [];
+    let failures = 1;
+    const flaky: HoverHighlightTarget = { setHighlight: (_h, n) => { sent.push(n); if (failures-- > 0) throw new Error('transient'); } };
+    const i = installLike(w);
+    w.rec.guid = DOOR;
+    i.step(flaky);
+    expect(i.logs.length).toBe(1);
+    expect(sent).toEqual([1, 0]); // the throw, then the clear attempt
+    i.step(flaky);
+    expect(sent).toEqual([1, 0, 1]);
+    expect(w.adopter.marked).toBe(1);
+  });
+  it('a throw on the clear still made the n = 0 attempt, and release neither throws nor keeps the books', () => {
+    const w = world();
+    const sent: number[] = [];
     let throwNow = false;
-    const flaky: HoverHighlightTarget = { setHighlight: (_h, n) => { if (throwNow && n === 0) throw new Error('late'); } };
+    const flaky: HoverHighlightTarget = { setHighlight: (_h, n) => { sent.push(n); if (throwNow && n === 0) throw new Error('late'); } };
     w.rec.guid = DOOR;
     w.adopter.frame(flaky, w.feed);
     expect(w.adopter.marked).toBe(1);
     throwNow = true;
-    expect(() => w.adopter.release()).toThrow('late');
+    expect(() => w.adopter.release()).not.toThrow();
+    expect(sent).toEqual([1, 0]);
     expect(w.adopter.marked).toBe(0);
-    expect(w.rec.handleCount).toBe(0); // the finally's reset, not only the catch's
+    expect(w.rec.handleCount).toBe(0);
+  });
+  it('a persistently throwing core is reported once per instance across many frames and changes, even with the install\'s release between them; a rebuilt core reports again', () => {
+    const w = world();
+    const bad: HoverHighlightTarget = { setHighlight: () => { throw new Error('core down'); } };
+    const i = installLike(w);
+    w.rec.guid = DOOR;
+    for (let f = 0; f < 20; f++) { w.rec.strength = 0.1 + f * 0.01; i.step(bad); }
+    expect(i.logs.length).toBe(1);
+    const bad2: HoverHighlightTarget = { setHighlight: () => { throw new Error('core 2 down'); } };
+    for (let f = 0; f < 5; f++) { w.rec.strength = 0.5 + f * 0.01; i.step(bad2); }
+    expect(i.logs.length).toBe(2);
   });
   it('withHeld adds the holder\'s copies after its own handle; off, it does not', () => {
     const w = world();

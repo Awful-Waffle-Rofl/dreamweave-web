@@ -34,8 +34,8 @@ export class HoverHighlightAdopter {
   /** What acgl2 holds now (the last call that went out). */
   private sentTarget: HoverHighlightTarget | null = null;
   private sentN = 0;
-  /** A target whose `setHighlight` threw: left alone from then on. */
-  private broken: HoverHighlightTarget | null = null;
+  /** The target instance whose `setHighlight` threw and was reported (rethrown) already: one report per instance, however many throws follow. */
+  private reported: HoverHighlightTarget | null = null;
   /** How many handles acgl2 is told to hold now (diagnostic and test read). */
   get marked(): number { return this.sentN; }
   private readonly sent = new Int32Array(MAX_HIGHLIGHT_HANDLES);
@@ -55,7 +55,6 @@ export class HoverHighlightAdopter {
   frame(target: HoverHighlightTarget | null, feed: HoverHighlightFeed | null): void {
     const rec = this.record;
     if (target === null || feed === null) { this.release(); return; }
-    if (target === this.broken) { rec.handleCount = 0; return; } // a core whose setHighlight threw is not asked again (one log, not one per frame)
     if (this.sentTarget !== target) { this.sentTarget = target; this.sentN = 0; } // a new instance holds none of ours
     this.n = 0;
     this.guid = rec.guid;
@@ -81,22 +80,22 @@ export class HoverHighlightAdopter {
 
   private send(target: HoverHighlightTarget): void {
     const r = this.record;
+    let failure: unknown = null, failed = false;
     try {
       target.setHighlight?.(this.scratch, this.n, r.style, r.r, r.g, r.b, r.strength, r.pulseHz);
-    } catch (err) {
-      this.broken = target; this.sentN = 0; // the books say acgl2 holds nothing; the install logs this once and releases
-      throw err;
-    }
+    } catch (err) { failure = err; failed = true; }
+    // The books record what was SENT, thrown or not: no retry on the next frame, the next CHANGE tries again. The first throw of a target instance goes up (the install logs it); later ones are swallowed.
     for (let i = 0; i < this.n; i++) this.sent[i] = this.scratch[i]!;
     this.sentN = this.n; this.sentStyle = r.style; this.sentR = r.r; this.sentG = r.g; this.sentB = r.b; this.sentStrength = r.strength; this.sentPulse = r.pulseHz;
+    if (failed && this.reported !== target) { this.reported = target; throw failure; }
   }
 
   /** Take the mark back from acgl2 (it stopped drawing, the instance went, the feed went) and forget the books. */
   release(): void {
     const t = this.sentTarget;
     try {
-      if (t !== null && this.sentN > 0 && t !== this.broken) { this.n = 0; this.send(t); }
-    } finally {
+      if (t !== null && this.sentN > 0) { this.n = 0; this.send(t); } // always one clear attempt, even after a throw
+    } catch { /* the core is not taking calls: the books are forgotten below regardless */ } finally {
       this.sentTarget = null; this.sentN = 0; this.n = 0; this.record.handleCount = 0;
     }
   }
