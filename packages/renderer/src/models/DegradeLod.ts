@@ -5,7 +5,7 @@ import { GfxObjDegradeInfo } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.j
 import { LruMap } from '../utils/LruMap.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
-  INVALID_DID, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ, STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, selectDegradeLevel,
+  INVALID_DID, RETAIL_DEGRADE_PREFS, STARTUP_OBJECT_DISTANCE_2DSQ, STARTUP_PARTICLE_DISTANCE_2DSQ, chainNeverDraws, degradeLevelDerived, selectDegradeLevel, selectDegradeLevelBanded,
   type DegradeChain as WorldGeomDegradeChain, type DegradeLevelDerived, type DegradePrefs,
 } from '@ac/world-geom/degrade.js';
 import type { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
@@ -251,6 +251,14 @@ export class DegradeLod {
   /** Select a level for one part at `distance` (already divided by scale z). */
   levelFor(chain: WorldGeomDegradeChain, distance: number): number {
     return selectDegradeLevel(chain.degrades, distance, this.effectiveDegradeDistance, this.bias, this.forceLevel, this.disabled);
+  }
+
+  /**
+   * `levelFor` with the band the distance rule gives a distance measured from the character (world-geom `selectDegradeLevelBanded`): finer exactly where `levelFor` is, coarser only a band past it,
+   * `prevLevel` (NaN: none) the level the part had. `invScale` is 1 / the part's scale (`distance` is already divided by the scale).
+   */
+  levelForBanded(chain: WorldGeomDegradeChain, distance: number, invScale: number, prevLevel: number): number {
+    return selectDegradeLevelBanded(chain.degrades, distance, this.effectiveDegradeDistance, this.bias, invScale, prevLevel, this.forceLevel, this.disabled);
   }
 
   /** Render::object_distance_2dsq as the controller currently holds it. */

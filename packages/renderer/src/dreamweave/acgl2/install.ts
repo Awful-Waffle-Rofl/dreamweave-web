@@ -55,6 +55,7 @@ export function makeDoorwayQueryHandle(a: Acgl2Instance, forced: boolean): Doorw
     usesGl,
     begin: (cam) => a.beginDoorwayQueries?.(cam),
     hidden: (key) => a.doorwayHidden?.(key) === true,
+    shellLevel: (base) => a.shellLevelOf?.(base) ?? 255,
     setOn: (on) => a.setDoorwayQueriesOn?.(on),
     reset: () => a.resetDoorwayQueries?.(),
     setDry: (on) => a.setDoorwayQueriesDry?.(on),
@@ -123,6 +124,7 @@ export interface Acgl2Instance extends Acgl2FrameApi {
   setDoorwayQueriesDry?(on: boolean): void;
   beginDoorwayQueries?(cam: ArrayLike<number>): void;
   doorwayHidden?(key: number): boolean;
+  shellLevelOf?(base: number): number;
   readonly doorwayQueries?: DoorwayQueriesLike | null;
   /** The server-object layer (A3.2; optional: an older core, or one built without a dynamic band, lacks it: no server object is drawn). */
   readonly serverObjects?: (Acgl2ObjectTarget & { readonly litObjects?: number; setGlow?: WeaponGlowTarget['setGlow'] }) | null;

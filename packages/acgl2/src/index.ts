@@ -168,6 +168,7 @@ export interface FrameInput {
    * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
    * Read by: the passive grass (lattice centre, draw radius, edge fade and terrain window centre) and the level 2 water (ripple and foam distance fades), through `writeAnchorRel` (anchorRel.ts), which ignores it
    * when it is more than ANCHOR_REL_MAX_M from `cameraPos` (a frame mismatch).
+   * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
   env: {
@@ -2502,6 +2503,9 @@ export class Acgl2 {
 
   /** The verdict the gate rule reads: the doorway `key` drew no samples last frame. */
   doorwayHidden(key: number): boolean { return this.doorwayQueries?.hidden(key) === true; }
+
+  /** The degrade level the building shell filed under doorway key base `base` (the key of its portal 0) last settled on, 255 when it has none: the host's far-interior rule takes its level from it (`World.shellLevelOf`). */
+  shellLevelOf(base: number): number { return this.world ? this.world.shellLevelOf(base) : 255; }
 
   /**
    * After the opaque world: each doorway the cull filed a probe for is redrawn in an occlusion query of its own (the DOOR_PROBE pipeline). Outdoors only (a split frame returns before it).
