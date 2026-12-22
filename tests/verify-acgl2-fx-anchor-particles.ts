@@ -13,7 +13,9 @@
 import { describe, expect, it } from 'vitest';
 import { selectDegradeLevel } from '../packages/world-geom/src/degrade.js';
 import { FX_GAP_M } from '../packages/world-geom/src/fxDistance.js';
-import { DEG, EMITTER_MAX_M, particleWorld, type Decision } from './_harness/fxParticleWorld.ts';
+import { Particles, particleHostOf, PIPE_MESH_ALPHA, type ModelLib, type ParticleFrameInput } from '../packages/acgl2/src/index.js';
+import { DEG, EMITTER_MAX_M, HW, emitterInfo, particleWorld, type Decision } from './_harness/fxParticleWorld.ts';
+import { addChain, addMesh, makeRec, matrix, rig } from './_harness/acgl2WorldRig.ts';
 
 const E: [number, number, number] = [100, 3, 100];
 const plainLevel = (d: number): number => selectDegradeLevel(DEG as never, d, 0, 0);
@@ -169,5 +171,51 @@ describe('particles: no anchor is today, and an anchor that goes away returns to
     a = at(62, 0, 10);
     expect(w2.step(a.char, a.cam).drawn).toBe(true); // held in
     expect(w2.step(null, a.char).drawn).toBe(false);
+  });
+});
+
+describe('particles: an emitter acgl2 owns (no renderer system decides for it) takes the same rule in `shouldDraw`', () => {
+  /** One acgl2-native emitter at E; a frame is beginFrame, the emitter's own step (ShouldDrawParticles, one frame late), beginFrame. Returns whether anything was laid out. */
+  function native(): { frame(char: readonly [number, number, number] | null, cam: readonly [number, number, number]): boolean } {
+    const r = rig();
+    const meshes = [0, 1, 2].map(() => addMesh(r, [PIPE_MESH_ALPHA]));
+    const rec = makeRec(HW, [addChain(r, meshes, DEG as never)]);
+    const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: (id: number) => (id === HW ? rec : null), retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
+    const p = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
+    expect(p.start(emitterInfo(), { matrix: matrix(E[0], E[1], E[2]) }, -1, { x: 0, y: 0, z: 0 }, { rng: () => 0.5, inLandCell: false })).toBeGreaterThan(0);
+    const camPos = new Float64Array(3), charPos = new Float64Array(3);
+    const f: ParticleFrameInput = { cameraPos: camPos, degMul: 0, degradeDistance: 0, particleDistance2dSq: 1e12 };
+    return {
+      frame(char, cam) {
+        camPos.set(cam);
+        if (char) charPos.set(char);
+        f.anchorChar = char ? charPos : undefined;
+        p.beginFrame(f); p.step(0.02); p.beginFrame(f);
+        return p.stats.instances > 0;
+      },
+    };
+  }
+  it('a yaw sweep: out at 62 m and 64 m, in at 58 m, the same at every yaw; the camera rule (control) changes it at 60 m', () => {
+    for (const [d, want] of [[58, true], [62, false], [64, false]] as const) {
+      const w = native();
+      const seen = new Set<boolean>();
+      for (let yaw = 0; yaw < 360; yaw += 5) { const { char, cam } = at(d, yaw, 10); seen.add(w.frame(char, cam)); }
+      expect([...seen], `anchored at ${d}`).toEqual([want]);
+    }
+    const w = native();
+    const seen = new Set<boolean>();
+    for (let yaw = 0; yaw < 360; yaw += 5) seen.add(w.frame(null, at(60, yaw, 10).cam));
+    expect(seen.size, 'control: the camera measures').toBe(2);
+  });
+  it('first seen inside the band it is out (as today); in at 60 m exactly; held to 65 m; out past it', () => {
+    const w = native();
+    const go = (d: number): boolean => { const { char, cam } = at(d, 0, 10); return w.frame(char, cam); };
+    expect(go(62)).toBe(false);
+    expect(go(61)).toBe(false);
+    expect(go(60)).toBe(true);
+    expect(go(63)).toBe(true);
+    expect(go(65)).toBe(true);
+    expect(go(66)).toBe(false);
+    expect(go(63)).toBe(false); // out stays out inside the band
   });
 });
