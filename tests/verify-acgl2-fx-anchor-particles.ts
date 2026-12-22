@@ -1,0 +1,173 @@
+/**
+ * Distance rule P7, particles: whether an emitter is drawn and the level of each particle are decided from the CHARACTER (with a band), not the camera.
+ *
+ * The trigger was the owner's rule: turning in place must not change what is drawn, and the chase camera sits on a boom up to 10 m behind the character, so a decision keyed to the
+ * camera is yaw dependent. Every test runs the real chain: `SpellEffects` / `ParticleSystem` (the emitter's degrade-distance freeze, which hands acgl2 `drawn`), the adopter, and acgl2's
+ * `Particles.beginFrame` (the per-particle level), with the view the host writes (`ParticleView.anchor`, `FrameInput.anchorChar`). The world is tests/_harness/fxParticleWorld.ts:
+ * levels at 20 m and 40 m, the emitter drawn out to 60 m.
+ *
+ *   1. a yaw sweep at a fixed character position, camera on a 2.9 m and a 10 m boom: the decision is the same at every yaw (with the anchor); without it the decisions move (positive control);
+ *   2. a walk: jitter inside the gap gives no change; coming in / getting finer flips exactly where the plain rule does and never later; going out / coarser only past the threshold + 5 m;
+ *   3. no anchor (Map View, before login) is today's plain rule, and an anchor that goes away returns to it at once.
+ */
+import { describe, expect, it } from 'vitest';
+import { selectDegradeLevel } from '../packages/world-geom/src/degrade.js';
+import { FX_GAP_M } from '../packages/world-geom/src/fxDistance.js';
+import { DEG, EMITTER_MAX_M, particleWorld, type Decision } from './_harness/fxParticleWorld.ts';
+
+const E: [number, number, number] = [100, 3, 100];
+const plainLevel = (d: number): number => selectDegradeLevel(DEG as never, d, 0, 0);
+const same = (a: Decision, b: Decision): boolean => a.drawn === b.drawn && a.level === b.level;
+
+/** The character `d` metres from the emitter along -x (same height), the camera `boom` behind it at `yawDeg` and 1.5 m up. */
+function at(d: number, yawDeg = 0, boom = 2.9): { char: [number, number, number]; cam: [number, number, number] } {
+  const char: [number, number, number] = [E[0] - d, E[1], E[2]];
+  const yaw = (yawDeg * Math.PI) / 180;
+  return { char, cam: [char[0] - Math.sin(yaw) * boom, char[1] + 1.5, char[2] - Math.cos(yaw) * boom] };
+}
+
+/** Sweep the yaw 0..355 in 5 degree steps with the character fixed `d` from the emitter; the distinct decisions seen. */
+function sweep(d: number, boom: number, anchored: boolean): Decision[] {
+  const w = particleWorld([E]);
+  const seen: Decision[] = [];
+  for (let yaw = 0; yaw < 360; yaw += 5) {
+    const { char, cam } = at(d, yaw, boom);
+    const got = w.step(anchored ? char : null, cam);
+    if (!seen.some((s) => same(s, got))) seen.push(got);
+  }
+  return seen;
+}
+
+describe('particles: a yaw sweep at a fixed character position', () => {
+  // Level edges 20 and 40, emitter edge 60 (out at 65): 21 and 41 are just past a level edge, 62 and 64 sit in the draw band.
+  for (const d of [12, 19, 21, 24, 39, 41, 45, 58, 62, 64, 70]) {
+    for (const boom of [2.9, 10]) {
+      it(`character ${d} m from the emitter, camera on a ${boom} m boom: one decision at every yaw`, () => {
+        const seen = sweep(d, boom, true);
+        expect(seen, JSON.stringify(seen)).toHaveLength(1);
+      });
+    }
+  }
+  it('positive control: with no anchor (the camera measures) the same sweep changes the decision (a level edge and the emitter edge)', () => {
+    expect(sweep(22, 10, false).length, 'level edge, camera on a 10 m boom').toBeGreaterThan(1);
+    expect(sweep(60, 10, false).length, 'emitter edge, camera on a 10 m boom').toBeGreaterThan(1);
+    expect(sweep(22, 2.9, false).length, 'level edge, camera on a 2.9 m boom').toBeGreaterThan(1);
+  });
+  it('the decision at the fixed character is the plain rule at its first frame: 62 m is out, 21 m is level 1, 12 m is level 0', () => {
+    expect(sweep(62, 10, true)).toEqual([{ drawn: false, level: -1 }]);
+    expect(sweep(21, 10, true)).toEqual([{ drawn: true, level: 1 }]);
+    expect(sweep(12, 10, true)).toEqual([{ drawn: true, level: 0 }]);
+  });
+});
+
+describe('particles: a walk', () => {
+  /** Walk the character from `from` to `to` m in `step` m steps, holding one frame per step. Returns the decision at each distance. */
+  function walk(w: ReturnType<typeof particleWorld>, from: number, to: number, step: number, anchored = true): Array<{ d: number; got: Decision }> {
+    const out: Array<{ d: number; got: Decision }> = [];
+    const n = Math.round(Math.abs(to - from) / step);
+    for (let i = 0; i <= n; i++) {
+      const d = from + (to > from ? 1 : -1) * i * step;
+      const { char, cam } = at(d, 37, 10);
+      out.push({ d, got: w.step(anchored ? char : null, anchored ? cam : char) }); // the plain control measures from a camera standing on the character
+    }
+    return out;
+  }
+  const changes = (xs: Array<{ got: Decision }>): number => xs.reduce((n, x, i) => (i > 0 && !same(x.got, xs[i - 1].got) ? n + 1 : n), 0);
+
+  it('going out: never coarser or drawn later than today, coarser only a gap past each level edge, out only a gap past the emitter edge', () => {
+    const w = particleWorld([E]);
+    const got = walk(w, 10, 70, 0.25);
+    const first = (f: (g: Decision) => boolean): number => got.find((x) => f(x.got))!.d;
+    for (const x of got) {
+      const plain = x.d <= EMITTER_MAX_M;
+      if (plain) expect(x.got.drawn, `drawn at ${x.d} (today draws)`).toBe(true);
+      if (x.got.drawn) expect(x.got.level, `level at ${x.d}`).toBeLessThanOrEqual(plainLevel(x.d));
+    }
+    expect(first((g) => g.level >= 1)).toBeGreaterThanOrEqual(20 + FX_GAP_M); expect(first((g) => g.level >= 1)).toBeLessThanOrEqual(20 + FX_GAP_M + 0.25);
+    expect(first((g) => g.level >= 2)).toBeGreaterThanOrEqual(40 + FX_GAP_M); expect(first((g) => g.level >= 2)).toBeLessThanOrEqual(40 + FX_GAP_M + 0.25);
+    expect(first((g) => !g.drawn)).toBeGreaterThan(EMITTER_MAX_M + FX_GAP_M); expect(first((g) => !g.drawn)).toBeLessThanOrEqual(EMITTER_MAX_M + FX_GAP_M + 0.25);
+  });
+
+  it('coming in: the sequence is exactly the plain rule (a control world measuring from a camera on the character), so nothing appears or gets finer later than today', () => {
+    const w = particleWorld([E]), ctl = particleWorld([E]);
+    walk(w, 10, 70, 0.25); walk(ctl, 10, 70, 0.25, false); // both settled far out
+    const a = walk(w, 70, 10, 0.25), b = walk(ctl, 70, 10, 0.25, false);
+    expect(a.map((x) => x.got)).toEqual(b.map((x) => x.got));
+    expect(a.find((x) => x.got.drawn)!.d).toBeLessThanOrEqual(EMITTER_MAX_M);
+    expect(a.find((x) => x.got.drawn)!.d).toBeGreaterThan(EMITTER_MAX_M - 0.5);
+    expect(changes(a)).toBe(3); // out -> level 2 -> 1 -> 0
+  });
+
+  it('jitter inside the gap: no change at a level edge (19 / 22 m) or at the emitter edge (59 / 63 m); the plain control flips every frame', () => {
+    for (const [lo, hi, start] of [[19, 22, 19], [59, 63, 59]] as const) {
+      const w = particleWorld([E]), ctl = particleWorld([E]);
+      const a = [walk(w, start, start, 1)[0]];
+      const c = [walk(ctl, start, start, 1, false)[0]];
+      for (let i = 0; i < 100; i++) {
+        const d = i % 2 === 0 ? hi : lo;
+        a.push(walk(w, d, d, 1)[0]); c.push(walk(ctl, d, d, 1, false)[0]);
+      }
+      expect(changes(a), `anchored, ${lo}/${hi}`).toBe(0);
+      expect(changes(c), `plain control, ${lo}/${hi}`).toBeGreaterThan(50);
+    }
+  });
+
+  it('an emitter that spawns inside a band behaves as today: first seen at 62 m it is out, and it comes in at 60 m, not before', () => {
+    const w = particleWorld([E]);
+    expect(walk(w, 62, 62, 1)[0].got.drawn).toBe(false);
+    expect(walk(w, 61, 61, 1)[0].got.drawn).toBe(false);
+    expect(walk(w, 60, 60, 1)[0].got.drawn).toBe(true);
+    expect(walk(w, 63, 63, 1)[0].got.drawn).toBe(true); // now held to 65
+    expect(walk(w, 66, 66, 1)[0].got.drawn).toBe(false);
+  });
+});
+
+describe('particles: the shared distance (beyond the particle distance every particle reads the emitter) is banded too', () => {
+  // The switch is not visible in the level (the per-particle level band holds it), so this reads what `measure` decided for the emitter: 0 = the particle's own distance, 1 = the emitter's.
+  const shared = (w: ReturnType<typeof particleWorld>): number => (w.p as unknown as { mShared: number }).mShared;
+  it('leaves the particles own distance only a gap past the particle distance (15 m: out at 20), and comes back exactly at it', () => {
+    const w = particleWorld([E], { particleDistance2dSq: 15 * 15 });
+    const seen: Array<[number, number]> = [];
+    const go = (d: number): number => { const { char, cam } = at(d, 0, 10); w.step(char, cam); return shared(w); };
+    for (let d = 5; d <= 30; d += 0.5) seen.push([d, go(d)]);
+    const out = seen.find((x) => x[1] === 1)![0];
+    expect(out).toBeGreaterThanOrEqual(15 + FX_GAP_M); expect(out).toBeLessThanOrEqual(15 + FX_GAP_M + 0.5);
+    const back: Array<[number, number]> = [];
+    for (let d = 30; d >= 5; d -= 0.5) back.push([d, go(d)]);
+    const inAt = back.find((x) => x[1] === 0)![0];
+    expect(inAt).toBeLessThan(15); expect(inAt).toBeGreaterThanOrEqual(14.5);
+    // jitter between 16 and 19 m (inside the band) after coming in: no change
+    go(10);
+    for (let i = 0; i < 40; i++) expect(go(i % 2 ? 16 : 19)).toBe(0);
+  });
+  it('a plain control (no anchor) switches at the particle distance itself', () => {
+    const w = particleWorld([E], { particleDistance2dSq: 15 * 15 });
+    const go = (d: number): number => { const { char } = at(d, 0, 10); w.step(null, char); return shared(w); };
+    expect(go(14.5)).toBe(0); expect(go(15.5)).toBe(1); expect(go(14.5)).toBe(0);
+  });
+});
+
+describe('particles: no anchor is today, and an anchor that goes away returns to it at once', () => {
+  it('without an anchor every decision is the plain rule on the camera distance', () => {
+    const w = particleWorld([E]);
+    for (const d of [5, 19.9, 20, 20.1, 24, 39.9, 40.1, 59.9, 60.1, 63, 70, 30, 10, 22, 62, 58]) {
+      const { char } = at(d, 0, 10);
+      const got = w.step(null, char);
+      const plain = d <= EMITTER_MAX_M;
+      expect(got.drawn, `drawn at ${d}`).toBe(plain);
+      if (plain) expect(got.level, `level at ${d}`).toBe(plainLevel(d));
+    }
+  });
+  it('Map View after a walk: the banded holds (level 1 at 22 m coming from 19, drawn at 62 m coming from 59) drop to the plain rule on the first anchorless frame', () => {
+    const w = particleWorld([E]);
+    let a = at(19, 0, 10); w.step(a.char, a.cam);
+    a = at(22, 0, 10);
+    expect(w.step(a.char, a.cam).level).toBe(0); // held finer than today's 1
+    expect(w.step(null, a.char).level).toBe(1); // anchor gone: the plain level
+    const w2 = particleWorld([E]);
+    a = at(59, 0, 10); w2.step(a.char, a.cam);
+    a = at(62, 0, 10);
+    expect(w2.step(a.char, a.cam).drawn).toBe(true); // held in
+    expect(w2.step(null, a.char).drawn).toBe(false);
+  });
+});

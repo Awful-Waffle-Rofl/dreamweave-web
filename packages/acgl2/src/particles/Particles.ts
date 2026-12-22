@@ -31,6 +31,7 @@
 import {
   MAX_CELL_2D_DEGRADE_DISTANCE, degradeLevelDerived, isBillboardMode, billboardRotationInto, LAND_CELL_SIZE, selectDegradeLevelIn, type ParticleVec3,
 } from '@ac/world-geom';
+import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import type { ParticleEmitterSim } from '@ac/world-geom';
 import { readStruct, structuralMisses } from '../world/MissGate.js';
@@ -146,6 +147,8 @@ export interface ParticleFrameInput {
   degradeDistance?: number;
   /** `Render::particle_distance_2dsq` from the host's controller (see `FrameInput.particleDistance2dSq`); derived from `degMul` when omitted. */
   particleDistance2dSq?: number;
+  /** The character's position [x, feet y, z] (`FrameInput.anchorChar`; absent before login and in Map View): the world layer measures its distance decisions from it, with a band, instead of from the camera. */
+  anchorChar?: ArrayLike<number>;
 }
 
 export interface ParticleStats {
@@ -189,6 +192,12 @@ interface Slot {
   inLandCell: boolean;
   /** The full id of the env cell the emitter's owner stands in (an adopted emitter's `setAdoptedDrawn` word), 0 = none: the world answers whether that cell draws with the landscape this frame (`World.cellDrawsWithLandscape`). */
   ownerCell: number;
+  /** Distance rule P7 band state (used only while the frame carries a character anchor): inside the emitter's degrade distance (+ gap), the emitter's own distance is the shared one (past the particle distance + gap), the land cell's distance is the shared one (past the cell cut + gap). */
+  inBand: boolean;
+  sharedOn: boolean;
+  cellFar: boolean;
+  /** No banded measurement yet (or the last frame had no anchor): the next one takes the plain rule, so an emitter first seen inside a band behaves as today's rule says. */
+  fresh: boolean;
   /** This frame's layout dropped a run of this emitter (no room in the staging buffer even after growing): the owner of an adopted emitter reads it and hands the emitter back. */
   dropped: boolean;
   /** Per particle scratch (capacity max_particles): the distinct-mesh slot (-1 = not drawn), the sort key and the draw rotation. */
@@ -254,6 +263,16 @@ export class Particles {
 
   // The viewer of the last `beginFrame` (the camera): ShouldDrawParticles reads it one frame late for the update, the layout reads the current one.
   private readonly viewer = v3();
+  /**
+   * Where the distance decisions measure from (distance rule P7): the character (`FrameInput.anchorChar`) when the frame carries one, else the camera. Whether an emitter is drawn, which of the
+   * emitter's, the land cell's or the particle's own distance the level reads, and the level itself are decided from here, so turning the camera on its boom changes none of them. The billboard
+   * facing and the draw sort stay on the camera (`viewer`): they are how the picture is drawn, not what is drawn.
+   */
+  private readonly dview = v3();
+  /** The frame names a character anchor and this is the world layer: the bands below apply. Off (no anchor, Map View, a viewport or sky layer) = today's plain rules. */
+  private anchored = false;
+  /** (`particle_distance` + FX_GAP_M) squared: the 2-D distance past which the emitter's distance replaces the particle's own, once the band has taken it. */
+  private particleOut2dSq = 0;
   private viewerKnown = false;
   private degradeDistance = 50;
   /** `selectDegradeLevelIn`'s inputs: [distance, degrade distance, bias]. Written per frame / per particle; never a call argument (a computed double passed to a call V8 does not inline is boxed). */
@@ -492,7 +511,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), ownerCell: 0, dropped: false,
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell: this.inLandCellOf(parent, opts.inLandCell), ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -518,7 +537,7 @@ export class Particles {
     const cap = Math.max(info.maxParticles, 1);
     const nm = model.meshes.length;
     const s: Slot = {
-      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, ownerCell: 0, dropped: false,
+      h: this.seq.next++, emitter, model, fades: info.startTrans !== 0 || info.finalTrans !== 0 || info.transRand !== 0, inLandCell, ownerCell: 0, inBand: false, sharedOn: false, cellFar: false, fresh: true, dropped: false,
       slot: new Int8Array(cap), key: new Float32Array(cap), quat: new Float32Array(cap * 4), order: new Uint32Array(cap),
       count: new Int32Array(nm), fill: new Int32Array(nm), base: new Int32Array(nm),
     };
@@ -710,19 +729,65 @@ export class Particles {
     this.cellDist = Math.sqrt(dx * dx + dz * dz);
   }
 
+  /** Results of `measure` (fields, not a return value: a double returned across a call that is not inlined is boxed): the emitter's draw distance, which shared distance the particles read (0 = their own, 1 = the emitter's, 2 = the land cell's) and that distance. */
+  private mCy = 0;
+  private mShared = 0;
+  private mSharedDist = 0;
+
+  /**
+   * UpdateViewerDistance's distances for the emitter at `emitter`, from the decision origin (`dview`): `mCy` (CPhysicsObj::ShouldDrawParticles' CYpt: the emitter object's 3-D distance, or its land cell's
+   * 2-D one beyond MAX_CELL_2D_DEGRADE_DISTANCE), `mShared` / `mSharedDist`, and in `headingSrc` the point the shared levels face. With a character anchor the two switches (land cell, particle
+   * distance) are banded: they leave the near state only FX_GAP_M further than the plain rule and come back exactly at it.
+   */
+  private measure(s: Slot, emitter: { x: number; y: number; z: number }): void {
+    const dv = this.dview;
+    const heading = this.headingSrc;
+    const ex = emitter.x - dv.x, ey = emitter.y - dv.y, dz = emitter.z - dv.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules"); not `Math.hypot` either, which V8 does not inline and whose boxed result allocates per call (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments)
+    const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
+    let cellDist = 0;
+    if (s.inLandCell) { this.landCell(emitter, dv, heading); cellDist = this.cellDist; }
+    let cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE;
+    if (this.anchored && s.inLandCell) {
+      cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE + FX_GAP_M ? true : cellDist <= MAX_CELL_2D_DEGRADE_DISTANCE ? false : s.fresh ? true : s.cellFar;
+      s.cellFar = cellFar;
+    }
+    if (cellFar) { this.mShared = 2; this.mSharedDist = cellDist; this.mCy = cellDist; return; }
+    this.mCy = emitterDist;
+    const d2 = ex * ex + dz * dz;
+    let far = d2 >= this.particleDistance2dSq;
+    if (this.anchored) {
+      far = d2 >= this.particleOut2dSq ? true : d2 < this.particleDistance2dSq ? false : s.fresh ? true : s.sharedOn;
+      s.sharedOn = far;
+    }
+    if (far) { this.mShared = 1; this.mSharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; } else { this.mShared = 0; this.mSharedDist = 0; }
+  }
+
+  private readonly sortScratch = v3();
+  private mSort = 0;
+  /** The emitter's CYpt from the CAMERA (`mSort`): the draw order of the alpha list is how the picture is built, not what is drawn, so with a character anchor it stays on the camera. */
+  private cameraCy(s: Slot, emitter: { x: number; y: number; z: number }): void {
+    const v = this.viewer;
+    const ex = emitter.x - v.x, ey = emitter.y - v.y, ez = emitter.z - v.z;
+    let cy = Math.sqrt(ex * ex + ey * ey + ez * ez);
+    if (s.inLandCell) { this.landCell(emitter, v, this.sortScratch); if (this.cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) cy = this.cellDist; }
+    this.mSort = cy;
+  }
+
+  /** The distance half of ShouldDrawParticles for the emitter `measure` just measured: within its degrade distance. With a character anchor it goes out only FX_GAP_M past it. */
+  private inRange(s: Slot): boolean {
+    const max = s.model.maxDegradeDistance, cy = this.mCy;
+    if (!this.anchored) { s.fresh = true; return cy <= max; }
+    const keep = cy <= max ? true : cy > max + FX_GAP_M ? false : s.fresh ? false : s.inBand;
+    s.inBand = keep;
+    s.fresh = false;
+    return keep;
+  }
+
   /** CPhysicsObj::ShouldDrawParticles @ 0050fe60, its distance half (the in-view half is not modelled: README "Particles"): the emitter object within the emitter's degrade distance. */
   private shouldDraw(s: Slot): boolean {
     if (this.scope !== null || !this.viewerKnown) return true; // a viewport layer: an examination object, always drawn (see the constructor)
-    const ep = this.emitterPositionOf(s, this.emitterPos);
-    const viewer = this.viewer;
-    const ex = ep.x - viewer.x, ey = ep.y - viewer.y, ez = ep.z - viewer.z; // inline: a call with computed doubles boxes them unless V8 inlines it (the stage probe showed 57 B per call here)
-    let cyPt = Math.sqrt(ex * ex + ey * ey + ez * ez);
-    if (s.inLandCell) {
-      this.landCell(ep, viewer, this.headingSrc);
-      const cellDist = this.cellDist;
-      if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) cyPt = cellDist;
-    }
-    return cyPt <= s.model.maxDegradeDistance;
+    this.measure(s, this.emitterPositionOf(s, this.emitterPos));
+    return this.inRange(s);
   }
 
   /** The particle object's position in render axes: the emitter origin (parent frame o hook offset), or the origin of a bare emitter. */
@@ -758,6 +823,10 @@ export class Particles {
   beginFrame(f: ParticleFrameInput): void {
     const cam = f.cameraPos;
     this.viewer.x = cam[0]; this.viewer.y = cam[1]; this.viewer.z = cam[2];
+    const ac = f.anchorChar;
+    this.anchored = ac !== undefined && this.scope === null && this.viewScale === 1; // the world layer only: a viewport object or the sky has its own frame
+    const dv = this.dview;
+    if (ac !== undefined && this.anchored) { dv.x = ac[0]; dv.y = ac[1]; dv.z = ac[2]; } else { dv.x = cam[0]; dv.y = cam[1]; dv.z = cam[2]; }
     this.viewerKnown = true;
     this.degradeDistance = f.degradeDistance ?? 50;
     this.lvl[1] = this.degradeDistance; this.lvl[2] = f.degMul; // the level pick's bias is the frame's degMul (the slider), as World's pickLevel; only the particle DISTANCE comes from the controller
@@ -769,6 +838,8 @@ export class Particles {
       this.particleDistance2dSq = pd * pd;
       this.pdFromMul = this.degMul;
     }
+    const pdo = Math.sqrt(this.particleDistance2dSq) + FX_GAP_M;
+    this.particleOut2dSq = pdo * pdo;
     this.used = 0; this.recN_ = 0; this.opaqueN = 0; this.alphaN = 0; this.uploaded = false;
     // The world layer's own camera is the frame's; a viewport or sky layer lays out for another camera and never culls.
     this.frustumKnown = f.view !== undefined && f.proj !== undefined && this.scope === null && this.viewScale === 1;
@@ -798,23 +869,21 @@ export class Particles {
     const chain = lib.chains[model.chain];
     const dg = chain.degrades && chain.degrades.length > 0 ? chain.degrades : null;
     const viewer = this.viewer;
+    const dv = this.dview, anc = this.anchored;
     const emitter = this.emitterPositionOf(s, this.emitterPos);
     // UpdateViewerDistance's shared distance: beyond the particle distance (2-D) every particle takes the emitter's (or its land cell's) distance and heading.
-    let shared = 0; // 0 per particle, 1 the emitter's, 2 the land cell's
-    let sharedDist = 0;
+    this.measure(s, emitter);
+    const shared = this.mShared; // 0 per particle, 1 the emitter's, 2 the land cell's
+    const sharedDist = this.mSharedDist;
     const heading = this.headingSrc;
-    const ex = emitter.x - viewer.x, ey = emitter.y - viewer.y, dz = emitter.z - viewer.z; // len3 written out: a call with three computed doubles boxes them unless V8 inlines it (README "Allocation rules"); not `Math.hypot` either, which V8 does not inline and whose boxed result allocates per call (packages/acgl2/README.md "Allocation rules": 72 B per call with computed arguments)
-    const emitterDist = Math.sqrt(ex * ex + ey * ey + dz * dz);
-    let cellDist = 0;
-    if (s.inLandCell) { this.landCell(emitter, viewer, heading); cellDist = this.cellDist; }
-    let cyPt = emitterDist;
-    if (cellDist > MAX_CELL_2D_DEGRADE_DISTANCE) { shared = 2; sharedDist = cellDist; cyPt = cellDist; }
-    else if (ex * ex + dz * dz >= this.particleDistance2dSq) { shared = 1; sharedDist = emitterDist; heading.x = emitter.x; heading.y = emitter.y; heading.z = emitter.z; }
-    if (this.scope === null && cyPt > model.maxDegradeDistance) return; // ShouldDrawParticles (always true in a viewport layer)
+    if (this.scope === null && !this.inRange(s)) return; // ShouldDrawParticles (always true in a viewport layer)
+    if (anc) this.cameraCy(s, emitter); else this.mSort = this.mCy;
+    const sortKey = this.mSort;
     const nm = model.meshes.length;
     s.count.fill(0);
     const hasSort = chain.sortX !== 0 || chain.sortY !== 0 || chain.sortZ !== 0;
     const base = this.baseQ, dq = this.drawQ, src = this.srcPos;
+    const parts = sim.particles;
     const pos = sim.positions, scl = sim.scales, alp = sim.alphas, quats = sim.quats;
     const cull = this.frustumKnown;
     let loX = Infinity, loY = Infinity, loZ = Infinity, hiX = -Infinity, hiY = -Infinity, hiZ = -Infinity, maxScale = 0;
@@ -837,12 +906,24 @@ export class Particles {
             const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
             sx += vx + qw * tx + qy * tz - qz * ty; sy += vy + qw * ty + qz * tx - qx * tz; sz += vz + qw * tz + qx * ty - qy * tx;
           }
-          const lx = sx - viewer.x, ly = sy - viewer.y, lz = sz - viewer.z;
+          const lx = sx - dv.x, ly = sy - dv.y, lz = sz - dv.z;
           dist = Math.sqrt(lx * lx + ly * ly + lz * lz);
         }
         // degrades_disabled (CreatureMode::Render): `get_degrade @ 0051e4b0` returns level 0 and level 0's own mode
         if (this.scope !== null) level = 0;
-        else { this.lvl[0] = sc > 0 ? dist / sc : dist; level = selectDegradeLevelIn(dg, this.lvl); }
+        else {
+          this.lvl[0] = sc > 0 ? dist / sc : dist; level = selectDegradeLevelIn(dg, this.lvl);
+          if (anc) { // distance rule P7: a particle keeps its finer level until it is FX_GAP_M past the plain boundary; coming back to a finer one is exactly the plain rule
+            const ps = parts[i], prev = ps.degradeLevel;
+            if (prev >= 0 && level > prev) {
+              const dd = dist > FX_GAP_M ? dist - FX_GAP_M : 0;
+              this.lvl[0] = sc > 0 ? dd / sc : dd;
+              const coarse = selectDegradeLevelIn(dg, this.lvl);
+              level = coarse > prev ? coarse : prev;
+            }
+            ps.degradeLevel = level;
+          }
+        }
         const mode = dg[level].degradeMode;
         if (isBillboardMode(mode)) { src.x = sx; src.y = sy; src.z = sz; billboardRotationInto(mode, base, src, viewer, dq); drawQ = dq; }
       }
@@ -924,7 +1005,7 @@ export class Particles {
         this.recPipe[q] = p; this.recBucket[q] = lib.batches.bucket[r]; this.recSlot[q] = lib.batches.slot[r];
         this.recFirst[q] = lib.batches.first[r]; this.recCount[q] = lib.batches.count[r];
         // recKey = the emitter's CYpt, the quantity the world's alphaKey holds (a land emitter beyond 50 m: its land cell's 2-D distance)
-        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = cyPt; this.recLand[q] = s.inLandCell || (s.ownerCell !== 0 && this.cellEarly(s.ownerCell)) ? 1 : 0;
+        this.recInst[q] = s.base[k]; this.recN[q] = c; this.recKey[q] = sortKey; this.recLand[q] = s.inLandCell || (s.ownerCell !== 0 && this.cellEarly(s.ownerCell)) ? 1 : 0;
         if (isOpaquePass(p)) this.opaqueIdx[this.opaqueN++] = q; else this.alphaIdx[this.alphaN++] = q;
       }
     }

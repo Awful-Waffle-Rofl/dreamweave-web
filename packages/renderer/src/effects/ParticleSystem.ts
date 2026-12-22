@@ -1,6 +1,7 @@
 import type { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { ParticleEmitterSim } from '@ac/world-geom/particleKinematics.js';
 import { landCellViewerDistanceInto, MAX_CELL_2D_DEGRADE_DISTANCE } from '@ac/world-geom/degrade.js';
+import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { particleMaxDegradeDistance, type ParticleGfx } from './ParticleGfx.js';
 import { BLOCK_M, landCellInView, particleCullStats, particleViewFreezeOn } from '../dreamweave/perf/particleCull.js';
 
@@ -27,6 +28,12 @@ export interface ParticleSpriteOptions {
 export interface ParticleView {
   /** Render::viewer_pos (the camera), world space (the renderer's Y-up frame). */
   viewer: { x: number; y: number; z: number };
+  /**
+   * The character's position [x, feet y, z] (the distance anchor's `char`), or absent (before login, Map View): the degrade-distance freeze measures from it, with a band
+   * (it ends FX_GAP_M past the emitter's degrade distance and starts at it), instead of from `viewer`, so turning the camera on its boom freezes or thaws nothing.
+   * The in-view half of the freeze is the camera's and does not read this.
+   */
+  anchor?: ArrayLike<number>;
   /** Render::s_rDegradeDistance (Config "Degrade Distance", default 50). */
   degradeDistance?: number;
   /** deg_mul / s_rUserSuppliedDegradeBias (default 0). */
@@ -464,7 +471,8 @@ export class ParticleSystem {
   private viewerInSystem(): { x: number; y: number; z: number } | null {
     if (!this.view) return null;
     const viewer = ParticleSystem.tmpViewer, v = this.view.viewer;
-    viewer.x = v.x; viewer.y = v.y; viewer.z = v.z;
+    const a = this.view.anchor;
+    if (a !== undefined) { viewer.x = a[0]; viewer.y = a[1]; viewer.z = a[2]; } else { viewer.x = v.x; viewer.y = v.y; viewer.z = v.z; }
     if (!this.frameSource) { const p = this.root.position; viewer.x -= p.x; viewer.y -= p.y; viewer.z -= p.z; }
     return viewer;
   }
@@ -492,8 +500,19 @@ export class ParticleSystem {
     const emitter = this.emitterPosition();
     const landCell = this.frameSource?.inLandCell?.() === true;
     const cellDist = landCell ? landCellViewerDistanceInto(emitter, viewer, ParticleSystem.tmpHeadingSrc) : 0;
-    const cyPt = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : distance3(emitter, viewer);
-    if (cyPt > this.maxDegradeDistance) return 'distance';
+    let cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE;
+    if (landCell && this.view?.anchor !== undefined) { // distance rule P7: the land cell's distance replaces the 3-D one only FX_GAP_M past the cut, and goes back exactly at it
+      cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE + FX_GAP_M ? true : cellDist <= MAX_CELL_2D_DEGRADE_DISTANCE ? false : this.bandKnown ? this.cellFarBand : true;
+      this.cellFarBand = cellFar;
+    }
+    const cyPt = cellFar ? cellDist : distance3(emitter, viewer);
+    const max = this.maxDegradeDistance;
+    if (this.view?.anchor !== undefined) { // distance rule P7: out only FX_GAP_M past the degrade distance, back in exactly at it
+      const keep = cyPt <= max ? true : cyPt > max + FX_GAP_M ? false : this.bandKnown ? this.inDistanceBand : false; // first measurement (or first since the anchor went away): the plain rule
+      this.inDistanceBand = keep;
+      this.bandKnown = true;
+      if (!keep) return 'distance';
+    } else { this.bandKnown = false; if (cyPt > max) return 'distance'; }
     // Only a persistent emitter freezes for the view: a bounded one (spell hit, sparkle) keeps being created, so turning around within its
     // lifespan still shows it (particleCull.ts, the retail deviation). The distance half above is retail's, for both kinds.
     return landCell && this.sim.isPersistent && !this.parentCellInView() ? 'view' : null;
@@ -513,6 +532,12 @@ export class ParticleSystem {
     return landCellInView(frustum, x, y, z, this.view?.blockZRange?.(Math.floor(x / BLOCK_M), Math.floor(z / BLOCK_M)) ?? null);
   }
 
+  /** The anchored degrade-distance band's memory: inside the emitter's degrade distance (+ gap) on the last measurement. */
+  private inDistanceBand = false;
+  /** There is a band measurement to hold; false until the first one, and again whenever the anchor is absent. */
+  private bandKnown = false;
+  /** ...and whether the land cell's distance was the one it measured. */
+  private cellFarBand = false;
   /** What froze this emitter on its last update (the scene census reads it: PARTICLE_CENSUS_JS). */
   private frozenBy: 'distance' | 'view' | null = null;
   private tagFrozen(reason: 'distance' | 'view' | null): void {

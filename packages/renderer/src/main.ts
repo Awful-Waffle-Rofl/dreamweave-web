@@ -23304,6 +23304,7 @@ async function main() {
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
       { const cp = sceneManager.cameraRecord.pos, vv = particleView.viewer; vv.x = cp[0]; vv.y = cp[1]; vv.z = cp[2]; }
+      particleView.anchor = distanceAnchor.placed && !distanceAnchor.suspended ? distanceAnchor.char : undefined; // distance rule P7: the degrade-distance freeze measures from the character (banded), not the camera; Map View and the pre-login frames keep the camera
       particleView.degradeDistance = degradeLod.effectiveDegradeDistance;
       particleView.bias = degradeLod.bias;
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;
