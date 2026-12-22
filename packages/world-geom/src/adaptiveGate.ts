@@ -12,6 +12,9 @@
  *  - yes, once the SAME direction has been proposed without a break for ADAPTIVE_HOLD_MS, and the camera has not been turning for ADAPTIVE_TURN_QUIET_MS;
  *  - otherwise no. A proposal that flips direction, or a tick with no proposal (`release`), starts the hold over. A turn does NOT reset the hold, it only waits: the
  *    step comes ADAPTIVE_TURN_QUIET_MS after the last turning frame.
+ * A move grant commits even while the camera is turning: the owner's rule is "change only when the character moves or after a condition holds 5 s", and a move is the
+ * first half of it. A turn only blocks the hold. Only YAW counts as a turn (the heading on the ground plane): looking up or down is not a turn.
+ *
  * A step that commits starts the hold over, so a system that keeps proposing steps is let through one per ADAPTIVE_HOLD_MS (or one per chunk moved).
  *
  * No anchor (before login, after logout, Map View: `observe` with `active` false): the gate lets everything through, exactly as the systems behave without it.
@@ -29,6 +32,11 @@ export const ADAPTIVE_HOLD_MS = 5000;
 export const ADAPTIVE_TURN_RATE_DEG_S = 20;
 /** The camera must have been below the turn rate for this long before a held proposal commits. A per-frame rate is spiky (a mouse reports in bursts), so one second spans the gaps of a continuous turn. */
 export const ADAPTIVE_TURN_QUIET_MS = 1000;
+/**
+ * A gap between two `observe` calls longer than this (a hidden tab, portal space, a loading cover, a hitch) restarts any hold in progress: the proposals did not
+ * go on through the gap, so "held for 5 s" would otherwise be false. A frame slower than 1 fps is a gap too.
+ */
+export const ADAPTIVE_STALL_MS = 1000;
 
 export class AdaptiveGate {
   /** The host's per-frame doubles: [0] the clock, ms; [1] the camera heading, degrees (any range; the turn is measured the short way round; NaN keeps the last one). */
@@ -52,7 +60,7 @@ export class AdaptiveGate {
 
   /**
    * Write the camera heading from its orientation quaternion [x, y, z, w] into `input[1]`: the direction of the view's forward axis (-z, `Object3D.lookAt`'s convention)
-   * on the ground plane, atan2(x, z). Only changes in it are read (the gate measures a rate), so the zero direction does not matter. A camera looking straight up or
+   * on the ground plane, atan2(x, z): the YAW. Pitch-only motion (looking up or down) leaves it unchanged and is not a turn. Only changes in it are read (the gate measures a rate), so the zero direction does not matter. A camera looking straight up or
    * down has no horizontal direction: the last heading stays.
    */
   setCameraQuat(q: ArrayLike<number>): void {
@@ -69,6 +77,7 @@ export class AdaptiveGate {
   observe(active: boolean, epoch: number, bx: number, by: number): void {
     const nowMs = this.input[0], yawDeg = this.input[1];
     const dt = nowMs - this.t;
+    if (dt > ADAPTIVE_STALL_MS) this.release(); // the proposals did not go on through a gap (hidden tab, portal, loading)
     if (this.haveYaw && dt > 0) {
       let d = yawDeg - this.yaw;
       d -= 360 * Math.floor(d / 360 + 0.5); // into [-180, 180)

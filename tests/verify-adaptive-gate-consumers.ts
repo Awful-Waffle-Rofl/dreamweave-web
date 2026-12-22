@@ -38,12 +38,12 @@ describe('Adaptive Degrade (DegMulController) goes through the gate', () => {
     const s = new Scene(gate);
     const changes: Array<{ t: number; degMul: number; od2: number }> = [];
     let last = c.degMul;
-    const frame = (turn: number): void => {
+    const frame = (turn: number, fps = 4): void => {
       s.advance(FRAME_MS, turn);
-      c.tick(4, true);
+      c.tick(fps, true);
       if (c.degMul !== last) { changes.push({ t: s.t, degMul: c.degMul, od2: c.objectDistance2dSq }); last = c.degMul; }
     };
-    return { c, s, gate, changes, frame, run: (ms: number, turn: number) => { for (const end = s.t + ms; s.t < end;) frame(turn); } };
+    return { c, s, gate, changes, frame, run: (ms: number, turn: number, fps = 4) => { for (const end = s.t + ms; s.t < end;) frame(turn, fps); } };
   }
 
   it('control: without a gate the first frame steps deg_mul down and re-derives the object sort distance (retail)', () => {
@@ -53,6 +53,25 @@ describe('Adaptive Degrade (DegMulController) goes through the gate', () => {
     expect(r.c.degMul).toBeLessThan(-0.1);
     expect(r.c.objectDistance2dSq).not.toBe(od0);
   });
+
+  // The two ways a tick can propose nothing: the history hysteresis drops the candidate (an ideal frame rate steps by 0, which is within 0.01 of the history), and no
+  // membership weight is positive (a NaN frame rate; every real rate has one). Each must restart the hold, or a 5 s hold could be assembled from two separate stretches.
+  for (const [name, interludeFps] of [['an ideal frame rate (candidate dropped as recent)', 12], ['a NaN frame rate (no weight)', NaN]] as const) {
+    it(`a tick that proposes nothing restarts the hold: 4 fps for 3 s, one frame of ${name}, 4 fps again: no step at 5 s from the start`, () => {
+      const control = rig(true), r = rig(true), ungated = rig(false);
+      control.run(5100, 0); // control: the same run without the interlude steps at 5 s
+      expect(control.changes.length, 'control: held 5 s steps').toBe(1);
+      r.run(3000, 0);
+      r.frame(0, interludeFps);
+      r.run(4000, 0);
+      expect(r.changes, 'the hold restarted at the interlude').toEqual([]);
+      r.run(2000, 0);
+      expect(r.changes.length, 'and commits 5 s after it').toBe(1);
+      ungated.run(3000, 0);
+      ungated.frame(0, interludeFps);
+      expect(ungated.changes.length, 'control: ungated, the first frame stepped at once').toBeGreaterThanOrEqual(1);
+    });
+  }
 
   it('turning the camera for 12 s: no step, deg_mul and object_distance_2dsq unchanged', () => {
     const r = rig(true);

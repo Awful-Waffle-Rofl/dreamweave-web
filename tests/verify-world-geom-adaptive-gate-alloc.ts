@@ -6,6 +6,8 @@
 import { describe, expect, it } from 'vitest';
 import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { AdaptiveGate } from '../packages/world-geom/src/adaptiveGate.js';
+import { BlockAnchor } from '../packages/world-geom/src/distanceAnchor.js';
+import { attachAdaptiveGates, feedAdaptiveGates } from '../packages/renderer/src/scene/adaptiveGateFeed.js';
 import { DegMulController } from '../packages/renderer/src/models/DegradeLod.js';
 
 describe('the adaptive gate allocates nothing per frame once warm', () => {
@@ -61,5 +63,30 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
     void keep;
     expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
     expect(gated.g.commits, 'control: the run did commit steps').toBeGreaterThan(3);
+  }, 60_000);
+
+  it('the host feed (feedAdaptiveGates over both gates, a moving anchor, a turning camera) allocates nothing once warm', () => {
+    const degMul = new DegMulController();
+    const gates = attachAdaptiveGates(degMul, new AdaptiveGate());
+    const anchor = new BlockAnchor();
+    const q = new Float64Array([0, 0, 0, 1]);
+    const clock = new Float64Array(1);
+    let i = 0;
+    const step = (): void => {
+      i++; clock[0] += 16.7;
+      const a = i * 0.01;
+      q[1] = Math.sin(a); q[3] = Math.cos(a);
+      anchor.update((i % 900) * 1.7, 100, 0);
+      feedAdaptiveGates(gates, clock[0], q, anchor);
+    };
+    for (let k = 0; k < 6000; k++) step();
+    const res = allocPerFrame(step);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(-1);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    let keep: Float64Array | null = null;
+    const withAlloc = allocPerFrame(() => { step(); keep = new Float64Array(4); });
+    void keep;
+    expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
+    expect(anchor.moves, 'control: the anchor did move').toBeGreaterThan(0);
   }, 60_000);
 });

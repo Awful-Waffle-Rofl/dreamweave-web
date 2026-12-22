@@ -44,3 +44,4 @@ export * from './particleKinematics.js';
 export * from './shadowFit.js';
 export * from './adaptiveGate.js';
 export * from './distanceAnchor.js';
+export * from './distanceStreaming.js';

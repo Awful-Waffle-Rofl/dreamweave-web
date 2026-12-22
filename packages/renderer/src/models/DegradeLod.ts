@@ -162,7 +162,6 @@ export class DegMulController {
         if (Math.abs(h[i] - next) < DegMulController.HYSTERESIS) { recent = true; break; }
       }
       if (recent) this.gate?.release();
-      else if (next === this._degMul) this.set(next); // no change to hold back
       else if (this.gate === null || this.gate.decide(next > this._degMul ? 1 : -1)) this.set(next);
     } else this.gate?.release();
     h[h.length - 1] = this._degMul;

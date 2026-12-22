@@ -58,7 +58,8 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
-import { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
+import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
+import { attachAdaptiveGates, feedAdaptiveGates } from './scene/adaptiveGateFeed.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -2911,9 +2912,19 @@ async function main() {
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);
+  // Owner distance rule (P2): the terrain grid is decided by the CHARACTER's distance anchor (a coarse block with hysteresis), never the camera; Map View streams
+  // around the raw player position as before. The object ring stays on the character's own block (loading is never later than before); only its hiding has hysteresis.
+  const streamingStep = new StreamingStep({
+    terrain: (x, z) => { terrainStreamer.update(x, z); },
+  });
+  // An arrival (world entry, teleport, blip) places the anchor at the destination first (a jump of more than 2 blocks resets it), then streams that centre.
+  const arrivalCentre = (worldX: number, worldZ: number, feetY: number) => {
+    distanceAnchor.update(worldX, worldZ, feetY);
+    return streamingStep.centreNow(distanceAnchor, worldX, worldZ);
+  };
   // The held-arrival sites' terrain update: the streamer loads the data and logs the landblocks (the hub follows the log once per frame).
-  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainStreamer.update(worldX, worldZ);
-  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
+  const arrivalTerrainUpdate = (worldX: number, worldZ: number, feetY: number) => { const c = arrivalCentre(worldX, worldZ, feetY); terrainStreamer.update(c.x, c.z); };
+  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => { landblockObjects.forgetViewer(); arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed); };
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // Skybox
@@ -3417,7 +3428,8 @@ async function main() {
     console.log(`[AC] Landscape draw distance → ${r} landblocks (${r * 2 + 1}×${r * 2 + 1} grid)`);
     // Nothing streamed yet (pre-world) — startGame() loads with the new radii.
     if (terrainStreamer.loadedBlockCount === 0) return true;
-    terrainStreamer.update(playerWorldX, playerWorldZ);
+    const sc = streamingStep.centreNow(distanceAnchor, playerWorldX, playerWorldZ);
+    terrainStreamer.update(sc.x, sc.z);
     feedTerrainCollision(playerWorldX, playerWorldZ);
     const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
     // REND.landblock-streaming-one-frame — a wider window (up to 51×51 at
@@ -3920,10 +3932,8 @@ async function main() {
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
   const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
-  /** Distance rule P10: Adaptive Degrade's deg_mul steps go through this gate (world-geom/adaptiveGate.ts); dynamic resolution's draw-distance steps go through `sceneManager.distanceStepGate`. */
-  const degMulGate = new AdaptiveGate();
-  degradeLod.controller.gate = degMulGate;
-  const adaptiveGates: readonly AdaptiveGate[] = [degMulGate, sceneManager.distanceStepGate]; // both systems see the same facts each frame
+  /** Distance rule P10: Adaptive Degrade's deg_mul steps and dynamic resolution's draw-distance steps go through adaptive gates (world-geom/adaptiveGate.ts); fed once per frame below. */
+  const adaptiveGates = attachAdaptiveGates(degradeLod.controller, sceneManager.distanceStepGate);
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -6419,7 +6429,7 @@ async function main() {
     return groundY;
   }
 
-  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null) {
+  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null, startFeetY = 0) {
     // Show portal space transition while world loads
     showArrivalTunnel();
     acgl2WorldReady.arm(performance.now()); // the tunnel holds until acgl2 reports the arrival's world ready
@@ -6427,7 +6437,7 @@ async function main() {
     // Always load outdoor terrain and objects — even when starting inside a surface building
     // (like Holtburg starter). The terrain is visible through doors/windows and needed when
     // the player walks outside. Real underground dungeons won't show terrain due to fog/depth.
-    arrivalTerrainUpdate(startX, startZ);
+    arrivalTerrainUpdate(startX, startZ, startFeetY);
     feedTerrainCollision(startX, startZ);
 
     // Load static objects (buildings, scenery from LandblockInfo)
@@ -6686,7 +6696,7 @@ async function main() {
     // interior mode when no surface collision holds that cell.
     let surfaceArrivalGroundY: number | null = null;
     if (surfaceArrivalCell !== 0) {
-      arrivalTerrainUpdate(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ, z);
       feedTerrainCollision(worldX, worldZ);
       const { blockX: sbx, blockY: sby } = TerrainManager.worldToBlock(worldX, worldZ);
       arrivalLoad(sbx, sby, worldX, worldZ);
@@ -6733,7 +6743,7 @@ async function main() {
       cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
-      terrainStreamer.update(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ, z);
       feedTerrainCollision(worldX, worldZ);
 
       // DreamWeave perf (arrival ring) - a sealed arrival's ring loads budgeted, no hold; off: nothing, as before.
@@ -6771,7 +6781,7 @@ async function main() {
 
       if (surfaceArrivalGroundY === null) {
         // Load terrain around new position
-        arrivalTerrainUpdate(worldX, worldZ);
+        arrivalTerrainUpdate(worldX, worldZ, z);
         feedTerrainCollision(worldX, worldZ);
 
         // Load landscape objects
@@ -6917,7 +6927,7 @@ async function main() {
           dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
           cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
         } else {
-          terrainStreamer.update(decision.worldX, decision.worldZ);
+          arrivalTerrainUpdate(decision.worldX, decision.worldZ, z);
           feedTerrainCollision(decision.worldX, decision.worldZ);
           // BUG.stale-surface-cell-sent — the blip puts the body where the server says without a swept
           // transition (SmartBox::BlipPlayer → SetPosition at the server's cell): the surface cell
@@ -20994,7 +21004,7 @@ async function main() {
               console.log(`[AC] ACE: start position ${worldX.toFixed(0)}, ${worldZ.toFixed(0)} (landblock 0x${pos.landblock.toString(16)})`);
               frontDoorHandoff.progress(); // DreamWeave front door: the landblock load starts (handoff.ts no-progress timeout)
               startGame(worldX, worldZ, mode.kind === 'outdoor' && mode.surfaceCellId !== 0
-                ? { cellId: mode.surfaceCellId, z: pos.z } : null);
+                ? { cellId: mode.surfaceCellId, z: pos.z } : null, pos.z);
             }
 
             // Make the player's object from the exact server appearance data (C1b-3e-3: nothing is built - acgl2 draws the player from the CreateObject's own look
@@ -23389,33 +23399,36 @@ async function main() {
       framePhases.mark(PHASE.fx);
       anchorStep.gameStarted = gameStarted; anchorStep.mapView = sceneManager.isFogSystemDisabled; anchorStep.x = playerWorldX; anchorStep.feetY = playerFeetY; anchorStep.z = playerWorldZ;
       stepDistanceAnchor(distanceAnchor, anchorStep); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
-      // Terrain streaming (based on player position, not camera) — always stream terrain
-      // even when in surface buildings so outdoor terrain is visible through doors/windows
+      // Terrain streaming (based on the character, not the camera): always stream terrain
+      // even when in surface buildings so outdoor terrain is visible through doors/windows.
+      // Owner distance rule (P2): the terrain grid is centred on the distance anchor's block,
+      // which follows the character only once it is 48 m inside the next landblock, so a walk
+      // back and forth over a block line streams nothing. Map View (anchor suspended) streams
+      // around the raw player position every 96 m or block crossing, as before.
+      // `streamingStep` owns the decision and the grid's centre.
+      const streamed = streamingStep.frame(distanceAnchor, playerWorldX, playerWorldZ);
       const tdx = playerWorldX - lastTerrainX;
       const tdz = playerWorldZ - lastTerrainZ;
-      // DECOMP.terrain-lod — also on every landblock crossing: retail's
-      // LScape::update_block re-generates each block's LOD
-      // (get_block_orient) as soon as the viewer changes block.
+      // The terrain COLLISION follows the character itself (its own block and neighbours): it is fed on the old
+      // cadence (every 96 m, and DECOMP.terrain-lod's every landblock crossing, since retail's
+      // LScape::update_block re-generates each block's LOD as soon as the viewer changes block)
+      // and whenever the grid was re-streamed (new meshes to feed).
       const blockCrossed = Math.floor(playerWorldX / 192) !== Math.floor(lastTerrainX / 192)
         || Math.floor(playerWorldZ / 192) !== Math.floor(lastTerrainZ / 192);
-      if (tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
-        terrainStreamer.update(playerWorldX, playerWorldZ);
+      if (streamed || tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
         feedTerrainCollision(playerWorldX, playerWorldZ);
         lastTerrainX = playerWorldX;
         lastTerrainZ = playerWorldZ;
-
-        // REND.landblock-streaming-one-frame — the new row's objects queue
-        // for the budgeted loader (pumped below) instead of all building in
-        // this frame; blocks the player walked away from leave the queue.
-        const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
-        // Unload distant objects for memory/performance
-        landblockObjects.streamAround(bx, by);
       }
       {
+        // The object ring stays on the CHARACTER's block (retail LScape::update_loadpoint), so objects load no later
+        // than before and the sync ring is the character's block +/-1; only HIDING a block has hysteresis (the streamer's
+        // `viewer`-keyed band: hidden once the character is 48 m past the ring's edge).
         const { blockX: pbx, blockY: pby } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
+        landblockObjects.setHideBand(distanceAnchor.placed && !distanceAnchor.suspended); // Map View (anchor suspended) keeps the plain ring
         arrivalRing.tick(performance.now());
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
       }
@@ -23634,16 +23647,8 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
-    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final: whether the anchor is in use, its block, and the camera's heading.
-    {
-      const aActive = distanceAnchor.placed && !distanceAnchor.suspended;
-      for (let gi = 0; gi < adaptiveGates.length; gi++) {
-        const gate = adaptiveGates[gi];
-        gate.input[0] = now;
-        gate.setCameraQuat(sceneManager.cameraRecord.quat);
-        gate.observe(aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by);
-      }
-    }
+    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final (scene/adaptiveGateFeed.ts).
+    feedAdaptiveGates(adaptiveGates, now, sceneManager.cameraRecord.quat, distanceAnchor);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.

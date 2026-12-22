@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, ADAPTIVE_TURN_RATE_DEG_S, AdaptiveGate,
+  ADAPTIVE_HOLD_MS, ADAPTIVE_STALL_MS, ADAPTIVE_TURN_QUIET_MS, ADAPTIVE_TURN_RATE_DEG_S, AdaptiveGate,
 } from '../packages/world-geom/src/adaptiveGate.js';
 
 /** One `observe` with this frame's clock and heading written into the gate's input array. */
@@ -111,6 +111,28 @@ describe('AdaptiveGate: a proposal held for 5 s commits', () => {
     let at = -1;
     for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1)) at = r.t;
     expect(at - from).toBe(ADAPTIVE_HOLD_MS + FRAME_MS);
+  });
+
+  it('a gap in the frames (hidden tab, portal, loading) restarts the hold: 3 s proposed, the clock jumps 60 s in one observe, the next proposal does not commit', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < 3000; ms += FRAME_MS) expect(r.propose(-1)).toBe(false);
+    r.frame(0, 60_000); // one observe 60 s later
+    expect(r.propose(-1)).toBe(false); // without the restart the hold would read 63 s
+    const from = r.t;
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1)) at = r.t;
+    expect(at - from).toBe(ADAPTIVE_HOLD_MS); // a fresh hold from the first proposal after the gap
+  });
+
+  it('a gap just under ADAPTIVE_STALL_MS is not a stall: the hold goes on', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < 3000; ms += FRAME_MS) r.propose(-1);
+    r.frame(0, ADAPTIVE_STALL_MS); // a slow frame
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1)) at = r.t;
+    expect(at).toBe(2 * FRAME_MS + ADAPTIVE_HOLD_MS); // counted from the first proposal, the slow frame included
   });
 
   it('dir 0 is no proposal: false, and it restarts the hold', () => {
