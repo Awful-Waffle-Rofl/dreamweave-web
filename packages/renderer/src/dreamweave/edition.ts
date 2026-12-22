@@ -109,16 +109,15 @@ export function agentTestApiAllowed(build: boolean = DW_AGENT_BUILD): boolean { 
  */
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
-/** RynthLink has not been released to players: it turns true with the socket, pairing and the Settings row. */
-const RYNTH_LINK_RELEASED: boolean = false;
+/** RynthLink is released to players: the "Connect Rynth" Settings row is there, off until the player ticks it. */
+const RYNTH_LINK_RELEASED: boolean = true;
 
 /**
  * The RynthLink switch (docs/superpowers/specs/2026-12-21-rynthlink-phase1-design.md): the client copies the server's messages to the
  * player's own `rynth-host` and carries out what it asks. Its own switch, never `isDreamWeave()` alone and never `automationAllowed()`:
- * the DreamWeave edition only, and until RYNTH_LINK_RELEASED only in the agent test build. A code constant, never a config value. `build`
- * is a test seam. A bundle built as upstream and then configured as `dreamweave` has `__DW_AGENT__` true, so it is on there too, as the
- * agent page API is; the release tool (tools/build-web-release.mjs) and the container entrypoint (deploy/web/entrypoint.sh) both refuse
- * that combination.
+ * the DreamWeave edition only, in every build of it (with RYNTH_LINK_RELEASED false it would be the agent test build alone). On means the
+ * feature exists; nothing connects until the player turns the setting on (rynthlink/connector.ts). The test peer `window.__acRynth`
+ * stays in the agent test build only (rynthlink/runtime.ts). A code constant, never a config value. `build` is a test seam.
  */
 export function rynthLinkAllowed(build: boolean = DW_AGENT_BUILD): boolean { return isDreamWeave() && (RYNTH_LINK_RELEASED || build); }
 

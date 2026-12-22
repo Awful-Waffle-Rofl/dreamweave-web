@@ -35,7 +35,7 @@
  */
 import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control.ts';
 import type { ShardControl, ShardResult } from './shard-control.ts';
-import type { AgentPort, TravelGoal } from './runner-core.ts';
+import type { AgentPort, ShopView, TravelGoal } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
 import { describeAction, distinctSetupItems } from './planner.ts';
 import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
@@ -134,6 +134,8 @@ export interface ExecOptions {
    * retry included, before the first `goto` (else at the end). They run in the setup phase, so the strict gate allows them (a `give` is a setup verb).
    */
   extraSetup?: Action[];
+  /** The money a plan that buys may be given in setup (run-setup.ts `money`): `perBuy` of the coin `wcid` per purchase, only what the purse is short of. */
+  purse?: { wcid: number; name: string; perBuy: number };
   /**
    * The strict kit's items to wield or wear once setup is over and before the first step (every attempt, a retry included: `reset inv` took them off). Auto Fight
    * fights with the main-hand weapon it finds wielded when it starts, and wields nothing itself. The item's name is what the server called it on the `give`, else `name`.
@@ -195,6 +197,18 @@ export const TAKE_BUDGET_S = 360;
 /** How many times a takeFrom asks for the loot: a call that fails for a reason other than a lock gets one more. */
 const TAKE_ATTEMPTS = 2;
 
+/** How long one `buy` may take, walk up to the seller included, and the seconds a guide's budget grows by for it. */
+export const BUY_BUDGET_S = 300;
+/** How long after the page's buy answered the shard may still not hold the item, and how often it is asked. */
+export const BUY_CONFIRM_MS = 6000;
+const BUY_CONFIRM_POLL_MS = 1000;
+/** How often the pack is asked once a buy the server has not answered is past BUY_CONFIRM_MS (each ask is a chat line). */
+const BUY_WATCH_POLL_MS = 5000;
+/** The page's replies that settle a buy: it sent nothing, or the server refused. Anything else may still sell. */
+const BUY_SETTLED = /was not bought|the buy was refused|doesn't sell|no vendor window|vendor window did not open|is no vendor/;
+/** The most units one `/test give` takes (WaffleACE AutoTestArgs.MaxGive). */
+const MAX_GIVE_UNITS = 250;
+
 /** How many ranked spawns a baked walk tries (the next-ranked once) before the server's navto runs. */
 const BAKED_TRIES = 2;
 
@@ -219,10 +233,14 @@ export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const waits = strict ? plan.steps.reduce((k, s) => k + s.actions.filter(isPickUp).length, 0) * (STRICT_LOCATE_MS / 1000) : 0;
   const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
   const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes) * 1000;
+  const buys = buysOf(plan).length * BUY_BUDGET_S;
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
+type BuyAction = Extract<Action, { kind: 'buy' }>;
+/** The purchases a plan holds, with the step each is in. */
+const buysOf = (plan: Plan): Array<{ step: string; action: BuyAction }> => plan.steps.flatMap((s) => s.actions.flatMap((a) => (a.kind === 'buy' ? [{ step: s.id, action: a }] : [])));
 type TravelAction = Extract<Action, { kind: 'agent'; op: 'travel' }>;
 type PickUpAction = Extract<Action, { kind: 'agent'; target: Target }> & { op: 'pickUp' };
 const isTravel = (a: Action): a is TravelAction => a.kind === 'agent' && a.op === 'travel';
@@ -376,6 +394,8 @@ interface Outcome {
   latchedBy: string | null;
   fallbackSteps: string[];
   granted: GrantedDrop[];
+  /** Coins this attempt's setup gave to top the purse up (0: none). */
+  purseGiven: number;
 }
 
 interface Deferred {
@@ -472,6 +492,9 @@ class Attempt implements AttemptApi {
 
   record(rec: StepRecord): void { this.steps.push(rec); }
 
+  /** The coins this attempt's setup gave to top the purse up. */
+  purseGiven = 0;
+
   /** The classification of an assert reply that is not PASS and not FAIL: PEND is env (the server is not ready to answer), an ERR reason names guide-data or runner. */
   private notAnswer(label: string, what: string, r: ShardResult): GuideFailure | null {
     if (r.status === 'PEND') return new GuideFailure(label, 'env', `${what}: ${describeResult(r)} (the server's quest rows are still loading); not a verdict on the guide`);
@@ -550,6 +573,7 @@ class Attempt implements AttemptApi {
       if (unanswered !== null) throw unanswered;
       throw new GuideFailure(label, 'guide-data', `planner assumed npc reward ${reward[1]} after a hand-in; it did not arrive${a.mappedReward === true ? " (may be gated by level/skill on the NPC's branch)" : ''}`);
     }
+    if (a.topUp) { await this.topUp(a.verb, label, rec); return; }
     if (a.ifMissing) {
       const args = ifMissingAssertArgs(a.verb);
       if (args === null) throw new GuideFailure(label, 'runner', `ifMissing action is not a give: ${a.verb}`);
@@ -758,7 +782,7 @@ class Attempt implements AttemptApi {
    * The target an agent action acts on. With `candidates` (several placed copies of one writer) the plan's `navto npc W1,W2,..` let the server pick the copy
    * closest by route and its reply said which (`wcid=`); no guess when it did not, and none when it named a wcid the plan did not offer.
    */
-  private pickedTarget(a: Extract<Action, { kind: 'agent'; target: Target }>, label: string, rec: StepRecord): Target {
+  private pickedTarget(a: Extract<Action, { kind: 'agent'; target: Target }> | BuyAction, label: string, rec: StepRecord): Target {
     if (a.candidates === undefined) return a.target;
     const picked = this.navtoWcid;
     if (picked === null) throw new GuideFailure(label, 'runner', `navto-no-wcid: ${describeAction(a)} needs the navto reply's wcid= to know which writer to walk to, and the reply had none (the server accepted the list but did not name a pick); not guessing. A server without the list verb answers ERR badargs instead, which fails as fallback:badargs`);
@@ -900,7 +924,7 @@ class Attempt implements AttemptApi {
   private async runPlain(a: Action, label: string, rec: StepRecord): Promise<void> {
     if (a.kind === 'wait') { this.note(rec, describeAction(a)); await this.sleep(a.ms); return; }
     if (a.kind === 'shard') { await this.runShard(a, label, rec); return; }
-    if (a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom') throw new GuideFailure(label, 'runner', `${describeAction(a)} cannot run as a fallback`);
+    if (a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom' || a.kind === 'buy') throw new GuideFailure(label, 'runner', `${describeAction(a)} cannot run as a fallback`);
     await this.runAgent(a, label, rec);
   }
 
@@ -1256,6 +1280,78 @@ class Attempt implements AttemptApi {
     return fail('notaken', `${item} is not in the pack after opening ${chest} #${(guid >>> 0).toString(16)}${lock}; the last loot said: ${last.slice(0, 200)}`);
   }
 
+  /**
+   * `buy`: the body stands at the seller (the plan's `navto npc` walked there). Open its shop, read the price and the money it takes from the window, buy ONE through the
+   * page's own buy and read the shard for the item: the pack decides, not the reply. Never a second buy, never a give. Failure tokens: `currency`, `notsold` and `ambiguous` are
+   * missing data (`data-gap`); `nomoney`, `notbought`, `buytimeout` and `noshop` are strict step failures, with the shop's own words where it said any.
+   */
+  private async runBuy(a: BuyAction, label: string, rec: StepRecord): Promise<void> {
+    const t0 = this.now();
+    const wcid = a.item.wcid;
+    const ag = this.ports.agent;
+    if (await this.itemHeld(label, wcid)) { this.note(rec, `${describeAction(a)} => item ${wcid} is already held`); return; }
+    const seller = this.pickedTarget(a, label, rec);
+    const item = this.weenieNameOf(wcid, false, label, 'item');
+    const who = this.weenieNameOf(seller.wcid, true, label, 'seller');
+    const what = `"${item}" (${wcid})`;
+    const from = `"${who}" (${seller.wcid})`;
+    const fail = (token: string, why: string): never => {
+      this.note(rec, `${describeAction(a)} => ${token}: ${why}`);
+      if (token === 'currency' || token === 'notsold' || token === 'ambiguous') throw new GuideFailure(label, 'data-gap', `${token}: ${why}`, 'data-gap');
+      throw new GuideFailure(label, 'strict', `${token}: ${why}; strict mode buys the item for real and never gives it`);
+    };
+    const inTime = (): void => {
+      this.checkDeadline(label);
+      if (this.now() - t0 > BUY_BUDGET_S * 1000) fail('buytimeout', `buying ${what} from ${from} passed its ${BUY_BUDGET_S} s limit`);
+    };
+    if (ag.openShop === undefined || ag.buy === undefined) return fail('noshop', 'this agent port cannot open a shop and buy');
+    const seen: { open?: { shop: ShopView; purse?: number } } = {};
+    await this.reach(label, who, `open the shop of ${who}`, async (ref) => {
+      const r = await ag.openShop!(ref);
+      if (r.ok && r.shop !== undefined) seen.open = { shop: r.shop, ...(r.purse !== undefined ? { purse: r.purse } : {}) };
+      return { ok: r.ok && r.shop !== undefined, text: r.text };
+    }, this.aimer(seller, who, rec, 'shop'));
+    inTime();
+    if (seen.open === undefined) return fail('noshop', `no shop window of ${from} was read`);
+    const { shop, purse } = seen.open;
+    if (shop.currency !== '' && !/^pyreals?$/i.test(shop.currency)) return fail('currency', `${from} trades in ${shop.currency}, not pyreals, so ${what} cannot be bought: the runner gives no other money`);
+    const rows = shop.items.filter((i) => sameName(i.name, item));
+    const row = rows[0];
+    if (row === undefined) {
+      return fail('notsold', `${from} does not sell ${what}: the playbook lists it in that shop, and its shop lists ${shop.items.length}: ${shop.items.slice(0, 12).map((i) => i.name).join(', ')}${shop.items.length > 12 ? ', ...' : ''}`);
+    }
+    // The window says nothing that tells same-named rows apart (no wcid; the playbook has only the name), so none is paid for on a guess.
+    if (rows.length > 1) return fail('ambiguous', `${from} lists ${rows.length} rows named "${item}" and the window does not say which is ${what} (prices ${rows.map((i) => i.price).join(', ')})`);
+    if (purse !== undefined && row.price > purse) return fail('nomoney', `${what} costs ${row.price} pyreals at ${from} and the purse holds ${purse}`);
+    const r = await this.fallibleAgentCall(() => ag.buy!(`#${(row.guid >>> 0).toString(16)}`, 1, `#${(shop.guid >>> 0).toString(16)}`));
+    // A settled reply gets a short look; an unanswered one is watched to this buy's own limit. Never a second buy.
+    const soon = this.now() + BUY_CONFIRM_MS;
+    const end = r.ok || BUY_SETTLED.test(r.text) ? soon : Math.max(soon, t0 + BUY_BUDGET_S * 1000);
+    for (;;) {
+      if (await this.itemHeld(label, wcid)) break;
+      if (this.now() >= end) return fail('notbought', `${what} is not in the pack after one buy from ${from} at ${row.price} pyreals; the shop said: ${r.text.slice(0, 300)}`);
+      await this.sleep(this.now() < soon ? BUY_CONFIRM_POLL_MS : BUY_WATCH_POLL_MS);
+    }
+    this.note(rec, `${describeAction(a)} => bought ${what} from ${from} for ${row.price} pyreals (purse before: ${purse ?? 'unknown'})`);
+  }
+
+  /** A `topUp` give: give only what the pack is short of `n` of the coin, in the pieces the server takes, and remember how much was given. */
+  private async topUp(verb: string, label: string, rec: StepRecord | null): Promise<void> {
+    const [, wcid, n] = verb.split(' ');
+    const held = await this.shardCall(label, 'assert', ['item', wcid, `>=${n}`]);
+    if (held.status === 'PASS') { if (rec !== null) this.note(rec, `shard ${verb} => skipped (the purse already holds that much)`); return; }
+    const bad = this.notAnswer(label, `assert item ${wcid} >=${n}`, held);
+    if (bad !== null) throw bad;
+    for (let short = Number(n) - Number(held.kv.have ?? 0); short > 0; short -= MAX_GIVE_UNITS) {
+      const k = Math.min(MAX_GIVE_UNITS, short);
+      const r = await this.sh(`give ${wcid} ${k}`, label);
+      this.purseGiven += k;
+      if (rec !== null) this.note(rec, `shard give ${wcid} ${k} => ${describeResult(r)}`);
+    }
+    const after = await this.shardCall(label, 'assert', ['item', wcid, `>=${n}`]);
+    if (after.status !== 'PASS') throw this.notAnswer(label, `assert item ${wcid} >=${n}`, after) ?? new GuideFailure(label, 'setup', `purse: still short of ${n} of ${wcid} after the gives: ${describeResult(after)}`);
+  }
+
   /** `navto item W` / `goto item W` shard actions, and a travel whose fallback is `goto item W`: the walk a pickup of W is preceded by. */
   private static walksToItem(a: Action, wcid: number): boolean {
     const verb = (v: string): boolean => v === `navto item ${wcid}` || v === `goto item ${wcid}`;
@@ -1312,6 +1408,7 @@ class Attempt implements AttemptApi {
       try {
         if (isTravel(a)) await this.doTravel(navtoOf(a.fallback), a, step.id, rec);
         else if (isPickUp(a)) await this.doPickUp(a, step.actions.slice(0, i).filter(isTravel).reverse().find((b) => Attempt.walksToItem(b, a.target.wcid)) ?? null, step.id, rec);
+        else if (a.kind === 'buy') await this.runBuy(a, step.id, rec);
         else await this.runAgent(a, step.id, rec);
       } catch (e) {
         if (!(e instanceof StuckWalking)) throw e;
@@ -2129,7 +2226,7 @@ class Attempt implements AttemptApi {
     try {
       for (const a of this.setup) {
         if (a.kind === 'wait') { await this.sleep(a.ms); continue; }
-        if (a.kind === 'agent' || a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
+        if (a.kind === 'agent' || a.kind === 'fight' || a.kind === 'fightLoot' || a.kind === 'takeFrom' || a.kind === 'buy') throw new GuideFailure('setup', 'runner', `an agent action in setup: ${describeAction(a)}`);
         await this.runShard(a, 'setup', setupRec);
         await this.sweepPopups('setup', setupRec);
       }
@@ -2137,6 +2234,8 @@ class Attempt implements AttemptApi {
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
     this.gate?.beginPlay();
     await this.announceOpeners();
+    // Once per attempt, never per reach: the page forgets what earlier attempts taught its walker (AgentApi.forgetWalkerMemory).
+    try { await this.ports.agent.forgetWalkerMemory?.(); } catch (e) { this.log(`the page was not told to forget what earlier attempts taught its walker: ${e instanceof Error ? e.message : String(e)}`); }
     // The setup record is kept only in the log: the report's steps are the plan's steps.
     this.log(`setup ok: ${setupRec.actions.length} actions`);
     for (const step of plan.steps) await this.runStep(step);
@@ -2215,7 +2314,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     const result: GuideResult = plan.mode === 'full' && a.latchedBy === null && a.fallbackSteps.length === 0 ? 'pass' : 'wired';
     log(`[run] ${plan.guideId} ${result.toUpperCase()}${a.fallbackSteps.length > 0 ? ` (fallback ran at ${a.fallbackSteps.join(', ')})` : ''}${a.granted.length > 0 ? ` (test granted ${a.granted.length} drop${a.granted.length === 1 ? '' : 's'})` : ''}`);
     await saveAttemptFiles(ports, key, head(result, null, null), a.steps, mark);
-    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted] };
+    return { result, classification: null, failure: null, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted], purseGiven: a.purseGiven };
   } catch (e) {
     if (e instanceof AbortBatch) { await saveAttemptFiles(ports, key, head('aborted', e.kind, { reason: e.message }), a.steps, mark); throw e; }
     const f = e instanceof GuideFailure
@@ -2224,7 +2323,7 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     log(`[run] ${plan.guideId} ${f.result === 'skipped' ? 'SKIPPED' : 'FAILED'} at ${f.step} [${f.classification}]: ${f.message}`);
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
-    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted] };
+    return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps], granted: [...a.granted], purseGiven: a.purseGiven };
   } finally {
     // However the attempt ended (a pass, a failure, an abort): the set the page was given is taken back.
     await a.clearOpeners();
@@ -2269,14 +2368,19 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
   let total = 0;
   for (let attempt = 1; ; attempt++) {
     const base = attempt === 1 && o.setupOverride ? o.setupOverride : withGateErases(plan.setup, o.gateStamps?.(plan.guideId) ?? []);
-    const setup = withExtraSetup(base, o.extraSetup ?? []);
+    // A plan that buys: the purse is topped up in setup, `perBuy` for each purchase, and only when it is short.
+    const buys = buysOf(plan);
+    const purse: Action[] = buys.length > 0 && o.purse !== undefined ? [{ kind: 'shard', verb: `give ${o.purse.wcid} ${o.purse.perBuy * buys.length}`, topUp: true }] : [];
+    const setup = withExtraSetup(base, [...(o.extraSetup ?? []), ...purse]);
     const out = await attemptOnce(plan, ports, o, setup, attempt);
     total += out.ms;
     // A gate refusal (`skip:<verb>`) is a plan defect a fresh setup cannot change; the other strict reasons (fallback, notpresent) can be luck, so they retry.
     const gateRefusal = out.classification === 'strict' && (out.failure?.reason.startsWith('skip:') ?? false);
     // `no-weapon` is the kit's fault, and a fresh setup gives the same kit: not retried either.
     const noWeapon = out.classification === 'setup' && (out.failure?.reason.startsWith('no-weapon:') ?? false);
-    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && attempt <= retries;
+    // `nomoney` too: the next attempt's setup gives the same purse.
+    const noMoney = out.classification === 'strict' && (out.failure?.reason.startsWith('nomoney:') ?? false);
+    const retry = out.result === 'fail' && out.classification !== 'guide-data' && !gateRefusal && !noWeapon && !noMoney && attempt <= retries;
     if (retry) { first ??= out.failure ?? undefined; ports.log(`[run] ${plan.guideId} retrying with fresh setup`); continue; }
     const held = out.result === 'pass' || out.result === 'wired';
     const rec: GuideRecord = {
@@ -2286,6 +2390,7 @@ export async function runPlan(plan: Plan, ports: ExecPorts, o: ExecOptions = {})
     if (rec.flaky && first) rec.firstFailure = first;
     const items = [...distinctSetupItems(plan)];
     for (const k of extraSetupItems(o.extraSetup ?? [], o.names)) if (!items.some((i) => i.wcid === k.wcid)) items.push(k);
+    if (out.purseGiven > 0 && o.purse !== undefined) items.push({ wcid: o.purse.wcid, name: `${o.purse.name} x${out.purseGiven}`, step: buys[0].step });
     if (items.length > 0) rec.setupItems = items;
     if (out.latchedBy !== null) rec.latchedBy = out.latchedBy;
     if (out.fallbackSteps.length > 0) rec.fallbackSteps = out.fallbackSteps;

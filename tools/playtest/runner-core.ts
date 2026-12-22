@@ -106,6 +106,8 @@ export interface AgentPort {
    * sends `true` where it tells the page its door data and `false` when the attempt ends, so the bigger slice never outlives its run on a kept page or reaches a player.
    */
   playtestSearchSlice?(on: boolean): Promise<boolean | null | void>;
+  /** At the start of each attempt: the page forgets what earlier attempts taught its walker (AgentApi.forgetWalkerMemory). */
+  forgetWalkerMemory?(): Promise<boolean | null | void>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**
@@ -129,6 +131,13 @@ export interface AgentPort {
    */
   containersNear?(): Promise<Array<{ guid: number; name: string; dist: number }>>;
   /**
+   * Open the shop of the vendor `target` (its name or `#guid`), walking up to it (the ac_vendor tool), and read its window and the character's pyreals. Optional: a port
+   * without it cannot buy (the strict `buy` fails, saying so).
+   */
+  openShop?(target: string): Promise<{ ok: boolean; text: string; shop?: ShopView; purse?: number }>;
+  /** Buy `amount` of the open shop's row `item` (`#guid`) from `vendor` (the ac_buy tool, which waits for the result and says why nothing was bought). */
+  buy?(item: string, amount: number, vendor: string): Promise<{ ok: boolean; text: string }>;
+  /**
    * What is around the character right now (the page's observe: nearby corpses, the selected target, whether the character is dead), or null when the page
    * answered nothing usable. Strict fight-and-loot watches it for a new corpse of the creature, for an engagement, and for death.
    */
@@ -137,6 +146,14 @@ export interface AgentPort {
   equip(item: string, slot?: string): Promise<{ ok: boolean; text: string }>;
   /** The character sheet text (the ac_character tool): its Trained and Specialized skill lines choose the strict kit. */
   characterSheet(): Promise<string>;
+}
+
+/** An open shop window, as far as the runner reads it (AgentVendor): what it lists, the price of one, and the money it takes. */
+export interface ShopView {
+  name: string;
+  guid: number;
+  currency: string;
+  items: Array<{ guid: number; name: string; price: number }>;
 }
 
 /** Everything a runner (the Phase 0 gate, a playbook executor) needs from the outside world. */

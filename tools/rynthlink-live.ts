@@ -30,7 +30,9 @@ import {
   allowLocalNetwork, permissionStates,
 } from './lib/rynthlink-page.ts';
 import { markerPath, recoverMarker, startCheck, switchRoutes } from './lib/rynthlink-restore-lib.ts';
-import { pageOps, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import { pageOps, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import { treeState } from './lib/rynthlink-run-lib.ts';
+import { execFileSync } from 'node:child_process';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult,
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
@@ -628,6 +630,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
   }
 }
 
+/** The tree this run ran and the server it ran against: in every report. */
+const run = { ...treeState((args) => execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8' })), serverBuild: null as string | null, serverStarted: null as string | null };
+
 async function main(): Promise<number> {
   // Said before anything logs in.
   const busy = startCheck(markerPath(), log);
@@ -672,6 +677,7 @@ async function main(): Promise<number> {
     await browser.close().catch(() => {});
     return 2;
   }
+  Object.assign(run, await readServer(page));
   // A marker means a run of rynthlink-real.ts left the server's switch off: put back before anything else.
   const found = await recoverMarker(markerPath(), {
     here: () => serverHere(page, pageUrl), routesFor: (original) => switchRoutes(original, pageOps(page, pageUrl, null)), say: log,
@@ -707,7 +713,7 @@ async function main(): Promise<number> {
   const writeReport = (): void => {
     mkdirSync(OUT, { recursive: true });
     writeFileSync(resolve(OUT, 'report.json'), JSON.stringify({
-      tool: 'live RynthLink check', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, control, steps, cleanup,
+      tool: 'live RynthLink check', at: new Date().toISOString(), run, exit: exitCode(steps, rigFault), rigFault, control, steps, cleanup,
       links: links.map((l) => ({ framesByType: l.typeCounts(), serverMessages: l.messages.length, serverBytes: l.serverBytes, webPrefixFrames: l.webPrefixFrames })),
     }, null, 2));
   };

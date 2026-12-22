@@ -245,7 +245,7 @@ any of it. Until RynthLink is released it is compiled in only in the agent test 
 server only:
 
 ```
-sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 45m --source commit:<sha> \
+sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 60m --source commit:<sha> \
   --repo dreamweave-web --label rynthlink-real --pull verification/rynthlink -- env ACJS_AGENT_TEST_BUILD=1 \
   bash tools/acgl2-live-twin.sh node --import tsx tools/rynthlink-real.ts --real <script>
 ```
@@ -287,9 +287,26 @@ computer acts on it:
 - It sends no change to a server that does not have the setting. Do not type the command on one either: such a server
   stores the name as false, and the switch is then off once the server learns it (read in ACE's source).
 
-The second account must not be the tested one. Others in the world are waited for up to 10 minutes. Each fight of step W
-gets new target dummies: in the live runs RynthAi did not attack dummies that had been standing for a while, with no
-change of the switch or of the link, and where that comes from is not settled. Past `--max-minutes` (default 30) no further step starts, so keep
+The second account must not be the tested one. Others in the world are waited for up to 10 minutes. The switch is read
+again after a wait and before every off: where somebody else has turned it off, W stops, SKIPPED, and changes nothing.
+An off in a fight waits for a hit to land just before it, and Auto Fight counts as usable when a hit lands while it is on.
+Each fight of step W
+gets new target dummies, made after any jump. The cause, reproduced offline: Rynth's headless host forgets every object
+except the player and carried items when it sees PlayerTeleport (0xF751), and the server does not send creatures again
+after a jump inside the same landblock. Nothing that stood before a `@teleloc` is attacked after it, however old; age,
+the switch and the link play no part. For a player this is a portal or a recall that leaves monsters in view. A fight
+jumps only when the character does not already stand on the spot. W6 fights dummies that stood through an off and on.
+
+Step `standing` (`--only standing`, and part of a full run) covers creatures that stood before RynthAi starts. S1
+(monsters idle for 2 minutes), S2 (monsters present at a login) and S3 (dummies made 60 s earlier) are made with no jump
+afterwards and must be attacked. S4 makes a short jump after making them: that they are ignored is a known limit of
+Rynth, so it is RECORDED, with what brought them back, and a run that sees them attacked says so loudly. The monsters
+stay idle because the test character is not attackable as it comes. A case counts only an attack on one of its own
+creatures: a hit while Rynth's swing is at it, or a swing at it and a corpse of the character's own as it goes. A
+teleport after they were made leaves S1 to S3 and W6 SKIPPED.
+
+Every report names the commit, whether the tree was clean, when the server started, and its build where `@aceversion`
+is enabled. Past `--max-minutes` (default 40) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)

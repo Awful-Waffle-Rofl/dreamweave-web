@@ -71,7 +71,8 @@ export interface Target {
 export type Action =
   /** A `/test` verb, without the `@test` prefix or `#seq`. `ifMissing`: the executor skips it when `assert item <wcid> [n]` already passes. */
   /** `mappedReward` (an `assert item` before a step that relies on an NPC's give-reward): the item's give source names the hand-in (`for`), so a miss may be a level/skill gate on the NPC's branch. */
-  | { kind: 'shard'; verb: string; ifMissing?: boolean; mappedReward?: true }
+  /** `topUp` (a setup `give <coin> <n>`, added by the executor for a plan that buys): give only what the pack is short of `n`. */
+  | { kind: 'shard'; verb: string; ifMissing?: boolean; mappedReward?: true; topUp?: true }
   /**
    * A browser-bot operation. walkUse: walk to and use `target`. give: give `item` to `target`. useItem: use `target` from the pack. attack: attack
    * `target`. pickUp: pick up the ground item `target` (by wcid or name); its `fallback` is the exact Phase 1 action (a stamp set or a give ifMissing)
@@ -110,6 +111,12 @@ export type Action =
    * `lock` is the playbook's `containers` entry (what the data says of the lock; a hint for the report only, the server's answer decides). `expectStamp` as a stamp-leaf pickup's.
    */
   | { kind: 'takeFrom'; container: Target; item: Target; lock?: ContainerLock; expectStamp?: string }
+  /**
+   * Strict only. Buy ONE of `item` from the vendor `target`, standing at it already (the plan puts `navto npc <vendor>` + `travel` before it). The executor opens the
+   * shop, reads price and currency from its window, buys once and reads the shard for the item. `candidates` (two or more sellers): as an agent action's, the server's
+   * `navto` pick is the seller and `target` only the first of them.
+   */
+  | { kind: 'buy'; target: Target; item: Target; candidates?: Target[] }
   | { kind: 'wait'; ms: number };
 
 /** One creature that drops a looted item, with the kill cap `lootCap` gives for ITS chance, and (probabilistic drops only) that chance. */
@@ -713,7 +720,15 @@ interface Acquired {
 }
 
 /** What the GUIDE says about how to get the target item of a step: the creature(s) it names that hold or drop it, or that the pin points at the item lying on the ground. */
-export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | { kind: 'take'; container: number } | null;
+export type StepSource = { kind: 'kill'; drops: ItemSource[] } | { kind: 'pickup' } | { kind: 'take'; container: number } | { kind: 'buy'; sellers: number[] } | null;
+
+/** ACE WeenieType Vendor, and DestinationType Shop: a `create` row with that destination on a vendor is its shop stock. */
+const VENDOR_WEENIE_TYPE = 12;
+const SHOP_DESTINATION = 4;
+
+/** The `create` rows of `sources` that are a vendor's shop stock. */
+const shopRows = (pb: Playbook, sources: readonly ItemSource[]): ItemSource[] =>
+  sources.filter((s) => s.kind === 'create' && s.destination === SHOP_DESTINATION && typeof s.source === 'number' && pb.weenies?.[String(s.source)]?.type === VENDOR_WEENIE_TYPE);
 
 /** The condition leaves of `c`, allOf / anyOf flattened. */
 function conditionLeaves(c: Condition, out: Condition[] = []): Condition[] {
@@ -783,6 +798,13 @@ export function stepSource(ctx: Pick<Ctx, 'pb' | 'guide' | 'setsGuide' | 'step' 
   for (const { step } of steps) {
     if (step.pin !== undefined && 'wcid' in step.pin && holders.has(step.pin.wcid)) return { kind: 'take', container: step.pin.wcid };
   }
+  // A step that names or pins a vendor whose shop lists the item buys it there.
+  const sold = new Set(shopRows(pb, sources).map((s) => s.source as number));
+  const sellers = new Set<number>();
+  for (const { step } of steps) {
+    for (const w of [step.pin !== undefined && 'wcid' in step.pin ? step.pin.wcid : undefined, step.npc]) if (w !== undefined && sold.has(w)) sellers.add(w);
+  }
+  if (sellers.size > 0) return { kind: 'buy', sellers: [...sellers] };
   const ground = groundLandblocks(pb, wcid);
   const hasGround = sources.some(isGroundSource);
   for (const { step, sets } of steps) {
@@ -846,7 +868,9 @@ export function rankDroppers(ctx: Pick<Ctx, 'pb' | 'setsGuide'>, candidates: rea
  *  2. a `create` source from a creature whose destination is 8, 9 or 10, or any other destination ACE puts on a corpse (a Contain bit) when the source is a Creature (`isCorpseDrop`) and a ground source does not beat it (a Contain-only row, which drops on every kill, yields, like a rolled Treasure row, only to a SURE ground source: a placed one, or a generated one from a Generic-typed generator): walk to the creature, `fightLoot` (cap `lootCap(chance)`); with two or more different
  *     such creatures ONE `navto npc W1,W2,..` lets the server pick the closest by route, and the `fightLoot` carries `candidates` (resolved at run time);
  *  3. a placed or generated source: walk to the item and pick it up;
- *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here;
+ *  4. a `give:<npc>` source: only usable when the item is already held (rule 1), so it is a gap here unless a shop sells the item;
+ *     then a vendor's shop stock (`create`, destination Shop): walk to the seller and `buy` one (a seller the step names or pins is used before anything above but a
+ *     named creature or container). Sellers are ordered as droppers are (`rankDroppers`: live spawns before event-only and unplaced ones);
  *  5. the playbook knows NO source at all: the item is given in SETUP (`setup`), so it is in the pack when the step runs;
  *     any other source the planner cannot walk (create elsewhere, treasure, recipe) is a gap.
  * More than one of an item that is not already held is a gap: `fightLoot` ends when one is held.
@@ -875,6 +899,13 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // leaves the choice to the historic order above.
   const guided = stepSource(ctx, wcid);
   if (guided?.kind === 'take') return strictTakeFrom(ctx, wcid, guided.container, undefined, false);
+  if (guided?.kind === 'buy' && !scan) return strictBuy(ctx, wcid, guided.sellers);
+  // The shops that sell it, the last real route before a gap. Not for the `scan` that finds give-only items (`giveOnlyItems`): an NPC's hand-back still comes before a purchase.
+  const shopSellers = (): number[] => {
+    const rows = scan ? [] : shopRows(ctx.pb, sources);
+    const unranked = [...new Set(rows.map((s) => s.source as number))].map((creature): LootCandidate => ({ creature, cap: 0 }));
+    return rankDroppers(ctx, unranked, rows).map((c) => c.creature);
+  };
   const drops = guided?.kind === 'kill' ? guided.drops : guided?.kind === 'pickup' ? [] : historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
@@ -913,6 +944,8 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
     const holder = holders.find((w) => rows(w).some((r) => !isEventOnlySpawn(r))) ?? holders.find((w) => rows(w).length > 0) ?? holders[0];
     return strictTakeFrom(ctx, wcid, holder);
   }
+  const sellers = shopSellers();
+  if (sellers.length > 0) return strictBuy(ctx, wcid, sellers);
   const giver = sources.find((s) => s.kind === 'give');
   if (giver !== undefined) {
     const npc = typeof giver.source === 'number' ? giver.source : null;
@@ -929,6 +962,16 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   // treasure drop, a recipe, a give that is not held) is a gap: the item has a real route, and the shard must not stand in for it.
   if (sources.length === 0) return { actions: [], held: false, gap: null, setup: { wcid, name: target(ctx.pb, wcid).name ?? null, step: ctx.gotoStepId } };
   return { actions: [], held: false, gap: `${label}: has sources the strict planner cannot walk (${[...new Set(sources.map((x) => x.kind))].join(', ')}), so it is a gap, not a setup give` };
+}
+
+/** Strict purchase: walk to the seller (several: one `navto npc` list, the server picks the nearest) and buy one; no fallback. `sellers` is in preference order. */
+function strictBuy(ctx: Ctx, wcid: number, sellers: number[]): Acquired {
+  const notes: string[] = [];
+  if (sellers.length > MAX_NAVTO_WCIDS) notes.push(`item ${wcid}: ${sellers.length} sellers, the navto names only the first ${MAX_NAVTO_WCIDS} (dropped: ${sellers.slice(MAX_NAVTO_WCIDS).join(', ')})`);
+  const offered = sellers.slice(0, MAX_NAVTO_WCIDS);
+  const targets = offered.map((w) => target(ctx.pb, w));
+  const buy: Action = { kind: 'buy', target: targets[0], item: target(ctx.pb, wcid), ...(targets.length >= 2 ? { candidates: targets } : {}) };
+  return { actions: [...navtoTravel(`npc ${offered.join(',')}`), buy], held: false, gap: null, ...(notes.length > 0 ? { notes } : {}) };
 }
 
 /** `container:key` pairs whose key acquisition is being planned, so a key whose route leads back to the locked container is a gap, not a loop. */
@@ -1612,6 +1655,8 @@ export function describeAction(a: Action): string {
     case 'fightLoot':
       if (a.candidates !== undefined) return `fightLoot one of ${a.candidates.map((c) => c.creature).join(', ')} for ${a.item} (cap ${a.candidates.map((c) => c.cap).join(' | ')} by the picked one)`;
       return `fightLoot ${a.creature} for ${a.item} (cap ${a.cap})`;
+    case 'buy':
+      return `buy ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} from ${a.candidates !== undefined ? `one of ${a.candidates.map((c) => c.wcid).join(', ')}` : `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`}`;
     case 'takeFrom':
       return `takeFrom ${a.container.wcid}${a.container.name ? ` "${a.container.name}"` : ''} the item ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''}${a.lock === undefined ? '' : ` (${a.lock.locked ? 'locked' : 'unlocked'}${a.lock.resistLockpick !== undefined ? `, pick ${a.lock.resistLockpick}` : ''}${a.lock.keys !== undefined ? `, keys ${a.lock.keys.join('/')}` : ''})`}${a.expectStamp !== undefined ? ` (expects stamp ${a.expectStamp})` : ''}`;
     case 'agent': {

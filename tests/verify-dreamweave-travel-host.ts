@@ -687,13 +687,13 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
       clock.t = 27_000; expect(giveUp()).toMatch(/forgiven for 6 tier/);
     });
 
-    it('all credits share one ceiling: cells, route and tiers together forgive at most NO_PROGRESS_EXTRA_MAX_MS', async () => {
+    it('all credits share one ceiling: cells, re-plans and tiers together forgive at most NO_PROGRESS_EXTRA_MAX_MS', async () => {
       const { clock, body, giveUp, progress } = await setup(true);
       progress.routeLeftM = 500;
       let at: number | null = null;
       for (let i = 1; i <= 200 && at === null; i++) {
         clock.t = i * 1000;
-        body.x -= 1; body.cell += i % 3 === 0 ? 1 : 0; progress.routeLeftM -= i % 3 === 1 ? 2 : 0; progress.tierStarts = Math.min(6, Math.floor(i / 7));
+        body.x -= 1; body.cell += i % 3 === 0 ? 1 : 0; progress.routeEpoch += i % 3 === 1 ? 1 : 0; progress.tierStarts = Math.min(6, Math.floor(i / 7));
         if (giveUp() !== null) at = clock.t;
       }
       expect(at).not.toBeNull();
@@ -777,7 +777,7 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
       const f = fakeApi({
         pos: { x: 5010, y: 9010, z: 0 }, nearby: [portal], portalOnUse: true, portalShift: 40,
         cellNow: () => `0x${cell.toString(16).padStart(8, '0')}`,
-        // The first walk is the stuck one: a cell, a route step and (for a while) a search tier every second, never nearer the goal.
+        // The first walk is the stuck one: a cell, a re-plan and (for a while) a search tier every second, never nearer the goal by line or by route.
         walkImpl: async (n, opts) => {
           if (n > 0) return { ok: true, message: 'arrived' };
           timeoutMs = opts.timeoutMs as number;
@@ -786,7 +786,7 @@ describe('travel host: a walk that cannot finish fails fast, and hops a portal w
           progress.routeLeftM = 400;
           walking = true;
           for (let i = 0; i < 300; i++) {
-            clock.t += 1000; cell += 1; progress.routeLeftM -= 2; progress.tierStarts = Math.min(6, i);
+            clock.t += 1000; cell += 1; progress.routeEpoch++; progress.tierStarts = Math.min(6, i);
             const why = giveUp();
             if (why) { walking = false; giveUpAt = clock.t; gaveUpWith = why; return { ok: false, message: `stopped 70.0 m short: ${why}` }; }
           }
