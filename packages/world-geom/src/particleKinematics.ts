@@ -52,6 +52,8 @@ export interface ParticleState {
   a: ParticleVec3;
   b: ParticleVec3;
   c: ParticleVec3;
+  /** The degrade level the renderer picked for this particle last frame (-1 = none yet): the character-anchored band holds a finer level until the particle is a gap further (distance rule P7). Not simulation state. */
+  degradeLevel: number;
 }
 
 /** Particle scale clamp (the MINIMUM_SCALE / MAXIMUM_SCALE globals GetRandom*Scale reads). */
@@ -63,7 +65,7 @@ const v3 = (): ParticleVec3 => ({ x: 0, y: 0, z: 0 });
 export function newParticleState(): ParticleState {
   return {
     birth: 0, lifespan: 0, origin: v3(), quat: { x: 0, y: 0, z: 0, w: 1 }, cell: v3(),
-    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(),
+    startScale: 1, finalScale: 1, startTrans: 0, finalTrans: 0, offset: v3(), a: v3(), b: v3(), c: v3(), degradeLevel: -1,
   };
 }
 
@@ -340,6 +342,7 @@ export class ParticleEmitterSim {
     const birthTime = this.elapsedTime;
     const info = this.info, rng = this.rng;
     const p = this.pool.pop() ?? newParticleState();
+    p.degradeLevel = -1; // a recycled particle has no level history
 
     // EmitParticle's draw order: lifespan, final/start trans, final/start scale, C, B, A, offset.
     const lifespan = Math.max(0, info.lifespan + (rng() * 2 - 1) * info.lifespanRand);

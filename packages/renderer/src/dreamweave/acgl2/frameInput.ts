@@ -1,11 +1,13 @@
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { GrassInput } from '@ac/acgl2/grass/contract.js';
+import { distanceAnchor, type DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
 import { softGlowRecord as sharedSoftGlow, type SoftGlowRecord } from '@ac/world-geom/records/softGlow.js';
+import { multiPassAlphaRecord as sharedMultiPassAlpha, type MultiPassAlphaRecord } from '@ac/world-geom/records/multiPassAlpha.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
@@ -22,6 +24,8 @@ export const SCROLL_CLOCK_PERIOD_S = 10000;
 
 /** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
+  /** The distance anchor (`distanceAnchor.ts`, written by the host once per frame from the character). Absent: the shared one. */
+  anchor?: DistanceAnchorView;
   /** The world camera record (`records/camera`, written by SceneManager.publishCameraPose and applyGameFov). */
   camera: CameraRecord;
   /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
@@ -44,6 +48,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   farShading?: FarShadingRecord;
   /** The soft glow record (`records/softGlow`): the fade distance of the glow edges this frame, 0 = off (softGlowHost.ts writes it). Absent: the shared one. */
   softGlow?: SoftGlowRecord;
+  /** The multi-pass alpha record (`records/multiPassAlpha`): whether the `multiPassAlpha` effect is on this frame (multiPassAlphaHost.ts writes it); joined with the retail Options row. Absent: the shared one. */
+  multiPassAlphaEffect?: MultiPassAlphaRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
@@ -129,10 +135,15 @@ export class FrameInputBuilder {
   };
   private readonly farShadingRec: FarShadingRecord;
   private readonly softGlowRec: SoftGlowRecord;
+  private readonly multiPassAlphaRec: MultiPassAlphaRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
   private readonly cam: CellCamera;
+  private readonly anchorSrc: DistanceAnchorView;
+  private readonly anchorPos = new Float64Array(3);
+  private readonly anchorBlock = new Int32Array(2);
+  private readonly anchorChar = new Float64Array(3);
   private readonly out: FrameInput;
   private frameNo = 0;
 
@@ -149,9 +160,11 @@ export class FrameInputBuilder {
     this.waterRec = src.water ?? sharedWater;
     this.farShadingRec = src.farShading ?? sharedFarShading;
     this.softGlowRec = src.softGlow ?? sharedSoftGlow;
+    this.multiPassAlphaRec = src.multiPassAlphaEffect ?? sharedMultiPassAlpha;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
+    this.anchorSrc = src.anchor ?? distanceAnchor;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -185,6 +198,13 @@ export class FrameInputBuilder {
       env.fog = { color: this.fogColor, near: fog.near, far: fog.far };
     } else env.fog = null;
 
+    const an = this.anchorSrc;
+    if (an.placed && !an.suspended) {
+      this.anchorPos[0] = an.pos[0]; this.anchorPos[1] = an.pos[1]; this.anchorPos[2] = an.pos[2];
+      this.anchorBlock[0] = an.block[0]; this.anchorBlock[1] = an.block[1];
+      this.anchorChar[0] = an.char[0]; this.anchorChar[1] = an.char[1]; this.anchorChar[2] = an.char[2];
+      this.out.anchorPos = this.anchorPos; this.out.anchorBlock = this.anchorBlock; this.out.anchorChar = this.anchorChar;
+    } else { this.out.anchorPos = undefined; this.out.anchorBlock = undefined; this.out.anchorChar = undefined; }
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.objectDistance2dSq = this.src.objectDistance2dSq ? this.src.objectDistance2dSq() : undefined;
@@ -227,7 +247,8 @@ export class FrameInputBuilder {
     this.out.softGlow = this.softGlowRec.fadeM;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
-    this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
+    // The retail Options row (Render.MultiPassAlpha) OR the `multiPassAlpha` effect: either draws the clip list blended (acgl2 draw/Pipelines.ts makeMultiPassAlphaPipelines). `||` short-circuits: no call when the effect is on.
+    this.out.multiPassAlpha = this.multiPassAlphaRec.on || (src.multiPassAlpha ? src.multiPassAlpha() : false);
     if (src.timeSec) this.out.timeSec = src.timeSec();
     this.out.grass = src.grass ? src.grass(this.out.timeSec ?? 0) : null;
     this.out.sky = sky && src.sky ? src.sky() : undefined;
