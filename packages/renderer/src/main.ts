@@ -23391,7 +23391,7 @@ async function main() {
 
       framePhases.mark(PHASE.fx);
       stepDistanceAnchor(distanceAnchor, { gameStarted, mapView: sceneManager.isFogSystemDisabled, x: playerWorldX, feetY: playerFeetY, z: playerWorldZ }); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
-      // Terrain streaming (based on the character, not the camera) — always stream terrain
+      // Terrain streaming (based on the character, not the camera): always stream terrain
       // even when in surface buildings so outdoor terrain is visible through doors/windows.
       // Owner distance rule (P2): the grid and the object ring are centred on the distance
       // anchor's block, which follows the character only once it is 48 m inside the next
