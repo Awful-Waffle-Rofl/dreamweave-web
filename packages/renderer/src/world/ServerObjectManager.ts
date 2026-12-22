@@ -986,6 +986,10 @@ export class ServerObjectManager {
   /** Register an externally-created AnimatedEntity (e.g. the player character). */
   registerAnimatedEntity(guid: number, animated: AnimatedEntity, isLocalPlayer = false): void {
     this.animatedObjects.set(guid, animated);
+    // BUG.relog-drops-server-actions: a new sequence is a new object, and its CMotionInterp starts at server_action_stamp 0.
+    // Our own guid is never in `objects`, so clear() leaves its stamp, and ACE counts from the start again at every login:
+    // after a relog in this page the kept stamp dropped every recall and windup until the new count passed it.
+    this.serverActionStamps.delete(guid);
     // The own character poses every frame; anyone else's entity is handed to the 30 Hz path (AnimatedEntity.update).
     animated.everyFrame = isLocalPlayer || this.isOwnCharacterOrBelongsToIt({ guid, wielderId: this.objects.get(guid)?.wielderId ?? 0 });
     if (isLocalPlayer) {
