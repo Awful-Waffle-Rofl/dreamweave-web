@@ -6,6 +6,7 @@
  * bridge drops a socket without one). A failed or lost link is tried again while still at character select. Nothing is
  * tried in the world: Rynth must see the login.
  */
+import { ChatMessageType, chatColorFor } from '@ac/shared';
 import { RYNTH_COPY } from './copy.js';
 import type { RynthRuntime } from './runtime.js';
 import type { CloseReason, LinkState } from './session.js';
@@ -71,8 +72,10 @@ export interface RynthConnector {
   status(): RynthStatus;
   /** Returns the unsubscribe. */
   onChange(fn: () => void): () => void;
-  /** Where the chat line goes, once there is a chat. A line due before then is said now. */
+  /** Where the chat line goes. */
   bindChat(say: (line: string) => void): void;
+  /** The chat log of this world entry has been built: a line due for it can be said. */
+  chatLogBuilt(): void;
 }
 
 export interface RynthConnectorDeps {
@@ -99,6 +102,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let lineAfterHandshake = false;
   let say: ((line: string) => void) | null = null;
   let unsaid: string | null = null;
+  /** The chat log of this entry exists. The one before it is still attached at PlayerCreate, and is thrown away. */
+  let logBuilt = false;
   const listeners = new Set<() => void>();
 
   const problemText = (p: Problem): string => {
@@ -178,8 +183,15 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     told = true;
     const line = problem === 'unexpected' ? RYNTH_COPY.notConnectedUnexpected
       : problem === 'late' ? RYNTH_COPY.late : RYNTH_COPY.notConnected;
-    if (say) say(line);
-    else unsaid = line;
+    unsaid = line;
+    flush();
+  };
+
+  const flush = (): void => {
+    const line = unsaid;
+    if (line === null || !say || !logBuilt) return;
+    unsaid = null;
+    say(line);
   };
 
   const closed = (why: CloseReason): void => {
@@ -214,6 +226,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     characterList() {
       inWorld = false;
       told = false;
+      logBuilt = false;
       lineAfterHandshake = false;
       unsaid = null;
       if (d.runtime.state === 'idle' && !attempting && !cancelRetry) {
@@ -272,9 +285,20 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     bindChat(next) {
       say = next;
-      const line = unsaid;
-      unsaid = null;
-      if (line !== null) next(line);
+      flush();
+    },
+    chatLogBuilt() {
+      logBuilt = true;
+      flush();
     },
   };
+}
+
+/** The connector's chat line on the client's own log (main.ts). */
+export function bindRynthChat(connector: RynthConnector, ui: {
+  onChatLogBuilt: (() => void) | null;
+  addSystemMessage(text: string, color: string, type: number): void;
+}): void {
+  connector.bindChat((line) => ui.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System));
+  ui.onChatLogBuilt = () => connector.chatLogBuilt();
 }

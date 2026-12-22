@@ -99,6 +99,8 @@ function rig(o: { on?: boolean; storage?: Storage } = {}) {
   connector.bindChat((line) => chat.push(line));
   return {
     ...g, storage, clock, attempts, chat, connector, events,
+    /** PlayerCreate, then the client builds its chat log. */
+    enter() { g.enter(); connector.chatLogBuilt(); },
     last: () => attempts[attempts.length - 1],
     async open() { this.last().open(); await flush(); },
     async fail(name?: string) { this.last().fail(name); await flush(); },
@@ -416,7 +418,9 @@ describe('in the world', () => {
     g.enter();
     const chat: string[] = [];
     connector.bindChat((l) => chat.push(l));
-    connector.bindChat((l) => chat.push(l));
+    expect(chat).toEqual([]); // the log there now is the one about to be thrown away
+    connector.chatLogBuilt();
+    connector.chatLogBuilt();
     expect(chat).toEqual([RYNTH_COPY.notConnected]);
   });
 

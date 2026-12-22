@@ -16,6 +16,7 @@ function fake(enabled = false) {
     status: () => status,
     onChange(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     bindChat: () => {},
+    chatLogBuilt: () => {},
     change(next: RynthStatus) { status = next; for (const fn of [...listeners]) fn(); },
   } as RynthConnector & { change(next: RynthStatus): void };
   return { connector, listeners, sets, change: (s: RynthStatus) => (connector as unknown as { change(n: RynthStatus): void }).change(s) };
@@ -40,6 +41,15 @@ describe('the Connect Rynth row', () => {
     expect(row.box.checked).toBe(true);
     expect(row.status.textContent).toBe('Off.');
     expect(row.status.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('gives the status and the hint a colour of their own: the panel is near black', () => {
+    const row = build(fake(true));
+    const hint = [...row.host.querySelectorAll('div')].find((d) => d.textContent === RYNTH_COPY.rowHint) as HTMLElement;
+    for (const el of [row.status, hint]) {
+      expect(el.style.color).toBe('#e5e5e5');
+      expect(el.style.opacity).toBe('');
+    }
   });
 
   it('a click turns the setting on and off', () => {

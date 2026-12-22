@@ -31,12 +31,13 @@ export function addRynthLinkRow(container: HTMLElement, connector: RynthConnecto
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
   status.textContent = connector.status().text;
-  Object.assign(status.style, { fontSize: '12px', paddingTop: '2px' });
+  // The Options caption colour: without one the text is black on the panel.
+  Object.assign(status.style, { fontSize: '12px', paddingTop: '2px', color: '#e5e5e5' });
   wrap.appendChild(status);
 
   const hint = doc.createElement('div');
   hint.textContent = RYNTH_COPY.rowHint;
-  Object.assign(hint.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px' });
+  Object.assign(hint.style, { fontSize: '11px', paddingTop: '2px', color: '#e5e5e5' });
   wrap.appendChild(hint);
 
   container.appendChild(wrap);

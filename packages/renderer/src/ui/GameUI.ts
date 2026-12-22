@@ -6846,6 +6846,9 @@ export class GameUI {
    */
   private uiStatePersistHeld = false;
 
+  /** DreamWeave RynthLink: told each time a HUD build has put its chat log in place. */
+  onChatLogBuilt: (() => void) | null = null;
+
   /**
    * DreamWeave HUD build split: a stepped build threw. Pick up the main chat
    * log if its step ran (the first step cleared the reference) and flush the
@@ -6853,10 +6856,11 @@ export class GameUI {
    */
   recoverChatLog(): void {
     this.chatMessages ??= document.getElementById('chat-messages') as HTMLDivElement | null;
-    if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
+    if (!this.chatMessages) return;
     const pending = this.pendingSystemMessages;
     this.pendingSystemMessages = [];
     for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
+    this.onChatLogBuilt?.();
   }
 
   /**
@@ -13563,6 +13567,7 @@ export class GameUI {
       this.pendingSystemMessages = [];
       for (const { text, color, type, targetWindowId, speech, preset, sender } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null, sender ?? null);
     }
+    this.onChatLogBuilt?.(); // DreamWeave RynthLink
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
     if (chatInput) {
