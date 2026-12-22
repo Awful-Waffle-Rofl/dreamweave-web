@@ -91,7 +91,7 @@ export function isOwnKill(description: string, character: string): boolean {
 /** ACE's ItemType flags against the types `@delete <type>` may name for such an item. */
 const DELETE_TYPES: ReadonlyArray<[number, string[]]> = [
   [0x1, ['MeleeWeapon']], [0x2, ['Clothing', 'Generic']], [0x4, ['Clothing', 'Generic']], [0x8, ['Generic', 'Clothing']], [0x20, ['Food', 'Stackable']],
-  [0x40, ['Coin', 'Stackable']], [0x100, ['MissileLauncher', 'Missile', 'Ammunition']], [0x200, ['Container']], [0x800, ['Gem', 'Generic', 'Stackable']],
+  [0x40, ['Coin', 'Stackable']], [0x80, ['PetDevice', 'CraftTool', 'Healer', 'Stackable', 'Generic']], [0x100, ['MissileLauncher', 'Missile', 'Ammunition']], [0x200, ['Container']], [0x800, ['Gem', 'Generic', 'Stackable']],
   [0x1000, ['SpellComponent', 'Stackable', 'Generic']], [0x2000, ['Book', 'Scroll', 'Generic']], [0x4000, ['Key', 'Lockpick']], [0x8000, ['Caster']],
   [0x80000, ['ManaStone']],
 ];
@@ -102,7 +102,7 @@ const DELETE_TYPES: ReadonlyArray<[number, string[]]> = [
  */
 export function deleteTypes(itemType: number): string[] {
   const found = DELETE_TYPES.filter(([flag]) => (itemType & flag) !== 0).flatMap(([, types]) => types);
-  return [...new Set(found.length ? found : ['Generic', 'Stackable', 'CraftTool', 'Healer', 'Lockpick'])];
+  return [...new Set(found.length ? found : ['Generic', 'Stackable', 'PetDevice', 'CraftTool', 'Healer', 'Lockpick'])];
 }
 
 /**

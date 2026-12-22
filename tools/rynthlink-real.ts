@@ -301,6 +301,22 @@ async function deleteThing(page: Page, self: number, guid: number, types: readon
   return false;
 }
 
+const selfGuid = (page: Page): Promise<number> =>
+  ev(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
+
+/** Deletes what an earlier run left, before anything starts. What stays is tried again by cleanup. */
+async function removeLeftovers(page: Page): Promise<void> {
+  if (!leftovers.length) return;
+  const items = await ev<Array<{ guid: number; type: number }>>(page, 'window.__ac.playerState.inventory.getAll().map((i) => ({ guid: i.id >>> 0, type: Number(i.itemType) || 0 }))');
+  const self = await selfGuid(page);
+  let deleted = 0;
+  for (const item of items.filter((i) => leftovers.includes(i.guid))) {
+    const gone = async () => !(await carried(page)).some((c) => c.guid === item.guid);
+    if (await deleteThing(page, self, item.guid, deleteTypes(item.type), gone)) deleted++;
+  }
+  log(`leftovers: ${deleted} of ${leftovers.length} deleted`);
+}
+
 /**
  * The run's creatures first, then what was switched off, then its own corpses and the things it made or looted. With a
  * `deadline` (a signal: only the sender's grace is left) it stops there and reports what it did not get to.
@@ -323,13 +339,15 @@ async function cleanUp(page: Page, deadline = Infinity): Promise<{ deleted: numb
     if (await deleteCreature(page, guid)) deleted++; else left.push(`creature ${guid}`);
   }
   if (compsSwitchedOff && !(await answered(page, '@requirecomps on', LINE.compsOn))) left.push('spell components may still not be required');
-  const self = await ev<number>(page, `(window.acDebug.getObjects().find((o) => (o.guid >>> 28) === 5 && o.name === window.__ac.playerState.name)?.guid ?? 0) >>> 0`);
+  const self = await selfGuid(page);
   const present = async (guid: number): Promise<boolean> => (await objects(page)).some((o) => o.guid === guid);
   if (snapshot) {
     await noteCorpses(page);
     for (const guid of await corpses(page)) {
       if (outOfTime()) continue;
       if (!(await ownCorpse(page, guid))) continue; // Somebody else's kill, or one that cannot be told: it stays.
+      // Decayed since it was listed: appraising nothing would leave the delete target on the object appraised before.
+      if (!(await present(guid))) continue;
       if (await deleteThing(page, self, guid, ['Corpse'], async () => !(await present(guid)))) deleted++; else left.push(`corpse ${guid}`);
     }
     await ev(page, `(() => { const mine = new Set(${JSON.stringify([...made.keys()].filter((g) => !snapshot!.pack.has(g)))}); const seen = new Set();
@@ -691,6 +709,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       const now = new Set(await alive(page));
       kills += [...living].filter((g) => !now.has(g)).length;
       if (now.size < 2) await spawn(page, 3);
+      await noteCorpses(page);
       await noManaStones(page);
       living = new Set(await alive(page));
       waiting.push(await waitingBytes(page));
@@ -719,7 +738,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     let gem = 0;
     await until(page, async () => !!(gem = (await carried(page)).find((i) => !held.has(i.guid))?.guid ?? 0), 8000);
     if (!gem) { record('R11', name, 'FAIL', { reason: 'no Thread gem came: `@dd give` needs an Admin account (submit with --account for one)' }); return; }
-    made.set(gem, 'Gem');
+    made.set(gem, ''); // Its type comes from its item type, as for loot.
     const { before } = await startFight();
     const attackingOutside = before.attacks > 0;
     let entered = false;
@@ -831,6 +850,7 @@ async function main(): Promise<number> {
     if (!(await inWorld(page))) throw new Error('not in the world: what the character has cannot be read');
     const had = [...(await carried(page)).map((i) => i.guid), ...(await ev<number[]>(page, 'window.__ac.playerState.equipment.getAll().map((i) => i.id >>> 0)'))];
     for (const guid of leftovers) if (had.includes(guid)) made.set(guid, '');
+    await removeLeftovers(page);
     snapshot = { pack: new Set(had.filter((g) => !leftovers.includes(g))), corpses: new Set((await objects(page)).filter((o) => o.name === CORPSE).map((o) => o.guid)) };
     for (const gear of GEAR) {
       await chat(page, `@ci ${gear.wcid}`);
