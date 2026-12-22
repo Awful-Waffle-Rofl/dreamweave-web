@@ -135,6 +135,7 @@ const REGION_PTS = new Float64Array(3 * (REGION_GRID * REGION_GRID + 1));
  * point where the ray leaves the ball (or reaches `farDepth`). 13 x 13 rays across the view stand for the surface; the smallest axis-centred sphere holding those points is found by ternary search (the
  * largest distance to a point is convex in the centre's depth), and the radius is rounded up with a slack for the gaps between rays. Everything is in the camera's own frame (the character as seen from
  * the camera: `view` is orthonormal, its mirror only flips the lateral axis), so the answer depends on the lens and on the character's place in the view, never on where in the world the camera is or which way it turns about the vertical.
+ * The radius therefore depends on the boom (the character's distance in front of the camera), in `SH_REGION_STEP_M` (0.5 m) steps: a longer boom lengthens the region, a longer region needs a larger sphere.
  */
 export function charRegionSphere(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, char: ArrayLike<number>, io: RegionQuery): boolean {
   const rangeM = io.rangeM, farDepth = io.farDepth;
