@@ -241,9 +241,9 @@ describe('sky particle fog: GameSky::Draw @ 00506ff0 sets SetFFFogEnable(LScape:
   });
   it('the particle program\'s fog rule: mode 1 is no fog, mode 2 scales the range by 4 (the factor is the world\'s at 4x the distance) (the sky objects\' rule), mode 0 is the world\'s', () => {
     const vs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'particle')!.vertex;
-    expect(vs).toContain('if (u_partFog.x < 0.5) v_fog = vertexFog(length(rel), gl_Position.w);');
-    expect(vs).toContain('else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);');
-    expect(vs).toContain('else v_fog = vertexFog(length(rel) * 4.0, gl_Position.w);');
+    expect(vs).toContain('if (u_partFog.x < 0.5) { v_fog = vertexFog(length(rel), gl_Position.w);');
+    expect(vs).toContain('else if (u_partFog.x < 1.5) { v_fog = vec2(0.0, gl_Position.w);');
+    expect(vs).toContain('else { v_fog = vertexFog(length(rel) * 4.0, gl_Position.w);');
   });
 });
 

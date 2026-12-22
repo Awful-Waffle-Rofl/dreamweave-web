@@ -8,6 +8,7 @@
  *      the Water block's bytes, and the level 1 / off GL streams unchanged;
  *   5. the host: the sun glint, the night weight and the moons, written from the sun record and the sky discs.
  */
+import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { PIPE_LAND, PIPE_MESH_CLIP, type FrameInput } from '../packages/acgl2/src/index.js';
@@ -43,11 +44,11 @@ describe('OFF = E11: the level 1 programs are byte for byte what E11 shipped', (
   // tree up to and including the E11 merge (its shaders dir is the E12 merge's first parent: the E12 merge changed that dir only by E12's own hunks), run through waterProgramSources / programSources({ partsPerRow: 256, surfacesPerRow: 512 }) in a scratch worktree, never the tip's own output
   it('the landWater fragment and vertex text hash to the E11 head values, and so does the plain land program (nothing a level 2 build adds reaches level 1)', () => {
     const w = waterProgramSources(PARAMS)[0];
-    expect(sha(preSharedLandFragment(w.fragment))).toBe('9c7d694a0417c347e0b945a7e9e4dc4e73d3862692b17d064aff873be183f12a');
-    expect(sha(w.vertex)).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
+    expect(sha(preSharedLandFragment(preDistanceFog(w.fragment)))).toBe('9c7d694a0417c347e0b945a7e9e4dc4e73d3862692b17d064aff873be183f12a');
+    expect(sha(preDistanceFog(w.vertex))).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
     const land = programSources(PARAMS).find((s) => s.name === 'land')!;
-    expect(sha(preSharedLandFragment(land.fragment))).toBe('5768dde711849af7eea9b40f3e12d3201bdb8c5c8c7317e273102cc02622efa1');
-    expect(sha(land.vertex)).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
+    expect(sha(preSharedLandFragment(preDistanceFog(land.fragment)))).toBe('5768dde711849af7eea9b40f3e12d3201bdb8c5c8c7317e273102cc02622efa1');
+    expect(sha(preDistanceFog(land.vertex))).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
   });
   it('waterProgramSources still makes exactly landWater, and programSources never lists a water program', () => {
     expect(waterProgramSources(PARAMS).map((s) => s.name)).toEqual(['landWater']);
@@ -88,14 +89,15 @@ describe('the level 2 program text', () => {
     const m = [...l2[0].fragment.matchAll(/o_color = vec4\(([^;]*retailColorWater2[^;]*), 1\.0\);/g)].pop() ?? null;
     expect(m, 'the variant writes o_color from one expression').not.toBeNull();
     let seen: GVal[] = [];
-    const probe = glslFunction(`float probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec3 v_rel, float wW, int v_side ) { return ${m![1]}; }`, {
+    const probe = glslFunction(`float probe( vec3 texel, vec3 v_light, vec3 glow, vec2 v_fog, vec4 v_fogRel, vec3 v_rel, float wW, int v_side ) { return ${m![1]}; }`, {
       names: { false: 0, true: 1 },
-      fns: { shadedLight: (c) => c, retailColorWater2: (...a) => { seen = a; return 7; } },
+      fns: {
+        fragFog: (v) => v, /* the fog stage hands the vertex factor on (the per-pixel factor is pinned by verify-acgl2-fog-anchor.ts) */ shadedLight: (c) => c, retailColorWater2: (...a) => { seen = a; return 7; } },
     });
-    expect(probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [1, 2, 3], 0.6, 8)).toBe(7);
+    expect(probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [0, 0, 0, 1], [1, 2, 3], 0.6, 8)).toBe(7);
     expect(seen[4]).toBe(0.6); // the water share
     expect(seen[5]).toBe(1); // v_side == 8: a full-resolution block draws foam
-    probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [1, 2, 3], 0.6, 4);
+    probe([0.1, 0.2, 0.3], [0.5, 0.5, 0.5], [0, 0, 0], [0, 1], [0, 0, 0, 1], [1, 2, 3], 0.6, 4);
     expect(seen[5]).toBe(0); // a reduced block does not (the old build drew none on its coarse materials)
   });
 });

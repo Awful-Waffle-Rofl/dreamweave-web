@@ -144,7 +144,7 @@ describe('FRAME_OFFSET: no two members share a float', () => {
   // the first test, so a new slot cannot be claimed without being placed on this map (PR 730 hdrCeiling and 733 sway both wanted a slot another PR had taken).
   const WIDTH: Record<string, number> = {
     viewProj: 16, sunDir: 3, landTexScale: 1, sunColor: 3, mipBias: 1, ambient: 3, objectAmbientScale: 1, fogColor: 3, fogEnabled: 1, fogNear: 1, fogFar: 1, outputSrgb: 1, time: 1,
-    detailBuilding: 1, detailEnvironment: 1, hemi: 1, hdrCeiling: 1, haze: 1, gradeWidth: 1, gradeHeight: 1, gradeA: 4, gradeB: 3,
+    detailBuilding: 1, detailEnvironment: 1, hemi: 1, hdrCeiling: 1, haze: 1, gradeWidth: 1, gradeHeight: 1, fogOrigin: 4, gradeA: 4, gradeB: 3,
   };
   it('every member has a declared width, and no float is claimed twice or past the block', () => {
     const owner = new Map<number, string>();

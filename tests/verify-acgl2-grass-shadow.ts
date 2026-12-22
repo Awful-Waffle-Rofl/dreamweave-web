@@ -6,6 +6,7 @@
  * GL on a frame that asks, a frame with no shadow, and a frame that does not ask. The shader's own pixels (a blade under a caster is darker, byte-identical with shadows off) are run on a real GL
  * context by tools/acgl2-gl-smoke.ts (scenario "grass shadow").
  */
+import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { TEX_UNIT_SHADOW } from '../packages/acgl2/src/index.js';
@@ -36,7 +37,8 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     // The three blade-family vertex stages read the drawn ground since the grass placement PR (shaders/grassGround.ts); the pin compares them with exactly those edits undone (tests/_harness/preGroundGrass.ts),
     // so any OTHER change to their text still fails. The shell program never got the ground read. All four vertex stages also carry the distance-rule edits (the character-centred lattice and the 9 x 9 cell window,
     // tests/_harness/preAnchorGrass.ts), undone first.
-    for (const p of got) expect([sha(p.name === 'grassShell' ? preAnchorGrass(p.vertex) : preGroundGrass(preAnchorGrass(p.vertex))), sha(p.fragment)], p.name).toEqual(GOLDEN_BEFORE[p.name]);
+    // The fog PR's edits (tests/_harness/preDistanceFog.ts) are undone first.
+    for (const p of got) { const vertex = preDistanceFog(p.vertex); expect([sha(p.name === 'grassShell' ? preAnchorGrass(vertex) : preGroundGrass(preAnchorGrass(vertex))), sha(preDistanceFog(p.fragment))], p.name).toEqual(GOLDEN_BEFORE[p.name]); }
   });
 
   it('control: preGroundGrass is exact - one other edit to a blade-family vertex stage fails the pin, and the shell is not accepted by it', () => {

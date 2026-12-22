@@ -341,6 +341,19 @@ function main(): unknown {
     const persCorrect = (l0 / w[0]! * rg[0]! + l1 / w[1]! * rg[1]! + l2 / w[2]! * rg[2]!) / (l0 / w[0]! + l1 / w[1]! + l2 / w[2]!) / 8;
     checkAt('fog: per-vertex factor interpolates linearly in SCREEN space', buf, X, Y, fogMix(R, [0, 0, 1], affine),
       `affine f=${affine.toFixed(3)} (a perspective-correct varying would give ${persCorrect.toFixed(3)})`);
+    // 5c. the distance rule: the same triangle with Frame.fogOrigin on (w = 1): the factor is measured PER PIXEL from the origin (the character minus the camera), from the pixel's own
+    //     perspective-correct position, not blended from the vertices. The origin is off the eye, so this cannot equal the per-vertex answer above.
+    const o = [0.5, -0.25, 0.75];
+    e.frame({ proj: persp, fog: { color: [0, 0, 1], near: 0, far: 8 }, fogOrigin: [o[0], o[1], o[2], 1] }, [0, 0, 0], [0, 0, 0]);
+    const buf2 = draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[10, 0]], fogMesh));
+    const pc = [l0 / w[0]!, l1 / w[1]!, l2 / w[2]!]; const pcSum = pc[0]! + pc[1]! + pc[2]!;
+    const pos = [0, 1, 2].map((k) => (pc[0]! * [sx[0]! * w[0]!, sy[0]! * w[0]!, w[0]!][k]! + pc[1]! * [sx[1]! * w[1]!, sy[1]! * w[1]!, w[1]!][k]! + pc[2]! * [sx[2]! * w[2]!, sy[2]! * w[2]!, w[2]!][k]!) / pcSum);
+    const perPixel = Math.min(1, Math.hypot(pos[0]! - o[0]!, pos[1]! - o[1]!, pos[2]! - o[2]!) / 8);
+    checkAt('fog (distance rule): Frame.fogOrigin w = 1 fogs per PIXEL from the origin', buf2, X, Y, fogMix(R, [0, 0, 1], perPixel),
+      `per pixel f=${perPixel.toFixed(3)}, the per-vertex answer for the same pixel is ${affine.toFixed(3)}`);
+    results.push({ name: 'fog (distance rule): the per-pixel and per-vertex answers differ at this pixel (the check can tell them apart)', samples: [], ok: Math.abs(perPixel - affine) > 0.02, note: `|${perPixel.toFixed(3)} - ${affine.toFixed(3)}| > 0.02` });
+    e.frame({ proj: persp, fog: { color: [0, 0, 1], near: 0, far: 8 }, fogOrigin: [o[0], o[1], o[2], 0] }, [0, 0, 0], [0, 0, 0]);
+    checkAt('fog (distance rule): w = 0 is retail\'s per-vertex fog again (Classic, Map View), whatever xyz holds', draw(rowsOf(PIPE_MESH_OPAQUE, bucket4, [[10, 0]], fogMesh)), X, Y, fogMix(R, [0, 0, 1], affine), `affine f=${affine.toFixed(3)}`);
   }
 
   // 6. output not sRGB: out = acSRGBToLinear(texel) once at the end (the renderer's linear target)

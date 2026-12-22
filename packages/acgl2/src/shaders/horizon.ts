@@ -8,7 +8,7 @@
  *    does not take them either.
  *  - Albedo: the vertex colour is a LINEAR mean texture colour, clamped to 0..1 per fragment (the old three ring's colour clamp: sliver triangles overshoot), then
  *    sRGB-encoded, which is what RetailLighting's fragment patch does with `diffuseColor` (`sRGBTransferOETF`), and multiplied by the light in gamma space.
- *  - Fog: retail's linear RANGE fog (the pre-acgl2 three material's RetailFog, deleted in C4-fg: `length(mvPosition.xyz)`), per fragment, from the Frame's
+ *  - Fog (per fragment already): the range is measured from the CHARACTER while the frame fogs per pixel (`Frame.fogOrigin.w` = 1), else from the eye; the haze colour still reads the view ray from the camera. Retail's linear RANGE fog (the pre-acgl2 three material's RetailFog, deleted in C4-fg: `length(mvPosition.xyz)`), per fragment, from the Frame's
  *    fog near and far, mixed in gamma space toward the HAZE colour (the pre-acgl2 `dreamweave/gfx/haze/shader.ts`, deleted; the host passes no cube, docs/acgl2-dropped-enhanced.md section 14): `mix(fog, probe cube along the view ray flattened to
  *    the horizon band, k * on)`, capped at 1.15 x the fog colour's luma, or flat magenta under the haze probe switch. The cube is the host's sky probe (a texture
  *    the host owns); with none, or `k * on` 0, the fog colour is the Frame's. A degenerate fog (far <= near) is a step at near, as three's.
@@ -70,7 +70,7 @@ void main() {
   vec3 albedo = acLinearToSRGB( clamp( v_color, 0.0, 1.0 ) );
   vec3 c = albedo * clamp( v_light, 0.0, 1.0 );
   if ( u_fogColor.w > 0.5 ) {
-    float d = length( v_rel );
+    float d = length( v_rel - u_fogOrigin.xyz * u_fogOrigin.w ); // the character's distance while the frame fogs per pixel (w = 1; see GLSL_FRAGMENT_FOG), else the eye's: x - 0.0 is x exactly
     float f = u_fogParams.y > u_fogParams.x ? clamp( ( d - u_fogParams.x ) / ( u_fogParams.y - u_fogParams.x ), 0.0, 1.0 ) : step( u_fogParams.x, d );
     c = mix( c, hazeFog( v_rel ), f );
   }
