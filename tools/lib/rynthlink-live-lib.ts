@@ -171,8 +171,9 @@ export function pickCreated(fresh: ReadonlyArray<{ guid: number; name: string }>
   return { guid: mine.length === 1 ? mine[0].guid : null, candidates: mine.length };
 }
 
-/** A message with account and password values taken out. */
-export const withoutSecrets = (text: string): string => text.replace(/\b(account|password)=[^&\s"'}]*/gi, '$1=...');
+/** A message with account and password values, and paths under a home folder, taken out. */
+export const withoutSecrets = (text: string): string => text.replace(/\b(account|password)=[^&\s"'}]*/gi, '$1=...')
+  .replace(/(?:\/home\/|\/Users\/|[A-Za-z]:\\Users\\)[^\s"':]+/g, '<path>');
 
 export interface SignalHost {
   on(event: string, listener: () => void): unknown;
@@ -182,14 +183,16 @@ export interface SignalHost {
 
 /**
  * Takes SIGINT and SIGTERM over from whoever listens now (the session library closes the page on a signal, which would
- * leave nothing to clean up with): the first one runs `finish` and exits 130, a second one exits at once.
+ * leave nothing to clean up with): the first one runs `finish` and then exits 130. Later ones are ignored: the queue and
+ * `timeout` signal the whole process group, so a second one arrives at once, and exiting on it would cut the cleanup
+ * short. What ends a cleanup that hangs is the SIGKILL that follows the sender's grace.
  */
 export function takeSignals(host: SignalHost, finish: () => Promise<unknown>): void {
   let taken = false;
   for (const signal of ['SIGINT', 'SIGTERM']) {
     host.removeAllListeners(signal);
     host.on(signal, () => {
-      if (taken) { host.exit(130); return; }
+      if (taken) return;
       taken = true;
       void finish().catch(() => {}).then(() => host.exit(130));
     });

@@ -695,7 +695,7 @@ async function main(): Promise<number> {
       const p1 = link.lastPose();
       // Only poses that arrive from here on say anything about drift.
       const walkOver = link.frames.length;
-      await sleep(page, 2500);
+      await sleep(page, 3500);
       const walked = groundDistance(p0, p1);
       const walkRest = stillAfterStop(link.poses(walkOver));
       const faces: Array<{ asked: number; got: number; off: number }> = [];
@@ -715,7 +715,7 @@ async function main(): Promise<number> {
       await sleep(page, 700);
       const a1 = link.lastPose();
       const autoOver = link.frames.length;
-      await sleep(page, 2500);
+      await sleep(page, 3500);
       const autoMoved = groundDistance(a0, a1);
       const autoRest = stillAfterStop(link.poses(autoOver));
       const autoOff = !(await view(page)).autoRun;
@@ -874,10 +874,15 @@ async function main(): Promise<number> {
       }
       const { accepted, manaSpent, enchantmentEvents } = cast;
       const asPlayers = link.ownActions(mark).filter((t) => t === A.castSelf).length;
+      // Control: the player's own cast of the same spell does come back as the player's, so none above means something.
+      const playerMark = link.frames.length;
+      await ev(page, `window.__ac.castSpell(${spell.id}, null)`);
+      await sleep(page, 5000);
+      const playersOwn = link.ownActions(playerMark).filter((t) => t === A.castSelf).length;
       const verdict = castVerdict({ knowsSpell: true, accepted, manaSpent, enchantmentEvents });
-      record('6c', 'a self buff cast by id', verdict === 'PASS' && asPlayers === 0 ? 'PASS' : 'FAIL', {
+      record('6c', 'a self buff cast by id', verdict === 'PASS' && asPlayers === 0 && playersOwn > 0 ? 'PASS' : 'FAIL', {
         spell: spell.name, spellId: spell.id, taughtForThisRun: taught, accepted, manaSpent, enchantmentEvents, reportedAsThePlayers: asPlayers,
-        componentsSwitchedOff: compsSwitchedOff, serverUseErrors: cast.serverUseErrors,
+        componentsSwitchedOff: compsSwitchedOff, serverUseErrors: cast.serverUseErrors, playersOwnCastReported: playersOwn,
       });
       await link.send((f) => f.sendAction(A.mode, payload(['u32', 1]), 152));
       await sleep(page, 3000);

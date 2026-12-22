@@ -1,6 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult, payload,
@@ -169,8 +172,32 @@ describe('the tool\'s guards', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(exits).toEqual([130]);
     host.emit('SIGINT');
-    expect([finished, exits.length]).toEqual([1, 2]);
+    host.emit('SIGTERM');
+    expect([finished, exits.length]).toEqual([1, 1]);
   });
+
+  it('finishes its cleanup when the whole process group is signalled twice', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rl-signal-'));
+    const marker = join(dir, 'cleaned');
+    const script = join(dir, 'tool.mjs');
+    const lib = pathToFileURL(resolve(__dirname, '../tools/lib/rynthlink-live-lib.ts')).href;
+    writeFileSync(script, `import { writeFileSync } from 'node:fs'; import { takeSignals } from ${JSON.stringify(lib)};
+takeSignals(process, () => new Promise((done) => setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, 'done'); done(); }, 800)));
+console.log('ready'); setInterval(() => {}, 1000);`);
+    const child = spawn(process.execPath, ['--import', 'tsx', script], { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+      await new Promise<void>((r) => child.stdout!.on('data', (d) => { if (String(d).includes('ready')) r(); }));
+      const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+      process.kill(-child.pid!, 'SIGTERM');
+      await new Promise((r) => setTimeout(r, 150));
+      process.kill(-child.pid!, 'SIGTERM');
+      expect(await exited).toBe(130);
+      expect(readFileSync(marker, 'utf8')).toBe('done');
+    } finally {
+      try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* gone */ }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   /** Runs the tool itself against `base`; it must stop at the refusal, before any browser. */
   const runAgainst = (base: string, extra: Record<string, string> = {}) => spawnSync(

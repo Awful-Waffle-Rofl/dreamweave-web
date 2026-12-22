@@ -29,6 +29,7 @@ export class RynthProcess {
   private child: ChildProcess | null = null;
   private exited: Promise<void> = Promise.resolve();
   private lastError = '';
+  private closed = false;
 
   constructor(private readonly script: string, private readonly port: number) {
     // However this process ends, the group goes with it.
@@ -39,6 +40,7 @@ export class RynthProcess {
 
   /** Starts the script for `origin` and waits for READY. */
   async start(origin: string, readyMs = 70_000): Promise<{ ok: boolean; reason: string; seconds: number }> {
+    if (this.closed) return { ok: false, reason: 'closed: nothing is started after the last stop', seconds: 0 };
     if (this.running) return { ok: false, reason: 'already running', seconds: 0 };
     if (!(await portFree(this.port))) return { ok: false, reason: `port ${this.port} is already in use`, seconds: 0 };
     const from = Date.now();
@@ -70,6 +72,12 @@ export class RynthProcess {
     const pid = this.child?.pid;
     if (!pid) return;
     try { process.kill(-pid, signal); } catch { /* the group is gone */ }
+  }
+
+  /** The last stop: no later start runs, not even one already on its way. */
+  async close(graceMs?: number): Promise<boolean> {
+    this.closed = true;
+    return this.stop(graceMs);
   }
 
   /** SIGTERM, then SIGKILL after `graceMs`: whether the port is free afterwards. */

@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
-  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, fightVerdict, fileNameOf, hasManaStone, killedVerdict, linkVerdict, longestStill, lootVerdict,
-  mapCoords, metres, monsterRules, navFile, optionAnswer, parseCommands, quiet,
+  DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, packCleanup, parseCommands, quiet,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 
@@ -27,15 +27,15 @@ describe('real Rynth verdicts', () => {
   });
 
   it('wants answers from a quiet chat that stayed off the server', () => {
-    eachBreaks(commandsVerdict, { quietLines: 0, answers: [{ newLines: 3, sentToServer: false }], probeSentToServer: true }, [
-      { quietLines: 1 }, { answers: [] }, { answers: [{ newLines: 0, sentToServer: false }] }, { answers: [{ newLines: 3, sentToServer: true }] }, { probeSentToServer: false },
+    eachBreaks(commandsVerdict, { quietLines: 0, answers: [{ rynthLines: 3, sentToServer: false }], probeSentToServer: true }, [
+      { quietLines: 1 }, { answers: [] }, { answers: [{ rynthLines: 0, sentToServer: false }] }, { answers: [{ rynthLines: 3, sentToServer: true }] }, { probeSentToServer: false },
     ]);
   });
 
   it('counts buffs, kills and loot only with their proof', () => {
     eachBreaks(buffVerdict, { newInQuiet: 0, newEnchantments: 3, manaSpent: 5 }, [{ newInQuiet: 1 }, { newEnchantments: 2 }, { manaSpent: 0 }]);
-    eachBreaks(fightVerdict, { spawned: 5, seenByTheCheck: 5, otherHostiles: 0, quietBefore: true, dead: 3, corpses: 3, attacks: 4, seconds: 90 }, [
-      { spawned: 4 }, { seenByTheCheck: 0 }, { otherHostiles: 1 }, { quietBefore: false }, { dead: 2 }, { corpses: 2 }, { attacks: 0 }, { seconds: 121 },
+    eachBreaks(fightVerdict, { spawned: 5, seenByTheCheck: 5, otherHostiles: 0, quietBefore: true, dead: 3, ownCorpses: 3, attacks: 4, seconds: 90 }, [
+      { spawned: 4 }, { seenByTheCheck: 0 }, { otherHostiles: 1 }, { quietBefore: false }, { dead: 2 }, { ownCorpses: 2 }, { attacks: 0 }, { seconds: 121 },
     ]);
     eachBreaks(lootVerdict, { seenInCorpses: 4, takenFromCorpses: 1, corpseOpenAtEnd: false }, [{ seenInCorpses: 0 }, { takenFromCorpses: 0 }, { corpseOpenAtEnd: true }]);
   });
@@ -52,10 +52,14 @@ describe('real Rynth verdicts', () => {
   });
 
   it('wants something going on before a stop, a route or a kill, and quiet after', () => {
-    eachBreaks(stopVerdict, { before: busy, after: still }, [{ before: still }, { after: busy }, { after: { ...still, samples: 2 } }]);
+    // Movement alone is no fight, and nothing left to attack proves nothing about stopping.
+    eachBreaks(stopVerdict, { before: busy, after: still, aliveAfter: 2 }, [
+      { before: still }, { before: { samples: 10, attacks: 0, movedM: 9 } }, { after: busy }, { after: { ...still, samples: 2 } }, { aliveAfter: 0 },
+    ]);
     eachBreaks(routeVerdict, { startFromEndM: 22, reached: 4, points: 4, after: still }, [{ startFromEndM: 1 }, { startFromEndM: 9000 }, { reached: 3 }, { points: 0, reached: 0 }, { after: busy }]);
-    eachBreaks(killedVerdict, { attackingBefore: true, portFreed: true, lostLines: 1, after: still, autoFightStarted: true, linkedAgain: true }, [
-      { attackingBefore: false }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { autoFightStarted: false }, { linkedAgain: false },
+    eachBreaks(killedVerdict, { before: busy, portFreed: true, lostLines: 1, after: still, aliveAfter: 1, autoFightStarted: true, linkedAgain: true, lockdown: { asked: 20, confirmed: 20 } }, [
+      { before: still }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { aliveAfter: 0 }, { autoFightStarted: false }, { linkedAgain: false },
+      { lockdown: { asked: 20, confirmed: 19 } }, { lockdown: { asked: 0, confirmed: 0 } },
     ]);
     eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null }, [{ row: 'Off.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }]);
   });
@@ -66,7 +70,8 @@ describe('real Rynth verdicts', () => {
     expect(waitingSteady(steady.slice(0, 5))).toBe(false);
     expect(waitingSteady(Array.from({ length: 40 }, (_, i) => i * 500))).toBe(false);
     expect(waitingSteady([...steady, 70_000])).toBe(false);
-    eachBreaks(soakVerdict, { seconds: 300, pageErrors: 0, fps: { before: 60, after: 55 }, heapMb: { before: 400, after: 450 }, waiting: steady, longestStillS: 8, kills: 12 }, [
+    eachBreaks(soakVerdict, { seconds: 300, pageErrors: 0, fps: { before: 60, after: 55 }, heapMb: { before: 400, after: 450 }, waiting: steady, longestStillS: 8, kills: 12, attacks: 120, linkOpen: true, lostLines: 0 }, [
+      { attacks: 49 }, { linkOpen: false }, { lostLines: 1 },
       { seconds: 200 }, { pageErrors: 1 }, { fps: { before: 60, after: 30 } }, { fps: { before: 0, after: 0 } }, { heapMb: { before: 400, after: 900 } },
       { heapMb: { before: 0, after: 0 } }, { waiting: [] }, { longestStillS: 31 }, { kills: 0 },
     ]);
@@ -109,6 +114,34 @@ describe('real Rynth verdicts', () => {
     expect(nav.slice(0, 3)).toEqual(['uTank2 NAV 1.2', '4', '2']);
     expect(nav.slice(3, 8)).toEqual(['0', mapCoords(0xaab10027, 106, 144).ew.toFixed(5), mapCoords(0xaab10027, 106, 144).ns.toFixed(5), '0.50000', '0']);
     expect(nav).toHaveLength(14);
+  });
+
+  it('touches nothing in the pack without a snapshot, and only what the run made or looted with one', () => {
+    const made = new Set([5, 6]);
+    // The early failure: the run broke before the snapshot, and the character's own things are all "new".
+    expect(packCleanup(null, made, [1, 2, 5])).toEqual({ items: [], unaccounted: [] });
+    expect(packCleanup(new Set([1, 2]), made, [1, 2, 5, 6, 9])).toEqual({ items: [5, 6], unaccounted: [9] });
+    expect(packCleanup(new Set([5]), made, [5, 6])).toEqual({ items: [6], unaccounted: [] });
+  });
+
+  it('names a type for every delete, and never one a creature, a player or a corpse has', () => {
+    expect(deleteTypes(0x1)).toEqual(['MeleeWeapon']);
+    expect(deleteTypes(0x40)).toEqual(['Coin', 'Stackable']);
+    for (const itemType of [0, 0x1, 0x2, 0x8, 0x80, 0x100, 0x800, 0x2000, 0x40000000]) {
+      const types = deleteTypes(itemType);
+      expect(types.length).toBeGreaterThan(0);
+      for (const t of types) expect(['', 'Creature', 'Corpse', 'Player', 'Vendor', 'Cow']).not.toContain(t);
+    }
+  });
+
+  it('counts a kill only when the corpse names this character', () => {
+    expect(isOwnKill('Killed by Sim Bee.', 'Sim Bee')).toBe(true);
+    expect(isOwnKill('Killed by +Sim Bee.', '+Sim Bee')).toBe(true);
+    expect(isOwnKill('Killed by +Sim Bee.', 'Sim Bee')).toBe(true);
+    expect(isOwnKill('Killed by Sim Beetle.', 'Sim Bee')).toBe(false);
+    expect(isOwnKill('Killed by Other.', 'Sim Bee')).toBe(false);
+    expect(isOwnKill('', 'Sim Bee')).toBe(false);
+    expect(isOwnKill('Killed by .', '')).toBe(false);
   });
 
   it('sees a mana stone', () => {
@@ -154,6 +187,21 @@ describe('the Rynth script', () => {
     await orphaning.start('http://localhost:3231');
     expect(await orphaning.crash(1000)).toEqual({ alone: false, free: true });
   }, 40_000);
+
+  it('starts nothing after the last stop', async () => {
+    const port = await freePort();
+    const rynth = new RynthProcess(script('late.sh', `exec ${listener(port)}`), port);
+    await rynth.close();
+    expect((await rynth.start('http://localhost:3231')).ok).toBe(false);
+    expect([rynth.running, await portFree(port)]).toEqual([false, true]);
+  }, 30_000);
+
+  it('keeps home paths out of the reason', async () => {
+    // Built from pieces: the push scan refuses anything that looks like a real home path.
+    const fake = ['', 'home', 'nobody', 'x', 'y'].join('/');
+    const rynth = new RynthProcess(script('home.sh', `echo "cannot read ${fake}" >&2; exit 1`), await freePort());
+    expect((await rynth.start('http://localhost:3231')).reason).toBe('exit 1: cannot read <path>');
+  }, 30_000);
 
   it('does not start beside something already on the port', async () => {
     const port = await freePort();

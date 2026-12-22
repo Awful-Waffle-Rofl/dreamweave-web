@@ -238,7 +238,9 @@ sim submit --class batch --machine main --no-page --mem 6 --budget 40m --source 
 ```
 
 Run the tool with `node --import tsx`, not `npx tsx`, so that a cancelled job's signal reaches it and it cleans up.
-The Thread step needs an Admin account (`--account`). `--only R3,R4` runs those steps (R1 always runs).
+The Thread step needs an Admin account: submit with `--account <name>` for one, or R11 fails (leave it out with
+`--only`). `--only R3,R4` runs those steps (R1 and the lock-down always run). Past `--max-minutes` (default 30) no
+further step starts, so keep the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)
 

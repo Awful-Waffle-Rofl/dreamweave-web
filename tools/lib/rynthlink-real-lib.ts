@@ -76,10 +76,43 @@ export function optionAnswer(line: string): string | null {
 /** `<Char>` in RynthAi's per-character file names. */
 export const fileNameOf = (character: string): string => character.replace(/[^\p{L}\p{Nd}'-]/gu, '_');
 
-/** The monster rules: nothing is attacked but `monster`, and that with a melee weapon. */
-export function monsterRules(monster: string): string {
+/** The monster rules: nothing is attacked but `monsters`, and those with a melee weapon. */
+export function monsterRules(...monsters: string[]): string {
   const rule = (Name: string, Priority: number) => ({ Name, Priority, DamageType: 'Auto', PreferredDamage: 'Melee', UseBolt: true, RulesSchema: 3 });
-  return `${JSON.stringify([rule('Default', 0), rule(monster, 1)], null, 2)}\n`;
+  return `${JSON.stringify([rule('Default', 0), ...monsters.map((m) => rule(m, 1))], null, 2)}\n`;
+}
+
+/** Whether a corpse's description names `character` as the killer (ACE: "Killed by <name>.", an admin's name with a +). */
+export function isOwnKill(description: string, character: string): boolean {
+  const name = character.replace(/^\+/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return name.length > 0 && new RegExp(`Killed by \\+?${name}\\.`).test(description);
+}
+
+/** ACE's ItemType flags against the types `@delete <type>` may name for such an item. */
+const DELETE_TYPES: ReadonlyArray<[number, string[]]> = [
+  [0x1, ['MeleeWeapon']], [0x2, ['Clothing', 'Generic']], [0x4, ['Clothing', 'Generic']], [0x8, ['Generic', 'Clothing']], [0x20, ['Food', 'Stackable']],
+  [0x40, ['Coin', 'Stackable']], [0x100, ['MissileLauncher', 'Missile', 'Ammunition']], [0x200, ['Container']], [0x800, ['Gem', 'Generic', 'Stackable']],
+  [0x1000, ['SpellComponent', 'Stackable', 'Generic']], [0x2000, ['Book', 'Scroll', 'Generic']], [0x4000, ['Key', 'Lockpick']], [0x8000, ['Caster']],
+  [0x80000, ['ManaStone']],
+];
+
+/**
+ * The types to try for an item the run did not create itself. `@delete` without a type would take a leftover target
+ * instead of the item, so there is no untyped try: none of these names a creature, a player or a corpse.
+ */
+export function deleteTypes(itemType: number): string[] {
+  const found = DELETE_TYPES.filter(([flag]) => (itemType & flag) !== 0).flatMap(([, types]) => types);
+  return [...new Set(found.length ? found : ['Generic', 'Stackable', 'CraftTool', 'Healer', 'Lockpick'])];
+}
+
+/**
+ * What cleanup may touch in the pack: `items` it made or saw inside its own corpses and did not have at the start, and
+ * `unaccounted` new ones, which it leaves and reports. With no snapshot of the start it may touch nothing.
+ */
+export function packCleanup(before: ReadonlySet<number> | null, made: ReadonlySet<number>, now: readonly number[]): { items: number[]; unaccounted: number[] } {
+  if (!before) return { items: [], unaccounted: [] };
+  const fresh = now.filter((g) => !before.has(g));
+  return { items: fresh.filter((g) => made.has(g)), unaccounted: fresh.filter((g) => !made.has(g)) };
 }
 
 /** Map coordinates of a position in a cell's landblock frame, as RynthAi's routes hold them. */
@@ -136,9 +169,12 @@ export function linkVerdict(v: { before: { openSockets: number; row: string }; o
   return verdictOf(v.before.openSockets === 0 && v.before.row !== 'Connected.' && v.openAtSelect === 1 && v.row === 'Connected.' && v.connectedLines === 1);
 }
 
-/** R2. Each command got new chat lines a quiet window did not, and no command went to the server, which a plain line does. */
-export function commandsVerdict(v: { quietLines: number; answers: ReadonlyArray<{ newLines: number; sentToServer: boolean }>; probeSentToServer: boolean }): Verdict {
-  return verdictOf(v.quietLines === 0 && v.answers.length > 0 && v.answers.every((a) => a.newLines > 0 && !a.sentToServer) && v.probeSentToServer);
+/**
+ * R2. Each command got new lines of Rynth's own ("[Rynth...") that a quiet window did not, so the client's "unknown
+ * command" cannot count, and no command went to the server, which a plain line does.
+ */
+export function commandsVerdict(v: { quietLines: number; answers: ReadonlyArray<{ rynthLines: number; sentToServer: boolean }>; probeSentToServer: boolean }): Verdict {
+  return verdictOf(v.quietLines === 0 && v.answers.length > 0 && v.answers.every((a) => a.rynthLines > 0 && !a.sentToServer) && v.probeSentToServer);
 }
 
 /** R3. */
@@ -146,11 +182,12 @@ export function buffVerdict(v: { newInQuiet: number; newEnchantments: number; ma
   return verdictOf(v.newInQuiet === 0 && v.newEnchantments >= 3 && v.manaSpent > 0);
 }
 
-/** R4. Kills counted only with a corpse to show for each, after a quiet start with nothing else to fight. */
+/** R4. Kills counted only by corpses that name the character as the killer, after a quiet start with nothing else to fight. */
 export function fightVerdict(v: {
-  spawned: number; seenByTheCheck: number; otherHostiles: number; quietBefore: boolean; dead: number; corpses: number; attacks: number; seconds: number;
+  spawned: number; seenByTheCheck: number; otherHostiles: number; quietBefore: boolean; dead: number; ownCorpses: number; attacks: number; seconds: number;
 }): Verdict {
-  return verdictOf(v.spawned === 5 && v.seenByTheCheck >= 5 && v.otherHostiles === 0 && v.quietBefore && v.dead >= 3 && v.corpses >= 3 && v.attacks > 0 && v.seconds <= 120);
+  return verdictOf(v.spawned === 5 && v.seenByTheCheck >= 5 && v.otherHostiles === 0 && v.quietBefore && v.dead >= 3 && v.ownCorpses >= 3 && v.attacks > 0
+    && v.seconds <= 120);
 }
 
 /** R5. Something that was seen inside a corpse is in the pack now and was not before, and no corpse is left open. */
@@ -175,9 +212,12 @@ export function takenFromCorpses(
 
 type Activity = { samples: number; attacks: number; movedM: number };
 
-/** R6. It was doing something; from 5 s after the stop it does nothing for 10 s. */
-export function stopVerdict(v: { before: Activity; after: Activity }): Verdict {
-  return verdictOf((v.before.attacks > 0 || v.before.movedM > 1) && quiet(v.after));
+/**
+ * R6. Attacks in the window right before the stop; from 5 s after it, nothing for 10 s, with something still there
+ * to attack.
+ */
+export function stopVerdict(v: { before: Activity; after: Activity; aliveAfter: number }): Verdict {
+  return verdictOf(v.before.attacks > 0 && quiet(v.after) && v.aliveAfter > 0);
 }
 
 /** R7. Not at the end beforehand; every point reached, in order; then still. */
@@ -186,11 +226,16 @@ export function routeVerdict(v: { startFromEndM: number; reached: number; points
   return verdictOf(v.startFromEndM > 5 && v.startFromEndM < 40 && v.points > 0 && v.reached === v.points && quiet(v.after));
 }
 
-/** R8. */
+/**
+ * R8. Attacks right before the kill, then quiet with something still there to attack; and after the restart linked
+ * again with every lock-down option confirmed.
+ */
 export function killedVerdict(v: {
-  attackingBefore: boolean; portFreed: boolean; lostLines: number; after: Activity; autoFightStarted: boolean; linkedAgain: boolean;
+  before: Activity; portFreed: boolean; lostLines: number; after: Activity; aliveAfter: number; autoFightStarted: boolean; linkedAgain: boolean;
+  lockdown: { asked: number; confirmed: number };
 }): Verdict {
-  return verdictOf(v.attackingBefore && v.portFreed && v.lostLines === 1 && quiet(v.after) && v.autoFightStarted && v.linkedAgain);
+  return verdictOf(v.before.attacks > 0 && v.portFreed && v.lostLines === 1 && quiet(v.after) && v.aliveAfter > 0 && v.autoFightStarted && v.linkedAgain
+    && v.lockdown.asked > 0 && v.lockdown.confirmed === v.lockdown.asked);
 }
 
 /** R9. That Auto Fight can start at all is R8's half. */
@@ -206,13 +251,17 @@ export function waitingSteady(samples: readonly number[]): boolean {
   return Math.max(...samples) <= 65_536 && mean(samples.slice(-quarter)) <= mean(samples.slice(0, quarter)) + 4096;
 }
 
-/** R10. The limits on frame rate and memory are this tool's: a third of the frames or half as much memory again. */
+/**
+ * R10. The limits are this tool's: a third of the frames or half as much memory again, and a floor of ten swings a
+ * minute (a melee swing takes about two seconds) so that five idle minutes cannot pass.
+ */
 export function soakVerdict(v: {
   seconds: number; pageErrors: number; fps: { before: number; after: number }; heapMb: { before: number; after: number };
-  waiting: readonly number[]; longestStillS: number; kills: number;
+  waiting: readonly number[]; longestStillS: number; kills: number; attacks: number; linkOpen: boolean; lostLines: number;
 }): Verdict {
   return verdictOf(v.seconds >= 300 && v.pageErrors === 0 && v.fps.before > 0 && v.fps.after >= v.fps.before * 0.67
-    && v.heapMb.before > 0 && v.heapMb.after <= v.heapMb.before * 1.5 + 100 && waitingSteady(v.waiting) && v.longestStillS < 30 && v.kills > 0);
+    && v.heapMb.before > 0 && v.heapMb.after <= v.heapMb.before * 1.5 + 100 && waitingSteady(v.waiting) && v.longestStillS < 30 && v.kills > 0
+    && v.attacks >= (v.seconds / 60) * 10 && v.linkOpen && v.lostLines === 0);
 }
 
 /** R11. Fighting outside; inside, something to fight and nothing done; after leaving, nothing starts by itself. */
