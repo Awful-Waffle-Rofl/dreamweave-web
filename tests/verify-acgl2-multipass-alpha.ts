@@ -516,7 +516,7 @@ describe('the presets', () => {
 interface Card { colour: number; alpha: number; depth: number }
 function onePixel(log: readonly FakeCall[], gl: WebGL2RenderingContext, cards: ReadonlyMap<number, Card>, cut = 0): { colour: number; depth: number; blendedBy: number[] } {
   let colour = 0.5, depth = 1e9;
-  let pass = 0, depthFunc = gl.LESS, depthMask = true, colourOn = true, part = -1;
+  let pass = 0, depthFunc: number = gl.LESS, depthMask = true, colourOn = true, part = -1;
   const blendedBy: number[] = [];
   for (const c of log) {
     if (c.name === 'uniform1i' && (c.args[0] as { name?: string })?.name === 'u_pass') pass = c.args[1] as number;
