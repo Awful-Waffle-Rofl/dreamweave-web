@@ -100,7 +100,8 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
   // Every Rynth line as it is added to the chat, so that one that was shown and then removed can be told from one never added.
   window.__rlChat = [];
   new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) {
-    if (r.target.id === 'chat-messages' && (n.textContent || '').includes('Rynth')) window.__rlChat.push(n.textContent); } })
+    if (r.target.id === 'chat-messages' && (n.textContent || '').includes('Rynth')) window.__rlChat.push({ text: n.textContent, node: n, log: r.target,
+      at: Math.round(performance.now()), linesThen: r.target.children.length, inWorld: !!(window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState()?.x > 0) }); } })
     .observe(document, { childList: true, subtree: true }); })()`;
 
 function listen(page: Page): void {
@@ -452,16 +453,18 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await noManaStones(page);
     const before = { openSockets: await openSockets(page), row: await rowNow(page) };
     const connectedBefore = await chatCount(page, LINE.connected);
-    const added = (): Promise<number> => ev(page, `window.__rlChat.filter((t) => t.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).length`);
-    const addedBefore = await added();
+    const added = (): Promise<Array<Record<string, unknown>>> => ev(page, `window.__rlChat.filter((c) => c.text.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).map((c) => ({
+      atMs: c.at, linesInLogThen: c.linesThen, inWorldThen: c.inWorld, lineStillInItsLog: c.node.parentNode === c.log, logStillOnPage: c.log.isConnected,
+      logIsTheChat: c.log === document.getElementById('chat-messages'), linesInChatNow: document.getElementById('chat-messages')?.children.length ?? 0, nowMs: Math.round(performance.now()) }))`);
+    const addedBefore = (await added()).length;
     const up = await startAndLink();
     if (!up.ok) throw new Error(`Rynth did not start: ${up.reason}`);
     const connectedLines = (await chatCount(page, LINE.connected)) - connectedBefore;
-    const connectedAdded = (await added()) - addedBefore;
+    const connectedAdded = (await added()).slice(addedBefore);
     const row = await rowNow(page);
     const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
     record('R1', 'the page links itself to the real Rynth', verdict, {
-      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesEverAdded: connectedAdded,
+      before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
     });
     record('L', 'RynthAi is locked down before anything starts', verdictOf(up.asked > 0 && up.confirmed === up.asked), {
       optionsAsked: up.asked, optionsConfirmed: up.confirmed, worldFolder: worldName, manaTappingOff: up.manaTappingOff, packWeaponsListed: up.itemsListed,
