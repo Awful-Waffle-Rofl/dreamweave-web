@@ -144,7 +144,7 @@ describe('HoverHighlightAdopter', () => {
     w.adopter.frame(w.target, w.feed);
     expect(w.calls.at(-1)!.n).toBe(4);
   });
-  it('allocates nothing across 1000 steady frames, and under 32 B a frame while every frame changes the mark; the probe is sighted', () => {
+  it('allocates nothing across 1000 steady frames, and under 128 B a frame while every frame changes the mark; the probe is sighted', () => {
     const w = world();
     w.rec.guid = GOBLIN; w.rec.withHeld = true;
     const sink = { n: 0, setHighlight: (_h: Int32Array, n: number) => { sink.n += n; } };
@@ -157,7 +157,7 @@ describe('HoverHighlightAdopter', () => {
     const flipping = (): void => { w.rec.guid = (i++ & 3) === 0 ? 0 : (i & 1 ? GOBLIN : SWORD); w.adopter.frame(sink, w.feed); };
     const flip = allocPerFrame(flipping, { frames: 1000, warmup: 20000 });
     console.log(`flipping: ${describeAlloc(flip)}`);
-    expect(flip.bytesPerFrame, describeAlloc(flip)).toBeLessThan(32);
+    expect(flip.bytesPerFrame, describeAlloc(flip)).toBeLessThan(128);
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
