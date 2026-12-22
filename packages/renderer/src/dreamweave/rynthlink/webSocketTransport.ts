@@ -192,7 +192,7 @@ class WebSocketTransport implements LinkTransport {
   }
 }
 
-const named = (name: 'bad-url' | 'refused' | 'timeout', message: string): Error => {
+const named = (name: 'aborted' | 'bad-url' | 'refused' | 'timeout', message: string): Error => {
   const error = new Error(message);
   error.name = name;
   return error;
@@ -209,6 +209,8 @@ export function openWebSocketTransport(o: {
   timeoutMs?: number;
   schedule?: (fn: () => void, ms: number) => () => void;
   log?: (line: string) => void;
+  /** Gives up an attempt that is still opening; an open transport is the caller's to close. */
+  signal?: AbortSignal;
 }): Promise<LinkTransport> {
   const {
     url = RYNTH_BRIDGE_URL,
@@ -216,11 +218,16 @@ export function openWebSocketTransport(o: {
     timeoutMs = OPEN_TIMEOUT_MS,
     schedule = afterDelay,
     log = (line: string) => console.warn(line),
+    signal,
   } = o;
   return new Promise((resolve, reject) => {
     // canParse catches what the pattern lets by, such as a port out of range.
     if (!LOOPBACK.test(url) || !URL.canParse(url)) {
       reject(named('bad-url', 'rynthlink: only ws://127.0.0.1 is allowed'));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(named('aborted', 'rynthlink: the connection was given up'));
       return;
     }
     let socket: WebSocketLike;
@@ -233,10 +240,15 @@ export function openWebSocketTransport(o: {
     const transport = new WebSocketTransport(socket, log);
     let settled = false;
     let cancel: (() => void) | null = null;
-    const abandon = (error: Error): void => {
-      if (settled) return;
+    const giveUp = (): void => abandon(named('aborted', 'rynthlink: the connection was given up'));
+    const settle = (): void => {
       settled = true;
       cancel?.();
+      signal?.removeEventListener('abort', giveUp);
+    };
+    const abandon = (error: Error): void => {
+      if (settled) return;
+      settle();
       transport.close();
       reject(error);
     };
@@ -247,13 +259,13 @@ export function openWebSocketTransport(o: {
     socket.binaryType = 'arraybuffer';
     socket.onopen = () => {
       if (settled) return;
-      settled = true;
-      cancel?.();
+      settle();
       resolve(transport);
     };
     socket.onmessage = (e) => transport.receive(e.data);
     socket.onclose = () => lost('closed');
     socket.onerror = () => lost('socket error');
     cancel = schedule(() => abandon(named('timeout', 'rynthlink: the connection timed out')), timeoutMs);
+    signal?.addEventListener('abort', giveUp);
   });
 }

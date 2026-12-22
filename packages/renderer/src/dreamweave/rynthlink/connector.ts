@@ -17,6 +17,13 @@ export const RETRY_MS = 5000;
 export interface RynthLinkSetting {
   get(): boolean;
   set(on: boolean): void;
+  /** Runs `fn` when another tab changes the setting. */
+  watch(fn: () => void): void;
+}
+
+/** Where the `storage` event of another tab is heard. */
+export interface StorageEvents {
+  addEventListener(type: 'storage', listener: (e: { key: string | null }) => void): void;
 }
 
 function defaultStorage(): Storage | null {
@@ -24,11 +31,26 @@ function defaultStorage(): Storage | null {
 }
 
 /** Off unless the store says '1'. Read once, then kept in memory, as the text mode's store is. */
-export function createRynthSetting(storage?: Storage | null): RynthLinkSetting {
+export function createRynthSetting(
+  storage?: Storage | null,
+  events: StorageEvents | null = typeof window === 'undefined' ? null : window,
+): RynthLinkSetting {
   const store = storage === undefined ? defaultStorage() : storage;
-  let on = false;
-  try { on = store?.getItem(RYNTH_LINK_KEY) === '1'; } catch { /* unreadable: off */ }
+  const read = (): boolean => {
+    try { return store?.getItem(RYNTH_LINK_KEY) === '1'; } catch { return false; /* unreadable: off */ }
+  };
+  let on = read();
   return {
+    watch(fn) {
+      events?.addEventListener('storage', (e) => {
+        // A null key is the whole storage cleared.
+        if (e.key !== null && e.key !== RYNTH_LINK_KEY) return;
+        const next = read();
+        if (next === on) return;
+        on = next;
+        fn();
+      });
+    },
     get: () => on,
     set(next) {
       on = next;
@@ -53,7 +75,8 @@ export interface RynthConnector {
 export interface RynthConnectorDeps {
   runtime: Pick<RynthRuntime, 'state' | 'late' | 'accountKnown' | 'open' | 'close' | 'observe'>;
   setting: RynthLinkSetting;
-  openTransport(): Promise<LinkTransport>;
+  /** Aborting `signal` gives up an attempt that is still opening. */
+  openTransport(signal: AbortSignal): Promise<LinkTransport>;
   /** Runs `fn` after `ms` unless the returned function is called first. */
   schedule(fn: () => void, ms: number): () => void;
   log(line: string): void;
@@ -61,7 +84,8 @@ export interface RynthConnectorDeps {
 
 export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   let inWorld = false;
-  let attempting = false;
+  /** The attempt in flight; its result counts only while it is this one. */
+  let attempting: AbortController | null = null;
   let cancelRetry: (() => void) | null = null;
   /** Why there is no link, while it matters. */
   let problem: string | null = null;
@@ -97,8 +121,15 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     cancelRetry = null;
   };
 
+  /** Closes the socket of an attempt in flight, now. */
+  const giveUp = (): void => {
+    const mine = attempting;
+    attempting = null;
+    mine?.abort();
+  };
+
   const retryLater = (): void => {
-    if (inWorld || cancelRetry || !d.setting.get()) return;
+    if (cancelRetry) return;
     cancelRetry = d.schedule(() => {
       cancelRetry = null;
       attempt();
@@ -111,22 +142,22 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
 
   const attempt = (): void => {
     if (attempting || cancelRetry || !wanted()) return;
-    attempting = true;
-    const startedInWorld = inWorld;
+    const mine = new AbortController();
+    attempting = mine;
     publish();
-    d.openTransport().then(
+    d.openTransport(mine.signal).then(
       (transport) => {
-        attempting = false;
-        if (!wanted() || (inWorld && !startedInWorld)) transport.close();
+        if (attempting !== mine) { transport.close(); return; }
+        attempting = null;
+        if (!wanted()) transport.close();
         else d.runtime.open(transport, ''); // the bridge adds the token
         publish();
       },
       () => {
-        attempting = false;
-        if (d.setting.get() && (startedInWorld || !inWorld)) {
-          problem = RYNTH_COPY.notFound;
-          retryLater();
-        }
+        if (attempting !== mine) return;
+        attempting = null;
+        problem = RYNTH_COPY.notFound;
+        retryLater();
         publish();
       },
     );
@@ -136,15 +167,16 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     lineAfterHandshake = false;
     if (told) return;
     told = true;
-    if (say) say(RYNTH_COPY.notConnected);
-    else unsaid = RYNTH_COPY.notConnected;
+    const line = problem === RYNTH_COPY.unexpected ? RYNTH_COPY.notConnectedUnexpected : RYNTH_COPY.notConnected;
+    if (say) say(line);
+    else unsaid = line;
   };
 
   const closed = (why: CloseReason): void => {
     const lost = wasLinked;
     wasLinked = false;
-    // Our own close, an account change (its list follows, and opens the next one) or too late to try.
-    if (!d.setting.get() || why === 'local') return;
+    // Our own close, or one after the game connection ended: nothing to report or to try at the login screen.
+    if (!d.setting.get() || why === 'local' || !d.runtime.accountKnown) return;
     const unexpected = why === 'bad-ack' || why === 'protocol' || why === 'timeout';
     if (inWorld) {
       problem = lost ? RYNTH_COPY.lost : unexpected ? RYNTH_COPY.unexpected : RYNTH_COPY.notFound;
@@ -182,7 +214,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     worldEntered() {
       inWorld = true;
       stopRetry();
-      problem = null;
+      giveUp();
+      // `problem` stays: the row is only now on screen.
       if (d.setting.get() && d.runtime.state !== 'linked') {
         if (d.runtime.state === 'handshake') lineAfterHandshake = true;
         else notConnected();
@@ -192,6 +225,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     sessionEnded() {
       inWorld = false;
       stopRetry();
+      giveUp();
       problem = null;
       lineAfterHandshake = false;
       unsaid = null;
@@ -199,17 +233,26 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
   });
 
+  /** The setting is now `on`, changed here or in another tab. */
+  const apply = (on: boolean): void => {
+    stopRetry();
+    problem = null;
+    lineAfterHandshake = false;
+    unsaid = null;
+    if (on) attempt();
+    else {
+      giveUp();
+      d.runtime.close();
+    }
+    publish();
+  };
+  d.setting.watch(() => apply(d.setting.get()));
+
   return {
     get enabled() { return d.setting.get(); },
     setEnabled(on) {
       d.setting.set(on);
-      stopRetry();
-      problem = null;
-      lineAfterHandshake = false;
-      unsaid = null;
-      if (on) attempt();
-      else d.runtime.close();
-      publish();
+      apply(on);
     },
     status,
     onChange(fn) {

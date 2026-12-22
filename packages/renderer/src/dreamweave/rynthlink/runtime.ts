@@ -66,7 +66,7 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   /** An observer's fault is its own: the session goes on. */
   const tell = (call: (o: RynthObserver) => void): void => {
     for (const o of observers) {
-      try { call(o); } catch (err) { deps.log(`rynthlink: an observer threw: ${String(err)}`); }
+      try { call(o); } catch (err) { deps.log(`rynthlink: an observer threw ${err instanceof Error ? err.name : typeof err}`); }
     }
   };
 
@@ -214,7 +214,7 @@ export function rynthConnection(c: NetConnection, build?: boolean): NetConnectio
     connector = createRynthConnector({
       runtime: page,
       setting: createRynthSetting(),
-      openTransport: () => openWebSocketTransport({ log: (line) => console.warn(`[AC] ${line}`) }),
+      openTransport: (signal) => openWebSocketTransport({ signal, log: (line) => console.warn(`[AC] ${line}`) }),
       schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       log: (line) => console.log(`[AC] ${line}`),
     });

@@ -14,7 +14,7 @@ export const RYNTH_COPY = {
   autoPlayStopped: 'Auto Fight and Patrol stopped: Rynth is connected.',
   autoPlayBlocked: 'Auto Fight and Patrol are off while Rynth is connected.',
   rowLabel: 'Connect Rynth',
-  rowHint: 'Links this character to the Rynth program running on this PC. It connects at character select.',
+  rowHint: 'Links this character to the Rynth program running on this PC. It connects at character select. Your browser may ask to reach this device: choose Allow.',
   statusOff: 'Off.',
   statusConnecting: 'Connecting to Rynth. If your browser asks to reach this device, choose Allow.',
   statusWaiting: 'On. Rynth connects at the next character select.',
@@ -22,6 +22,7 @@ export const RYNTH_COPY = {
   notFound: 'Rynth was not found on this PC. Start Rynth and its browser bridge, or check that your browser may reach this device.',
   lost: 'Rynth disconnected. Log out to character select to connect again.',
   notConnected: 'Rynth is not connected. Start it, then log out to character select and back in.',
+  notConnectedUnexpected: 'Rynth is running but did not answer as expected. Check that it is up to date.',
 } as const;
 
 /** The line a closed link says. */

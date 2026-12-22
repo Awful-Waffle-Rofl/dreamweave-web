@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { createRynthConnector, createRynthSetting, RYNTH_LINK_KEY } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
 import type { TapSink } from '../packages/renderer/src/dreamweave/rynthlink/contracts.js';
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
-import { createRynthRuntime, type RynthObserver } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
+import { createRynthRuntime } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
 import type { LinkTransport } from '../packages/renderer/src/dreamweave/rynthlink/transport.js';
 import { openWebSocketTransport, type WebSocketLike } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.js';
 import { FakeRynth } from './_harness/fakeRynth.js';
@@ -52,12 +52,27 @@ function game() {
     runtime,
     advance(ms: number) { at += ms; },
     list: (account = 'alpha') => sink!.serverMessage(charList(account)),
+    /** A server message too large for what a handshake may hold. */
+    flood() {
+      const big = new Uint8Array(5 * 1024 * 1024);
+      new DataView(big.buffer).setUint32(0, 0x1234, true);
+      sink!.serverMessage(big);
+    },
     enter: () => sink!.serverMessage(playerCreate()),
     logout: () => sink!.sessionEnded(),
   };
 }
 
-interface Attempt { host: FakeRynth; open(): void; fail(name?: string): void }
+interface Attempt { host: FakeRynth; signal: AbortSignal; open(): void; fail(name?: string): void }
+
+/** The `storage` event of another tab. */
+function storageEvents() {
+  const listeners: Array<(e: { key: string | null }) => void> = [];
+  return {
+    addEventListener: (_type: 'storage', fn: (e: { key: string | null }) => void) => { listeners.push(fn); },
+    fire: (key: string | null) => { for (const fn of listeners) fn({ key }); },
+  };
+}
 
 function rig(o: { on?: boolean; storage?: Storage } = {}) {
   const g = game();
@@ -65,13 +80,15 @@ function rig(o: { on?: boolean; storage?: Storage } = {}) {
   const clock = timers();
   const attempts: Attempt[] = [];
   const chat: string[] = [];
+  const events = storageEvents();
   const connector = createRynthConnector({
     runtime: g.runtime,
-    setting: createRynthSetting(storage),
-    openTransport: () => new Promise<LinkTransport>((resolve, reject) => {
+    setting: createRynthSetting(storage, events),
+    openTransport: (signal) => new Promise<LinkTransport>((resolve, reject) => {
       const host = new FakeRynth();
       attempts.push({
         host,
+        signal,
         open: () => resolve(host.transport),
         fail: (name = 'refused') => { const e = new Error('no'); e.name = name; reject(e); },
       });
@@ -81,7 +98,7 @@ function rig(o: { on?: boolean; storage?: Storage } = {}) {
   });
   connector.bindChat((line) => chat.push(line));
   return {
-    ...g, storage, clock, attempts, chat, connector,
+    ...g, storage, clock, attempts, chat, connector, events,
     last: () => attempts[attempts.length - 1],
     async open() { this.last().open(); await flush(); },
     async fail(name?: string) { this.last().fail(name); await flush(); },
@@ -161,10 +178,101 @@ describe('connecting at character select', () => {
     r.list();
     r.list();
     r.connector.setEnabled(true);
-    r.enter();
-    r.logout();
-    r.list();
     expect(r.attempts.length).toBe(1);
+  });
+
+  it.each([
+    ['the setting goes off', (r: ReturnType<typeof rig>) => r.connector.setEnabled(false)],
+    ['the world is entered', (r: ReturnType<typeof rig>) => r.enter()],
+    ['the game connection ends', (r: ReturnType<typeof rig>) => r.logout()],
+  ])('gives up the attempt in flight at once when %s, with no retry', async (_what, act) => {
+    const r = rig();
+    r.list();
+    act(r);
+    expect(r.last().signal.aborted).toBe(true);
+    await r.fail('aborted');
+    expect(r.clock.pending).toEqual([]);
+    expect(r.connector.status().kind).not.toBe('problem');
+  });
+
+  it('off then on starts a fresh attempt straight away, and the old result counts for nothing', async () => {
+    const r = rig();
+    r.list();
+    r.connector.setEnabled(false);
+    r.connector.setEnabled(true);
+    expect(r.attempts.length).toBe(2);
+    r.attempts[0].fail();
+    await flush();
+    expect(r.clock.pending).toEqual([]);
+    expect(r.connector.status().kind).toBe('connecting');
+    await r.open();
+    r.last().host.ack();
+    expect(r.connector.status().kind).toBe('connected');
+  });
+
+  it('closes a socket that opens after its attempt was given up, and keeps the fresh one', async () => {
+    const r = rig();
+    r.list();
+    r.connector.setEnabled(false);
+    r.connector.setEnabled(true);
+    r.attempts[0].open();
+    await flush();
+    expect(r.attempts[0].host.closed).toBe(true);
+    expect(r.attempts[0].host.received).toEqual([]);
+    await r.open();
+    r.last().host.ack();
+    expect(r.connector.status().kind).toBe('connected');
+  });
+
+  it.each([
+    ['the game connection ends', (r: ReturnType<typeof rig>) => r.logout()],
+    ['the setting goes off', (r: ReturnType<typeof rig>) => r.connector.setEnabled(false)],
+  ])('drops a waiting retry when %s', async (_what, act) => {
+    const r = rig();
+    r.list();
+    await r.fail();
+    expect(r.clock.pending.length).toBe(1);
+    act(r);
+    expect(r.clock.pending).toEqual([]);
+  });
+
+  it('does not try again after an overflow', async () => {
+    const r = rig();
+    r.list();
+    await r.open();
+    r.flood();
+    expect(r.runtime.state).toBe('idle');
+    expect(r.clock.pending).toEqual([]);
+    expect(r.connector.status().kind).toBe('waiting');
+  });
+
+  it('a link that fails after a disconnect arms nothing and delays nothing', async () => {
+    const r = rig();
+    r.list();
+    await r.open();
+    r.logout();
+    r.last().host.close();
+    expect(r.clock.pending).toEqual([]);
+    expect(r.connector.status().kind).toBe('waiting');
+    r.list();
+    expect(r.attempts.length).toBe(2);
+  });
+
+  it('follows the setting as another tab changes it', async () => {
+    const r = rig();
+    await r.link();
+    let told = 0;
+    r.connector.onChange(() => { told++; });
+    r.storage.setItem(RYNTH_LINK_KEY, '0');
+    r.events.fire('something.else');
+    expect(r.connector.enabled).toBe(true);
+    r.events.fire(RYNTH_LINK_KEY);
+    expect(r.connector.enabled).toBe(false);
+    expect(r.last().host.closed).toBe(true);
+    expect(told).toBe(1);
+    r.storage.setItem(RYNTH_LINK_KEY, '1');
+    r.events.fire(RYNTH_LINK_KEY);
+    expect(r.attempts.length).toBe(2);
   });
 
   it('tries again 5 s after a failed attempt ended, and not before', async () => {
@@ -261,7 +369,21 @@ describe('in the world', () => {
     r.clock.fire();
     await flush();
     expect(r.attempts.length).toBe(1);
-    expect(r.connector.status()).toEqual({ kind: 'waiting', text: RYNTH_COPY.statusWaiting });
+  });
+
+  it.each([
+    ['not found', async (r: ReturnType<typeof rig>) => { await r.fail(); }, RYNTH_COPY.notFound, RYNTH_COPY.notConnected],
+    ['unexpected', async (r: ReturnType<typeof rig>) => { await r.open(); r.last().host.ack({ protocol: 2 }); }, RYNTH_COPY.unexpected, RYNTH_COPY.notConnectedUnexpected],
+  ])('keeps the reason (%s) through world entry, for the row and the chat line', async (_what, act, status, line) => {
+    const r = rig();
+    r.list();
+    await act(r);
+    r.enter();
+    expect(r.connector.status()).toEqual({ kind: 'problem', text: status });
+    expect(r.chat).toEqual([line]);
+    r.connector.setEnabled(false);
+    r.connector.setEnabled(true);
+    expect(r.connector.status().kind).toBe('waiting');
   });
 
   it('does not try after an attempt fails there', async () => {
@@ -343,28 +465,6 @@ describe('in the world', () => {
     r.connector.setEnabled(true);
     expect(r.attempts.length).toBe(0);
     expect(r.connector.status()).toEqual({ kind: 'waiting', text: RYNTH_COPY.statusWaiting });
-  });
-
-  // The real session drops the record on world entry, so this arm needs a runtime that says it still holds it.
-  it('turned on there, with the login still held, tries once and no more', async () => {
-    let observer: RynthObserver | null = null;
-    let tries = 0;
-    let fail = (): void => {};
-    const clock = timers();
-    const connector = createRynthConnector({
-      runtime: { state: 'idle', late: false, accountKnown: true, open: () => {}, close: () => {}, observe: (o) => { observer = o; } },
-      setting: createRynthSetting(memory()),
-      openTransport: () => new Promise<LinkTransport>((_resolve, reject) => { tries++; fail = () => reject(new Error('no')); }),
-      schedule: clock.schedule,
-      log: () => {},
-    });
-    observer!.worldEntered();
-    connector.setEnabled(true);
-    fail();
-    await flush();
-    expect(tries).toBe(1);
-    expect(clock.pending).toEqual([]);
-    expect(connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.notFound });
   });
 
   it('turned on at character select, tries at once', () => {

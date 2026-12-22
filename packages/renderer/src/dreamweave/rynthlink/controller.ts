@@ -144,6 +144,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   /** The Thread the character is in has been told to Rynth and the player. */
   let threadNoted = false;
   let wasDead = false;
+  /** The link had reached `linked`, so its closing is news wherever the player is. */
+  let wasLinked = false;
 
   const linked = (): RynthLinkPort | null => (port?.state === 'linked' ? port : null);
   const host = (): RynthHostParts => (parts ??= d.host());
@@ -236,6 +238,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   const onLinked = (p: RynthLinkPort): void => {
     pose = newPose(p);
+    wasLinked = true;
     say(RYNTH_COPY.connected);
     const auto = d.autoPlay();
     if (auto && (auto.state.fight || auto.state.patrol)) {
@@ -316,7 +319,9 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       if (state !== 'idle') return;
       release();
       pose = null;
-      if (why) say(closeLine(why));
+      // At character select an attempt that never linked is tried again and again: no line for each.
+      if (why && (wasLinked || d.inWorld())) say(closeLine(why));
+      wasLinked = false;
     },
 
     linkFrame(f) {

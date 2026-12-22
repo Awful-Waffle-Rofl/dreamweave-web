@@ -457,6 +457,40 @@ describe('opening', () => {
   });
 });
 
+describe('giving up', () => {
+  it('rejects as aborted, closes the socket and stops the timer', async () => {
+    const socket = new FakeSocket();
+    const timer = fakeTimer();
+    const control = new AbortController();
+    const pending = openWebSocketTransport({ make: () => socket, schedule: timer.schedule, signal: control.signal });
+    control.abort();
+    expect(socket.closeCalls).toBe(1);
+    expect(timer.cancelled).toBe(true);
+    socket.open();
+    await expect(pending).rejects.toMatchObject({ name: 'aborted' });
+  });
+
+  it('makes no socket for a signal already aborted', async () => {
+    const control = new AbortController();
+    control.abort();
+    let made = 0;
+    const pending = openWebSocketTransport({ make: () => { made++; return new FakeSocket(); }, signal: control.signal, schedule: fakeTimer().schedule });
+    await expect(pending).rejects.toMatchObject({ name: 'aborted' });
+    expect(made).toBe(0);
+  });
+
+  it('leaves an open transport alone', async () => {
+    const socket = new FakeSocket();
+    const control = new AbortController();
+    const pending = openWebSocketTransport({ make: () => socket, schedule: fakeTimer().schedule, signal: control.signal });
+    socket.open();
+    const transport = await pending;
+    control.abort();
+    expect(socket.closeCalls).toBe(0);
+    expect(transport.send(0x05, new Uint8Array(0))).toBe(true);
+  });
+});
+
 describe('a LinkSession over it', () => {
   it('says HELLO, takes a HELLO_ACK in odd chunks and passes frames both ways', async () => {
     const { socket, transport } = await opened();
