@@ -7,6 +7,8 @@
  * tried in the world: Rynth must see the login.
  */
 import { ChatMessageType, chatColorFor } from '@ac/shared';
+import type { ChatSender } from '../ui/chatTextLayer.js';
+import type { RynthWorldDeps } from './controller.js';
 import { RYNTH_COPY } from './copy.js';
 import type { RynthRuntime } from './runtime.js';
 import type { CloseReason, LinkState } from './session.js';
@@ -66,6 +68,9 @@ export interface RynthStatus { kind: RynthStatusKind; text: string }
 /** Why there is no link. The words depend on where the player is. */
 type Problem = 'notFound' | 'unexpected' | 'late' | 'lost';
 
+/** Lines held for the next chat log; past this the oldest go (Rynth prints as much as it likes). */
+export const HELD_MAX = 200;
+
 export interface RynthConnector {
   readonly enabled: boolean;
   setEnabled(on: boolean): void;
@@ -74,8 +79,13 @@ export interface RynthConnector {
   onChange(fn: () => void): () => void;
   /** Where the chat line goes. */
   bindChat(say: (line: string) => void): void;
-  /** The chat log of this world entry has been built: a line due for it can be said. */
+  /** The chat log of this world entry has been built: the lines held for it are said, in order. */
   chatLogBuilt(): void;
+  /**
+   * Every RynthLink line goes through here. In the world `write` runs at once. Otherwise the log on the page, if any,
+   * is one about to be thrown away: `write` waits for the next one, and is dropped if `still` is then false.
+   */
+  line(write: () => void, still?: () => boolean): void;
 }
 
 export interface RynthConnectorDeps {
@@ -101,9 +111,11 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** The world was entered during a handshake: the line waits for its end. */
   let lineAfterHandshake = false;
   let say: ((line: string) => void) | null = null;
-  let unsaid: string | null = null;
-  /** The chat log of this entry exists. The one before it is still attached at PlayerCreate, and is thrown away. */
+  /** A world's chat log is up. From character select until the next one is built, lines are held. */
   let logBuilt = false;
+  let held: Array<{ write(): void; still(): boolean }> = [];
+  /** Moved on whenever a "not connected" line not yet said stops being about the present. */
+  let entry = 0;
   const listeners = new Set<() => void>();
 
   const problemText = (p: Problem): string => {
@@ -183,15 +195,14 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     told = true;
     const line = problem === 'unexpected' ? RYNTH_COPY.notConnectedUnexpected
       : problem === 'late' ? RYNTH_COPY.late : RYNTH_COPY.notConnected;
-    unsaid = line;
-    flush();
+    const mine = entry;
+    hold(() => say?.(line), () => mine === entry && d.setting.get() && d.runtime.state !== 'linked');
   };
 
-  const flush = (): void => {
-    const line = unsaid;
-    if (line === null || !say || !logBuilt) return;
-    unsaid = null;
-    say(line);
+  const hold = (write: () => void, still: () => boolean = () => true): void => {
+    if (logBuilt) { write(); return; }
+    held.push({ write, still });
+    if (held.length > HELD_MAX) held.shift();
   };
 
   const closed = (why: CloseReason): void => {
@@ -227,8 +238,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       inWorld = false;
       told = false;
       logBuilt = false;
+      entry++;
       lineAfterHandshake = false;
-      unsaid = null;
       if (d.runtime.state === 'idle' && !attempting && !cancelRetry) {
         problem = null;
         attempt();
@@ -248,11 +259,12 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     sessionEnded() {
       inWorld = false;
+      logBuilt = false;
+      entry++;
       stopRetry();
       giveUp();
       problem = null;
       lineAfterHandshake = false;
-      unsaid = null;
       publish();
     },
   });
@@ -262,7 +274,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     stopRetry();
     problem = null;
     lineAfterHandshake = false;
-    unsaid = null;
+    entry++;
     if (on) attempt();
     else {
       giveUp();
@@ -285,12 +297,14 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     bindChat(next) {
       say = next;
-      flush();
     },
     chatLogBuilt() {
       logBuilt = true;
-      flush();
+      for (const h of held.splice(0)) {
+        try { if (h.still()) h.write(); } catch (error) { d.log(`rynthlink: a chat line threw ${error instanceof Error ? error.name : typeof error}`); }
+      }
     },
+    line: hold,
   };
 }
 
@@ -301,4 +315,15 @@ export function bindRynthChat(connector: RynthConnector, ui: {
 }): void {
   connector.bindChat((line) => ui.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System));
   ui.onChatLogBuilt = () => connector.chatLogBuilt();
+}
+
+/** The world controller's `chatLine` on the client's own log, held as the connector's lines are (main.ts). */
+export function rynthChatLine(connector: Pick<RynthConnector, 'line'> | null, ui: {
+  addSystemMessage(text: string, color: string, type: number, targetWindowId: number, speech: null, preset: null, sender: ChatSender | null): void;
+}): RynthWorldDeps['chatLine'] {
+  return (text, color, type, sender, still) => {
+    const write = (): void => ui.addSystemMessage(text, color, type, 0, null, null, sender);
+    if (connector) connector.line(write, still);
+    else write();
+  };
 }
