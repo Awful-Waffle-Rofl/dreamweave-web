@@ -25,6 +25,7 @@ import {
 import type { CellCamera, CellViewRect } from '@ac/world-geom/records/cellVisibility.js';
 import { cellPortalGraph, type CellPortalData, type ClipRect } from '@ac/world-geom/portalFlood.js';
 import { floodIndoorClips } from '@ac/world-geom/records/cellVisibility.js';
+import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, positiveControl } from './_harness/allocProbe.ts';
 import { cellArraysOf, floodFromCamera } from './_harness/indoorFlood.js';
 import { applySurfaceCellVisibility } from '../packages/renderer/src/world/buildingCells.js';
 import { DungeonViewRecord } from '@ac/world-geom/records/cellVisibility.js';
@@ -652,17 +653,10 @@ describe('Acgl2CellFeedHub: the frame equals what three draws (census)', () => {
 });
 
 describe('Acgl2CellFeedHub: no per-frame allocation', () => {
-  /** A gc function for this process (the runner is not started with --expose-gc). */
-  function gcAvailable(): () => void { return gcFn(); }
-
-  /** Bytes of heap growth per call of `fn`: the sum of positive `heapUsed` steps between calls after a forced gc (a scavenge shows as a negative step and is skipped). */
+  /** Bytes of young-generation growth per call of `fn`, measured with the shared probe (tests/_harness/allocProbe.ts): windows that scavenged are discarded, an empty-body control is subtracted, warm-up is adaptive. The call counter stays a small integer. */
   function heapGrowthPerCall(fn: (i: number) => void, n: number): number {
-    const gc = gcAvailable();
-    for (let i = 0; i < 50; i++) fn(i);
-    gc();
-    let prev = process.memoryUsage().heapUsed, sum = 0;
-    for (let i = 0; i < n; i++) { fn(i); const h = process.memoryUsage().heapUsed; if (h > prev) sum += h - prev; prev = h; }
-    return sum / n;
+    let i = 0;
+    return allocPerFrame(() => { fn(i); i = (i + 1) & 0xfffff; }, { frames: n / 2 }).bytesPerFrame;
   }
 
   function busyWorld(cells: number): World {
@@ -732,12 +726,17 @@ describe('Acgl2CellFeedHub: no per-frame allocation', () => {
     expect(hub.lastFrame.drawn.count).toBe(25);
   });
 
-  it('positive control: the previous scheme (Set/Map clear() and refill) grows the heap by KBs per frame under the same measurement', () => {
-    const ids = Array.from({ length: 50 }, (_, i) => full(BLOCK_A, 0x100 + i));
-    const s = new Set<number>(), m = new Map<number, CellViewRect>(), o = new Set<number>(), p = new Set<number>();
-    const rect = { x0: 0, y0: 0, x1: 1, y1: 1 };
-    const leaky = (): void => { s.clear(); m.clear(); o.clear(); p.clear(); for (const id of ids) { s.add(id); m.set(id, rect); o.add(id); p.add(id); } };
-    expect(heapGrowthPerCall(leaky, 4000)).toBeGreaterThan(2048);
+  it('positive control: the probe is sighted - a body that allocates one typed array per frame reads far above the 512 B bound, and so does a hub update with one array added per frame', () => {
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
+    const w = busyWorld(50);
+    const hub = new Acgl2CellFeedHub();
+    hub.attach(new NullFeed());
+    const src = w.sources();
+    hub.update(src, CAMERA, 1);
+    const sink: unknown[] = [null];
+    let n = 0;
+    const leaky = (): void => { hub.update(src, CAMERA, (n++ & 0xfffff) + 2); sink[0] = new Array<number>(128).fill(n); };
+    expect(allocPerFrame(leaky, { frames: 300 }).bytesPerFrame).toBeGreaterThan(512);   // small windows: a leaky body in a warmed worker fits no 2000-frame window without a scavenge
   });
 });
 
