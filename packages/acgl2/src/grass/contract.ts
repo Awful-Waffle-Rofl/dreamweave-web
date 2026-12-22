@@ -57,12 +57,12 @@ export function grassCellIndex(col: number, row: number): number { return col + 
 
 /**
  * Grass density by terrain type (bits 2-6 of a terrain byte), by WHAT THE TERRAIN TEXTURE LOOKS LIKE, not by the type's name: every type drawn green gets the same full density, so grass is even
- * wherever the ground reads as grass. Decoded texture averages (dat probe, 2026-12-22, gamma-space RGB): 1 Grassland 90,94,48; 3 LushGrass 96,94,36; 9 PatchyGrassland 70,72,37 (a solid dark green,
- * not patchy); 21 forestfloor 90,95,42 (plain green grass); 28 Moss 70,72,37 (looks the same as 9). Brown: 4 MarshSparseSwamp 68,47,21; 8 PatchyDirt 98,80,58 (both keep a sparse density, an open
- * question); 29 DarkMoss 65,55,23. Every other type (rock, sand, snow, ice, dirt, water 16-20) is bare. The ids follow the region's TerrainDesc order (tests/verify-acgl2-grass-types-dat.ts). A road
+ * wherever the ground reads as grass; types that only partly read as green are sparse. Decoded texture averages (dat probe, 2026-12-22, gamma-space RGB): 1 Grassland 90,94,48; 3 LushGrass 96,94,36; 9 PatchyGrassland 70,72,37 (a solid dark green,
+ * not patchy); 21 forestfloor 90,95,42 (plain green grass); 28 Moss 70,72,37 (looks the same as 9). Sparse (owner decisions): 14 SemiBarrenRock 89,83,56,
+ * rock with green moss patches, 0.25; 4 MarshSparseSwamp 68,47,21 (brown), 0.45; 8 PatchyDirt 98,80,58 (brown), 0.15. 29 DarkMoss 65,55,23 is brown and bare. Every other type (rock, sand, snow, ice, dirt, water 16-20) is bare. The ids follow the region's TerrainDesc order (tests/verify-acgl2-grass-types-dat.ts). A road
  * vertex keeps the density of its own type (the dat gives a road vertex a grass type with the road bits set): only the road SURFACE is bare, by `GRASS_ROAD_CUTOFF`.
  */
-export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 21: 1, 28: 1 });
+export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 14: 0.25, 21: 1, 28: 1 });
 /**
  * Soft edge of the placement gate: the share of the drawn ground that is a grass type (the land composite's weights summed over the grass types, shaders/grassGround.ts `grassGroundBlend`) below
  * GRASS_COVER_LO grows nothing, above GRASS_COVER_HI grows the type's full density, and in between rises smoothly (smoothstep), so a grass-to-rock blend thins out over the blend instead of ending on a line.
@@ -209,6 +209,7 @@ export const GRASS_DEFAULT_STYLE = 5;
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
   1: [0.34, 0.44, 0.17], 3: [0.22, 0.37, 0.13], 4: [0.35, 0.39, 0.21], 8: [0.44, 0.42, 0.22], 9: [0.39, 0.46, 0.2],
   21: [0.34, 0.44, 0.16], 28: [0.39, 0.46, 0.2], // forestfloor's texture is type 1's green; Moss's is type 9's, so each takes that tone
+  14: [0.27, 0.33, 0.16], // SemiBarrenRock: from its moss (the green-dominant texels average 70,73,43, scaled as type 1's tone is to its own), not the rock average: the blades grow out of the moss
 });
 export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.34, 0.44, 0.17];
 

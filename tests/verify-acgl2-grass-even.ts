@@ -60,13 +60,26 @@ const largestStep = (f: (d: number, rnd: number, keep: number) => number, n: num
 describe('every green terrain type grows the same grass', () => {
   it('the vertex densities of 1, 3, 9, 21 and 28 are 1, and the brown ones are left as they were', () => {
     for (const t of GREEN) expect(grassDensityOfType(t), `type ${t}`).toBe(1);
-    expect([grassDensityOfType(4), grassDensityOfType(8), grassDensityOfType(29), grassDensityOfType(14)]).toEqual([0.45, 0.15, 0, 0]);
-    expect(Object.keys(GRASS_DENSITY_BY_TYPE).map(Number)).toEqual([1, 3, 4, 8, 9, 21, 28]);
+    expect([grassDensityOfType(14), grassDensityOfType(4), grassDensityOfType(8), grassDensityOfType(29), grassDensityOfType(13)]).toEqual([0.25, 0.45, 0.15, 0, 0]);
+    expect(Object.keys(GRASS_DENSITY_BY_TYPE).map(Number)).toEqual([1, 3, 4, 8, 9, 14, 21, 28]);
   });
   it('the shipped ground composite gives every green type, and every blend of two green types, the full keep', () => {
     for (const a of GREEN) for (const b of GREEN) for (const o of [0, 0.25, 0.5, 0.75, 1]) expect(keepOver(a, b, o), `${a} under ${b} at ${o}`).toBeCloseTo(1, 12);
-    expect(keepOver(14, 21, 0)).toBe(0); // the control: bare rock under no grass
-    expect(keepOver(14, 21, 1)).toBeCloseTo(1, 12); // and forestfloor laid over it (the Sanamar cell) grows full grass
+    expect(keepOver(13, 21, 0)).toBe(0); // the control: bare rock under no grass
+    expect(keepOver(13, 21, 1)).toBeCloseTo(1, 12);
+  });
+  it('a blend from a green type into SemiBarrenRock thins smoothly from 1 to 0.25 with no bare strip between', () => {
+    for (const green of [1, 21]) for (const [base, over] of [[green, 14], [14, green]] as const) {
+      let prev = keepOver(base, over, 0);
+      expect(prev).toBeCloseTo(base === 14 ? 0.25 : 1, 12);
+      for (let i = 1; i <= 100; i++) {
+        const k = keepOver(base, over, i / 100);
+        expect(k, `${base} under ${over} at ${i / 100}`).toBeGreaterThanOrEqual(0.25 - 1e-12);
+        expect(Math.abs(k - prev)).toBeLessThanOrEqual(0.0075 + 1e-12);
+        prev = k;
+      }
+      expect(prev).toBeCloseTo(over === 14 ? 0.25 : 1, 12);
+    }
   });
   it('the window packs density 1 at every vertex of each green type', () => {
     for (const t of GREEN) {

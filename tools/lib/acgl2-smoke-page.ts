@@ -705,14 +705,14 @@ function main(): unknown {
   {
     const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
     const cam = [BX * 192 + 84, CAMY, BY * 192 + 96];
-    const type = (c: number): number => (c <= 3 ? 1 : 14);
+    const type = (c: number): number => (c <= 3 ? 1 : 13); // 13 SedimentaryRock: a bare type
     const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81);
     for (let c = 0; c < 9; c++) for (let r = 0; r < 9; r++) terrain[c * 9 + r] = type(c) << 2;
     const blockT: GrassBlockTerrain = { heights, terrain };
     const idOfBlock = ((BX << 24) | (BY << 16) | 0xffff) >>> 0;
     const texMerge = {
       baseTexSize: 4,
-      terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05000001 } }, { terrainType: 14, terrainTex: { texGID: 0x05000002 } }],
+      terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05000001 } }, { terrainType: 13, terrainTex: { texGID: 0x05000002 } }],
       cornerTerrainMaps: [{ tCode: 8, texGID: 0x05000010 }], sideTerrainMaps: [{ tCode: 9, texGID: 0x05000011 }], roadMaps: [],
     } as never;
     const built = buildTerrainGeometry({ landblockId: idOfBlock, heights, terrain }, retailBlockLod(0, 0), texMerge);
@@ -800,14 +800,14 @@ function main(): unknown {
   }
 
   // 8b4. Grass placement against the land's OWN cell decode, a non-constant alpha map and every rotation (shaders/land.ts GLSL_LAND_LAYER_DECODE is shared by the land fragment and the grass).
-  //      One flat block of rock (plain cells: base type 14, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
+  //      One flat block of rock (plain cells: base type 13, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
   //      blades over the whole cell), so only the words and the alpha map decide where blades grow: a rock base with a grass overlay in slot 0, 1 or 2 laid by a horizontal RAMP alpha map at rotations 0..3
   //      (opacity 1 - u: grass on the side the rotation maps to low u), and a grass base with a road layer (slot 0) whose ramp leaves grass on the far side. The grass side is predicted on the CPU from the
   //      same tables (landOverlayUvJs: LAND_UV / SW_C / SE_C / NW_C) and the ramp; the blades must be on that half and few on the opposite one. Control: the same cell with its rotation field changed by two
   //      puts the blades on the OTHER half, so a wrong rotation, slot or table entry cannot pass.
   {
     const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
-    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(14 << 2);
+    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(13 << 2);
     const cells = [
       { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0, axis: 0 },
       { name: 'overlay slot 1 rot 1 (v ramp)', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1, axis: 1 },
@@ -819,17 +819,17 @@ function main(): unknown {
     ] as const;
     for (const c of cells) { // three grass corners and one more (rock, or a second grass type for the road cell): not plain, and the old placement sees mostly grass
       terrain[c.cx * 9 + c.cy] = 1 << 2; terrain[(c.cx + 1) * 9 + c.cy] = 1 << 2; terrain[c.cx * 9 + c.cy + 1] = 1 << 2;
-      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 14) << 2;
+      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 13) << 2;
     }
     const blockT: GrassBlockTerrain = { heights, terrain };
     const wordsFor = (flip: number): Uint32Array => {
       const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4);
-      for (let i = 0; i < 64; i++) row[i * 8] = 14; // every cell: base type 14, nothing else
+      for (let i = 0; i < 64; i++) row[i * 8] = 13; // every cell: base type 14, nothing else
       for (const c of cells) {
         const o = (c.cx * 8 + c.cy) * 8;
         const rot = (c.rot + flip) & 3;
         if (c.kind === 'overlay') {
-          row[o] = 14 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
+          row[o] = 13 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
           row[o + 1 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 2 << 16 : 2;   // overlay texture layer 2 (slot 0: t0.y low, 1: t0.y high, 2: t0.z low)
           row[o + 3] = 1 | ((c.slot === 0 ? 1 : c.slot === 1 ? 1 << 5 : 1 << 10) << 16); // base layer 1; overlay terrain type 1 (grass) in the slot's 5 bits
           row[o + 4 + (c.slot === 2 ? 1 : 0)] |= (c.axis + 1) << (c.slot === 1 ? 16 : 0);     // alpha-map layer + 1: layer 0 is the u ramp, layer 1 the v ramp: slot 0: t1.x low, 1: t1.x high, 2: t1.y low

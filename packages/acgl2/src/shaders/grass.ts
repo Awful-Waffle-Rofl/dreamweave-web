@@ -58,7 +58,7 @@ export const GRASS_WIDTH_VAR = 0.2;
  * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland.
  */
 export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
-  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2], 21: [0.34, 0.5, 0.17], 28: [0.4, 0.5, 0.2],
+  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2], 21: [0.34, 0.5, 0.17], 28: [0.4, 0.5, 0.2], 14: [0.27, 0.38, 0.17],
 });
 export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.34, 0.48, 0.18];
 

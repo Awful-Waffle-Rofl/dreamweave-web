@@ -29,7 +29,7 @@ const grab = (text: string, name: string): string => {
   return m[0];
 };
 
-const GRASSLAND = 1, LUSH = 3, MARSH = 4, PATCHY_DIRT = 8, PATCHY_GRASS = 9, ROCK = 14, WATER = 17, SAND = 10;
+const GRASSLAND = 1, LUSH = 3, MARSH = 4, PATCHY_DIRT = 8, PATCHY_GRASS = 9, ROCK = 13, WATER = 17, SAND = 10;
 
 const density = glslFunction(grab(GLSL_GRASS_GROUND, 'grassTypeDensity'));
 const cover = glslFunction(grab(GLSL_GRASS_GROUND, 'grassTypeCover'));
@@ -278,7 +278,7 @@ describe('the density is halved (owner, 2026-12-21)', () => {
     expect(GRASS_STYLES[0]!.density).toBe(3);
     expect(GRASS_DEFAULT_CARD_DENSITY).toBe(1.1);
     expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.density).toBe(1.1);
-    expect(GRASS_DENSITY_BY_TYPE).toEqual({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 21: 1, 28: 1 });
+    expect(GRASS_DENSITY_BY_TYPE).toEqual({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 14: 0.25, 21: 1, 28: 1 });
   });
 
   it('the lattice a frame submits has half the instances: the shipped look 0.5 x (+-3 percent) of what 2.2 per m2 made at its radius, and the blade look likewise against 6', () => {

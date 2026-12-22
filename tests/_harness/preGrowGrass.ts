@@ -3,7 +3,7 @@
  * (tests/verify-acgl2-grass-shadow.ts). Apply it BEFORE preAnchorGrass and preGroundGrass. Shared so a later intentional edit is named once, here, instead of re-hashing the pins.
  *
  * That PR's deviations, each undone by one guarded replacement (it must match exactly once, so any OTHER change to the source still fails the caller's comparison):
- *   1. the two tone rows (styled programs) or tint rows (`grass`) of terrain types 21 and 28, all four programs;
+ *   1. the three tone rows (styled programs) or tint rows (`grass`) of terrain types 14, 21 and 28, all four programs;
  *   2. blade family only: GLSL_GRASS_GROW, the appearance functions, in the vertex header;
  *   3. blade family only: the keep test is solved for the point's distance (`grassEndDist`) instead of `rnd < keep * thin`;
  *   4. blade family only: the blade / card height is scaled by `grow`, and `v_fade` is `grow`'s dither coverage instead of the edge fade over the last `fadeFraction` of the radius.
@@ -25,9 +25,11 @@ export const preGrowGrass = (vertex: string): string => {
   const shell = v.includes('vec2 aRel');
   const today = v.includes('vec3 grassTint(int ty)');
   if (today) {
+    cut('  if (ty == 14) return vec3(0.27, 0.38, 0.17);\n', '');
     cut('  if (ty == 21) return vec3(0.34, 0.5, 0.17);\n', '');
     cut('  if (ty == 28) return vec3(0.4, 0.5, 0.2);\n', '');
   } else {
+    cut('  if (ty == 14) return vec3(0.27, 0.33, 0.16);\n', '');
     cut('  if (ty == 21) return vec3(0.34, 0.44, 0.16);\n', '');
     cut('  if (ty == 28) return vec3(0.39, 0.46, 0.2);\n', '');
   }
