@@ -54,6 +54,8 @@ describe('anchored passive grass: nothing per frame', () => {
         expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0);
         expect(r.a.grassStats!.draws).toBe(1);
       }
+      // the paired bound above compares with a frame without grass, which allocates far more than the grass frame does (its own books), so it cannot see a few dozen bytes: compare the clamp leg with the still leg of the same arm
+      expect(on['clamp-branch'].bytesPerFrame - on['still'].bytesPerFrame, `${describeAlloc(on['clamp-branch'])} vs ${describeAlloc(on['still'])}`).toBeLessThan(8);
       expect(r.a.grassStats!.rebuilds).toBeGreaterThan(3); // the walking leg repacked the window more than once
       const ctl = positiveControl({ frames: 500 });
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
