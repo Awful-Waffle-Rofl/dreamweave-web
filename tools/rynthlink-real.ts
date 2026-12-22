@@ -1203,7 +1203,13 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await ev(page, "window.__ac.gameUI.toggleOptionsPage('gameplay')");
       return box;
     };
-    const fights = async (): Promise<boolean> => (await startFight()).before.hits > 0;
+    // Fresh creatures every time: RynthAi does not take up again one that was there when it was last stopped (measured;
+    // why is inside Rynth). Stopped first, so that they are made while it is stopped.
+    const fights = async (): Promise<boolean> => {
+      await stopRynthAi();
+      await removeDummies();
+      return (await startFight()).before.hits > 0;
+    };
     try {
       // W1
       const fought = await fights();
