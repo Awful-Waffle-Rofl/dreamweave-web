@@ -52,7 +52,7 @@ describe('hover highlight gfx debug switches', () => {
     expect(debug.info().hover).toMatchObject({ guid: 77, handles: 2 });
   });
   it('installing loads the stored look into the record', () => {
-    store.set('dw.hoverHighlight', JSON.stringify({ style: 1, strength: 0.9 }));
+    store.set('dw.hoverHighlight', JSON.stringify({ explicit: true, style: 1, strength: 0.9 }));
     const { rec } = rig();
     expect(rec.style).toBe(1);
     expect(rec.strength).toBe(0.9);

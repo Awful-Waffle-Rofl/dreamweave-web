@@ -78,6 +78,7 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
+import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, isHoverHighlightEnabled, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
 import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
 import {
   getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
@@ -31884,7 +31885,7 @@ export class GameUI {
       // Enhanced map lives in its own store: seed it first so the Reset baseline already holds its value.
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); }
+      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -32467,6 +32468,9 @@ export class GameUI {
         // Quest direction marker: own store (dreamweave/quests/questDirectionSettings.ts), not in the shared save.
         this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled();
         this.addToggleRow(content, QUEST_DIRECTION_OPTION_LABEL, QUEST_DIRECTION_OPTION_KEY, (on) => setQuestDirectionEnabled(on));
+        // Hover highlight: own store (dreamweave/hover/hoverHighlightSettings.ts), not in the shared save. Shows the value in force (on for Low/Medium/High, off for Classic, until chosen).
+        this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown();
+        this.addToggleRow(content, HOVER_HIGHLIGHT_OPTION_LABEL, HOVER_HIGHLIGHT_OPTION_KEY, (on) => setHoverHighlightEnabled(on));
         // Quests & Pins window: the checkbox is the window's own open/closed state (its x button and the HUD icon move it too).
         if (this.questsPinsControl) {
           this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
@@ -32650,7 +32654,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues, ...GameUI.dreamWeaveConfigDefaults(),
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: this.hoverHighlightShown(), [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32704,6 +32708,7 @@ export class GameUI {
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
     if (isDreamWeave() && QUEST_DIRECTION_OPTION_KEY in target) setQuestDirectionEnabled(!!this.optionsSettings[QUEST_DIRECTION_OPTION_KEY]);
+    if (isDreamWeave() && HOVER_HIGHLIGHT_OPTION_KEY in target) setHoverHighlightEnabled(!!this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY]);
     if (this.questsPinsControl && QP_OPTION_KEY in target) {
       this.bulkApplying = true;
       try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }
@@ -33357,7 +33362,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -33869,6 +33874,9 @@ export class GameUI {
     const slider = (CHAT_OPACITY_OPTION_DESCS as Record<string, { tooltipId: number }>)[key];
     return slider ? { stringId: slider.tooltipId, tableId: CHAT_OPTIONS_STRING_TABLE } : undefined;
   }
+
+  /** The hover highlight as in force under the chosen graphics preset (Classic when there is no controller). */
+  private hoverHighlightShown(): boolean { return isHoverHighlightEnabled(this.gfxController?.get().chosen ?? 'classic'); }
 
   /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
   private addCombatOverlayRows(container: HTMLElement): void {
