@@ -1,0 +1,90 @@
+/**
+ * Pure rules for step W of tools/rynthlink-real.ts: the server's switch `web_rynth_enabled` (RynthPolicy, contract
+ * rynth-policy-v1), which makes every web client drop its Rynth link at once.
+ */
+import { verdictOf, type Verdict } from './rynthlink-live-lib.js';
+import { quiet } from './rynthlink-real-lib.js';
+
+export const SWITCH_KEY = 'web_rynth_enabled';
+/** Each is [u32 opcode][u32 version 1][u32 flags], little-endian. The zone update is the control: today's server sends it. */
+const OPCODES = { 0x44570016: 'subscribe', 0x44570017: 'update', 0x44570006: 'zone' } as const;
+export type PolicyMessage = { kind: 'subscribe' | 'update' | 'zone'; allowed?: boolean };
+
+/** The switch's messages, and the zone updates, inside one packet of the game connection. */
+export function findPolicyMessages(bytes: Uint8Array): PolicyMessage[] {
+  const out: PolicyMessage[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i + 12 <= bytes.length; i++) {
+    if (bytes[i + 2] !== 0x57 || bytes[i + 3] !== 0x44) continue;
+    const kind = OPCODES[view.getUint32(i, true) as keyof typeof OPCODES];
+    if (!kind || view.getUint32(i + 4, true) !== 1) continue;
+    out.push(kind === 'update' ? { kind, allowed: (view.getUint32(i + 8, true) & 1) !== 0 } : { kind });
+  }
+  return out;
+}
+
+/** W0: why the switch cannot be tried here, or null where the server has answered the subscribe. */
+export function switchUnavailable(v: { subscribes: number; zoneAnswers: number; policyAnswers: number }): string | null {
+  if (!v.subscribes) return 'this client sent no subscribe for the switch: the build has no policy half';
+  if (!v.zoneAnswers) return 'the game connection could not be read (no zone answer seen), so no answer cannot be told from a missed one';
+  if (!v.policyAnswers) return 'the server did not answer the subscribe: it has no switch';
+  return null;
+}
+
+/** `@fetchbool` answers "<key> - <description>: True|False". */
+export function parseSwitch(lines: readonly string[]): boolean | null {
+  for (const line of lines) {
+    const m = new RegExp(`${SWITCH_KEY} - .*: (True|False)\\s*$`).exec(line);
+    if (m) return m[1] === 'True';
+  }
+  return null;
+}
+
+/** `@pop` answers "Current world population: N". */
+export function parsePopulation(lines: readonly string[]): number | null {
+  for (const line of lines) {
+    const m = /Current world population: ([\d,]+)/.exec(line);
+    if (m) return Number(m[1].replace(/,/g, ''));
+  }
+  return null;
+}
+
+/** Why the switch is not to be touched, or null. The server cannot say who plays with the web client. */
+export function switchRefusal(v: { value: boolean | null; population: number | null; othersOk: boolean }): string | null {
+  if (v.value === null) return 'no answer to @fetchbool: this needs an Admin account';
+  if (!v.value) return 'the switch is already off on this server: it is not touched';
+  if (v.population === null) return 'the server did not say who is in the world';
+  if (v.population > 1 && !v.othersOk) return `${v.population - 1} other character(s) are in the world and the server cannot say which play with the web client (--others-ok runs anyway)`;
+  return null;
+}
+
+type Activity = { samples: number; attacks: number; movedM: number };
+
+/** W1. Off in a fight: closed within 2 s, then 10 s of nothing, said once, the box kept, Auto Fight usable. */
+export function offVerdict(v: {
+  fought: boolean; closedMs: number | null; after: Activity; aliveAfter: number; row: string; offRow: string; offLines: number; lostLines: number;
+  ticked: boolean; autoStarted: boolean; autoStopped: boolean;
+}): Verdict {
+  return verdictOf(v.fought && v.closedMs !== null && v.closedMs <= 2000 && quiet(v.after, 8) && v.aliveAfter > 0 && v.row === v.offRow
+    && v.offLines === 1 && v.lostLines === 0 && v.ticked && v.autoStarted && v.autoStopped);
+}
+
+/** W2. Still off through character select and back: nothing is opened and nothing acts. */
+export function stillOffVerdict(v: { socketsMade: number; open: number; after: Activity }): Verdict {
+  return verdictOf(v.socketsMade === 0 && v.open === 0 && quiet(v.after, 8));
+}
+
+/** W3. On again in the world: said once, no link until character select, then linked and fighting. */
+export function onAgainVerdict(v: { onLines: number; socketsInWorld: number; openAtSelect: number; row: string; foughtAgain: boolean }): Verdict {
+  return verdictOf(v.onLines === 1 && v.socketsInWorld === 0 && v.openAtSelect === 1 && v.row === 'Connected.' && v.foughtAgain);
+}
+
+/** W4. Both changes heard at character select. */
+export function atSelectVerdict(v: { openBefore: number; closedMs: number | null; reopened: boolean; row: string }): Verdict {
+  return verdictOf(v.openBefore === 1 && v.closedMs !== null && v.closedMs <= 2000 && v.reopened && v.row === 'Connected.');
+}
+
+/** W5. A page that loads while the switch is off: the link may open before the server is asked, and nothing acts. */
+export function freshPageVerdict(v: { after: Activity; openAtEnd: number }): Verdict {
+  return verdictOf(quiet(v.after, 8) && v.openAtEnd === 0);
+}

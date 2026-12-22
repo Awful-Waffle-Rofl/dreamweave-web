@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { RynthProcess, portFree } from '../tools/lib/rynth-process.js';
 import {
   DEFAULT_COMMANDS, activity, buffVerdict, commandsVerdict, deleteTypes, fightVerdict, fileNameOf, hasManaStone, isOwnKill, killedVerdict, linkVerdict,
-  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
+  longestStill, lootVerdict, mapCoords, metres, monsterRules, navFile, optionAnswer, RYNTH_LIMITS, sweepVerdict, countRynthFrame, createFrameSplitter, peakPerSecond, packCleanup, parseCommands, parseMyLoc, parseRynthSees, quiet, reachedInOrder,
   refusesVerdict, routeVerdict, soakVerdict, stopVerdict, takenFromCorpses, threadVerdict, waitingSteady,
 } from '../tools/lib/rynthlink-real-lib.js';
 import { openWebSocketTransport } from '../packages/renderer/src/dreamweave/rynthlink/webSocketTransport.ts';
@@ -74,10 +74,10 @@ describe('real Rynth verdicts', () => {
     expect(waitingSteady(steady.slice(0, 5))).toBe(false);
     expect(waitingSteady(Array.from({ length: 40 }, (_, i) => i * 500))).toBe(false);
     expect(waitingSteady([...steady, 70_000])).toBe(false);
-    eachBreaks(soakVerdict, { seconds: 300, pageErrors: 0, fps: { before: 60, after: 55 }, heapMb: { before: 400, after: 450 }, waiting: steady, longestStillS: 8, kills: 12, attacks: 120, linkOpen: true, lostLines: 0 }, [
+    eachBreaks(soakVerdict, { seconds: 300, pageErrors: 0, fps: { before: 60, after: 55 }, heapMb: { before: 400, after: 450 }, waiting: steady, longestStillS: 8, kills: 70, attacks: 120, linkOpen: true, lostLines: 0 }, [
       { attacks: 49 }, { linkOpen: false }, { lostLines: 1 },
       { seconds: 200 }, { pageErrors: 1 }, { fps: { before: 60, after: 30 } }, { fps: { before: 0, after: 0 } }, { heapMb: { before: 400, after: 900 } },
-      { heapMb: { before: 0, after: 0 } }, { waiting: [] }, { longestStillS: 31 }, { kills: 0 },
+      { heapMb: { before: 0, after: 0 } }, { waiting: [] }, { longestStillS: 31 }, { kills: 59 },
     ]);
   });
 
@@ -205,13 +205,21 @@ describe('real Rynth verdicts', () => {
     expect(countRynthFrame(false, 0x90, f(0, 0, 0, 0, 0, 1))).toBeNull();
     expect(countRynthFrame(false, 0x91, f(1))).toEqual({ kind: 'keyPresses', n: 1 });
     expect(countRynthFrame(false, 0x83, print('one\r\ntwo\n\nthree'))).toEqual({ kind: 'printLines', n: 3 });
-    expect(countRynthFrame(false, 0x92, f())).toBeNull();
+    expect(countRynthFrame(false, 0x92, f())).toEqual({ kind: 'stops', n: 1 });
+    expect(countRynthFrame(false, 0x81, f())).toBeNull();
     expect(countRynthFrame(true, 0x0c, f(1, 0, 0, 0, 1, 0x1d, 0, 0, 0))).toEqual({ kind: 'busyAnswers', n: 1 });
     expect(countRynthFrame(true, 0x0c, f(1, 0, 0, 0, 0, 0, 0, 0, 0))).toBeNull();
     expect(countRynthFrame(true, 0x82, f(1))).toBeNull();
     expect(peakPerSecond([])).toBe(0);
     expect(peakPerSecond([{ t: 0, n: 2 }, { t: 999, n: 3 }, { t: 1000, n: 1 }, { t: 1999, n: 1 }])).toBe(5);
-    expect(RYNTH_LIMITS).toEqual({ actions: 50, keyPresses: 20, printLines: 200 });
+    expect(RYNTH_LIMITS).toEqual({ actions: 50, keyPresses: 20, stops: 20, printLines: 200 });
+  });
+
+  it('passes a cleanup-only sweep only with named creatures, a control at every spot and none left', () => {
+    eachBreaks(sweepVerdict, { spots: 4, controls: { made: 4, seen: 4, deleted: 4 }, named: 2, found: 1, deleted: 1, plant: true }, [
+      { named: 0 }, { controls: { made: 3, seen: 3, deleted: 3 } }, { controls: { made: 4, seen: 3, deleted: 4 } },
+      { controls: { made: 4, seen: 4, deleted: 3 } }, { deleted: 0 }, { found: 0, deleted: 0 },
+    ]);
   });
 
   it('sees a mana stone', () => {

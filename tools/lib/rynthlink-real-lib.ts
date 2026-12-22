@@ -90,7 +90,7 @@ export function reachedInOrder(path: ReadonlyArray<{ x: number; y: number }>, po
 }
 
 /** The connector's limits per second (PR 919 and 922): actions and selections, key presses, printed lines. */
-export const RYNTH_LIMITS = { actions: 50, keyPresses: 20, printLines: 200 };
+export const RYNTH_LIMITS = { actions: 50, keyPresses: 20, stops: 20, printLines: 200 };
 export type RynthCount = { kind: keyof typeof RYNTH_LIMITS | 'busyAnswers'; n: number };
 
 /**
@@ -128,6 +128,7 @@ export function countRynthFrame(fromPage: boolean, type: number, body: Uint8Arra
   if (type === 0x90) return body[4] ? { kind: 'keyPresses', n: 2 } : null;
   if (type === 0x91) return body[0] ? { kind: 'keyPresses', n: 1 } : null;
   if (type === 0x94) return { kind: 'keyPresses', n: 3 };
+  if (type === 0x92) return { kind: 'stops', n: 1 };
   if (type !== 0x83) return null;
   const n = new TextDecoder().decode(body.subarray(4)).split(/\r\n|[\r\n\u2028\u2029]/).filter((line) => line.trim()).length;
   return n ? { kind: 'printLines', n } : null;
@@ -345,6 +346,9 @@ export function waitingSteady(samples: readonly number[]): boolean {
   return Math.max(...samples) <= 65_536 && mean(samples.slice(-quarter)) <= mean(samples.slice(0, quarter)) + 4096;
 }
 
+/** A floor on the kills that name the character: the runs that passed reached 14.6 to 15 a minute. */
+export const OWN_KILLS_PER_MINUTE = 12;
+
 /**
  * R10. The limits are this tool's: a third of the frames or half as much memory again, and a floor of ten swings a
  * minute (a melee swing takes about two seconds) so that five idle minutes cannot pass.
@@ -354,7 +358,7 @@ export function soakVerdict(v: {
   waiting: readonly number[]; longestStillS: number; kills: number; attacks: number; linkOpen: boolean; lostLines: number;
 }): Verdict {
   return verdictOf(v.seconds >= 300 && v.pageErrors === 0 && v.fps.before > 0 && v.fps.after >= v.fps.before * 0.67
-    && v.heapMb.before > 0 && v.heapMb.after <= v.heapMb.before * 1.5 + 100 && waitingSteady(v.waiting) && v.longestStillS < 30 && v.kills > 0
+    && v.heapMb.before > 0 && v.heapMb.after <= v.heapMb.before * 1.5 + 100 && waitingSteady(v.waiting) && v.longestStillS < 30 && v.kills >= (v.seconds / 60) * OWN_KILLS_PER_MINUTE
     && v.attacks >= (v.seconds / 60) * 10 && v.linkOpen && v.lostLines === 0);
 }
 
@@ -365,4 +369,15 @@ export function threadVerdict(v: {
 }): Verdict {
   return verdictOf(v.attackingOutside && v.entered && v.hostilesInside > 0 && v.threadLines === 1 && quiet(v.inside)
     && v.newEnchantmentsInside === 0 && v.left && quiet(v.after));
+}
+
+/**
+ * K, for --cleanup-only: creatures were named, every spot's control was made, seen and removed, and no named creature is
+ * left. With `plant` the planted one must have been found.
+ */
+export function sweepVerdict(v: {
+  spots: number; controls: { made: number; seen: number; deleted: number }; named: number; found: number; deleted: number; plant: boolean;
+}): Verdict {
+  return verdictOf(v.named > 0 && v.controls.made === v.spots && v.controls.seen === v.spots && v.controls.deleted === v.spots
+    && v.deleted === v.found && (!v.plant || v.found > 0));
 }

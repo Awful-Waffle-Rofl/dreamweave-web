@@ -257,7 +257,15 @@ runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no R
 beyond the control it makes at each spot. `--plant` makes one creature and one item first, so that both deletions have
 something to be judged on.
 Both live checks give their dev server's origin the browser's permission to reach this computer, as a player who chose
-Allow has, and print the state they run with. Past `--max-minutes` (default 30) no further step starts, so keep
+Allow has, and print the state they run with.
+
+Step W of the real check (`--only W`, and part of a full run) turns the server's switch `web_rynth_enabled` off and on
+and watches the client: off in a fight, off across a relog, on again, and a fresh page while off. It needs an Admin
+account. It is SKIPPED, and the run says why, where the client or the server has no switch, where the account may not
+read it, where it is already off, or where other characters are in the world (`--others-ok` overrides that: the server
+cannot say which of them play with the web client). The value is restored and read back on every path; if that fails the
+log says how to restore it by hand. W4 changes the switch while the page is at character select, so it needs
+`--flip <script>`, a command of your own that sets it from outside (`<script> web_rynth_enabled true|false`). Past `--max-minutes` (default 30) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)
