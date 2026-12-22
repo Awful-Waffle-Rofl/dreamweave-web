@@ -299,7 +299,7 @@ jumps only when the character does not already stand on the spot. W6 fights dumm
 
 Step `standing` (`--only standing`, and part of a full run) covers creatures that stood before RynthAi starts. S1
 (monsters idle for 2 minutes), S2 (monsters present at a login) and S3 (dummies made 60 s earlier) are made with no jump
-afterwards and must be attacked. S4 jumps a few metres after making them: that they are ignored is a known limit of
+afterwards and must be attacked. S4 makes a short jump after making them: that they are ignored is a known limit of
 Rynth, so it is RECORDED, with what brought them back, and a run that sees them attacked says so loudly. The monsters
 stay idle because the test character is not attackable as it comes.
 

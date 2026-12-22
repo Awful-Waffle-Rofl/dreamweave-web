@@ -58,7 +58,7 @@ import {
 } from './lib/rynthlink-switch-lib.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
 import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
-import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, type Copied } from './lib/rynthlink-run-lib.ts';
+import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, wasAttacked, type Copied } from './lib/rynthlink-run-lib.ts';
 import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
@@ -1166,8 +1166,6 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   // So S1 to S3 must be attacked, and S4 (a jump after they were made) is a known limit that is recorded.
   // The creatures stay idle because the test character is not attackable as it comes; the distances show they stood.
   await step(page, 'standing', 'creatures that stood before RynthAi started', async () => {
-    /** 3 m south of the field, in the same landblock. */
-    const NEARBY = '@teleloc 0xAAB10026 [96 141 126] 1 0 0 0';
     const toField = async (): Promise<void> => { if (!onSpot(await position(page), FIELD)) await goTo(page, FIELD); };
     const clear = async (): Promise<void> => {
       await removeDummies();
@@ -1178,14 +1176,19 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const m = await metresTo(page, g);
       return { id: hex(g), metres: Number.isFinite(m) ? round(m, 1) : null };
     }));
-    /** Starts RynthAi and waits for a hit. */
-    const attacked = async (ms = 30_000): Promise<{ hit: boolean; msToHit: number | null }> => {
+    const here = async (ids: number[]): Promise<number> => (await alive(page)).filter((g) => ids.includes(g)).length;
+    /** Waits for the creatures to be attacked: a hit, or one of them killed. */
+    const seenAttacked = async (ids: number[], ms: number): Promise<{ hit: boolean; msToHit: number | null; hits: number; attacks: number; gone: number }> => {
+      const from = { at: Date.now(), hits, attacks, here: await here(ids) };
+      const now = async () => ({ hits: hits - from.hits, attacks: attacks - from.attacks, gone: from.here - await here(ids) });
+      const hit = await until(page, async () => wasAttacked(await now()), ms);
+      return { hit, msToHit: hit ? Date.now() - from.at : null, ...await now() };
+    };
+    /** Starts RynthAi, then waits as above. */
+    const attacked = async (ids: number[], ms = 30_000): Promise<Awaited<ReturnType<typeof seenAttacked>>> => {
       if (aborted) throw new Error(`not starting RynthAi: ${aborted}`);
-      const from = hits;
-      const startedAt = Date.now();
       await startRynthAi(cmds.fightStart);
-      const hit = await until(page, () => hits > from, ms);
-      return { hit, msToHit: hit ? Date.now() - startedAt : null };
+      return seenAttacked(ids, ms);
     };
     const relog = async (): Promise<void> => {
       if (aborted) throw new Error(`not logging out: ${aborted}`);
@@ -1207,8 +1210,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     const mustBeAttacked = (id: string, name: string, prepare: () => Promise<number[]>): Promise<void> => made(prepare, async (ids, from) => {
       const before = await where(ids);
       const startedAfterMs = Date.now() - from;
-      const { hit, msToHit } = await attacked();
-      record(id, name, verdictOf(ids.length > 0 && hit), { hit, msToHit, startedAfterMs, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from) });
+      const seen = await attacked(ids);
+      record(id, name, verdictOf(ids.length > 0 && seen.hit), { ...seen, startedAfterMs, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from) });
       await stopRynthAi();
     });
     try {
@@ -1228,17 +1231,18 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         return alive(page, DUMMY.name);
       });
       await made(() => spawn(page, 2, FOE), async (ids, from) => {
-        await goTo(page, NEARBY);
+        // Onto the field's spot again: at most a couple of metres, so the creatures stay as near as in S1 to S3.
+        await goTo(page, FIELD);
         const jumpSeen = copiedObjects(copied, from).some((c) => c.what === 'teleport');
         const before = await where(ids);
-        const first = await attacked();
+        const first = await attacked(ids);
         const again = async (act: () => Promise<void>): Promise<boolean> => {
           await stopRynthAi();
           await act();
-          return (await attacked(20_000)).hit;
+          return (await attacked(ids, 20_000)).hit;
         };
         const recovery = first.hit ? null : await firstBack([
-          ['waiting 60 s more with RynthAi on', () => { const n = hits; return until(page, () => hits > n, 60_000); }],
+          ['waiting 60 s more with RynthAi on', async () => (await seenAttacked(ids, 60_000)).hit],
           ['walking away and back', () => again(async () => {
             for (const key of ['w', 's']) { await page.keyboard.down(key); await sleep(page, 3000); await page.keyboard.up(key); await sleep(page, 500); }
           })],
@@ -1250,7 +1254,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
           ['a relog', () => again(relog)],
         ]);
         if (first.hit) log('!!!!!!!! S4: the creatures WERE attacked after a jump. Rynth has changed: its known limit may be gone.');
-        record('S4', 'a jump of 3 m in the landblock after the monsters were made (a known limit of Rynth: recorded)', ids.length && jumpSeen ? 'RECORDED' : 'SKIPPED', {
+        record('S4', 'a short jump in the landblock after the monsters were made (a known limit of Rynth: recorded)', ids.length && jumpSeen ? 'RECORDED' : 'SKIPPED', {
           jumpSeen, attackedAtOnce: first.hit, msToHit: first.msToHit, recovery, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from),
         });
         await stopRynthAi();

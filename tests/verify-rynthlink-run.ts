@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copiedObjects, firstBack, onSpot, parseBuild, parseStarted, treeState } from '../tools/lib/rynthlink-run-lib.js';
+import { copiedObjects, firstBack, onSpot, parseBuild, parseStarted, treeState, wasAttacked } from '../tools/lib/rynthlink-run-lib.js';
 import { exitCode } from '../tools/lib/rynthlink-live-lib.js';
 
 describe('what a report says of its run', () => {
@@ -7,6 +7,7 @@ describe('what a report says of its run', () => {
 
   it('names the commit and whether the tree was clean, or which files were not', () => {
     expect(treeState(git(''))).toEqual({ commit: 'abc123', tree: 'clean' });
+    expect(treeState(git('?? .sim-ready\n'))).toEqual({ commit: 'abc123', tree: 'clean' });
     expect(treeState(git(' M tools/a.ts\n?? tools/b.ts\n'))).toEqual({ commit: 'abc123', tree: ['tools/a.ts', 'tools/b.ts'] });
     expect(treeState(() => { throw new Error('not a git repository'); })).toEqual({ commit: null, tree: 'unknown' });
   });
@@ -32,6 +33,13 @@ describe('what a report says of its run', () => {
 
   it('names a teleport among them, with no object', () => {
     expect(copiedObjects([{ t: 5, op: 0xf751, id: 7 }], 0)).toEqual([{ afterMs: 5, what: 'teleport', id: '' }]);
+  });
+
+  it('counts a creature killed at one blow as attacked, and one that only went as not', () => {
+    expect(wasAttacked({ hits: 1, attacks: 1, gone: 0 })).toBe(true);
+    expect(wasAttacked({ hits: 0, attacks: 1, gone: 1 })).toBe(true);
+    expect(wasAttacked({ hits: 0, attacks: 0, gone: 1 })).toBe(false);
+    expect(wasAttacked({ hits: 0, attacks: 1, gone: 0 })).toBe(false);
   });
 
   it('jumps nowhere when the character already stands on the spot', () => {

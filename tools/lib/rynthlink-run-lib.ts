@@ -5,7 +5,8 @@ export type Tree = { commit: string | null; tree: 'clean' | 'unknown' | string[]
 export function treeState(git: (args: string[]) => string): Tree {
   try {
     const commit = git(['rev-parse', 'HEAD']).trim();
-    const changed = git(['status', '--porcelain']).split('\n').filter((l) => l.trim()).map((l) => l.slice(3));
+    // `.sim-ready` is the queue's own mark on the tree it prepared.
+    const changed = git(['status', '--porcelain']).split('\n').filter((l) => l.trim() && l !== '?? .sim-ready').map((l) => l.slice(3));
     return { commit, tree: changed.length ? changed : 'clean' };
   } catch { return { commit: null, tree: 'unknown' }; }
 }
@@ -45,6 +46,12 @@ export async function firstBack(arms: ReadonlyArray<readonly [string, () => Prom
   }
   return { by: null, afterMs: now() - from, tried };
 }
+
+/**
+ * Whether the creatures were attacked: a hit landed, or one of them went while swings ended. A killing swing ends in
+ * ActionCancelled and is counted as no hit, so a creature that dies at one blow leaves only its own going.
+ */
+export const wasAttacked = (v: { hits: number; attacks: number; gone: number }): boolean => v.hits > 0 || (v.gone > 0 && v.attacks > 0);
 
 /** A server message the client copied to Rynth: its opcode, and the object it names first. */
 export type Copied = { t: number; op: number; id: number };
