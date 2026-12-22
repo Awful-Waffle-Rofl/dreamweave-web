@@ -17,6 +17,7 @@
  * local server only. It puts the character in god mode, where it stays. R11 needs an Admin account (`@dd give`).
  * The dev server must be started with ACJS_AGENT_TEST_BUILD=1: until RynthLink is released it is compiled in only there.
  * `--leftovers <guid,guid>` names items an earlier, cut-short run left in the pack, to be deleted with this run's own.
+ * `--only standing` records how RynthAi treats creatures that stood before it started (about 5 minutes).
  * Step W (the server switch) needs an Admin account and a server with `web_rynth_enabled`; it is skipped, and said so,
  * where the server does not answer for it. `--others-ok` runs it with other characters in the world.
  * `--second-admin <account>` (password: RL_SECOND_PASSWORD, else the queue's AC_PASSWORD_2 where it granted that
@@ -26,7 +27,7 @@
  * restore command printed; while it exists, every start of this tool and of rynthlink-live.ts restores first.
  * `--cleanup-only` does only that, and deletes the creatures named with `--creatures <guid,guid>` (`createdCreatures` in an
  * earlier report) where they are near the field; Rynth is not started.
- * The job budget must be well over `--max-minutes` (default 30): past it no further step starts and the run cleans up
+ * The job budget must be well over `--max-minutes` (default 40): past it no further step starts and the run cleans up
  * in its own time. A signal leaves only the sender's grace (the queue's is 30 s), so then cleanup is cut to what
  * matters most and the rest is reported as left.
  *
@@ -34,7 +35,7 @@
  * the cleanup failed. 2: rig fault.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import type { Page } from 'playwright';
@@ -53,10 +54,11 @@ import {
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
-  parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, ALONE_WAIT_MS, untilAlone,
+  parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, ALONE_WAIT_MS, untilAlone, flipInAFight, offStop,
 } from './lib/rynthlink-switch-lib.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
-import { ask, fetchSwitch, pageOps, population, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
+import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, AIMED_ACTIONS, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict, type Aim, type Copied } from './lib/rynthlink-run-lib.ts';
 import { accountOf } from './lib/account-lock.ts';
 import { queueCharacterName } from './lib/queue-context.ts';
 
@@ -97,7 +99,7 @@ const LINE = {
 const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i > -1 ? process.argv[i + 1] : undefined; };
 const script = arg('--real');
 const only = arg('--only')?.split(',');
-const maxMinutes = Number(arg('--max-minutes') ?? 30);
+const maxMinutes = Number(arg('--max-minutes') ?? 40);
 /** Only remove what earlier runs left (with --leftovers) and their creatures near the field: Rynth is not started. */
 const cleanupOnly = process.argv.includes('--cleanup-only');
 /** W: run although other characters are in the world. */
@@ -113,7 +115,18 @@ let hurriedBy = Infinity;
 /** What the game connection has carried of the switch's messages, and the zone's, which shows the reading works. */
 const policySeen = { subscribes: 0, zoneAnswers: 0, policyAnswers: 0 };
 /** Every frame of the Rynth link by type, for what went to Rynth before a close. */
-const rynthFrames: Array<{ fromPage: boolean; type: number }> = [];
+const rynthFrames: Array<{ fromPage: boolean; type: number; act?: number }> = [];
+/** The objects the client told Rynth of and took back. */
+const copied: Copied[] = [];
+/** The targets of the swings Rynth asked for, and for each hit the target last asked for. */
+const aims: Aim[] = [];
+const struck: Aim[] = [];
+const hexId = (n: number): string => `0x${n.toString(16)}`;
+const aimedSince = (t: number): string[] => [...new Set(aims.filter((a) => a.t >= t).map((a) => hexId(a.target)))];
+/** Lines said again beside the exit line. */
+const notices: string[] = [];
+/** The tree this run ran and the server it ran against: in every report. */
+const run = { ...treeState((args) => execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8' })), serverBuild: null as string | null, serverStarted: null as string | null };
 /** The switch's value before W changed it; null while there is nothing to restore. */
 let switchOriginal: boolean | null = null;
 let switchNotRun = '';
@@ -246,7 +259,7 @@ function listen(page: Page): void {
     // fights"); a kill in one swing shows as a corpse that names the character.
     if (/\[AttackDone\] /.test(text)) { attacks++; lastAttackDoneAt = Date.now(); }
     if (USE_LINE.test(text) || /\[(AttackDone|CommenceAttack)\]/.test(text)) useLines.push({ at: Date.now(), line: clean(text).slice(0, 220) });
-    if (/\[AttackDone\] errorType=0x0\b/.test(text)) hits++;
+    if (/\[AttackDone\] errorType=0x0\b/.test(text)) { hits++; struck.push({ t: Date.now(), target: aims.at(-1)?.target ?? 0 }); }
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
     const view = /\[AC\] ViewContents: container=0x([0-9a-f]+) \d+ items: \[(.*)\]/i.exec(text);
@@ -262,7 +275,19 @@ function listen(page: Page): void {
         for (const frame of streams[fromPage ? 1 : 0](Buffer.from(payload))) {
           rynthFramesSeen++;
           framesByDirection[fromPage ? 1 : 0]++;
-          rynthFrames.push({ fromPage, type: frame.type });
+          // What Rynth asks the client to do: the action's code, second in a tracked one.
+          const actAt = !fromPage && frame.type === 0x82 ? 0 : !fromPage && frame.type === 0x84 ? 4 : -1;
+          if (actAt >= 0 && frame.body.length >= actAt + 4) {
+            const v = new DataView(frame.body.buffer, frame.body.byteOffset);
+            const act = v.getUint32(actAt, true);
+            if (AIMED_ACTIONS.includes(act) && frame.body.length >= actAt + 8) aims.push({ t: Date.now(), target: v.getUint32(actAt + 4, true) });
+            rynthFrames.push({ fromPage, type: frame.type, act });
+          } else rynthFrames.push({ fromPage, type: frame.type });
+          if (fromPage && frame.type === 0x02 && frame.body.length >= 4) {
+            const v = new DataView(frame.body.buffer, frame.body.byteOffset);
+            const op = v.getUint32(0, true);
+            if (op === OBJECT_CREATED || op === OBJECT_DELETED || op === PLAYER_TELEPORT) copied.push({ t: Date.now(), op, id: frame.body.length >= 8 ? v.getUint32(4, true) : 0 });
+          }
           const c = countRynthFrame(fromPage, frame.type, frame.body);
           if (c) rynthCounts.push({ t: Date.now(), ...c });
         }
@@ -679,6 +704,20 @@ const connectedShown = (page: Page): Promise<{ inLog: number; inView: number }> 
 /** The connected line as it stood right after the last entry, before anything was typed. */
 let shownAtEntry: { inLog: number; inView: number } | null = null;
 /** Back to character select, where the connector links; then in again. Returns the sockets open before entering. */
+/** Waits for one of these standing creatures to be attacked. */
+async function seenAttacked(page: Page, ids: readonly number[], ms: number): Promise<ReturnType<typeof standingAttack> & { ms: number | null }> {
+  const from = Date.now();
+  const look = async () => {
+    const here = await alive(page);
+    // A corpse is appraised only where one of them has gone.
+    const own = ids.some((g) => !here.includes(g)) ? await ownCorpses(page) : [];
+    return standingAttack({ ids, from, copied, ownCorpses: own, asked: aims, struck });
+  };
+  const seen = await until(page, async () => (await look()).attacked, ms);
+  return { ...await look(), ms: seen ? Date.now() - from : null };
+}
+/** The ids in such a result, as the report writes them. */
+const inHex = (v: Awaited<ReturnType<typeof seenAttacked>>) => ({ ...v, asked: v.asked.map(hexId), hit: v.hit.map(hexId), killed: v.killed.map(hexId) });
 async function relink(page: Page): Promise<number> {
   if (aborted) throw new Error(`not relinking: ${aborted}`);
   await logOut(page);
@@ -895,7 +934,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
 
   /** A fight going against something that does not die: RynthAi started and attacks in the last six seconds. */
   const startFight = async (): Promise<{ before: ReturnType<typeof activity> }> => {
-    await goTo(page, FIELD);
+    // A jump makes Rynth forget what already stands there, so none is made where none is needed.
+    if (!onSpot(await position(page), FIELD)) await goTo(page, FIELD);
     await ensureFoes(page, 2, DUMMY);
     const from = hits;
     await startRynthAi(cmds.fightStart);
@@ -1147,6 +1187,115 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     await stopRynthAi();
   });
 
+  // Creatures that stood before RynthAi started. Age plays no part: Rynth's host forgets every object but the player and
+  // carried items at a PlayerTeleport, and the server sends creatures again only once the client has lost sight of them.
+  // So S1 to S3 must be attacked, and S4 (a jump after they were made) is a known limit that is recorded.
+  // The creatures stay idle because the test character is not attackable as it comes; the distances show they stood.
+  await step(page, 'standing', 'creatures that stood before RynthAi started', async () => {
+    const toField = async (): Promise<void> => { if (!onSpot(await position(page), FIELD)) await goTo(page, FIELD); };
+    const clear = async (): Promise<void> => {
+      await removeDummies();
+      for (const g of await alive(page, FOE.name)) await deleteCreature(page, g);
+    };
+    const hex = (n: number): string => `0x${n.toString(16)}`;
+    const where = (ids: number[]): Promise<Array<{ id: string; metres: number | null }>> => Promise.all(ids.map(async (g) => {
+      const m = await metresTo(page, g);
+      return { id: hex(g), metres: Number.isFinite(m) ? round(m, 1) : null };
+    }));
+    /** Starts RynthAi, then waits for one of them to be attacked. */
+    const attacked = async (ids: number[], ms = 30_000): Promise<Awaited<ReturnType<typeof seenAttacked>>> => {
+      if (aborted) throw new Error(`not starting RynthAi: ${aborted}`);
+      await startRynthAi(cmds.fightStart);
+      return seenAttacked(page, ids, ms);
+    };
+    const relog = async (): Promise<void> => {
+      if (aborted) throw new Error(`not logging out: ${aborted}`);
+      await logOut(page);
+      await sleep(page, 8000);
+      await enterAgain(page);
+      await sleep(page, 3000);
+      // As after every relink: nothing of RynthAi's is taken to have survived the relog.
+      await lockDown();
+    };
+    /** Stops, clears, stands on the field, and only then makes the creatures: no jump comes after unless `prepare` makes one. */
+    const made = async <T>(prepare: () => Promise<number[]>, judge: (ids: number[], from: number) => Promise<T>): Promise<T> => {
+      await stopRynthAi();
+      await toField();
+      await clear();
+      const from = Date.now();
+      return judge(await prepare(), from);
+    };
+    const mustBeAttacked = (id: string, name: string, prepare: () => Promise<number[]>): Promise<void> => made(prepare, async (ids, from) => {
+      const before = await where(ids);
+      const startedAfterMs = Date.now() - from;
+      const seen = await attacked(ids);
+      const jumps = jumpsSinceMade(copied, ids, from);
+      record(id, name, standingVerdict({ stood: ids.length, attacked: seen.attacked, jumps }), { ...inHex(seen), jumps, targets: aimedSince(from), startedAfterMs, creatures: before, after: await where(ids), copiedToRynth: copiedObjects(copied, from) });
+      await stopRynthAi();
+    });
+    try {
+      await mustBeAttacked('S1', 'real monsters that stood idle for 2 minutes, no jump since they were made', async () => {
+        const ids = await spawn(page, 2, FOE);
+        await sleep(page, 120_000);
+        return ids;
+      });
+      await mustBeAttacked('S2', 'the same monsters present at a login, no jump since', async () => {
+        const ids = await spawn(page, 2, FOE);
+        await relog();
+        return ids;
+      });
+      await mustBeAttacked('S3', 'target dummies made 60 s earlier, no jump since', async () => {
+        await ensureFoes(page, 2, DUMMY);
+        await sleep(page, 60_000);
+        return alive(page, DUMMY.name);
+      });
+      await made(() => spawn(page, 2, FOE), async (ids, from) => {
+        // Onto the field's spot again: at most a couple of metres, so the creatures stay as near as in S1 to S3.
+        await goTo(page, FIELD);
+        const jumpSeen = copiedObjects(copied, from).some((c) => c.what === 'teleport');
+        const before = await where(ids);
+        const first = await attacked(ids);
+        const again = async (act: () => Promise<void>): Promise<boolean> => {
+          await stopRynthAi();
+          await act();
+          return (await attacked(ids, 20_000)).attacked;
+        };
+        const atOnce = 'S4: the creatures WERE attacked after a jump. Rynth has changed: its known limit may be gone.';
+        if (first.attacked) { notices.push(atOnce); log(`!!!!!!!! ${atOnce}`); }
+        let recovery: Awaited<ReturnType<typeof firstBack>> | null = null;
+        let armError: string | null = null;
+        try {
+          if (!first.attacked) recovery = await firstBack([
+            ['waiting 60 s more with RynthAi on', async () => (await seenAttacked(page, ids, 60_000)).attacked],
+            ['walking away and back', () => again(async () => {
+              for (const key of ['w', 's']) { await page.keyboard.down(key); await sleep(page, 3000); await page.keyboard.up(key); await sleep(page, 500); }
+            })],
+            ['out of sight for 35 s and back', () => again(async () => {
+              await goTo(page, '@telepoi Holtburg');
+              await sleep(page, 35_000);
+              await goTo(page, FIELD);
+            })],
+            ['a relog', () => again(relog)],
+          ]);
+        } catch (e) {
+          if (aborted) throw e;
+          armError = clean(e);
+          // Back to the field and into the world, for the clearing and the step after.
+          await stopRynthAi().catch(() => {});
+          if (!(await inWorld(page).catch(() => false))) await enterAgain(page).catch(() => {});
+          await goTo(page, FIELD).catch(() => {});
+        }
+        record('S4', 'a short jump in the landblock after the monsters were made (a known limit of Rynth: recorded)', ids.length && jumpSeen && !armError ? 'RECORDED' : 'SKIPPED', {
+          jumpSeen, attackedAtOnce: first.attacked, first: inHex(first), targets: aimedSince(from), recovery, error: armError, creatures: before, after: await where(ids).catch(() => null), copiedToRynth: copiedObjects(copied, from),
+        });
+        await stopRynthAi();
+      });
+    } finally {
+      await stopRynthAi();
+      await clear();
+    }
+  });
+
   // W: the server's switch. It is changed only after the server has answered for it, and restored on every path.
   await step(page, 'W', 'the server switch turns Rynth off and on', async () => {
     /** This run's own characters in the world while the tested page is in it. */
@@ -1160,8 +1309,10 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const inWorldNow = await population(page);
       log(`the switch reads ${value}, world population ${inWorldNow}`);
       // Only the others are waited for: a switch that cannot be read, or is already off, will not change by waiting.
-      if (value) return untilAlone(async () => othersRefusal({ population: await population(page), own: own(), othersOk }), waiting);
-      return switchRefusal({ value, population: inWorldNow, own: own(), othersOk });
+      if (!value) return switchRefusal({ value, population: inWorldNow, own: own(), othersOk });
+      const stillThere = await untilAlone(async () => othersRefusal({ population: await population(page), own: own(), othersOk }), waiting);
+      // Read again: somebody may have turned it off during the wait.
+      return stillThere ?? switchRefusal({ value: await fetchSwitch(page), population: own(), own: own(), othersOk });
     };
     const why = await off();
     if (why) {
@@ -1184,8 +1335,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       if (aborted) throw new Error(`not flipping: ${aborted}`);
       let answer: 'changed' | 'already' | null = null;
       const type = async (): Promise<void> => { answer = await ask(on, `@modifybool ${SWITCH_KEY} ${value}`, parseChange); };
-      if (value) await type();
-      else {
+      if (value) {
+        await type();
+        // Read back on: there is nothing of this run's left to restore, and a later off is somebody else's.
+        if ((await fetchSwitch(on)) === true) { switchOriginal = null; clearMarker(MARKER); }
+      } else {
         switchOriginal = true;
         await flipAway(MARKER, true, await serverHere(page, pageUrl), log, type);
       }
@@ -1203,8 +1357,18 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await ev(page, "window.__ac.gameUI.toggleOptionsPage('gameplay')");
       return box;
     };
-    // Fresh creatures every time: RynthAi does not take up again one that was there when it was last stopped (measured;
-    // why is inside Rynth). Stopped first, so that they are made while it is stopped.
+    // Fresh creatures every time, made after any jump: Rynth's headless host forgets every object but the player and
+    // carried items at a PlayerTeleport (0xF751), and the server does not send creatures again after a jump inside a
+    // landblock. Stopped first, so they are made while it is stopped.
+    let flipped = false;
+    /** Read before every off, after any wait. True: the off is not to be done, and W ends here. */
+    const stopW = async (asker: Page, id: string, name: string): Promise<boolean> => {
+      const why = offStop(await asking(() => fetchSwitch(asker)), switchOriginal !== null);
+      if (why) { switchNotRun = why; skip(id, name, why); return true; }
+      flipped = true;
+      return false;
+    };
+    const hitsRise = async (): Promise<boolean> => { const from = hits; return until(page, () => hits > from, 10_000); };
     const fights = async (): Promise<boolean> => {
       await stopRynthAi();
       await removeDummies();
@@ -1212,11 +1376,13 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     };
     try {
       // W1
+      const wFrom = Date.now();
       const fought = await fights();
       const offBefore = await chatCount(page, LINE.serverOff);
       const lostBefore = await chatCount(page, LINE.lost);
-      const others = await othersNow(page, own());
-      if (others) { switchNotRun = others; skip('W1', 'off in the middle of a fight', others); return; }
+      const ready = await flipInAFight({ others: () => othersNow(page, own()), rose: hitsRise, fight: fights });
+      if (ready.why) { switchNotRun = ready.why; skip('W1', 'off in the middle of a fight', ready.why); return; }
+      if (await stopW(page, 'W1', 'off in the middle of a fight')) return;
       const openAtFlip = await openSockets(page);
       const t0 = Date.now();
       const offAnswer = await flip(false);
@@ -1226,15 +1392,16 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const aliveAfter = (await alive(page, DUMMY.name)).length;
       const row = await rowNow(page);
       const boxKept = await ticked();
+      const hitsBefore = hits;
       await autoRunHook(page, true);
       const autoStarted = await until(page, async () => (await autoPressed(page)) === 'true', 5000);
-      await sleep(page, 3000);
+      const autoHit = await until(page, () => hits > hitsBefore, 10_000);
       await autoRunHook(page, false);
       const autoStopped = await until(page, async () => (await autoPressed(page)) === 'false', 5000);
       await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
-      const w1 = { fought, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
+      const w1 = { fought, rising: ready.rising, autoHit, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
         lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
-      record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer });
+      record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer, targets: aimedSince(wFrom) });
 
       // W2
       const madeBefore = await socketsMade();
@@ -1256,10 +1423,36 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       // Its macro was never told to stop: the link was closed under it.
       await stopRynthAi();
       await lockDown();
+      const from3 = Date.now();
       const foughtAgain = await fights();
       const w3 = { onLines, socketsInWorld, openAtSelect, row: await rowNow(page), foughtAgain };
-      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer });
+      record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer, targets: aimedSince(from3) });
       await stopRynthAi();
+
+      // W6: the dummies of W3 stand through an off and an on, with no jump between, and are fought again.
+      const stood = await alive(page, DUMMY.name);
+      const openBefore6 = await openSockets(page);
+      const inTheWay6 = await othersNow(page, own());
+      if (inTheWay6) skip('W6', 'dummies that stood through an off and on', inTheWay6);
+      else {
+        if (await stopW(page, 'W6', 'dummies that stood through an off and on')) return;
+        const from6 = Date.now();
+        const offAnswer6 = await flip(false);
+        const closed6 = await closedWithin(Date.now());
+        const onAnswer6 = await flip(true);
+        await sleep(page, 3000);
+        await relink(page);
+        await stopRynthAi();
+        await lockDown();
+        await startRynthAi(cmds.fightStart);
+        const seen = await seenAttacked(page, stood, 30_000);
+        const jumps = jumpsSinceMade(copied, stood);
+        const w6 = { openBefore: openBefore6, offAnswer: offAnswer6, onAnswer: onAnswer6, closedMs: closed6, stood: stood.length, attacked: seen.attacked, jumps };
+        record('W6', 'dummies that stood through an off and on', stoodThroughSwitchVerdict(w6), {
+          ...w6, seen: inHex(seen), ids: stood.map(hexId), targets: aimedSince(from6), copiedToRynth: copiedObjects(copied, from6),
+        });
+        await stopRynthAi();
+      }
 
       // W4: this page cannot type at character select, so the second Admin session flips the switch there.
       if (!second) skip('W4', 'off and on at character select', 'needs a second Admin session to flip the switch while this page is at character select: --second-admin <account>');
@@ -1270,6 +1463,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
         const inTheWay = await othersNow(other, 1);
         if (inTheWay) skip('W4', 'off and on at character select', inTheWay);
         else {
+          if (await stopW(other, 'W4', 'off and on at character select')) { await enterAgain(page); return; }
           const openBefore = await openSockets(page);
           // The 2 s start when the server has the new value, not when the command was typed.
           const serverHasIt = (await flip(false, other)) === 'changed';
@@ -1289,9 +1483,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       // W4 linked again: stop and lock down as W3 did before anything fights.
       await stopRynthAi();
       await lockDown();
+      const from5 = Date.now();
       const fought5 = await fights();
-      const inTheWay = await othersNow(page, own());
-      if (inTheWay) { skip('W5', 'a fresh page with the switch off', inTheWay); return; }
+      const ready5 = await flipInAFight({ others: () => othersNow(page, own()), rose: hitsRise, fight: fights });
+      if (ready5.why) { skip('W5', 'a fresh page with the switch off', ready5.why); return; }
+      if (await stopW(page, 'W5', 'a fresh page with the switch off')) return;
       const offAnswer5 = await flip(false);
       await closedWithin(Date.now());
       await leave();
@@ -1313,17 +1509,23 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const byType = (fromPage: boolean): Record<string, number> => frames.filter((f) => f.fromPage === fromPage).reduce<Record<string, number>>(
         (out, f) => ({ ...out, [`0x${f.type.toString(16).padStart(2, '0')}`]: (out[`0x${f.type.toString(16).padStart(2, '0')}`] ?? 0) + 1 }), {});
       const w5 = {
-        fought: fought5, socketsMade: sockets.length, newAnswers: policySeen.policyAnswers - answersFrom, row: await rowNow(page), offRow: SWITCH_LINES.off,
+        fought: fought5 && ready5.rising, socketsMade: sockets.length, newAnswers: policySeen.policyAnswers - answersFrom, row: await rowNow(page), offRow: SWITCH_LINES.off,
         rynthRunning: rynth.running, after: quietAfter, openAtEnd: await openSockets(page), attacksSinceEntry: attacks - attacksFrom,
       };
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {
         ...w5,
         offAnswer: offAnswer5,
+        targets: aimedSince(from5),
         socketOpenMs: sockets.map((x) => (x.openedAt && x.closedAt ? Math.round(x.closedAt - x.openedAt) : null)),
         toRynthBeforeTheClose: byType(true), fromRynthBeforeTheClose: byType(false),
       });
     } finally {
-      await restoreSwitch(page, pageUrl);
+      if (switchOriginal !== null) await restoreSwitch(page, pageUrl);
+      else if (flipped && !aborted) {
+        // Put back and read back when this run turned it on. Off now means somebody else: it is left.
+        const value = await fetchSwitch(page);
+        record('WR', 'the server switch reads on at the end', value ? 'PASS' : 'SKIPPED', { readBack: value, wrote: false });
+      }
     }
   });
 }
@@ -1369,7 +1571,7 @@ async function main(): Promise<number> {
   const writeReport = (): void => {
     mkdirSync(OUT, { recursive: true });
     writeFileSync(resolve(OUT, 'real-report.json'), JSON.stringify({
-      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), exit: exitCode(steps, rigFault), rigFault, only: only ?? null, permission, createdCreatures: [...spawned.keys()], steps, cleanup,
+      tool: 'live RynthLink check with the real Rynth', at: new Date().toISOString(), run, exit: exitCode(steps, rigFault), rigFault, only: only ?? null, permission, createdCreatures: [...spawned.keys()], steps, cleanup,
     }, null, 2));
   };
   /** Rynth first, so that nothing acts while things are deleted; then the game; then the setting and the port. */
@@ -1412,8 +1614,8 @@ async function main(): Promise<number> {
     log(`browser permission for this computer: ${JSON.stringify(permission)}`);
     log(`server: ${JSON.stringify(await serverHere(page, pageUrl))}`);
     // Which build answers is read at every start: it changes under a run that is weeks or minutes old.
-    const build = await ask(page, '@aceversion', (lines) => lines.find((l) => /version|build|commit/i.test(l) && !l.includes('@aceversion')) ?? null, 5000);
-    record('B', 'the server build that answers', build ? 'PASS' : 'SKIPPED', { build: build ? clean(build) : 'no answer to @aceversion' });
+    Object.assign(run, await readServer(page));
+    record('B', 'the server build that answers', run.serverBuild ? 'PASS' : 'SKIPPED', { ...run });
     const found = await recoverThenOpen({
       wantOpen: wanted('W'),
       recover: async () => {
@@ -1504,6 +1706,7 @@ async function main(): Promise<number> {
   // A run of W alone that could not run it must not read as a pass.
   if (wOnlyNotGreen(only ?? null, steps, switchNotRun)) rigFault = true;
   const code = exitCode(steps, rigFault);
+  for (const line of notices) log(`!!!!!!!! ${line}`);
   log(`exit ${code}, ${steps.filter((x) => x.verdict === 'SKIPPED').length} step(s) skipped, ${steps.filter((x) => x.verdict === 'FAIL').length} failed`);
   if (switchLeftOff) log(LEFT_OFF_BANNER(true, MARKER));
   return code;

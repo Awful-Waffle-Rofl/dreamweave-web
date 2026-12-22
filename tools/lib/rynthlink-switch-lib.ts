@@ -101,6 +101,29 @@ export async function untilAlone(look: () => Promise<string | null>, o: { ms: nu
   return why ? `${why} (waited ${Math.round(o.ms / 60_000)} minutes)` : null;
 }
 
+/** Why an off is not to be done, or null. `oursOff`: this run turned it off and has not seen it back on. */
+export function offStop(value: boolean | null, oursOff: boolean): string | null {
+  if (value === true) return null;
+  if (value === null) return 'the switch could not be read before an off';
+  return oursOff ? 'the switch is still off from this run' : 'somebody else has turned the switch off: it is left as it is';
+}
+
+/**
+ * An off in the middle of a fight, after a wait that may have outlasted the fight: others are looked for, then a hit
+ * must still land; where none does, the fight is started again and both are asked again.
+ */
+export async function flipInAFight(o: {
+  others: () => Promise<string | null>; rose: () => Promise<boolean>; fight: () => Promise<unknown>; tries?: number;
+}): Promise<{ why: string | null; rising: boolean }> {
+  for (let i = 0; ; i++) {
+    const why = await o.others();
+    if (why) return { why, rising: false };
+    if (await o.rose()) return { why: null, rising: true };
+    if (i + 1 >= (o.tries ?? 2)) return { why: null, rising: false };
+    await o.fight();
+  }
+}
+
 /** A run asked for W alone that did not do all of W must not read as a pass. */
 export function wOnlyNotGreen(only: readonly string[] | null, steps: ReadonlyArray<{ id: string; verdict: string }>, notRun: string): boolean {
   if (only?.length !== 1 || only[0] !== 'W') return false;
@@ -114,11 +137,11 @@ type Activity = { samples: number; attacks: number; movedM: number };
 
 /** W1. Off in a fight: closed within 2 s, then 10 s of nothing, said once, the box kept, Auto Fight usable. */
 export function offVerdict(v: {
-  fought: boolean; openAtFlip: number; closedMs: number | null; after: Activity; aliveAfter: number; row: string; offRow: string; offLines: number; lostLines: number;
+  fought: boolean; rising: boolean; autoHit: boolean; openAtFlip: number; closedMs: number | null; after: Activity; aliveAfter: number; row: string; offRow: string; offLines: number; lostLines: number;
   ticked: boolean; autoStarted: boolean; autoStopped: boolean;
 }): Verdict {
   // A link that was already gone when the switch was flipped proves nothing about the switch.
-  return verdictOf(v.fought && v.openAtFlip === 1 && v.closedMs !== null && v.closedMs <= 2000 && quiet(v.after, 8) && v.aliveAfter > 0 && v.row === v.offRow
+  return verdictOf(v.fought && v.rising && v.autoHit && v.openAtFlip === 1 && v.closedMs !== null && v.closedMs <= 2000 && quiet(v.after, 8) && v.aliveAfter > 0 && v.row === v.offRow
     && v.offLines === 1 && v.lostLines === 0 && v.ticked && v.autoStarted && v.autoStopped);
 }
 

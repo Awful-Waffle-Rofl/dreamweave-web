@@ -3,7 +3,8 @@
  * The frames themselves are encoded by tests/_harness/fakeRynth.ts.
  */
 
-export type Verdict = 'PASS' | 'FAIL' | 'SKIPPED';
+/** RECORDED: measured and written down, with no rule to judge it by yet. It fails nothing. */
+export type Verdict = 'PASS' | 'FAIL' | 'SKIPPED' | 'RECORDED';
 export interface StepResult { id: string; name: string; verdict: Verdict; evidence: Record<string, unknown> }
 
 /** An action payload: `['u32', n]` and `['f32', n]` fields, little-endian. */
