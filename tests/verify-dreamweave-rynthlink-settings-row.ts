@@ -17,6 +17,7 @@ function fake(enabled = false) {
     onChange(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     bindChat: () => {},
     chatLogBuilt: () => {},
+    line: (write) => write(),
     change(next: RynthStatus) { status = next; for (const fn of [...listeners]) fn(); },
   } as RynthConnector & { change(next: RynthStatus): void };
   return { connector, listeners, sets, change: (s: RynthStatus) => (connector as unknown as { change(n: RynthStatus): void }).change(s) };
