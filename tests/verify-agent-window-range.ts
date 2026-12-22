@@ -129,7 +129,7 @@ describe('the walk', () => {
   };
   const said = (re: RegExp): number => lines.filter((l) => re.test(l)).length;
 
-  it('a door whose first search hits the cap, a window near the goal but out of range: the door is given back, searched in full, and the walk arrives', async () => {
+  it('a door whose first search hits the cap, a window near the goal but out of range: the door is kept, searched wider, and the walk arrives', async () => {
     const g = house({ shed: true });
     realRoute(g);
     setup({ name: 'Acid Axe', itemType: 0x1, useRadius: 0.6 });
@@ -141,13 +141,11 @@ describe('the walk', () => {
     expect(r.ok, lines.join('\n')).toBe(true);
     expect(r.message).not.toMatch(/at the counter/);
     expect(n.capped).toBe(1);
-    expect(n.full).toBeGreaterThanOrEqual(1);
-    // Which path ran: set aside, the body-only re-plan with nothing left, then the give-back's full search.
-    expect(said(/left out for now, searched again/)).toBe(1);
-    expect(said(/1 doorway\(s\) left out on a capped search alone searched again in full, \d+ doorway/)).toBe(1);
+    // Which path ran: set aside, the body-only re-plan with nothing left (so no window), then the door's own wider search.
+    expect(said(/left out for now, searched again if no other route is left\); no other doorway route/)).toBe(1);
+    expect(said(/no way inside the search box; searching wider/)).toBe(1);
     const aside = plans.findIndex((p) => p.closed === 1);
     expect(plans[aside]).toMatchObject({ bodyOnly: true, result: 'none' });
-    expect(plans[aside + 1]).toMatchObject({ closed: 0, bodyOnly: false, result: 'door' });
     expect(plans.some((p) => p.result === 'window')).toBe(false);
     expect(host.me.x).toBeGreaterThan(76.5);
   });
@@ -160,7 +158,25 @@ describe('the walk', () => {
     capFirstSearch();
     const r = await walk('Acid Axe');
     expect(r.ok, lines.join('\n')).toBe(true);
-    expect(said(/searched again in full, \d+ doorway/)).toBe(1);
+    expect(said(/no way inside the search box; searching wider/)).toBe(1);
+    expect(plans.some((p) => p.result === 'window')).toBe(false);
+  });
+
+  it('two doorways set aside: the first is given back and searched in full before the window spot', async () => {
+    const g = house({ shed: true });
+    g.doors.get(ROOM)!.push({ a: ROOM, b: 0xffff, at: { x: 80, y: 36.5, z: 95.25 }, normal: { x: 0, y: 1, z: 0 }, height: 2.5, bottom: 94, grounded: true });
+    realRoute(g);
+    setup({ name: 'Acid Axe', itemType: 0x1, useRadius: 20 });
+    // The house with its south doorway open too, and screens across the straight ways.
+    host.wall = (x, y) => (inBand(x, 76.5, 0.3) && y > 36.2 && y < 43.8 && !inBand(y, 40, 0.9))
+      || (inBand(x, 83.5, 0.3) && y > 36.2 && y < 43.8) || (inBand(y, 43.5, 0.3) && x > 76.2 && x < 83.8)
+      || (inBand(y, 36.5, 0.3) && x > 76.2 && x < 83.8 && !inBand(x, 80, 0.9))
+      || (inBand(x, 68, 0.3) && inBand(y, 40, 3));
+    const n = capFirstSearch();
+    const r = await walk('Acid Axe');
+    expect(r.ok, lines.join('\n')).toBe(true);
+    expect(n.capped).toBeGreaterThanOrEqual(2);
+    expect(said(/1 doorway\(s\) left out on a capped search alone searched again in full, \d+ doorway/)).toBeGreaterThanOrEqual(1);
     expect(plans.some((p) => p.result === 'window')).toBe(false);
   });
 
