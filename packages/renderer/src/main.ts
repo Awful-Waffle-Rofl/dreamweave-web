@@ -23319,6 +23319,9 @@ async function main() {
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
       { const cp = sceneManager.cameraRecord.pos, vv = particleView.viewer; vv.x = cp[0]; vv.y = cp[1]; vv.z = cp[2]; }
+      anchorStep.gameStarted = gameStarted; anchorStep.mapView = sceneManager.isFogSystemDisabled; anchorStep.x = playerWorldX; anchorStep.feetY = playerFeetY; anchorStep.z = playerWorldZ;
+      stepDistanceAnchor(distanceAnchor, anchorStep); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the particles update and the terrain streams (moved up for P7: the particle freeze and the frame input read the same frame's character)
+      particleView.anchor = distanceAnchor.placed && !distanceAnchor.suspended ? distanceAnchor.char : undefined; // distance rule P7: the degrade-distance freeze measures from the character (banded), not the camera; Map View and the pre-login frames keep the camera
       particleView.degradeDistance = degradeLod.effectiveDegradeDistance;
       particleView.bias = degradeLod.bias;
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;
@@ -23397,8 +23400,6 @@ async function main() {
       checkPlayerDeath();
 
       framePhases.mark(PHASE.fx);
-      anchorStep.gameStarted = gameStarted; anchorStep.mapView = sceneManager.isFogSystemDisabled; anchorStep.x = playerWorldX; anchorStep.feetY = playerFeetY; anchorStep.z = playerWorldZ;
-      stepDistanceAnchor(distanceAnchor, anchorStep); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the terrain streams
       // Terrain streaming (based on the character, not the camera): always stream terrain
       // even when in surface buildings so outdoor terrain is visible through doors/windows.
       // Owner distance rule (P2): the terrain grid is centred on the distance anchor's block,

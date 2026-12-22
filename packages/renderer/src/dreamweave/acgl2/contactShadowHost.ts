@@ -7,7 +7,9 @@
  * frame has the real sun shadow, and a blob is never drawn beside it). No Graphics panel key: the switch is those two existing facts.
  *
  * WHO gets one: every creature and player the object feed draws (`ItemType.Creature`, `record.drawn`, a built model), and the local player (`env.selfShadowSubject`, it has no
- * ServerObject). Items on the ground, doors, and held copies get none. At most CONTACT_SHADOW_MAX, the nearest to the camera.
+ * ServerObject). Items on the ground, doors, and held copies get none. At most CONTACT_SHADOW_MAX, the nearest to the CHARACTER (distance rule P7; the camera when the anchor is absent: Map View,
+ * before login). The nearest-MAX set is a ranking, so it has membership hysteresis: a shadow listed last frame keeps its place unless a challenger is more than FX_GAP_M closer to the
+ * character than it is (an incumbent ranks as if FX_GAP_M nearer), so a crowd jittering around the 64th place does not churn the list.
  *
  * SIZE: the footprint of the Setup's collision cylinders (`cylSpheres`, the object's own footprint in its local frame: the union of their extents, centre and half extents), padded by
  * FOOTPRINT_PAD and scaled by the object's ObjScale; a Setup with none falls back to its `radius`. Oriented by the object's heading (the horizontal projection of its local forward).
@@ -18,7 +20,8 @@
  * interior on a landscape block: the dungeon collision is not loaded) the object's own feet height stands in. A lookup that moved less than QUERY_EPS since the object's last one is reused,
  * so a standing crowd costs no BSP walk.
  * FADE: with height above the ground (`contactHeightFade`: a jumper's shadow thins and shrinks), with the object's own translucency and viewer fade (a cloaked or faded body
- * has no solid shadow), and with distance from the camera (acgl2's `ContactShadowPass.stage`, up to the degrade distance).
+ * has no solid shadow), and with distance from the character (acgl2's `ContactShadowPass.stage`, up to the degrade distance; the camera
+ * when no anchor): a continuous fade keyed to the character, so it does not move when the camera turns.
  */
 import { ItemType } from '@ac/shared';
 import { NO_EFFECTS, type GfxEffects } from '../gfx/contract.js';
@@ -26,6 +29,8 @@ import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
 import type { GfxWorldEnv } from '../gfx/env.js';
 import type { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
+import { distanceAnchor, type DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
+import { FX_GAP_M } from '@ac/world-geom/fxDistance.js';
 import { RECORD_Q_ONE } from '@ac/world-geom/records/objectRecord.js';
 import {
   CONTACT_SHADOW_MAX, CONTACT_SHADOW_OPACITY, CONTACT_SHRINK_AT_GONE, contactHeightFade, contactShadowRecord, type ContactShadowRecord,
@@ -54,8 +59,10 @@ export const QUERY_EPS = 0.15;
 export const QUERY_EPS_Y = 0.15;
 /** How far below the object's feet an indoor floor is searched (metres). */
 export const INDOOR_SEARCH_DROP = 4;
-/** Hysteresis-free prefilter: an object farther than this from the camera is not considered (acgl2 fades by the degrade distance, which is never larger). */
+/** Prefilter: an object farther than this from the character (the camera without an anchor) is not considered (acgl2 fades by the degrade distance, which is never larger, so nothing on screen depends on this edge and it needs no band). */
 export const PREFILTER_M = 400;
+/** The incumbent memory is swept past this many entries. */
+const HELD_MAX = 512;
 /** The cached lookups are dropped past this many entries (objects that left leave their entry behind). */
 const GROUND_CACHE_MAX = 512;
 
@@ -108,6 +115,8 @@ export type ContactShadowEnv = Pick<GfxWorldEnv, 'serverObjects' | 'loadSetupMod
 export interface ContactShadowHostOptions {
   /** The record the hook writes (tests inject their own). Default: the shared one the frame input reads. */
   record?: ContactShadowRecord;
+  /** The distance anchor the ranking measures from (tests inject their own). Default: the shared one the host steps. Unplaced or suspended (Map View): the camera. */
+  anchor?: DistanceAnchorView;
 }
 
 export class ContactShadowHost {
@@ -117,9 +126,15 @@ export class ContactShadowHost {
   // The candidates of one frame: the nearest CONTACT_SHADOW_MAX.
   private readonly candRec: Array<ObjectRecord | null> = new Array<ObjectRecord | null>(CONTACT_SHADOW_MAX).fill(null);
   private readonly candSetup = new Int32Array(CONTACT_SHADOW_MAX);
-  private readonly candD2 = new Float64Array(CONTACT_SHADOW_MAX);
+  /** The candidates' ranking keys: the distance from the character, less FX_GAP_M for last frame's incumbents (distance rule P7). */
+  private readonly candKey = new Float64Array(CONTACT_SHADOW_MAX);
+  private readonly anchor: DistanceAnchorView;
+  /** guid -> the `frameNo` it was last listed in: an incumbent was listed in the frame before. Entries of objects that left are swept past HELD_MAX. */
+  private readonly held = new Map<number, number>();
+  private frameNo = 0;
+  private anchored = false;
   private candN = 0;
-  private candMax = 0;
+  private candMax = -Infinity;
   private candMaxAt = 0;
   /** What the last frame did (debug): instances written, ground lookups made, lookups reused. */
   written = 0;
@@ -129,6 +144,7 @@ export class ContactShadowHost {
 
   constructor(opts: ContactShadowHostOptions = {}) {
     this.record = opts.record ?? contactShadowRecord;
+    this.anchor = opts.anchor ?? distanceAnchor;
   }
 
   /** The frame hook's `before`: write this frame's list (or nothing). */
@@ -140,14 +156,19 @@ export class ContactShadowHost {
   /** Exposed for tests: the hook's body with the switch given. */
   write(on: boolean, env: ContactShadowEnv): void {
     const rec = this.record;
+    this.frameNo++;
     rec.begin();
     this.written = 0; this.lookups = 0; this.reused = 0;
     this.on = on;
     if (!on) return;
     const cam = env.cameraRecord?.() ?? null;
     if (!cam) return;
-    const cx = cam.pos[0], cy = cam.pos[1], cz = cam.pos[2];
-    this.candN = 0; this.candMax = 0; this.candMaxAt = 0;
+    const an = this.anchor;
+    const anchored = an.placed && !an.suspended;
+    const from = anchored ? an.char : cam.pos; // distance rule P7: rank from the character; the camera only without an anchor
+    const cx = from[0], cy = from[1], cz = from[2];
+    this.anchored = anchored;
+    this.candN = 0; this.candMax = -Infinity; this.candMaxAt = 0;
     const self = env.selfShadowSubject?.() ?? null;
     // The self record carries no `geometry` flag (selfSource never sets it); its parts being filed is the same fact.
     if (self && self.setupId !== 0 && self.record.drawn && !self.record.hidden && (self.record.geometry || self.record.partCount > 0)) this.consider(self.record, self.setupId, cx, cy, cz);
@@ -157,28 +178,30 @@ export class ContactShadowHost {
       this.consider(r, o.setupId, cx, cy, cz);
     }
     for (let i = 0; i < this.candN; i++) this.emit(this.candRec[i]!, this.candSetup[i], env);
-    for (let i = 0; i < this.candN; i++) this.candRec[i] = null; // no record is held past the frame
+    for (let i = 0; i < this.candN; i++) { this.held.set(this.candRec[i]!.guid, this.frameNo); this.candRec[i] = null; } // no record is held past the frame; the listed ones are next frame's incumbents
+    if (this.held.size > HELD_MAX) for (const [g, f] of this.held) if (f !== this.frameNo) this.held.delete(g);
     this.written = rec.count;
     rec.active = rec.count > 0;
     if (this.ground.size > GROUND_CACHE_MAX) this.ground.clear();
   }
 
-  /** Keep the nearest CONTACT_SHADOW_MAX candidates. */
+  /** Keep the nearest CONTACT_SHADOW_MAX candidates (by distance from the character, an incumbent ranking FX_GAP_M nearer than it is). */
   private consider(r: ObjectRecord, setupId: number, cx: number, cy: number, cz: number): void {
     const dx = r.pos[0] - cx, dy = r.pos[1] - cy, dz = r.pos[2] - cz;
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > PREFILTER_M * PREFILTER_M) return;
+    const key = this.anchored && this.held.get(r.guid) === this.frameNo - 1 ? Math.sqrt(d2) - FX_GAP_M : Math.sqrt(d2);
     if (this.candN < CONTACT_SHADOW_MAX) {
       const i = this.candN++;
-      this.candRec[i] = r; this.candSetup[i] = setupId; this.candD2[i] = d2;
-      if (d2 >= this.candMax) { this.candMax = d2; this.candMaxAt = i; }
+      this.candRec[i] = r; this.candSetup[i] = setupId; this.candKey[i] = key;
+      if (key >= this.candMax) { this.candMax = key; this.candMaxAt = i; }
       return;
     }
-    if (d2 >= this.candMax) return;
+    if (key >= this.candMax) return;
     const k = this.candMaxAt;
-    this.candRec[k] = r; this.candSetup[k] = setupId; this.candD2[k] = d2;
-    let m = -1, at = 0;
-    for (let i = 0; i < CONTACT_SHADOW_MAX; i++) if (this.candD2[i] > m) { m = this.candD2[i]; at = i; }
+    this.candRec[k] = r; this.candSetup[k] = setupId; this.candKey[k] = key;
+    let m = -Infinity, at = 0;
+    for (let i = 0; i < CONTACT_SHADOW_MAX; i++) if (this.candKey[i] > m) { m = this.candKey[i]; at = i; }
     this.candMax = m; this.candMaxAt = at;
   }
 
