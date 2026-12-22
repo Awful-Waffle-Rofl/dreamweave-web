@@ -70,14 +70,19 @@ export class FakeRynth {
   /** The client called transport.close(). */
   closed = false;
   readonly transport: LinkTransport;
+  /** Runs inside send(), after a frame is accepted: what a transport can do synchronously. */
+  onSent: ((type: number) => void) | null = null;
+  /** Runs inside send(), before it returns false. */
+  onRefused: (() => void) | null = null;
 
   constructor() {
     const host = this;
     this.transport = {
       send(type: number, body: Uint8Array): boolean {
-        if (host.failSends || host.closed) return false;
+        if (host.failSends || host.closed) { host.onRefused?.(); return false; }
         host.received.push(decode(type, body));
         if (host.countBuffered) host.bufferedBytes += body.length + 1;
+        host.onSent?.(type);
         return true;
       },
       close(): void { host.closed = true; },
