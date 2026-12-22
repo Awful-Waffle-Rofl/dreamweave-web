@@ -857,7 +857,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_travel',
-    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): ask for the route to a Nav-to indicator and walk it to the end (the client judges the trip: arrived is the last walk reaching the target on its floor). A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck (the walker gave up), elevated-goal (the step is at a height the walk found no way to), timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
+    description: 'AGENT TEST BUILD ONLY (a player build has no travel method): ask for the route to a Nav-to indicator and walk it to the end (the client judges the trip: arrived is the last walk reaching the target on its floor, or ending within the use range of a thing there). A playtest runner sends `/test navto ...` first (it sets indicator 0 to a test destination), then calls this. Answers "travel arrived after N s (K steps)" or "travel failed (reason) after N s (K steps): detail"; the reasons are noroute, otherrealm, nothere, targetgone, disabled, stopped, stuck (the walker gave up), elevated-goal (the step is at a height the walk found no way to), timeout, portal, talk, recall, gem, missing-item, attacked, unknown-step, cancelled, busy.',
     props: {
       ...PROFILE_PROP,
       indicator: { type: 'number', description: 'Which Nav-to indicator to start and follow: 0 (default) is the quest pin, 1 to 5 a pin slot.' },

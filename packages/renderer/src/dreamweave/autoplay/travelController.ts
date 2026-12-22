@@ -10,7 +10,8 @@
  *    Either resolves with ONE outcome, never throws: `arrived`, or `failed` with a typed reason (navFollow.ts TRAVEL_FAIL_REASONS).
  *  - A change of step, a Cleared, or a cleared store stops the running action (its ActionControl.alive() turns false) and the
  *    loop decides afresh. A Pending (a new route being asked for) does not stop it: the trip waits and goes on with the new route.
- *  - Arrival is the trip's own: the final walk succeeding on the target's floor. A jump step is done when the route advances.
+ *  - Arrival is the trip's own: the final walk succeeding on the target's floor, or ending within the use range of a thing at
+ *    the target. A jump step is done when the route advances.
  *  - Time: each step has a deadline (a walk's by its distance, any other step's flat), the wait for a plan has one, and the whole
  *    trip has one (the caller's `budgetMs`, a HARD CEILING); an uncooperative host is cut off ABORT_GRACE_MS after its deadline.
  *  - Progress: a trip is not cut at a fixed length, it is cut when it stops getting anywhere. Every completed route step, a replan
@@ -74,6 +75,8 @@ export interface TravelHost {
   useGem(a: GemAction, ctl: ActionControl): Promise<HostResult>;
   /** The terrain's height (agent global metres) under a point, or null: tells a step at a height of its own (a roof) from one on the ground (navFollow stepElevated). */
   groundZ?(x: number, y: number): number | null;
+  /** Whether a thing in view standing at this point can be used from where the character stands. Absent: nothing can. */
+  inUseRange?(at: { cell: number; x: number; y: number; z: number }): boolean;
   /** Stops any movement; called when a trip ends. */
   halt?(): void;
   /** False while the character is between places (portal space). Absent: taken as true. */
@@ -485,7 +488,8 @@ export class TravelController {
           : null;
         const groundZ = this.deps.host.groundZ;
         action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}),
-          ...(this.goal !== null ? { targetZ: this.goal.z } : {}) });
+          ...(this.goal !== null ? { target: this.goal } : {}),
+          ...(this.deps.host.inUseRange ? { inUseRange: (at: { cell: number; x: number; y: number; z: number }) => this.deps.host.inUseRange!(at) } : {}) });
       }
       // The trip's own goal replaces the route's end: its last walk step walks there.
       if (this.goal !== null && action.kind === 'walk' && state.kind === 'route' && action.step === state.steps.length - 1) {

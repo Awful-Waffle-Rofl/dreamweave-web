@@ -44,8 +44,9 @@ export interface ServerTeleport {
 }
 
 /**
- * The one way main.ts places the player after a teleport, so a listener (the trip watch) cannot be left out without the
- * teleport itself being left out.
+ * Places the player for a position that answers a teleport, then tells the listener (the trip watch), in one call. That holds
+ * for a caller that goes through this: nothing here stops main.ts placing the player itself or giving wireNav another
+ * listener, and no test imports main.ts.
  */
 export class TeleportHandoff {
   private listener: ((d: ServerTeleport) => void) | null = null;

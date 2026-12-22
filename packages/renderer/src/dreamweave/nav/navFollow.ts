@@ -12,7 +12,7 @@
  *    one final Walk) the target. A Recall or Gem has no place to reach (flag NoWaypoint): the player uses it where they stand;
  *  - the server answers once and judges nothing. A jump (Portal, Talk, Recall, Gem) is done when the trip watch sees the
  *    teleport land where planned and advances `current`; the trip has ARRIVED when the final walk reports success and the
- *    character is on the target's floor.
+ *    character is on the target's floor, or the walk ends within the use range of a thing standing at the target.
  */
 import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NavClearReason, NavStepFlag, NavStepKind, type NavStep } from './navWire.js';
 import type { NavState } from './navStore.js';
@@ -122,8 +122,10 @@ export interface FollowInput {
   last: FollowLast | null;
   /** The terrain's height (global metres) under a point, or null when unknown: what tells a step up a tower from a step on the ground. */
   groundAt?: (x: number, y: number) => number | null;
-  /** The height (global metres) the final walk must end at, when the trip's target is not the route's own last step. */
-  targetZ?: number;
+  /** The trip's target, when it is not the route's own last step (cell and landblock-local point). */
+  target?: { cell: number; x: number; y: number; z: number };
+  /** Whether a thing in view at the target can be used from where the character stands (TravelHost.inUseRange). */
+  inUseRange?: (at: { cell: number; x: number; y: number; z: number }) => boolean;
 }
 
 export interface GlobalPoint { x: number; y: number; z: number }
@@ -252,7 +254,7 @@ function clearedAction(reason: number): FollowAction {
  * timeout, attacked; a missing item or spell ends it at once).
  */
 export function decideFollow(input: FollowInput): FollowAction {
-  const { state, indicator, me, last, groundAt, targetZ } = input;
+  const { state, indicator, me, last, groundAt, target, inUseRange } = input;
   switch (state.kind) {
     case 'none':
     case 'pending':
@@ -273,7 +275,11 @@ export function decideFollow(input: FollowInput): FollowAction {
   if (what === null) return failed('unknown-step', index, `step ${index + 1} has kind ${step.kind}, which this client does not know`);
   const mine = last && last.step === index && last.action === what ? last : null;
   if (mine) {
-    if (what === 'walk' && mine.result === 'ok' && index === state.steps.length - 1) return afterFinalWalk(mine, index, step, me, groundAt, targetZ);
+    if (what === 'walk' && index === state.steps.length - 1) {
+      // Within the target's own use range the trip has arrived, whatever floor the walk ended on and however it ended.
+      if (mine.result !== 'attacked' && inUseRange?.(target ?? step)) return { kind: 'done' };
+      if (mine.result === 'ok') return afterFinalWalk(mine, index, step, me, groundAt, target?.z);
+    }
     const verdict = afterAttempt(mine, what, index, step);
     if (verdict) return verdict;
   }

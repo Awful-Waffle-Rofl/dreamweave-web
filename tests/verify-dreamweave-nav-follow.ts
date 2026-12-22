@@ -187,7 +187,7 @@ describe('nav follow: after an action was tried', () => {
     const w: FollowLast = { step: 2, action: 'walk', result: 'ok', tries: 1, waitedMs: 0 };
     const at = stepPoint(WALK);
     const up = { state: s, indicator: null, me: { ...ME, z: at.z + 20 }, last: w };
-    expect(decideFollow({ ...up, targetZ: at.z + 20 })).toEqual({ kind: 'done' });
+    expect(decideFollow({ ...up, target: { cell: WALK.cell, x: WALK.x, y: WALK.y, z: at.z + 20 } })).toEqual({ kind: 'done' });
     expect(decideFollow(up).kind).toBe('walk');
   });
 

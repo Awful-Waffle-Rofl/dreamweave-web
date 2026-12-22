@@ -8,7 +8,9 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeAgentTravel, type AgentTravelOptions } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
 import type { HostResult, TravelHost, TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
-import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
+import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
+import { FakeHost } from './_harness/agentFake.js';
 import { TeleportHandoff } from '../packages/renderer/src/dreamweave/nav/navHost.js';
 import type { WatchPos } from '../packages/renderer/src/dreamweave/nav/navWatch.js';
 import { NAV_ROUTE, NavClearReason, NavOp, NavStepKind, parseNavRoute } from '../packages/renderer/src/dreamweave/nav/navWire.js';
@@ -68,8 +70,15 @@ const trackerMsg = (pin: TrackerPin | null, n: number): QuestTrackerUpdate => ({
 });
 
 /** The server: `once` echoes the request id and says nothing more; `today` sends id 0 and keeps talking. */
-/** `portal`: what the next use of a portal does instead of landing where planned. */
-function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = []) {
+/**
+ * `portal`: what the next use of a portal does instead of landing where planned. `item`: a thing at the target with this use
+ * radius, seen by the real agent API from the floor below (the host's inUseRange is the real travel host's).
+ */
+function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = [], item: number | null = null) {
+  const seen = new FakeHost();
+  seen.me = { ...seen.me, cell: target.cell, x: below.x, y: below.y, z: below.z };
+  if (item !== null) seen.add({ guid: 0x80000601, name: 'Silver Gem', itemType: 0x800, cell: target.cell, x: target.x, y: target.y, z: target.z, useRadius: item, radius: 0.3, height: 0.2 });
+  const eyes = createAgentTravelHost(new AgentApi(seen));
   let place: WatchPos | null = { ...somewhere };
   let walking: { resolve(r: HostResult): void; elevated: boolean } | null = null;
   const walks: boolean[] = [];
@@ -96,6 +105,7 @@ function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = []) {
   };
   let used = 0;
   const host: TravelHost = {
+    inUseRange: (at) => eyes.inUseRange!(at),
     position: () => (place ? { ...global(place), realm: null } : null),
     inWorld: () => place !== null,
     usePortal: async () => {
@@ -128,7 +138,7 @@ function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = []) {
     pin: async (pin: TrackerPin | null) => { tracker.apply(trackerMsg(pin, ++trackerSeq)); await tick(100); },
     say,
     /** The walk in progress ends, the body at `p`. */
-    async walked(p: WatchPos): Promise<void> { place = { ...p }; walking!.resolve({ result: 'ok', message: 'arrived' }); walking = null; await tick(500); },
+    async walked(p: WatchPos, result: HostResult['result'] = 'ok'): Promise<void> { place = { ...p }; walking!.resolve({ result, message: result }); walking = null; await tick(500); },
     /** Starts a trip and takes it through both portals, up to the final walk in progress. */
     async toTheWalk(opts: AgentTravelOptions = {}): Promise<{ out: TravelOutcome | null }> {
       const box: { out: TravelOutcome | null } = { out: null };
@@ -275,6 +285,34 @@ describe('when the trip goes wrong, the follower waits for the new route', () =>
     r.session.feed.startNav(0, 'questDirections');
     const trip = await r.toTheWalk();
     expect([trip.out, r.starts()]).toEqual([null, 1]);
+    await r.walked(target);
+    expect(trip.out).toMatchObject({ result: 'arrived' });
+  });
+});
+
+describe('a target on another floor is arrived at within its own use range', () => {
+  it.each(['ok', 'elevated'] as const)('an item there within its use range: the walk that ends %s below has arrived', async (result) => {
+    const r = rig('once', [], 12);
+    const trip = await r.toTheWalk();
+    await r.walked(below, result);
+    expect([trip.out?.result, r.walks.length]).toEqual(['arrived', 1]);
+  });
+
+  // 9 m straight up is 10.9 m as a use is measured (cylinders, edge to edge), so a radius of 10 is out of range.
+  it('an item there out of its use range does not: the walk goes on up', async () => {
+    const r = rig('once', [], 10);
+    const trip = await r.toTheWalk();
+    await r.walked(below);
+    expect([trip.out, r.walks]).toEqual([null, [false, true]]);
+    await r.walked(below, 'elevated');
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
+  });
+
+  it('no object in view: the floor alone decides', async () => {
+    const r = rig('once');
+    const trip = await r.toTheWalk();
+    await r.walked(below);
+    expect([trip.out, r.walks]).toEqual([null, [false, true]]);
     await r.walked(target);
     expect(trip.out).toMatchObject({ result: 'arrived' });
   });

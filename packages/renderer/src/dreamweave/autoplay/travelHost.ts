@@ -460,6 +460,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     position: me,
     landblock,
     inWorld: () => api.status().screen !== 'portal-space',
+    inUseRange: (at) => api.pointInUseRange(at),
     groundZ: (x, y) => api.groundZAt?.(x, y) ?? null,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
