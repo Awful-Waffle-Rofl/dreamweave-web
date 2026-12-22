@@ -209,6 +209,17 @@ describe('nav trip: what the client judges by', () => {
     expect([r.starts(), r.current]).toEqual([1, 1]);
   });
 
+  it('the distance is from where the player walked to, not from where they last arrived', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleport(dungeonLanding);
+    r.go({ ...dungeonLanding, x: dungeonLanding.x + 150 });
+    r.pass(1000);
+    r.teleport({ ...dungeonLanding, x: dungeonLanding.x + 190 });
+    expect([r.starts(), r.current]).toEqual([1, 1]);
+  });
+
   it('a stale answer after a teleport is dropped', () => {
     const r = rig();
     r.session.feed.startNav(2);
