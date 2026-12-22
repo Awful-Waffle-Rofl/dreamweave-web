@@ -31,6 +31,8 @@ Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
   uses (such as `/ra`, `/rynth`, `/vt`, `/mt` and `/ub`) go to Rynth. Everything else is typed to the game as always.
 - Lines that Rynth prints in chat start with `[Rynth`.
 - Auto Fight and Patrol are off while Rynth is connected.
+- After a short jump that lands close by, Rynth may ignore monsters that were already near you. Move out of their
+  sight for about half a minute and come back. Monsters you walk up to, and those there when you log in, are fine.
 - Inside Threads Rynth cannot act, because automation is not allowed there. It still receives what the server sends.
   After you leave a Thread it stays off until you type a Rynth command (such as `/ra help`) or log out.
 - While connected, Rynth receives what the server sends your character, chat you receive included. It also gets your
