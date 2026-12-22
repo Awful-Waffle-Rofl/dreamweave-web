@@ -1562,7 +1562,9 @@ describe('the hover highlight adopter is called by the install hook (feed update
     const log: string[] = [];
     const feed = { attach() {}, detach() {}, release() { log.push('feed.release'); }, update() { log.push('feed.update'); }, forEachHeldCopy() {}, handleOf: () => -1, counts: {} } as unknown as NonNullable<Parameters<typeof installAcgl2>[0]['objects']>['feed'];
     const adopter = { frame() { log.push('hover.frame'); if (over.frameThrows) throw new Error('boom'); }, release() { log.push('hover.release'); } } as unknown as HoverHighlightAdopter;
-    const r = rig({ acgl2: fakeAcgl2(), objects: over.noFeed ? undefined : { feed }, hoverHighlight: adopter });
+    const a = fakeAcgl2();
+    (a as unknown as { serverObjects: unknown }).serverObjects = { litObjects: 0, setGlow: () => true }; // the layer the feed attaches to (as the weapon glow rig gives it)
+    const r = rig({ acgl2: a, objects: over.noFeed ? undefined : { feed }, hoverHighlight: adopter });
     return { r, log };
   }
   it('frame runs after the feed update in a drawn frame', async () => {
