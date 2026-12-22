@@ -712,8 +712,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       const frame = () => { n++; const t = performance.now() - from; if (t < 5000) requestAnimationFrame(frame); else done(n / (t / 1000)); }; requestAnimationFrame(frame); })`);
     const heap = (): Promise<number> => ev(page, '(performance.memory?.usedJSHeapSize ?? 0) / 1048576');
     await goTo(page, FIELD);
-    // Two dummies keep the swings coming; a creature every ten seconds gives kills without filling the field with corpses.
-    await ensureFoes(page, 2, DUMMY);
+    // A creature every four seconds keeps it busy. No dummies: RynthAi keeps a target until it dies, so it would kill nothing.
     const notMine = new Set(await creatures(page, FOE.name));
     await noteCorpses(page);
     const corpsesBefore = foeCorpses.size;
@@ -729,7 +728,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     let created = 0;
     while (Date.now() - from < 300_000) {
       await sleep(page, 2000);
-      if (Date.now() - from >= created * 10_000) { await createLoose(page, FOE, notMine); created++; }
+      if (Date.now() - from >= created * 4_000) { await createLoose(page, FOE, notMine); created++; }
       await noteCorpses(page);
       kills = foeCorpses.size - corpsesBefore;
       await noManaStones(page);
@@ -744,7 +743,6 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await stopRynthAi();
     await sleep(page, 2000);
     for (const g of await creatures(page, FOE.name)) if (!notMine.has(g)) spawned.set(g, FOE.name);
-    await removeDummies();
     const longestStillS = round(longestStill(samples), 1);
     const errors = pageErrors - errorsFrom;
     record('R10', name, soakVerdict({ seconds, pageErrors: errors, fps: { before: before.fps, after: after.fps }, heapMb: { before: before.heapMb, after: after.heapMb }, waiting, longestStillS, kills, attacks: started, linkOpen, lostLines }), {
