@@ -1413,3 +1413,55 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'arrived' });
   });
 });
+
+describe('travel controller: waits that used to have no end of their own', () => {
+  it('after a jump nothing is done until the character is out of portal space', async () => {
+    const t = setup();
+    let inWorld = true;
+    t.host.inWorld = () => inWorld;
+    t.store.apply(snap([PORTAL, WALK], 0));
+    track(t.controller.follow());
+    await t.tick();
+    inWorld = false;
+    t.calls[0]!.resolve({ result: 'ok', message: 'went through' });
+    t.store.apply(snap([PORTAL, WALK], 1));
+    await t.tick(5000);
+    expect(t.log).toEqual(['usePortal@0']);
+    inWorld = true;
+    await t.tick(500);
+    expect(t.log).toEqual(['usePortal@0', 'walk@1']);
+    t.controller.cancel();
+    await t.tick(ABORT_GRACE_MS);
+  });
+
+  it('busy with a route of the same indicator held: the route is left alone', async () => {
+    const t = setup({ sendOk: false });
+    t.store.apply(snap([WALK], 0, 0));
+    expect(await t.controller.start(0)).toMatchObject({ result: 'failed', reason: 'busy' });
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('another indicator\'s route replaces the followed one: the trip stops and leaves that route alone', async () => {
+    const t = setup();
+    t.store.apply(snap([WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    t.store.apply(snap([WALK_NO_CELL], 0, 5));
+    await t.tick(ABORT_GRACE_MS + 100);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stopped' });
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('a goal walk that ends below the goal is walked again carrying the height', async () => {
+    const elevated: Array<boolean | undefined> = [];
+    const t = setup();
+    t.host.walk = (a): Promise<HostResult> => { elevated.push(a.elevated); return Promise.resolve({ result: 'ok', message: '' }); };
+    t.store.apply(snap([WALK], 0));
+    expect(WALK.cell & 0xffff).toBeLessThan(0x100); // outdoors: only there does a walk carry the height as a flag
+    const trip = track(t.controller.follow({ goal: { cell: WALK.cell, x: WALK.x, y: WALK.y, z: WALK.z + 9 } }));
+    await t.tick(500);
+    expect(elevated).toEqual([false, true]);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'elevated-goal' });
+  });
+});
+

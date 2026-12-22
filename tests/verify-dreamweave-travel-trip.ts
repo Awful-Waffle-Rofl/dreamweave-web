@@ -7,7 +7,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeAgentTravel, type AgentTravelOptions } from '../packages/renderer/src/dreamweave/autoplay/agentTravel.js';
-import type { HostResult, TravelHost, TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
+import { DEFAULT_TRAVEL_LIMITS, type HostResult, type TravelHost, type TravelOutcome } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
+import { DEFAULT_GATE_MAX_HOLD_MS } from '../packages/renderer/src/dat/streaming/PortalSpaceGate.js';
+import { TELEPORT_ANIM_WARM_HOLD_MAX_TIME } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { createAgentTravelHost } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { FakeHost } from './_harness/agentFake.js';
@@ -74,7 +76,7 @@ const trackerMsg = (pin: TrackerPin | null, n: number): QuestTrackerUpdate => ({
  * `portal`: what the next use of a portal does instead of landing where planned. `item`: a thing at the target with this use
  * radius, seen by the real agent API from the floor below (the host's inUseRange is the real travel host's).
  */
-function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = [], item: number | null = null) {
+function rig(mode: 'once' | 'today', portal: Array<'refused' | 'stuck' | WatchPos> = [], item: number | null = null) {
   const seen = new FakeHost();
   seen.me = { ...seen.me, cell: target.cell, x: below.x, y: below.y, z: below.z };
   if (item !== null) seen.add({ guid: 0x80000601, name: 'Silver Gem', itemType: 0x800, cell: target.cell, x: target.x, y: target.y, z: target.z, useRadius: item, radius: 0.3, height: 0.2 });
@@ -114,9 +116,11 @@ function rig(mode: 'once' | 'today', portal: Array<'refused' | WatchPos> = [], i
       if (odd === 'refused') return { result: 'refused', message: 'You are too low level' };
       const st = session.store.state;
       const step = st.kind === 'route' ? st.current : 0;
-      const to = odd ?? landings[step]!;
+      const to = odd === undefined || odd === 'stuck' ? landings[step]! : odd;
       place = null;
       teleports.take({ landblock: to.cell, x: to.x, y: to.y, z: to.z, rw: 1, rx: 0, ry: 0, rz: 0 }, true);
+      // The new area never comes on screen.
+      if (odd === 'stuck') return { result: 'ok', message: 'went through' };
       setTimeout(() => {
         place = { ...to };
         // Today's server saw the teleport: it advances the step and replans.
@@ -317,3 +321,27 @@ describe('a target on another floor is arrived at within its own use range', () 
     expect(trip.out).toMatchObject({ result: 'arrived' });
   });
 });
+
+describe('a trip whose world goes away', () => {
+  it('a portal that never leaves portal space fails after the portal wait, not before', async () => {
+    const r = rig('once', ['stuck']);
+    const trip = await r.toTheWalk();
+    await r.tick(DEFAULT_TRAVEL_LIMITS.portalWaitMs - 10_000);
+    expect(trip.out).toBeNull();
+    await r.tick(15_000);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout', detail: 'still in portal space 280 s after a jump' });
+  });
+
+  it('the limit is longer than the client may hold portal space over a load', () => {
+    expect(DEFAULT_TRAVEL_LIMITS.portalWaitMs).toBeGreaterThan(DEFAULT_GATE_MAX_HOLD_MS + TELEPORT_ANIM_WARM_HOLD_MAX_TIME * 1000);
+  });
+
+  it('a disconnect ends the trip at once and says the connection was lost', async () => {
+    const r = rig('once');
+    const trip = await r.toTheWalk();
+    r.session.onConnectionEvent({ type: 'disconnected' });
+    await r.tick(5000);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'stopped', detail: 'the connection was lost: the session ended' });
+  });
+});
+

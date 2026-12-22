@@ -224,6 +224,42 @@ the Settings row. `--only core` or `--only ws` runs half. `--control` breaks the
 fail. It writes `verification/rynthlink/` (report and screenshots, ignored by git). Exit 0: nothing failed, 1: a step
 or the cleanup failed, 2: rig fault. The number of skipped steps is printed beside the exit code.
 
+### RynthLink with the real Rynth
+
+`tools/rynthlink-real.ts` checks the page's own RynthLink connector against a real Rynth, with no test hook and no
+scripted frames. Rynth is a third-party program. DreamWeave does not ship it or include it, and this repository holds
+neither it nor anything that starts it.
+
+**What you provide (not in the repo):** a script that starts your own copy of Rynth and its browser bridge, named with
+`--real <script>`. The tool relies only on this contract:
+
+- it is started as `<script> --origin <page origin>` (never with `--record`);
+- within 60 s it prints one line starting `READY `, once a page can connect to the bridge on `ws://127.0.0.1:9191`;
+- it stays in the foreground and stops everything it started on SIGTERM, SIGINT or the death of its parent;
+- it keeps a `suite/` folder beside itself, emptied at every start, from which RynthAi reads its profiles. The tool
+  writes its monster rules, route and settings profile there after `READY` and before the character enters the world.
+
+What is typed to drive RynthAi is `DEFAULT_COMMANDS` in `tools/lib/rynthlink-real-lib.ts`; `--commands <json>` replaces
+any of it. Until RynthLink is released it is compiled in only in the agent test build, so the dev server needs
+`ACJS_AGENT_TEST_BUILD=1`. Run it through the sim queue, pinned to the machine your script runs on, against a local
+server only:
+
+```
+sim submit --class batch --machine <machine> --account <admin account> --no-page --mem 6 --budget 45m --source commit:<sha> \
+  --repo dreamweave-web --label rynthlink-real --pull verification/rynthlink -- env ACJS_AGENT_TEST_BUILD=1 \
+  bash tools/acgl2-live-twin.sh node --import tsx tools/rynthlink-real.ts --real <script>
+```
+
+Run the tool with `node --import tsx`, not `npx tsx`, so that a cancelled job's signal reaches it and it cleans up. The
+Thread step needs an Admin account (`@dd give`); without one it fails, so leave it out with `--only`. `--only R3,R4`
+runs those steps (R1 and the lock-down always run). `--cleanup-only` starts no Rynth: it deletes the items named with
+`--leftovers` and the creatures named with `--creatures` (`createdCreatures` in an earlier run's report), and nothing else
+beyond the control it makes at each spot. `--plant` makes one creature and one item first, so that both deletions have
+something to be judged on.
+Both live checks give their dev server's origin the browser's permission to reach this computer, as a player who chose
+Allow has, and print the state they run with. Past `--max-minutes` (default 30) no further step starts, so keep
+the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
+
 ## How to play (any Claude Code session in this repo)
 
 Say "go play" (or `/play`). The skill (`.claude/skills/play/SKILL.md`) does this:

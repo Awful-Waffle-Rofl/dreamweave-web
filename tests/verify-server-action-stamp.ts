@@ -34,8 +34,9 @@ function harness(local = false, era1999 = false) {
     queueAction: (k: number) => queued.push(k & 0xffff), setForwardMotion: () => true, playDeath: () => {},
     setStanceFromId: () => {}, changeStyle: () => true, isPlayingAction: false, currentStyleId: 0x8000003d,
   };
-  som.registerAnimatedEntity(0x50000001, { motionManager: mm } as never, local);
-  return { som, queued };
+  const relog = () => som.registerAnimatedEntity(0x50000001, { motionManager: mm } as never, local);
+  relog();
+  return { som, queued, relog };
 }
 
 describe('isServerActionNewer (15-bit, wrap-aware)', () => {
@@ -62,6 +63,30 @@ describe('command-list actions play once per stamp', () => {
     expect(queued).toEqual([]);
     som.handleMovementEvent(actionsEvent(0x50000001, [{ cmd: 0x88, seq: 10 }]) as never);
     expect(queued).toEqual([0x88]);
+  });
+});
+
+/**
+ * BUG.relog-drops-server-actions: "/mp sometimes plays no animation, the character just stands there until the
+ * portal". ACE stamps a player's actions from a counter that starts over with every login (a new Player object:
+ * SequenceManager SequenceType.Motion), and logging out and back in reuses this page's ServerObjectManager. The
+ * last session's stamp was kept for our own guid, so the new session's recalls and spell windups read as old and
+ * were dropped until the counter passed it. A new own object starts at stamp 0, as CMotionInterp's ctor does.
+ */
+describe('our own action stamp starts over with a new session', () => {
+  const ME = 0x50000001;
+  const RECALL = 0x166; // MarketplaceRecall
+  it('after a relog in the same page, a recall with a lower stamp plays', () => {
+    const { som, queued, relog } = harness(true);
+    som.handleMovementEvent(actionsEvent(ME, [{ cmd: RECALL, seq: 40 }]) as never);
+    expect(queued).toEqual([RECALL]);
+    som.clear(); // teardownWorldState
+    relog(); // the new session's own CreateObject registers a new sequence
+    som.handleMovementEvent(actionsEvent(ME, [{ cmd: RECALL, seq: 2 }]) as never);
+    expect(queued).toEqual([RECALL, RECALL]);
+    // The new session's stamps gate as before: the same one does not replay.
+    som.handleMovementEvent(actionsEvent(ME, [{ cmd: RECALL, seq: 2 }]) as never);
+    expect(queued).toEqual([RECALL, RECALL]);
   });
 });
 

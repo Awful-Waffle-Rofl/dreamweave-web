@@ -132,7 +132,10 @@ describe('check-built-assets: DreamWeave workers', () => {
     const used = Object.entries(Object.values(r.metafile.outputs)[0]!.inputs).filter(([, v]) => v.bytesInOutput > 0).map(([f]) => f);
     expect(used.some((f) => f.endsWith('planner.worker.ts'))).toBe(true);
     expect(used.filter((f) => /node_modules\/three\/|packages\/network\//.test(f))).toEqual([]);
-    expect(r.outputFiles[0]!.contents.length).toBeLessThan(planner.maxBytes);
+    // maxBytes is for vite's chunk, which is bigger than this bundle: measured on the same tree, esbuild here 201,346 bytes,
+    // the built chunk 232,156. The ceiling is scaled by that ratio; re-measure both if either bundler changes.
+    const ESBUILD_BYTES = 201_346, VITE_BYTES = 232_156;
+    expect(r.outputFiles[0]!.contents.length).toBeLessThan(Math.floor(planner.maxBytes * ESBUILD_BYTES / VITE_BYTES));
   });
   it('a worker listed without maxBytes has no ceiling', () => {
     touch(join(root, 'packages/a/src/other.worker.ts'));
