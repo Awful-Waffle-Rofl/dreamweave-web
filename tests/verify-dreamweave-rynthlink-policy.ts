@@ -236,6 +236,29 @@ describe('the page remembers "off" across logout and login', () => {
     expect(r.lines().filter((l) => l.startsWith('Rynth is not connected'))).toEqual([]);
   });
 
+  it('drops a held "not connected" line when "off" arrives before the chat log is built', () => {
+    const r = rig({ permission: 'prompt' });
+    r.w.login();
+    r.w.enterWorld();
+    r.server(false);
+    r.connector.chatLogBuilt();
+    expect(r.lines()).toEqual([RYNTH_COPY.serverOff]);
+  });
+
+  it('holds no "not connected" line at an entry while off, even if "on" arrives before the chat log', async () => {
+    const r = rig();
+    await r.select();
+    r.enter();
+    r.server(false);
+    r.logout();
+    await r.select();
+    const before = r.lines().length;
+    r.w.enterWorld();
+    r.server(true);
+    r.connector.chatLogBuilt();
+    expect(r.lines().slice(before)).toEqual([RYNTH_COPY.serverOnAgain]);
+  });
+
   it('a dropped connection asks again too', async () => {
     const r = rig();
     await r.select();
@@ -311,7 +334,9 @@ describe('the setting', () => {
     const r = rig({ on: false });
     r.w.login();
     r.enter();
+    expect(r.asked).not.toContain(SUBSCRIBE);
     r.connector.setEnabled(true);
+    expect(r.asked).toContain(SUBSCRIBE);
     r.connector.setEnabled(false);
     r.connector.setEnabled(true);
     r.policy.atLogin(() => {});
