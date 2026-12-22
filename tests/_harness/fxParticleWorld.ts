@@ -18,10 +18,10 @@ import { addChain, addMesh, makeRec, rig } from './acgl2WorldRig.ts';
 export const HW = 0x01000777;
 export const BIG = 3.4028234663852886e38;
 /** The degrade chain: 20 m / 40 m level edges, the emitter drawn out to 60 m. */
-export const degrees = (max = 60) => [
+export const degrees = (max = 60, ideal1 = 40) => [
   { gfxObjId: 1, degradeMode: 1, minDist: 0, idealDist: 20, maxDist: 20 },
-  { gfxObjId: 2, degradeMode: 1, minDist: 20, idealDist: 40, maxDist: max },
-  { gfxObjId: 3, degradeMode: 1, minDist: 40, idealDist: BIG, maxDist: BIG },
+  { gfxObjId: 2, degradeMode: 1, minDist: 20, idealDist: ideal1, maxDist: max },
+  { gfxObjId: 3, degradeMode: 1, minDist: ideal1, idealDist: BIG, maxDist: BIG },
 ];
 export const DEG = degrees();
 export const EMITTER_MAX_M = 60;
@@ -54,10 +54,10 @@ export interface ParticleWorld {
 }
 
 /** Emitters at the given render-axes positions (x, up, z), all still. */
-export function particleWorld(emitters: ReadonlyArray<readonly [number, number, number]>, opts: { particleDistance2dSq?: number; info?: Record<string, unknown>; inLandCell?: boolean; maxDist?: number } = {}): ParticleWorld {
+export function particleWorld(emitters: ReadonlyArray<readonly [number, number, number]>, opts: { particleDistance2dSq?: number; info?: Record<string, unknown>; inLandCell?: boolean; maxDist?: number; ideal1?: number } = {}): ParticleWorld {
   const r = rig();
   const meshes = [0, 1, 2].map(() => addMesh(r, [PIPE_MESH_ALPHA]));
-  const deg = degrees(opts.maxDist);
+  const deg = degrees(opts.maxDist, opts.ideal1);
   const rec = makeRec(HW, [addChain(r, meshes, deg as never)]);
   const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: (id: number) => (id === HW ? rec : null), retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
   const p = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });

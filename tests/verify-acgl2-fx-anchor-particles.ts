@@ -249,9 +249,10 @@ describe('particles: in a land cell (beyond 50 m the cell centre\'s 2-D distance
     expect(sweepC(39, -1, 10, false).length, 'control').toBeGreaterThan(1);
   });
 
-  it('a walk out and back on either side, the emitter drawn to 45 m or to 60 m (the 60 m one reaches the cell cut): everything the plain rule draws is drawn, and no level is coarser than the plain rule\'s', () => {
-    for (const maxDist of [45, 60]) for (const side of [-1, 1] as const) {
-      const w = particleWorld([EC], { inLandCell: true, maxDist }), ctl = particleWorld([EC], { inLandCell: true, maxDist });
+  it('a walk out and back on either side, the emitter drawn to 45 m, to 60 m (reaches the cell cut) or to 70 m with a level edge at 60 m (between the cell centre\'s distance and the 3-D one): everything the plain rule draws is drawn, and no level is coarser than the plain rule\'s', () => {
+    for (const cfg of [{ maxDist: 45 }, { maxDist: 60 }, { maxDist: 70, ideal1: 60 }]) for (const side of [-1, 1] as const) {
+      const maxDist = cfg.maxDist;
+      const w = particleWorld([EC], { inLandCell: true, ...cfg }), ctl = particleWorld([EC], { inLandCell: true, ...cfg });
       const path: number[] = [];
       for (let d = 20; d <= 90; d += 0.25) path.push(d);
       for (let d = 90; d >= 20; d -= 0.25) path.push(d);

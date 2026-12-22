@@ -761,7 +761,7 @@ export class Particles {
     const plainFar = d2 >= this.particleDistance2dSq;
     this.mCap = plainCell ? cellDist : plainFar ? emitterDist : NO_CAP;
     const plainCy = plainCell ? cellDist : emitterDist;
-    if (cellFar) { this.mShared = 2; this.mSharedDist = cellDist; this.mCy = this.anchored && plainCy < cellDist ? plainCy : cellDist; return; }
+    if (cellFar) { this.mShared = 2; this.mSharedDist = cellDist; this.mCy = cellDist; return; } // cellFar implies the plain rule is cell-far too (cellDist > MAX), so its measure is cellDist as well
     this.mCy = this.anchored && plainCy < emitterDist ? plainCy : emitterDist;
     let far = plainFar;
     if (this.anchored) {
