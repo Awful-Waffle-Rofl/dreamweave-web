@@ -111,6 +111,8 @@ export interface FollowLast {
   tries: number;
   /** Milliseconds since it ended. */
   waitedMs: number;
+  /** The host already did its own retry of this step: a failure is not tried again. */
+  final?: boolean;
 }
 
 export interface FollowInput {
@@ -300,6 +302,7 @@ function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, s
     if (what === 'recall' || what === 'useGem') return failed('missing-item', index, `step ${index + 1}: ${step.label}`);
     return last.tries >= MAX_TRIES ? failed(kindReason(what), index, `step ${index + 1}: not found near its place`) : null;
   }
+  if (last.final) return failed(kindReason(what), index, `step ${index + 1} was refused`);
   if (last.result === 'attacked') return failed('attacked', index, `attacked on the way to step ${index + 1}`);
   // The goal is up a stair or on a roof and the walker found no way to its height: a second walk meets the same wall.
   if (last.result === 'elevated') return failed('elevated-goal', index, `step ${index + 1} is at a height the walk found no way to`);

@@ -7,7 +7,8 @@
  *  - usePortal / talk: walk to within reach of the place when far, then routeNodes.runUseStep (a portal is used until portal space
  *    comes and the arrival; an NPC until it answers), then wait out any teleport;
  *  - recall: a typed command ("/dn") is said and the portal-space trip waited out; a spell goes through routeNodes.runRecall;
- *  - useGem: the carried gem is used by name and the trip waited out.
+ *  - useGem: the carried gem is used by name and the trip waited out. A gem on cooldown is waited out first; a "too busy" or "used too recently" refusal is
+ *    waited out and the gem used once more (GEM_COOLDOWN_*).
  * The server decides whether a step is done (the route advances); this host only says how its own action went.
  *
  * Realm is not known to the agent runtime, so `position().realm` is null (navFollow then never fails a step on realm).
@@ -55,6 +56,18 @@ export const TALK_TELEPORT_MS = 8000;
 export const ENTER_PORTAL_MS = 15_000;
 /** The longest a portal-space trip is waited out (routeNodes PORTAL_TRIP_MAX_MS). */
 export const TRIP_MAX_MS = 300_000;
+/**
+ * A gem's cooldown is waited out for what the client reports as left of it when the wait begins (the bound), then this much more: the server's clock, not
+ * ours, judges the next use.
+ */
+export const GEM_COOLDOWN_MARGIN_MS = 1000;
+/**
+ * The server says "too busy" BEFORE it starts the gem's cooldown (ACE Gem.OnActivate), so the cooldown's enchantment comes behind the line: after a
+ * refusal it is looked for this long. With none by then (an item with no cooldown, or data that never came) the gem is used once more at that point.
+ */
+export const GEM_COOLDOWN_SEEN_MS = 2000;
+/** The two refusals worth waiting out: the player is busy (WeenieError YoureTooBusy), or the item's cooldown runs (a transient string, no WeenieError). */
+const GEM_REFUSAL = /^(?:(?:you're|you are) too busy|you have used this item too recently)[.!]?/i;
 /** Portals, NPCs and the like within this of the step's place are the step's (metres). */
 export const AT_PLACE_M = 15;
 /**
@@ -143,6 +156,17 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
   };
   const entered = (mark: number): boolean => api.status().screen === 'portal-space' || api.eventsSince(mark).some((e) => e.type === 'portal' && /entered/.test(e.text));
   const arrived = (mark: number): boolean => api.eventsSince(mark).some((e) => e.type === 'portal' && /arrived/.test(e.text));
+  /** The server's busy or cooldown refusal since `mark`, in its own words, or null. Anchored: a player saying the words starts with their name. */
+  const gemRefusal = (mark: number): string | null => {
+    for (const e of api.eventsSince(mark)) {
+      if (e.type !== 'use-failed' && !(e.type === 'chat' && !e.plugin)) continue;
+      const m = GEM_REFUSAL.exec(e.text.replace(/^\(\w+\) /, ''));
+      if (m) return m[0];
+    }
+    return null;
+  };
+  /** Counts halt() calls: a wait begun before one ends at once. */
+  let halts = 0;
 
   async function until(ctl: ActionControl, done: () => boolean, ms: number, step = 250): Promise<boolean> {
     const end = now() + ms;
@@ -498,13 +522,61 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       const gem = findGem(a.item);
       if (!gem) return { result: 'missing', message: `${a.item} is not carried` };
       api.stopMoving();
-      const mark = api.currentSeq();
-      const r = await api.use(gem.guid);
-      if (!(await until(ctl, () => entered(mark), ENTER_PORTAL_MS))) return { result: 'refused', message: `${gem.name}: ${r.message.split('\n')[0] ?? ''}; no portal space in ${ENTER_PORTAL_MS / 1000} s` };
-      await waitArrival(ctl, mark);
-      return { result: 'ok', message: `used ${gem.name}` };
+      const halted = halts;
+      const live: ActionControl = { alive: () => ctl.alive() && halts === halted };
+      const cooldownId = api.sharedCooldownId(gem.guid);
+      const cooldownLeftMs = (): number => (cooldownId ? api.cooldownRemaining(cooldownId) * 1000 : 0);
+      let waitedMs = 0;
+      /** Waits out the gem's cooldown as it stands now (never longer than that plus the margin); ends early on a stop, or when portal space opens. */
+      const waitCooldown = async (mark: number): Promise<void> => {
+        const left = cooldownLeftMs();
+        if (left <= 0) return;
+        const t0 = now();
+        ctl.expectIdle?.(left + GEM_COOLDOWN_MARGIN_MS);
+        await until(live, () => entered(mark) || cooldownLeftMs() <= 0, left);
+        await until(live, () => entered(mark), GEM_COOLDOWN_MARGIN_MS);
+        waitedMs += now() - t0;
+      };
+      /** One use: waits for portal space, or for the server to say it will not be used. */
+      const send = async (): Promise<{ mark: number; answer: string }> => {
+        const mark = api.currentSeq();
+        const r = await api.use(gem.guid);
+        await until(live, () => entered(mark) || gemRefusal(mark) !== null, ENTER_PORTAL_MS);
+        // The server's words: the use's answer without its "used <gem>:" header.
+        const said = gemRefusal(mark) ?? r.message.split('\n').map((l) => l.trim()).filter((l) => l && !/^used /i.test(l)).join('; ');
+        return { mark, answer: said ? `"${said}"` : 'the server gave no answer' };
+      };
+      const secs = (): number => Math.round(waitedMs / 1000);
+
+      await waitCooldown(api.currentSeq());
+      if (waitedMs > 0 && !live.alive()) return { result: 'refused', message: `${gem.name}: stopped after waiting ${secs()} s for its cooldown; not used` };
+      let use = await send();
+      let refused = entered(use.mark) ? null : gemRefusal(use.mark);
+      const first = refused;
+      if (first !== null) {
+        const t0 = now();
+        ctl.expectIdle?.(GEM_COOLDOWN_SEEN_MS);
+        await until(live, () => entered(use.mark) || cooldownLeftMs() > 0, GEM_COOLDOWN_SEEN_MS);
+        waitedMs += now() - t0;
+        await waitCooldown(use.mark);
+        // Portal space during the wait: that "too busy" was some other request's, and the gem's use did work.
+        if (!entered(use.mark)) {
+          if (!live.alive()) return { result: 'refused', message: `${gem.name}: "${first}"; stopped after waiting ${secs()} s, not used again` };
+          use = await send();
+          refused = entered(use.mark) ? null : use.answer;
+        }
+      }
+      if (!entered(use.mark)) {
+        const waitedFor = first !== null ? ` (refused "${first}" at first; waited ${secs()} s for it to pass and its cooldown, then tried once more)`
+          : waitedMs > 0 ? ` (waited ${secs()} s for its cooldown first)` : '';
+        // `final`: this step has had its wait and its one retry, so the trip does not run it again.
+        return { result: 'refused', message: `${gem.name}: ${refused ?? use.answer}; no portal space${waitedFor}`, ...(first !== null ? { final: true } : {}) };
+      }
+      await waitArrival(ctl, use.mark);
+      const why = first !== null ? ` (after waiting ${secs()} s: the server refused a use with "${first}")` : waitedMs > 0 ? ` (after waiting ${secs()} s for its cooldown)` : '';
+      return { result: 'ok', message: `used ${gem.name}${why}` };
     },
 
-    halt(): void { api.stopMoving(); },
+    halt(): void { halts++; api.stopMoving(); },
   };
 }

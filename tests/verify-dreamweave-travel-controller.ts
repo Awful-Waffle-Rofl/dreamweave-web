@@ -406,6 +406,30 @@ describe('travel controller: failures, each a typed outcome', () => {
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'missing-item' });
   });
 
+  it('a gem step the host already retried (final) is not run again by the trip', async () => {
+    const t = setup({ auto: { useGem: { result: 'refused', message: 'You have used this item too recently', final: true } } });
+    const gem: NavStep = { ...RECALL, kind: NavStepKind.Gem, label: 'Use Stamped Mines Gem' };
+    t.store.apply(snap([gem, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick(60_000);
+    expect(t.log.filter((l) => l === 'useGem@0')).toHaveLength(1);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'gem' });
+  });
+
+  it('a wait the host declares (expectIdle) is not counted as no progress; the window starts after it', async () => {
+    const t = setup({ limits: { progressMs: 10_000 } });
+    const gem: NavStep = { ...RECALL, kind: NavStepKind.Gem, label: 'Use Stamped Mines Gem' };
+    t.store.apply(snap([gem, WALK], 0));
+    const trip = track(t.controller.follow());
+    await t.tick();
+    t.calls[0]!.ctl.expectIdle!(30_000);
+    await t.tick(39_000);
+    expect(t.calls[0]!.ctl.alive()).toBe(true);
+    await t.tick(5000);
+    expect(t.calls[0]!.ctl.alive()).toBe(false);
+    expect(trip.out).toMatchObject({ result: 'failed', reason: 'timeout' });
+  });
+
   it('attacked fails at once; a host that throws counts as a refusal', async () => {
     const a = setup({ auto: { walk: { result: 'attacked', message: 'a Drudge hit you' } } });
     a.store.apply(snap([WALK], 0));

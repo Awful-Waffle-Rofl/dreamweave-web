@@ -43,7 +43,8 @@ export type GemAction = Extract<FollowAction, { kind: 'useGem' }>;
 
 /** What a host action came to. `message` is for logs. */
 /** `reason`: a walk that ended stuck at a door says which and why (a lever-only door, or a locked one nothing carried opens), so the caller can act on it. */
-export interface HostResult { result: FollowResult; message: string; reason?: TravelBlocker }
+/** `final`: the host has already done its own retry of this step, so a failure ends the trip (no second attempt). */
+export interface HostResult { result: FollowResult; message: string; reason?: TravelBlocker; final?: boolean }
 
 /** The door a step ended stuck at, as data (guid and name, not text): a lever-only door the walk found no other way round, or a locked one nothing carried opens. */
 export interface TravelBlocker { kind: 'lever-only' | 'locked-door'; doors: Array<{ guid: number; name: string }>; missing?: string }
@@ -53,6 +54,8 @@ export interface ActionControl {
   alive(): boolean;
   /** Milliseconds left of this action's deadline (a host that spends it in parts, a walk that may hop a portal, asks before each part). Absent in tests that do not time it. */
   remainingMs?(): number;
+  /** The host is about to stand still on purpose for up to `ms` (an item's cooldown): the progress window starts after it. The deadlines still apply. */
+  expectIdle?(ms: number): void;
 }
 
 /** The one thing between the controller and the game: execute one navFollow action and say how it went. */
@@ -176,7 +179,7 @@ interface Inflight {
   trip(why: 'superseded' | 'timeout' | 'stalled' | 'cancelled' | 'inset'): void;
 }
 
-interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number }
+interface Attempt { key: string; step: number; action: FollowActionKind; result: FollowResult; tries: number; endedAt: number; final?: boolean }
 
 /**
  * Failures after which the server's route is already gone (it ended it, or no Start went out), so no Stop is sent. Every other
@@ -464,7 +467,7 @@ export class TravelController {
         if (!sawOwn && (state.kind === 'pending' || state.kind === 'route') && state.indicator === indicator && (state.kind === 'pending' || !restartsHeld)) sawOwn = true;
         const key = stepKey(state);
         const last: FollowLast | null = attempt && key !== null && attempt.key === key
-          ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt }
+          ? { step: attempt.step, action: attempt.action, result: attempt.result, tries: attempt.tries, waitedMs: now() - attempt.endedAt, ...(attempt.final ? { final: true } : {}) }
           : null;
         const groundZ = this.deps.host.groundZ;
         action = decideFollow({ state, indicator, me: this.deps.host.position(), last, ...(groundZ ? { groundAt: (x: number, y: number) => groundZ.call(this.deps.host, x, y) } : {}) });
@@ -518,7 +521,7 @@ export class TravelController {
             this.goalWalkFail = { reason: why[res.result] ?? 'stuck', detail: `the walk to the trip goal ended ${res.result}: ${res.message.slice(0, 120)}` };
           }
           const tries: number = attempt && attempt.key === key && attempt.action === action.kind ? attempt.tries + 1 : 1;
-          attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now() };
+          attempt = { key, step: action.step, action: action.kind, result: res.result, tries, endedAt: now(), ...(res.final ? { final: true } : {}) };
           this.blocker = res.reason;
           this.log(`step ${action.step + 1} ${action.kind}: ${res.result} (${res.message})`);
           this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ended ${res.result}: ${res.message.slice(0, 120)}`;
@@ -541,7 +544,8 @@ export class TravelController {
     const budget = this.timeoutFor(action);
     const endsAt = this.deps.now() + budget;
     // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
-    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now() };
+    const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now(),
+      expectIdle: (ms: number) => { if (f.why === null) this.progressAt = Math.max(this.progressAt, this.deps.now() + ms); } };
     const cancelDeadline = after(() => f.trip('timeout'), budget);
     // The progress watch: samples the character each PROGRESS_POLL_MS, and cuts the step when a whole window passes with no progress.
     this.lastPos = null;

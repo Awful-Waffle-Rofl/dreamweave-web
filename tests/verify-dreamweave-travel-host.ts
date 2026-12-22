@@ -9,7 +9,7 @@ import { parseNavRoute, type NavStep } from '../packages/renderer/src/dreamweave
 import { stepPoint } from '../packages/renderer/src/dreamweave/nav/navFollow.js';
 import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
 import { parseMapCoords } from '../packages/renderer/src/agent/AgentApi.js';
-import { HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_EXTRA_MAX_MS, NO_PROGRESS_MS, NO_PROGRESS_TIER_RESETS, createAgentTravelHost, hopStaysInGoalLandblock } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
+import { ENTER_PORTAL_MS, GEM_COOLDOWN_MARGIN_MS, GEM_COOLDOWN_SEEN_MS, HOP_MAX, HOP_MIN_LEFT_MS, HOPPABLE, NOT_HOPPABLE, NO_PROGRESS_M, NO_PROGRESS_EXTRA_MAX_MS, NO_PROGRESS_MS, NO_PROGRESS_TIER_RESETS, createAgentTravelHost, hopStaysInGoalLandblock } from '../packages/renderer/src/dreamweave/autoplay/travelHost.js';
 import { mapCoordsText } from '../packages/renderer/src/dreamweave/autoplay/mapCoords.js';
 import type { GemAction, PortalAction, RecallAction, TalkAction, WalkAction } from '../packages/renderer/src/dreamweave/autoplay/travelController.js';
 
@@ -74,6 +74,8 @@ function fakeApi(o: FakeOpts = {}) {
     use: async (t: number | string) => { calls.push(`use ${String(t)}`); o.onUse?.(); if (o.portalOnUse) portal(); return { ok: true, message: 'used' }; },
     walkTo: async (target: string | number, opts: Record<string, unknown>) => { walkArgs.push({ target: String(target), opts }); if (o.walkImpl) return o.walkImpl(walkArgs.length - 1, opts); if (o.walks) return o.walks[Math.min(walkArgs.length - 1, o.walks.length - 1)]!; return o.walk ?? { ok: true, message: 'arrived' }; },
     vendorOpen: () => false,
+    sharedCooldownId: () => 0,
+    cooldownRemaining: () => 0,
     groundZAt: () => o.ground ?? null,
   };
   return { api: api as unknown as AgentApi, calls, walkArgs };
@@ -214,6 +216,127 @@ describe('travel host: recall and gem', () => {
   it('a gem used that opens no portal space is refused', async () => {
     const h = host({ inventory: [{ guid: 77, name: 'Stamped Mines Gem' }] });
     expect(await h.host.useGem(gem('Stamped Mines Gem'), ALIVE)).toMatchObject({ result: 'refused' });
+  });
+});
+
+/**
+ * The gem step against a gem the server can refuse, on a simulated clock (every sleep advances it). The fake server is ACE Gem.OnActivate's: a busy player
+ * is told "You're too busy!" and the gem's cooldown is started if none runs, its enchantment reaching the client `enchantLagMs` later; a use during the
+ * cooldown is told "You have used this item too recently"; any other use opens portal space.
+ */
+function gemWorld(w: { busyUntil?: number; cooldownLeftMs?: number; enchantLagMs?: number; refuse?: string; cooldownMs?: number; unrelatedBusy?: boolean; stopAt?: number; haltAt?: number; noCooldown?: boolean } = {}) {
+  let t = 0;
+  let seq = 0;
+  const COOLDOWN = w.cooldownMs ?? 30_000;
+  const events: Array<{ seq: number; type: string; text: string }> = [];
+  const uses: number[] = [];
+  const idles: number[] = [];
+  let cdEnd = w.cooldownLeftMs ?? 0;
+  let cdSeenFrom = 0;
+  let portalAt: number | null = null;
+  let halted = false;
+  const say = (text: string): void => { events.push({ seq: ++seq, type: 'chat', text }); };
+  const portal = (): void => { events.push({ seq: ++seq, type: 'portal', text: 'entered portal space' }, { seq: ++seq, type: 'portal', text: 'arrived' }); };
+  const api = {
+    self: () => ({ pos: here, cell: '0x00000000' }),
+    inventory: () => [{ guid: 7, name: 'Stamped Mines Gem' }],
+    status: () => ({ screen: 'world' }),
+    currentSeq: () => seq,
+    eventsSince: (mark: number) => { if (portalAt !== null && t >= portalAt) { portalAt = null; portal(); } return events.filter((e) => e.seq > mark); },
+    stopMoving: () => ({ ok: true, message: '' }),
+    sharedCooldownId: () => (w.noCooldown ? 0 : 221),
+    cooldownRemaining: (id: number) => (id === 221 && t >= cdSeenFrom ? Math.max(0, cdEnd - t) / 1000 : 0),
+    use: async () => {
+      uses.push(t);
+      const answer = (line: string): { ok: boolean; message: string } => { say(line); return { ok: true, message: `used Stamped Mines Gem:\n  ${line}` }; };
+      if (w.refuse) return answer(w.refuse);
+      if (t < (w.busyUntil ?? 0)) {
+        if (!w.noCooldown && cdEnd <= t) { cdEnd = t + COOLDOWN; cdSeenFrom = t + (w.enchantLagMs ?? 0); }
+        return answer("You're too busy!");
+      }
+      if (cdEnd > t) return answer('You have used this item too recently');
+      // Another request's busy line, with this use working: the cooldown starts, portal space follows 3 s later.
+      if (w.unrelatedBusy) { cdEnd = t + COOLDOWN; portalAt = t + 3000; return answer("You're too busy!"); }
+      portal();
+      return { ok: true, message: 'used Stamped Mines Gem' };
+    },
+  };
+  const h = createAgentTravelHost(api as unknown as AgentApi, {
+    now: () => t,
+    sleep: (ms: number) => { t += ms; if (w.haltAt !== undefined && t >= w.haltAt && !halted) { halted = true; h.halt!(); } return Promise.resolve(); },
+  });
+  const ctl = { alive: () => w.stopAt === undefined || t < w.stopAt, expectIdle: (ms: number) => { idles.push(ms); } };
+  const run = () => h.useGem({ kind: 'useGem', step: 0, label: 'Use Stamped Mines Gem', item: 'Stamped Mines Gem', to: land }, ctl);
+  return { run, uses, idles, now: () => t };
+}
+
+describe('travel host: a gem the server refuses for a while', () => {
+  it('too busy (which starts a 30 s cooldown): waits the cooldown out and the second use works, 2 uses', async () => {
+    const g = gemWorld({ busyUntil: 100, enchantLagMs: 500 });
+    const r = await g.run();
+    expect(r.result).toBe('ok');
+    expect(r.message).toContain("You're too busy!");
+    expect(r.message).toMatch(/after waiting 3[12] s/);
+    expect(g.uses).toHaveLength(2);
+    expect(g.uses[1]! - g.uses[0]!).toBeGreaterThanOrEqual(30_000 + GEM_COOLDOWN_MARGIN_MS);
+    expect(g.uses[1]! - g.uses[0]!).toBeLessThanOrEqual(30_000 + GEM_COOLDOWN_MARGIN_MS + 500);
+    expect(Math.max(...g.idles)).toBeGreaterThanOrEqual(29_000); // the controller is told of the wait
+  });
+
+  it('a cooldown already running: waits it out before the first use, 1 use', async () => {
+    const g = gemWorld({ cooldownLeftMs: 20_000 });
+    const r = await g.run();
+    expect(r).toEqual({ result: 'ok', message: 'used Stamped Mines Gem (after waiting 21 s for its cooldown)' });
+    expect(g.uses).toEqual([20_000 + GEM_COOLDOWN_MARGIN_MS]);
+  });
+
+  it('refused twice: ends refused in the server\'s words, final, 2 uses', async () => {
+    const g = gemWorld({ busyUntil: 1e9 });
+    const r = await g.run();
+    expect(r).toMatchObject({ result: 'refused', final: true });
+    expect(r.message).toContain("You're too busy!");
+    expect(r.message).toMatch(/waited 3[12] s/);
+    expect(r.message).not.toMatch(/used Stamped/);
+    expect(g.uses).toHaveLength(2);
+  });
+
+  it('another refusal: no cooldown wait and no retry, 1 use, the usual portal wait and the server\'s words', async () => {
+    const g = gemWorld({ refuse: 'You are not powerful enough to use this item' });
+    const r = await g.run();
+    expect(r).toEqual({ result: 'refused', message: 'Stamped Mines Gem: "You are not powerful enough to use this item"; no portal space' });
+    expect(g.uses).toHaveLength(1);
+    expect(g.now()).toBe(ENTER_PORTAL_MS);
+    expect(g.idles).toEqual([]);
+  });
+
+  it.each([['Stop', { stopAt: 10_000 }], ['halt()', { haltAt: 10_000 }]])('stopped during the wait by %s: ends at once, no further use', async (_n, stop) => {
+    const g = gemWorld({ busyUntil: 100, ...stop });
+    const r = await g.run();
+    expect(r.result).toBe('refused');
+    expect(r.message).toContain('stopped');
+    expect(g.uses).toHaveLength(1);
+    expect(g.now()).toBeLessThanOrEqual(10_500);
+  });
+
+  it('too busy with no cooldown data: looks for it, then uses the gem once more', async () => {
+    const g = gemWorld({ busyUntil: 100, noCooldown: true });
+    expect((await g.run()).result).toBe('ok');
+    expect(g.uses).toEqual([0, GEM_COOLDOWN_SEEN_MS]);
+  });
+
+  it('a busy line of some other request, the use itself working: portal space during the wait is the step done, no second use', async () => {
+    const g = gemWorld({ unrelatedBusy: true });
+    expect((await g.run()).result).toBe('ok');
+    expect(g.uses).toHaveLength(1);
+    expect(g.now()).toBeLessThan(4000);
+  });
+
+  it('a clean use: one use, no wait and the same message as before', async () => {
+    const g = gemWorld();
+    expect(await g.run()).toEqual({ result: 'ok', message: 'used Stamped Mines Gem' });
+    expect(g.uses).toEqual([0]);
+    expect(g.now()).toBe(0);
+    expect(g.idles).toEqual([]);
   });
 });
 
