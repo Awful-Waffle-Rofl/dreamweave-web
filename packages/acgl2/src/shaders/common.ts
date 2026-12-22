@@ -482,3 +482,35 @@ export const GLSL_DETAIL_TILING_MESH = `float detailTiling() { return abs( g_par
 /** Vertex-stage detail tiling for a `cell` part: Frame.detail.y for the cell's own structure (light set below the object range), 0 for a stab. */
 export const GLSL_DETAIL_TILING_CELL = `float detailTiling() { return g_partMeta.y < ${LIGHT_SET_OBJECT_BASE - 1}.0 - 0.5 ? u_detailTiling.y : 0.0; }
 `;
+
+/**
+ * ---- Hover highlight (the `mesh` and `cell` program families only) --------------------------------------------------------------------------------------------------
+ * The `Highlight` block (layout: gl/Highlight.ts) holds up to four [first, end) part-row ranges, a colour with a strength and a style. The vertex stage tests the drawn part's row (`g_part`) against
+ * the ranges and passes a flat flag (`v_hl`); the fragment stage tints from uniforms alone, so changing the look is a buffer write, never a shader rebuild. Style 0 (and the flag 0 that every part
+ * gets when it is not hovered) takes none of the new code: `hlTint` returns its input and the colour path is `retailColorCeil` / `retailColorDetailCeil` and friends exactly as before.
+ * The tint adds the colour to the lit term BEFORE retail's clamp (so a surface already at the ceiling shows little of it; the host picks a strength with that in mind).
+ * Pulse: with pulseHz > 0 the added colour is scaled by 0.65 + 0.35 sin(2 pi hz t), t = Frame.fogParams.w (the frame clock the host wraps at 10000 s, so a rate that does not divide it steps once at the wrap).
+ */
+export const GLSL_HIGHLIGHT_BLOCK = `layout(std140) uniform Highlight {
+  ivec4 u_hlRange[2];
+  vec4 u_hlLook;
+  vec4 u_hlParams;
+};
+`;
+
+/** Vertex stage: 1 when part row `part` lies in one of the four ranges (an empty range [0, 0) matches nothing), 0 otherwise and whenever the style is off. The comparison is a float function (rows stay exact far below 2^24) so tests can evaluate the shipped text. */
+export const GLSL_HIGHLIGHT_VERTEX = `float hlInRange(float part, float first, float end) { return ( part >= first && part < end ) ? 1.0 : 0.0; }
+float hlHitF(float part, vec4 a, vec4 b) {
+  if (u_hlParams.x < 0.5) return 0.0;
+  return ( hlInRange(part, a.x, a.y) + hlInRange(part, a.z, a.w) + hlInRange(part, b.x, b.y) + hlInRange(part, b.z, b.w) > 0.5 ) ? 1.0 : 0.0;
+}
+int hlHit(int part) { return hlHitF(float(part), vec4(u_hlRange[0]), vec4(u_hlRange[1])) > 0.5 ? 1 : 0; }
+`;
+
+/** The pulse factor (1 when steady) and the tint's lit term. `on` is the flat flag as a float; the tint applies under any nonzero style (the packer writes 1). */
+export const GLSL_HIGHLIGHT_FRAGMENT = `float hlPulse(float t) { return u_hlParams.y > 0.0 ? 0.65 + 0.35 * sin(6.2831853 * u_hlParams.y * t) : 1.0; }
+vec3 hlTint(vec3 lit, float on, float t) {
+  if (on > 0.5 && u_hlParams.x > 0.5) return lit + u_hlLook.xyz * ( u_hlLook.w * hlPulse(t) );
+  return lit;
+}
+`;
