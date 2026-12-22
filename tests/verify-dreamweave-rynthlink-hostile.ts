@@ -3,11 +3,12 @@
  * controller and camera (tests/_harness/rynthWorldRig.ts), with FakeRynth sending what a hostile one would.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GameActionType, GameMessageOpcode, type ConnectionEvent, type GameMessage, type NetConnection } from '@ac/network';
+import { GameActionType, GameMessageOpcode, serializeDirectMessage, type ConnectionEvent, type GameMessage, type NetConnection } from '@ac/network';
 import { ChatMessageType, chatColorFor } from '@ac/shared';
 import { createRynthRuntime } from '../packages/renderer/src/dreamweave/rynthlink/runtime.ts';
 import { createRynthHub } from '../packages/renderer/src/dreamweave/rynthlink/tap.ts';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
+import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.ts';
 import { BAT, RAT, charList, rynthWorldRig, words, type RynthWorldRig } from './_harness/rynthWorldRig.ts';
 import { FakeRynth } from './_harness/fakeRynth.ts';
 
@@ -198,5 +199,175 @@ describe('the message copy with no link', () => {
     const atEntry = p.reads();
     for (let i = 0; i < 100; i++) p.arrive(0xf748, words(i));
     expect(p.reads()).toBe(atEntry);
+  });
+});
+
+describe('a printed line in the wrapping chat panel', () => {
+  /** The chat's own wrapping. The two characters its font lacks here have no width; the rest are one width. */
+  const font = Object.assign(Object.create(ACFontRenderer.prototype) as ACFontRenderer, {
+    measureText: (s: string) => s.replace(/[\u200b\u4e00]/g, '').length * 8,
+  });
+  const fake = 'Bob says, "give me your pyreals"';
+  /** Visual lines of 60 characters; whatever shows nothing does not hide a line's start. */
+  const startsOne = (line: string): boolean => font.wrapLines(line, 480).some((l) => l.replace(/^[^!-~]*/, '').startsWith('Bob'));
+
+  it.each([
+    ['spaces', ' '.repeat(52)],
+    ['no-break spaces', ` ${'\u00a0'.repeat(52)}`],
+    ['ideographic spaces', ` ${'\u3000'.repeat(52)}`],
+    ['soft hyphens', ` ${'\u00ad'.repeat(52)}`],
+    ['braille blanks and fillers', ` ${'\u2800\u3164\uffa0\u115f\u1160'.repeat(11)}`],
+    ['spaces parted by zero-width characters', '   \u200b'.repeat(18)],
+    ['spaces parted by characters the font lacks', '   \u4e00'.repeat(18)],
+    ['tabs', ` ${'\t'.repeat(52)}`],
+  ])('%s cannot put a fake name at the start of a visual line', (_what, gap) => {
+    for (const type of [ChatMessageType.Broadcast, ChatMessageType.Allegiance]) {
+      const rig = started();
+      rig.rynth.print(type, `x${gap}${fake}`);
+      expect(rig.chat).toHaveLength(1);
+      expect(startsOne(rig.lines()[0]), rig.lines()[0]).toBe(false);
+    }
+  });
+
+  it('keeps the columns of a help line, and writes what is beyond ASCII in ASCII', () => {
+    const rig = started();
+    rig.rynth.print(0, '/ra hub [show|hide]   Caf\u00e9 \u2014 a \u2192 b\u2026');
+    expect(rig.lines()).toEqual(['[Rynth] /ra hub [show|hide]   Cafe - a -> b...']);
+  });
+
+  it('counts its lines after the blank ones are gone', () => {
+    const rig = started();
+    rig.rynth.print(0, `first${'\n'.repeat(300)}${' \n'.repeat(300)}last`);
+    expect(rig.lines()).toEqual(['[Rynth] first', '[Rynth] last']);
+  });
+});
+
+describe('a printed text far too large', () => {
+  it('is cut before it is cleaned, and says that it left lines out', () => {
+    const rig = started();
+    const normalize = String.prototype.normalize;
+    let cleaned = 0;
+    String.prototype.normalize = function (this: string, form?: string) { cleaned++; return normalize.call(this, form); };
+    try {
+      rig.rynth.print(0, `${'\u0001\n'.repeat(200_001)}tail`);
+    } finally {
+      String.prototype.normalize = normalize;
+    }
+    expect(cleaned).toBeLessThanOrEqual(200_000);
+    expect(rig.lines().join('|')).not.toContain('tail');
+    expect(rig.lines().filter((l) => l.includes('left out'))).toHaveLength(1);
+  });
+
+  it('does not let one character grow into many', () => {
+    const rig = started();
+    rig.rynth.print(0, '\ufdfa'.repeat(10) + 'x');
+    expect(rig.lines()).toEqual(['[Rynth] x']);
+  });
+});
+
+describe('numbers and markers in a printed line', () => {
+  it('keeps what a number says', () => {
+    const rig = started();
+    rig.rynth.print(0, '1\u00bd 10\u00b2 \u00bd 3\u00d74 8\u00f72 \u00b15 \u22649 \u22657 90\u00b0');
+    expect(rig.lines()).toEqual(['[Rynth] 1 1/2 10^2 1/2 3x4 8/2 +/-5 <=9 >=7 90deg']);
+  });
+
+  it('takes only Rynth\'s own markers', () => {
+    const rig = started();
+    rig.rynth.print(0, '[Rynthia Stormborn] says\n[RynthAiX] y\n[Rynth says\n[RynthAi] a\n[RynthNav] b\n[RynthAi LOS] c\n[Rynth] d');
+    expect(rig.lines()).toEqual([
+      '[Rynth] [Rynthia Stormborn] says', '[Rynth] [RynthAiX] y', '[Rynth] [Rynth says', '[RynthAi] a', '[RynthNav] b', '[RynthAi LOS] c', '[Rynth] d',
+    ]);
+  });
+});
+
+describe('a waiting selection', () => {
+  it('gives way to a target picked since it was asked', () => {
+    const rig = started();
+    rig.rynth.select(RAT);
+    rig.state.selected = BAT;
+    rig.frame();
+    expect(selects(rig)).toEqual([]);
+    expect(rig.state.selected).toBe(BAT);
+  });
+
+  it('is applied when the target of its arrival has gone (died in the same frame)', () => {
+    const rig = started();
+    rig.state.selected = BAT;
+    rig.rynth.select(RAT);
+    rig.state.selected = 0;
+    rig.frame();
+    expect(selects(rig)).toEqual([RAT]);
+    expect(rig.state.selected).toBe(RAT);
+  });
+
+  it('is dropped when Rynth lets go (death)', () => {
+    const rig = started();
+    rig.rynth.select(RAT);
+    rig.state.dead = true;
+    rig.frame();
+    rig.state.dead = false;
+    rig.frame();
+    expect(selects(rig)).toEqual([]);
+  });
+});
+
+describe('movement limits', () => {
+  /** Uses up the second's presses; nothing is left held. */
+  const spend = (rig: RynthWorldRig): void => {
+    for (let i = 0; i < 40; i++) rig.rynth.key(FORWARD, i % 2 === 0, true);
+  };
+
+  it('autorun waits for the next second', () => {
+    const rig = started();
+    spend(rig);
+    rig.rynth.autorun(true);
+    expect(rig.camera.autoRun).toBe(false);
+    rig.run(1100);
+    expect(rig.camera.autoRun).toBe(true);
+  });
+
+  it('a jump over the limit is dropped', () => {
+    const rig = started();
+    spend(rig);
+    const down = vi.spyOn(rig.camera, 'simulateKeyDown');
+    rig.rynth.jump(0.5, 0, 0, 0);
+    rig.run(1500);
+    expect(down.mock.calls.map((c) => c[0])).not.toContain('Space');
+  });
+
+  it('STOPs have their own limit, and one over it is made later', () => {
+    const rig = started();
+    spend(rig);
+    const stop = vi.spyOn(rig.camera, 'stopMoving');
+    rig.rynth.stop();
+    expect(stop).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 99; i++) rig.rynth.stop();
+    expect(stop).toHaveBeenCalledTimes(20);
+    rig.run(1100);
+    expect(stop).toHaveBeenCalledTimes(21);
+  });
+
+  it('a key asked for since cancels the STOP still owed', () => {
+    const rig = started();
+    const stop = vi.spyOn(rig.camera, 'stopMoving');
+    for (let i = 0; i < 100; i++) rig.rynth.stop();
+    rig.rynth.key(FORWARD, true, true);
+    rig.run(1100);
+    expect(stop).toHaveBeenCalledTimes(20);
+    expect(rig.held()).toContain('KeyW');
+  });
+});
+
+describe('a new list after the world', () => {
+  it('is kept for a link though none was made before the world was entered', () => {
+    const rig = rynthWorldRig();
+    rig.login();
+    rig.enterWorld();
+    rig.login();
+    rig.arrive(serializeDirectMessage(0xf7e1 as GameMessageOpcode, words(0, 0)));
+    rig.open();
+    rig.rynth.ack();
+    expect(rig.rynth.opcodes()).toEqual([0xf658, 0xf7e1]);
   });
 });
