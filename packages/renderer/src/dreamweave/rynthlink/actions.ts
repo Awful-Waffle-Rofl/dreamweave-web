@@ -54,8 +54,8 @@ interface Plan {
   sends?: readonly number[];
   /** Do it. A returned outcome is the answer when nothing went out and nothing is pending. */
   run(): ActionOutcome | void;
-  /** The operation left something to be sent later. */
-  pending?(): boolean;
+  /** The operation left something to be sent later. `sent` is every game action type sent inside `run`. */
+  pending?(sent: readonly number[]): boolean;
   accepted?(): void;
 }
 
@@ -99,8 +99,8 @@ function reader(p: Uint8Array) {
 
 const ATTACK_HEIGHTS: Record<number, AttackHeightName> = { 1: 'high', 2: 'medium', 3: 'low' };
 const COMBAT_MODES: Record<number, CombatModeName> = { 1: 'peace', 2: 'melee', 4: 'missile', 8: 'magic' };
-/** What an attack puts on the wire: the swing, or the stance change the swing follows. */
-const ATTACK_SENDS = [GameActionType.TargetedMeleeAttack, GameActionType.TargetedMissileAttack, GameActionType.ChangeCombatMode];
+/** The swing itself. A stance change counts only with the swing pending behind it. */
+const ATTACK_SENDS = [GameActionType.TargetedMeleeAttack, GameActionType.TargetedMissileAttack];
 /** A wield: the wield itself (whole or split), or the piece in the way coming off first. */
 const WIELD_SENDS = [
   GameActionType.GetAndWieldItem, GameActionType.StackableSplitToWield, GameActionType.PutItemInContainer,
@@ -162,8 +162,9 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
             if (target === swingTarget && swinging()) return accepted(); // Rynth may ask every tick
             host.attack(target, power, height);
           },
-          // A swing left over from an earlier request says nothing about a target the client will not swing at.
-          pending: () => swinging() && host.isAttackable(target) && !host.isDying(target),
+          pending: (sent) => (sent.includes(GameActionType.ChangeCombatMode) && host.attackPending())
+            // A swing left over from an earlier request says nothing about a target the client will not swing at.
+            || (swinging() && host.isAttackable(target) && !host.isDying(target)),
           accepted: () => { swingTarget = target; },
         };
       }
@@ -308,9 +309,11 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
 
   function perform(type: number, plan: Plan): ActionOutcome {
     if (plan.objects && !plan.objects.every(exists)) return refused(WeenieError.NoObject);
+    // `sent` lists every game action sent inside, a movement message or a health query included: only this
+    // request's own types say it went out.
     const { value: verdict, sent } = deps.asRynth(() => plan.run());
     const sends: readonly number[] = plan.sends ?? [type];
-    if (sent.some((t) => sends.includes(t)) || plan.pending?.()) return accepted();
+    if (sent.some((t) => sends.includes(t)) || plan.pending?.(sent)) return accepted();
     // What run() answered; else nothing went out, and the client may only be busy.
     return verdict ?? (host.busy() ? tooBusy() : refused());
   }

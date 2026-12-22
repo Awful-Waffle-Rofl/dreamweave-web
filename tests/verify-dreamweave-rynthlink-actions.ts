@@ -90,7 +90,7 @@ class Rig {
     h.container = { guid: CHEST, items: [{ guid: LOOT, name: 'Coins' }] };
     h.vendorOpen = { name: 'Shopkeeper', guid: VENDOR, currency: 'Pyreals', items: [{ guid: WARE, name: 'Bread', price: 1 }] };
     h.tradeOpen = { partner: 'Friend', yours: [], theirs: [], youAccepted: false, theyAccepted: false };
-    h.attack = (g, p, height) => { this.call('attack', g, p, height); this.send(g === ME ? 0 : 0x0008); h.pending = true; };
+    h.attack = (g, p, height) => { this.call('attack', g, p, height); this.send(0x0008); h.pending = true; };
     h.cancelAttack = () => { this.call('cancelAttack'); this.send(0x01b7); h.pending = false; };
     h.cast = (id, target) => { this.call('cast', id, target); this.send(target === null ? 0x0048 : 0x004a); return true; };
     h.useWithTarget = (s, t) => { this.call('useWithTarget', s, t); return this.send(0x0035); };
@@ -330,6 +330,23 @@ describe('order of checks: the first that applies wins', () => {
     expect(run(0x00cd, bytes(u32(FRIEND), u32(ARROWS), i32(1)))).toEqual(NO);
   });
 
+  // asRynth lists every game action sent inside it, movement and ping included: only the request's own types count.
+  it.each([['idle', false, NO], ['busy', true, BUSY]] as const)('only a movement message goes out for a cast (%s): not accepted', (_what, busy, outcome) => {
+    rig.host.busy = () => busy;
+    rig.host.cast = () => { rig.send(0xf61c); return true; };
+    expect(run(0x0048, u32(2000))).toEqual(outcome);
+    expect(run(0x004a, bytes(u32(RAT), u32(27)))).toEqual(outcome);
+    expect(rig.wire.map((w) => w.type)).toEqual([0xf61c, 0xf61c]);
+  });
+
+  it.each([['idle', false, NO], ['busy', true, BUSY]] as const)('only a movement message goes out for a use (%s): not accepted', (_what, busy, outcome) => {
+    rig.host.busy = () => busy;
+    rig.deps.prime = () => { rig.send(0xf61c); };
+    rig.deps.sendGameAction = () => false;
+    expect(run(0x0036, u32(CHEST))).toEqual(outcome);
+    expect(rig.wire.map((w) => w.type)).toEqual([0xf61c]);
+  });
+
   it('a raw send the client refuses is not accepted', () => {
     rig.deps.sendGameAction = () => false;
     expect(run(0x0015, str('hello'))).toEqual(NO);
@@ -418,9 +435,16 @@ describe('attack', () => {
     expect(rig.wire).toEqual([]);
   });
 
-  it('a stance change that goes out counts, the swing following from a timer', () => {
+  it('a stance change that goes out counts while the swing is pending behind it', () => {
     rig.host.attack = () => { rig.send(0x0053); rig.host.pending = true; };
     expect(run(0x0008, at(RAT))).toEqual(OK);
+    // the host's timer is running whatever the target is: something went out and something is pending
+    expect(run(0x0008, at(CHEST))).toEqual(OK);
+  });
+
+  it('a stance change with no swing pending behind it is not an accepted attack', () => {
+    rig.host.attack = () => { rig.send(0x0053); };
+    expect(run(0x0008, at(RAT))).toEqual(NO);
   });
 
   it('an earlier pending swing does not accept a request at something that cannot be attacked', () => {
