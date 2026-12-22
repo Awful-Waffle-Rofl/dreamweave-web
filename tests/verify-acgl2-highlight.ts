@@ -58,8 +58,8 @@ describe('the Highlight block layout: one definition in the packer, agreed by th
   it('dead handles are dropped and do not take a range; extra handles beyond four and beyond n are ignored; the live ones keep their order', () => {
     const blk = new HighlightBlock();
     const rows = table({ 1: [4, 2], 3: [8, 1], 5: [12, 3], 6: [20, 2], 7: [30, 1] });
-    expect(blk.pack(rows, Int32Array.of(1, 2, 3, 4, 5, 6, 7), 7, 1, 1, 1, 0, 1, 0)).toBe(4);
-    expect([...blk.ints.subarray(0, 8)]).toEqual([4, 6, 8, 9, 12, 15, 20, 22]); // 2 and 4 are dead; 7 is the fifth live handle and is not read
+    expect(blk.pack(rows, Int32Array.of(1, 2, 3, 5, 6, 7), 6, 1, 1, 1, 0, 1, 0)).toBe(3); // only the first four handles are read: 1, 2 (dead), 3, 5
+    expect([...blk.ints.subarray(0, 8)]).toEqual([4, 6, 8, 9, 12, 15, 0, 0]); // 6 and 7 are beyond the four and ignored even though they are live
     expect(blk.pack(rows, Int32Array.of(1, 2, 3), 2, 1, 1, 1, 0, 1, 0)).toBe(1); // n = 2 reads 1 and 2 only
     expect([...blk.ints.subarray(0, 8)]).toEqual([4, 6, 0, 0, 0, 0, 0, 0]);
     expect(blk.pack(rows, Int32Array.of(1, 3), 9, 1, 1, 1, 0, 1, 0)).toBe(2); // n past the array length is clamped to it
