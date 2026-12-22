@@ -18,6 +18,7 @@ import { Acgl2 } from '../packages/acgl2/src/index.js';
 import type { ProgramSet } from '../packages/acgl2/src/gl/ProgramSet.js';
 import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { preDistanceFog } from './_harness/preDistanceFog.ts';
+import { preHighlight } from './_harness/preHighlight.ts';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
 import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
@@ -358,8 +359,8 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
   const golden = JSON.parse(readFileSync(new URL('./fixtures/w1-grade-golden-240b3f963.json', import.meta.url), 'utf8')) as ReturnType<typeof goldenHashes>;
   // The land family's fragment is hashed with the grass placement PR's shared-decode edits undone (tests/_harness/preSharedLandFragment.ts): any OTHER land change still fails.
   // The level 2 water fragment also has the distance-rule PR's anchor lane undone (tests/_harness/preAnchorWater.ts).
-  // Every program also has the distance-rule fog PR's edits undone first (tests/_harness/preDistanceFog.ts: the Frame block's fogOrigin, v_fogRel and fragFog).
-  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(fragment); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(f)) : f; }, (_name, vertex) => preDistanceFog(vertex));
+  // Every program also has the hover highlight PR's edits undone first (tests/_harness/preHighlight.ts: the Highlight block, v_hl and the hl* helpers), then the distance-rule fog PR's (tests/_harness/preDistanceFog.ts: the Frame block's fogOrigin, v_fogRel and fragFog).
+  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(preHighlight(fragment)); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(f)) : f; }, (_name, vertex) => preDistanceFog(preHighlight(vertex)));
   it('the fixture is the full program set: some 20 programs with twins, and a vertex, fragment and (when graded) twin hash each', () => {
     expect(Object.keys(golden.programs).length).toBeGreaterThan(20);
     expect(Object.values(golden.programs).filter((x) => x.tf !== undefined).length).toBeGreaterThanOrEqual(20);
