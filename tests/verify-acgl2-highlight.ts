@@ -5,6 +5,7 @@
  *   2. the real path: `Acgl2.setHighlight` on a real world resolves the handles through `DynamicParts.rowsOf` and uploads the right 64 bytes, only when they change, and allocates nothing;
  *   3. the vertex test: the SHIPPED `hlHit` text (cut from the generated program source and evaluated by tests/_harness/glslEval.ts), at first - 1, first, end - 1 and end of every range, fed by the packer's own bytes;
  *   4. the fragment tint: the SHIPPED `hlTint` / `hlPulse`, cut from the generated mesh and cell fragments, against a TS mirror, with style 0 (and an unhovered part) returning its input unchanged and a positive control that the tint changes it.
+ *   5. the tint's headroom: the SHIPPED `hlCeil` and the SHIPPED colour calls of the `cell` and `mesh` fragments (the call expressions cut from the generated sources and evaluated), so a hovered fragment indoors (ceiling 1.0) keeps the tint instead of clipping it.
  * What this file cannot see: the one-line call site in `main` (the tint line) is pinned by `preHighlight`, which the program-text pins in verify-acgl2-detail-fade, -foliage-sway and -vivid-grade run, and
  * which fails when that line is missing or duplicated; the programs' compile and link are the GL smokes'.
  */
@@ -429,5 +430,108 @@ describe('the fragment tint: the shipped helpers against a TS mirror of the desi
     near(shipped(1, 0)(lit, 1, 123.4), lit.map((x, i) => x + look.rgb[i] * look.strength), 'steady');
     near(shipped(1, 1)(lit, 1, 0.25), lit.map((x, i) => x + look.rgb[i] * look.strength * 1.0), 'crest');
     near(shipped(1, 1)(lit, 1, 0.75), lit.map((x, i) => x + look.rgb[i] * look.strength * 0.3), 'trough');
+  });
+});
+
+describe('the hover ceiling: a hovered fragment gets the headroom the tint needs, in the cell and the mesh programs alike', () => {
+  const frag = { mesh: srcOf('mesh').fragment, cell: srcOf('cell').fragment };
+  const look = { rgb: [1, 0.85, 0.2], strength: 0.35 };
+  const names = (style: number, hz: number, strength = look.strength, lookY = 1, t = 0): Record<string, GVal> => ({
+    u_hlParams: [style, hz, 0, 0], u_hlLook: [...look.rgb, strength], u_fogParams: [0, 0, 1, t], u_look: [0, lookY, 0, 0], v_fog: [0, 1], v_fogRel: [0, 0, 0],
+    u_pass: 0, u_detail: 0, v_duv: [0, 0], dduvx: [0, 0], dduvy: [0, 0], u_sunColor: [0, 0, 0, 0], s0: [0, 0, 0.5, 0],
+  });
+  const stubs: Record<string, (...a: GVal[]) => GVal> = {
+    float: (x) => x, fragFog: () => [0, 1], acFogColor: () => [0.5, 0.5, 0.5], acSRGBToLinear: (c) => c, exp2: (x) => x, textureGrad: () => [0.9, 0.8, 0.7, 1],
+  };
+  /** The helpers of one program, cut from its shipped fragment source. */
+  const helpers = (src: string, n: Record<string, GVal>): Record<string, (...a: GVal[]) => GVal> => {
+    const pulse = glslFunction(cut(src, 'float hlPulse('), { names: n });
+    const ceil = glslFunction(cut(src, 'float hlCeil('), { names: n, fns: { hlPulse: pulse } });
+    const tint = glslFunction(cut(src, 'vec3 hlTint('), { names: n, fns: { hlPulse: pulse } });
+    const colour = glslFunction(cut(src, 'vec3 retailColorCeil('), { names: n, fns: stubs });
+    const detail = glslFunction(cut(src, 'vec3 retailColorDetailCeil('), { names: n, fns: stubs });
+    return { hlPulse: pulse, hlCeil: ceil, hlTint: tint, retailColorCeil: colour, retailColorDetailCeil: detail, ...stubs };
+  };
+  /**
+   * The shipped tint line and final colour call of a program's `main`, wrapped as a function of the values they read: `v_light` (cell) or `lit` (mesh) is the light, `v_hl` the flag.
+   * The tint line (`vec3 litHl = hlTint(v_light, ...)` in cell, `lit = hlTint(lit, ...)` in mesh) runs first, so the colour call sees the tinted light as it does in the program.
+   */
+  const shade = (src: string, kind: 'plain' | 'detail', n: Record<string, GVal>): ((texel: number[], light: number[], emissive: number, hovered: number) => number[]) => {
+    const re = kind === 'plain' ? /^  else rgb = (retailColorCeil\(.*\));$/m : /^  if \(v_dt > 0\.0 && u_pass != 2\) rgb = (retailColorDetailCeil\(.*\));$/m;
+    const m = re.exec(src), tint = /^  ((?:vec3 litHl|lit) = hlTint\([^;]*;)/m.exec(src);
+    expect(m, `the ${kind} colour call is in the program`).not.toBeNull();
+    expect(tint, 'the tint line is in the program').not.toBeNull();
+    const fn = glslFunction(`vec3 shade(vec4 texel, vec3 v_light, vec3 lit, float emissive, bool additive, float v_hl) { ${tint![1]} return ${m![1]}; }`, { names: n, fns: helpers(src, n) });
+    return (texel, light, emissive, hovered) => fn([...texel, 1], light, light, emissive, 0, hovered) as number[];
+  };
+  // the mirror, written from the design: the ceiling is lightMax, and a hovered fragment's is at least 1 + strength * pulse
+  const mPulse = (hz: number, t: number): number => (hz > 0 ? 0.65 + 0.35 * Math.sin(2 * Math.PI * hz * t) : 1);
+  const mCeil = (lightMax: number, on: number, hz: number, strength: number, t: number): number => (on > 0.5 ? Math.max(lightMax, 1 + strength * mPulse(hz, t)) : lightMax);
+
+  it('hlCeil is one text in both programs, and equals the mirror over lightMax x flag x pulse x time x strength', () => {
+    expect(cut(frag.mesh, 'float hlCeil('), 'mesh and cell share it').toBe(cut(frag.cell, 'float hlCeil('));
+    for (const lightMax of [1, 1.3]) for (const hz of [0, 0.5, 2.5]) for (const on of [0, 1]) for (const t of [0, 0.3, 1.7, 9.1]) for (const strength of [0.1, 0.35, 0.6]) {
+      const n = names(1, hz, strength, lightMax, t);
+      const got = helpers(frag.cell, n).hlCeil(lightMax, on, t) as number;
+      expect(got, `lightMax ${lightMax} hz ${hz} on ${on} t ${t} strength ${strength}`).toBeCloseTo(mCeil(lightMax, on, hz, strength, t), 6);
+    }
+  });
+  it('an unhovered fragment (and style 0) gets lightMax back bit for bit; a hovered one gets more than 1.0 (positive control)', () => {
+    for (const lightMax of [1, 1.3]) {
+      for (const hz of [0, 2]) {
+        expect(helpers(frag.cell, names(1, hz))['hlCeil'](lightMax, 0, 0.3), `unhovered ${lightMax}`).toBe(lightMax);
+        expect(helpers(frag.cell, names(0, hz))['hlCeil'](lightMax, 1, 0.3), `style 0 ${lightMax}`).toBe(lightMax);
+      }
+    }
+    expect(helpers(frag.cell, names(1, 0))['hlCeil'](1, 1, 0.3) as number).toBeCloseTo(1.35, 6);
+  });
+  it('INDOORS (cell, ceiling 1.0): a hovered fragment at light 1.0 gets the yellow instead of clipping it; the unhovered one is exactly the retail colour', () => {
+    const n = names(1, 0);
+    const texel = [0.5, 0.5, 0.5], light = [1, 1, 1];
+    const cell = shade(frag.cell, 'plain', n);
+    const unhovered = cell(texel, light, 0, 0), hovered = cell(texel, light, 0, 1);
+    expect(unhovered, 'retail: texel * clamp(light, 0, 1)').toEqual([0.5, 0.5, 0.5]);
+    // light + rgb * strength = [1.35, 1.2975, 1.07], all under the lifted ceiling 1.35, so the colour is texel * that
+    [0.5 * 1.35, 0.5 * 1.2975, 0.5 * 1.07].forEach((w, i) => expect(hovered[i], `channel ${i}`).toBeCloseTo(w, 6));
+    expect(hovered[0], 'red moved toward yellow').toBeGreaterThan(unhovered[0] + 0.1);
+    expect(hovered[1], 'green moved toward yellow').toBeGreaterThan(unhovered[1] + 0.1);
+    expect(hovered[2] - unhovered[2], 'blue moved least').toBeLessThan(hovered[0] - unhovered[0]);
+    // the detail-texture call of the same program lifts the same way
+    const detail = shade(frag.cell, 'detail', n);
+    const dh = detail(texel, light, 0, 1), du = detail(texel, light, 0, 0);
+    expect(dh[0], 'detail path: red above the unhovered').toBeGreaterThan(du[0]);
+    expect(dh[1], 'detail path: green above the unhovered').toBeGreaterThan(du[1]);
+  });
+  it('the unhovered cell colour is bit-identical to the colour path with the 1.0 ceiling it had before (retailColorCeil / retailColorDetailCeil with lightMax 1.0), over lights above and below 1', () => {
+    const n = names(1, 0), h = helpers(frag.cell, n);
+    const plain = shade(frag.cell, 'plain', n), detail = shade(frag.cell, 'detail', n);
+    for (const light of [[0.2, 0.4, 0.6], [1, 1, 1], [1.2, 0.9, 1.5]]) for (const emissive of [0, 0.5]) {
+      const texel = [0.3, 0.6, 0.9];
+      expect(plain(texel, light, emissive, 0), `plain ${light} ${emissive}`).toEqual(h.retailColorCeil([...texel], light, emissive, [0, 1], 0, 1.0));
+      expect(detail(texel, light, emissive, 0), `detail ${light} ${emissive}`).toEqual(h.retailColorDetailCeil([...texel], light, emissive, [0, 1], 0, [0.9, 0.8, 0.7, 1], 0.5, 0, 1.0));
+    }
+  });
+  it('a luminous surface (emissive above 0.001) keeps retail 1.0 whether hovered or not, tint or no tint', () => {
+    const n = names(1, 0), cell = shade(frag.cell, 'plain', n), texel = [0.5, 0.5, 0.5];
+    expect(cell(texel, [1, 1, 1], 0.5, 1), 'already at the cap: hovered = unhovered').toEqual(cell(texel, [1, 1, 1], 0.5, 0));
+    const lowHover = cell(texel, [0.2, 0.2, 0.2], 0.5, 1);
+    lowHover.forEach((c) => expect(c, 'never above texel * 1.0').toBeLessThanOrEqual(0.5));
+    expect(lowHover[0], 'below the cap the tint still shows (positive control)').toBeGreaterThan(cell(texel, [0.2, 0.2, 0.2], 0.5, 0)[0]);
+  });
+  it('OUTDOORS (mesh): the HDR ceiling 1.3 is kept when the tint needs less, and lifted to 1 + strength when it needs more; indoors and outdoors look alike for the same light', () => {
+    const texel = [0.5, 0.5, 0.5], light = [1, 1, 1];
+    // strength 0.2: need 1.2 < 1.3, so the ceiling stays 1.3 and the colour is texel * [1.2, 1.17, 1.04]
+    const weak = shade(frag.mesh, 'plain', names(1, 0, 0.2, 1.3))(texel, light, 0, 1);
+    [0.5 * 1.2, 0.5 * 1.17, 0.5 * 1.04].forEach((w, i) => expect(weak[i], `weak ${i}`).toBeCloseTo(w, 6));
+    expect(helpers(frag.mesh, names(1, 0, 0.2, 1.3))['hlCeil'](1.3, 1, 0), 'ceiling untouched').toBe(1.3);
+    // the shipped strength 0.35 on a lit surface at 1.3: 1.35 / 1.2975 / 1.07 under ceiling max(1.3, 1.35) = 1.35
+    const out = shade(frag.mesh, 'plain', names(1, 0, 0.35, 1.3))(texel, light, 0, 1);
+    [0.5 * 1.35, 0.5 * 1.2975, 0.5 * 1.07].forEach((w, i) => expect(out[i], `outdoor ${i}`).toBeCloseTo(w, 6));
+    // the same light with the sealed-interior ceiling 1.0 in mesh gives the cell's colour
+    const indoorMesh = shade(frag.mesh, 'plain', names(1, 0, 0.35, 1))(texel, light, 0, 1);
+    expect(indoorMesh).toEqual(shade(frag.cell, 'plain', names(1, 0, 0.35, 1))(texel, light, 0, 1));
+    // unhovered mesh is the colour path with its own ceiling, exactly
+    const n = names(1, 0, 0.35, 1.3), h = helpers(frag.mesh, n);
+    expect(shade(frag.mesh, 'plain', n)(texel, [1.2, 0.9, 1.5], 0, 0)).toEqual(h.retailColorCeil([...texel], [1.2, 0.9, 1.5], 0, [0, 1], 0, 1.3));
   });
 });
