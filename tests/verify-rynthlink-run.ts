@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { copiedObjects, parseBuild, parseStarted, treeState } from '../tools/lib/rynthlink-run-lib.js';
+import { copiedObjects, firstBack, onSpot, parseBuild, parseStarted, treeState } from '../tools/lib/rynthlink-run-lib.js';
 import { exitCode } from '../tools/lib/rynthlink-live-lib.js';
 
 describe('what a report says of its run', () => {
@@ -28,6 +28,30 @@ describe('what a report says of its run', () => {
     expect(copiedObjects(copied, 100)).toEqual([
       { afterMs: 10, what: 'created', id: '0x80000002' }, { afterMs: 60, what: 'deleted', id: '0x80000002' },
     ]);
+  });
+
+  it('names a teleport among them, with no object', () => {
+    expect(copiedObjects([{ t: 5, op: 0xf751, id: 7 }], 0)).toEqual([{ afterMs: 5, what: 'teleport', id: '' }]);
+  });
+
+  it('jumps nowhere when the character already stands on the spot', () => {
+    const spot = '@teleloc 0xAAB10027 [96 144 126] 1 0 0 0';
+    expect(onSpot({ cell: 0xAAB10027, x: 96.5, y: 143 }, spot)).toBe(true);
+    // Another cell of the same landblock is still this spot; three metres off, or another landblock, is not.
+    expect(onSpot({ cell: 0xAAB10026, x: 96, y: 143 }, spot)).toBe(true);
+    expect(onSpot({ cell: 0xAAB10026, x: 96, y: 141 }, spot)).toBe(false);
+    expect(onSpot({ cell: 0xAAB10027, x: 93, y: 144 }, spot)).toBe(false);
+    expect(onSpot({ cell: 0xAAB20027, x: 96, y: 144 }, spot)).toBe(false);
+    expect(onSpot({ cell: 0xAAB10027, x: 96, y: 144 }, '@telepoi Holtburg')).toBe(false);
+  });
+
+  it('tries the ways back in turn, and says which did and after how long', async () => {
+    let t = 0;
+    const order: string[] = [];
+    const arm = (name: string, hit: boolean): [string, () => Promise<boolean>] => [name, async () => { order.push(name); t += 10; return hit; }];
+    expect(await firstBack([arm('a', false), arm('b', true), arm('c', true)], () => t)).toEqual({ by: 'b', afterMs: 20, tried: ['a', 'b'] });
+    expect(order).toEqual(['a', 'b']);
+    expect(await firstBack([arm('a', false)], () => t)).toEqual({ by: null, afterMs: 10, tried: ['a'] });
   });
 
   it('fails a run for no step that is only recorded', () => {

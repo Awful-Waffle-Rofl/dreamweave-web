@@ -291,12 +291,17 @@ The second account must not be the tested one. Others in the world are waited fo
 again after a wait and before every off: where somebody else has turned it off, W stops, SKIPPED, and changes nothing.
 An off in a fight waits for a hit to land just before it, and Auto Fight counts as usable when a hit lands while it is on.
 Each fight of step W
-gets new target dummies: in the live runs RynthAi did not attack dummies that had been standing for a while, with no
-change of the switch or of the link, and where that comes from is not settled.
+gets new target dummies, made after any jump. The cause, reproduced offline: Rynth's headless host forgets every object
+except the player and carried items when it sees PlayerTeleport (0xF751), and the server does not send creatures again
+after a jump inside the same landblock. Nothing that stood before a `@teleloc` is attacked after it, however old; age,
+the switch and the link play no part. For a player this is a portal or a recall that leaves monsters in view. A fight
+jumps only when the character does not already stand on the spot. W6 fights dummies that stood through an off and on.
 
-Step `standing` (`--only standing`, and part of a full run) records how RynthAi treats creatures that stood before it
-starts: dummies made 60 s earlier, monsters left out of aggro range for 2 minutes, and monsters present at login. It is
-marked RECORDED, not judged, and lists the objects the client told Rynth of and took back, with times.
+Step `standing` (`--only standing`, and part of a full run) covers creatures that stood before RynthAi starts. S1
+(monsters idle for 2 minutes), S2 (monsters present at a login) and S3 (dummies made 60 s earlier) are made with no jump
+afterwards and must be attacked. S4 jumps a few metres after making them: that they are ignored is a known limit of
+Rynth, so it is RECORDED, with what brought them back, and a run that sees them attacked says so loudly. The monsters
+stay idle because the test character is not attackable as it comes.
 
 Every report names the commit, whether the tree was clean, when the server started, and its build where `@aceversion`
 is enabled. Past `--max-minutes` (default 40) no further step starts, so keep

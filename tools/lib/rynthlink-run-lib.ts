@@ -27,11 +27,31 @@ export function parseStarted(lines: readonly string[], now: number): string | nu
 
 export const OBJECT_CREATED = 0xf745;
 export const OBJECT_DELETED = 0xf747;
+/** PlayerTeleport. Rynth's host forgets every object but the player and carried items when it gets one. */
+export const PLAYER_TELEPORT = 0xf751;
+/** Whether the character already stands on a `@teleloc` spot, so that nothing need jump there. */
+export function onSpot(at: { cell: number; x: number; y: number }, spot: string, withinM = 2): boolean {
+  const m = /@teleloc 0x([0-9A-Fa-f]{8}) \[([\d.-]+) ([\d.-]+)/.exec(spot);
+  return !!m && (at.cell >>> 16) === (parseInt(m[1], 16) >>> 16) && Math.hypot(at.x - Number(m[2]), at.y - Number(m[3])) <= withinM;
+}
+
+/** Tries each way in turn until one has the creatures attacked again: which did, and how long after the first began. */
+export async function firstBack(arms: ReadonlyArray<readonly [string, () => Promise<boolean>]>, now: () => number = Date.now): Promise<{ by: string | null; afterMs: number; tried: string[] }> {
+  const from = now();
+  const tried: string[] = [];
+  for (const [name, arm] of arms) {
+    tried.push(name);
+    if (await arm()) return { by: name, afterMs: now() - from, tried };
+  }
+  return { by: null, afterMs: now() - from, tried };
+}
+
 /** A server message the client copied to Rynth: its opcode, and the object it names first. */
 export type Copied = { t: number; op: number; id: number };
 
 /** The objects the client told Rynth of and took back since `from` (ms), with each time after it. */
-export function copiedObjects(copied: readonly Copied[], from: number): Array<{ afterMs: number; what: 'created' | 'deleted'; id: string }> {
-  return copied.filter((c) => c.t >= from && (c.op === OBJECT_CREATED || c.op === OBJECT_DELETED))
-    .map((c) => ({ afterMs: c.t - from, what: c.op === OBJECT_CREATED ? 'created' : 'deleted', id: `0x${c.id.toString(16)}` }));
+export function copiedObjects(copied: readonly Copied[], from: number): Array<{ afterMs: number; what: 'created' | 'deleted' | 'teleport'; id: string }> {
+  const what = { [OBJECT_CREATED]: 'created', [OBJECT_DELETED]: 'deleted', [PLAYER_TELEPORT]: 'teleport' } as const;
+  return copied.filter((c) => c.t >= from && c.op in what)
+    .map((c) => ({ afterMs: c.t - from, what: what[c.op as keyof typeof what], id: c.op === PLAYER_TELEPORT ? '' : `0x${c.id.toString(16)}` }));
 }
