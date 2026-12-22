@@ -2,7 +2,8 @@
  * Nav-to trip watch (navWatch.ts): the client-side judge of a trip. Simulated clock only.
  *
  * The first two blocks port the server's NavProgressTests and NavInDungeonHopTests (ACE Source/ACE.Server.Tests/Nav/ at 58a40600),
- * each `it` named after its server case. Where the client differs on purpose, the test says so.
+ * each `it` named after its server case. Where the client differs on purpose, the test says so. Two server cases are not here
+ * because they test the server's own measure and setting: TheAcademyHop_Is24Metres..., and WithTheHopRuleSwitchedOff_....
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -62,6 +63,8 @@ class Sim {
   get last(): WatchRequest & { at: number } { return this.sent[this.sent.length - 1]!; }
   get route() { return this.state.route; }
   get current(): number { return this.route.kind === 'route' ? this.route.current : -1; }
+
+  from: WatchPos | null = null;
 
   start(opts: { autoPlay?: boolean; pin?: WatchPin | null; indicator?: number } = {}): void {
     this.feed({ type: 'start', indicator: opts.indicator ?? 1, autoPlay: opts.autoPlay ?? false, ...(opts.pin !== undefined ? { pin: opts.pin } : {}) });
@@ -138,6 +141,7 @@ describe('ported NavProgressTests', () => {
     const home = held(jumpRoute());
     teleport(home, landing);
     home.landing(target);
+    home.position(target);
     expect(home.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
     home.pass(5000);
     expect(asked(home)).toBe(0);
@@ -202,8 +206,10 @@ describe('ported NavProgressTests', () => {
     const s = held([jump(start, drop, NavStepKind.Recall, NavStepFlag.NoWaypoint), jump(drop, to), walk(to)]);
     teleport(s, drop);
     expect(s.current).toBe(1);
-    // The portal lands on the target: that advance is also the arrival.
+    // The portal lands on the target: that advance is also the arrival, said once the new area is on screen.
     s.landing(to);
+    expect([s.route.kind, s.current]).toEqual(['route', 2]);
+    s.position(to);
     expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.Arrived });
     expect(asked(s)).toBe(0);
   });
@@ -431,7 +437,7 @@ describe('the ask-again table', () => {
     expect(s.notes).toEqual([NOTE_TARGET_GONE]);
   });
 
-  it('tracker changed and a remaining step is Locked: asks once', () => {
+  it('tracker changed and a remaining step is Locked: at most once every 30 s, with one trailing ask', () => {
     const locked = (): NavStep[] => [jump(portalAt, landing, NavStepKind.Portal, NavStepFlag.Locked), walk(target)];
     const s = held(locked());
     s.pass(3000);
@@ -443,6 +449,36 @@ describe('the ask-again table', () => {
       s.feed({ type: 'tracker' });
     }
     expect([asked(s), s.route.kind]).toEqual([1, 'route']);
+    s.pass(17_900);
+    expect(asked(s)).toBe(1);
+    s.pass(100);
+    expect([asked(s), s.last.at]).toEqual([2, 33_000]);
+    s.snapshot(locked());
+    s.pass(60_000);
+    expect(asked(s)).toBe(2);
+  });
+
+  it('a tracker change while a request is waiting is asked about after the answer', () => {
+    const s = new Sim();
+    s.start();
+    s.feed({ type: 'tracker' });
+    s.pass(3000);
+    s.snapshot([jump(portalAt, landing, NavStepKind.Portal, NavStepFlag.Locked), walk(target)]);
+    s.pass(100);
+    expect([asked(s), s.last.reason]).toEqual([1, 'quest-gate']);
+  });
+
+  it('a busy tracker never ends the trip: those asks do not count toward 5 a minute', () => {
+    const locked = (): NavStep[] => [jump(portalAt, landing, NavStepKind.Portal, NavStepFlag.Locked), walk(target)];
+    const s = held(locked());
+    s.pass(3000);
+    s.feed({ type: 'tracker' });
+    s.snapshot(locked());
+    for (let i = 0; i < 5; i++) {
+      teleport(s, elsewhere);
+      s.snapshot(locked());
+    }
+    expect([asked(s), s.notes, s.route.kind]).toEqual([6, [], 'route']);
   });
 
   it('tracker changed with no Locked step left: nothing', () => {
@@ -655,5 +691,169 @@ describe('answers', () => {
     expect(s.route).toEqual({ kind: 'disabled' });
     teleport(s, elsewhere);
     expect(asked(s)).toBe(0);
+  });
+});
+
+describe('review 910', () => {
+  const deep = indoor(ACADEMY, 70, 950, 0, 0x0300);
+  const hallway = (): NavStep[] => [jump(hopAt, smith), walk(indoor(0x7203, 10, 10))];
+
+  it('a hand walker moved 990 m inside the dungeon of a jump step asks for a new route', () => {
+    const s = held(hallway());
+    s.position(hopAt);
+    teleport(s, deep);
+    expect([asked(s), s.last.reason]).toEqual([1, 'teleport']);
+  });
+
+  it('the same move keeps the route on an Auto Play trip, on the final walk, and at 100 m or less', () => {
+    const auto = held(hallway(), { autoPlay: true });
+    auto.position(hopAt);
+    teleport(auto, deep);
+    const finalWalk = held([walk(smith)]);
+    finalWalk.position(hopAt);
+    teleport(finalWalk, deep);
+    const short = held(hallway());
+    short.position(hopAt);
+    teleport(short, near(70, 60, 0));
+    expect([asked(auto), asked(finalWalk), asked(short)]).toEqual([0, 0, 0]);
+  });
+
+  it('the move is measured from `from` when the host gives it', () => {
+    const s = held(hallway());
+    s.position(hopAt);
+    s.feed({ type: 'landing', at: deep, from: indoor(ACADEMY, 70, 940, 0, 0x0300) });
+    s.position(deep);
+    s.pass(5000);
+    expect(asked(s)).toBe(0);
+  });
+
+  it('a pin moved by the player does not arrive at its old spot while the move rests', () => {
+    for (const autoPlay of [false, true]) {
+      const s = held([walk(target)], { autoPlay, pin: pinAt(target) });
+      s.pass(5000);
+      s.pin(pinAt(elsewhere));
+      s.position(target);
+      s.feed({ type: 'walkArrived' });
+      expect(s.route.kind).toBe('route');
+      s.pass(2000);
+      expect([asked(s), s.last.reason]).toEqual([1, 'pin-moved']);
+    }
+  });
+
+  it('nor while that ask waits for the portal to clear', () => {
+    const s = held([walk(target)], { pin: pinAt(target) });
+    s.pin(pinAt(elsewhere));
+    s.pass(1000);
+    s.landing(target);
+    s.pass(5000);
+    s.position(target);
+    expect(asked(s)).toBe(1);
+  });
+
+  it('stop leaves "Nav is turned off" standing', () => {
+    const s = new Sim();
+    s.start();
+    s.answer({ kind: 'disabled' });
+    s.feed({ type: 'stop' });
+    expect(s.route).toEqual({ kind: 'disabled' });
+  });
+
+  it('an other-realm flag from before the landing asks nothing until the pin feed has had its time', () => {
+    const s = held(jumpRoute(), { autoPlay: true, pin: pinAt(target, true) });
+    s.pass(5000);
+    teleport(s, landing);
+    s.feed({ type: 'walkArrived' });
+    expect([asked(s), s.route.kind]).toEqual([0, 'route']);
+    s.pin(pinAt(target, false));
+    s.feed({ type: 'walkArrived' });
+    expect(s.route.kind).toBe('cleared');
+  });
+
+  it('a landing on the target in the wrong realm is not arrival, and asks', () => {
+    const s = held([walk(target)], { pin: pinAt(target, false) });
+    s.landing(target);
+    expect(s.route.kind).toBe('route');
+    s.pin(pinAt(target, true));
+    s.position(target);
+    expect(s.route.kind).toBe('route');
+    s.pass(3000);
+    expect([asked(s), s.last.reason]).toEqual([1, 'wrong-realm']);
+  });
+
+  it('a position or a tick that changes nothing returns the same state object', () => {
+    const s = held(jumpRoute());
+    s.position(start);
+    const before = s.state;
+    s.position({ ...start });
+    expect(s.state).toBe(before);
+    s.now += 100;
+    s.feed({ type: 'tick' });
+    expect(s.state).toBe(before);
+    s.position(portalAt);
+    expect(s.state).not.toBe(before);
+  });
+
+  it('a host reusing one position or pin object does not change what is held', () => {
+    const s = held([walk(target)], { pin: pinAt(target) });
+    const pin = pinAt(target);
+    s.pin(pin);
+    pin.x += 40;
+    s.pin(pin);
+    s.pass(2000);
+    expect(s.last.reason).toBe('pin-moved');
+    const me = { ...start };
+    s.position(me);
+    me.x += 1;
+    expect(s.state.me).toEqual(start);
+  });
+
+  it('arrival reaches across a landblock edge, east and north', () => {
+    for (const [t, at] of [[outdoor(13058, 10000), outdoor(13054, 10000)], [outdoor(13000, 10178), outdoor(13000, 10174)]] as const) {
+      const s = held([walk(t)]);
+      s.position(at);
+      expect(s.route.kind).toBe('cleared');
+    }
+  });
+
+  it('an outdoor jump step is not kept by a teleport within the portal\'s own landblock', () => {
+    const s = held(jumpRoute());
+    teleport(s, outdoor(10060, 10000));
+    expect(s.last.reason).toBe('teleport');
+  });
+
+  it('a different portal refused asks again and does not fail the step', () => {
+    const s = held(jumpRoute(), { autoPlay: true });
+    s.pass(3000);
+    s.feed({ type: 'portalRefused' });
+    s.snapshot([jump(outdoor(10200, 10000), landing), walk(target)]);
+    s.pass(3000);
+    s.feed({ type: 'portalRefused' });
+    expect([asked(s), s.failedSteps]).toEqual([2, 0]);
+  });
+
+  it('a pin moved during a "not ready" chain sends pin-moved, not a retry', () => {
+    const s = new Sim();
+    s.start({ pin: pinAt(target) });
+    s.cleared(REASON_NOT_READY);
+    s.pin(pinAt(elsewhere));
+    s.pass(2000);
+    expect(s.sent.map((q) => q.reason)).toEqual(['start', 'pin-moved']);
+    expect(s.state.autoAsks).toEqual([2000]);
+  });
+
+  it('reset leaves nothing behind but the next request id', () => {
+    const s = held(jumpRoute());
+    teleport(s, elsewhere);
+    s.feed({ type: 'reset' });
+    expect(s.state).toEqual({ ...initialWatchState(), nextRequestId: 3 });
+  });
+
+  it('Auto Play on a repeat press turns the on-foot rule off', () => {
+    const s = new Sim();
+    s.start();
+    s.start({ autoPlay: true });
+    s.snapshot([walk(target)]);
+    s.position(target);
+    expect([s.sent.length, s.route.kind]).toEqual([1, 'route']);
   });
 });
