@@ -21,14 +21,14 @@ export const RYNTH_COPY = {
   statusWaiting: 'On. Rynth connects at the next character select.',
   statusConnected: 'Connected.',
   // What the browser says about reaching this PC picks the line (permission.ts).
-  asking: 'Waiting for your browser. Choose Allow when it asks to access apps on this device.',
+  asking: 'Waiting for your browser. Choose Allow when it asks to access apps on this device. If no question is showing, untick and tick this box.',
   blocked: 'Your browser is blocking Rynth. Click the icon left of the web address and allow apps on this device.',
   // Not answered, and the attempt is over: the question was closed, or Rynth is not running (then none is asked).
   noAnswer: 'No answer from Rynth. Start Rynth and its browser bridge, then untick and tick this box. If your browser asks to access apps on this device, choose Allow.',
   notFoundAllowed: 'Rynth was not found on this PC. Start Rynth and its browser bridge.',
   notFoundAllowedWorld: 'Rynth was not found on this PC. Start Rynth and its browser bridge. Then log out to character select.',
   // The browser does not say (not Chrome, or an older one).
-  notFound: 'Could not reach Rynth. Start Rynth and its browser bridge. If your browser asks about apps on this device, choose Allow. If you blocked it, turn on Apps on device from the icon left of the web address.',
+  notFound: 'Could not reach Rynth. Start Rynth and its browser bridge, and allow this site to reach your device if your browser asks.',
   lost: 'Rynth disconnected. Log out to character select to connect again.',
   notConnected: 'Rynth is not connected. Start it and let your browser reach it, then log out to character select and back in.',
   notConnectedAllowed: 'Rynth is not connected. Start it, then log out to character select and back in.',
@@ -36,7 +36,7 @@ export const RYNTH_COPY = {
   notConnectedNoAnswer: 'Rynth is not connected. Start it, untick and tick Connect Rynth in Settings, and choose Allow if your browser asks. Then log out to character select and back in.',
   notConnectedBlocked: 'Rynth is not connected: your browser is blocking it. Click the icon left of the web address and allow apps on this device, then log out to character select and back in.',
   notConnectedUnexpected: 'Rynth is running but did not answer as expected. Check that it is up to date, then log out to character select.',
-  notFoundWorld: 'Could not reach Rynth. Start Rynth and its browser bridge. If your browser asks about apps on this device, choose Allow. If you blocked it, turn on Apps on device from the icon left of the web address. Then log out to character select.',
+  notFoundWorld: 'Could not reach Rynth. Start Rynth and its browser bridge, and allow this site to reach your device if your browser asks. Then log out to character select.',
   unexpectedWorld: 'Rynth did not answer as expected. Check that it is up to date, then log out to character select.',
 } as const;
 

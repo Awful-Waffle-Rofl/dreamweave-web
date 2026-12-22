@@ -181,7 +181,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     if (cancelRetry) return;
     cancelRetry = d.schedule(() => {
       cancelRetry = null;
-      attempt();
+      // Armed before the player reset the permission, or by a link that dropped: an attempt now would ask again.
+      if (permission.state !== 'prompt') attempt();
       publish();
     }, RETRY_MS);
   };

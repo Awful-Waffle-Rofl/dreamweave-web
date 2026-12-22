@@ -45,10 +45,11 @@ function rig(initial: RynthPermissionState, o: { on?: boolean } = {}) {
   const attempts: Array<{ host: FakeRynth; signal: AbortSignal; open(): void; fail(): void }> = [];
   const chat: string[] = [];
   const permission = fakePermission(initial);
+  let heard: (e: { key: string | null }) => void = () => {};
   const connector = createRynthConnector({
     runtime,
     permission,
-    setting: createRynthSetting(storage, null),
+    setting: createRynthSetting(storage, { addEventListener: (_type, fn) => { heard = fn; } }),
     openTransport: (signal) => new Promise<LinkTransport>((resolve, reject) => {
       const host = new FakeRynth();
       attempts.push({ host, signal, open: () => resolve(host.transport), fail: () => reject(new Error('refused')) });
@@ -71,6 +72,7 @@ function rig(initial: RynthPermissionState, o: { on?: boolean } = {}) {
     async open() { last().open(); await flush(); },
     async fail() { last().fail(); await flush(); },
     tick() { connector.setEnabled(false); connector.setEnabled(true); },
+    otherTabTicks() { data.set(RYNTH_LINK_KEY, '1'); heard({ key: RYNTH_LINK_KEY }); },
   };
 }
 
@@ -319,6 +321,52 @@ describe('allowed or unknown', () => {
     expect(r.pending.map((t) => t.ms)).toEqual([RETRY_MS]);
     r.enter();
     expect(r.chat).toEqual(['Rynth is not connected. Start it and let your browser reach it, then log out to character select and back in.']);
+  });
+});
+
+describe('a retry armed before the permission went back to ask', () => {
+  it.each([
+    ['a failed attempt', async (r: ReturnType<typeof rig>) => { await r.fail(); }],
+    ['a link dropped at character select', async (r: ReturnType<typeof rig>) => { await r.open(); r.last().host.ack(); r.last().host.close(); }],
+  ])('by %s dials nothing when its time comes', async (_what, lose) => {
+    const r = rig('granted');
+    r.select();
+    await lose(r);
+    expect(r.pending.map((t) => t.ms)).toEqual([RETRY_MS]);
+    r.permission.set('prompt');
+    r.pending.shift()!.fn();
+    expect(r.attempts.length).toBe(1);
+  });
+});
+
+describe('another tab, and a grant after a failure', () => {
+  it('a box ticked in another tab asks nothing here in the world', () => {
+    const r = rig('prompt', { on: false });
+    r.select();
+    r.enter();
+    r.otherTabTicks();
+    expect(r.connector.enabled).toBe(true);
+    expect(r.attempts).toEqual([]);
+    expect(r.row()).toBe(RYNTH_COPY.statusWaiting);
+  });
+
+  it('granted clears the not found of an earlier attempt', async () => {
+    const r = rig('prompt', { on: false });
+    r.select();
+    r.enter();
+    r.connector.setEnabled(true);
+    await r.fail();
+    expect(r.row()).toBe(RYNTH_COPY.noAnswer);
+    r.permission.set('granted');
+    expect(r.row()).toBe(RYNTH_COPY.statusWaiting);
+  });
+});
+
+describe('the lines', () => {
+  it('the waiting line says what to do with no question showing; the unknown lines name no browser control', () => {
+    expect(RYNTH_COPY.asking).toContain('If no question is showing, untick and tick this box.');
+    expect(RYNTH_COPY.notFound).toBe('Could not reach Rynth. Start Rynth and its browser bridge, and allow this site to reach your device if your browser asks.');
+    expect(RYNTH_COPY.notFoundWorld).toBe(`${RYNTH_COPY.notFound} Then log out to character select.`);
   });
 });
 
