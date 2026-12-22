@@ -82,6 +82,10 @@ export class LinkSession {
   get state(): LinkState { return this.current; }
   get commandPrefixes(): readonly string[] { return this.prefixes; }
   get tracksResults(): boolean { return this.tracked; }
+  /** A link opened now would be refused: the record a new link needs is gone. */
+  get late(): boolean { return this.kept === null; }
+  /** A link opened now would say HELLO at once. */
+  get accountKnown(): boolean { return this.account !== null && !this.awaitingList; }
 
   open(transport: LinkTransport, token: string): void {
     this.close();
@@ -220,14 +224,16 @@ export class LinkSession {
     return this.current === 'linked' && !this.awaitingList && this.send(type, body);
   }
 
-  /** False when the frame's link is gone: closed here for backpressure, or by the transport during send(). */
+  /** False when the frame's link is gone: closed here, or by the transport during send(). */
   private send(type: number, body: Uint8Array): boolean {
     const t = this.transport;
     if (!t) return false;
     const sent = t.send(type, body);
     if (this.transport !== t) return false;
-    if (sent && t.bufferedBytes <= MAX_BUFFERED_BYTES) return true;
-    this.end('backpressure');
+    const over = t.bufferedBytes > MAX_BUFFERED_BYTES;
+    if (sent && !over) return true;
+    // A refusal with nothing piled up is a connection that dropped.
+    this.end(over ? 'backpressure' : 'remote');
     return false;
   }
 
@@ -259,8 +265,8 @@ export class LinkSession {
     this.prefixes = prefixes;
     this.tracked = features.includes('action_results');
     this.flushing = true;
-    this.enter('linked');
-    if (this.transport === t) this.drain();
+    // What is held goes out even when onState throws: nothing else would send it.
+    try { this.enter('linked'); } finally { if (this.transport === t) this.drain(); }
   }
 
   /** Sends what a linked link is owed: the latest server time, aged, then the held messages in order. */

@@ -62,9 +62,11 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, vectorUiTextAvailable } from '../dreamweave/edition.js';
+import { automationAllowed, brandText, inventorySlotsViewOnly, isDreamWeave, rynthLinkAllowed, vectorUiTextAvailable } from '../dreamweave/edition.js';
 import { applyTextImageRendering, textCanvasCssSize, textElementCssSize } from '../dreamweave/ui/vectorText/canvasCss.js';
 import { addTextModeRow } from '../dreamweave/ui/vectorText/textModeRow.js';
+import { addRynthLinkRow } from '../dreamweave/rynthlink/settingsRow.js';
+import { rynthConnector } from '../dreamweave/rynthlink/runtime.js';
 import { portalFastExitOn } from '../dreamweave/perf/perfSwitch.js';
 import { textModeStore } from '../dreamweave/ui/vectorText/textMode.js';
 import { ART_PIXEL, artRenderingForUrl } from '../dreamweave/ui/art/artRendering.js';
@@ -32374,6 +32376,7 @@ export class GameUI {
         // Text and art (DreamWeave): Sharp / Classic / Auto, the last row of the section. The renderers read the store
         // themselves and redraw in place.
         if (vectorUiTextAvailable()) addTextModeRow(content, textModeStore());
+        const rynth = rynthLinkAllowed() ? rynthConnector() : null; if (rynth) addRynthLinkRow(content, rynth); // DreamWeave RynthLink
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));

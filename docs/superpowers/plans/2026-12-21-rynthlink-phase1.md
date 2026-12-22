@@ -150,7 +150,8 @@ export class LinkSession {
 - From `open()` to HELLO_ACK, at most 4 MiB, 8,000 messages and 15 s from `open()`; past one: `overflow` or `timeout`.
 - On HELLO_ACK: `onState('linked')`, then the latest SERVER_TIME plus the seconds since it arrived, then the held messages in order, then live traffic.
 - `protocol` other than 1: `protocol`. A HELLO_ACK that is not the documented JSON: `bad-ack`.
-- `send` returning false, or `bufferedBytes` over 8 MiB: `backpressure`. The transport's own `onClose`: `remote`.
+- `bufferedBytes` over 8 MiB: `backpressure`. `send` returning false with no more than that waiting, or the
+  transport's own `onClose`: `remote`.
 - A close changes nothing that is kept: a link lost at character select gets the list again, one lost in the world is
   late.
 - `sessionEnded()` keeps a linked transport open and clears what is held and kept, the server time and the lateness.

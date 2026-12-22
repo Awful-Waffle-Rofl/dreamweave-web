@@ -70,6 +70,36 @@ function rig() {
   };
 }
 
+describe('what a connector asks', () => {
+  it('late: once the world was entered, until the next list', () => {
+    const r = rig();
+    expect(r.s.late).toBe(false);
+    r.login();
+    r.s.enteredWorld();
+    expect(r.s.late).toBe(true);
+    r.login();
+    expect(r.s.late).toBe(false);
+  });
+
+  it('late: past what is kept', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1, 256 * KIB));
+    expect(r.s.late).toBe(true);
+  });
+
+  it('accountKnown: from a readable list until the game connection ends', () => {
+    const r = rig();
+    expect(r.s.accountKnown).toBe(false);
+    r.login();
+    expect(r.s.accountKnown).toBe(true);
+    r.s.sessionEnded();
+    expect(r.s.accountKnown).toBe(false);
+    r.login();
+    expect(r.s.accountKnown).toBe(true);
+  });
+});
+
 describe('the account in a CharacterList', () => {
   it('is read from the real layout, also out of a larger buffer', () => {
     const list = charList('Some Account', ['Ann', 'Bobby', '+Cy']);
@@ -443,6 +473,7 @@ describe('backpressure', () => {
     const r = rig();
     r.link();
     r.host.failSends = true;
+    r.host.bufferedBytes = 8 * MIB + 1;
     r.s.serverMessage(msg(1));
     expect(r.last()).toEqual(['idle', 'backpressure']);
     expect(r.host.closed).toBe(true);
@@ -455,9 +486,18 @@ describe('backpressure', () => {
     r.s.enteredWorld();
     r.host.failSends = true;
     expect(r.s.command('/ra stop')).toBe(false);
-    expect(r.last()).toEqual(['idle', 'backpressure']);
+    expect(r.last()).toEqual(['idle', 'remote']);
     r.open(new FakeRynth());
     expect(r.last()).toEqual(['idle', 'late']);
+  });
+
+  it('a refused send with nothing waiting is the other side gone', () => {
+    const r = rig();
+    r.link();
+    r.host.failSends = true;
+    r.s.serverMessage(msg(1));
+    expect(r.last()).toEqual(['idle', 'remote']);
+    expect(r.host.closed).toBe(true);
   });
 
   it('8 MiB buffered is allowed and one byte more closes', () => {
@@ -478,7 +518,7 @@ describe('backpressure', () => {
     r.open();
     r.hooks.onState = (st) => { if (st === 'linked') r.host.failSends = true; };
     r.host.ack();
-    expect(r.last()).toEqual(['idle', 'backpressure']);
+    expect(r.last()).toEqual(['idle', 'remote']);
     expect(r.host.types()).toEqual([0x01]);
     r.hooks.onState = null;
     expect(r.relink().opcodes()).toEqual([CHARLIST, 1]);
@@ -732,6 +772,19 @@ describe('the server name', () => {
 });
 
 describe('what a transport and onState can do re-entrantly', () => {
+  it('sends what is held, in order, when onState throws on linked, and later messages follow', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1));
+    r.open();
+    r.s.serverMessage(msg(2));
+    r.hooks.onState = (st) => { if (st === 'linked') throw new Error('onState'); };
+    expect(() => r.host.ack()).toThrow('onState');
+    expect(r.host.opcodes()).toEqual([CHARLIST, 1, 2]);
+    r.s.serverMessage(msg(3));
+    expect(r.host.opcodes()).toEqual([CHARLIST, 1, 2, 3]);
+  });
+
   it('HELLO_ACK delivered inside the HELLO send leaves the link linked', () => {
     const r = rig();
     r.login();
