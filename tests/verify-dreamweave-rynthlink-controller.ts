@@ -630,11 +630,15 @@ describe('a release stops the attack that was Rynth\'s', () => {
     expect(r.attack.repeatAttacking).toBe(true);
   });
 
-  it('not a swing made with no link', () => {
+  it('not a swing made with no link, when a link later opens and closes', () => {
     const r = rynthWorldRig();
+    r.runtime.bindWorld(r.world);
     r.state.selected = RAT;
     r.hostAttack.attack(RAT, 0.8, 'medium');
-    r.world.worldEnded();
+    r.login();
+    r.open();
+    r.rynth.ack();
+    r.runtime.close();
     expect(count(r, CANCEL)).toBe(0);
   });
 
