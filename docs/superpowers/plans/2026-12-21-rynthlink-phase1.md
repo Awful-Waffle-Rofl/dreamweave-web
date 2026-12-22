@@ -177,11 +177,12 @@ Fight and one Patrol run), owned by the orchestrator.
 `DW/frontdoor/doorSession.ts:128`, `main.ts:9313`, `tests/verify-dreamweave-edition.ts`.
 
 **Produces:** `tapConnection(c: NetConnection): NetConnection` (returns `c` untouched when the switch is off) and
-`tapOf(c: NetConnection): RynthTap | null`. The tap registers its listener at creation, so it sees every event first.
+one page-level `rynthTap: RynthTap`, which follows the newest tapped connection. The tap registers its listener at
+creation, so it sees every event first.
 
 **Decisions:** as in the spec's "Copying server messages" and "The player's own actions". Both filters live in the
 tap, so no later code can see a `[WEB] ` line. Excluded own actions: `0xF61B`, `0xF61C`, `0xF61E`, `0xF661`, `0xF752`,
-`0xF753`, `0xF7C9`, `0x00A1`, `0x01E9`. For `0x0015`, `0x005D`, `0x01DF`, `0x01E1` the payload is sent empty.
+`0xF753`, `0xF7C9`, `0x00A1`, `0x01E9`. Every reported action has an empty payload: only the type is ever sent.
 
 ### Task P4: actions
 
