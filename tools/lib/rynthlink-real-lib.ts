@@ -243,7 +243,7 @@ export function takenFromCorpses(
     || (!carried.has(s.guid) && s.name !== '' && (now.get(s.name) ?? 0) > (countsBefore.get(s.name) ?? 0))).length;
 }
 
-type Activity = { samples: number; attacks: number; movedM: number };
+type Activity = { samples: number; attacks: number; hits: number; movedM: number };
 
 /**
  * R6. Attacks in the window right before the stop; from 5 s after it, nothing for 10 s, with something still there
