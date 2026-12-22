@@ -209,7 +209,9 @@ The report is rewritten after every guide (a temp file and a rename, so a killed
 ### RynthLink live check
 
 `tools/rynthlink-live.ts` plays Rynth against a game server through the test build and checks the RynthLink client. It
-needs an admin account (it spawns and deletes what it uses) and runs only through the sim queue:
+needs an admin account (it spawns and deletes what it uses), runs only through the sim queue, and refuses, with exit 2
+and before a browser starts, any server but the local one. It does what `--require god` does in other tools
+(`tools/lib/required-state.ts`) by itself: the character is put in god mode and **stays in god mode** afterwards.
 
 ```
 sim submit --class batch --no-page --mem 4 --budget 15m --source commit:<sha> --repo dreamweave-web --label rynthlink \
@@ -217,8 +219,9 @@ sim submit --class batch --no-page --mem 4 --budget 15m --source commit:<sha> --
 ```
 
 When the build has the WebSocket connector, it also starts a stand-in bridge on 127.0.0.1:9191 and saves screenshots of
-the Settings row. `--only core` or `--only ws` runs half. It writes `verification/rynthlink/` (report and screenshots,
-not committed). Exit 0: nothing failed, 1: a step failed, 2: rig fault.
+the Settings row. `--only core` or `--only ws` runs half. `--control` breaks the input of steps 10 and 11, which must then
+fail. It writes `verification/rynthlink/` (report and screenshots, ignored by git). Exit 0: nothing failed, 1: a step
+or the cleanup failed, 2: rig fault. The number of skipped steps is printed beside the exit code.
 
 ## How to play (any Claude Code session in this repo)
 

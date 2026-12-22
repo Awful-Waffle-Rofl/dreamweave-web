@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  angleDiff, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult, payload, readServerMessage, readWholeFrame, streamFrame,
+  angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult, payload,
+  pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, rowTextVerdict, stillAfterStop, streamFrame, takeSignals, withoutSecrets,
 } from '../tools/lib/rynthlink-live-lib.js';
 
 /** A message of u32 words, as the server frames them. */
@@ -27,6 +31,7 @@ describe('rynthlink live tool helpers', () => {
     expect(loginOrder([create, list, me]).ok).toBe(false);
     expect(loginOrder([list, create, me, event(2), event(1)]).sequenceBreaks).toBe(1);
     expect(readServerMessage(words(0xf7b0, 1, 2, 0x01c0, 0x70000009, 0)).healthOf).toBe(0x70000009);
+    expect(readServerMessage(words(0xf7b0, 1, 2, 0x01c7, 0x400)).useError).toBe(0x400);
   });
 
   it('finds a prefix anywhere in a frame', () => {
@@ -70,4 +75,115 @@ describe('the stand-in bridge framing', () => {
     expect(pieces.flatMap((p) => [...p])).toEqual([...bytes]);
     expect(oddChunks(bytes.subarray(0, 4)).map((p) => p.length)).toEqual([1, 2, 1]);
   });
+});
+
+describe('step verdicts', () => {
+  const health = { queries: [{ ok: true }, { ok: true }, { ok: true }], before: { selected: 2, queried: 0 }, queriedSinceFirstQuery: 3, selectedAfter: 2, stillSelected: true };
+
+  it('passes the health query only when every query was accepted and the health arrived after one', () => {
+    expect(queryHealthVerdict(health)).toBe('PASS');
+    expect(queryHealthVerdict({ ...health, queries: [{ ok: true }, { ok: false }, { ok: true }] })).toBe('FAIL');
+    expect(queryHealthVerdict({ ...health, queries: [] })).toBe('FAIL');
+    expect(queryHealthVerdict({ ...health, queriedSinceFirstQuery: 0 })).toBe('FAIL');
+    // Health that was already arriving says nothing about the query.
+    expect(queryHealthVerdict({ ...health, before: { selected: 2, queried: 1 } })).toBe('FAIL');
+    expect(queryHealthVerdict({ ...health, selectedAfter: 0 })).toBe('FAIL');
+    expect(queryHealthVerdict({ ...health, stillSelected: false })).toBe('FAIL');
+  });
+
+  const kit = { cursor: { idle: 'a', armed: 'b', afterRynth: 'b' }, picked: 5, targetBefore: 1, targetAfter: 5, usesDuringRynth: 0, attackAccepted: true, spentByPlayer: 1 };
+
+  it('passes the armed item only when the SELECT took and the item was really armed', () => {
+    expect(armedKeptVerdict(kit)).toBe('PASS');
+    // No SELECT: nothing was spent, and nothing was shown either.
+    expect(armedKeptVerdict({ ...kit, targetAfter: 1 })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, targetBefore: 5 })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, usesDuringRynth: 1 })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, cursor: { idle: 'a', armed: 'b', afterRynth: 'a' } })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, cursor: { idle: 'a', armed: 'a', afterRynth: 'a' } })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, attackAccepted: false })).toBe('FAIL');
+    expect(armedKeptVerdict({ ...kit, spentByPlayer: 0 })).toBe('FAIL');
+  });
+
+  it('skips a cast with no spell and wants proof of the cast', () => {
+    const cast = { knowsSpell: true, accepted: true, manaSpent: 0, enchantmentEvents: 0 };
+    expect(castVerdict({ ...cast, knowsSpell: false })).toBe('SKIPPED');
+    expect(castVerdict(cast)).toBe('FAIL');
+    expect(castVerdict({ ...cast, manaSpent: 15 })).toBe('PASS');
+    expect(castVerdict({ ...cast, enchantmentEvents: 1 })).toBe('PASS');
+    expect(castVerdict({ ...cast, accepted: false, enchantmentEvents: 1 })).toBe('FAIL');
+  });
+
+  it('fails a cleanup that threw or left anything, and the run with it', () => {
+    expect(cleanupVerdict({ left: [] })).toBe('PASS');
+    expect(cleanupVerdict({ left: ['Book 7'] })).toBe('FAIL');
+    expect(cleanupVerdict(null)).toBe('FAIL');
+    expect(exitCode([{ verdict: 'PASS' }, { verdict: cleanupVerdict(null) }], false)).toBe(1);
+  });
+
+  it('wants the row text light grey and not faded', () => {
+    expect(ROW_TEXT).toBe('rgb(229, 229, 229) opacity 1');
+    expect(rowTextVerdict({ status: ROW_TEXT, hint: ROW_TEXT })).toBe('PASS');
+    expect(rowTextVerdict({ status: 'rgb(0, 0, 0) opacity 1', hint: ROW_TEXT })).toBe('FAIL');
+    expect(rowTextVerdict({ status: ROW_TEXT, hint: 'rgb(229, 229, 229) opacity 0.75' })).toBe('FAIL');
+    expect(rowTextVerdict({})).toBe('FAIL');
+  });
+
+  it('compares only samples that all held still', () => {
+    const at = (x: number, deg = 0) => ({ t: 0, cell: 0xa9b40001, x, y: 0, z: 0, onGround: true, ...turn(deg) });
+    expect(stillAfterStop([at(1), at(1.01)]).ok).toBe(true);
+    expect(stillAfterStop([at(1)]).ok).toBe(false);
+    expect(stillAfterStop([]).ok).toBe(false);
+    expect(stillAfterStop([at(1), at(1), at(2)]).ok).toBe(false);
+    expect(stillAfterStop([at(1), at(1, 30)]).ok).toBe(false);
+  });
+
+  it('takes a created object only by name, and only when there is one', () => {
+    const chest = { guid: 1, name: 'Chest' };
+    expect(pickCreated([{ guid: 2, name: 'Drudge' }, chest], 'Chest')).toEqual({ guid: 1, candidates: 1 });
+    expect(pickCreated([{ guid: 2, name: 'Drudge' }], 'Chest')).toEqual({ guid: null, candidates: 0 });
+    expect(pickCreated([chest, { guid: 3, name: 'Chest' }], 'Chest')).toEqual({ guid: null, candidates: 2 });
+  });
+});
+
+describe('the tool\'s guards', () => {
+  it('takes account and password values out of a message', () => {
+    expect(withoutSecrets('http://localhost/?account=abc&password=REDACTED&x=1')).toBe('http://localhost/?account=...&password=...&x=1');
+  });
+
+  it('cleans up once on a signal, over whatever listened before, and exits 130', async () => {
+    const host = new EventEmitter() as EventEmitter & { exit(code: number): void };
+    const exits: number[] = [];
+    host.exit = (code) => { exits.push(code); };
+    let earlier = 0;
+    host.on('SIGTERM', () => { earlier++; });
+    let finished = 0;
+    let done = (): void => {};
+    takeSignals(host, () => { finished++; return new Promise<void>((r) => { done = r; }); });
+    host.emit('SIGTERM');
+    expect([earlier, finished, exits.length]).toEqual([0, 1, 0]);
+    done();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(exits).toEqual([130]);
+    host.emit('SIGINT');
+    expect([finished, exits.length]).toEqual([1, 2]);
+  });
+
+  /** Runs the tool itself against `base`; it must stop at the refusal, before any browser. */
+  const runAgainst = (base: string, extra: Record<string, string> = {}) => spawnSync(
+    process.execPath, ['--import', 'tsx', resolve(__dirname, '../tools/rynthlink-live.ts')],
+    { env: { ...process.env, AC_BASE: base, AC_ATTACH: '', ...extra }, encoding: 'utf8', timeout: 60_000 },
+  );
+
+  it('exits 2 for a server that is not local', () => {
+    const run = runAgainst('http://example.invalid/');
+    expect(run.stderr).toContain('refusing non-local target');
+    expect(run.status).toBe(2);
+  }, 90_000);
+
+  it('has no override for a game server (the bridge) that is not local', () => {
+    const run = runAgainst('http://localhost:3000/', { AC_ALLOW_REMOTE: '1', AC_BRIDGE: 'ws://example.invalid:9090' });
+    expect(run.stderr).toContain('refusing non-local target');
+    expect(run.status).toBe(2);
+  }, 90_000);
 });

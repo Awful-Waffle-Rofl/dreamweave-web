@@ -26,10 +26,13 @@ export interface ServerMessage {
   event: number | null;
   /** UpdateHealth's object. */
   healthOf: number | null;
+  /** UseDone's error: 0 is none, anything else is why the server did not do it. */
+  useError: number | null;
 }
 
 export const OP = { characterList: 0xf658, playerCreate: 0xf746, createObject: 0xf745, gameEvent: 0xf7b0 } as const;
 export const EVENT_UPDATE_HEALTH = 0x01c0;
+export const EVENT_USE_DONE = 0x01c7;
 
 export function readServerMessage(b: Uint8Array): ServerMessage {
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -42,6 +45,7 @@ export function readServerMessage(b: Uint8Array): ServerMessage {
     sequence: opcode === OP.gameEvent ? u32(8) : null,
     event,
     healthOf: event === EVENT_UPDATE_HEALTH ? u32(16) : null,
+    useError: event === EVENT_USE_DONE ? u32(16) : null,
   };
 }
 
@@ -108,6 +112,89 @@ export function oneResult(results: readonly ResultSeen[], id: number, status: nu
 }
 
 export const verdictOf = (ok: boolean): Verdict => (ok ? 'PASS' : 'FAIL');
+
+/**
+ * Step 10. Every query accepted, and the queried creature's health arrived once the first query had been sent, having
+ * been silent before it. The selected one keeps its updates and stays selected.
+ */
+export function queryHealthVerdict(v: {
+  queries: ReadonlyArray<{ ok: boolean }>; before: { selected: number; queried: number }; queriedSinceFirstQuery: number;
+  selectedAfter: number; stillSelected: boolean;
+}): Verdict {
+  return verdictOf(v.queries.length > 0 && v.queries.every((q) => q.ok) && v.before.selected > 0 && v.before.queried === 0
+    && v.queriedSinceFirstQuery > 0 && v.selectedAfter > 0 && v.stillSelected);
+}
+
+/**
+ * Step 11. Rynth's SELECT took (the target moved to `picked`), its selection and attack left the item armed and sent
+ * no use, and the player's own pick then spent it, which shows that it was armed.
+ */
+export function armedKeptVerdict(v: {
+  cursor: { idle: string; armed: string; afterRynth: string }; picked: number; targetBefore: number; targetAfter: number;
+  usesDuringRynth: number; attackAccepted: boolean; spentByPlayer: number;
+}): Verdict {
+  return verdictOf(v.cursor.armed !== v.cursor.idle && v.targetBefore !== v.picked && v.targetAfter === v.picked
+    && v.cursor.afterRynth === v.cursor.armed && v.usesDuringRynth === 0 && v.attackAccepted && v.spentByPlayer > 0);
+}
+
+/** A cast counts only when something shows it happened: mana spent or an enchantment event. */
+export function castVerdict(v: { knowsSpell: boolean; accepted: boolean; manaSpent: number; enchantmentEvents: number }): Verdict {
+  if (!v.knowsSpell) return 'SKIPPED';
+  return verdictOf(v.accepted && (v.manaSpent > 0 || v.enchantmentEvents > 0));
+}
+
+/** The row's status and hint are readable on the dark panel: light grey, not faded by themselves or anything around them. */
+export const ROW_TEXT = 'rgb(229, 229, 229) opacity 1';
+export function rowTextVerdict(colours: { status?: string; hint?: string }): Verdict {
+  return verdictOf(colours.status === ROW_TEXT && colours.hint === ROW_TEXT);
+}
+
+/** Cleanup passes only when it ran to the end and left nothing. */
+export function cleanupVerdict(result: { left: readonly unknown[] } | null): Verdict {
+  return verdictOf(result !== null && result.left.length === 0);
+}
+
+/** The character stayed put and did not turn over samples that are all newer than the stop. */
+export function stillAfterStop(samples: readonly PoseSample[]): { ok: boolean; samples: number; driftM: number; turnedDeg: number } {
+  const first = samples[0];
+  const driftM = Math.max(0, ...samples.map((p) => groundDistance(first, p)));
+  const turnedDeg = Math.max(0, ...samples.map((p) => angleDiff(compassOfPose(first), compassOfPose(p))));
+  return { ok: samples.length >= 2 && driftM < 0.1 && turnedDeg < 1, samples: samples.length, driftM, turnedDeg };
+}
+
+/**
+ * The one object a create command made: a new one with the expected name. More than one is refused, since on a shared
+ * server a second one may be somebody else's.
+ */
+export function pickCreated(fresh: ReadonlyArray<{ guid: number; name: string }>, name: string): { guid: number | null; candidates: number } {
+  const mine = fresh.filter((o) => o.name === name);
+  return { guid: mine.length === 1 ? mine[0].guid : null, candidates: mine.length };
+}
+
+/** A message with account and password values taken out. */
+export const withoutSecrets = (text: string): string => text.replace(/\b(account|password)=[^&\s"'}]*/gi, '$1=...');
+
+export interface SignalHost {
+  on(event: string, listener: () => void): unknown;
+  removeAllListeners(event: string): unknown;
+  exit(code: number): void;
+}
+
+/**
+ * Takes SIGINT and SIGTERM over from whoever listens now (the session library closes the page on a signal, which would
+ * leave nothing to clean up with): the first one runs `finish` and exits 130, a second one exits at once.
+ */
+export function takeSignals(host: SignalHost, finish: () => Promise<unknown>): void {
+  let taken = false;
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    host.removeAllListeners(signal);
+    host.on(signal, () => {
+      if (taken) { host.exit(130); return; }
+      taken = true;
+      void finish().catch(() => {}).then(() => host.exit(130));
+    });
+  }
+}
 
 /** 0 nothing failed, 1 a failed step, 2 a rig fault. */
 export function exitCode(steps: readonly Pick<StepResult, 'verdict'>[], rigFault: boolean): 0 | 1 | 2 {
