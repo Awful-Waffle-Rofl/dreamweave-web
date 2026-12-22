@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, parseChange, parseKnown, parsePopulation, parseSwitch, sameServer,
-  stillOffVerdict, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
+  stillOffVerdict, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, untilAlone,
 } from '../tools/lib/rynthlink-switch-lib.js';
 import { buildZoneSubscribeMessage } from '../packages/renderer/src/dreamweave/autoplay/threadZone.js';
 import { buildPolicySubscribeMessage, parsePolicyUpdate, RYNTH_POLICY_UPDATE } from '../packages/renderer/src/dreamweave/rynthlink/policy.js';
@@ -83,6 +83,18 @@ describe('the server switch step', () => {
     expect(parseKnown(['web_rynth_enabled - No Description: False'])).toBe(false);
     expect(parseKnown(['web_rynth_enabled - : False'])).toBe(false);
     expect(parseKnown(['Unknown command: fetchbool'])).toBeNull();
+  });
+
+  it('waits for others to leave, and gives up with the reason', async () => {
+    let t = 0;
+    const clock = { ms: 600_000, every: 20_000, sleep: async (ms: number) => { t += ms; }, now: () => t };
+    const answers = ['1 other', '1 other', null];
+    expect(await untilAlone(async () => answers.shift() ?? null, clock)).toBeNull();
+    expect(t).toBe(40_000);
+    t = 0;
+    let looks = 0;
+    expect(await untilAlone(async () => { looks++; return '1 other'; }, clock)).toBe('1 other (waited 10 minutes)');
+    expect([t, looks]).toEqual([600_000, 31]);
   });
 
   it('judges each part of the step', () => {

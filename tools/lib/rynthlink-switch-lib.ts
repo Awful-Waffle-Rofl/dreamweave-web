@@ -86,6 +86,21 @@ export function othersRefusal(v: { population: number | null; own: number; other
   return null;
 }
 
+/** How long step W waits for others to leave the world before it gives up. */
+export const ALONE_WAIT_MS = 10 * 60_000;
+
+/** Asks until nobody else is in the way, for `ms`: null then, else the last reason and how long it waited. */
+export async function untilAlone(look: () => Promise<string | null>, o: { ms: number; every: number; sleep: (ms: number) => Promise<unknown>; now?: () => number }): Promise<string | null> {
+  const now = o.now ?? Date.now;
+  const end = now() + o.ms;
+  let why = await look();
+  while (why && now() < end) {
+    await o.sleep(o.every);
+    why = await look();
+  }
+  return why ? `${why} (waited ${Math.round(o.ms / 60_000)} minutes)` : null;
+}
+
 /** A run asked for W alone that did not do all of W must not read as a pass. */
 export function wOnlyNotGreen(only: readonly string[] | null, steps: ReadonlyArray<{ id: string; verdict: string }>, notRun: string): boolean {
   if (only?.length !== 1 || only[0] !== 'W') return false;

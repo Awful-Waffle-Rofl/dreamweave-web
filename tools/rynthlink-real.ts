@@ -53,7 +53,7 @@ import {
 } from './lib/rynthlink-real-lib.ts';
 import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
-  parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen,
+  parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, ALONE_WAIT_MS, untilAlone,
 } from './lib/rynthlink-switch-lib.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
 import { ask, fetchSwitch, pageOps, population, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
@@ -1151,6 +1151,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   await step(page, 'W', 'the server switch turns Rynth off and on', async () => {
     /** This run's own characters in the world while the tested page is in it. */
     const own = (): number => 1 + (second ? 1 : 0);
+    const waiting = { ms: ALONE_WAIT_MS, every: 20_000, sleep: (ms: number) => sleep(page, ms) };
     const off = async (): Promise<string | null> => {
       const unavailable = switchUnavailable(policySeen);
       if (unavailable) return unavailable;
@@ -1158,6 +1159,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const value = await fetchSwitch(page);
       const inWorldNow = await population(page);
       log(`the switch reads ${value}, world population ${inWorldNow}`);
+      // Only the others are waited for: a switch that cannot be read, or is already off, will not change by waiting.
+      if (value) return untilAlone(async () => othersRefusal({ population: await population(page), own: own(), othersOk }), waiting);
       return switchRefusal({ value, population: inWorldNow, own: own(), othersOk });
     };
     const why = await off();
@@ -1174,7 +1177,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       return fn();
     });
     // Looked for again before every off.
-    const othersNow = async (asker: Page, mine: number): Promise<string | null> => othersRefusal({ population: await asking(() => population(asker)), own: mine, othersOk });
+    const othersNow = (asker: Page, mine: number): Promise<string | null> =>
+      untilAlone(async () => othersRefusal({ population: await asking(() => population(asker)), own: mine, othersOk }), waiting);
     /** Resolves when the server has answered, which is when it has the value: before any client hears of it. */
     const flip = (value: boolean, on: Page = page): Promise<'changed' | 'already' | null> => flips.run(async () => {
       if (aborted) throw new Error(`not flipping: ${aborted}`);
@@ -1401,6 +1405,9 @@ async function main(): Promise<number> {
     permission = await allowLocalNetwork(page, pageUrl);
     log(`browser permission for this computer: ${JSON.stringify(permission)}`);
     log(`server: ${JSON.stringify(await serverHere(page, pageUrl))}`);
+    // Which build answers is read at every start: it changes under a run that is weeks or minutes old.
+    const build = await ask(page, '@aceversion', (lines) => lines.find((l) => /version|build|commit/i.test(l) && !l.includes('@aceversion')) ?? null, 5000);
+    record('B', 'the server build that answers', build ? 'PASS' : 'SKIPPED', { build: build ? clean(build) : 'no answer to @aceversion' });
     const found = await recoverThenOpen({
       wantOpen: wanted('W'),
       recover: async () => {
