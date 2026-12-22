@@ -117,7 +117,7 @@ describe('the walk', () => {
     vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a: Parameters<PathSearch['step']>) {
       const max = (this as unknown as { maxNodes: number }).maxNodes;
       if (!seen.has(this)) { seen.add(this); if (max === AgentApi.LEG_SEARCH_POINTS) n.capped++; else if (max === 4000) n.full++; }
-      if (max === AgentApi.LEG_SEARCH_POINTS) return { status: 'none', path: [], expanded: AgentApi.LEG_SEARCH_POINTS + 1, boxed: false, enclosed: false };
+      if (max === AgentApi.LEG_SEARCH_POINTS) return { status: 'none', expanded: AgentApi.LEG_SEARCH_POINTS + 1, nearest: null, boxed: false, enclosed: false, area: 0 };
       return step.apply(this, a);
     });
     return n;
@@ -224,8 +224,8 @@ describe('the walk', () => {
     host.wall = (x, y) => ring(x, y, 72, 0.8, 1.4) || ring(x, y, NEAR_WINDOW.x, 2, 2.8); // the goal too: no way but the planner's
     let calls = 0;
     host.route = () => { calls++; return [{ x: 72, y: 40, z: 94, across: true }] as never; };
-    const p = api.walkTo('Thing', { within: 1.2, timeoutMs: 90_000 });
-    run(api, host, 95_000);
+    const p = api.walkTo('Thing', { within: 1.2, timeoutMs: 30_000 });
+    run(api, host, 35_000);
     const r = await p;
     expect(r.ok).toBe(false);
     expect(said(/the re-plan starts with the doorway at .*already left out/)).toBeGreaterThan(0);

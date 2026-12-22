@@ -14432,6 +14432,7 @@ export class AgentApi {
             const cutSaid = noWayCut;
             const deferNow = noWayCapped || rungDefers;
             if (deferNow) deferredShut.push(shutR0);
+            const pointCapped = noWayCapped;
             if (rungDefers) rungDeferred.add(r0Key);
             noWayCapped = false; noWayRungCut = false; noWayCut = null;
             const again = walkRoute(gl);
@@ -14450,9 +14451,11 @@ export class AgentApi {
             this.trace(`walk: near that doorway: ${standNear(r0)}`);
             this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (${cutSaid ? `search cut at ${cutSaid.s.toFixed(1)} s after ${cutSaid.n} points${deferNow ? '; left out for now, searched again if no other route is left' : '; left out'}` : 'something stands in it'}); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
             if (again.length) { route = again; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
-            if (!deferNow) { const i = doorsShut.lastIndexOf(shutR0); if (i >= 0) doorsShut.splice(i, 1); }
-            // No route round this one, but doorways were left out on a capped search alone (this one too, when it was only deferred): they are given back, and
-            // each searches its full box (the points a search that finds its way across a building's front may need) before the walk gives up on it.
+            // This one goes back in for the ladder below, unless it alone was set aside on its point cap: then it is given back like the others, to search its
+            // full box first (a rung's wall keeps the ladder's own wider searches).
+            if (!(pointCapped && deferredShut.length === 1)) { const i = doorsShut.lastIndexOf(shutR0); if (i >= 0) doorsShut.splice(i, 1); const k = deferredShut.indexOf(shutR0); if (k >= 0) deferredShut.splice(k, 1); }
+            // No route round this one, but doorways were left out on a capped search alone: they are given back, and each searches its full box (the points a
+            // search that finds its way across a building's front may need) before the walk gives up on it.
             if (deferredShut.length) {
               const n = giveBack();
               const retry = walkRoute(gl);
