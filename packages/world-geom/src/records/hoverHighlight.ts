@@ -10,7 +10,7 @@ export interface HoverHighlightRecord {
   guid: number;
   /** Also mark the held copies the hovered object carries (its weapon, its shield). */
   withHeld: boolean;
-  /** 0 off, 1 tint. Only tint ships (owner ruling: no glow or rim); acgl2's setHighlight numbering also has 2 glow and 3 rim, which the host never sends. */
+  /** 0 off, 1 tint. Only tint ships (owner ruling: no glow or rim); the core treats every nonzero style as tint. */
   style: number;
   r: number;
   g: number;
