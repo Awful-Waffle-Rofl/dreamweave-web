@@ -56,11 +56,13 @@ export function grassVtxIndex(col: number, row: number): number { return col + r
 export function grassCellIndex(col: number, row: number): number { return col + row * GRASS_WIN_CELLS; }
 
 /**
- * Grass density by terrain type (bits 2-6 of a terrain byte). Types per the region's TerrainDesc order [?] - GrassField's tests verify the ids against the
- * region's `terrainName`s before this is trusted: 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland. Every other type (rock, sand,
- * snow, ice, dirt, water 16-20) is bare. A road vertex keeps the density of its own type (the dat gives a road vertex a grass type with the road bits set): only the road SURFACE is bare, by `GRASS_ROAD_CUTOFF`.
+ * Grass density by terrain type (bits 2-6 of a terrain byte), by WHAT THE TERRAIN TEXTURE LOOKS LIKE, not by the type's name: every type drawn green gets the same full density, so grass is even
+ * wherever the ground reads as grass. Decoded texture averages (dat probe, 2026-12-22, gamma-space RGB): 1 Grassland 90,94,48; 3 LushGrass 96,94,36; 9 PatchyGrassland 70,72,37 (a solid dark green,
+ * not patchy); 21 forestfloor 90,95,42 (plain green grass); 28 Moss 70,72,37 (looks the same as 9). Brown: 4 MarshSparseSwamp 68,47,21; 8 PatchyDirt 98,80,58 (both keep a sparse density, an open
+ * question); 29 DarkMoss 65,55,23. Every other type (rock, sand, snow, ice, dirt, water 16-20) is bare. The ids follow the region's TerrainDesc order (tests/verify-acgl2-grass-types-dat.ts). A road
+ * vertex keeps the density of its own type (the dat gives a road vertex a grass type with the road bits set): only the road SURFACE is bare, by `GRASS_ROAD_CUTOFF`.
  */
-export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 0.6 });
+export const GRASS_DENSITY_BY_TYPE: Readonly<Record<number, number>> = Object.freeze({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 21: 1, 28: 1 });
 /**
  * Soft edge of the placement gate: the share of the drawn ground that is a grass type (the land composite's weights summed over the grass types, shaders/grassGround.ts `grassGroundBlend`) below
  * GRASS_COVER_LO grows nothing, above GRASS_COVER_HI grows the type's full density, and in between rises smoothly (smoothstep), so a grass-to-rock blend thins out over the blend instead of ending on a line.
@@ -78,13 +80,15 @@ export function grassDensityOfType(type: number): number { return GRASS_DENSITY_
 export interface GrassInput {
   /** Blades per square metre at full density near the camera (the lattice spacing is 1 / sqrt(density)). */
   density: number;
-  /** Draw radius, metres (clamped to GRASS_MAX_RADIUS_M). Blades thin out with distance and dither-fade over the last `fadeFraction` of it. */
+  /** Draw radius, metres (clamped to GRASS_MAX_RADIUS_M). Blades thin out with distance. */
   radiusM: number;
   /** Blade height (m) and base width (m) at full size; each blade varies by a hash. */
   heightM: number;
   widthM: number;
-  /** The fraction of `radiusM` the edge fade covers (the V4 bayer dither). */
+  /** The fraction of `radiusM` the SHELL styles' edge fade covers (the V4 bayer dither). Blades and cards use `fadeBandM`. */
   fadeFraction: number;
+  /** The distance, metres, over which a blade or card rises out of the ground as the character approaches (shaders/grass.ts GLSL_GRASS_GROW). 0 = the old on / off switch. `?acgl2grassband=N`, `knobs.grassBand`. */
+  fadeBandM: number;
   /** The density left at the edge before the fade, 0..1 (thinning is linear in distance from 0 to radiusM). */
   farDensity: number;
   /** Wind gain on the V5 sway (0 = still). */
@@ -114,10 +118,12 @@ export interface GrassInput {
 export const GRASS_DEFAULT_DENSITY = 3;
 /** The shipped look's lattice density (style 5, procedural cards): halved from 2.2 with the rest (owner, 2026-12-21). */
 export const GRASS_DEFAULT_CARD_DENSITY = 1.1;
+/** The shipped rise band, metres (GrassInput.fadeBandM): at a running 8 m/s a card takes a second to come up. */
+export const GRASS_DEFAULT_FADE_BAND_M = 8;
 
 /** The PoC defaults (the knob and the effect start from these). */
 export const GRASS_DEFAULTS: Readonly<Omit<GrassInput, 'timeSec'>> = Object.freeze({
-  density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, farDensity: 0.25, wind: 1,
+  density: GRASS_DEFAULT_DENSITY, radiusM: 50, heightM: 0.4, widthM: 0.06, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1,
 });
 
 /** The program a style draws with ('grass' is today's blade program, untouched; the others are the styled family, shaders/grassStyles.ts). */
@@ -138,6 +144,7 @@ export interface GrassStyleDef {
   heightM: number;
   widthM: number;
   fadeFraction: number;
+  fadeBandM: number;
   farDensity: number;
   wind: number;
   /** Blade strip: pairs of side vertices under the tip (the blade has 2 * pairs + 1 vertices). */
@@ -172,7 +179,7 @@ export interface GrassStyleDef {
 }
 
 const NO: Omit<GrassStyleDef, 'name' | 'summary' | 'program'> = {
-  density: 0, radiusM: 0, heightM: 0, widthM: 0, fadeFraction: 0.2, farDensity: 0.25, wind: 1, pairs: 0, tuftMin: 1, tuftMax: 1, heightVar: 0, colorJitter: 0, curve: 0, tipFade: 0,
+  density: 0, radiusM: 0, heightM: 0, widthM: 0, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1, pairs: 0, tuftMin: 1, tuftMax: 1, heightVar: 0, colorJitter: 0, curve: 0, tipFade: 0,
   patchPeriodM: 0, patchLow: 0, patchHigh: 0, cardQuads: 0, cardWidthM: 0, cardBlades: 0, shells: 0, shellStepM: 0, strandM: 0, shellGridM: 0, layer2Style: -1, layer2Density: 0, layer2RadiusM: 0,
 };
 
@@ -201,6 +208,7 @@ export const GRASS_DEFAULT_STYLE = 5;
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
   1: [0.34, 0.44, 0.17], 3: [0.22, 0.37, 0.13], 4: [0.35, 0.39, 0.21], 8: [0.44, 0.42, 0.22], 9: [0.39, 0.46, 0.2],
+  21: [0.34, 0.44, 0.16], 28: [0.39, 0.46, 0.2], // forestfloor's texture is type 1's green; Moss's is type 9's, so each takes that tone
 });
 export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.34, 0.44, 0.17];
 
@@ -238,7 +246,7 @@ export function grassProgramsNeeded(input: Pick<GrassInput, 'style'>): GrassStyl
 export function grassInputForStyle(style: number, out: GrassInput): GrassInput {
   const d = grassStyleDef(style);
   out.style = Number.isInteger(style) && style >= 0 && style < GRASS_STYLES.length ? style : 0;
-  out.density = d.density; out.radiusM = d.radiusM; out.heightM = d.heightM; out.widthM = d.widthM; out.fadeFraction = d.fadeFraction; out.farDensity = d.farDensity; out.wind = d.wind;
+  out.density = d.density; out.radiusM = d.radiusM; out.heightM = d.heightM; out.widthM = d.widthM; out.fadeFraction = d.fadeFraction; out.fadeBandM = d.fadeBandM; out.farDensity = d.farDensity; out.wind = d.wind;
   return out;
 }
 

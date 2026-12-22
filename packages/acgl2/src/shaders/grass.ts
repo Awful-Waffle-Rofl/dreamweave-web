@@ -58,7 +58,7 @@ export const GRASS_WIDTH_VAR = 0.2;
  * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland.
  */
 export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
-  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2],
+  1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2], 21: [0.34, 0.5, 0.17], 28: [0.4, 0.5, 0.2],
 });
 export const GRASS_TINT_DEFAULT: readonly [number, number, number] = [0.34, 0.48, 0.18];
 
@@ -105,7 +105,7 @@ export const GRASS_U = {
   fracX: 0, fracZ: 1, spacing: 2, radius: 3,
   winX: 4, winZ: 5, camY: 6, time: 7,
   height: 8, width: 9, farDensity: 10, wind: 11,
-  fade: 12, anchorX: 13, anchorZ: 14,
+  fade: 12, anchorX: 13, anchorZ: 14, band: 15,
 } as const;
 /** The components of `uniform ivec4 u_gI`. */
 export const GRASS_I = { tileX: 0, tileZ: 1, side: 2, half: 3 } as const;
@@ -115,6 +115,24 @@ export function grassSlot(slot: number): string { return `u_g[${slot >> 2}].${CO
 /** GLSL for the two slots (slot, slot + 1) of `u_g` as swizzle, e.g. `u_g[0].xy`; they must share a vec4. */
 export function grassSlot2(slot: number): string { return `u_g[${slot >> 2}].${COMP[slot & 3]}${COMP[(slot & 3) + 1]}`; }
 const gu = grassSlot;
+
+/**
+ * A blade has no on / off distance: it rises out of the ground over `band` metres of the character's approach. The thinning keep test `rnd < keep * mix(1, farDensity, dist / radius)` is solved for
+ * the point's own distance, pushed out by GRASS_FADE_SHIFT of the band (so the rise costs no visible grass) and held at the radius, and the blade's height and dither coverage follow a smoothstep that
+ * reaches 0 there. One rule for the mid range and the outer edge. It depends on the point and on the character's distance only: nothing changes when the camera turns or nothing moves.
+ */
+export const GRASS_FADE_SHIFT = 0.625;
+/** The dither coverage is `grow` times this, held at 1: a blade is solid by the middle of its rise, so the rise itself is what the eye follows. */
+export const GRASS_FADE_SOLID = 2;
+export const GLSL_GRASS_GROW = `float grassEndDist(float rnd, float keep, float farDensity, float radius, float band) {
+  if (rnd >= keep) return 0.0;
+  float solved = radius * (1.0 - rnd / keep) / max(1.0 - farDensity, 0.0001);
+  return min(radius, solved + ${f(GRASS_FADE_SHIFT)} * band);
+}
+float grassGrow(float dist, float end, float band) {
+  return smoothstep(0.0, 1.0, (end - dist) / max(band, 0.0001));
+}
+`;
 
 export const GLSL_GRASS_HASH = `// A 32-bit integer hash (a "lowbias32" finaliser) and its [0, 1) float: the per-tile random numbers.
 uint gHash(uint x) {
@@ -144,7 +162,7 @@ export function grassVertex(receive = false): string {
 };
 uniform ivec4 u_gI;
 uniform vec4 u_g[4];
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}${GLSL_GRASS_GROUND}out vec3 v_col;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${tintFunction()}${GLSL_GRASS_GROW}${GLSL_GRASS_GROUND}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -176,16 +194,19 @@ void main() {
   int vi = cc.x + cc.y * ${GRASS_WIN_VERTS};
   vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
   float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
-  float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin) { emitNothing(); return; }
+  float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)), farD, radius, band)) { emitNothing(); return; }
+  float endD = grassEndDist(rnd, grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr), farD, radius, band);
+  if (dist >= endD) { emitNothing(); return; }
+  float grow = grassGrow(dist, endD, band);
   // The terrain under the point: exact height and the triangle's slope.
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
   // The blade's own numbers.
   uint h1 = gHash(h0 ^ 0x1b873593u), h2 = gHash(h0 ^ 0x2c1b3c6du), h3 = gHash(h0 ^ 0x297a2d39u);
-  float bladeH = ${gu(GRASS_U.height)} * (${f(1 - GRASS_HEIGHT_VAR)} + ${f(2 * GRASS_HEIGHT_VAR)} * u01(h1));
+  float bladeH = ${gu(GRASS_U.height)} * (${f(1 - GRASS_HEIGHT_VAR)} + ${f(2 * GRASS_HEIGHT_VAR)} * u01(h1)) * grow;
   float bladeW = ${gu(GRASS_U.width)} * (${f(1 - GRASS_WIDTH_VAR)} + ${f(2 * GRASS_WIDTH_VAR)} * u01(h2));
   float yaw = 6.2831853 * u01(h3);
   float leanYaw = 6.2831853 * u01(gHash(h1 ^ 0x9e3779b9u));
@@ -205,8 +226,8 @@ void main() {
   v_fog = vertexFog(length(pos), gl_Position.w); v_fogRel = vec4(pos, 1.0);
   v_light = ${receive ? 'grassShadowLight(vertexLight(nrm), nrm, grassShadowVis(vec3(relCam.x, gy - ' + gu(GRASS_U.camY) + ', relCam.y), nrm))' : 'vertexLight(nrm)'};
   v_rel = pos;
-  // Edge fade: 1 inside (1 - fadeFraction) * radius, 0 at the radius.
-  v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
+  // Appearance: the dither coverage follows the blade's own rise (GLSL_GRASS_GROW).
+  v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
   vec4 vNear = fr.y < 0.5 ? (fr.x < 0.5 ? vSW : vSE) : (fr.x < 0.5 ? vNW : vNE);
   v_col = grassTint(int(vNear.w + 0.5)) * mix(0.45, 1.0, t) * (0.85 + 0.3 * tone);
 }

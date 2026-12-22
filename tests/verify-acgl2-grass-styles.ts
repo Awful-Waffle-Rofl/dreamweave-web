@@ -30,7 +30,7 @@ describe('the style table', () => {
   });
   it('style 0 is today: the table row equals GRASS_DEFAULTS, so the same tunables reach the unchanged program', () => {
     const d = GRASS_STYLES[0]!;
-    expect({ density: d.density, radiusM: d.radiusM, heightM: d.heightM, widthM: d.widthM, fadeFraction: d.fadeFraction, farDensity: d.farDensity, wind: d.wind }).toEqual({ ...GRASS_DEFAULTS });
+    expect({ density: d.density, radiusM: d.radiusM, heightM: d.heightM, widthM: d.widthM, fadeFraction: d.fadeFraction, fadeBandM: d.fadeBandM, farDensity: d.farDensity, wind: d.wind }).toEqual({ ...GRASS_DEFAULTS });
     expect(d.layer2Style).toBe(-1);
   });
   it('pins the numbers each look is specified by (the owner asked for these ranges)', () => {
@@ -62,10 +62,10 @@ describe('the style table', () => {
     const g: GrassInput = { ...GRASS_DEFAULTS, timeSec: 7.5 };
     grassInputForStyle(3, g);
     const d = GRASS_STYLES[3]!;
-    expect(g).toEqual({ density: d.density, radiusM: d.radiusM, heightM: d.heightM, widthM: d.widthM, fadeFraction: d.fadeFraction, farDensity: d.farDensity, wind: d.wind, timeSec: 7.5, style: 3 });
+    expect(g).toEqual({ density: d.density, radiusM: d.radiusM, heightM: d.heightM, widthM: d.widthM, fadeFraction: d.fadeFraction, fadeBandM: d.fadeBandM, farDensity: d.farDensity, wind: d.wind, timeSec: 7.5, style: 3 });
   });
   it('the ground tones are the estimates the shader is generated from: every grass type has one, in the 0..1 gamma range', () => {
-    for (const t of [1, 3, 4, 8, 9]) { const c = GRASS_GROUND_TONES[t]!; expect(c).toBeDefined(); for (const x of c) { expect(x).toBeGreaterThan(0); expect(x).toBeLessThan(1); } }
+    for (const t of [1, 3, 4, 8, 9, 21, 28]) { const c = GRASS_GROUND_TONES[t]!; expect(c).toBeDefined(); for (const x of c) { expect(x).toBeGreaterThan(0); expect(x).toBeLessThan(1); } }
   });
 });
 

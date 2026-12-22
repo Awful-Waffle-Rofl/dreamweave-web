@@ -205,6 +205,11 @@ export interface Acgl2Knobs {
    * tools (`__ac.acgl2.knobs.grassGround`; the cost A/B's old arm); absent or anything else is the shipped placement. Read every frame. Only matters while grass is on.
    */
   grassGround?: boolean | null;
+  /**
+   * The distance, metres, over which a blade or card of the passive grass rises out of the ground as the character approaches (acgl2 `GrassInput.fadeBandM`): `?acgl2grassband=N` (0..32), or live
+   * `__ac.acgl2.knobs.grassBand = 6`. 0 = the old on / off switch. Absent or `null`: the look's own band. Read every frame. Only matters while grass is on.
+   */
+  grassBand?: number | null;
 }
 
 /**
@@ -240,6 +245,16 @@ export function acgl2GrassStyleFromSearch(search: string): number | null {
   return n < GRASS_STYLE_COUNT ? n : null;
 }
 
+/** `?acgl2grassband`: a number of metres from 0 to 32, else null (the look's own band). */
+export function acgl2GrassBandFromSearch(search: string): number | null {
+  const raw = new URLSearchParams(search).get('acgl2grassband');
+  if (raw === null) return null;
+  const t = raw.trim();
+  if (!/^[0-9]{1,2}(\.[0-9]+)?$/.test(t)) return null;
+  const n = Number(t);
+  return n <= 32 ? n : null;
+}
+
 /** `?acgl2grassshadow`: `1|on|true|yes` -> true, `0|off|false|no` -> false, anything else or absent -> null (follow the `shadows` effect). */
 export function acgl2GrassShadowFromSearch(search: string): boolean | null {
   const raw = new URLSearchParams(search).get('acgl2grassshadow');
@@ -265,7 +280,7 @@ export function zeroStats(): Acgl2HandleStats {
 export const ZERO_STATS: Readonly<Acgl2HandleStats> = Object.freeze(zeroStats());
 
 export function createAcgl2Handle(search = ''): Acgl2Handle {
-  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), objects: objectKnobsFromSearch(search) } };
+  return { enabled: false, frameMs: 0, stats: zeroStats(), knobs: { stopAfter: 'none', gpuProbe: 'none', post: 'none', shadow: acgl2ShadowFromSearch(search), grass: acgl2GrassFromSearch(search), grassStyle: acgl2GrassStyleFromSearch(search), grassShadow: acgl2GrassShadowFromSearch(search), grassBand: acgl2GrassBandFromSearch(search), objects: objectKnobsFromSearch(search) } };
 }
 
 /** Copy acgl2's FrameStats into the handle's stats object in place (the page holds a reference to it). */

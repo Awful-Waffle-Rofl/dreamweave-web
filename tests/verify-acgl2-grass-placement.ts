@@ -272,13 +272,13 @@ describe('the field hands the program the land\'s slot and cell index', () => {
 });
 
 describe('the density is halved (owner, 2026-12-21)', () => {
-  it('the defaults and the shipped look carry half the old lattice density: 3 (was 6) and 1.1 (was 2.2) points per square metre; the old per-type table is unchanged', () => {
+  it('the defaults and the shipped look carry half the old lattice density: 3 (was 6) and 1.1 (was 2.2) points per square metre; the brown types keep their sparse densities', () => {
     expect(GRASS_DEFAULT_DENSITY).toBe(3);
     expect(GRASS_DEFAULTS.density).toBe(3);
     expect(GRASS_STYLES[0]!.density).toBe(3);
     expect(GRASS_DEFAULT_CARD_DENSITY).toBe(1.1);
     expect(GRASS_STYLES[GRASS_DEFAULT_STYLE]!.density).toBe(1.1);
-    expect(GRASS_DENSITY_BY_TYPE).toEqual({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 0.6 });
+    expect(GRASS_DENSITY_BY_TYPE).toEqual({ 1: 1, 3: 1, 4: 0.45, 8: 0.15, 9: 1, 21: 1, 28: 1 });
   });
 
   it('the lattice a frame submits has half the instances: the shipped look 0.5 x (+-3 percent) of what 2.2 per m2 made at its radius, and the blade look likewise against 6', () => {

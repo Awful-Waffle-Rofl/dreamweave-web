@@ -615,7 +615,7 @@ function main(): unknown {
     // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, the shipped look) and shells (6)
     for (const style of [0, 1, 5, 6]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
       const plain = build(false, progs), recv = build(true, progs);
       const tag = `style ${style} (${progs.join('+')})`;
@@ -656,7 +656,7 @@ function main(): unknown {
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
     for (const style of [0, 1, 5, 6]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
       const fail = set.finish();
@@ -680,6 +680,11 @@ function main(): unknown {
         const c0 = render(0, null), c1 = render(0.4, 0.1), c2 = render(0, 0), c3 = render(6, 0), c4 = render(2.5, 0);
         const n0 = count(c0, 0, W);
         results.push({ name: `grass distance ${tag}: control - with no anchor the scene draws blades (a frame of nothing would pass the identity checks)`, samples: [], ok: n0 > 200, note: `${n0} blade pixels` });
+        // The rise band reaches the shader: with a band far wider than the radius every blade is barely out of the ground, so the same scene draws a small share of the pixels (the shell has no rise).
+        if (style !== 6) {
+          input.fadeBandM = 30; const low = count(render(0, null), 0, W); input.fadeBandM = 0.3;
+          results.push({ name: `grass distance ${tag}: a 30 m rise band over a 3 m radius leaves every blade barely risen (the band reaches the program)`, samples: [], ok: low < n0 * 0.35, note: `${low} against ${n0} pixels` });
+        }
         results.push({ name: `grass distance ${tag}: the camera on the character is byte-identical to no anchor`, samples: [], ok: eq(c2, c0) });
         // (a shell's upper layers fade by their own distance from the centre, which a 0.4 m shift does change: the shell is checked by the other frames only)
         if (style !== 6) results.push({ name: `grass distance ${tag}: a character 0.4 m from the camera draws the same blades at the same world places (byte-identical to no anchor)`, samples: [], ok: eq(c1, c0), note: `${count(c1, 0, W)} blade pixels vs ${n0}` });
@@ -752,7 +757,7 @@ function main(): unknown {
     };
     for (const style of [0, 5]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
@@ -881,7 +886,7 @@ function main(): unknown {
     };
     for (const style of [0, 5]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
