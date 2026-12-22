@@ -19,7 +19,7 @@ browser as it does in the retail client.
 
 - A player connects their own local `rynth-host` and it plays the character, controlled by `/ra` chat commands.
 - Protocol capabilities: the required frames plus `move`, `jump`, `select`, `own_actions` and `action_results`.
-- Nothing changes for a player who never connects Rynth: no listener, no per-frame work beyond one null check.
+- Nothing changes for a player who never connects Rynth: no socket and no prompt, no per-frame work beyond one null check.
 - Everything except the socket and pairing can be built and tested before Rynth's own changes are published.
 
 ## Non-goals

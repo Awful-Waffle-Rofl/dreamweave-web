@@ -11,12 +11,15 @@ and do not use it on a staff account.
 
 One setting covers every character you play in this browser.
 
+Browsers: connecting was tried with a stand-in program in place of Rynth, and works, in Chromium 148 (the engine of
+Chrome) and in a test build of Firefox 150. Edge and Safari were not tried.
+
 ## Turning it on
 
 1. Start Rynth and its browser bridge. The bridge must be started with our page's origin,
    `https://play.acdreamweave.com`, as its allowed origin.
 2. In the game, open Settings and tick **Connect Rynth**.
-3. Your browser asks whether this site may access apps and services on this device: choose **Allow**. With Rynth
+3. Chrome and Edge ask whether this site may access apps and services on this device: choose **Allow**. With Rynth
    running, Chrome asks right then and remembers your answer. With Rynth not running it does not ask.
 4. Log out to character select. Rynth connects there, so that it sees your login.
 
@@ -28,7 +31,9 @@ One setting covers every character you play in this browser.
 - Auto Fight and Patrol are off while Rynth is connected.
 - Inside Threads Rynth cannot act, because automation is not allowed there. It still receives what the server sends.
   After you leave a Thread it stays off until you type a Rynth command (such as `/ra help`) or log out.
-- While connected, Rynth receives what the server sends your character, chat you receive included.
+- While connected, Rynth receives what the server sends your character, chat you receive included. It also gets your
+  account name, your character list, your character's position, what you have selected, and what kinds of action your
+  character takes.
 
 ## What the line under the box says
 
