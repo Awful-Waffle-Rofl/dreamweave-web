@@ -210,6 +210,8 @@ interface Slot {
   base: Int32Array;
 }
 
+/** `mCap` when the plain rule reads the particle's own distance. */
+const NO_CAP = 1e30;
 const v3 = (): { x: number; y: number; z: number } => ({ x: 0, y: 0, z: 0 });
 /**
  * Position and unit orientation of an affine column-major matrix, the arithmetic of `Matrix4.decompose` (the same as `world/Billboard.ts decomposeInto`) with the
@@ -731,6 +733,8 @@ export class Particles {
 
   /** Results of `measure` (fields, not a return value: a double returned across a call that is not inlined is boxed): the emitter's draw distance, which shared distance the particles read (0 = their own, 1 = the emitter's, 2 = the land cell's) and that distance. */
   private mCy = 0;
+  /** The plain rule's shared distance when it would use one (the land cell's, or the emitter's past the particle distance), else NO_CAP: with a character anchor no particle's level distance exceeds it. */
+  private mCap = NO_CAP;
   private mShared = 0;
   private mSharedDist = 0;
 
@@ -751,10 +755,15 @@ export class Particles {
       cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE + FX_GAP_M ? true : cellDist <= MAX_CELL_2D_DEGRADE_DISTANCE ? false : s.fresh ? true : s.cellFar;
       s.cellFar = cellFar;
     }
-    if (cellFar) { this.mShared = 2; this.mSharedDist = cellDist; this.mCy = cellDist; return; }
-    this.mCy = emitterDist;
+    // What the plain rule measures: the band may only keep an emitter IN and a particle FINER than that, so the draw distance and every level distance are capped by it (`mCy`, `mCap`).
+    const plainCell = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE;
     const d2 = ex * ex + dz * dz;
-    let far = d2 >= this.particleDistance2dSq;
+    const plainFar = d2 >= this.particleDistance2dSq;
+    this.mCap = plainCell ? cellDist : plainFar ? emitterDist : NO_CAP;
+    const plainCy = plainCell ? cellDist : emitterDist;
+    if (cellFar) { this.mShared = 2; this.mSharedDist = cellDist; this.mCy = this.anchored && plainCy < cellDist ? plainCy : cellDist; return; }
+    this.mCy = this.anchored && plainCy < emitterDist ? plainCy : emitterDist;
+    let far = plainFar;
     if (this.anchored) {
       far = d2 >= this.particleOut2dSq ? true : d2 < this.particleDistance2dSq ? false : s.fresh ? true : s.sharedOn;
       s.sharedOn = far;
@@ -853,7 +862,7 @@ export class Particles {
       const s = this.slots[i];
       st.particles += s.emitter.sim.particles.length;
       s.dropped = false;
-      if (!s.emitter.drawn) { if (s.emitter.waiting) st.waiting++; else st.degradedOut++; continue; }
+      if (!s.emitter.drawn) { if (s.emitter.waiting) st.waiting++; else st.degradedOut++; s.fresh = true; continue; } // not laid out: its band memory goes stale, so its next sighting takes the plain rule
       this.layoutEmitter(s, lib);
     }
     st.instances = this.used;
@@ -864,7 +873,7 @@ export class Particles {
   private layoutEmitter(s: Slot, lib: ModelLib): void {
     const sim = s.emitter.sim;
     const n = sim.particles.length;
-    if (n === 0) return;
+    if (n === 0) { s.fresh = true; return; }
     const model = s.model;
     const chain = lib.chains[model.chain];
     const dg = chain.degrades && chain.degrades.length > 0 ? chain.degrades : null;
@@ -875,6 +884,7 @@ export class Particles {
     this.measure(s, emitter);
     const shared = this.mShared; // 0 per particle, 1 the emitter's, 2 the land cell's
     const sharedDist = this.mSharedDist;
+    const cap = this.mCap;
     const heading = this.headingSrc;
     if (this.scope === null && !this.inRange(s)) return; // ShouldDrawParticles (always true in a viewport layer)
     if (anc) this.cameraCy(s, emitter); else this.mSort = this.mCy;
@@ -912,6 +922,7 @@ export class Particles {
         // degrades_disabled (CreatureMode::Render): `get_degrade @ 0051e4b0` returns level 0 and level 0's own mode
         if (this.scope !== null) level = 0;
         else {
+          if (anc && dist > cap) dist = cap;
           this.lvl[0] = sc > 0 ? dist / sc : dist; level = selectDegradeLevelIn(dg, this.lvl);
           if (anc) { // distance rule P7: a particle keeps its finer level until it is FX_GAP_M past the plain boundary; coming back to a finer one is exactly the plain rule
             const ps = parts[i], prev = ps.degradeLevel;

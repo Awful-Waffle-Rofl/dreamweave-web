@@ -505,7 +505,9 @@ export class ParticleSystem {
       cellFar = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE + FX_GAP_M ? true : cellDist <= MAX_CELL_2D_DEGRADE_DISTANCE ? false : this.bandKnown ? this.cellFarBand : true;
       this.cellFarBand = cellFar;
     }
-    const cyPt = cellFar ? cellDist : distance3(emitter, viewer);
+    const d3 = distance3(emitter, viewer);
+    let cyPt = cellFar ? cellDist : d3;
+    if (this.view?.anchor !== undefined) { const plain = cellDist > MAX_CELL_2D_DEGRADE_DISTANCE ? cellDist : d3; if (plain < cyPt) cyPt = plain; } // the band may only keep an emitter in: never farther than the plain measure
     const max = this.maxDegradeDistance;
     if (this.view?.anchor !== undefined) { // distance rule P7: out only FX_GAP_M past the degrade distance, back in exactly at it
       const keep = cyPt <= max ? true : cyPt > max + FX_GAP_M ? false : this.bandKnown ? this.inDistanceBand : false; // first measurement (or first since the anchor went away): the plain rule

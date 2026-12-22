@@ -18,11 +18,12 @@ import { addChain, addMesh, makeRec, rig } from './acgl2WorldRig.ts';
 export const HW = 0x01000777;
 export const BIG = 3.4028234663852886e38;
 /** The degrade chain: 20 m / 40 m level edges, the emitter drawn out to 60 m. */
-export const DEG = [
+export const degrees = (max = 60) => [
   { gfxObjId: 1, degradeMode: 1, minDist: 0, idealDist: 20, maxDist: 20 },
-  { gfxObjId: 2, degradeMode: 1, minDist: 20, idealDist: 40, maxDist: 60 },
+  { gfxObjId: 2, degradeMode: 1, minDist: 20, idealDist: 40, maxDist: max },
   { gfxObjId: 3, degradeMode: 1, minDist: 40, idealDist: BIG, maxDist: BIG },
 ];
+export const DEG = degrees();
 export const EMITTER_MAX_M = 60;
 
 /** Still particles at the emitter, no randomness, and a long life so they stay. */
@@ -46,15 +47,18 @@ export interface ParticleWorld {
   step(char: readonly [number, number, number] | null, cam: readonly [number, number, number], which?: number): Decision;
   /** `step` without the simulation's own update (the adopter's walk and acgl2's layout only): the part of a frame this feature changes, for the allocation probe. */
   lay(char: readonly [number, number, number] | null, cam: readonly [number, number, number]): void;
+  /** The emitter's system (hide it with `handle.visible = false` for a frame). */
+  system(which?: number): { visible: boolean };
   /** What the last frame decided (one emitter in the world). */
   decision(which?: number): Decision;
 }
 
 /** Emitters at the given render-axes positions (x, up, z), all still. */
-export function particleWorld(emitters: ReadonlyArray<readonly [number, number, number]>, opts: { particleDistance2dSq?: number; info?: Record<string, unknown>; inLandCell?: boolean } = {}): ParticleWorld {
+export function particleWorld(emitters: ReadonlyArray<readonly [number, number, number]>, opts: { particleDistance2dSq?: number; info?: Record<string, unknown>; inLandCell?: boolean; maxDist?: number } = {}): ParticleWorld {
   const r = rig();
   const meshes = [0, 1, 2].map(() => addMesh(r, [PIPE_MESH_ALPHA]));
-  const rec = makeRec(HW, [addChain(r, meshes, DEG as never)]);
+  const deg = degrees(opts.maxDist);
+  const rec = makeRec(HW, [addChain(r, meshes, deg as never)]);
   const lib = { batches: r.batches, meshes: r.meshes, chains: r.chains, objectFor: (id: number) => (id === HW ? rec : null), retainObject() { /* none */ }, releaseObject() { /* none */ } } as unknown as ModelLib;
   const p = new Particles(particleHostOf(r.a, lib), { getFileData: () => null });
   const fx = new SpellEffects();
@@ -67,7 +71,7 @@ export function particleWorld(emitters: ReadonlyArray<readonly [number, number, 
       getFrame(pos, quat) { pos.x = e[0]; pos.y = e[1]; pos.z = e[2]; quat.x = 0; quat.y = 0; quat.z = 0; quat.w = 1; return true; }, // the renderer's axes (y up)
       inLandCell: () => opts.inLandCell === true,
     };
-    fx.spawnParticleEffect(emitterInfo(opts.info), { x: 0, y: 0, z: 0 }, undefined, { gfx: { ...fallbackParticleGfx(1), degrades: DEG as never } } as never, { frameSource: src });
+    fx.spawnParticleEffect(emitterInfo(opts.info), { x: 0, y: 0, z: 0 }, undefined, { gfx: { ...fallbackParticleGfx(1), degrades: deg as never } } as never, { frameSource: src });
   }
   const camPos = new Float64Array(3), charPos = new Float64Array(3);
   const pd = opts.particleDistance2dSq ?? 1e12;
@@ -97,5 +101,6 @@ export function particleWorld(emitters: ReadonlyArray<readonly [number, number, 
   // Warm up with no anchor and the viewer standing at each emitter in turn: the systems spawn their particles (a frozen emitter spawns none) and acgl2 adopts them and takes their first `drawn`.
   // The unanchored frames leave every band memory unknown, so the first anchored frame of a test is a first sight.
   for (const e of emitters) for (let i = 0; i < 4; i++) step(null, [e[0] - 5, e[1] + 1.5, e[2]]);
-  return { p, fx, view, step, lay, decision };
+  const system = (which = 0): { visible: boolean } => (fx as unknown as { activeParticleSystems: Array<{ parent: { visible: boolean } }> }).activeParticleSystems[which].parent; // the owner node the adopter reads as `visible`
+  return { p, fx, view, step, lay, decision, system };
 }

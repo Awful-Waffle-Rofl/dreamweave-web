@@ -8,10 +8,10 @@ import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveCont
 import { particleWorld } from './_harness/fxParticleWorld.ts';
 
 describe('the anchored particle layout allocates nothing per frame at steady state', () => {
-  it('4 emitters in the draw band, level band and shared band, the camera on a 10 m boom turning: under the probe ceiling, with a positive control', () => {
+  for (const inLandCell of [false, true]) it(`4 emitters in the draw band, level band and shared band${inLandCell ? ', in a land cell (the cell band)' : ''}, the camera on a 10 m boom turning: under the probe ceiling, with a positive control`, () => {
     // 62 m: the draw band; 24 m: the level band; 17 m and 19 m with a 15 m particle distance: the shared band; one at a level edge.
     const E = [[100 + 62, 3, 100], [100 + 24, 3, 100 + 3], [100 + 17, 3, 100 - 2], [100 + 40, 3, 100 + 5]] as const;
-    const w = particleWorld(E, { particleDistance2dSq: 15 * 15, info: { offsetDir: { x: 1, y: 0, z: 0.3 }, minOffset: 0, maxOffset: 12 } });
+    const w = particleWorld(E, { inLandCell, maxDist: 45, particleDistance2dSq: 15 * 15, info: { offsetDir: { x: 1, y: 0, z: 0.3 }, minOffset: 0, maxOffset: 12 } });
     const char: [number, number, number] = [100, 3, 100];
     let n = 0;
     const cam: [number, number, number] = [0, 0, 0];

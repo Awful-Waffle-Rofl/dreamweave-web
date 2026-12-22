@@ -66,6 +66,8 @@ export class GlowIndex {
   private layoutIds: number[] = [];
   private layoutCnt: number[] = [];
   private anchored = false;
+  /** The band memory (`state`, `blockState`) holds something from an anchored frame: it is cleared on the first frame that is unanchored or has the statics off, so the next anchored frame is a first sight. */
+  private stateLive = false;
   // The pick (a fixed top-GLOW_MAX insertion list): the record's offset in `flat`, its edge and centre distance.
   private readonly pickRef = new Int32Array(GLOW_MAX);
   private readonly pickEdge = new Float64Array(GLOW_MAX);
@@ -194,10 +196,12 @@ export class GlowIndex {
    */
   fill(table: LightTable, camera: ArrayLike<number>, gain: number, anchor?: ArrayLike<number>): number {
     this.lastPicked = 0;
+    if ((anchor === undefined || !(gain > 0)) && this.stateLive) { this.state.fill(0); this.blockState.clear(); this.stateLive = false; } // Map View or the feature off: stale memory must not make a later first sight a held one
     const statics = gain > 0, weapons = this.extN > 0;
     if (!statics && !weapons) return 0;
     const from = anchor !== undefined ? anchor : camera;
     this.anchored = anchor !== undefined;
+    if (this.anchored && statics) this.stateLive = true;
     this.pickN = 0;
     if (statics) {
       this.rebuild();

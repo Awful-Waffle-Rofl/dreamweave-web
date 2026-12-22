@@ -126,6 +126,7 @@ describe('particles: a walk', () => {
 
 describe('particles: the shared distance (beyond the particle distance every particle reads the emitter) is banded too', () => {
   // The switch is not visible in the level (the per-particle level band holds it), so this reads what `measure` decided for the emitter: 0 = the particle's own distance, 1 = the emitter's.
+  // This reads a private field on purpose: a behaviour test cannot see the switch, because a particle's offset from its emitter is perpendicular to a random direction and the per-particle level band masks a one-level change. If `measure` is renamed, this helper is the one place to update.
   const shared = (w: ReturnType<typeof particleWorld>): number => (w.p as unknown as { mShared: number }).mShared;
   it('leaves the particles own distance only a gap past the particle distance (15 m: out at 20), and comes back exactly at it', () => {
     const w = particleWorld([E], { particleDistance2dSq: 15 * 15 });
@@ -217,5 +218,96 @@ describe('particles: an emitter acgl2 owns (no renderer system decides for it) t
     expect(go(65)).toBe(true);
     expect(go(66)).toBe(false);
     expect(go(63)).toBe(false); // out stays out inside the band
+  });
+});
+
+describe('particles: in a land cell (beyond 50 m the cell centre\'s 2-D distance replaces the 3-D one)', () => {
+  // The emitter stands in the corner of its 24 m cell (centre 108, 108); the emitter is drawn out to 45 m (so the 50 m cell cut matters), the character on the cell's centre row.
+  const EC: [number, number, number] = [96.5, 3, 96.5];
+  const MAXD = 45;
+  const world = () => particleWorld([EC], { inLandCell: true, maxDist: MAXD });
+  /** side -1: the character west of the emitter (the cell centre is FARTHER than the emitter), +1: east (the cell centre is nearer). */
+  const atC = (d: number, side: 1 | -1, yawDeg = 0, boom = 10): { char: [number, number, number]; cam: [number, number, number] } => {
+    const char: [number, number, number] = [EC[0] + side * d, EC[1], 108];
+    const y = (yawDeg * Math.PI) / 180;
+    return { char, cam: [char[0] - Math.sin(y) * boom, char[1] + 1.5, char[2] - Math.cos(y) * boom] };
+  };
+  const sweepC = (d: number, side: 1 | -1, boom: number, anchored: boolean): Decision[] => {
+    const w = world(); const seen: Decision[] = [];
+    for (let yaw = 0; yaw < 360; yaw += 5) {
+      const { char, cam } = atC(d, side, yaw, boom);
+      const got = w.step(anchored ? char : null, anchored ? cam : cam);
+      if (!seen.some((x) => same(x, got))) seen.push(got);
+    }
+    return seen;
+  };
+
+  it('a yaw sweep: one decision at every yaw on both sides of the cell, either boom, around the 45 m edge and the 50 / 55 m cell cut; the camera rule moves it (positive control)', () => {
+    for (const side of [-1, 1] as const) for (const boom of [2.9, 10]) for (const d of [20, 36, 38.5, 39, 41, 43.5, 45, 50, 56, 62]) {
+      expect(sweepC(d, side, boom, true), `side ${side} d ${d} boom ${boom}`).toHaveLength(1);
+    }
+    expect(sweepC(39, -1, 10, false).length, 'control').toBeGreaterThan(1);
+  });
+
+  it('a walk out and back on either side, the emitter drawn to 45 m or to 60 m (the 60 m one reaches the cell cut): everything the plain rule draws is drawn, and no level is coarser than the plain rule\'s', () => {
+    for (const maxDist of [45, 60]) for (const side of [-1, 1] as const) {
+      const w = particleWorld([EC], { inLandCell: true, maxDist }), ctl = particleWorld([EC], { inLandCell: true, maxDist });
+      const path: number[] = [];
+      for (let d = 20; d <= 90; d += 0.25) path.push(d);
+      for (let d = 90; d >= 20; d -= 0.25) path.push(d);
+      let anchoredOnly = 0;
+      for (const d of path) {
+        const a = atC(d, side), b = atC(d, side);
+        const got = w.step(a.char, a.cam), plain = ctl.step(null, b.char);
+        if (plain.drawn) { expect(got.drawn, `max ${maxDist} side ${side} d ${d}: drawn today`).toBe(true); expect(got.level, `max ${maxDist} side ${side} d ${d}: level`).toBeLessThanOrEqual(plain.level); }
+        if (got.drawn && !plain.drawn) anchoredOnly++;
+      }
+      expect(anchoredOnly, `max ${maxDist} side ${side}: the band keeps something in`).toBeGreaterThan(0);
+    }
+  });
+
+  it('the reviewer\'s case: 3-D 66 m but the cell centre 53 m away (east side, drawn to 60 m): the plain rule draws it, so the banded one draws it, in the band and out of it', () => {
+    // east side, d = 64.5: cell centre 53 m, 3-D 65.5 m. Walking out from inside, the held cell measure used the 3-D one and dropped it at 60 + 5.
+    const w = particleWorld([EC], { inLandCell: true, maxDist: 60 }), ctl = particleWorld([EC], { inLandCell: true, maxDist: 60 });
+    let last: Decision = { drawn: false, level: -1 };
+    for (let d = 50; d <= 64.5; d += 0.5) { const a = atC(d, 1); last = w.step(a.char, a.cam); ctl.step(null, a.char); }
+    const plain = ctl.decision();
+    expect(plain.drawn, 'the plain rule draws it').toBe(true);
+    expect(last.drawn).toBe(true);
+  });
+
+  it('jitter across the 50 m cell cut (49.5 / 50.5 m from the cell centre): no change; the plain rule flips every frame (control)', () => {
+    const w = world(), ctl = world();
+    const run = (world: ReturnType<typeof particleWorld>, anchored: boolean): number => {
+      let flips = 0, last: Decision | null = null;
+      for (let i = 0; i < 100; i++) {
+        const { char, cam } = atC(i % 2 ? 39 : 38, -1);
+        const got = world.step(anchored ? char : null, anchored ? cam : char);
+        if (i > 1 && last && !same(last, got)) flips++;
+        last = got;
+      }
+      return flips;
+    };
+    expect(run(w, true)).toBe(0);
+    expect(run(ctl, false)).toBeGreaterThan(50);
+  });
+
+  it('first seen inside the cell band, the decision is the plain rule\'s (a fresh world at each distance)', () => {
+    for (const side of [-1, 1] as const) for (let d = 36; d <= 66; d += 0.5) {
+      const { char, cam } = atC(d, side);
+      expect(world().step(char, cam), `side ${side} d ${d}`).toEqual(world().step(null, char));
+    }
+  });
+
+  it('an emitter whose layout was skipped (its owner hid it for a frame) is a first sight again: held in at 59 m, hidden, back at 62 m of a 60 m limit it is out; without the hide it stays held in', () => {
+    const run = (hide: boolean): boolean => {
+      const w = particleWorld([E]);
+      let a = at(59, 0, 10); w.step(a.char, a.cam);
+      if (hide) { w.system().visible = false; w.step(a.char, a.cam); w.system().visible = true; }
+      a = at(62, 0, 10);
+      return w.step(a.char, a.cam).drawn;
+    };
+    expect(run(false)).toBe(true);
+    expect(run(true)).toBe(false);
   });
 });

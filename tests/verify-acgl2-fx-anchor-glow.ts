@@ -168,3 +168,78 @@ describe('glow lights: no anchor is the camera rule, and the memory survives a r
   });
   it('the record layout the index reads is unchanged: GLOW_FLOATS = 7', () => { expect(GLOW_FLOATS).toBe(7); });
 });
+
+describe('glow lights: the memory follows its block through a rebuild', () => {
+  const R = 8;
+  // The light b is at x = 0 in block 2; blocks 1 and 3 hold far lamps and one lamp (c) as far from the SECOND character spot as b is, on the other side of it.
+  const CH1 = [-(MAX_EDGE_DISTANCE - 1 + R), 0, 0];
+  const CH2 = [-(MAX_EDGE_DISTANCE + 3 + R), 0, 0];
+  const C_X = CH2[0] - (MAX_EDGE_DISTANCE + 3 + R);
+  const FAR = (n: number): Float64Array => rec(...Array.from({ length: n }, (_, k) => lamp(5000 + k * 100, 0, 0, R)));
+  const spot = (ix: GlowIndex, ch: number[]): number[] => pick(ix, [ch[0] - 10, 1.5, 0], ch);
+  const world = (): GlowIndex => {
+    const ix = new GlowIndex();
+    ix.setBlock(1, FAR(2)); ix.setBlock(2, rec(lamp(0, 0, 0, R))); ix.setBlock(3, rec(lamp(C_X, 0, 0, R)));
+    return ix;
+  };
+
+  it('control: b is in at the first spot, and at the second (in the band) b is held in while c, first seen there, is out', () => {
+    const ix = world();
+    expect(spot(ix, CH1)).toEqual([0]);
+    expect(spot(ix, CH2)).toEqual([0]);
+    expect(spot(world(), CH2), 'no memory: both first sights, both out').toEqual([]);
+  });
+  it('block 1 unloads (block 2\'s lights shift down the array): b keeps its memory and c does not inherit it', () => {
+    const ix = world();
+    expect(spot(ix, CH1)).toEqual([0]);
+    ix.dropBlock(1);
+    expect(spot(ix, CH2)).toEqual([0]);
+  });
+  it('block 1 reloads with a different count (block 2 shifts the other way): b keeps its memory and c does not inherit it', () => {
+    const ix = world();
+    expect(spot(ix, CH1)).toEqual([0]);
+    ix.setBlock(1, FAR(5));
+    expect(spot(ix, CH2)).toEqual([0]);
+  });
+  it('a block whose own count changes loses its memory (its lights are first sights again), the others keep theirs', () => {
+    const ix = new GlowIndex();
+    ix.setBlock(1, rec(lamp(0, 0, 0, R))); ix.setBlock(2, rec(lamp(C_X, 0, 0, R)));
+    expect(spot(ix, CH1)).toEqual([0]);
+    ix.setBlock(1, rec(lamp(0, 0, 0, R), lamp(9000, 0, 0, R)));
+    expect(spot(ix, CH2), 'block 1\'s light is a first sight in the band: out').toEqual([]);
+  });
+});
+
+describe('glow lights: the memory does not outlive an anchored run', () => {
+  const R = 8;
+  const IN = [-(MAX_EDGE_DISTANCE - 1 + R), 0, 0], BAND = [-(MAX_EDGE_DISTANCE + 3 + R), 0, 0];
+  const one = (): GlowIndex => { const ix = new GlowIndex(); ix.setBlock(1, rec(lamp(0, 0, 0, R))); return ix; };
+  const run = (ix: GlowIndex, ch: number[], anchored: boolean, gain = 1): number => {
+    const t = new LightTable();
+    t.reset([0, 0, 0]);
+    return ix.fill(t, anchored ? [ch[0] - 10, 1.5, 0] : ch, gain, anchored ? ch : undefined);
+  };
+  it('control: in, then in the band, the light is held in', () => {
+    const ix = one();
+    expect(run(ix, IN, true)).toBe(1);
+    expect(run(ix, BAND, true)).toBe(1);
+  });
+  it('one unanchored frame (Map View) between: back in the band, the light is a first sight and is out', () => {
+    const ix = one();
+    expect(run(ix, IN, true)).toBe(1);
+    expect(run(ix, IN, false)).toBe(1); // the camera rule picks it (positive control that the frame ran)
+    expect(run(ix, BAND, true)).toBe(0);
+  });
+  it('one frame with the statics off (gain 0) between: the same', () => {
+    const ix = one();
+    expect(run(ix, IN, true)).toBe(1);
+    expect(run(ix, IN, true, 0)).toBe(0);
+    expect(run(ix, BAND, true)).toBe(0);
+  });
+  it('the memory is rebuilt by an anchored run after the clear: in, Map View, in again, in the band is held in', () => {
+    const ix = one();
+    run(ix, IN, true); run(ix, IN, false);
+    expect(run(ix, IN, true)).toBe(1);
+    expect(run(ix, BAND, true)).toBe(1);
+  });
+});
