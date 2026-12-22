@@ -19,7 +19,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { PRESS_CHARSEL_ENTER_JS, REPO, enterWorld, gameUrl, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, PRESS_CHARSEL_ENTER_JS, REPO, enterWorld, gameUrl, isTrue, redactSecrets, sessionArgs, waitForCharSelect } from './lib/game-session.ts';
 import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
@@ -627,8 +627,15 @@ async function main(): Promise<number> {
   if (!(await portFree(PORT))) { console.error(`[rl-real] port ${PORT} is in use: another Rynth or bridge is running, and this run would talk to it`); return 2; }
 
   let session;
+  let pressed = false;
   try {
-    session = await enterWorld({ ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500 });
+    session = await enterWorld({
+      ...sessionArgs(), url, needsStaff: true, reloadEveryMs: 0, timeoutMs: 240_000, pollMs: 500,
+      // The URL asks for no autoenter, so the run presses Enter at character select itself.
+      onPoll: async (page) => {
+        if (!pressed && (await isTrue(page, AT_CHAR_SELECT_JS))) pressed = !!(await ev(page, PRESS_CHARSEL_ENTER_JS));
+      },
+    });
   } catch (e) { console.error(`[rl-real] rig fault: ${clean(e)}`); return 2; }
   const { browser, page, url: pageUrl } = session;
   try { await assertLocalCrowdPage(page); } catch (e) {
