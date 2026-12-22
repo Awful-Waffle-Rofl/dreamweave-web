@@ -943,9 +943,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     made.set(gem, ''); // Its type comes from its item type, as for loot.
     const { before } = await startFight();
     const attackingOutside = before.hits > 0;
-    // The dummies stay, so that there is something to swing at as the character goes in. The gem is refused in the middle
-    // of a swing, so it is used just after one ends, again and again.
-    const refusals = (): Promise<number> => ev(page, `[...document.querySelectorAll('#chat-messages > *')].filter((e) => /too busy|while attacking/.test(e.textContent)).length`);
+    // The server refuses a Thread gem in any combat stance, with a chat line and no error code
+    // (ThreadDungeonGemHandler.cs). So it is used a few times in the fight, to see that line, and then out of the fight.
+    const refusals = (): Promise<number> => ev(page, `[...document.querySelectorAll('#chat-messages > *')].filter((e) => /while in combat/.test(e.textContent)).length`);
     const refusedFrom = await refusals();
     let entered = false;
     let uses = 0;
@@ -960,15 +960,16 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       const from = useLines.length;
       const shownFrom = await ev<number>(page, 'window.__rlShown.length');
       const at = Date.now();
+      const refusedBefore = await refusals();
       await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
       const inside = await until(page, async () => (await zone(page)) === 'inside', ms);
       const lines = useLines.slice(from).map((l) => ({ ms: l.at - at, line: l.line }));
       const shown = (await ev<Array<{ at: number; text: string }>>(page, `window.__rlShown.slice(${shownFrom})`)).map((t) => ({ ms: t.at - at, text: t.text }));
       const sent = lines.some((l) => l.line.includes(`Sent Use (0x0036) for entity 0x${gem.toString(16)}`));
-      return { use: uses + 1, sinceAttackDoneMs, sent, inside, lines: lines.slice(0, 40), shown };
+      return { use: uses + 1, sinceAttackDoneMs, sent, inside, serverRefusedInCombat: (await refusals()) - refusedBefore, lines: lines.slice(0, 40), shown };
     };
     const tries: Array<Record<string, unknown>> = [];
-    while (uses < 10 && !entered) {
+    while (uses < 3 && !entered) {
       const from = attacks;
       swingingAtEntry = await until(page, () => attacks > from, 6000);
       const one = await useGem(6000);
@@ -977,9 +978,9 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       uses++;
       entered = !!one.inside;
     }
-    const refusedMidSwing = (await refusals()) - refusedFrom;
+    const refusedInCombat = (await refusals()) - refusedFrom;
     if (!entered) {
-      // Refused every time: out of the dummies' reach, which stay alive, and the gem once more.
+      // Out of the dummies' reach, which stay alive: RynthAi leaves the combat stance, and the gem is used once more.
       await goTo(page, AWAY);
       swingingAtEntry = false;
       const last = await useGem(15_000);
@@ -990,7 +991,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     }
     if (!entered) {
       await stopRynthAi();
-      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, uses, refusedMidSwing, tries });
+      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, uses, refusedInCombat, tries });
       return;
     }
     await sleep(page, 6000);
@@ -1013,7 +1014,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await ensureFoes(page, 2, DUMMY);
     const after = activity(await watch(page, 15_000));
     record('R11', name, threadVerdict({ attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after }), {
-      attackingOutside, entered, uses, refusedMidSwing, swingingAtEntry, tries, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
+      attackingOutside, entered, uses, refusedInCombat, swingingAtEntry, tries, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
     });
     await stopRynthAi();
   });
