@@ -35,7 +35,7 @@ describe('the adaptive gate allocates nothing per frame once warm', () => {
   }, 60_000);
 
   it('DegMulController.tick through a gate (steps accepted and denied) costs no more per frame than the same controller without one', () => {
-    // The controller's own return value is a double (boxed when tick is not inlined: retail's path, untouched here), so the gate is measured as the difference to the ungated twin.
+    // The gate is measured as the difference to the ungated twin, so the controller's own cost (a step that is taken builds its derived caps) is not charged to it. (`tick` used to return deg_mul: a double result of a call V8 does not inline is boxed, 16 B a frame, which this test measured as the gate's.)
     const build = (gated: boolean) => {
       const g = new AdaptiveGate();
       const c = new DegMulController();

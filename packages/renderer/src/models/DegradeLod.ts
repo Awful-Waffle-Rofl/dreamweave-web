@@ -124,16 +124,16 @@ export class DegMulController {
     this._particleDistance2dSq = this._derived.particleSortDistance * this._derived.particleSortDistance;
   }
 
-  /** One CalcDegLevel pass; returns the (possibly updated) deg_mul. */
-  tick(framesPerSecond: number, autoUpdate: boolean): number {
+  /** One CalcDegLevel pass; the (possibly updated) deg_mul is `degMul`. Returns nothing: a double result of a call V8 does not inline is boxed (16 B a frame), and the one caller ignored it. */
+  tick(framesPerSecond: number, autoUpdate: boolean): void {
     const h = this.history;
     h.copyWithin(0, 1);
-    if (!autoUpdate) { this.gate?.release(); h[h.length - 1] = this._degMul; return this._degMul; }
+    if (!autoUpdate) { this.gate?.release(); h[h.length - 1] = this._degMul; return; }
     if (this._pinned !== null) {
       this.gate?.release();
       if (!this._pinApplied) { this.set(this._pinned); this._pinApplied = true; }
       h[h.length - 1] = this._degMul;
-      return this._degMul;
+      return;
     }
 
     const min = DegMulController.MIN_FRAMERATE;
@@ -166,7 +166,6 @@ export class DegMulController {
       else if (this.gate === null || this.gate.decide(next > this._degMul ? 1 : -1)) this.set(next);
     } else this.gate?.release();
     h[h.length - 1] = this._degMul;
-    return this._degMul;
   }
 }
 
