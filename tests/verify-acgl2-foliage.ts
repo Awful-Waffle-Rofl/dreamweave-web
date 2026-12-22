@@ -510,7 +510,7 @@ describe('the shaders', () => {
 
   it('the detail draw keeps the base draw\'s alpha test under pass 3 as under pass 1 (GLSL and its JS mirror)', () => {
     const f = norm(programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'mesh')!.fragment);
-    expect(f).toContain('( pass != 1 && pass != 3 ) || d.a >= alphaRef');
+    expect(f).toContain('( pass != 1 && pass != 3 && pass != 4 ) || d.a >= alphaRef');
     const d: [number, number, number, number] = [1, 1, 1, 0.1]; // detail alpha below the 0.5 reference
     const one = retailDetailColor([0.5, 0.5, 0.5], [1, 1, 1], 0, 0, [0, 0, 0], d, 0.5, 1);
     const three = retailDetailColor([0.5, 0.5, 0.5], [1, 1, 1], 0, 0, [0, 0, 0], d, 0.5, 3);

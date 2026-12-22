@@ -9,6 +9,7 @@
  *   3 clip + alpha-to-coverage (the `foliage` effect; draw/Pipelines.ts `makeA2cPipelines`, only into a multisampled target) - pass 1's test with a SHARPENED alpha: the centred coverage
  *               ramp (common.ts GLSL_A2C_COVERAGE) is the fragment alpha, `discard` where it is 0, and the pipeline's blend is ONE / ZERO (old foliage/a2c.ts header: under alpha-to-coverage
  *               the same alpha picks the samples AND weights the blend, so retail's ONE / INV_SRC_ALPHA would add the background twice at an edge)
+ *   4 the `smoothAlphaTest` variant of 3: the same fragment alpha, but the coverage is the mean of the ramp at four sub-pixel alpha taps (common.ts `a2cSmoothCoverage`); same pipeline state as 3
  * Part translucency and luminosity (A4.0) come from the part row's texel 3 (z, w); see world/PartFade.ts for the retail rules. A faded part is never in
  * pass 0 or 1: the list fill moves its subsets to the alpha pipeline.
  * Fog is skipped for additive surfaces (flags bit 0), as SetFFFogAlphaDisabled does.
@@ -79,6 +80,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_HAZE}${GLSL_COLOR_PATH}${GLS
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);
   if (u_pass == 1 && texel.a < s0.z) discard;
   if (u_pass == 3 && s0.z > 0.0) { float cov = a2cCoverage(texel.a, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); } // the foliage A2C clip (a zero reference, a clip-list surface that tests nothing, keeps the pass-1 result): the sharpened alpha picks the covered samples (shaders/common.ts GLSL_A2C_COVERAGE)
+  if (u_pass == 4 && s0.z > 0.0) { float cov = a2cSmoothCoverage(u_tex, v_uv, s0.y, u_sunColor.w, s0.z); if (cov == 0.0) discard; alpha = cov * (1.0 - s1.x) * partAlpha(v_part.x); } // the smoothAlphaTest A2C clip: pass 3's ramp averaged over four alpha taps (shaders/common.ts GLSL_A2C_COVERAGE); the same zero-reference rule
 ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: after the texture sample, so the implicit derivatives are taken first\n' : ''}  if (u_lightCount.z > 0) lit += glowLight(v_rel, normalize(v_nrm)); // the glow term (lamp / torch light, gl/Lights.ts "Glow lights"), per fragment, before retail's clamp (after the discard: a clipped fragment pays nothing)
   bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y);

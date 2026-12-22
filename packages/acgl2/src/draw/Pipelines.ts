@@ -15,6 +15,7 @@ import { PORTAL_PUNCH_STENCIL_BIT } from '@ac/world-geom';
 import type { ProgramSet } from '../gl/ProgramSet.js';
 import type { ExecPipeline } from './Executor.js';
 import { PASS_ALPHA, PASS_CLIP_A2C } from '../shaders/common.js';
+export { PASS_CLIP_A2C_SMOOTH } from '../shaders/common.js';
 
 export const PIPE_MESH_OPAQUE = 0;
 export const PIPE_MESH_CLIP = 1;
@@ -157,12 +158,13 @@ export function alphaPipelineFor(src: number, dst: number): number {
  * Deviation: the ALPHA channel keeps the destination's (ZERO / ONE). The old build's blend had no separate alpha factors, so its ZERO applied to alpha too and an edge sample was written with
  * the sharpened alpha (< 1); retail's own ONE / INV_SRC_ALPHA leaves the target's alpha at a + (1 - a) * 1 = 1. The world canvas is `alpha: true, premultipliedAlpha: true`, so a
  * partial alpha written there is a (hypothesised, not measured) fringe against the page behind it; keeping the destination's alpha costs nothing and leaves the canvas as retail's blend does.
+ * `pass` is `PASS_CLIP_A2C` (the `foliage` effect's single-tap ramp) or `PASS_CLIP_A2C_SMOOTH` (the `smoothAlphaTest` effect's four-tap coverage): the state is identical, only the fragment program's branch differs.
  * Only for a multisampled target (`Acgl2.worldPipelines`): into one sample GL ignores alpha-to-coverage, the ONE / ZERO blend ignores the output alpha and the cut-out would draw as a hard edge dilated by about half a pixel (the discard is only at coverage 0).
  */
-export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[]): ExecPipeline[] {
+export function makeA2cPipelines(gl: WebGL2RenderingContext, std: readonly ExecPipeline[], pass: number = PASS_CLIP_A2C): ExecPipeline[] {
   const out = std.slice();
   for (const p of [PIPE_MESH_CLIP, PIPE_CELL_CLIP]) {
-    out[p] = { ...std[p], pass: PASS_CLIP_A2C, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
+    out[p] = { ...std[p], pass, alphaToCoverage: true, blend: { src: gl.ONE, dst: gl.ZERO, srcA: gl.ZERO, dstA: gl.ONE } };
   }
   return out;
 }

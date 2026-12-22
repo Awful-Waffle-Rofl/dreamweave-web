@@ -138,7 +138,7 @@ describe('the gfx-ab harness names only gfxDebug switches that are registered', 
    * sunAim, glow, farShading, hemi, grade, water, mipChain, contactShadows, detailFade, foliage, hazeColour, clouds, skydetail, sky, clearNights, horizon, haze, playerRing). The other GfxEffects keys are panel keys with no installer (docs/acgl2-dropped-enhanced.md).
    * The length pin forces a look here when a feature is added or removed.
    */
-  const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'grade', 'aniso', 'foliage', 'sky', 'clouds', 'skydetail', 'haze', 'horizon', 'water', 'waterdetail', 'grass', 'playerRing', 'sunGlare', 'godRays', 'vividGrade', 'softGlow', 'multiPassAlpha'];
+  const LIVE_EFFECTS = ['shadows', 'lights', 'farShading', 'hemi', 'grade', 'aniso', 'foliage', 'sky', 'clouds', 'skydetail', 'haze', 'horizon', 'water', 'waterdetail', 'grass', 'playerRing', 'sunGlare', 'godRays', 'vividGrade', 'softGlow', 'multiPassAlpha', 'smoothAlphaTest'];
 
   it('every expectation-table row names captures that resolve, and fx:<effect> captures name a live effect', () => {
     expect(GFX_FEATURES.length).toBe(24); // multiPassAlpha added installMultiPassAlpha; softGlow added installSoftGlow; main added installGrass (W3 grass PoC); W4 added installGodRays, W2 added installSunGlare, W3 installPlayerRing, V4 added installDetailFade, V5 installFoliage, E14 installHazeColour, V3 installContactShadows, V1 installMipChain, E5 installGrade, E11 installWater

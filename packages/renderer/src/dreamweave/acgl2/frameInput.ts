@@ -215,6 +215,7 @@ export class FrameInputBuilder {
     this.out.glowGain = this.glowRec.gain;
     this.out.detailFade = this.detailFadeRec.on;
     this.out.foliageA2c = this.foliageRec.on;
+    this.out.smoothAlphaTest = this.foliageRec.smoothAlpha;
     this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none
     const wr = this.waterRec;
     if (wr.level > 0) {

@@ -156,6 +156,10 @@ export const GLSL_DRAW_SLOT = `int drawSlot() { return u_draw.y & 16777215; }
  * (foliage/ramp.ts:31 `CENTERED_A2C_RAMP` at 95ea11c5): `clamp((a - ref) / max(fwidth(a), 1e-4) + 0.5, 0, 1)`, half coverage at the reference, so the antialiased edge sits where the
  * hard alpha test puts it (three's own ramp starts AT the reference and eats half a pixel of every edge). The caller discards where it is 0 and writes it as the fragment alpha, which GL
  * turns into the sample mask. The derivative is taken under a branch on the uniform `u_pass`, so it is never divergent.
+ *
+ * The `smoothAlphaTest` effect's variant (u_pass 4, `PASS_CLIP_A2C_SMOOTH`) takes that same ramp at four texture taps (a rotated grid at 1/8 .. 3/8 of a pixel round the fragment, along the screen
+ * derivatives of the uv) and averages the four coverages, so the cut-out edge is placed from four sub-pixel alpha reads instead of one. `a2cSmoothMean` is the pure part (the ramp of each tap with that
+ * tap's own fwidth, averaged); `a2cSmoothCoverage` does the taps and the derivatives.
  */
 export const GLSL_A2C_COVERAGE = `float a2cRamp( float a, float ref, float w ) {
   return clamp( ( a - ref ) / max( w, 1e-4 ) + 0.5, 0.0, 1.0 );
@@ -163,9 +167,22 @@ export const GLSL_A2C_COVERAGE = `float a2cRamp( float a, float ref, float w ) {
 float a2cCoverage( float a, float ref ) {
   return a2cRamp( a, ref, fwidth( a ) );
 }
+float a2cSmoothMean( float a0, float a1, float a2, float a3, float w0, float w1, float w2, float w3, float ref ) {
+  return 0.25 * ( a2cRamp( a0, ref, w0 ) + a2cRamp( a1, ref, w1 ) + a2cRamp( a2, ref, w2 ) + a2cRamp( a3, ref, w3 ) );
+}
+float a2cSmoothCoverage( sampler2DArray tex, vec2 uv, float layer, float bias, float ref ) {
+  vec2 dx = dFdx( uv ), dy = dFdy( uv );
+  float a0 = texture( tex, vec3( uv + -0.375 * dx + -0.125 * dy, layer ), bias ).a;
+  float a1 = texture( tex, vec3( uv + 0.125 * dx + -0.375 * dy, layer ), bias ).a;
+  float a2 = texture( tex, vec3( uv + 0.375 * dx + 0.125 * dy, layer ), bias ).a;
+  float a3 = texture( tex, vec3( uv + -0.125 * dx + 0.375 * dy, layer ), bias ).a;
+  return a2cSmoothMean( a0, a1, a2, a3, fwidth( a0 ), fwidth( a1 ), fwidth( a2 ), fwidth( a3 ), ref );
+}
 `;
 /** u_pass of the A2C clip pipelines (draw/Pipelines.ts `makeA2cPipelines`): the clip pass (1) with the coverage ramp. */
 export const PASS_CLIP_A2C = 3;
+/** u_pass of the smoothed A2C clip pipelines (draw/Pipelines.ts `makeA2cPipelines(.., PASS_CLIP_A2C_SMOOTH)`): pass 3 with the coverage averaged over four alpha taps (`a2cSmoothCoverage`). The detail path treats it as pass 1 and 3. */
+export const PASS_CLIP_A2C_SMOOTH = 4;
 /** u_pass of the alpha list (texture alpha times the translucencies, no test): the `PIPE_MESH_ALPHA` pipelines, and the clip pipelines of the `multiPassAlpha` effect (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). */
 export const PASS_ALPHA = 2;
 
@@ -452,7 +469,7 @@ vec3 retailColorDetailCeil(vec3 texel, vec3 light, float emissive, vec2 vfog, bo
     dst = mix( dst, fogc, f );
     src = mix( src, fogc, f );
   }
-  vec3 c = ( ( pass != 1 && pass != 3 ) || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, cl ) : dst;
+  vec3 c = ( ( pass != 1 && pass != 3 && pass != 4 ) || d.a >= alphaRef ) ? clamp( src * dst + dst * ( 1.0 - d.a ), 0.0, cl ) : dst;
   return u_fogParams.z > 0.5 ? c : acSRGBToLinear( c );
 }
 vec3 retailColorDetail(vec3 texel, vec3 light, float emissive, vec2 vfog, bool additive, vec4 d, float alphaRef, int pass) { return retailColorDetailCeil(texel, light, emissive, vfog, additive, d, alphaRef, pass, 1.0); }

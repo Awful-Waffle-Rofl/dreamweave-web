@@ -20,7 +20,7 @@ import { fadeProgramSources, grassProgramSources, multiProgramSources, programSo
 import { WaterSystem, type WaterFrameInput, type WaterStats } from './water/WaterSystem.js';
 import { ParticleSplitter } from './draw/ParticleSplit.js';
 import { Executor, clipBox, type ExecContext, type ExecOptions, type ExecPipeline, type ExecSummary, type PartClip } from './draw/Executor.js';
-import { PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
+import { PASS_CLIP_A2C_SMOOTH, PIPE_LAND, PIPE_PUNCH_MARK, doorProbeFrom, makeA2cPipelines, makeMultiPassAlphaPipelines, makeMultiPassAlphaDepthPipelines, makeStandardPipelines, type PipelineOptions } from './draw/Pipelines.js';
 import { DoorwayQueries, chooseDoorwayQueries, type QueryGL } from './draw/DoorwayQueries.js';
 export * from './draw/DoorwayQueries.js';
 import { ShadowPass, type ShadowReceiverInput } from './draw/ShadowPass.js';
@@ -227,6 +227,13 @@ export interface FrameInput {
    */
   foliageA2c?: boolean;
   /**
+   * The `smoothAlphaTest` effect is on: alpha-tested (clip) surfaces draw with alpha-to-coverage like `foliageA2c`, but the coverage is the mean of the ramp at four sub-pixel alpha taps instead of one
+   * (`PASS_CLIP_A2C_SMOOTH`), so a cut-out edge stays crisp and antialiased at any resolution. It needs the same multisampled target (a single sample draws the standard hard test), and it brings the
+   * coverage-preserving alpha mips with it, so it works with `foliageA2c` off. With `foliageA2c` on too the smoothed pass is the one drawn (it is that edge, refined). `multiPassAlpha` wins over both
+   * (a blended clip row has no cut-out to smooth). False or omitted: the frame is what it was before the effect existed.
+   */
+  smoothAlphaTest?: boolean;
+  /**
    * The contact (blob) shadows of this frame (Enhanced V3, world/ContactShadows.ts): ground ellipses the host lists (the nearest 64, in no particular order). Absent or a count of 0: the frame draws none, and nothing
    * of the pass touches GL. The data is read inside `beginFrame` and not kept.
    */
@@ -334,7 +341,7 @@ export interface FrameInput {
   /**
    * Multiple Pass Alpha (retail's `Render.MultiPassAlpha`, `D3DPolyRender::DrawMesh @ 0059d4a0`): true draws every alpha-tested (clip-map) surface blended instead of cut out, the way retail's
    * delayed clip list does with the option on: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, no alpha test, no depth write (draw/Pipelines.ts `makeMultiPassAlphaPipelines`). The host joins the retail
-   * Options row with the `multiPassAlpha` effect. It wins over `foliageA2c` for the clip draw. Also recorded in `Acgl2.options`. false when omitted.
+   * Options row with the `multiPassAlpha` effect. It wins over `foliageA2c` and `smoothAlphaTest` for the clip draw. Also recorded in `Acgl2.options`. false when omitted.
    */
   multiPassAlpha?: boolean;
   /**
@@ -562,9 +569,11 @@ export class Acgl2 {
   private healthState: Acgl2Health = { ok: true };
   private pipelines: ExecPipeline[] | null = null;
   /** The `foliage` effect's table (the standard one with the clip pipelines swapped, `makeA2cPipelines`), built on first use and rebuilt with the standard table. */
-  private a2cTable: { base: readonly ExecPipeline[]; table: ExecPipeline[] } | null = null;
+  private a2cTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; smooth: ExecPipeline[] | null } | null = null;
   /** The `foliage` effect this frame (`FrameInput.foliageA2c`). */
   private foliageWanted = false;
+  /** The `smoothAlphaTest` effect this frame (`FrameInput.smoothAlphaTest`). */
+  private smoothWanted = false;
   /** The multi-pass alpha table (the standard one with the clip pipelines blended, `makeMultiPassAlphaPipelines`), built on first use and rebuilt with the standard table. */
   private mpaTable: { base: readonly ExecPipeline[]; table: ExecPipeline[]; depth: ExecPipeline[] } | null = null;
   /** Multiple Pass Alpha this frame (`FrameInput.multiPassAlpha`: the retail Options row or the `multiPassAlpha` effect). */
@@ -575,8 +584,8 @@ export class Acgl2 {
   private sampleProbe: { fb: WebGLFramebuffer | null; w: number; h: number; n: number } | null = null;
   /** GL `SAMPLES` queries `targetSamples` made, for any caller (foliage or grass). */
   private sampleProbes = 0;
-  /** Foliage report: frames whose world lists drew the A2C table, frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
-  readonly foliage = { a2cLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
+  /** Foliage report: world lists that drew the A2C table (`smoothLists`: the ones that drew its smoothed pass), frames the effect was on but the target had no samples, GL `SAMPLES` queries the foliage path made. */
+  readonly foliage = { a2cLists: 0, smoothLists: 0, noSamples: 0, probes: 0, lastSamples: -1 };
   private programsDone = false;
   private programFailure: string | null = null;
   private shaderParams: ShaderParams = { partsPerRow: 0, surfacesPerRow: 0 };
@@ -1824,9 +1833,10 @@ export class Acgl2 {
     // V1's cap is set BEFORE E9's coverage build so a Classic to Low switch (foliage and aniso both turn on) builds each coverage chain once, at its final depth.
     this.textures?.setMaxMipLevels(f.fullMipChain === true ? 0 : RETAIL_MAX_MIP_LEVELS);
     this.foliageWanted = f.foliageA2c === true;
+    this.smoothWanted = f.smoothAlphaTest === true;
     this.mpaWanted = f.multiPassAlpha === true;
     // The coverage-preserving alpha mips keep the share of texels above the alpha-test reference; a blended clip row has no test, and retail's plain box mips already average its alpha, so they stay off while Multiple Pass Alpha draws.
-    if (this.textures) { this.textures.setCoverageMips(this.foliageWanted && !this.mpaWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
+    if (this.textures) { this.textures.setCoverageMips((this.foliageWanted || this.smoothWanted) && !this.mpaWanted); this.textures.stepCoverage(this.coverageFrameMs(f.timeSec)); } // the credit sum and an empty-queue return while the effect is off
     const o = this.options;
     o.landscapeDetailTextures = f.landscapeDetailTextures ?? true; o.multiPassAlpha = f.multiPassAlpha ?? false;
     // The detail option: tiling 0 turns a kind off in the Frame block (a kind with no detail image is 0 whatever the option says).
@@ -2187,7 +2197,7 @@ export class Acgl2 {
 
   /**
    * The pipeline table a world list draws with. The `foliage` effect (`FrameInput.foliageA2c`) swaps the clip pipelines for their alpha-to-coverage variants (`makeA2cPipelines`), but only
-   * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with the effect on.
+   * when `t` is multisampled; into a single-sampled target the standard table is used (the hard alpha test), so nothing draws the half-pixel-dilated hard edge the ramp gives into one sample. Only called with `foliageA2c` or `smoothAlphaTest` on (the smoothed table when the latter is).
    */
   private worldPipelines(std: readonly ExecPipeline[], t: DrawTarget): readonly ExecPipeline[] {
     const asked = this.sampleProbes;
@@ -2196,9 +2206,12 @@ export class Acgl2 {
     this.foliage.lastSamples = n;
     if (n < 2) { this.foliage.noSamples++; return std; }
     let c = this.a2cTable;
-    if (c === null || c.base !== std) { c = { base: std, table: makeA2cPipelines(this.gl, std) }; this.a2cTable = c; }
+    if (c === null || c.base !== std) { c = { base: std, table: makeA2cPipelines(this.gl, std), smooth: null }; this.a2cTable = c; }
     this.foliage.a2cLists++;
-    return c.table;
+    if (!this.smoothWanted) return c.table;
+    if (c.smooth === null) c.smooth = makeA2cPipelines(this.gl, std, PASS_CLIP_A2C_SMOOTH);
+    this.foliage.smoothLists++;
+    return c.smooth;
   }
 
   /**
@@ -2271,7 +2284,7 @@ export class Acgl2 {
     const prof = w.profile;
     const t0 = prof ? (typeof performance !== 'undefined' ? performance.now() : Date.now()) : 0;
     this.bindTarget(t);
-    const plWorld = this.mpaWanted ? this.multiPassAlphaPipelines(pl) : this.foliageWanted ? this.worldPipelines(pl, t) : pl;
+    const plWorld = this.mpaWanted ? this.multiPassAlphaPipelines(pl) : (this.foliageWanted || this.smoothWanted) ? this.worldPipelines(pl, t) : pl;
     this.arena.upload(this.cache);
     this.textures.flush();
     this.parts.flush();

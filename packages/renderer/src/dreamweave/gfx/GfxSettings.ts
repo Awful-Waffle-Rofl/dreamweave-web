@@ -28,7 +28,7 @@ const RETIRED_EFFECT_KEYS: readonly string[] = ['linearLight', 'pixelLight', 'bu
 
 // `grass` is in HIGH only (owner ruling 2026-12-21: on by default at High, not Medium, Low or Classic); `?acgl2grass=1` stays as the dev knob. verify-dreamweave-gfx-settings.ts pins it.
 const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'haze', 'farShading'];
-const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon', 'softGlow', 'multiPassAlpha'];
+const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail', 'horizon', 'softGlow', 'smoothAlphaTest'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror', 'playerRing', 'sunGlare', 'godRays', 'vividGrade', 'grass'];
 
 /** The effects a preset turns on before any override. */

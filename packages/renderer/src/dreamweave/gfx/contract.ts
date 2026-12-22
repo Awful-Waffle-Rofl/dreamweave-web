@@ -65,6 +65,12 @@ export interface GfxEffects {
    */
   multiPassAlpha: boolean;
   /**
+   * Smoothed alpha-test edges (Medium and up): the alpha-tested clip-map surfaces (tree needles and leaves, fences, grilles) cut out with alpha-to-coverage whose coverage is read from four sub-pixel
+   * alpha taps, so the edge stays crisp and antialiased at any resolution, where retail's single test reads soft once a texel covers several pixels (acgl2/foliageHost.ts). Works without `foliage`.
+   * With `multiPassAlpha` on as well, `multiPassAlpha` wins (a blended clip row has no cut-out to smooth). Classic keeps retail's hard test.
+   */
+  smoothAlphaTest: boolean;
+  /**
    * Horizon ring (Medium and up, owner): a low-poly, vertex-coloured terrain ring from the edge of the drawn landscape out
    * past the fog end, so the longer haze fog never shows the grid edge (horizon/index.ts).
    */
@@ -86,7 +92,7 @@ export interface GfxEffects {
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
   hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
-  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, multiPassAlpha: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
+  water: false, waterdetail: false, watermirror: false, haze: false, farShading: false, softGlow: false, multiPassAlpha: false, smoothAlphaTest: false, horizon: false, grass: false, sunGlare: false, playerRing: false, godRays: false, vividGrade: false,
 });
 
 export interface GfxState {

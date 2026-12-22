@@ -44,7 +44,7 @@ export const CASES: readonly MpaCase[] = [
  * Set the effect (everything else as the High preset has it) and read back what is in force. `foliage` false is the retail-look pair: no alpha-to-coverage edge, no coverage mips, so the two
  * arms are exactly retail's option off and on (the High pair keeps the foliage effect on, which already softens the cut-out edge).
  */
-const SET_JS = (on: boolean, foliage = true): string => `(() => { const g = window.__ac.gfx; g.setEffects({ multiPassAlpha: ${on}, foliage: ${foliage} }, { persist: false }); const s = g.get(); return { preset: s.active, multiPassAlpha: s.effects.multiPassAlpha, foliage: s.effects.foliage }; })()`;
+const SET_JS = (on: boolean, foliage = true): string => `(() => { const g = window.__ac.gfx; g.setEffects({ multiPassAlpha: ${on}, foliage: ${foliage}, smoothAlphaTest: false }, { persist: false }); const s = g.get(); return { preset: s.active, multiPassAlpha: s.effects.multiPassAlpha, foliage: s.effects.foliage }; })()`;
 /** Hide every element but the world canvas (gfx-ab's trick), so the shots are the world and not the HUD over it. */
 const HIDE_HUD_JS = `(() => {
   const c = window.__ac && window.__ac.sceneManager && window.__ac.sceneManager.renderer && window.__ac.sceneManager.renderer.domElement;

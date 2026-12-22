@@ -21,7 +21,7 @@ export function retailDetailColor(
   texel: V3, light: V3, emissive: number, fog: number, fogColor: V3, d: V4, alphaRef: number, pass: number,
 ): [number, number, number] {
   const out: [number, number, number] = [0, 0, 0];
-  const passes = (pass !== 1 && pass !== 3) || d[3] >= alphaRef; // 3 = the foliage A2C clip variant (shaders/common.ts PASS_CLIP_A2C): the same alpha-tested subset
+  const passes = (pass !== 1 && pass !== 3 && pass !== 4) || d[3] >= alphaRef; // 3 = the foliage A2C clip variant (shaders/common.ts PASS_CLIP_A2C), 4 = its smoothed twin (PASS_CLIP_A2C_SMOOTH): the same alpha-tested subset
   for (let c = 0; c < 3; c++) {
     const l = clamp01(light[c] + emissive);
     let dst = texel[c] * l;
