@@ -1,9 +1,10 @@
 /**
  * A crowded fight: every projectile in flight tests every creature every frame, and used to turn, scale and allocate each creature's collision shapes before asking how far away it
- * was (40 projectiles x 60 creatures: 2,400 shape builds a frame, tools/bench-missile-sweep.ts). ServerObjectManager now drops a creature first when it is past the furthest its shapes
- * could reach (dreamweave/perf/missileReach.ts). That may only save work: every contact must be the one the full loop finds (same object, time, normal, silent flag).
+ * was (40 projectiles x 60 creatures: 2,400 shape builds a frame, tools/bench-missile-sweep.ts). ServerObjectManager now lists what the missiles of a frame can hit once
+ * (dreamweave/perf/missileTargets.ts), each with the furthest its shapes could reach (dreamweave/perf/missileReach.ts), and a sweep runs its tests on the near ones only. That may only
+ * save work: every contact must be the one the full loop finds (same object, time, normal, silent flag).
  *
- * `missileCreatureTooFar` is the seam: an instance that answers false runs the loop as it was.
+ * `missileTargetsNow` is the seam: an instance that answers with every object, reach unlimited, runs the loop as it was.
  */
 import { describe, expect, it } from 'vitest';
 import { ItemType, PhysicsState } from '@ac/shared';
@@ -11,6 +12,7 @@ import { ObjectRecord } from '@ac/world-geom/records/objectRecord.js';
 import { makeSom } from './_harness/somFixture.js';
 import { createMissileBody, type MissileContact, type MissileSweep, type V3 } from '../packages/renderer/src/world/MissilePhysics.js';
 import { missileReachBound } from '../packages/renderer/src/dreamweave/perf/missileReach.js';
+import { MissileTargets } from '../packages/renderer/src/dreamweave/perf/missileTargets.js';
 import type { ServerObject, ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
 
 interface Shape { x: number; y: number; z: number; radius: number }
@@ -20,10 +22,20 @@ interface Inner {
   objects: Map<number, ServerObject>;
   projectiles: Map<number, ReturnType<typeof createMissileBody>>;
   missileSweepFor(guid: number): MissileSweep;
-  creatureMissileShapes(o: ServerObject, setup?: unknown): Shapes | null;
-  missileCreatureTooFar(o: ServerObject, setup: unknown, d: number, reach: number): boolean;
+  creatureMissileShapes(o: ServerObject): Shapes | null;
+  missileTargetsNow(): MissileTargets<ServerObject>;
+  updateProjectiles(dt: number): void;
 }
 const inner = (som: ServerObjectManager): Inner => som as unknown as Inner;
+
+/** Turn the listing off: every sweep looks at every object, where it is now, as the loop did before. */
+function lookAtEverything(som: ServerObjectManager): void {
+  inner(som).missileTargetsNow = () => {
+    const all = new MissileTargets<ServerObject>();
+    for (const o of inner(som).objects.values()) all.add(o, 0, 0, Infinity);
+    return all;
+  };
+}
 
 function rng(seed: number): () => number {
   let a = seed >>> 0;
@@ -70,16 +82,17 @@ function put(som: ServerObjectManager, guid: number, over: { setupId: number; x:
   return o;
 }
 
-/** The sweep with the early reject on, and with it off (every creature's shapes built, as before). */
+/** The sweep with the listing on, and with it off (every object looked at, as before). `dropped`: creatures the listing kept the sweep from looking at. */
 function both(som: ServerObjectManager, from: V3, to: V3, radius: number): { on: MissileContact | null; off: MissileContact | null; dropped: number } {
   const s = inner(som);
-  const real = s.missileCreatureTooFar.bind(som);
+  const targets = s.missileTargetsNow();
   let dropped = 0;
-  s.missileCreatureTooFar = (...a) => { const far = real(...a); if (far) dropped++; return far; };
+  const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
+  for (let i = 0; i < targets.count; i++) if ((targets.at(i).itemType & ItemType.Creature) && targets.outOfReach(i, from.x, from.y, reach)) dropped++;
   const on = s.missileSweepFor(MISSILE)(from, to, radius);
-  s.missileCreatureTooFar = () => false;
+  lookAtEverything(som);
   const off = s.missileSweepFor(MISSILE)(from, to, radius);
-  delete (s as Partial<Inner>).missileCreatureTooFar;
+  delete (s as Partial<Inner>).missileTargetsNow;
   return { on, off, dropped };
 }
 
@@ -174,6 +187,19 @@ describe('missile sweep: dropping far creatures before building their shapes cha
     expect(res.on).toStrictEqual(res.off);
   });
 
+  it('in a crowd of 300 every creature is still hit where it stands, the first listed and the last', () => {
+    const { som } = makeSom({ setup: loadSetupModel });
+    for (let i = 0; i < 300; i++) put(som, 0x80002000 + i, { setupId: 1, x: 20 + (i % 20) * 5, y: 20 + Math.floor(i / 20) * 5, z: 0 });
+    const hit: number[] = [], aimedAt: number[] = [];
+    for (let i = 0; i < 300; i++) {
+      const x = 20 + (i % 20) * 5, y = 20 + Math.floor(i / 20) * 5;
+      const res = both(som, at(x, y - 1.5, 1), at(x, y, 1), 0.2);
+      expect(res.on).toStrictEqual(res.off);
+      hit.push(res.on!.objectGuid!); aimedAt.push(0x80002000 + i);
+    }
+    expect(hit).toEqual(aimedAt);
+  });
+
   it('a shape far off the creature\'s centre is hit where the creature itself is out of reach', () => {
     const { som } = makeSom({ setup: loadSetupModel });
     // The sphere stands 6.75 m north of the creature at this scale, 0.6 m in radius.
@@ -231,7 +257,7 @@ describe('missile sweep: the work saved', () => {
     const s = inner(som);
     const built: number[] = [];
     const real = s.creatureMissileShapes.bind(som);
-    s.creatureMissileShapes = (o, setup) => { built.push(o.guid); return real(o, setup); };
+    s.creatureMissileShapes = (o) => { built.push(o.guid); return real(o); };
     for (let i = 0; i < 60; i++) {
       const a = (i / 60) * Math.PI * 2, d = 12 + i;
       put(som, 0x80002000 + i, { setupId: 1 + (i % SETUPS.size), x: Math.cos(a) * d, y: Math.sin(a) * d, z: 0, quat: heading(rng(i)) });
@@ -241,5 +267,123 @@ describe('missile sweep: the work saved', () => {
     put(som, 0x80003000, { setupId: 1, x: 0, y: 1, z: 0 });
     expect(s.missileSweepFor(MISSILE)(at(0, 0, 1), at(0, 0.5, 1), 0.2)!.objectGuid).toBe(0x80003000);
     expect(built).toEqual([0x80003000]);
+  });
+});
+
+/* A whole frame: the missiles share one list */
+
+/** ACE's Flame Bolt, less Inelastic: a hit bounces it, so it goes on sweeping. */
+const BOLT_STATE = 0x28b48 & ~PhysicsState.Inelastic;
+
+function fly(som: ServerObjectManager, guid: number, pos: V3, vel: V3, over: { state?: number; itemType?: number } = {}): void {
+  put(som, guid, { setupId: 1, x: pos.x, y: pos.y, z: pos.z, state: over.state ?? BOLT_STATE, itemType: over.itemType ?? 0 });
+  inner(som).projectiles.set(guid, createMissileBody({ pos, vel, orient: { w: 1, x: 0, y: 0, z: 0 }, state: BOLT_STATE, radius: 0.2 }));
+}
+
+describe('updateProjectiles: one list of targets for all the missiles of a frame changes nothing', () => {
+  it('200 random fights, 40 frames each: every missile ends every frame exactly where the full loop puts it, and the same scripts play in the same order', () => {
+    const seen = { scripts: 0 };
+    let firstDifference = '';
+    for (let scene = 0; scene < 200 && !firstDifference; scene++) {
+      const build = (listed: boolean) => {
+        const r = rng(50000 + scene);
+        const { som } = makeSom({ setup: loadSetupModel });
+        som.setPlayerGuid(ME);
+        som.missileLocalPlayer = () => ({ x: 3, y: -3, z: 0, radius: 0.68, height: 1.83 });
+        som.missileObjectSweep = (o, from, to) => (Math.hypot(o.worldX - to.x, o.worldZ - to.y) < 1 ? { t: 0.5, normal: at(0, -1, 0) } : null);
+        const spot = (z: number) => at((r() - 0.5) * 24, (r() - 0.5) * 24, z);
+        const crowd: number[] = [];
+        const addCreature = (guid: number): void => {
+          const p = spot((r() - 0.5) * 2), m = r();
+          const state = m < 0.1 ? PhysicsState.Ethereal : m < 0.2 ? PhysicsState.IgnoreCollisions : m < 0.3 ? PhysicsState.Static : m < 0.4 ? PhysicsState.HasPhysicsBSP : 0;
+          put(som, guid, { setupId: r() < 0.08 ? NOT_LOADED : 1 + Math.floor(r() * SETUPS.size), ...p, quat: r() < 0.7 ? heading(r) : anyQuat(r, 0.5 + r()), scale: 0.5 + r() * 1.5, state, itemType: r() < 0.8 ? ItemType.Creature : ItemType.Container });
+          crowd.push(guid);
+        };
+        for (let i = 0; i < 20; i++) addCreature(0x80002000 + i);
+        for (let i = 0; i < 12; i++) {
+          const a = r() * Math.PI * 2, speed = 8 + r() * 40;
+          // Some missiles are solid to the others: the server took their Missile bit away while they still fly.
+          const solid = r() < 0.3 ? { state: 0, itemType: r() < 0.5 ? ItemType.Creature : 0 } : {};
+          fly(som, 0x80004000 + i, spot(0.9 + r() * 0.4), at(Math.cos(a) * speed, Math.sin(a) * speed, 0), solid);
+        }
+        const scripts: string[] = [];
+        // What a hit's script does here: change some other object at once, which the missiles stepped after it must meet.
+        som.onMissileDefaultScript = (o) => {
+          scripts.push(`${o.guid}`);
+          const other = inner(som).objects.get(crowd[Math.floor(r() * crowd.length)]);
+          const what = Math.floor(r() * 4);
+          if (!other) return;
+          if (what === 0) { const p = spot(0); other.worldX = p.x; other.worldZ = p.y; }
+          else if (what === 1) other.physicsState ^= PhysicsState.Ethereal;
+          else if (what === 2) other.record!.objScale *= 1.5;
+          else addCreature(0x80003000 + scripts.length);
+        };
+        if (!listed) lookAtEverything(som);
+        return {
+          som, scripts,
+          frame: (): void => {
+            // Between frames the crowd moves, and now and then one goes.
+            for (const g of crowd) { const o = inner(som).objects.get(g); if (o) { o.worldX += (r() - 0.5) * 0.2; o.worldZ += (r() - 0.5) * 0.2; } }
+            if (r() < 0.1) inner(som).objects.delete(crowd[Math.floor(r() * crowd.length)]);
+            // Mostly 60 fps; now and then a long frame, stepped in several quanta.
+            inner(som).updateProjectiles(r() < 0.1 ? 0.3 + r() * 0.3 : 1 / 60);
+          },
+          state: (): string => JSON.stringify([...inner(som).projectiles].map(([g, b]) => [g, b.pos, b.vel, b.orient, b.state, b.carry])) + scripts.join(),
+        };
+      };
+      const on = build(true), off = build(false);
+      for (let f = 0; f < 40; f++) {
+        on.frame(); off.frame();
+        if (on.state() !== off.state()) { firstDifference = `scene ${scene} frame ${f}`; break; }
+      }
+      seen.scripts += off.scripts.length;
+    }
+    expect(firstDifference).toBe('');
+    expect(seen.scripts).toBeGreaterThan(500);
+  });
+
+  it('a missile that is solid to the others is hit where it has got to this frame, not where the frame began', () => {
+    const run = (listed: boolean) => {
+      const { som } = makeSom({ setup: loadSetupModel });
+      // Flown first: a creature-shaped missile, 6 m west of the lane, across it in this one frame. The bolt after it meets it there.
+      fly(som, 0x80004001, at(-6, 1, 0), at(40, 0, 0), { state: 0, itemType: ItemType.Creature });
+      fly(som, 0x80004002, at(0, 0, 1), at(0, 10, 0));
+      if (!listed) lookAtEverything(som);
+      inner(som).updateProjectiles(0.15);
+      return som.getMissileBody(0x80004002)!;
+    };
+    const b = run(true);
+    expect(b.pos.y).toBeLessThan(0.5); // 1.5 m on had it met nothing
+    expect(b).toStrictEqual(run(false));
+  });
+
+  it('what a hit\'s script changes is seen by the missiles flown after it in the same frame', () => {
+    const { som } = makeSom({ setup: loadSetupModel });
+    const target = put(som, 0x80002001, { setupId: 1, x: 0, y: 1, z: 0 });
+    const far = put(som, 0x80002002, { setupId: 1, x: 50, y: 50, z: 0 });
+    fly(som, 0x80004001, at(0, 0, 1), at(0, 10, 0));
+    fly(som, 0x80004002, at(20, 0, 1), at(0, 10, 0));
+    const played: number[] = [];
+    som.onMissileDefaultScript = (o) => {
+      played.push(o.guid);
+      if (o.guid !== 0x80004001) return;
+      far.worldX = 20; far.worldZ = 1; // into the second missile's way
+      target.physicsState |= PhysicsState.Ethereal;
+    };
+    inner(som).updateProjectiles(0.1);
+    expect(played).toEqual([0x80004001, 0x80004002]);
+  });
+
+  it('60 far creatures are read once a frame, not once a missile, and nothing is kept after it', () => {
+    let loads = 0;
+    const { som } = makeSom({ setup: (id: number) => { loads++; return loadSetupModel(id); } });
+    for (let i = 0; i < 60; i++) put(som, 0x80002000 + i, { setupId: 1, x: 100 + i, y: 0, z: 0 });
+    for (let i = 0; i < 40; i++) fly(som, 0x80004000 + i, at(0, i, 1), at(0, 10, 0));
+    inner(som).updateProjectiles(1 / 60);
+    expect(loads).toBe(60);
+    expect((som as unknown as { missileTargets: MissileTargets<ServerObject> }).missileTargets.count).toBe(0);
+    // Between frames a sweep looks at the world as it is now.
+    put(som, 0x80003000, { setupId: 1, x: 0, y: 3, z: 0 });
+    expect(inner(som).missileSweepFor(0x80004000)(at(0, 0, 1), at(0, 4, 1), 0.2)!.objectGuid).toBe(0x80003000);
   });
 });

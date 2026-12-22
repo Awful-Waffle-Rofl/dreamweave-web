@@ -9,17 +9,24 @@
  * proportions (of 603 Setups with 10 or more parts: 82% two spheres, 11% one sphere, 6% CylSpheres). Projectiles (0.2 m sphere, 15 - 30 m/s) cross the disc; one that stopped on a
  * creature or flew 1.5 s is launched again between frames, outside the timer, so all of them sweep every frame.
  *
- * Two arms on identical scenes, one frame of each in turn (which goes first alternates): `before` builds every creature's shapes (missileCreatureTooFar answers false, the loop as it
- * was), `after` drops the far creatures first. The arms must end with every projectile in exactly the same place, or the bench fails.
+ * The arms fly identical scenes, one frame of each in turn (which goes first rotates), and must end with every projectile in exactly the same place, or the bench fails:
+ *   every    every projectile looks at every object and builds every creature's shapes (missileTargetsNow hands it all of them), the loop as it first was
+ *   baseline only with --baseline: the ServerObjectManager of another revision, whatever it does
+ *   now      this tree
+ * To race another revision, put its file next to ours and name it (do not commit it):
+ *   git show <rev>:packages/renderer/src/world/ServerObjectManager.ts > packages/renderer/src/world/ServerObjectManager.baseline.ts
  *
- *   npx tsx tools/bench-missile-sweep.ts [--frames 3000] [--warmup 600] [--spread 40] [--seed 1]
+ *   npx tsx tools/bench-missile-sweep.ts [--frames 3000] [--warmup 600] [--spread 40] [--seed 1] [--baseline packages/renderer/src/world/ServerObjectManager.baseline.ts]
  *
  * Prints, per case and arm, median and p95 ms per frame, and creature shape builds per frame (counted in a separate untimed pass).
  */
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { BinaryReader, parseCreateObjectFromReader, type CreateObjectData } from '@ac/network';
 import { ItemType, PhysicsState } from '@ac/shared';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.ts';
 import type { MissileBody } from '../packages/renderer/src/world/MissilePhysics.ts';
+import { MissileTargets } from '../packages/renderer/src/dreamweave/perf/missileTargets.ts';
 
 const argv = process.argv.slice(2);
 const arg = (k: string, d: number): number => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[i + 1] ? Number(argv[i + 1]) : d; };
@@ -81,13 +88,23 @@ const BOLT_STATE = 0x28b48;
 interface Shot { body: MissileBody; age: number }
 interface Scene { som: ServerObjectManager; shots: Shot[]; launch: (s: Shot) => void; step: () => void }
 
-const ARMS = ['before', 'after'] as const;
-type Arm = (typeof ARMS)[number];
+const baselineAt = argv.indexOf('--baseline');
+const Baseline = baselineAt >= 0 ? (await import(pathToFileURL(resolve(argv[baselineAt + 1])).href) as { ServerObjectManager: typeof ServerObjectManager }).ServerObjectManager : null;
+type Arm = 'every' | 'baseline' | 'now';
+const ARMS: Arm[] = Baseline ? ['every', 'baseline', 'now'] : ['every', 'now'];
 
 function buildScene(c: Case, arm: Arm): Scene {
   const rand = rng(SEED);
-  const som = new ServerObjectManager({ loadSetupModel: (id: number) => SETUPS.get(id) ?? null } as never, {} as never);
-  if (arm === 'before') (som as unknown as { missileCreatureTooFar(): boolean }).missileCreatureTooFar = () => false;
+  const Manager = arm === 'baseline' ? Baseline! : ServerObjectManager;
+  const som = new Manager({ loadSetupModel: (id: number) => SETUPS.get(id) ?? null } as never, {} as never);
+  if (arm === 'every') {
+    const all = new MissileTargets<unknown>();
+    (som as unknown as { missileTargetsNow(): MissileTargets<unknown> }).missileTargetsNow = () => {
+      all.clear();
+      for (const o of (som as unknown as { objects: Map<number, unknown> }).objects.values()) all.add(o, 0, 0, Infinity);
+      return all;
+    };
+  }
   som.missileEnvironmentSweep = () => null;
   som.missileObjectSweep = () => null;
   const place = () => {
@@ -155,10 +172,11 @@ function countBuilds(c: Case, arm: Arm, frames: number): { builds: number; hits:
 
 console.log(`node ${process.version}; ${FRAMES} frames per case after ${WARMUP} warm-up, dt=1/60, disc radius ${SPREAD} m, seed ${SEED}; walls and object sweeps stubbed`);
 for (const c of CASES) {
-  const scenes = { before: buildScene(c, 'before'), after: buildScene(c, 'after') };
-  const ms: Record<Arm, number[]> = { before: [], after: [] };
+  const scenes = Object.fromEntries(ARMS.map((arm) => [arm, buildScene(c, arm)])) as Record<Arm, Scene>;
+  const ms: Record<Arm, number[]> = { every: [], baseline: [], now: [] };
   for (let f = 0; f < WARMUP + FRAMES; f++) {
-    for (const arm of f % 2 === 0 ? ARMS : ([...ARMS].reverse() as Arm[])) {
+    for (let k = 0; k < ARMS.length; k++) {
+      const arm = ARMS[(f + k) % ARMS.length];
       const scene = scenes[arm];
       relaunch(scene);
       const t0 = process.hrtime.bigint();
@@ -168,10 +186,10 @@ for (const c of CASES) {
     }
   }
   const where = (arm: Arm): string => JSON.stringify(scenes[arm].shots.map((s) => [s.body.pos, s.body.vel, s.body.state]));
-  if (where('before') !== where('after')) throw new Error(`${c.name}: the two arms ended with projectiles in different places`);
+  for (const arm of ARMS) if (where(arm) !== where('every')) throw new Error(`${c.name}: the ${arm} arm ended with projectiles in different places`);
   console.log(c.name);
   for (const arm of ARMS) {
     const n = countBuilds(c, arm, 600);
-    console.log(`  ${arm.padEnd(6)} median ${quantile(ms[arm], 0.5).toFixed(3)} ms, p95 ${quantile(ms[arm], 0.95).toFixed(3)} ms per frame; ${n.builds.toFixed(1)} shape builds, ${n.hits.toFixed(2)} hits per frame`);
+    console.log(`  ${arm.padEnd(8)} median ${quantile(ms[arm], 0.5).toFixed(3)} ms, p95 ${quantile(ms[arm], 0.95).toFixed(3)} ms per frame; ${n.builds.toFixed(1)} shape builds, ${n.hits.toFixed(2)} hits per frame`);
   }
 }
