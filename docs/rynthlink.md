@@ -16,8 +16,8 @@ One setting covers every character you play in this browser.
 1. Start Rynth and its browser bridge. The bridge must be started with our page's origin,
    `https://play.acdreamweave.com`, as its allowed origin.
 2. In the game, open Settings and tick **Connect Rynth**.
-3. Your browser asks whether this site may access apps and services on this device: choose **Allow**. Chrome asks
-   right then. It asks only once.
+3. Your browser asks whether this site may access apps and services on this device: choose **Allow**. With Rynth
+   running, Chrome asks right then and remembers your answer. With Rynth not running it does not ask.
 4. Log out to character select. Rynth connects there, so that it sees your login.
 
 ## Using it
@@ -27,6 +27,7 @@ One setting covers every character you play in this browser.
 - Lines that Rynth prints in chat start with `[Rynth`.
 - Auto Fight and Patrol are off while Rynth is connected.
 - Inside Threads Rynth cannot act, because automation is not allowed there. It still receives what the server sends.
+  After you leave a Thread it stays off until you type a Rynth command (such as `/ra help`) or log out.
 - While connected, Rynth receives what the server sends your character, chat you receive included.
 
 ## What the line under the box says
