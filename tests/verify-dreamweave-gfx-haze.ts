@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { SkyboxRenderer, type EnvironOverride } from '../packages/renderer/src/effects/SkyboxRenderer.js';
+import { RETAIL_ZNEAR } from '../packages/renderer/src/scene/SceneManager.js';
 import { BASE_NEAR_M, FogEase, HAZE_FOG_TARGET_M, HAZE_REFERENCE_FAR_M, MARGIN_M, RING_REACH_PAD_M, SKY_DEPTH_EPS, effectiveFogEnd, farPlaneFor, farState, ringReachM, scaledFogNear, scaledTarget, skyClearPlane } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
 import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { makeFog, fogHex } from './_harness/skyFogRecord.js';
@@ -96,6 +97,9 @@ describe('fog reach math', () => {
     const understated = outer + 5 * MARGIN_M;
     expect(understated).toBeLessThan(7411.3);
     expect(variants.round(7411.3, near, farPlaneFor(6000, 4000, { reachM: understated, near }))).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+  });
+  it('BASE_NEAR_M is the un-zoomed retail near plane (the two cannot drift apart)', () => {
+    expect(BASE_NEAR_M).toBe(RETAIL_ZNEAR);
   });
   it('the ring-aware plane never moves a plane that already clears: a far camera and a no-ring frame keep their old values', () => {
     expect(farPlaneFor(6000, 20000, { reachM: 6768, near: 0.1 })).toBe(20000);
