@@ -558,7 +558,7 @@ export interface AgentHost {
    * outside doorway), ending at `to`; null when there is no route
    * (cellPath.ts findRouteViaOutside over the cell DAT's EnvCell portals).
    */
-  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number; plane?: { x: number; y: number; nx: number; ny: number; half: number } }> | null;
+  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }>; useReach?: UseReach | null; bodyOnly?: boolean }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number; plane?: { x: number; y: number; nx: number; ny: number; half: number } }> | null;
   /**
    * Whether the landblock of `cell` has its whole cell graph (every EnvCell loaded): then a `route` of null means no walk joins the two rooms, and on a part-loaded graph it
    * means nothing. Unset: the host can't say, so routeLengths reports no verdict (null) for a null route.
@@ -1077,7 +1077,7 @@ const PLACE_KINDS = new Set<AgentObjectKind>(['npc', 'vendor', 'portal', 'lifest
  * after one read "last seen 0s ago" (2026-10-10). Records saved before that carry only `t` (page ms): their
  * age is unknown.
  */
-interface PlaceRecord { name: string; kind: AgentObjectKind; cell: number; x: number; y: number; z: number; t?: number; at?: number }
+interface PlaceRecord { name: string; kind: AgentObjectKind; cell: number; x: number; y: number; z: number; t?: number; at?: number; useRadius?: number; radius?: number; height?: number }
 /** A remembered place as read back from browser storage: only one with every field the per-look readers use. */
 export function isPlaceRecord(v: unknown): v is PlaceRecord {
   if (!v || typeof v !== 'object') return false;
@@ -7471,9 +7471,14 @@ export class AgentApi {
     return !!this.known && !this.known.has(o.guid);
   }
 
+  /** What a use is judged by (useReachOf), kept with a remembered place so a target out of view still has its range. */
+  private static useBody(o: { useRadius?: number; radius?: number; height?: number }): { useRadius?: number; radius?: number; height?: number } {
+    return o.useRadius === undefined ? {} : { useRadius: o.useRadius, ...(o.radius !== undefined ? { radius: o.radius } : {}), ...(o.height !== undefined ? { height: o.height } : {}) };
+  }
+
   private remembered(guid: number): AgentHostObject | null {
     const p = this.places.get(guid);
-    return p ? { guid, name: p.name, itemType: 0, objectDescFlags: 0, cell: p.cell, x: p.x, y: p.y, z: p.z } : null;
+    return p ? { guid, name: p.name, itemType: 0, objectDescFlags: 0, cell: p.cell, x: p.x, y: p.y, z: p.z, ...AgentApi.useBody(p) } : null;
   }
 
   /** Buffs you know (the highest level of each) that aren't on you now: self-only spells first. */
@@ -11948,6 +11953,33 @@ export class AgentApi {
     // own 4,000 points instead (a deferred doorway given back once the routes round it fail).
     const deferredShut: Array<{ x: number; y: number; z: number }> = [];
     const fullLadder = new Set<string>();
+    // Every plan of this walk round its shut doorways goes through here. While a doorway is only set aside (deferredShut) the
+    // route is body-sized doorways or nothing: no window spot, no climb through a low opening. And the loop guard: a route
+    // that starts with a doorway or spot already shut in this walk is no other route (a window spot ignores what is shut:
+    // one set aside came back every re-plan, ten times a second, and the walk stood for a minute).
+    const walkRoute = (gl: { x: number; y: number }, quiet = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = []): RouteStep[] => {
+      const shut = shutNow();
+      const r = this.planRoute(gl, goalLocal(), shut, dropsFailed, quiet, noDropFirst, alsoNoLeap, leverNote, deferredShut.length > 0);
+      const again = r.length ? shut.find((c) => Math.hypot(c.x - r[0].x, c.y - r[0].y) < 0.5 && Math.abs(c.z - (r[0].z ?? c.z)) < 1.5) : undefined;
+      if (!again) return r;
+      this.trace(`walk: the re-plan starts with the doorway at (${again.x.toFixed(1)}, ${again.y.toFixed(1)}), already left out; no other route`);
+      return [];
+    };
+    // The doorways set aside on a capped search alone are given back, each to search its full box. How many.
+    const giveBack = (): number => {
+      const back = deferredShut.splice(0);
+      for (const d of back) { const i = doorsShut.indexOf(d); if (i >= 0) doorsShut.splice(i, 1); fullLadder.add(aimKey(d)); }
+      return back.length;
+    };
+    // walkRoute, and with no body-sized way left, the set-aside doorways given back before anything else is taken.
+    const replanRoute = (gl: { x: number; y: number }): RouteStep[] => {
+      const r = walkRoute(gl);
+      if (r.length || !deferredShut.length) return r;
+      const n = giveBack();
+      const retry = walkRoute(gl);
+      this.trace(`walk: no other doorway route; ${n} doorway(s) left out on a capped search alone searched again in full${retry.length ? `, ${retry.length} doorway(s)` : ', but no route'}`);
+      return retry;
+    };
     // Take-off searches for the route's leap laid again from a step aside (LEAP_REGRID), this walk.
     let leapRegrids = 0;
     // The leap leg whose take-off search ran its course and found none (the regrid ladder below is under way): remembered at a
@@ -12394,7 +12426,8 @@ export class AgentApi {
     const noteLeverBlock = (g: number, at?: { x: number; y: number; z: number }): void => {
       const g2 = goal();
       const saved = this.lastLockedOnly;
-      const rr = g2 ? this.planRoute(g2, goalLocal(), at ? [...shutNow(), at] : shutNow(), dropsFailed, true, noDropFirst, [], leverNote) : [];
+      const shut = shutNow().filter((c) => !deferredShut.includes(c as typeof deferredShut[number]));
+      const rr = g2 ? this.planRoute(g2, goalLocal(), at ? [...shut, at] : shut, dropsFailed, true, noDropFirst, [], leverNote) : [];
       this.lastLockedOnly = saved;
       if (!rr.length) leverBlocking.add(g);
     };
@@ -12687,7 +12720,7 @@ export class AgentApi {
           // sight of the doors beyond (a sealed dungeon keeps only the cells in view loaded), and may lead onto a door nothing opens.
           const opener = this.dataOpenerDoors;
           const stopHere = !!opener && opener.has(shut.o.guid >>> 0);
-          route = g2 && !stopHere ? this.planRoute(g2, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote) : [];
+          route = g2 && !stopHere ? replanRoute(g2) : [];
           lockedOnly = route.length ? null : this.lastLockedOnly;
           if (!route.length) leverBlocking.add(shut.o.guid);
           leverEnd = route.length || !opener ? null : stopHere ? [shut.o.guid >>> 0] : (leverNote.wall ?? [shut.o.guid >>> 0]);
@@ -12754,7 +12787,7 @@ export class AgentApi {
     const plan = (): void => {
       const gl = goal();
       shadowGoal = gl;
-      route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote) : [];
+      route = gl && !directWide ? replanRoute(gl) : [];
       if (tracks) {
         const lo = goalLocal();
         leaderPlanned = gl && lo?.cell ? { x: gl.x, y: gl.y, z: gl.z ?? lo.z, cell: this.feetCell(lo.cell, lo) >>> 0 } : null;
@@ -13692,7 +13725,10 @@ export class AgentApi {
         if (why) { release(); return { ok: true, message: `stopped ${d.toFixed(1)} m from it: ${why}${featText()}` }; }
       }
       // At the counter a goal stands behind (a shopkeeper in his booth): as near as a body gets; use works across it.
-      if (!follow && !jumping && route.length === 1 && route[0].across && Math.hypot(route[0].x - me.g.x, route[0].y - me.g.y) < 0.9) {
+      // And only within the goal's use range from where you stand: near the spot alone is not arrived.
+      const atSpot = !follow && !jumping && route.length === 1 && route[0].across && Math.hypot(route[0].x - me.g.x, route[0].y - me.g.y) < 0.9;
+      const spotUse = atSpot ? this.useReachOf(goalLocal()) : null;
+      if (spotUse && withinUseReach({ x: me.g.x, y: me.g.y, z: me.s.z }, spotUse)) {
         release();
         this.host.reportPosition?.();
         return { ok: true, message: `arrived at the counter: it is across it, ${d.toFixed(1)} m away (a counter or window between you; ac_use works across it, as with a shopkeeper in his booth)${featText()}` };
@@ -14124,7 +14160,7 @@ export class AgentApi {
           }
         }
         doorUsed = null;
-        route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+        route = replanRoute(gl);
         lockedOnly = route.length ? null : this.lastLockedOnly;
         if (!route.length) directWide = true;
         prev = null;
@@ -14234,7 +14270,7 @@ export class AgentApi {
           // Asked once per leap leg (the regrid ladder's later nones are the same answer).
           if (leapNone !== leap0) {
             const savedNoRoute = this.lastNoRoute, savedLocked = this.lastLockedOnly;
-            const round = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, true, noDropFirst, [leap0], leverNote);
+            const round = walkRoute(gl, true, [leap0]);
             this.lastNoRoute = savedNoRoute; this.lastLockedOnly = savedLocked;
             const along = (pts: ReadonlyArray<{ x: number; y: number }>): number => {
               let len = 0, p0: { x: number; y: number } = here;
@@ -14461,7 +14497,7 @@ export class AgentApi {
             if (deferNow) deferredShut.push(shutR0);
             if (rungDefers) rungDeferred.add(r0Key);
             noWayCapped = false; noWayRungCut = false; noWayCut = null;
-            const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+            const again = walkRoute(gl);
             // A way round many times the way it replaces (a ramp's or ledge's doorway the box search missed, not a
             // doorway blocked by shelves): one wide search straight for the goal, jumps included, first; the long way
             // round is kept for when that finds nothing. In the Tusker Habitat (0x5B47) the same five ramp-top
@@ -14481,10 +14517,9 @@ export class AgentApi {
             // No route round this one, but doorways were left out on a capped search alone: they are given back, and each searches its full box (the points a
             // search that finds its way across a building's front may need) before the walk gives up on it.
             if (deferredShut.length) {
-              const back = deferredShut.splice(0);
-              for (const d of back) { const i = doorsShut.indexOf(d); if (i >= 0) doorsShut.splice(i, 1); fullLadder.add(aimKey(d)); }
-              const retry = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
-              this.trace(`walk: no other doorway route; ${back.length} doorway(s) left out on a capped search alone searched again in full${retry.length ? `, ${retry.length} doorway(s)` : ', but no route'}`);
+              const n = giveBack();
+              const retry = walkRoute(gl);
+              this.trace(`walk: no other doorway route; ${n} doorway(s) left out on a capped search alone searched again in full${retry.length ? `, ${retry.length} doorway(s)` : ', but no route'}`);
               if (retry.length) { route = retry; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
             }
             // What stands in it is a creature's body (an NPC, a barrier the server made a creature): the wider searches and
@@ -14506,7 +14541,7 @@ export class AgentApi {
           if (aim && aim.drop !== undefined && !doorDetour && !directWide && tier >= 2 && route[0] && !tierCapped) {
             const r0 = route[0];
             dropsFailed.push({ x: r0.x, y: r0.y, z: r0.z ?? (r0.landing ?? here.z) + (r0.drop ?? 0) });
-            route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+            route = replanRoute(gl);
             this.trace(`walk: no drop or jump gets down through the opening at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
             if (route.length) { prev = null; planLegs(); best = Infinity; bestAt = now; return null; }
           }
@@ -14734,7 +14769,7 @@ export class AgentApi {
       // walk-memo's straight-walk rule is left out, and a drop, leap or across step is left to the legs). A later doorway the body stands past with
       // the body nearer to it than to any point before it, on its own floor, takes those before it along (a run that skipped them whole), unless
       // one of them is a drop, leap or across step: those are walked, never skipped.
-      while (route.length && (route[0].drop !== undefined ? !legs.length && passedRoute(route[0], here) : legs.length ? route[0].leap === undefined && !route[0].across && passedDoorway(route[0], route[1] ?? gl, false) : passedDoorway(route[0], route[1] ?? gl))) { route.shift(); best = Infinity; advanced = true; }
+      while (route.length && (route[0].drop !== undefined ? !legs.length && passedRoute(route[0], here) : legs.length ? route[0].leap === undefined && !route[0].across && passedDoorway(route[0], route[1] ?? gl, false) : !(route[0].across && !follow && !jumping && route.length === 1) && passedDoorway(route[0], route[1] ?? gl))) { route.shift(); best = Infinity; advanced = true; }
       for (let k = Math.min(route.length, 4) - 1; k >= 1; k--) {
         const rk = route[k];
         if (!rk.plane || (rk.z !== undefined && Math.abs(me.s.z - rk.z) > AgentApi.DOOR_STOREY_M) || !doorwayBeyond(rk.plane, me.g, route[k + 1] ?? gl ?? null)) continue;
@@ -14888,15 +14923,15 @@ export class AgentApi {
       if (stalls >= 2 && r0s && r0s.drop === undefined && r0s.leap === undefined && !doorDetour && Math.hypot(r0s.x - me.g.x, r0s.y - me.g.y) < AgentApi.STANDER_STALL_NEAR_M) {
         const stander = doorwayStander(r0s);
         if (stander) {
-          doorsShut.push({ x: r0s.x, y: r0s.y, z: r0s.z ?? me.s.z });
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+          const stoodIn = { x: r0s.x, y: r0s.y, z: r0s.z ?? me.s.z };
+          doorsShut.push(stoodIn);
+          const again = replanRoute(gl);
           this.trace(`walk: ${stander.name} #${(stander.guid >>> 0).toString(16)} stands in the doorway at (${r0s.x.toFixed(1)}, ${r0s.y.toFixed(1)}) and the body stalls there; ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route; ending'}`);
           if (again.length) {
             route = again; prev = null; noWay = false; search = null; legs = []; directWide = false;
             planLegs(); best = Infinity; bestAt = now;
             return null;
           }
-          doorsShut.pop();
           release();
           return standerResult(d, stander);
         }
@@ -14921,7 +14956,8 @@ export class AgentApi {
         // At a doorway left out as blocked: it isn't (you stand in it), so the doorway route through it again.
         const back = !follow && !doorDetour ? reopenReached({ x: me.g.x, y: me.g.y, z: me.s.z }) : null;
         if (back) {
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+          { const k = deferredShut.indexOf(back as typeof deferredShut[number]); if (k >= 0) deferredShut.splice(k, 1); }
+          const again = replanRoute(gl);
           this.trace(`walk: at the doorway (${back.x.toFixed(1)}, ${back.y.toFixed(1)}) left out as blocked (something stood in it); you stand in it now, so ${again.length ? `routing through it again, ${again.length} doorway(s)` : 'it goes back in (no doorway route through it either)'}`);
           if (again.length) {
             route = again; prev = null; noWay = false; directWide = false; farRoute = []; geoLive = false;
@@ -15010,7 +15046,7 @@ export class AgentApi {
         // re-plan can have named your own hall as its room while it stood at a ledge) before calling it walled off.
         if (!route.length && !storeyReplanned && gl.z !== undefined && Math.abs(me.s.z - gl.z) >= AgentApi.FLOOR_APART_M && !follow) {
           storeyReplanned = true;
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
+          const again = replanRoute(gl);
           if (again.length) {
             this.trace(`walk: the goal is ${Math.abs(me.s.z - gl.z).toFixed(0)} m ${gl.z > me.s.z ? 'up' : 'down'}, on another floor; taking the doorway way to its floor, ${again.length} doorway(s)`);
             route = again; directWide = false; noWay = false; search = null; legs = []; prev = null;
@@ -15715,7 +15751,7 @@ export class AgentApi {
     };
   }
 
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = [], leverNote?: LeverNote): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst: boolean | 'never' = false, alsoNoLeap: ReadonlyArray<{ x: number; y: number; z?: number }> = [], leverNote?: LeverNote, bodyOnly = false): RouteStep[] {
     const s = (this.liveMe()?.s ?? null);
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -15779,7 +15815,11 @@ export class AgentApi {
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     // `alsoNoLeap` (global metres): leaps left out of this one route without being remembered (walkTo asking whether a way round a leap exists).
     const noLeap = jumpAcross > 0 ? [...this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })), ...alsoNoLeap.map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z ?? s.z }))] : [];
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    // The goal object's use range: what limits a window / counter spot (cellPath.findRouteViaOutside).
+    const use = this.useReachOf(o);
+    // Null, not left out, when unknown: the walk limits the spot either way (cellPath RouteOptions.useReach).
+    const useReach = use ? { ...use, at: local(use.at) } : null;
+    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, from, toCell, to, { maxDrop: drop, useReach, ...(bodyOnly ? { bodyOnly } : {}), ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const planWith = (cl: Array<{ x: number; y: number; z: number }>) => (noDropFirst && maxDrop > 0 ? routeWith(cl, 0) : null) ?? routeWith(cl);
@@ -18498,7 +18538,7 @@ export class AgentApi {
               if (g !== o.guid && p.name === o.name && (p.cell & 0xffff0000) >>> 0 === lb && Math.hypot(p.x - o.x, p.y - o.y) < 3) this.places.delete(g);
             }
           }
-          this.places.set(o.guid, { name: o.name, kind, cell: o.cell, x: o.x, y: o.y, z: o.z, at: this.wallNow() });
+          this.places.set(o.guid, { name: o.name, kind, cell: o.cell, x: o.x, y: o.y, z: o.z, at: this.wallNow(), ...AgentApi.useBody(o) });
         }
       }
       if (this.places.has(o.guid)) this.placesInView.set(o.guid, !!o.lost);
