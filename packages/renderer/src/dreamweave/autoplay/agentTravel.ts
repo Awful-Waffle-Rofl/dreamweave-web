@@ -22,7 +22,7 @@ import { createAgentTravelHost } from './travelHost.js';
 export interface AgentTravelNav {
   store: { readonly state: NavState; subscribe(fn: () => void): () => void };
   feed: {
-    startNav(indicator: number, from?: string, autoPlay?: boolean): boolean;
+    startNav(indicator: number, from?: string, autoPlay?: boolean, testTarget?: boolean): boolean;
     stopNav(from?: string): unknown;
     takeOver(): void;
     walkArrived(): void;
@@ -66,6 +66,8 @@ export interface AgentTravelOptions {
    * instead of walking on to the server's spot (travelController.ts TripOptions.arriveIn). Non-numbers are dropped.
    */
   arriveIn?: number[];
+  /** The caller set the indicator's target itself (the playtest runner's `/test navto`): the trip is judged by the route and the walk, not by any pin. */
+  testTarget?: boolean;
   /** The trip's own exact target (travelController.ts TripOptions.goal): the route's last walk goes there instead of to the server's spot. Dropped unless a cell and three finite numbers. */
   goal?: { cell: number; x: number; y: number; z: number };
 }
@@ -201,7 +203,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       store: nav.store,
       host: (d.makeHost ?? ((api, hooks) => createAgentTravelHost(api, { runPastAttackers: true, ...hooks })))(d.api, { portalLanding: portalLanding(nav), tripEpoch: () => epoch, trace: (ev) => { tripPut?.(ev); } }),
       now, after,
-      startRoute: (i) => nav.feed.startNav(i, 'travel', true),
+      startRoute: (i, testTarget) => nav.feed.startNav(i, 'travel', true, testTarget),
       clearRoute: () => { nav.feed.stopNav('travel'); },
       takeOver: () => { nav.feed.takeOver(); },
       walkArrived: () => { nav.feed.walkArrived(); },
@@ -241,7 +243,7 @@ export function makeAgentTravel(d: AgentTravelDeps): AgentTravelFn {
       const arriveIn = Array.isArray(opts.arriveIn) ? opts.arriveIn.filter((n) => typeof n === 'number' && Number.isFinite(n)) : [];
       const g = opts.goal;
       const goal = g !== undefined && g !== null && [g.cell, g.x, g.y, g.z].every((n) => typeof n === 'number' && Number.isFinite(n)) && g.cell > 0 ? { cell: g.cell, x: g.x, y: g.y, z: g.z } : null;
-      const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}) });
+      const out = await controller.start(indicator, { budgetMs: budget, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}), ...(opts.testTarget === true ? { testTarget: true } : {}) });
       // The budget's own cancel reads `cancelled`; say what it was.
       final = expired && out.result === 'failed' && out.reason === 'cancelled' ? { ...out, reason: 'timeout', detail: `the trip passed its ${Math.round(budget / 1000)} s budget and was ${out.detail}` } : out;
       return final;

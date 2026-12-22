@@ -142,7 +142,7 @@ describe('the agent TEST surface travel(indicator, opts)', () => {
   });
 
   it('publishes the controller running state: false idle, true while a trip walks, false once it ends', async () => {
-    const t = pageRig();
+    const t = pageRig({ walk: 'hang' });
     expect(t.running()).toBe(false);
     expect(readTripRunning()).toBe(false);
     const p = t.travel();
@@ -319,7 +319,7 @@ describe('the travel trace (the trace dep): position samples, nav messages and s
   const SELF = (): unknown => ({ cell: '0x8602021e', pos: { x: 100.123, y: 200.456, z: 3.5 } });
 
   it('a trip that arrives traces its start, a position sample every TRACE_POSITION_MS, each nav message, the Start it sent (tagged travel) and its end', async () => {
-    const t = pageRig({ trace: true, self: SELF });
+    const t = pageRig({ trace: true, self: SELF, walk: 'hang' });
     const p = t.travel();
     await vi.advanceTimersByTimeAsync(0);
     t.store.apply(msg('pending', 0));
@@ -551,10 +551,10 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     expect(calls).toEqual([]);
   });
 
-  it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page; without them the call is unchanged', async () => {
+  it('the port: travel(timeoutMs, arriveIn) carries the landblocks to the page, and says the target is the runner\'s own', async () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0x01e2]));
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2] }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0x01e2], testTarget: true }], 150_000]);
   });
 
   it('goal ("0xCELL,x,y,z") becomes the page\'s goal; a malformed one is an error and no call; absent, the call is the old shape', async () => {
@@ -574,7 +574,7 @@ describe('the ac_travel tool and the AgentPort over it', () => {
   it('the port: travel(timeoutMs, arriveIn, goal) carries the goal to the page', async () => {
     const port = makeAgentPort('p');
     await TOOL_CALLER.run(caller, () => port.travel(120_000, [0xdf61], { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 }));
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0xdf61], goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 } }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, arriveIn: [0xdf61], goal: { cell: 0xdf610120, x: 33.9, y: 60.2, z: 18 }, testTarget: true }], 150_000]);
   });
 
   it('clamps timeout_s to MAX_TRAVEL_S (the ceiling); the reply says it was cut', async () => {
@@ -631,7 +631,7 @@ describe('the ac_travel tool and the AgentPort over it', () => {
   it('the port: travel reads the outcome text into ok / reason / elapsedMs; a failure keeps the reason; an unknown method is not ok with no reason', async () => {
     const port = makeAgentPort('p');
     expect(await TOOL_CALLER.run(caller, () => port.travel(120_000))).toEqual({ ok: true, text: 'travel arrived after 9.1 s (4 steps)', reason: null, elapsedMs: 9100 });
-    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000 }], 150_000]);
+    expect(calls[0]).toEqual(['travel', [0, { timeoutMs: 120_000, testTarget: true }], 150_000]);
     answer = { result: 'failed', reason: 'otherrealm', stepsDone: 0, elapsedMs: 300, detail: 'x' };
     expect(await TOOL_CALLER.run(caller, () => port.travel(60_000))).toMatchObject({ ok: false, reason: 'otherrealm', elapsedMs: 300 });
     answer = { ok: false, message: 'unknown agent method: travel' };

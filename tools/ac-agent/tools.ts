@@ -864,6 +864,7 @@ export const TOOLS: AgentTool[] = [
       timeout_s: { type: 'number', description: `The trip's CEILING, seconds (default ${DEFAULT_TRAVEL_S}, max ${MAX_TRAVEL_S}); past it the trip is cancelled and fails with reason timeout. A trip that keeps making progress (a step done, the character moving) runs up to it; one that makes none for 90 s fails timeout sooner.` },
       arrive_in: { type: 'string', description: 'Landblock ids, comma separated (0x01E2,0x01E3; 0x is hex, a bare number is decimal): the trip is for entering that area, so it ends "arrived" as soon as you stand in one of them (after a portal, or on the walk), instead of walking on to the route\'s own spot.' },
       goal: { type: 'string', description: 'The trip\'s own exact target as "0xCELL,x,y,z" (the full cell id, then the landblock-local point): the route\'s last walk goes there as one walk, instead of to the route\'s own spot, and the trip is arrived when it gets there.' },
+      test_target: { type: 'boolean', description: 'Set after `/test navto`: the indicator\'s target is the one you set, so no pin is read for this trip (a quest pin elsewhere, moving or vanishing does not end or restart it).' },
     },
     async run(a) {
       const c = callerFor(a.profile);
@@ -888,7 +889,8 @@ export const TOOLS: AgentTool[] = [
         goal = { cell, x: nums[1]!, y: nums[2]!, z: nums[3]! };
       }
       const t0 = Date.now();
-      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}) }], ms + 30_000);
+      const testTarget = a.test_target === true || a.test_target === 'true';
+      let raw = await c.call<unknown>('travel', [indicator, { timeoutMs: ms, ...(arriveIn.length > 0 ? { arriveIn } : {}), ...(goal ? { goal } : {}), ...(testTarget ? { testTarget } : {}) }], ms + 30_000);
       // The daemon holds a call at most DAEMON_REPLY_MS: a longer trip goes on in the page, so join it until it ends (or the ceiling and its slack are gone).
       while (isStillInProgress(raw)) {
         const left = ms + TRAVEL_JOIN_SLACK_MS - (Date.now() - t0);

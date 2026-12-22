@@ -145,6 +145,8 @@ export interface TripOptions {
    * does not end in a walk is unchanged. `within` (metres, default 3) is how close counts.
    */
   goal?: TripGoal;
+  /** The route goes to a target the caller set itself (`/test navto`): no pin is read for this trip. */
+  testTarget?: boolean;
 }
 
 export interface TravelStepInfo { index: number; kind: FollowActionKind; label: string }
@@ -173,7 +175,7 @@ export interface TravelDeps {
   /** Schedules `fn` after `ms`; returns the cancel. */
   after(fn: () => void, ms: number): () => void;
   /** Sends the Nav Start for an indicator, as a trip that arrives by its own walk (navFeed.ts startNav); false: nothing went out. Without it only follow() works. */
-  startRoute?(indicator: number): boolean;
+  startRoute?(indicator: number, testTarget: boolean): boolean;
   /** Drops the held route, on the client only (navFeed.ts stopNav). */
   clearRoute?(): void;
   /** A held route started elsewhere is this trip's from now on (navFeed.ts takeOver). */
@@ -229,6 +231,7 @@ export class TravelController {
   private targetWalk = false;
   /** TripOptions.goal of the running trip, or null. */
   private goal: TripGoal | null = null;
+  private testTarget = false;
   /** The running trip's indicator. */
   private indicator = -1;
   private readonly limits: TravelLimits;
@@ -307,6 +310,7 @@ export class TravelController {
     this.justJumped = false;
     this.targetWalk = false;
     const g = trip.goal;
+    this.testTarget = trip.testTarget === true;
     this.goal = g !== undefined && [g.cell, g.x, g.y, g.z].every((n) => Number.isFinite(n)) && g.cell > 0 ? g : null;
     return this.run(mode, indicator).then((o) => { this.lastOutcome = o; return o; });
   }
@@ -415,7 +419,7 @@ export class TravelController {
         this.lastStartAt = this.deps.now();
         this.indicator = want ?? -1;
         if (!this.deps.startRoute) throw this.fail('noroute', 'no way to send a route request');
-        if (!this.deps.startRoute(want ?? -1)) {
+        if (!this.deps.startRoute(want ?? -1, this.testTarget)) {
           // Nothing went out. A request for this very target already on its way is as good as ours: the trip follows its answer.
           const held: NavState = store.state;
           if (held.kind !== 'pending' || held.indicator !== want) throw this.fail('busy', 'the route request did not go out');

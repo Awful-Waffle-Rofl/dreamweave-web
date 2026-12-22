@@ -86,7 +86,8 @@ export interface WatchRequest { indicator: number; requestId: number; reason: As
 
 export type WatchInput =
   /** The player pressed Directions, or an agent trip began. `pin` absent: not known yet. */
-  | { type: 'start'; indicator: number; autoPlay: boolean; pin?: WatchPin | null; now: number }
+  /** `testTarget`: the route goes to a target of the caller's own (`/test navto`), so no pin describes this trip. */
+  | { type: 'start'; indicator: number; autoPlay: boolean; testTarget?: boolean; pin?: WatchPin | null; now: number }
   /** An Auto Play trip took over the held one (true) or let go of it (false). */
   | { type: 'autoPlay'; on: boolean; now: number }
   /** The trip was cancelled. */
@@ -107,6 +108,8 @@ export type WatchInput =
   | { type: 'tick'; now: number };
 
 interface Trip {
+  /** Judged by the route alone: no pin is read for this trip. Lives and dies with it. */
+  testTarget: boolean;
   indicator: number;
   autoPlay: boolean;
   /** The request awaiting its answer. */
@@ -324,11 +327,15 @@ function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'star
   // A repeat press while the same target's answer is awaited is a double click.
   if (s.trip && s.trip.indicator === input.indicator && s.trip.waiting) {
     s.trip.autoPlay = input.autoPlay;
+    s.trip.testTarget = input.testTarget === true;
+    if (s.trip.testTarget) s.trip.pin = s.trip.askedPin = undefined;
     return;
   }
+  const testTarget = input.testTarget === true;
+  const pin = testTarget ? undefined : input.pin;
   s.trip = {
-    indicator: input.indicator, autoPlay: input.autoPlay, waiting: null, queued: null, retry: null,
-    pin: input.pin && copyPin(input.pin), askedPin: input.pin && copyPin(input.pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
+    indicator: input.indicator, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
+    pin: pin && copyPin(pin), askedPin: pin && copyPin(pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
     lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '',
   };
   // A person asking again starts the automatic count over.
@@ -451,6 +458,7 @@ function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
 
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, movedOn: boolean, now: number): void {
   const t = s.trip!;
+  if (t.testTarget) return;
   const before = t.pin;
   t.pin = pin && copyPin(pin);
   t.pinAt = now;

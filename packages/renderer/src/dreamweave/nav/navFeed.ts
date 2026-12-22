@@ -94,10 +94,10 @@ export class NavFeed {
   }
 
   /** Whether a Start went out. `autoPlay`: a follower walks this trip and says when it has arrived. */
-  startNav(indicator: number, from = 'unknown', autoPlay = false): boolean {
+  startNav(indicator: number, from = 'unknown', autoPlay = false, testTarget = false): boolean {
     if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
     const pin = this.deps.pinFor?.(indicator);
-    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay, ...(pin !== undefined ? { pin } : {}), now: this.now() });
+    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay, testTarget, ...(pin !== undefined ? { pin } : {}), now: this.now() });
     // A repeat press sends nothing, but the trip it joins takes the caller's way of arriving.
     if (!r.send) { this.commit(r); this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
     const sent = this.sendRequest(r.send);

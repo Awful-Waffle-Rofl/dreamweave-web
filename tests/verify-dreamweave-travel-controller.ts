@@ -1315,6 +1315,7 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     expect(t.calls[0]!.ctl.alive()).toBe(true); // the same walk is still going
     expect(t.log).toEqual(['walk@0']); // a single planned walk, no reset
     expect(t.stops).toHaveLength(0);
+    t.me.z = goalPoint.z;
     t.calls[0]!.resolve({ result: 'ok', message: 'arrived' });
     await t.tick();
     expect(trip.out).toMatchObject({ result: 'arrived', reason: null, detail: 'arrived at the trip goal' });
@@ -1380,6 +1381,8 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     await t.tick();
     t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
     await t.tick(100);
+    t.calls[1]!.resolve({ result: 'stuck', message: 'no way on' }); // tried once more
+    await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'failed', reason: 'stuck' });
   });
 
@@ -1390,9 +1393,10 @@ describe('travel controller: a trip goal replaces the server\'s end', () => {
     const trip = track(t.controller.follow({ arriveIn: SET, goal: GOAL }));
     await t.tick();
     t.where.lb = IN;
-    t.store.apply(cleared(NavClearReason.Arrived));
     await t.tick(100);
     t.calls[0]!.resolve({ result: 'stuck', message: 'no way on' });
+    await t.tick(100);
+    t.calls[1]!.resolve({ result: 'stuck', message: 'no way on' }); // tried once more
     await t.tick(100);
     expect(trip.out).toMatchObject({ result: 'arrived', detail: 'inside set (landblock 0xDF61)' });
   });
