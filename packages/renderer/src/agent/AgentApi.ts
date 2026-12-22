@@ -406,7 +406,7 @@ export interface AgentHost {
   /** Seconds left on a shared item cooldown (an item's SharedCooldown id; the cooldown enchantment 0x8000 + id), 0 when none. */
   cooldownRemaining?(cooldownId: number): number;
   /** A carried item's SharedCooldown id from its public description (known without an appraisal), 0 when it has none. */
-  sharedCooldownId?(guid: number): number;
+  sharedCooldownId(guid: number): number;
   /** Free slots in the main pack. */
   freePackSlots(): number;
   /** Burden as a percent of capacity. */
@@ -2167,7 +2167,7 @@ export class AgentApi {
   /** Seconds left on a shared item cooldown (SharedCooldown id), 0 when none or unknown. */
   cooldownRemaining(cooldownId: number): number { return this.host.cooldownRemaining?.(cooldownId) ?? 0; }
   /** A carried item's SharedCooldown id (PropertyInt 280): its appraisal's, else its public description's; 0 when none or unknown. */
-  sharedCooldownId(guid: number): number { return this.host.appraisalData?.(guid)?.int[280] || (this.host.sharedCooldownId?.(guid) ?? 0); }
+  sharedCooldownId(guid: number): number { return this.host.appraisalData?.(guid)?.int[280] || this.host.sharedCooldownId(guid); }
   packs(): ReturnType<NonNullable<AgentHost['packs']>> { return this.host.packs?.() ?? []; }
   spellComponents(spellId: number): string[] { return this.host.spellComponents?.(spellId) ?? []; }
   fellowshipInfo(): FellowshipInfo | null { return this.host.fellowshipInfo?.() ?? null; }

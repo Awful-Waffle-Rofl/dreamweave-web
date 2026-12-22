@@ -54,8 +54,13 @@ export interface ActionControl {
   alive(): boolean;
   /** Milliseconds left of this action's deadline (a host that spends it in parts, a walk that may hop a portal, asks before each part). Absent in tests that do not time it. */
   remainingMs?(): number;
-  /** The host is about to stand still on purpose for up to `ms` (an item's cooldown): the progress window starts after it. The deadlines still apply. */
+  /**
+   * The host is about to stand still on purpose for up to `ms` (an item's cooldown): the progress window starts after it. `0` ends the declared stand
+   * (it ran out early, was stopped or threw): the window starts now. The deadlines still apply.
+   */
   expectIdle?(ms: number): void;
+  /** What the host is doing that the trip's log and status should say (a wait). */
+  note?(text: string): void;
 }
 
 /** The one thing between the controller and the game: execute one navFollow action and say how it went. */
@@ -545,7 +550,15 @@ export class TravelController {
     const endsAt = this.deps.now() + budget;
     // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
     const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now(),
-      expectIdle: (ms: number) => { if (f.why === null) this.progressAt = Math.max(this.progressAt, this.deps.now() + ms); } };
+      expectIdle: (ms: number) => {
+        if (ms <= 0) this.progressAt = Math.min(this.progressAt, this.deps.now());
+        else if (f.why === null) this.progressAt = Math.max(this.progressAt, this.deps.now() + ms);
+      },
+      note: (text: string) => {
+        if (f.why !== null) return;
+        this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ${text}`;
+        this.log(`step ${action.step + 1} ${action.kind}: ${text}`);
+      } };
     const cancelDeadline = after(() => f.trip('timeout'), budget);
     // The progress watch: samples the character each PROGRESS_POLL_MS, and cuts the step when a whole window passes with no progress.
     this.lastPos = null;
