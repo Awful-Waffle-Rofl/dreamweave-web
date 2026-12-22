@@ -72,6 +72,20 @@ export const FIGHT_WALKIN_MAX = 2;
  * reach and inside Auto Fight's 8 m engage range (MELEE_ENGAGE_M) with room to spare, and the walker takes a bigger target's reach into it.
  */
 export const FIGHT_WALKIN_WITHIN_M = 2;
+/** The walk's own timeout (s), the same 60 s as the port's default walk; capped to the time the step has left (see FIGHT_WALKIN_MIN_BUDGET_MS). */
+export const FIGHT_WALKIN_TIMEOUT_S = 60;
+/**
+ * A walk-in is not started with less than this much (ms) of the step's budget left: the walk can run up to FIGHT_WALKIN_TIMEOUT_S and Auto Fight has to be resumed afterwards, so 20 s is
+ * a walk of a few rooms (an indoor creature seen 6 to 8 m off) plus the resume, and the walk's timeout is capped to what remains less 5 s (`walkInTimeoutS`).
+ */
+export const FIGHT_WALKIN_MIN_BUDGET_MS = 20_000;
+/** The walk-in's timeout (s) with `leftMs` of the step's budget left: the walk's own 60 s, or what remains less 5 s for the resume, at least 1 s. */
+export const walkInTimeoutS = (leftMs: number): number => Math.max(1, Math.min(FIGHT_WALKIN_TIMEOUT_S, Math.floor(leftMs / 1000) - 5));
+/**
+ * The only line-of-fire verdict the first poll walks on: the measured form (`no line of fire (blocked N m along it ...)`). `no line of fire known` is the filter's answer when the client cannot
+ * say, which is plausible while geometry is still loading right after a teleport, so it waits for the engage window.
+ */
+export const MEASURED_LINE_BLOCK = /^no line of fire \(blocked/;
 
 /**
  * What Auto Fight's engage rule refused a creature for (the page's `engageVerdicts` text; AgentApi.engageVerdicts wraps engage.ts createEngageFilter's `why`):

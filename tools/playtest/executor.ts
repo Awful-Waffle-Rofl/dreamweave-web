@@ -42,7 +42,7 @@ import { doorText, DOOR_UNOPENABLE_TEXT, guidTarget, openerDoorGuids, openLeverD
 import type { LeverDoorMap, SpawnMap } from './playbook.ts';
 import { liveNavto, MAX_ROUTE_MEASURED, navtoNpcWcids, rankByRoute, realmAllowsSpawnWalk, SPAWN_WITHIN_M, ROUTE_UNREACHABLE, spawnPoint, spawnPool, spawnsInArea, spawnWalkNote, straightM, UNMEASURED_DZ_M, walkableUnmeasured, type CellPoint } from './spawn-walk.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
-import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_WITHIN_M, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
+import { BlockerClock, corpseName, CORPSE_GRACE_MS, engageRefusal, FIGHT_WALKIN_MAX, FIGHT_WALKIN_MIN_BUDGET_MS, FIGHT_WALKIN_WITHIN_M, MEASURED_LINE_BLOCK, walkInTimeoutS, FIGHT_BLOCKER_POLL_MS, FIGHT_BLOCKER_SETTLE_MS, FIGHT_BLOCKER_STUCK_MS, FIGHT_BLOCKERS_MAX, FIGHT_BLOCKERS_TOTAL_MS, FIGHT_CORPSE_POLL_MS, FIGHT_APPROACH_STUCK_MS, FIGHT_ENGAGE_MS, FIGHT_ESCALATED_ENGAGE_MS, FIGHT_HELD_MS, FIGHT_OFF_RETRY_MS, FIGHT_POLL_MS, FIGHT_PROGRESS_WINDOW_MS, FIGHT_SCENE_WAIT_MS, FIGHT_STATUS_MS, FIGHT_STUCK_MS, FightProgress, approachHeld, HOLD_FATAL_STOPS, itemMatch, KillTally, LOOT_ATTEMPTS, lootPhasesText, pickBlockers, sameName, targetGuids, type Blocker, type FightScene, type KitItem } from './fight.ts';
 import type { Classification, FailureInfo, GuideRecord, GuideResult, LootRecord, PickupTrace, Report, StampDiffEntry, StepRecord, TravelTrace } from './report.ts';
 
 // ------------------------------------------------------------------------------------------------------------------------------------ ports
@@ -1626,10 +1626,17 @@ class Attempt implements AttemptApi {
     const walkIn = async (when: 'start' | 'window'): Promise<boolean> => {
       const ag2 = this.ports.agent;
       if (walkIns >= FIGHT_WALKIN_MAX || clearing !== null || ag2.engageVerdicts === undefined || ag2.objectsNear === undefined) return false;
-      const near = await this.nearestCreature(creature);
-      if (near === null) { lastVerdict = null; return false; } // gone: an earlier verdict is stale
-      const read = await this.engageVerdict(near.guid);
-      if (read === 'unread') return false;
+      // A fight that is going is not interrupted: a blow, a health change, a nearer step or a kill within the progress window, and (at the start) any kill of this action.
+      if (progress.movedWithin(this.now(), FIGHT_PROGRESS_WINDOW_MS) || (when === 'start' && tally.kills > 0)) return false;
+      // The walk can run up to its timeout and the step's deadline is checked only between loop passes: no walk-in without the budget for it.
+      if (this.deadline - this.now() < FIGHT_WALKIN_MIN_BUDGET_MS) return false;
+      const named = await this.creaturesNamed(creature);
+      const near = named[0];
+      if (near === undefined) { lastVerdict = null; return false; } // gone: an earlier verdict is stale
+      // The verdicts are read BEFORE the pause: with the fallback pause (no `hold`) the run is stopped and the page has no engage rule to ask.
+      const verdicts = await this.engageVerdicts(when === 'start' ? named.map((c) => c.guid) : [near.guid]);
+      const read = verdicts === 'unread' ? undefined : verdicts[String(near.guid >>> 0)];
+      if (read === undefined) return false;
       lastVerdict = read === null ? 'none (its engage rule would accept it)' : read;
       if (read === null) return false;
       const why = engageRefusal(read);
@@ -1637,24 +1644,27 @@ class Attempt implements AttemptApi {
         if (when === 'window') this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; not walking in (a walk would not change that)`);
         return false;
       }
-      if (why === 'range' && when === 'start') return false;
+      if (when === 'start') {
+        // Only the measured line-of-fire block, and only when every one of that name the page sees is refused: Auto Fight would fight one that is not, and a walk to another would pause that fight.
+        if (why !== 'line' || !MEASURED_LINE_BLOCK.test(read)) return false;
+        if (named.some((c) => typeof verdicts !== 'string' && typeof verdicts[String(c.guid >>> 0)] !== 'string')) return false;
+      }
       walkIns++;
       await pause();
-      let walked: { ok: boolean; text: string };
+      let walked: { ok: boolean; text: string } | undefined;
       let thrown: unknown;
-      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M })); } catch (e) {
-        if (e instanceof AbortBatch) { thrown = e; walked = { ok: false, text: e.message }; } else walked = { ok: false, text: e instanceof Error ? e.message : String(e) };
-      }
+      // Any error the walk throws ends the step the way an agent call's error does anywhere else (`agentCall` rethrows it; a lost daemon is an AbortBatch): only a walk that ANSWERS not-ok is a failed walk.
+      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()) })); } catch (e) { thrown = e; }
       // Auto Fight goes on whatever the walk did (a failed walk may still have come nearer, and a creature that woke up comes to the player), with a fresh engage window.
       try { await resume('after a walk-in'); } catch (e) { thrown ??= e; }
       if (thrown !== undefined) throw thrown;
       lastEngaged = this.now();
       progress.restart(this.now());
-      if (walked.ok) {
-        const after = await this.nearestCreature(creature);
-        this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walked in (${after === null ? 'distance unread' : `${after.dist.toFixed(1)} m from it`})`);
+      if (walked?.ok === true) {
+        const after = (await this.creaturesNamed(creature))[0];
+        this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walked in (${after === undefined ? 'distance unread' : `${after.dist.toFixed(1)} m from it`})`);
       } else {
-        lastWalkFail = walked.text.slice(0, 200);
+        lastWalkFail = (walked?.text ?? '').slice(0, 200);
         this.note(rec, `${describeAction(a)} => ${creature} is present but not engaged: ${read}; walk-in failed: ${lastWalkFail}`);
       }
       return true;
@@ -1678,6 +1688,7 @@ class Attempt implements AttemptApi {
           if (lc.held) { looted = true; this.note(rec, `${describeAction(a)} => item held from an earlier kill`); return; }
         }
       }
+      const fightT0 = this.now();
       await start('at the start of the fight');
       lastEngaged = this.now();
       let lastStatus = this.now();
@@ -1810,7 +1821,7 @@ class Attempt implements AttemptApi {
             this.note(rec, `${describeAction(a)} => ${seen === 'present' ? `${creature} appeared but is not engaged` : 'could not read what is near'}: the wait ends`);
           }
           if (await walkIn('window')) continue; // it stands there, refused for line of fire or range: the runner walked in, and Auto Fight has a fresh window
-          if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s with Attack plus Nav (${tally.kills} kill(s) so far)${waitedS !== null ? `; waited ${waitedS} s for a respawn first` : ''}${respawnReason}${walkInTail()}`);
+          if (escalated) throw new GuideFailure(label, 'strict', `nodropper: no ${creature} found or engaged ${walkIns > 0 ? `in ${Math.round((this.now() - fightT0) / 1000)} s (the ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s of engage windows plus ${walkIns} walk-in(s))` : `within ${Math.round((FIGHT_ENGAGE_MS + FIGHT_ESCALATED_ENGAGE_MS) / 1000)} s`} with Attack plus Nav (${tally.kills} kill(s) so far)${waitedS !== null ? `; waited ${waitedS} s for a respawn first` : ''}${respawnReason}${walkInTail()}`);
           escalated = true;
           nav = true;
           this.note(rec, `nothing engaged within ${FIGHT_ENGAGE_MS / 1000} s: Auto Fight now Attack plus Nav`);
@@ -1880,33 +1891,29 @@ class Attempt implements AttemptApi {
   }
 
   /**
-   * The nearest live creature called `name` in the page's object list: the same match as `creaturePresent` (a monster or an NPC, not dying, `sameName`), with its guid and distance (m).
-   * Null when there is none, the port has no list, or the read failed (logged).
+   * The live creatures called `name` in the page's object list, nearest first: the same match as `creaturePresent` (a monster or an NPC, not dying, `sameName`), with guid and distance (m).
+   * Empty when there is none, the port has no list, or the read failed (logged).
    */
-  private async nearestCreature(name: string): Promise<{ guid: number; dist: number } | null> {
+  private async creaturesNamed(name: string): Promise<Array<{ guid: number; dist: number }>> {
     const ag = this.ports.agent;
-    if (ag.objectsNear === undefined) return null;
+    if (ag.objectsNear === undefined) return [];
     try {
       const objs = (await ag.objectsNear()) ?? [];
-      let best: { guid: number; dist: number } | null = null;
-      for (const o of objs) if ((o.kind === 'monster' || o.kind === 'npc') && o.dying !== true && sameName(o.name, name) && (best === null || o.dist < best.dist)) best = { guid: o.guid, dist: o.dist };
-      return best;
+      return objs.filter((o) => (o.kind === 'monster' || o.kind === 'npc') && o.dying !== true && sameName(o.name, name)).map((o) => ({ guid: o.guid, dist: o.dist })).sort((x, y) => x.dist - y.dist);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);
       this.log(`could not read the objects near (${msg.slice(0, 120)}): no walk-in to ${name}`);
-      return null;
+      return [];
     }
   }
 
-  /** Auto Fight's engage verdict for `guid`: null when its rule would engage it, the refusal text when not, `unread` when the port or the page cannot say (no run going, an older page, a failed read). */
-  private async engageVerdict(guid: number): Promise<string | null | 'unread'> {
+  /** Auto Fight's engage verdicts for `guids`: guid (as the page keys it) to null when its rule would engage it, else the refusal text; `unread` when the port or the page cannot say (no run going, an older page, a failed read). */
+  private async engageVerdicts(guids: number[]): Promise<Record<string, string | null> | 'unread'> {
     const ag = this.ports.agent;
     if (ag.engageVerdicts === undefined) return 'unread';
     try {
-      const v = await ag.engageVerdicts([guid]);
-      const x = v?.[String(guid >>> 0)];
-      return x === undefined ? 'unread' : x;
+      return (await ag.engageVerdicts(guids)) ?? 'unread';
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (DAEMON_LOSS.test(msg)) throw new AbortBatch('env', `lost the agent daemon or page: ${msg.slice(0, 200)}`);

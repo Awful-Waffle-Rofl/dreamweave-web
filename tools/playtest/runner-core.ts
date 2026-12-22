@@ -35,10 +35,10 @@ export interface TravelGoal { cell: number; x: number; y: number; z: number }
 
 export interface AgentPort {
   /**
-   * `target` is a name, a place or a guid as `#hex` (lever-doors `guidTarget`); `opts.within` is how near (m) the walk ends, unset: the port's own default (3 m).
+   * `target` is a name, a place or a guid as `#hex` (lever-doors `guidTarget`); `opts.within` is how near (m) the walk ends, unset: the port's own default (3 m); `opts.timeoutS` is the walk's timeout, unset: 60 s.
    * `reason` is the walk's structured stop (AgentApi.walkTo): a door no Use opens (`lever-only`) or one the key and lockpick ladder could not open (`locked-door`).
    */
-  walkTo(target: string, opts?: { within?: number }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  walkTo(target: string, opts?: { within?: number; timeoutS?: number }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   use(target: string): Promise<{ ok: boolean; text: string }>;
   /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
   appraise?(target: string): Promise<{ ok: boolean; text: string }>;
