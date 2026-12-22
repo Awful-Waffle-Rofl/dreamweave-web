@@ -96,20 +96,21 @@ const oasisDist = (host: FakeHost): number => Math.hypot(host.me.x - 123.558, ho
 describe('1. walk_to a portal in the Qalaba\'r portal ring (0x9521, 2026-10-18 17:01Z)', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
-  it('set off for the remembered portal far off: once it is in view its reach and stand-off count, and the walk arrives beside it (it stood 3+ min 34 m short)', async () => {
+  it('set off for a portal still held far off that leaves view on the way: once back in view its reach and stand-off count, and the walk arrives beside it (it stood 3+ min 34 m short)', async () => {
     // Bulwark's way in: along the search's last waypoint (28767.9, 6511.7) toward the portal's middle, from 300 m out.
     const { host, api, traces, addRing } = ringHost({ x: 159.9, y: 175.7 });
-    api.tick(); host.t += 100; api.tick();
-    // Out of range: the client releases the ring, then drops it from its list; the places stay remembered.
-    for (const o of host.objs.values()) o.lost = true;
-    host.t += 100; api.tick();
-    host.objs.clear();
     host.me.x = 159.9 + 299.4; host.me.y = 175.7 + 15.7;
-    host.t += 100; api.tick();
-    let back = false;
+    api.tick(); host.t += 100; api.tick();
+    // Its Setup is not loaded while it is far off (no reach); it is once it is back in view.
+    let back = false, looks = 0;
+    host.objectReach = (g) => ((g & 0xffff0000) === 0x79520000 && back && host.objs.has(g) ? REACH : 0);
     const { r, closest } = await drive(api, host, api.walkTo('Qalabar Oasis Settlement'), 120_000, 300, () => {
-      if (!back && host.me.x < 159.9 + 60) { back = true; addRing(); }
+      // Out of range under way: the client releases the ring, then drops it from its list. The walk keeps its goal.
+      if (++looks === 3) for (const o of host.objs.values()) o.lost = true;
+      if (looks === 6) host.objs.clear();
+      if (!back && looks > 6 && host.me.x < 159.9 + 60) { back = true; addRing(); }
     }, [OASIS]);
+    expect(back).toBe(true);
     const why = `${JSON.stringify(r)}\n${traces.join('\n')}`;
     expect(r, why).not.toBeNull();
     expect(r!.message, why).toMatch(/^arrived/);
