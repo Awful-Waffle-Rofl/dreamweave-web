@@ -373,26 +373,77 @@ describe('the page is told which doors the data has an opener for (AgentApi.setD
     expect(openerDoorGuids({})).toEqual([]);
   });
 
-  it('a strict run with the map tells the page the set before its first walk', async () => {
-    const { shard, world, ports } = rig();
+  const SET = JSON.stringify([G, LEAF]);
+  type Tell = { guids: number[] | null; walksBefore: number };
+  /** A rig whose port records every dataOpenerDoors call with how many walks had happened (`answer` is what the port returns or throws). */
+  function tellRig(answer: (g: number[] | null) => number | void = () => undefined) {
+    const r = rig();
+    const told: Tell[] = [];
+    const logs: string[] = [];
+    (r.ports.agent as unknown as Record<string, unknown>).dataOpenerDoors = async (guids: number[] | null) => { told.push({ guids, walksBefore: r.world.acts.length }); return answer(guids); };
+    (r.ports as unknown as { log: (l: string) => void }).log = (l) => { logs.push(l); };
+    return { ...r, told, logs };
+  }
+  const withSet = (t: Tell[]): Tell[] => t.filter((x) => x.guids !== null);
+
+  it('GUIDE START: the page is told the set before any step runs, even in a guide that never reaches an object (so a walk outside a reach already has it)', async () => {
+    const { shard, ports, told } = tellRig();
+    const call = shard.call;
+    shard.call = async (verb, args) => { if (verb === 'ping') shard.done.add('s0'); return call(verb, args); }; // the step's own action marks it done
     shard.required = ['s0'];
-    const told: Array<{ guids: number[] | null; walksBefore: number }> = [];
-    (ports.agent as unknown as Record<string, unknown>).dataOpenerDoors = async (guids: number[] | null) => { told.push({ guids, walksBefore: world.acts.length }); };
-    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
-    expect(rec.result).toBe('pass');
-    expect(told.length).toBeGreaterThan(0);
-    expect(told.every((t) => JSON.stringify(t.guids) === JSON.stringify([G, LEAF]))).toBe(true);
-    expect(told[0].walksBefore, 'told before any walk').toBe(0);
+    const rec = await runPlan(planOf([stepOf('s0', [shardAct('ping')])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.failure, 'the guide ran').toBeNull();
+    expect(told.map((t) => t.guids === null ? null : JSON.stringify(t.guids))).toEqual([SET, null]); // told at the start, cleared at the end; no reach in between
   });
 
-  it('a run that is not strict, or has no map, tells the page nothing (the walker is as in normal play)', async () => {
+  it('EACH REACH: the page is told again before the next step\'s first walk (a reloaded page forgets the set)', async () => {
+    const { shard, world, ports, agent, told } = tellRig();
+    shard.required = ['s0', 's1'];
+    let uses = 0;
+    agent.use = async (t: string) => { if (t === 'Edda') { world.calls.push('use Edda'); shard.done.add(uses++ === 0 ? 's0' : 's1'); return { ok: true, text: 'done' }; } return world.use(t); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda]), stepOf('s1', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('pass');
+    expect(withSet(told).every((t) => JSON.stringify(t.guids) === SET)).toBe(true);
+    // The guide start told it before any walk; a later call, made after walks had happened, is a reach's.
+    expect(withSet(told)[0].walksBefore).toBe(0);
+    expect(withSet(told).some((t) => t.walksBefore > 0), 'a call after the first step\'s walks').toBe(true);
+  });
+
+  it('CLEARED: the last call after a strict attempt is null, and so is it when the attempt ends by a throw', async () => {
+    const a = tellRig();
+    a.shard.required = ['s0'];
+    expect((await runPlan(planOf([stepOf('s0', [useEdda])]), a.ports, { strict: true, retries: 0, leverDoors: MAP2 })).result).toBe('pass');
+    expect(withSet(a.told).length).toBeGreaterThan(0);
+    expect(a.told.at(-1)!.guids).toBeNull();
+    const b = tellRig();
+    b.shard.required = ['s0'];
+    b.agent.use = async () => { throw new Error('the daemon went away'); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), b.ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('fail');
+    expect(withSet(b.told).length).toBeGreaterThan(0);
+    expect(b.told.at(-1)!.guids).toBeNull();
+  });
+
+  it('a run that is not strict, or has no map, sends the page null (never a set), so a set left on a kept page by an earlier run is cleared', async () => {
     for (const o of [{ strict: false, leverDoors: MAP2 }, { strict: true }] as Array<{ strict: boolean; leverDoors?: LeverDoorMap }>) {
-      const { shard, ports } = rig();
+      const { shard, ports, told } = tellRig();
       shard.required = ['s0'];
-      const told: unknown[] = [];
-      (ports.agent as unknown as Record<string, unknown>).dataOpenerDoors = async (g: unknown) => { told.push(g); };
       await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { retries: 0, ...o });
-      expect(told).toEqual([]);
+      expect(told.length).toBeGreaterThan(0);
+      expect(told.every((t) => t.guids === null)).toBe(true);
+      expect(told[0].walksBefore, 'cleared at the start, before any walk, not only when the attempt ends').toBe(0);
     }
+  });
+
+  it('the run log shows the count the page answered, and a failure of the call is logged, not swallowed', async () => {
+    const ok = tellRig((g) => (g === null ? 0 : g.length));
+    ok.shard.required = ['s0'];
+    await runPlan(planOf([stepOf('s0', [useEdda])]), ok.ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(ok.logs.some((l) => /told the page 2 door\(s\) with an opener in the data/.test(l))).toBe(true);
+    const bad = tellRig(() => { throw new Error('unknown method dataOpenerDoors'); });
+    bad.shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), bad.ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('pass'); // the run goes on; the walker is as in normal play
+    expect(bad.logs.some((l) => /the page was not told the doors with an opener in the data: unknown method dataOpenerDoors; its walker is as in normal play/.test(l))).toBe(true);
   });
 });

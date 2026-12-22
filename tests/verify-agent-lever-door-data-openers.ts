@@ -11,6 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi, toGlobal, type AgentHostObject, type LeverNote } from '../packages/renderer/src/agent/AgentApi.ts';
+import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -137,6 +138,10 @@ describe('planRoute with the playtest\'s doors-with-an-opener set', () => {
     expect(plan({ quiet: true })).toEqual([]);
     expect(note.wall).toBeNull();
     expect(routeLines()).toEqual([]);
+  });
+
+  it('dataOpenerDoors is a read method on purpose: the clear a playtest sends when it ends must reach the page while a player has control (claudeControl.ts says why)', () => {
+    expect(READ_METHODS.has('dataOpenerDoors')).toBe(true);
   });
 
   it('setDataOpenerDoors returns the count, and null clears it', () => {

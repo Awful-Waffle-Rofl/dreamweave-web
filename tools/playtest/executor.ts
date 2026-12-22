@@ -586,13 +586,27 @@ class Attempt implements AttemptApi {
 
   /**
    * Tell the page which doors the playbook's `leverDoors` names an opener for (AgentApi.setDataOpenerDoors), so its walker treats a shut door that won't open by hand and has
-   * none as a wall and one that has as the lever step's door. Only in a strict run with the map and a page that has the call; otherwise the walker is as in normal play.
-   * Sent at the start of the guide and of each reach (a reloaded page forgets it).
+   * none as a wall and one that has as the lever step's door. A strict run with the map sends the set; any other run sends `null`, which clears what an earlier run left on a
+   * kept page (attach mode), so normal play is never walled by a set that outlived its run. Sent at the start of the guide and of each reach (a reloaded page forgets it), and
+   * cleared when the attempt ends (`clearOpeners`). The count the page answers is logged; a failure is logged, never silent (a strict run without the set walks as #874 does,
+   * which walls both Colier doors).
    */
   private async announceOpeners(): Promise<void> {
+    await this.sendOpeners(this.gate !== null && this.o.leverDoors !== undefined ? openerDoorGuids(this.o.leverDoors) : null);
+  }
+
+  /** The attempt is over, however it ended: leave the page as it was found (no set). */
+  async clearOpeners(): Promise<void> { await this.sendOpeners(null); }
+
+  private async sendOpeners(set: number[] | null): Promise<void> {
     const ag = this.ports.agent;
-    if (this.gate === null || this.o.leverDoors === undefined || ag.dataOpenerDoors === undefined) return;
-    try { await ag.dataOpenerDoors(openerDoorGuids(this.o.leverDoors)); } catch (e) { this.log(`the page was not told which doors have an opener in the data: ${e instanceof Error ? e.message : String(e)}`); }
+    if (ag.dataOpenerDoors === undefined) return;
+    try {
+      const n = await ag.dataOpenerDoors(set);
+      if (set !== null) this.log(typeof n === 'number' ? `told the page ${n} door(s) with an opener in the data` : `told the page ${set.length} door(s) with an opener in the data (no count answered)`);
+    } catch (e) {
+      this.log(`the page was not ${set === null ? 'cleared of' : 'told'} the doors with an opener in the data: ${e instanceof Error ? e.message : String(e)}${set === null ? '' : '; its walker is as in normal play, so a lever door nothing in the data opens is not a wall'}`);
+    }
   }
 
   /** A lever step applies: a strict run, the playbook's map, and a walk that ended stuck behind a door no Use opens. */
@@ -2042,6 +2056,9 @@ async function attemptOnce(plan: Plan, ports: ExecPorts, o: ExecOptions, setup: 
     const dumpDir = f.result !== 'skipped' ? await dumpFailure(plan, ports, key, f.step, f.message) : null;
     await saveAttemptFiles(ports, key, head(f.result, f.classification, { step: f.step, reason: redactSecrets(f.message) }), a.steps, mark);
     return { result: f.result, classification: f.classification, failure: { step: f.step, reason: f.message, dumpDir }, steps: a.steps, ms: now() - t0, latchedBy: a.latchedBy, fallbackSteps: [...a.fallbackSteps] };
+  } finally {
+    // However the attempt ended (a pass, a failure, an abort): the set the page was given is taken back.
+    await a.clearOpeners();
   }
 }
 

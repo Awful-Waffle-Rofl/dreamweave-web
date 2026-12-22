@@ -86,10 +86,10 @@ export interface AgentPort {
   doorOpen?(guid: number): Promise<boolean | null>;
   /**
    * Tell the page which doors the playbook's data names an opener for (its `dataOpenerDoors`, AgentApi.setDataOpenerDoors): with the set the walker never plans through a shut
-   * door that won't open by hand and is not in it (a wall), and ends lever-only at one that is. A null list clears it. Optional: absent (an older page), the walker keeps its
+   * door that won't open by hand and is not in it (a wall), and ends lever-only at one that is. A null list clears it (sent when an attempt ends and by any run that is not strict with the map, so a set never outlives its run on a kept page). Answers the count the page holds (null: no daemon to tell); an error is the caller's to log. Optional: absent (an older page), the walker keeps its
    * normal-play behaviour.
    */
-  dataOpenerDoors?(guids: number[] | null): Promise<void>;
+  dataOpenerDoors?(guids: number[] | null): Promise<number | null | void>;
   /** Sleep until chat arrives (or the timeout); informational, never a pass condition. */
   waitChat(seconds: number): Promise<{ ok: boolean; text: string }>;
   /**

@@ -1731,7 +1731,10 @@ here, not having to hardcode behavior").
 - **Doors a lever opens, in a strict playtest (data openers).** The executor tells the page which doors the playbook's `leverDoors` names an
   opener for (`dataOpenerDoors`, `AgentApi.setDataOpenerDoors`; at the start of the guide and of each reach, only in a strict run with the
   map; absent, the walker is exactly as above). With the set, a shut not-by-hand door NOT in it is a wall: never planned through, and a walk
-  whose only way is through one ends at once `reason: lever-only` naming it (the executor reports the guide's `data-gap door-unopenable`).
+  whose only way is through one ends at once `reason: lever-only` naming it (the executor reports the guide's `data-gap door-unopenable` for a
+  door absent from the data; a door the data lists with only traps ends `stuck:onlytraps`, as before). The page is sent the set at the start
+  of the guide and of each reach and sent `null` when the attempt ends, so it never outlives its run. A non-walk caller of `planRoute`
+  (approach, the line-of-fire check, the attack run-up) reads a wall as "no route" (a straight try into the door), not as a walk's end.
   One IN it is soft: gone round while a way avoids it and every wall, the only way through otherwise, and a soft door met on the way ends the
   walk lever-only AT it (never gone round onto a door nothing opens) for the executor's lever step. Only doors the client has in its object
   list count: a sealed dungeon keeps only the cells in view loaded (`world/ObjectMaint.ts`), so a door in a far room is not known at plan
