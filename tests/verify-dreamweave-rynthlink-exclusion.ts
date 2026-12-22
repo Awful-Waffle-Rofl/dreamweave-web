@@ -105,7 +105,7 @@ describe('the page\'s runtime', () => {
     expect(link.state()).toBe('linked');
     expect([...got[1][1]]).toEqual([...charList('alpha')]);
     link.frame(0x83, b64(new Uint8Array([...words(0), ...new TextEncoder().encode('hi')])));
-    expect(r.lines()).toContain('hi');
+    expect(r.lines()).toContain('[Rynth] hi');
     link.close();
     expect(closed).toBe(1);
     expect(link.state()).toBe('idle');
