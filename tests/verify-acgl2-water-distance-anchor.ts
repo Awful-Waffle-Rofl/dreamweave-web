@@ -185,7 +185,7 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
       // the clamp branch: the camera 90 m over the character (full zoom-out pitched down)
       cam[1] = char[1] + 90;
       for (let i = 0; i < 8; i++) step();
-      const lane = [...block(fake).subarray(A, A + 3)];
+      fake.setQuiet(false); step(); const lane = [...block(fake).subarray(A, A + 3)]; fake.setQuiet(true); // a quiet fake GL keeps no buffer contents: read the lane with it off
       expect(Math.hypot(lane[0], lane[1], lane[2]), 'the probe really is in the clamp branch (offset 64 m, not the 90 m it was)').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
       const clamped = allocPerFrame(step, { frames: 500, warmup: 20000 });
       expect(clamped.bytesPerFrame - off.bytesPerFrame, `clamp branch ${describeAlloc(clamped)} vs ${describeAlloc(off)}`).toBeLessThan(8);
