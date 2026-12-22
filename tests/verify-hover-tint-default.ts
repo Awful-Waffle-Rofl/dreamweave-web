@@ -102,12 +102,13 @@ function rig() {
   } as unknown as GfxRuntime;
   const rec = createHoverHighlightRecord();
   installHoverHighlightFor(rec)(rt);
+  const shed = (): boolean => { const did = ctl.shed(); const s = ctl.get(); fanout.emit(s.effects, s.chosenEffects); return did; };
   const setPreset = (p: GfxPreset): void => {
     ctl.setPreset(p, { persist: false });
     const s = ctl.get();
     fanout.emit(s.active === 'classic' ? { ...s.effects } : s.effects, s.chosenEffects);
   };
-  return { rec, debug, setPreset };
+  return { rec, debug, setPreset, ctl, shed };
 }
 
 describe('the installer follows the preset', () => {
@@ -119,6 +120,14 @@ describe('the installer follows the preset', () => {
     setPreset('high'); expect(rec.style).toBe(1);
     setPreset('classic'); expect(rec.style).toBe(0);
     setPreset('high'); expect(rec.style).toBe(1);
+  });
+  it('a shed from High leaves the tint on and the chosen preset unchanged', () => {
+    const { rec, setPreset, ctl, shed } = rig();
+    setPreset('high');
+    expect(shed()).toBe(true);
+    expect(ctl.get().active).toBe('medium');
+    expect(ctl.get().chosen).toBe('high');
+    expect(rec.style).toBe(1);
   });
   it('installing under an Enhanced preset starts on', () => {
     store.clear();

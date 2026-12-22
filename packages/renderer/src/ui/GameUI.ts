@@ -32552,7 +32552,7 @@ export class GameUI {
         } else {
           this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
         }
-        if (isDreamWeave() && this.hoverChoiceSnapshot) restoreHoverHighlightChoice(this.hoverChoiceSnapshot);
+        if (isDreamWeave() && this.optionsTab === 'config' && this.hoverChoiceSnapshot) restoreHoverHighlightChoice(this.hoverChoiceSnapshot);
         this.markChatOpacityOptionsPresent(changed);
       } },
       { id: 0x100001fe, str: 85969299, fallback: 'Defaults', action: () => {

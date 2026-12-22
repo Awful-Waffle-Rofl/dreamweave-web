@@ -123,4 +123,11 @@ describe('GameUI Options: hover highlight row', () => {
     expect(readHoverHighlightSettings().explicit).toBe(false); // back to following the preset
     expect(isHoverHighlightEnabled('high')).toBe(true);
   });
+  it('Reset on another tab leaves the hover choice alone', () => {
+    dw(); withPreset('high'); open();
+    row()!.click(); // explicit off
+    H.ui.optionsTab = 'chat';
+    click(footer(0x100001fd));
+    expect(readHoverHighlightSettings()).toMatchObject({ explicit: true, style: 0 });
+  });
 });
