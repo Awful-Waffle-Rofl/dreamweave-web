@@ -116,6 +116,22 @@ describe('tools/acgl2-live-twin.sh (against stubs)', () => {
     expect(await until(() => !alive(pid), 3000)).toBe(true);
   }, 40000);
 
+  it('a cancelled job waits for its tool to clean up, with the dev server still serving', async () => {
+    const sc = scratch({ vite: true });
+    // A tool that cleans up on SIGTERM: it takes a moment, then asks the dev server it was given.
+    const tool = join(sc.dir, 'tool.cjs');
+    const marker = join(sc.dir, 'cleaned');
+    writeFileSync(tool, `const fs = require('fs'); const http = require('http');
+process.on('SIGTERM', () => setTimeout(() => http.get(process.env.AC_BASE, (r) => { fs.writeFileSync(${JSON.stringify(marker)}, String(r.statusCode)); process.exit(0); })
+  .on('error', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'no server'); process.exit(1); }), 1500));
+console.log('tool ready'); setInterval(() => {}, 1000);`);
+    const r = run(sc, [process.execPath, tool]);
+    expect(await until(() => r.out().includes('tool ready'), 20000)).toBe(true);
+    r.kill('SIGTERM');
+    expect(await r.done).toBe(143);
+    expect(existsSync(marker) ? readFileSync(marker, 'utf8') : 'not written').toBe('200');
+  }, 40000);
+
   it('exits 6 when npm ci fails (4 stays the tool\'s own code), and starts no Vite', async () => {
     const sc = scratch({ vite: false });
     const r = run(sc, ['bash', '-c', 'exit 0']);
