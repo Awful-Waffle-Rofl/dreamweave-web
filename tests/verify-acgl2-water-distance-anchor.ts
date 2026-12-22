@@ -9,12 +9,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
+import { ANCHOR_MISMATCH_MAX_M, ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
 import { GLSL_WATER_LEVEL2 } from '../packages/acgl2/src/shaders/water.js';
 import { WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET } from '../packages/acgl2/src/water/contract.js';
 import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
+import { boomPitchWalk, oldHardSwitchRel, originPoint, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const mk = () => { const fake = createFakeGl(); const cache = new GlStateCache(fake.gl); const sys = new WaterSystem(fake.gl, cache, () => 0, 1e9); return { fake, sys }; };
@@ -72,14 +73,33 @@ describe('WaterSystem writes the anchor lane: character minus camera, zeros with
     const g = block(fake);
     expect([g[A], g[A + 1], g[A + 2], g[A + 3]]).toEqual([0, 0, 0, 0]);
   });
-  it('an anchor farther than ANCHOR_REL_MAX_M, or not a number, is ignored (a dungeon frame feeds the anchor in another frame)', () => {
+  it('an anchor farther than ANCHOR_MISMATCH_MAX_M, or not a number, is ignored (a dungeon frame feeds the anchor in another frame); between ANCHOR_REL_MAX_M and that it is placed ANCHOR_REL_MAX_M out toward the character', () => {
     const { fake, sys } = mk();
-    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M + 1, 0, 0]);
+    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_MISMATCH_MAX_M + 1, 0, 0]);
     expect([...block(fake).subarray(A, A + 3)]).toEqual([0, 0, 0]);
     sys.beginFrame(input(), [0, 0, 0], [NaN, 0, 0]);
     expect([...block(fake).subarray(A, A + 3)]).toEqual([0, 0, 0]);
     sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M - 1, 0, 0]);
     expect(block(fake)[A]).toBe(ANCHOR_REL_MAX_M - 1);
+    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M + 30, 0, 0]);
+    expect(block(fake)[A], 'past 64 m, clamped to 64 m along the line to the character').toBe(ANCHOR_REL_MAX_M);
+  });
+  it('the full-zoom boom pitched down through 75..88 degrees (64 m at about 81 degrees, about 100 m at the end): the water anchor never jumps and stays within 64 m of the camera; the old hard switch jumped', () => {
+    const char = [1000.5, 31.5, 2000.25];
+    const { cams, offsets } = boomPitchWalk(char);
+    expect(Math.min(...offsets)).toBeLessThan(ANCHOR_REL_MAX_M - 10);
+    expect(Math.max(...offsets)).toBeGreaterThan(95);
+    const { fake, sys } = mk();
+    const pts: V3[] = [], oldPts: V3[] = [];
+    for (const cam of cams) {
+      sys.beginFrame(input(), cam, char);
+      const rel = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(rel[0], rel[1], rel[2]), 'the anchor is never past 64 m from the camera').toBeLessThanOrEqual(ANCHOR_REL_MAX_M + 1e-3);
+      pts.push(originPoint(cam, rel));
+      oldPts.push(originPoint(cam, oldHardSwitchRel(char, cam)));
+    }
+    expect(worstJump(cams, pts), 'the anchor point moves no more than the camera\'s own step explains (float32 lane)').toBeLessThan(1e-2);
+    expect(worstJump(cams, oldPts), 'positive control: the old hard switch').toBeGreaterThan(30);
   });
   it('a level 1 frame does not touch the lane (the level 1 block is 16 floats)', () => {
     const { fake, sys } = mk();

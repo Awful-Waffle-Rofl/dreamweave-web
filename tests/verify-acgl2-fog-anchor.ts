@@ -17,11 +17,13 @@ import { describe, expect, it } from 'vitest';
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { GLSL_FRAGMENT_FOG, GLSL_VERTEX_FOG } from '../packages/acgl2/src/shaders/common.js';
 import { FRAME_FLOATS, FRAME_OFFSET, packFrame } from '../packages/acgl2/src/gl/Ubo.js';
-import { ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
+import { ANCHOR_MISMATCH_MAX_M, ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { lastFrameBlock } from './_harness/acgl2ViewportRig.ts';
 import { BlockAnchor } from '../packages/world-geom/src/distanceAnchor.js';
+import { boomPitchWalk, oldHardSwitchRel, originPoint, worstJump } from './_harness/boomPitchWalk.ts';
+import { writeAnchorRel } from '../packages/acgl2/src/anchorRel.js';
 
 const NEAR = 150, FAR = 2400;
 const fnText = (block: string, head: string): string => { const i = block.indexOf(head); expect(i, `the ${head} function exists in the shipped block`).toBeGreaterThanOrEqual(0); return block.slice(i); };
@@ -186,14 +188,30 @@ describe('Frame.fogOrigin: packed by packFrame, filled by the real World', () =>
     expect(originOf(fogFrame(cam, CHAR, true))).toEqual([Math.fround(CHAR[0] - cam[0]), Math.fround(CHAR[1] - cam[1]), Math.fround(CHAR[2] - cam[2]), 1]);
   });
 
-  it('Classic (the host leaves it off), a frame with no anchor (Map View, before login), a frame with no fog, and an anchor that is not near the camera (a frame mismatch) all take the per-vertex path: w = 0, xyz = 0', () => {
+  it('Classic (the host leaves it off), a frame with no anchor (Map View, before login), a frame with no fog, and an anchor that is not near the camera (a frame mismatch, past ANCHOR_MISMATCH_MAX_M) all take the per-vertex path: w = 0, xyz = 0', () => {
     const cam: Vec = camAt(40, 10);
     expect(originOf(fogFrame(cam, CHAR, undefined)), 'Classic: never asked').toEqual([0, 0, 0, 0]);
     expect(originOf(fogFrame(cam, CHAR, false)), 'Classic: asked off').toEqual([0, 0, 0, 0]);
     expect(originOf(fogFrame(cam, undefined, true)), 'no anchor').toEqual([0, 0, 0, 0]);
     expect(originOf(fogFrame(cam, CHAR, true, false)), 'fog off').toEqual([0, 0, 0, 0]);
-    expect(originOf(fogFrame([cam[0] + 2 * ANCHOR_REL_MAX_M, cam[1], cam[2]], CHAR, true)), 'anchor past ANCHOR_REL_MAX_M').toEqual([0, 0, 0, 0]);
+    expect(originOf(fogFrame([cam[0] - ANCHOR_MISMATCH_MAX_M - 1, cam[1], cam[2]], CHAR, true)), 'anchor past ANCHOR_MISMATCH_MAX_M').toEqual([0, 0, 0, 0]);
     expect(originOf(fogFrame(cam, CHAR, true))[3], 'positive control: the same frame with everything in place is per pixel').toBe(1);
+  });
+
+  it('the full-zoom boom pitched down through 75..88 degrees (the boom passes 64 m at about 81 degrees and ends near 100 m): the fog origin never jumps and stays within 64 m of the camera, still per pixel; the old hard switch jumped', () => {
+    const { cams, offsets } = boomPitchWalk(CHAR);
+    expect(Math.min(...offsets), 'the walk starts inside the bound').toBeLessThan(ANCHOR_REL_MAX_M - 10);
+    expect(Math.max(...offsets), 'and ends beyond it, near the longest boom').toBeGreaterThan(95);
+    const origins: Vec[] = [], oldOrigins: Vec[] = [];
+    for (const cam of cams) {
+      const o = originOf(fogFrame(cam, CHAR, true));
+      expect(o[3], 'per pixel at every step of the walk (no fallback to the eye while the boom is a boom)').toBe(1);
+      expect(Math.hypot(o[0], o[1], o[2]), 'the origin is never farther than 64 m from the camera (the margins assume it)').toBeLessThanOrEqual(ANCHOR_REL_MAX_M + 1e-3);
+      origins.push(originPoint(cam, o) as Vec);
+      oldOrigins.push(originPoint(cam, oldHardSwitchRel(CHAR, cam)) as Vec);
+    }
+    expect(worstJump(cams, origins), 'continuous: the origin moves no more than the camera\'s own step explains').toBeLessThan(1e-3);
+    expect(worstJump(cams, oldOrigins), 'positive control: the old hard switch moved the origin tens of metres in one step').toBeGreaterThan(30);
   });
 
   it('the character walks across a landblock line (the anchor block steps): the origin follows the character continuously, no step at the change', () => {
@@ -225,6 +243,45 @@ describe('Frame.fogOrigin: packed by packFrame, filled by the real World', () =>
   });
 });
 
+describe('writeAnchorRel (the shared anchor placement: fog, grass and water)', () => {
+  const rel = (char: number[] | undefined, cam: number[]): { ok: boolean; v: number[] } => { const out = [9, 9, 9]; const ok = writeAnchorRel(char, cam, out, 0); return { ok, v: out }; };
+  it('within 64 m: the character exactly; 64 to 128 m: the same direction, 64 m long, continuous across 64; past 128 m, absent or not a number: false and zeros', () => {
+    expect(rel([30, 40, 0], [0, 0, 0])).toEqual({ ok: true, v: [30, 40, 0] });
+    const inside = rel([ANCHOR_REL_MAX_M - 1e-6, 0, 0], [0, 0, 0]), outside = rel([ANCHOR_REL_MAX_M + 1e-6, 0, 0], [0, 0, 0]);
+    expect(Math.abs(outside.v[0] - inside.v[0]), 'no step at 64 m').toBeLessThan(1e-4);
+    const far = rel([0, 90, 120], [0, 0, 0]); // 150 m out
+    expect(far.ok, 'past the mismatch bound').toBe(false);
+    const mid = rel([0, 60, 80], [0, 0, 0]); // 100 m out
+    expect(mid.ok).toBe(true);
+    expect(Math.hypot(...mid.v), 'clamped to 64 m').toBeCloseTo(ANCHOR_REL_MAX_M, 9);
+    expect([mid.v[0], mid.v[1] / 0.6, mid.v[2] / 0.8].map((x) => Math.round(x * 1e6) / 1e6), 'the character\'s direction').toEqual([0, ANCHOR_REL_MAX_M, ANCHOR_REL_MAX_M]);
+    expect(rel([ANCHOR_MISMATCH_MAX_M, 0, 0], [0, 0, 0]).ok, 'at the mismatch bound it still counts').toBe(true);
+    expect(rel([ANCHOR_MISMATCH_MAX_M + 0.01, 0, 0], [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
+    expect(rel(undefined, [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
+    expect(rel([NaN, 0, 0], [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
+  });
+});
+
+/**
+ * What the vertex stage leaves in `v_fogRel` must be the vector `vertexFog` measures (a block-local position, or any other vector, would fog every pixel from the wrong point) and the range scale
+ * the per-vertex factor used: 1.0 everywhere, except the particle's fast-fog branch (`length * 4.0`: 4.0) and its no-fog branch (`vec2(0.0, w)`: 0.0, so the per-pixel factor stays 0 too).
+ * Returns the scales seen, in source order.
+ */
+function fogRelScales(name: string, vertex: string): string[] {
+  const all = vertex.match(/v_fogRel = vec4\(/g)?.length ?? 0;
+  const pairs = [...vertex.matchAll(/v_fog = (?:vertexFog\(length\((\w+)\)( \* 4\.0)?, gl_Position\.w\)|vec2\(0\.0, gl_Position\.w\)); v_fogRel = vec4\((\w+), ([\d.]+)\);/g)];
+  expect(all, `${name}: at least one v_fogRel write`).toBeGreaterThan(0);
+  expect(pairs.length, `${name}: every v_fogRel write sits directly after its v_fog write in the shape this test knows`).toBe(all);
+  return pairs.map((m) => {
+    const [, measured, fast, vec, scale] = m;
+    if (measured !== undefined) {
+      expect(vec, `${name}: v_fogRel carries the vector vertexFog measures (${measured})`).toBe(measured);
+      expect(scale, `${name}: the scale is the range multiplier the vertex factor used`).toBe(fast ? '4.0' : '1.0');
+    } else expect(scale, `${name}: the no-fog branch carries scale 0`).toBe('0.0');
+    return scale;
+  });
+}
+
 describe('every fogged program switches together (the shipped program text)', () => {
   const sets = [{ partsPerRow: 256, surfacesPerRow: 512 }, { partsPerRow: 256, surfacesPerRow: 512, multiDraw: true }, { partsPerRow: 256, surfacesPerRow: 512, water: true }, { partsPerRow: 256, surfacesPerRow: 512, water: true, waterLevel2: true }, { partsPerRow: 256, surfacesPerRow: 512, sway: true }];
   const names = new Set<string>();
@@ -243,6 +300,9 @@ describe('every fogged program switches together (the shipped program text)', ()
         if (p.name === 'sky') { expect(rest, 'the sky dome keeps its own per-vertex fog').toMatch(/\bv_fog\b/); continue; }
         expect(rest, `${p.name}: no use of v_fog outside fragFog`).not.toMatch(/\bv_fog\b/);
         expect(vert, `${p.name}: the vertex stage fills v_fogRel`).toMatch(/v_fogRel = vec4\(/);
+        const scales = fogRelScales(p.name, vert);
+        if (p.name === 'particle') expect(scales, 'particle: fog, no fog, fast fog').toEqual(['1.0', '0.0', '4.0']);
+        else expect(scales, `${p.name}: range scale 1`).toEqual(['1.0']);
         expect(frag, `${p.name}: declares the varying`).toContain('in vec4 v_fogRel;');
         if (fogged.includes(p.name)) expect(frag, `${p.name} calls fragFog`).toContain('fragFog(v_fog, v_fogRel)');
       }
@@ -257,6 +317,7 @@ describe('every fogged program switches together (the shipped program text)', ()
       expect(progs.length, 'the grass program list').toBeGreaterThanOrEqual(4);
       for (const p of progs) {
         expect(p.fragment, p.name).toContain('fragFog(v_fog, v_fogRel)');
+        expect(fogRelScales(p.name, p.vertex), `${p.name}: range scale 1`).toEqual(['1.0']);
         expect(p.fragment.replace(/fragFog\(v_fog, v_fogRel\)/g, '').replace(/in vec2 v_fog;/g, ''), `${p.name}: no use of v_fog outside fragFog`).not.toMatch(/\bv_fog\b/);
         expect(p.vertex, p.name).toMatch(/v_fog = vertexFog\(length\(pos\), gl_Position\.w\); v_fogRel = vec4\(pos, 1\.0\);/);
       }

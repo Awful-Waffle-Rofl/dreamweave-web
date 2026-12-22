@@ -23,14 +23,16 @@ export function scaledTarget(tierTarget: number, retailFar: number): number {
 export const MARGIN_M = 192;
 
 /**
- * The farthest the fog's origin can stand from the camera, metres. In the Enhanced presets the fog is measured per pixel from the CHARACTER (acgl2 `Frame.fogOrigin`), and the core only does that while
- * the character is within `ANCHOR_REL_MAX_M` of the camera (acgl2 `writeAnchorRel`: a test pins the two equal; the renderer imports the core's types only); past it the frame fogs from the eye. So a pixel's fog
+ * The farthest the fog's origin can stand from the camera, metres. In the Enhanced presets the fog is measured per pixel from the CHARACTER (acgl2 `Frame.fogOrigin`), and the core clamps the
+ * origin to `ANCHOR_REL_MAX_M` from the camera (acgl2 `writeAnchorRel`: a test pins the two equal; the renderer imports the core's types only): a character farther than that, as the camera is at full zoom-out
+ * pitched steeply down, is measured from the point this far out on the line to it, so the origin moves continuously; only a character past `ANCHOR_MISMATCH_MAX_M` (a frame mismatch) is refused and fogs from the eye. So a pixel's fog
  * distance differs from its camera distance by at most this. The margins below were written for camera-measured fog; each holds with this much extra (tests/verify-dreamweave-gfx-haze.ts):
  *  - the far plane: a pixel at view depth `plane` is at least `plane` from the camera, so at least `plane - FOG_ORIGIN_MAX_OFFSET_M` from the character, still past the fog end (`farPlaneFogSlackM`);
  *  - the ring's coverage of the fog circle (horizon/index.ts HORIZON_REACH_INFLATE_M): the circle the fog shows is centred on the character, up to this far from where the camera put it, which uses 64 of the
  *    89 m the old 384 m inflation had to spare (the ring's reach is geometry, measured from the camera, and does not move);
  *  - the sky-clear plane and RING_REACH_PAD_M are geometry (how far a ring vertex stands from the camera), not fog: unchanged.
- * The boom itself can be longer than this (CAMERA_FAR_LIMIT / cos(elevation), about 100 m looking straight down): the origin then falls back to the camera for those frames, as every other character-anchored rule does.
+ * The boom itself can be longer than this (CAMERA_FAR_LIMIT / cos(elevation), about 100 m looking straight down): the origin is then held at this offset along the line to the character, so these margins
+ * (which assume at most this) still hold and the fog does not pop as the pitch passes the threshold.
  */
 export const FOG_ORIGIN_MAX_OFFSET_M = 64;
 

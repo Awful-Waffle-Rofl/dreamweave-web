@@ -2207,7 +2207,7 @@ export class World implements GrassTerrainSource {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
-    // Distance rule (fog): per pixel from the character only when the host asks (an Enhanced preset), the frame fogs at all, and the anchor is present and within a boom of the camera (writeAnchorRel); otherwise w = 0 and every program takes retail's per-vertex fog.
+    // Distance rule (fog): per pixel from the character only when the host asks (an Enhanced preset), the frame fogs at all, and the anchor is present and accepted by writeAnchorRel (the origin is the character, or 64 m out toward it at full zoom-out pitched steeply down; a frame mismatch is refused); otherwise w = 0 and every program takes retail's per-vertex fog.
     const fo = this.fogOriginIn;
     fo[3] = f.fogFromCharacter === true && f.env.fog !== null && writeAnchorRel(f.anchorChar, f.cameraPos, fo, 0) ? 1 : 0;
     u.fogOrigin = fo;

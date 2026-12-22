@@ -1,6 +1,6 @@
 /**
  * The character relative to the camera, for the shaders that fade by distance (grass, water ripples and foam): "decide on far-distance rendering based on character location and not camera
- * location" (the distance rule). The chase camera sits on a boom up to 10 m behind the character, so a fade keyed to the camera changes while the player only turns; keyed to the character it
+ * location" (the distance rule). The chase camera sits on a boom up to 10 m behind the character (level; about 100 m at full zoom-out pitched steeply down), so a fade keyed to the camera changes while the player only turns; keyed to the character it
  * cannot. A fade measures from the character's position, which a camera-relative shader gets as the vector `character - camera` (this file writes it).
  *
  * No anchor (`FrameInput.anchorChar` absent: before login, after logout, in Map View) writes zeros, so the shader's distance is measured from the camera exactly as it was.
@@ -9,24 +9,36 @@
  */
 
 /**
- * The farthest the character may be from the camera for the anchor to count, metres (squared in the test). The boom is at most 10 m and the pivot a few metres up; anything beyond this is a frame mismatch
- * (a dungeon frame feeds the anchor in the stream-offset frame the terrain streamer uses, not the camera's), where measuring from the "character" would put the fade on the wrong side of the world.
+ * The farthest the anchor is placed from the camera, metres: a character farther than this is measured from the point this far out on the line from the camera to the character (the offset is CLAMPED, not
+ * dropped). The consumers' margins (the fog's far plane and horizon ring reach, the grass window) are written for an offset of at most this much.
  */
 export const ANCHOR_REL_MAX_M = 64;
+/**
+ * The farthest the character may be from the camera for the anchor to count at all, metres. The chase boom is CAMERA_FAR_LIMIT (10 m) / cos(elevation) long, and the steepest pitch the camera allows
+ * (CAMERA_MAX_ELEVATION, 84.3 degrees) makes that about 101 m, so a player who zooms all the way out and pitches past about 81 degrees puts the camera MORE than ANCHOR_REL_MAX_M from the character with
+ * nothing wrong (renderer ViewerBoom.ts `MAX_VIEWER_PATH`). That is a normal frame and must not pop. Beyond this bound the anchor is a real frame mismatch (a dungeon frame feeds the anchor in the stream-offset
+ * frame the terrain streamer uses, not the camera's, so measuring from the "character" would put the fade on the wrong side of the world) and the frame measures from the camera, as with no anchor.
+ */
+export const ANCHOR_MISMATCH_MAX_M = 128;
 const MAX_SQ = ANCHOR_REL_MAX_M * ANCHOR_REL_MAX_M;
+const MISMATCH_SQ = ANCHOR_MISMATCH_MAX_M * ANCHOR_MISMATCH_MAX_M;
 /*
- * The bound is a plain threshold with no latch: a character that drifts across 64 m from the camera makes the fade pop from the character to the camera for as long as it is out. That is accepted: a boom is
- * at most 10 m, so only a frame mismatch (which has no right answer) gets there, and a latch would need state in a function that allocates nothing and is called with arrays only.
+ * Continuity: within ANCHOR_REL_MAX_M the offset is the character's exactly; from there to ANCHOR_MISMATCH_MAX_M it keeps the character's DIRECTION at ANCHOR_REL_MAX_M length, so the written offset is continuous
+ * across the 64 m line (a hard switch there made every consumer pop by up to 64 m in one frame at full zoom-out). Only the mismatch bound is a plain threshold with no latch: a frame mismatch has no right answer, and a
+ * latch would need state in a function that allocates nothing and is called with arrays only.
  */
 
 /**
- * Write `char - cam` (x, y, z) into `out[o..o + 2]` and return true; or write zeros and return false when `char` is absent or not within ANCHOR_REL_MAX_M of the camera.
+ * Write the character's offset from the camera (x, y, z) into `out[o..o + 2]` and return true: `char - cam` when it is within ANCHOR_REL_MAX_M, that vector scaled down to ANCHOR_REL_MAX_M long when it is farther
+ * but within ANCHOR_MISMATCH_MAX_M; or write zeros and return false when `char` is absent, not finite, or not within ANCHOR_MISMATCH_MAX_M of the camera.
  * `char` is `FrameInput.anchorChar`, `cam` is `FrameInput.cameraPos`.
  */
 export function writeAnchorRel(char: ArrayLike<number> | undefined, cam: ArrayLike<number>, out: { [i: number]: number }, o: number): boolean {
   if (char !== undefined) {
     const dx = char[0] - cam[0], dy = char[1] - cam[1], dz = char[2] - cam[2];
-    if (dx * dx + dy * dy + dz * dz <= MAX_SQ) { out[o] = dx; out[o + 1] = dy; out[o + 2] = dz; return true; }
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= MAX_SQ) { out[o] = dx; out[o + 1] = dy; out[o + 2] = dz; return true; }
+    if (d2 <= MISMATCH_SQ) { const k = ANCHOR_REL_MAX_M / Math.sqrt(d2); out[o] = dx * k; out[o + 1] = dy * k; out[o + 2] = dz * k; return true; }
   }
   out[o] = 0; out[o + 1] = 0; out[o + 2] = 0;
   return false;
