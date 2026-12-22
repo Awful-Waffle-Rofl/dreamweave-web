@@ -4391,7 +4391,7 @@ export class ServerObjectManager {
   /**
    * DreamWeave: every object a missile might hit, in the objects map's order, with how far it can reach (dreamweave/perf/missileTargets.ts). Built once for all the missiles of a frame:
    * while they fly nothing else moves or changes, but for the missiles themselves and what a hit's default script does (updateProjectiles drops the list after one). A sweep asked for
-   * at any other time gets a new list. A method of its own so a test or bench can hand the sweep every object instead.
+   * outside updateProjectiles gets a new list. A method of its own so a test or bench can hand the sweep every object instead.
    */
   private missileTargetsNow(): MissileTargets<ServerObject> {
     const targets = this.missileTargets;

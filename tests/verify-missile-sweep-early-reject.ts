@@ -275,9 +275,9 @@ describe('missile sweep: the work saved', () => {
 /** ACE's Flame Bolt, less Inelastic: a hit bounces it, so it goes on sweeping. */
 const BOLT_STATE = 0x28b48 & ~PhysicsState.Inelastic;
 
-function fly(som: ServerObjectManager, guid: number, pos: V3, vel: V3, over: { state?: number; itemType?: number } = {}): void {
+function fly(som: ServerObjectManager, guid: number, pos: V3, vel: V3, over: { state?: number; itemType?: number; bodyState?: number } = {}): void {
   put(som, guid, { setupId: 1, x: pos.x, y: pos.y, z: pos.z, state: over.state ?? BOLT_STATE, itemType: over.itemType ?? 0 });
-  inner(som).projectiles.set(guid, createMissileBody({ pos, vel, orient: { w: 1, x: 0, y: 0, z: 0 }, state: BOLT_STATE, radius: 0.2 }));
+  inner(som).projectiles.set(guid, createMissileBody({ pos, vel, orient: { w: 1, x: 0, y: 0, z: 0 }, state: over.bodyState ?? BOLT_STATE, radius: 0.2 }));
 }
 
 describe('updateProjectiles: one list of targets for all the missiles of a frame changes nothing', () => {
@@ -296,7 +296,10 @@ describe('updateProjectiles: one list of targets for all the missiles of a frame
         const addCreature = (guid: number): void => {
           const p = spot((r() - 0.5) * 2), m = r();
           const state = m < 0.1 ? PhysicsState.Ethereal : m < 0.2 ? PhysicsState.IgnoreCollisions : m < 0.3 ? PhysicsState.Static : m < 0.4 ? PhysicsState.HasPhysicsBSP : 0;
-          put(som, guid, { setupId: r() < 0.08 ? NOT_LOADED : 1 + Math.floor(r() * SETUPS.size), ...p, quat: r() < 0.7 ? heading(r) : anyQuat(r, 0.5 + r()), scale: 0.5 + r() * 1.5, state, itemType: r() < 0.8 ? ItemType.Creature : ItemType.Container });
+          const o = put(som, guid, { setupId: r() < 0.08 ? NOT_LOADED : 1 + Math.floor(r() * SETUPS.size), ...p, quat: r() < 0.7 ? heading(r) : anyQuat(r, 0.5 + r()), scale: 0.5 + r() * 1.5, state, itemType: r() < 0.8 ? ItemType.Creature : ItemType.Container });
+          // Carried, out of the world, or released out of range: no obstacle if it is a thing, but the loop has never asked that of a creature.
+          const w = r();
+          if (w < 0.1) o.wielderId = 0x80002000; else if (w < 0.2) o.outOfWorld = true; else if (w < 0.3) o.lostCell = true;
           crowd.push(guid);
         };
         for (let i = 0; i < 20; i++) addCreature(0x80002000 + i);
@@ -304,7 +307,9 @@ describe('updateProjectiles: one list of targets for all the missiles of a frame
           const a = r() * Math.PI * 2, speed = 8 + r() * 40;
           // Some missiles are solid to the others: the server took their Missile bit away while they still fly.
           const solid = r() < 0.3 ? { state: 0, itemType: r() < 0.5 ? ItemType.Creature : 0 } : {};
-          fly(som, 0x80004000 + i, spot(0.9 + r() * 0.4), at(Math.cos(a) * speed, Math.sin(a) * speed, 0), solid);
+          // A spent (ethereal) missile still meets what is Static.
+          const bodyState = r() < 0.25 ? BOLT_STATE | PhysicsState.Ethereal : BOLT_STATE;
+          fly(som, 0x80004000 + i, spot(0.9 + r() * 0.4), at(Math.cos(a) * speed, Math.sin(a) * speed, 0), { ...solid, bodyState });
         }
         const scripts: string[] = [];
         // What a hit's script does here: change some other object at once, which the missiles stepped after it must meet.

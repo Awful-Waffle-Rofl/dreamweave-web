@@ -10,7 +10,8 @@
  * creature or flew 1.5 s is launched again between frames, outside the timer, so all of them sweep every frame.
  *
  * The arms fly identical scenes, one frame of each in turn (which goes first rotates), and must end with every projectile in exactly the same place, or the bench fails:
- *   every    every projectile looks at every object and builds every creature's shapes (missileTargetsNow hands it all of them), the loop as it first was
+ *   every    every projectile looks at every object and builds every creature's shapes (missileTargetsNow hands it all of them): the first loop's work, plus filling that list
+ *            for every sweep, which measured up to 10% on top. For a speed-up against real code use --baseline
  *   baseline only with --baseline: the ServerObjectManager of another revision, whatever it does
  *   now      this tree
  * To race another revision, put its file next to ours and name it (do not commit it):
