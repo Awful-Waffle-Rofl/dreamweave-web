@@ -42,4 +42,5 @@ export * from './SequenceFrame.js';
 export * from './staticAnimation.js';
 export * from './particleKinematics.js';
 export * from './shadowFit.js';
+export * from './adaptiveGate.js';
 export * from './distanceAnchor.js';

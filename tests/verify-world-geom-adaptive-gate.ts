@@ -1,0 +1,209 @@
+/**
+ * Distance rule P10, the pure gate (world-geom/adaptiveGate.ts): a proposed adaptive step commits when the character moved a chunk, or after the same direction held 5 s
+ * with the camera not turning; a turn blocks it, a direction flip restarts the hold. Everything runs on the fake clock the test passes (no real delays).
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  ADAPTIVE_HOLD_MS, ADAPTIVE_TURN_QUIET_MS, ADAPTIVE_TURN_RATE_DEG_S, AdaptiveGate, cameraYawDeg,
+} from '../packages/world-geom/src/adaptiveGate.js';
+
+const FRAME_MS = 100; // 10 Hz keeps the loops small; the gate reads only differences of the clock
+
+/** A gate fed by a fake clock: the character at block (bx, by), the camera at `yaw`. */
+class Rig {
+  g = new AdaptiveGate();
+  t = 0; yaw = 0; bx = 5; by = 5; epoch = 1; active = true;
+  /** One frame: advance the clock, `turn` deg/s of camera yaw, then observe. */
+  frame(turnDegPerS = 0, ms = FRAME_MS): void {
+    this.t += ms; this.yaw += turnDegPerS * ms / 1000;
+    this.g.observe(this.t, this.active, this.epoch, this.bx, this.by, this.yaw);
+  }
+  /** One frame with a proposal of `dir`; the answer. */
+  propose(dir: number, turnDegPerS = 0): boolean { this.frame(turnDegPerS); return this.g.decide(dir, this.t); }
+}
+
+describe('AdaptiveGate: a chunk move commits at once', () => {
+  it('a proposal waits, the character moves a block, and the very next proposal commits; the grant is used up by that one step', () => {
+    const r = new Rig();
+    r.frame();
+    expect(r.propose(-1)).toBe(false);
+    r.bx++; // the anchor block moved
+    expect(r.propose(-1)).toBe(true);
+    expect(r.propose(-1)).toBe(false); // the next step needs another move or a 5 s hold
+    expect(r.g.commits).toBe(1);
+  });
+
+  it('a move commits while the camera is turning (a move is the thing that may change the picture)', () => {
+    const r = new Rig();
+    r.frame(90);
+    expect(r.propose(-1, 90)).toBe(false);
+    r.by--;
+    expect(r.propose(-1, 90)).toBe(true);
+  });
+
+  it('a teleport (the anchor epoch advances with the block unchanged) is a move too', () => {
+    const r = new Rig();
+    r.frame();
+    r.epoch++;
+    expect(r.propose(1)).toBe(true);
+  });
+
+  it('the grant lapses: a move followed by no proposal for ADAPTIVE_HOLD_MS commits nothing later, while the camera turns', () => {
+    const r = new Rig();
+    r.frame();
+    r.bx++;
+    r.frame();
+    for (let ms = 0; ms < ADAPTIVE_HOLD_MS + 500; ms += FRAME_MS) r.frame(90);
+    expect(r.propose(-1, 90)).toBe(false);
+  });
+
+  it('the first observation is a baseline, not a move', () => {
+    const r = new Rig();
+    r.frame();
+    expect(r.propose(-1)).toBe(false);
+  });
+});
+
+describe('AdaptiveGate: a proposal held for 5 s commits', () => {
+  it('standing still: false until the same direction has been proposed for ADAPTIVE_HOLD_MS, then true once, then another full hold', () => {
+    const r = new Rig();
+    r.frame();
+    const t0 = r.t + FRAME_MS;
+    const commits: number[] = [];
+    for (let i = 0; i < 160; i++) if (r.propose(-1)) commits.push(r.t);
+    expect(commits.length).toBeGreaterThanOrEqual(2);
+    expect(commits[0] - t0).toBe(ADAPTIVE_HOLD_MS);
+    expect(commits[1] - commits[0]).toBeGreaterThanOrEqual(ADAPTIVE_HOLD_MS);
+    expect(commits[1] - commits[0]).toBeLessThanOrEqual(ADAPTIVE_HOLD_MS + FRAME_MS);
+  });
+
+  it('an up proposal holds the same way', () => {
+    const r = new Rig();
+    r.frame();
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(1)) at = r.t;
+    expect(at).toBe(2 * FRAME_MS + ADAPTIVE_HOLD_MS); // the first proposal is the second frame
+  });
+
+  it('a proposal that flips direction restarts the hold', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < ADAPTIVE_HOLD_MS - 2 * FRAME_MS; ms += FRAME_MS) expect(r.propose(-1)).toBe(false);
+    expect(r.propose(1)).toBe(false); // the flip: the hold is now for UP, from here
+    const flipAt = r.t;
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(1)) at = r.t;
+    expect(at - flipAt).toBe(ADAPTIVE_HOLD_MS);
+  });
+
+  it('a tick with no proposal (release) restarts the hold', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < ADAPTIVE_HOLD_MS - FRAME_MS; ms += FRAME_MS) expect(r.propose(-1)).toBe(false);
+    r.frame(); r.g.release();
+    const from = r.t;
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1)) at = r.t;
+    expect(at - from).toBe(ADAPTIVE_HOLD_MS + FRAME_MS);
+  });
+
+  it('dir 0 is no proposal: false, and it restarts the hold', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < ADAPTIVE_HOLD_MS - FRAME_MS; ms += FRAME_MS) r.propose(-1);
+    expect(r.propose(0)).toBe(false);
+    expect(r.propose(-1)).toBe(false);
+  });
+});
+
+describe('AdaptiveGate: a turn blocks', () => {
+  it('turning the whole time: a held proposal never commits (positive control: the same run with the camera still commits at 5 s)', () => {
+    const turning = new Rig(), still = new Rig();
+    turning.frame(); still.frame();
+    let turnedCommits = 0, stillAt = -1;
+    for (let i = 0; i < 300; i++) {
+      if (turning.propose(-1, 90)) turnedCommits++;
+      if (still.propose(-1, 0) && stillAt < 0) stillAt = still.t;
+    }
+    expect(stillAt, 'control: the still camera commits').toBe(2 * FRAME_MS + ADAPTIVE_HOLD_MS);
+    expect(turnedCommits).toBe(0);
+  });
+
+  it('the hold keeps counting through the turn: the step comes ADAPTIVE_TURN_QUIET_MS after the last turning frame', () => {
+    const r = new Rig();
+    r.frame();
+    for (let ms = 0; ms < 8000; ms += FRAME_MS) expect(r.propose(-1, 90)).toBe(false);
+    const turnEnd = r.t; // the last frame that turned
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) if (r.propose(-1, 0)) at = r.t;
+    expect(at - turnEnd).toBe(ADAPTIVE_TURN_QUIET_MS);
+  });
+
+  it('the threshold: a pan under ADAPTIVE_TURN_RATE_DEG_S does not block, one over it does, either way round', () => {
+    for (const [rate, blocks] of [[ADAPTIVE_TURN_RATE_DEG_S * 0.9, false], [ADAPTIVE_TURN_RATE_DEG_S * 1.1, true], [350, true], [-350, true]] as const) {
+      const r = new Rig();
+      r.frame();
+      let at = -1;
+      for (let i = 0; i < 120 && at < 0; i++) if (r.propose(-1, rate)) at = r.t;
+      expect(at >= 0, `rate ${rate}`).toBe(!blocks);
+    }
+  });
+
+  it('the yaw is measured the short way round the 360 degree seam', () => {
+    const g = new AdaptiveGate();
+    g.observe(0, true, 1, 0, 0, 359);
+    g.observe(100, true, 1, 0, 0, 0.9); // 1.9 degrees in 0.1 s = 19 deg/s (under the threshold), not 358.1 degrees the long way
+    g.observe(200, true, 1, 0, 0, 2.8);
+    g.observe(300, true, 1, 0, 0, 4.7);
+    g.observe(400, true, 1, 0, 0, 6.6);
+    let at = -1;
+    for (let t = 500; t < 8000 && at < 0; t += 100) {
+      g.observe(t, true, 1, 0, 0, 6.6 + (t - 400) * 0.0002); // 0.2 deg/s drift
+      if (g.decide(-1, t)) at = t;
+    }
+    expect(at).toBe(500 + ADAPTIVE_HOLD_MS);
+  });
+
+  it('a NaN yaw (looking straight down) keeps the last reading and does not count as a turn', () => {
+    const r = new Rig();
+    r.frame();
+    let at = -1;
+    for (let i = 0; i < 80 && at < 0; i++) { r.t += FRAME_MS; r.g.observe(r.t, true, 1, 5, 5, NaN); if (r.g.decide(-1, r.t)) at = r.t; }
+    expect(at).toBe(2 * FRAME_MS + ADAPTIVE_HOLD_MS);
+  });
+});
+
+describe('AdaptiveGate: no anchor means today\'s behaviour', () => {
+  it('inactive (pre-login, logout, Map View): every proposal commits at once, turning or not, and the hold state does not carry over', () => {
+    const r = new Rig();
+    r.active = false;
+    r.frame(90);
+    for (let i = 0; i < 10; i++) expect(r.propose(i % 2 ? 1 : -1, 90)).toBe(true);
+    r.active = true;
+    r.frame();
+    expect(r.propose(-1)).toBe(false); // the hold starts fresh once the anchor is back
+  });
+
+  it('a gate nobody has observed commits at once (the default before main.ts feeds it)', () => {
+    expect(new AdaptiveGate().decide(-1, 0)).toBe(true);
+  });
+});
+
+describe('cameraYawDeg: the camera heading from its quaternion', () => {
+  const qy = (deg: number): number[] => { const h = deg * Math.PI / 360; return [0, Math.sin(h), 0, Math.cos(h)]; };
+  it('a turn of d degrees about the vertical axis changes it by d, sweeping 0..360 in 5 degree steps', () => {
+    let prev = cameraYawDeg(qy(0));
+    for (let a = 5; a <= 360; a += 5) {
+      const y = cameraYawDeg(qy(a));
+      let d = y - prev; d -= 360 * Math.round(d / 360);
+      expect(Math.abs(Math.abs(d) - 5), `at ${a}`).toBeLessThan(1e-9);
+      prev = y;
+    }
+  });
+  it('a pitched camera still reports its heading; straight down or up has none (NaN)', () => {
+    const pitch = (deg: number): number[] => { const h = deg * Math.PI / 360; return [Math.sin(h), 0, 0, Math.cos(h)]; };
+    expect(cameraYawDeg(pitch(30))).toBeCloseTo(cameraYawDeg([0, 0, 0, 1]), 9);
+    expect(Number.isNaN(cameraYawDeg(pitch(90)))).toBe(true);
+    expect(Number.isNaN(cameraYawDeg(pitch(-90)))).toBe(true);
+  });
+});

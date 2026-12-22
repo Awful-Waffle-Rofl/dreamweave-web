@@ -1,0 +1,101 @@
+/**
+ * The adaptive gate: the one rule a frame-time driven system (adaptive draw distance, Adaptive Degrade) routes its proposed changes through, so that what is drawn
+ * does not change while the player turns the camera. Pure, three-free and allocation-free per call; the clock is the `nowMs` the caller passes (a test passes a fake one).
+ *
+ * A system proposes a step, up (+1) or down (-1), each time it would take one. The gate answers whether to take it NOW:
+ *  - yes, at once, when the character moved a chunk (the distance anchor's block or epoch changed) within the last ADAPTIVE_HOLD_MS: a move is the one thing the owner
+ *    allows to change the picture at any time, and the grant is used up by the step it lets through;
+ *  - yes, once the SAME direction has been proposed without a break for ADAPTIVE_HOLD_MS, and the camera has not been turning for ADAPTIVE_TURN_QUIET_MS;
+ *  - otherwise no. A proposal that flips direction, or a tick with no proposal (`release`), starts the hold over. A turn does NOT reset the hold, it only waits: the
+ *    step comes ADAPTIVE_TURN_QUIET_MS after the last turning frame.
+ * A step that commits starts the hold over, so a system that keeps proposing steps is let through one per ADAPTIVE_HOLD_MS (or one per chunk moved).
+ *
+ * No anchor (before login, after logout, Map View: `observe` with `active` false): the gate lets everything through, exactly as the systems behave without it.
+ *
+ * Emergency: neither system has a separate hard floor for a very low frame rate today (Adaptive Degrade's very-low weight and dynamic resolution's FAR_DOWN_MS
+ * only size a step), so the gate has no bypass either; the slowest case pays one hold per step.
+ */
+
+/** How long a proposal must hold before it commits while standing still (the owner's 5 s), and how long a chunk move keeps its grant. */
+export const ADAPTIVE_HOLD_MS = 5000;
+/**
+ * The camera counts as turning while its yaw changes faster than this, deg/s. 20 deg/s is a slow deliberate pan (a keyboard turn or a mouse drag is several times
+ * faster; the chase camera's own settling and a held stick's drift are well under it); anything at or below it reads as the camera at rest.
+ */
+export const ADAPTIVE_TURN_RATE_DEG_S = 20;
+/** The camera must have been below the turn rate for this long before a held proposal commits. A per-frame rate is spiky (a mouse reports in bursts), so one second spans the gaps of a continuous turn. */
+export const ADAPTIVE_TURN_QUIET_MS = 1000;
+
+export class AdaptiveGate {
+  private t = 0;
+  private active = false;
+  private haveBlock = false;
+  private epoch = 0;
+  private bx = 0;
+  private by = 0;
+  /** When the character last moved a chunk (-Infinity: never). */
+  private moveAt = -Infinity;
+  private haveYaw = false;
+  private yaw = 0;
+  /** When the camera was last turning faster than the threshold (-Infinity: never). */
+  private turnAt = -Infinity;
+  private dir = 0;
+  private since = 0;
+  /** Steps let through (a test reads it). */
+  commits = 0;
+
+  /** The time of the last `observe`: the clock a caller without its own passes to `decide`. */
+  get now(): number { return this.t; }
+
+  /**
+   * Once per frame, after the camera is final. `active`: the distance anchor is in use (placed and not suspended by Map View). `epoch`, `bx`, `by`: the anchor's.
+   * `yawDeg`: the world camera's heading, degrees (any range; the turn is measured the short way round).
+   */
+  observe(nowMs: number, active: boolean, epoch: number, bx: number, by: number, yawDeg: number): void {
+    const dt = nowMs - this.t;
+    if (this.haveYaw && dt > 0) {
+      let d = yawDeg - this.yaw;
+      d -= 360 * Math.floor(d / 360 + 0.5); // into [-180, 180)
+      if ((d < 0 ? -d : d) * 1000 > ADAPTIVE_TURN_RATE_DEG_S * dt) this.turnAt = nowMs;
+    }
+    if (yawDeg === yawDeg) { this.yaw = yawDeg; this.haveYaw = true; } // a NaN yaw keeps the last one
+    if (this.haveBlock && (epoch !== this.epoch || bx !== this.bx || by !== this.by)) this.moveAt = nowMs;
+    this.haveBlock = true; this.epoch = epoch; this.bx = bx; this.by = by;
+    this.active = active;
+    this.t = nowMs;
+    if (!active) this.release();
+  }
+
+  /** A tick on which the system proposed nothing: a hold in progress starts over. */
+  release(): void { this.dir = 0; }
+
+  /** Whether a proposed step, `dir` > 0 up or < 0 down (0 is no proposal and returns false), is taken at `nowMs`. A true answer is a commit: the caller takes the step. */
+  decide(dir: number, nowMs: number): boolean {
+    if (!(dir > 0 || dir < 0)) { this.release(); return false; }
+    if (!this.active) { this.commits++; return true; }
+    const d = dir > 0 ? 1 : -1;
+    if (d !== this.dir) { this.dir = d; this.since = nowMs; }
+    if (nowMs - this.moveAt < ADAPTIVE_HOLD_MS) { this.moveAt = -Infinity; return this.commit(); }
+    if (nowMs - this.since >= ADAPTIVE_HOLD_MS && nowMs - this.turnAt >= ADAPTIVE_TURN_QUIET_MS) return this.commit();
+    return false;
+  }
+
+  private commit(): boolean {
+    this.dir = 0;
+    this.commits++;
+    return true;
+  }
+}
+
+/**
+ * The camera's heading in degrees, from its orientation quaternion `q` = [x, y, z, w]: the direction of the view's forward axis (-z, `Object3D.lookAt`'s convention)
+ * on the ground plane, atan2(x, z). Only changes in it are read (the gate measures a rate), so the zero direction does not matter. Looking straight up or down leaves no
+ * horizontal direction: NaN, which `AdaptiveGate.observe` takes as "no new reading".
+ */
+export function cameraYawDeg(q: ArrayLike<number>): number {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const fx = -2 * (x * z + w * y);
+  const fz = -(1 - 2 * (x * x + y * y));
+  if (fx * fx + fz * fz < 1e-6) return NaN;
+  return Math.atan2(fx, fz) * (180 / Math.PI);
+}

@@ -1,0 +1,56 @@
+/**
+ * Distance rule P10, allocation: the adaptive gate's per-frame path (`observe`, `decide`, `release`, `cameraYawDeg`) and the controller step that calls it
+ * (`DegMulController.tick` with a gate, accepting and denying steps) allocate nothing once warm. Measured with tests/_harness/allocProbe.ts, positive control through the
+ * same machinery. Its own file on purpose: the probe shares V8's type feedback with whatever ran before it in the worker.
+ */
+import { describe, expect, it } from 'vitest';
+import { allocPerFrame, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
+import { AdaptiveGate, cameraYawDeg } from '../packages/world-geom/src/adaptiveGate.js';
+import { DegMulController } from '../packages/renderer/src/models/DegradeLod.js';
+
+describe('the adaptive gate allocates nothing per frame once warm', () => {
+  it('observe + decide + release + cameraYawDeg over a camera that turns, stops and a character that crosses chunks (positive control: one array per frame is seen)', () => {
+    const g = new AdaptiveGate();
+    const q = new Float64Array([0, 0, 0, 1]);
+    let i = 0, t = 0, sink = 0;
+    const step = (): void => {
+      i++; t += 16.7;
+      const a = ((i % 900) < 450 ? i * 0.02 : 9) * 0.5; // turns for 450 frames, then holds still
+      q[1] = Math.sin(a); q[3] = Math.cos(a);
+      g.observe(t, i % 3000 > 40, 1 + ((i / 700) | 0), 5 + ((i / 300) | 0) % 3, 7, cameraYawDeg(q));
+      if (g.decide(i % 5 === 0 ? 1 : -1, t)) sink++;
+      if (i % 11 === 0) g.release();
+    };
+    for (let k = 0; k < 4000; k++) step();
+    const res = allocPerFrame(step);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(-1);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    let keep: Float64Array | null = null;
+    const withAlloc = allocPerFrame(() => { step(); keep = new Float64Array(4); });
+    void keep; void sink;
+    expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
+    expect(positiveControl().bytesPerFrame).toBeGreaterThan(res.bytesPerFrame);
+  }, 60_000);
+
+  it('DegMulController.tick through a gate (steps accepted and denied) allocates nothing once warm', () => {
+    const g = new AdaptiveGate();
+    const c = new DegMulController();
+    c.gate = g;
+    let i = 0, t = 0, yaw = 0;
+    const step = (): void => {
+      i++; t += 16.7;
+      if ((i % 1200) < 300) yaw += 1.8; // a turn now and then, so steps are denied
+      g.observe(t, true, 1, 5 + ((i / 2500) | 0) % 2, 5, yaw);
+      c.tick((i % 2400) < 1200 ? 4 : 40, true); // very low, then very high frame rates: steps down, then up
+    };
+    for (let k = 0; k < 6000; k++) step();
+    const res = allocPerFrame(step);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeGreaterThan(-1);
+    expect(res.bytesPerFrame, describeAlloc(res)).toBeLessThan(8);
+    let keep: Float64Array | null = null;
+    const withAlloc = allocPerFrame(() => { step(); keep = new Float64Array(4); });
+    void keep;
+    expect(withAlloc.bytesPerFrame, describeAlloc(withAlloc)).toBeGreaterThan(res.bytesPerFrame + 50);
+    expect(c.gate!.commits, 'control: the run did commit steps').toBeGreaterThan(3);
+  }, 60_000);
+});

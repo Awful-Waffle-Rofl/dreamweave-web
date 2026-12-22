@@ -58,6 +58,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
+import { AdaptiveGate, cameraYawDeg } from '@ac/world-geom/adaptiveGate.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -3919,6 +3920,9 @@ async function main() {
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
   const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
+  /** Distance rule P10: Adaptive Degrade's deg_mul steps go through this gate (world-geom/adaptiveGate.ts); dynamic resolution's draw-distance steps go through `sceneManager.distanceStepGate`. */
+  const degMulGate = new AdaptiveGate();
+  degradeLod.controller.gate = degMulGate;
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -23629,6 +23633,12 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
+    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final: whether the anchor is in use, its block, and the camera's heading.
+    {
+      const aActive = distanceAnchor.placed && !distanceAnchor.suspended, aYaw = cameraYawDeg(sceneManager.cameraRecord.quat);
+      degMulGate.observe(now, aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by, aYaw);
+      sceneManager.distanceStepGate.observe(now, aActive, distanceAnchor.epoch, distanceAnchor.bx, distanceAnchor.by, aYaw);
+    }
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.

@@ -93,7 +93,16 @@
  *    back at max and every draw-distance step is restored, and only after the
  *    full back-off (upAllowedAt, never shortened by HEADROOM_HOLD_MS), so a
  *    shed / restore pair that flaps doubles the hold like a ratio raise does.
+ *
+ * Distance rule P10: with a `gate` (world-geom/adaptiveGate.ts), every draw-distance step (down: the CPU-explained step and the last-resort step; up: the one
+ * restored with headroom) is a PROPOSAL the gate commits only when the character moved a chunk, or the same direction held 5 s while the camera was not
+ * turning, so the loaded and drawn world never changes while the player turns. A denied step is skipped and nothing else in that window's decision changes
+ * (the ratio part of a raise still happens; a denied down step ends the window as a no-op rather than falling through to a ratio step, so a CPU-bound frame
+ * is never traded for pixels). A window with no distance proposal releases the gate, so a hold is continuous windows. Resolution steps are not gated: they
+ * are not a distance decision. No gate, or no distance anchor (Map View, pre-login): every step is taken as above.
  */
+
+import type { AdaptiveGate } from '@ac/world-geom/adaptiveGate.js';
 
 export const TARGET_FRAME_MS = 1000 / 30;
 export const DOWN_MS = 38;
@@ -146,6 +155,8 @@ export interface DynamicResolutionOptions {
   shed?: () => boolean;
   /** Restore one shed graphics step with full headroom (header). True = it restored. */
   restore?: () => boolean;
+  /** The adaptive gate every draw-distance step goes through (header). Absent: every step is taken. */
+  gate?: AdaptiveGate;
 }
 
 function quantize(r: number): number {
@@ -161,6 +172,9 @@ export class DynamicResolution {
   private readonly onChange: ((ratio: number, distanceSteps: number) => void) | undefined;
   private readonly shedHook: (() => boolean) | undefined;
   private readonly restoreHook: (() => boolean) | undefined;
+  private readonly gate: AdaptiveGate | undefined;
+  /** Set when this window proposed a draw-distance step (an evaluation that proposes none releases the gate). */
+  private proposed = false;
   /** The median before the last shed. */
   private pendingShed: { median: number } | null = null;
   /** The median of the most recent evaluated window (read-only state for the slow-machine check). */
@@ -207,6 +221,7 @@ export class DynamicResolution {
     this.onChange = opts.onChange;
     this.shedHook = opts.shed;
     this.restoreHook = opts.restore;
+    this.gate = opts.gate;
   }
 
   get ratio(): number { return this._ratio; }
@@ -271,6 +286,18 @@ export class DynamicResolution {
   }
 
   private evaluate(now: number): void {
+    this.proposed = false;
+    this.evaluateWindow(now);
+    if (!this.proposed) this.gate?.release();
+  }
+
+  /** The gate's answer for a draw-distance step (+1 up, -1 down) at `now`; true without a gate. */
+  private distanceStepAllowed(dir: number, now: number): boolean {
+    this.proposed = true;
+    return this.gate === undefined || this.gate.decide(dir, now);
+  }
+
+  private evaluateWindow(now: number): void {
     const med = this.median();
     this._lastWindowMedianMs = med;
     const work = this.workKnown && this.count > 0 ? this.median(this.works) : null;
@@ -322,6 +349,7 @@ export class DynamicResolution {
     if (med > DOWN_MS) {
       // CPU-set frames: fewer draw calls first; the ratio only once there is no distance left.
       if (cpuExplained && this._distanceSteps < this.maxDistanceSteps) {
+        if (!this.distanceStepAllowed(-1, now)) return;
         this.down(now);
         this.apply(this._ratio, this._distanceSteps + 1, now);
         return;
@@ -347,7 +375,7 @@ export class DynamicResolution {
           return;
         }
       }
-      if (this._distanceSteps < this.maxDistanceSteps) {
+      if (this._distanceSteps < this.maxDistanceSteps && this.distanceStepAllowed(-1, now)) {
         this.down(now);
         this.apply(this._ratio, this._distanceSteps + 1, now);
       }
@@ -374,7 +402,8 @@ export class DynamicResolution {
         const q = Math.floor(room / RATIO_QUANTUM + 1e-9) * RATIO_QUANTUM;
         if (q > this._ratio + 1e-9) next = q;
       }
-      const steps = Math.max(0, this._distanceSteps - 1);
+      let steps = Math.max(0, this._distanceSteps - 1);
+      if (steps !== this._distanceSteps && !this.distanceStepAllowed(1, now)) steps = this._distanceSteps;
       if (next > this._ratio || steps !== this._distanceSteps) {
         this.lastUpAt = now;
         this.apply(next, steps, now);
