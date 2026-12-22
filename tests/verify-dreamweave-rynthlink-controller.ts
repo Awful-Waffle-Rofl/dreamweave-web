@@ -123,13 +123,61 @@ describe('every way a link closes says its line once', () => {
   /** A linked rig whose world is in place. */
   const linked = (): RynthWorldRig => { const r = rynthWorldRig(); r.start(); r.chat.length = 0; return r; };
   /** A rig whose link is being opened at character select, world bound. */
-  const opening = (): RynthWorldRig => {
+  const selecting = (): RynthWorldRig => {
     const r = rynthWorldRig();
     r.runtime.bindWorld(r.world);
     r.login();
     r.open();
     return r;
   };
+  /** The same, with the character in the world before the handshake ends. */
+  const opening = (): RynthWorldRig => {
+    const r = selecting();
+    r.enterWorld();
+    return r;
+  };
+
+  it('says nothing for attempts that never linked at character select, world bound', () => {
+    const r = selecting();
+    r.rynth.close();
+    for (let i = 0; i < 2; i++) {
+      const host = new FakeRynth();
+      r.open(host);
+      host.close();
+    }
+    expect(r.lines()).toEqual([]);
+  });
+
+  it('says nothing when the setting goes off during a handshake at character select', () => {
+    const r = selecting();
+    r.runtime.close();
+    expect(r.lines()).toEqual([]);
+  });
+
+  it('says nothing when the setting goes off during a handshake in the world', () => {
+    const r = opening();
+    r.runtime.close();
+    expect(r.lines()).toEqual([]);
+  });
+
+  it('forgets that a link was made once it has closed', () => {
+    const r = selecting();
+    r.rynth.ack();
+    r.rynth.close();
+    r.chat.length = 0;
+    const host = new FakeRynth();
+    r.open(host);
+    host.close();
+    expect(r.lines()).toEqual([]);
+  });
+
+  it('says that a link which had been made closed, also at character select', () => {
+    const r = selecting();
+    r.rynth.ack();
+    r.chat.length = 0;
+    r.rynth.close();
+    expect(r.lines()).toEqual([RYNTH_COPY.closed]);
+  });
 
   it('late', () => {
     const r = linked();
@@ -150,14 +198,14 @@ describe('every way a link closes says its line once', () => {
     const r = opening();
     r.at.t += 15_001;
     for (const tick of [...r.intervals]) tick();
-    expect(r.lines()).toEqual([RYNTH_COPY.unexpected]);
+    expect(r.lines()).toEqual([RYNTH_COPY.unexpectedWorld]);
     expect(r.intervals.size).toBe(0);
   });
 
   it.each([['protocol', { protocol: 2 }], ['bad-ack', 'not json']] as const)('%s', (_why, ack) => {
     const r = opening();
     r.rynth.ack(ack);
-    expect(r.lines()).toEqual([RYNTH_COPY.unexpected]);
+    expect(r.lines()).toEqual([RYNTH_COPY.unexpectedWorld]);
   });
 
   it('account-changed', () => {

@@ -161,6 +161,8 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   /** The Thread the character is in has been told to Rynth and the player. */
   let threadNoted = false;
   let wasDead = false;
+  /** The link had reached `linked`, so its closing is news wherever the player is. */
+  let wasLinked = false;
   /** The last swing was Rynth's, so a release stops it. */
   let rynthAttacked = false;
 
@@ -284,6 +286,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   const onLinked = (p: RynthLinkPort): void => {
     pose = newPose(p);
+    wasLinked = true;
     // A request stranded before now cannot be told from a held key: it goes, and a player who is holding presses again.
     d.attackRequest()?.abandonHeld();
     // Stopped before anything is said: a chat fault must not leave both running.
@@ -372,7 +375,11 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       if (state !== 'idle') return;
       release();
       pose = null;
-      if (why) say(closeLine(why));
+      // At character select an attempt that never linked is tried again and again: no line for each.
+      // "Disconnected" is only for a link that was made; in the world, why one was never made is still said.
+      const line = why ? closeLine(why) : null;
+      if (line && (wasLinked || (d.inWorld() && line !== RYNTH_COPY.closed))) say(line);
+      wasLinked = false;
     },
 
     linkFrame(f) {
