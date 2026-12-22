@@ -53,6 +53,9 @@ export function isPlayerGuid(guid: number): boolean {
 /** Who spoke, as a row remembers it. `guidUnknown` marks the one case where the guid really is not known: a channel broadcast carries only the name. */
 export interface ChatSender { name: string; guid: number; self?: boolean; guidUnknown?: boolean }
 
+/** A line that is text and nothing else: no name link and no coordinate link is made of it (RynthLink's PRINT, untrusted). */
+export const PLAIN_SENDER: ChatSender = Object.freeze({ name: '', guid: 0 });
+
 /**
  * Whether a row's sender name should become a /tell link: a non-empty name, not you, and either a player guid or
  * an explicitly unknown one (`guidUnknown`: channel lines, which only players send). An NPC's say or tell is not tellable.

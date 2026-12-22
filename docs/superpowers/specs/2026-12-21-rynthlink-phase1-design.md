@@ -172,7 +172,7 @@ One rule for every type, checked in order:
 | Nothing was sent | busy if the client is busy, else refused |
 | The send threw, or the connection is down | failed |
 
-The list has 31 types: the 22 in the RynthLink spec, plus 9 that RynthHost's code sends and the spec does not list.
+The list has 32 types: the 22 in the RynthLink spec, plus 10 that RynthHost's code sends and the spec does not list.
 
 | Type | Runs through | Note |
 |---|---|---|
@@ -185,6 +185,7 @@ The list has 31 types: the 22 in the RynthLink spec, plus 9 that RynthHost's cod
 | `0x0048`, `0x004A` cast | `host.cast` | Refused outside magic mode |
 | `0x0053` combat mode | `host.setCombatMode` | Already in that mode: accepted |
 | `0x005D` tell, `0x01DF`, `0x01E1` emotes | `sendGameAction` | |
+| `0x0063` teleport to lifestone (unlisted) | `sendGameAction` | No payload |
 | `0x00C8` identify | `host.appraise(guid, quiet)` | Never opens the Examine window, unless the player asked for the same item |
 | `0x00CD` give | `host.give` | |
 | `0x0195` stop viewing | the client's own container close when it is the open one, else raw | Needs exposing |

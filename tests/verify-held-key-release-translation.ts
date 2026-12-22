@@ -138,3 +138,34 @@ describe('Cmd coming up releases keys whose keyups macOS swallowed', () => {
     expect(cc.autoRun).toBe(true);
   });
 });
+
+/** An outside driver of the keys asks before it releases one: does the player still hold it? */
+describe('isCodeHeldElsewhere reports the physical keys holding a code', () => {
+  it('true while any physical key holds the code, false after the last key-up', () => {
+    const { cc, el } = bound();
+    cc.simulateKeyDown('KeyW'); // the driver's own press is no physical key
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+    el.dispatchEvent(key('keydown', 'KeyW'));
+    el.dispatchEvent(key('keydown', 'ArrowUp'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(key('keyup', 'KeyW'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(key('keyup', 'ArrowUp'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+  });
+
+  it('true while a mouse button bound to the movement is down, false after it comes up', () => {
+    const cc = new CameraController();
+    // A world press: the target is the canvas.
+    const el = Object.assign(new EventTarget(), { tagName: 'CANVAS' });
+    cc.bind(el as unknown as HTMLElement);
+    cc.keyTranslator = (code) => (code.startsWith('Mouse') ? 'KeyW' : code);
+    const mouse = (type: 'mousedown' | 'mouseup'): Event => Object.assign(new Event(type), { button: 3 });
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+    el.dispatchEvent(mouse('mousedown'));
+    expect(cc.isMovingForward).toBe(true);
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(true);
+    el.dispatchEvent(mouse('mouseup'));
+    expect(cc.isCodeHeldElsewhere('KeyW')).toBe(false);
+  });
+});
