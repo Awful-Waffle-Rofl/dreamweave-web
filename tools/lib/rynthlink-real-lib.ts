@@ -84,8 +84,10 @@ export function buffVerdict(v: { newInQuiet: number; newEnchantments: number; ma
 }
 
 /** R4. Kills counted only with a corpse to show for each, after a quiet start with nothing else to fight. */
-export function fightVerdict(v: { spawned: number; otherHostiles: number; quietBefore: boolean; dead: number; corpses: number; attacks: number; seconds: number }): Verdict {
-  return verdictOf(v.spawned === 5 && v.otherHostiles === 0 && v.quietBefore && v.dead >= 3 && v.corpses >= 3 && v.attacks > 0 && v.seconds <= 120);
+export function fightVerdict(v: {
+  spawned: number; seenByTheCheck: number; otherHostiles: number; quietBefore: boolean; dead: number; corpses: number; attacks: number; seconds: number;
+}): Verdict {
+  return verdictOf(v.spawned === 5 && v.seenByTheCheck >= 5 && v.otherHostiles === 0 && v.quietBefore && v.dead >= 3 && v.corpses >= 3 && v.attacks > 0 && v.seconds <= 120);
 }
 
 /** R5. Something that was seen inside a corpse is in the pack now and was not before, and no corpse is left open. */
@@ -117,7 +119,8 @@ export function stopVerdict(v: { before: Activity; after: Activity }): Verdict {
 
 /** R7. Not at the end beforehand; every point reached, in order; then still. */
 export function routeVerdict(v: { startFromEndM: number; reached: number; points: number; after: Activity }): Verdict {
-  return verdictOf(v.startFromEndM > 5 && v.points > 0 && v.reached === v.points && quiet(v.after));
+  // The upper bound refuses a stale position: the route's end is 20 m from where it starts.
+  return verdictOf(v.startFromEndM > 5 && v.startFromEndM < 40 && v.points > 0 && v.reached === v.points && quiet(v.after));
 }
 
 /** R8. */

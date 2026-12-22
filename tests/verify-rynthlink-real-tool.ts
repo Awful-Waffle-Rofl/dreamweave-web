@@ -33,8 +33,8 @@ describe('real Rynth verdicts', () => {
 
   it('counts buffs, kills and loot only with their proof', () => {
     eachBreaks(buffVerdict, { newInQuiet: 0, newEnchantments: 3, manaSpent: 5 }, [{ newInQuiet: 1 }, { newEnchantments: 2 }, { manaSpent: 0 }]);
-    eachBreaks(fightVerdict, { spawned: 5, otherHostiles: 0, quietBefore: true, dead: 3, corpses: 3, attacks: 4, seconds: 90 }, [
-      { spawned: 4 }, { otherHostiles: 1 }, { quietBefore: false }, { dead: 2 }, { corpses: 2 }, { attacks: 0 }, { seconds: 121 },
+    eachBreaks(fightVerdict, { spawned: 5, seenByTheCheck: 5, otherHostiles: 0, quietBefore: true, dead: 3, corpses: 3, attacks: 4, seconds: 90 }, [
+      { spawned: 4 }, { seenByTheCheck: 0 }, { otherHostiles: 1 }, { quietBefore: false }, { dead: 2 }, { corpses: 2 }, { attacks: 0 }, { seconds: 121 },
     ]);
     eachBreaks(lootVerdict, { seenInCorpses: 4, takenFromCorpses: 1, corpseOpenAtEnd: false }, [{ seenInCorpses: 0 }, { takenFromCorpses: 0 }, { corpseOpenAtEnd: true }]);
   });
@@ -52,7 +52,7 @@ describe('real Rynth verdicts', () => {
 
   it('wants something going on before a stop, a route or a kill, and quiet after', () => {
     eachBreaks(stopVerdict, { before: busy, after: still }, [{ before: still }, { after: busy }, { after: { ...still, samples: 2 } }]);
-    eachBreaks(routeVerdict, { startFromEndM: 22, reached: 4, points: 4, after: still }, [{ startFromEndM: 1 }, { reached: 3 }, { points: 0, reached: 0 }, { after: busy }]);
+    eachBreaks(routeVerdict, { startFromEndM: 22, reached: 4, points: 4, after: still }, [{ startFromEndM: 1 }, { startFromEndM: 9000 }, { reached: 3 }, { points: 0, reached: 0 }, { after: busy }]);
     eachBreaks(killedVerdict, { attackingBefore: true, portFreed: true, lostLines: 1, after: still, autoFightStarted: true, linkedAgain: true }, [
       { attackingBefore: false }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { autoFightStarted: false }, { linkedAgain: false },
     ]);

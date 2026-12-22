@@ -172,6 +172,11 @@ async function goTo(page: Page, spot: string): Promise<void> {
   await chat(page, spot);
   await sleep(page, 6000);
   await until(page, async () => (await zone(page)) === 'outside', 15_000);
+  // A tap forward: the page sends where it is only when it moves, and a teleport alone may leave the old position.
+  await page.keyboard.down('w');
+  await sleep(page, 150);
+  await page.keyboard.up('w');
+  await sleep(page, 800);
 }
 
 /** Selects one of the run's creatures, sees that it is the target, and deletes the target as a creature. */
@@ -349,6 +354,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     guidsBefore = new Set((await pack(page)).map((i) => i.guid));
     const others = await otherHostiles(page, spawned, 40);
     const foes = await spawn(page, 5);
+    // The same check, not leaving ours out: a count of nothing must not be a check that sees nothing.
+    const seenByTheCheck = await otherHostiles(page, new Set(), 40);
     const quietBefore = quiet(activity(await watch(page, 6000)));
     const attacksFrom = attacks;
     const from = Date.now();
@@ -364,8 +371,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
       await noteCorpseItems();
     }
     const seconds = round((Date.now() - from) / 1000, 1);
-    record('R4', name, fightVerdict({ spawned: foes.length, otherHostiles: others, quietBefore, dead, corpses: bodies, attacks: attacks - attacksFrom, seconds }), {
-      spawned: foes.length, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: attacks - attacksFrom, seconds,
+    record('R4', name, fightVerdict({ spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacks: attacks - attacksFrom, seconds }), {
+      spawned: foes.length, seenByTheCheck, otherHostiles: others, quietBefore, dead, corpses: bodies, attacksStarted: attacks - attacksFrom, seconds,
     });
   });
 
@@ -515,8 +522,11 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await until(page, async () => !!(gem = (await carried(page)).find((i) => !held.has(i.guid))?.guid ?? 0), 8000);
     if (!gem) { skip('R11', name, 'no Thread gem came: `@dd give` needs an Admin account (submit with --account for one)'); return; }
     const fight = await startFight();
-    await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
-    const entered = await until(page, async () => (await zone(page)) === 'inside', 30_000);
+    let entered = false;
+    for (let attempt = 0; attempt < 3 && !entered; attempt++) {
+      await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      entered = await until(page, async () => (await zone(page)) === 'inside', 15_000);
+    }
     if (!entered) { await stopRynthAi(); record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside: fight.ok }); return; }
     await sleep(page, 6000);
     // Something to fight, so that doing nothing means something.
@@ -595,6 +605,8 @@ async function main(): Promise<number> {
   try {
     listen(page);
     await page.addInitScript(WATCH_SOCKETS);
+    // Out of the world before the reload, or the server still has the character in it.
+    await logOut(page);
     await ev(page, `localStorage.setItem('${SETTING}', '1')`);
     await page.goto(pageUrl, { waitUntil: 'domcontentloaded' });
     if (!(await waitForCharSelect(page, { timeoutMs: 120_000, reloadEveryMs: 40_000, reloadVia: 'goto', url: pageUrl, pollMs: 500 }))) throw new Error('no character select after the reload');
