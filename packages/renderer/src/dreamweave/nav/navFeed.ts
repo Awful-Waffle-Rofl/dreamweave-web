@@ -116,7 +116,11 @@ export class NavFeed {
 
   /** The server's teleport message: its own full cell id and landblock-local point. */
   landing(cell: number, x: number, y: number, z: number): void {
-    this.dispatch({ type: 'landing', at: { cell: cell >>> 0, x, y, z }, now: this.now() });
+    const from = this.meKnown ? { ...this.me } : null;
+    // Until it is seen again the player is at the landing: a second teleport is measured from there.
+    this.me.cell = cell >>> 0; this.me.x = x; this.me.y = y; this.me.z = z;
+    this.meKnown = true;
+    this.dispatch({ type: 'landing', at: { ...this.me }, from, now: this.now() });
   }
 
   /** A pin feed or the quest tracker changed: the trip's pin may have. */

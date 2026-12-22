@@ -8,7 +8,8 @@
  * `state.route`, and feeds every input below, with a `tick` whenever `watchDeadline` falls due.
  *
  * What the host must keep to:
- *  - `landing` is the server's teleport message (its own cell and point), never a forced-position correction;
+ *  - `landing` is the server's teleport message (its own cell and point), never a forced-position correction; `from` is where the
+ *    player stood just before it, when the host knows better than the last `position` fed;
  *  - `position` is fed only while the player is in the world: the first one after a `landing` means "the arrival is on screen";
  *  - `pin` is the trip's own pin (a player pin's slot, or the quest pin for indicator 0), null when it is not there.
  */
@@ -33,8 +34,15 @@ export const HOP_LANDING_M = 12;
 export const PIN_GONE_NEAR_M = 25;
 /** A moved pin is asked about only after it has rested this long, so dragging it does not ask on every change. */
 export const PIN_SETTLE_MS = 2000;
-/** The pin feed (1 Hz on the server) gets this long after the last jump to re-send its "other realm" flag before the flag is believed. */
+/** The server marks the pins dirty on a realm change and flushes them on the next player tick: the flag gets this long after a jump to arrive. */
 export const REALM_SETTLE_MS = 3000;
+/** A move this long inside one dungeon is a teleport the walk did not make (the server's old `TeleportMetres`). */
+export const DUNGEON_TELEPORT_M = 100;
+/**
+ * While a remaining step is quest-gated, tracker changes ask this often at most: a kill counter changes the tracker many times a
+ * minute, and half a minute is as long as an opened gate should go unnoticed.
+ */
+export const GATE_ASK_MS = 30_000;
 /** Automatic asks are at least this far apart, inside the server's gate of 8 per 2 s with room to spare. */
 export const ASK_GAP_MS = 2000;
 /** This many automatic asks inside the window mean client and server disagree: stop rather than loop. */
@@ -90,9 +98,9 @@ export type WatchInput =
   | { type: 'reset'; now: number }
   /** A NavRoute message; `requestId` is its header's echo, 0 from an old server. */
   | { type: 'answer'; msg: NavRouteMsg; requestId: number; now: number }
-  | { type: 'landing'; at: WatchPos; now: number }
+  | { type: 'landing'; at: WatchPos; from?: WatchPos | null; now: number }
   | { type: 'position'; at: WatchPos; now: number }
-  /** `me`: where the player stands now, when the host knows (a vanished pin is judged by it). */
+  /** `me`: where the player stands now, when the host knows better than the last `position` fed (a vanished pin is judged by it). */
   | { type: 'pin'; indicator: number; pin: WatchPin | null; me?: WatchPos | null; now: number }
   | { type: 'tracker'; now: number }
   /** The agent's portal for the current step would not take. */
@@ -116,10 +124,16 @@ interface Trip {
   askedPin: WatchPin | null | undefined;
   /** When a moved pin has rested long enough. */
   pinSettleAt: number | null;
+  /** When the pin was last reported. */
+  pinAt: number;
+  /** When the last teleport landed; null until one does. */
+  landedAt: number | null;
   /** When the route's last jump landed; null until then. */
   lastJumpAt: number | null;
-  /** The quest-gated steps already asked about ("ask once"). */
-  askedGates: string;
+  /** A tracker change no request has been planned after. */
+  gatePending: boolean;
+  /** When a tracker change last asked. */
+  gateAskedAt: number | null;
   /** The portal step already asked about after a refusal. */
   refused: string;
 }
@@ -183,15 +197,26 @@ function stayedInStepDungeon(step: NavStep, at: WatchPos): boolean {
 }
 
 const stepId = (s: NavStep): string => `${s.kind}:${s.cell}:${s.x}:${s.y}:${s.z}:${s.toCell}`;
-const lockedSteps = (steps: readonly NavStep[]): string => steps.filter((s) => (s.flags & NavStepFlag.Locked) !== 0).map(stepId).join('|');
 const samePlace = (a: WatchPos, b: WatchPos): boolean => a.cell === b.cell && a.x === b.x && a.y === b.y && a.z === b.z;
+const copyPos = (p: WatchPos): WatchPos => ({ cell: p.cell, x: p.x, y: p.y, z: p.z });
+const copyPin = (p: WatchPin): WatchPin => ({ cell: p.cell, x: p.x, y: p.y, z: p.z, otherRealm: p.otherRealm });
+/** On the final walk the Indoor flag means the target is in a dungeon. */
+const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
+/** The pin is no longer where the last request was planned to: the held route leads to the old place. */
+const pinMoved = (t: Trip): boolean => !!t.pin && !!t.askedPin && !samePlace(t.pin, t.askedPin);
 
-/** Whether a `position` input at `me` would change anything. Allocates nothing: the host asks this many times a second. */
+function gatedAhead(route: NavState): boolean {
+  if (route.kind !== 'route') return false;
+  for (let i = route.current; i < route.steps.length; i++) if ((route.steps[i]!.flags & NavStepFlag.Locked) !== 0) return true;
+  return false;
+}
+
+/** Whether a `position` input at `me` would change more than the remembered place. Allocates nothing. */
 export function positionMatters(state: WatchState, me: WatchPos): boolean {
   if (state.inPortal) return true;
   const t = state.trip;
   const route = state.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm) return false;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || pinMoved(t)) return false;
   return reachesTarget(me, route.steps[route.steps.length - 1]!);
 }
 
@@ -208,12 +233,24 @@ export function watchDeadline(state: WatchState): number | null {
     const free = state.lastSentAt === null ? 0 : state.lastSentAt + ASK_GAP_MS;
     if (t.retry) at = Math.min(at, Math.max(t.retry.at, free));
     else if (t.queued) at = Math.min(at, free);
+    else if (t.gatePending && gatedAhead(state.route)) at = Math.min(at, Math.max(gateFreeAt(t), free));
   }
   return at === Infinity ? null : at;
 }
 
-/** The next state for one input. Total and pure: `prev` is not changed. */
+const gateFreeAt = (t: Trip): number => (t.gateAskedAt === null ? 0 : t.gateAskedAt + GATE_ASK_MS);
+const due = (state: WatchState, now: number): boolean => { const at = watchDeadline(state); return at !== null && now >= at; };
+
+/** Whether this input leaves the state exactly as it is. */
+function quiet(state: WatchState, input: WatchInput): boolean {
+  if (input.type === 'tick') return !due(state, input.now);
+  if (input.type !== 'position') return false;
+  return state.me !== null && samePlace(state.me, input.at) && !positionMatters(state, input.at) && !due(state, input.now);
+}
+
+/** The next state for one input. Total and pure: `prev` is not changed, and is returned itself when nothing changes. */
 export function watchStep(prev: WatchState, input: WatchInput): WatchResult {
+  if (quiet(prev, input)) return { state: prev, send: null, note: null, stepFailed: false };
   const s: WatchState = { ...prev, trip: prev.trip ? { ...prev.trip } : null, autoAsks: prev.autoAsks.slice() };
   const out: Out = { send: null, note: null, stepFailed: false };
   apply(s, out, input);
@@ -227,25 +264,29 @@ function apply(s: WatchState, out: Out, input: WatchInput): void {
     case 'start': start(s, out, input); return;
     case 'autoPlay': if (t) t.autoPlay = input.on; return;
     // A cancelled trip reads as a Stop answered by the server did: the panels show nothing and a follower knows it was stopped.
+    // With no trip there is nothing to stop, and "Nav is turned off" stays standing.
     case 'stop': if (t) end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.Stopped }); return;
     case 'reset': end(s, { kind: 'none' }); s.inPortal = false; s.me = null; s.autoAsks = []; s.lastSentAt = null; return;
     case 'answer': answer(s, out, input.msg, input.requestId, input.now); return;
-    case 'landing': landing(s, input.at, input.now); return;
+    case 'landing': landing(s, copyPos(input.at), input.from ? copyPos(input.from) : s.me, input.now); return;
     case 'position':
-      s.me = input.at;
+      s.me = copyPos(input.at);
       s.inPortal = false;
-      arriveOnFoot(s, input.at);
+      arriveOnFoot(s, s.me);
       return;
     case 'pin':
-      if (input.me) s.me = input.me;
+      if (input.me) s.me = copyPos(input.me);
       if (t && t.indicator === input.indicator) pinChanged(s, out, input.pin, input.now);
       return;
     case 'tracker': trackerChanged(s); return;
     case 'portalRefused': portalRefused(s, out); return;
     case 'walkArrived':
-      if (!t || s.route.kind !== 'route' || s.route.current !== s.route.steps.length - 1) return;
-      if (t.pin?.otherRealm) askAgain(s, 'wrong-realm', true);
-      else arrived(s);
+      // A walk to where the pin was is not arrival: the ask for its new place goes out.
+      if (!t || s.route.kind !== 'route' || s.route.current !== s.route.steps.length - 1 || pinMoved(t)) return;
+      if (!t.pin?.otherRealm) { arrived(s); return; }
+      // A flag from before the landing says nothing until the pin feed has had its time: the walker's next report, or the tick, decides.
+      if (t.landedAt !== null && t.pinAt < t.landedAt && input.now - t.landedAt < REALM_SETTLE_MS) return;
+      askAgain(s, 'wrong-realm', true);
       return;
     case 'tick': return;
   }
@@ -278,7 +319,8 @@ function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'star
   }
   s.trip = {
     indicator: input.indicator, autoPlay: input.autoPlay, waiting: null, queued: null, retry: null,
-    pin: input.pin, askedPin: input.pin, pinSettleAt: null, lastJumpAt: null, askedGates: '', refused: '',
+    pin: input.pin && copyPin(input.pin), askedPin: input.pin && copyPin(input.pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
+    lastJumpAt: null, gatePending: false, gateAskedAt: null, refused: '',
   };
   // A person asking again starts the automatic count over.
   s.autoAsks = [];
@@ -296,6 +338,7 @@ function send(s: WatchState, out: Out, reason: AskReason, now: number): void {
   t.askedPin = t.pin;
   t.pinSettleAt = null;
   t.lastJumpAt = null;
+  t.gatePending = false;
   s.lastSentAt = now;
   s.route = { kind: 'pending', indicator: t.indicator };
   out.send = { indicator: t.indicator, requestId, reason };
@@ -334,11 +377,12 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
   end(s, { kind: 'cleared', indicator: t.indicator, reason: msg.reason });
 }
 
-function landing(s: WatchState, at: WatchPos, now: number): void {
+function landing(s: WatchState, at: WatchPos, from: WatchPos | null, now: number): void {
   s.me = at;
   s.inPortal = true;
   const t = s.trip;
   if (!t) return;
+  t.landedAt = now;
   // The answer on its way was planned from the old place.
   if (t.waiting) {
     t.waiting = null;
@@ -347,7 +391,6 @@ function landing(s: WatchState, at: WatchPos, now: number): void {
   }
   const route = s.route;
   if (route.kind !== 'route') return;
-  if (arriveOnFoot(s, at)) return;
   const step = route.steps[route.current]!;
   const next = route.current + 1;
   if (next < route.steps.length && landedAsPlanned(step, at)) {
@@ -355,7 +398,11 @@ function landing(s: WatchState, at: WatchPos, now: number): void {
     if (next === route.steps.length - 1) t.lastJumpAt = now;
     return;
   }
-  if (stayedInStepDungeon(step, at)) return;
+  // Put down on the target: the first position on screen says so, with a pin flag that is up to date by then.
+  if (!t.autoPlay && reachesTarget(at, route.steps[route.steps.length - 1]!)) { t.lastJumpAt = now; return; }
+  // A walker hops about a dungeon on any walk, and the final walk is still there to do wherever in the dungeon it starts; a player
+  // on foot moved further than a walk between two steps is somewhere the route does not lead from.
+  if (stayedInStepDungeon(step, at) && (t.autoPlay || step.kind === NavStepKind.Walk || from === null || flatDistance(from, at) <= DUNGEON_TELEPORT_M)) return;
   askAgain(s, 'teleport', true);
 }
 
@@ -363,20 +410,18 @@ function landing(s: WatchState, at: WatchPos, now: number): void {
 function arriveOnFoot(s: WatchState, me: WatchPos): boolean {
   const t = s.trip;
   const route = s.route;
-  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm) return false;
+  if (!t || t.autoPlay || route.kind !== 'route' || t.pin?.otherRealm || pinMoved(t)) return false;
   const target = route.steps[route.steps.length - 1]!;
   if (!reachesTarget(me, target)) return false;
   arrived(s);
   return true;
 }
 
-/** On the final walk the Indoor flag means the target is in a dungeon. */
-const reachesTarget = (me: WatchPos, target: NavStep): boolean => atPlace(me, target, (target.flags & NavStepFlag.Indoor) !== 0, HAND_ARRIVE_M);
-
 function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number): void {
   const t = s.trip!;
   const before = t.pin;
-  t.pin = pin;
+  t.pin = pin && copyPin(pin);
+  t.pinAt = now;
   if (pin === null) {
     t.pinSettleAt = null;
     if (before === null || before === undefined) return;
@@ -384,7 +429,7 @@ function pinChanged(s: WatchState, out: Out, pin: WatchPin | null, now: number):
     return;
   }
   // The first report of a pin not known when the request went out is its baseline.
-  if (t.askedPin === undefined) { t.askedPin = pin; return; }
+  if (t.askedPin === undefined) { t.askedPin = t.pin; return; }
   if (t.askedPin !== null && samePlace(t.askedPin, pin)) { t.pinSettleAt = null; return; }
   // Every further move restarts the wait; a repeat of the same place (the feed re-sends all pins) does not.
   if (!before || !samePlace(before, pin)) t.pinSettleAt = now + PIN_SETTLE_MS;
@@ -406,13 +451,10 @@ function pinGone(s: WatchState, out: Out, last: WatchPin): void {
   end(s, { kind: 'cleared', indicator: t.indicator, reason: NavClearReason.TargetGone });
 }
 
+/** Remembered, even while a request waits: the plan on its way may be from before the change. `pump` decides when to ask. */
 function trackerChanged(s: WatchState): void {
   const t = s.trip;
-  if (!t || s.route.kind !== 'route') return;
-  const gates = lockedSteps(s.route.steps.slice(s.route.current));
-  if (!gates || gates === t.askedGates) return;
-  t.askedGates = gates;
-  askAgain(s, 'quest-gate', false);
+  if (t && (t.waiting || t.retry || t.queued || gatedAhead(s.route))) t.gatePending = true;
 }
 
 function portalRefused(s: WatchState, out: Out): void {
@@ -459,7 +501,14 @@ function pump(s: WatchState, out: Out, now: number): void {
     if (now >= t.retry.at) send(s, out, 'retry', now);
     return;
   }
-  if (!t.queued) return;
+  if (!t.queued) {
+    // Bounded by its own GATE_ASK_MS, so it does not count toward the automatic limit: a busy kill count must not end a trip.
+    if (t.gatePending && gatedAhead(s.route) && now >= gateFreeAt(t)) {
+      t.gateAskedAt = now;
+      send(s, out, 'quest-gate', now);
+    }
+    return;
+  }
   s.autoAsks = s.autoAsks.filter((at) => now - at < AUTO_ASK_WINDOW_MS);
   if (s.autoAsks.length >= AUTO_ASK_LIMIT) {
     out.note = NOTE_ROUTE_LOST;

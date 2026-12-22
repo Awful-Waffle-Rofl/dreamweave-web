@@ -190,6 +190,25 @@ describe('nav trip: what the client judges by', () => {
     expect(r.starts()).toBe(2);
   });
 
+  it('a long teleport inside a step\'s dungeon asks again, measured from where the player was last seen', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleport(dungeonLanding);
+    // The current step is the portal out of the dungeon; the player is put down 150 m from where they stood.
+    r.teleport({ ...dungeonLanding, x: dungeonLanding.x + 150 });
+    expect(r.starts()).toBe(2);
+  });
+
+  it('a short one keeps the route', () => {
+    const r = rig();
+    r.session.feed.startNav(2);
+    r.say('snapshot');
+    r.teleport(dungeonLanding);
+    r.teleport({ ...dungeonLanding, x: dungeonLanding.x + 50 });
+    expect([r.starts(), r.current]).toEqual([1, 1]);
+  });
+
   it('a stale answer after a teleport is dropped', () => {
     const r = rig();
     r.session.feed.startNav(2);

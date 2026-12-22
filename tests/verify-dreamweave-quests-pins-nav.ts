@@ -130,18 +130,20 @@ describe('Pins window: route buttons and clicks (player pins)', () => {
     expect(kids.findIndex((c) => c.includes('dwqp-nav'))).toBeLessThan(kids.findIndex((c) => c.includes('dwqp-eye')));
   });
   it('clicking the route button sends Start for the slot; clicking on the active row sends Stop', async () => {
-    const { redraw, navBtn, sent, feed } = await make();
+    const { redraw, navBtn, sent, answer, session } = await make();
     redraw();
     click(navBtn(4));
     expect(sent.map(op)).toEqual([{ op: NavOp.Start, indicator: 4 }]);
-    expect(Array.from(sent[0].subarray(4))).toEqual(Array.from(buildNavRequestMessage(NavOp.Start, 4).subarray(4)));
-    sent.length = 0;
-    feed(GOLDEN.snapshot);
+    expect(Array.from(sent[0].subarray(4))).toEqual(Array.from(buildNavRequestMessage(NavOp.Start, 4, 1).subarray(4)));
+    answer(GOLDEN.snapshot);
     redraw();
-    expect(navBtn(2)!.getAttribute('aria-pressed')).toBe('true');
-    expect(navBtn(2)!.getAttribute('aria-label')).toBe('Stop route to Camp');
-    click(navBtn(2));
-    expect(sent.map(op)).toEqual([{ op: NavOp.Stop, indicator: 0 }]);
+    expect(navBtn(4)!.getAttribute('aria-pressed')).toBe('true');
+    expect(navBtn(4)!.getAttribute('aria-label')).toBe('Stop route to Cave');
+    sent.length = 0;
+    click(navBtn(4));
+    // Stop is the client's own business: nothing goes to the server.
+    expect(sent).toEqual([]);
+    expect(session.store.state).toEqual({ kind: 'cleared', indicator: 4, reason: NavClearReason.Stopped });
   });
   it('Disabled hides every Nav button', async () => {
     const { redraw, navBtn, feed, root } = await make();
@@ -175,12 +177,15 @@ describe('Pins window: route steps list (player pins)', () => {
     expect(root().querySelectorAll('.dwqp-route').length).toBe(1);
   });
   it('the footer Stop sends Stop', async () => {
-    const { redraw, feed, root, sent } = await make();
+    const { redraw, answer, root, sent, session } = await make();
     redraw();
-    feed(GOLDEN.snapshot);
+    session.feed.startNav(2);
+    answer(GOLDEN.snapshot);
     redraw();
+    sent.length = 0;
     click(root().querySelector('.dwqp-nav-stop'));
-    expect(sent.map(op)).toEqual([{ op: NavOp.Stop, indicator: 0 }]);
+    expect(sent).toEqual([]);
+    expect(session.store.state).toEqual({ kind: 'cleared', indicator: 2, reason: NavClearReason.Stopped });
   });
   it('a locked step carries the Locked tag', () => {
     const box = buildNavBox(2, {
@@ -313,7 +318,8 @@ describe('Quests window: Directions on the step that has the quest pin', () => {
     expect([...qroot().querySelectorAll('.dwqp-leg')].map((r) => r.className.replace('dwqp-leg', '').trim())).toEqual(['dwqp-leg-done', 'dwqp-leg-done', 'dwqp-leg-cur']);
     sent.length = 0;
     click(qroot().querySelector('.dwqp-dir'));
-    expect(sent.map(op)).toEqual([{ op: NavOp.Stop, indicator: 0 }]);
+    expect(sent).toEqual([]);
+    expect(session.store.state).toEqual({ kind: 'cleared', indicator: 0, reason: NavClearReason.Stopped });
     expect(directions.active).toBe(false);
   });
   it('a Cleared note shows under the step (and Stopped shows nothing); a PLAYER pin route never puts legs under the quest step', async () => {
@@ -331,14 +337,15 @@ describe('Quests window: Directions on the step that has the quest pin', () => {
     expect((qroot().querySelector('.dwqp-dir') as HTMLElement).getAttribute('aria-pressed')).toBe('false');
   });
   it('under a later current step the labels take that step\'s number (3a, 3b ...), in the expanded list too', async () => {
-    const { panel, session, qroot, directions } = await make();
+    const { panel, session, qroot } = await make();
     const three = (): QuestsPinsInput => ({
       tracker: buildTrackerView({ quest: { ...quest(), currentStep: 2 }, steps: [{ ...tstep(), state: 'done' }, { ...tstep(), state: 'done' }, tstep()], pin: { ...BEAM }, serverNowUnix: 1000, skewSec: 0 }, false, 0),
       pins: { rows: pinsPanelRows([], true, { x: 0, y: 0, z: 0 }, false), enabled: true },
     });
-    session.store.apply(questRoute(0));
-    directions.sync('Mite_Maze', 2); // the pin watch's per-frame call: it adopts the route held for the tracked step
     panel.update(1, 1, 1, three);
+    click(qroot().querySelector('.dwqp-dir'));
+    session.store.apply(questRoute(0));
+    panel.update(2, 2, 2, three);
     expect([...qroot().querySelectorAll('.dwqp-leg-n')].map((e) => e.textContent)).toEqual(['3a', '3b', '3c']);
     expect(qroot().querySelectorAll('.dwqp-dir')).toHaveLength(1); // only the current step has a pin
   });
