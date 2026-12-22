@@ -11,17 +11,20 @@
 import type { NetConnection } from '@ac/network';
 import { DW_AGENT_BUILD } from '../agentBuild.js';
 import { rynthLinkAllowed } from '../edition.js';
+import { createRynthConnector, createRynthSetting, type RynthConnector } from './connector.js';
 import { ERR_TOO_BUSY, RESULT, type RynthTap } from './contracts.js';
 import type { RynthLinkPort, RynthWorld } from './controller.js';
-import { accountFromCharacterList, LinkSession, type LinkState } from './session.js';
+import { accountFromCharacterList, LinkSession, type CloseReason, type LinkState } from './session.js';
 import { rynthTap, tapConnection } from './tap.js';
 import type { LinkTransport } from './transport.js';
+import { openWebSocketTransport } from './webSocketTransport.js';
 
 export const CLIENT_NAME = 'DreamWeave Web';
 export const CAPABILITIES: readonly string[] = ['move', 'jump', 'select', 'own_actions', 'action_results'];
 /** How often a link being opened is checked against its time limit: there is no frame loop at the front door. */
 export const TICK_MS = 1000;
 const PLAYER_CREATE = 0xf746;
+const CHARACTER_LIST = 0xf658;
 
 export interface RuntimeDeps {
   tap: Pick<RynthTap, 'attach' | 'asRynth'>;
@@ -32,20 +35,40 @@ export interface RuntimeDeps {
   log(line: string): void;
 }
 
+/** Told what the session has just handled. */
+export interface RynthObserver {
+  linkState(state: LinkState, why: CloseReason | null): void;
+  characterList(): void;
+  worldEntered(): void;
+  sessionEnded(): void;
+}
+
 export interface RynthRuntime {
   readonly state: LinkState;
+  /** As LinkSession's. */
+  readonly late: boolean;
+  readonly accountKnown: boolean;
+  observe(observer: RynthObserver): void;
   open(transport: LinkTransport, token: string): void;
   close(): void;
   /** With none bound, SEND_ACTION is answered busy and every other frame is dropped. */
   bindWorld(world: RynthWorld | null): void;
 }
 
-const isPlayerCreate = (b: Uint8Array): boolean =>
-  b.length >= 4 && new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true) === PLAYER_CREATE;
+const isMessage = (b: Uint8Array, opcode: number): boolean =>
+  b.length >= 4 && new DataView(b.buffer, b.byteOffset, 4).getUint32(0, true) === opcode;
 
 export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   let world: RynthWorld | null = null;
   let stopTick: (() => void) | null = null;
+  const observers: RynthObserver[] = [];
+
+  /** An observer's fault is its own: the session goes on. */
+  const tell = (call: (o: RynthObserver) => void): void => {
+    for (const o of observers) {
+      try { call(o); } catch (err) { deps.log(`rynthlink: an observer threw: ${String(err)}`); }
+    }
+  };
 
   /** A fault in the world must not stop the session half way through a state change. */
   const toWorld = (call: (w: RynthWorld) => void): void => {
@@ -67,6 +90,7 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
       if (state === 'waiting' || state === 'handshake') stopTick ??= deps.every(() => session.tick(), TICK_MS);
       else { stopTick?.(); stopTick = null; }
       toWorld((w) => w.linkState(state, why));
+      tell((o) => o.linkState(state, why));
     },
   });
 
@@ -83,15 +107,25 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   deps.tap.attach({
     serverMessage: (bytes) => {
       session.serverMessage(bytes);
-      if (isPlayerCreate(bytes)) session.enteredWorld();
+      if (isMessage(bytes, CHARACTER_LIST)) tell((o) => o.characterList());
+      if (isMessage(bytes, PLAYER_CREATE)) {
+        session.enteredWorld();
+        tell((o) => o.worldEntered());
+      }
     },
     serverTime: (ticks) => session.serverTime(ticks),
     ownAction: (type, payload) => { session.ownAction(type, payload); },
-    sessionEnded: () => session.sessionEnded(),
+    sessionEnded: () => {
+      session.sessionEnded();
+      tell((o) => o.sessionEnded());
+    },
   });
 
   return {
     get state() { return session.state; },
+    get late() { return session.late; },
+    get accountKnown() { return session.accountKnown; },
+    observe: (observer) => { observers.push(observer); },
     open: (transport, token) => session.open(transport, token),
     close: () => session.close(),
     bindWorld: (next) => {
@@ -156,9 +190,13 @@ export function rynthTestConnector(runtime: Pick<RynthRuntime, 'open' | 'state'>
 }
 
 let page: RynthRuntime | null = null;
+let connector: RynthConnector | null = null;
 
 /** The page's one runtime; null while the switch is off or before a connection is made. */
 export function rynthRuntime(): RynthRuntime | null { return page; }
+
+/** The page's one connector, made with the runtime. */
+export function rynthConnector(): RynthConnector | null { return connector; }
 
 /**
  * A game connection just made, before any other listener: tapped (tap.ts) with the page's runtime listening, or `c` itself
@@ -171,6 +209,13 @@ export function rynthConnection(c: NetConnection, build?: boolean): NetConnectio
       tap: rynthTap,
       now: () => performance.now(),
       every: (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); },
+      log: (line) => console.log(`[AC] ${line}`),
+    });
+    connector = createRynthConnector({
+      runtime: page,
+      setting: createRynthSetting(),
+      openTransport: () => openWebSocketTransport({ log: (line) => console.warn(`[AC] ${line}`) }),
+      schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       log: (line) => console.log(`[AC] ${line}`),
     });
     // A player build folds this branch away (tools/check-built-assets.mjs checks the built output).

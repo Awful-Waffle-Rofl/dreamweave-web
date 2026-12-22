@@ -66,7 +66,7 @@ browser as it does in the retail client.
 | File | Purpose |
 |---|---|
 | `frames.ts` | Encode and decode the frame types, with size checks. No I/O. |
-| `transport.ts` | `LinkTransport` and `LinkPairing` interfaces |
+| `transport.ts` | The `LinkTransport` interface |
 | `session.ts` | HELLO, HELLO_ACK, buffer flush, backpressure, close |
 | `tap.ts` | Copies inbound messages, watches outbound actions |
 | `gate.ts` | May Rynth act now: world, teleport, Thread zone |
@@ -75,7 +75,7 @@ browser as it does in the retail client.
 | `pose.ts` | POSE, SERVER_TIME, SELECTION |
 | `controller.ts` | Puts it together. The only class `main.ts` sees. |
 | `copy.ts` | Player-facing lines |
-| `webSocketTransport.ts`, `pairing.ts` | Last PR, once Rynth's listener is published |
+| `webSocketTransport.ts`, `connector.ts`, `settingsRow.ts` | Last PR: the socket, when to connect, the Settings row |
 
 ```ts
 interface LinkTransport {
@@ -84,9 +84,6 @@ interface LinkTransport {
   readonly bufferedBytes: number;
   onFrame: ((type: number, body: Uint8Array) => void) | null;
   onClose: ((why: string) => void) | null;
-}
-interface LinkPairing {
-  current(): Promise<{ open(): Promise<LinkTransport>; token: string } | null>;
 }
 interface TapSink {
   serverMessage(bytes: Uint8Array): void;
@@ -243,14 +240,18 @@ With no link, those words behave as they do today.
 
 ### Connecting (last PR)
 
-- A **Connect Rynth** row in Settings: off by default, with a status (off, connecting, connected, problem).
-- The page opens the local connection only after the player clicks it, or opens Rynth's pairing link. Chrome asks
-  permission before a website reaches the player's own PC, so the row says the prompt is coming.
-- The token is kept in memory only and removed from the address bar as soon as it is read.
-- A separate message for each failure: Rynth not running, permission refused, wrong token, connected too late.
-- The page security policy gains one loopback address, `ws://127.0.0.1:<port>`, in both copies
+- A **Connect Rynth** row in Settings: a checkbox, off by default and remembered (`dw.rynthLink` in localStorage),
+  with a line saying what the link is doing.
+- The page dials `ws://127.0.0.1:9191`, the player's RynthLink browser bridge. There is no pairing link. The page's
+  HELLO carries an empty token, which the bridge fills in.
+- It connects at character select, once the character list has named the account, and tries again 5 s after a failed
+  attempt ends, while still there. Nothing is tried in the world. Chrome asks permission before a website reaches the
+  player's own PC, so the status line says the prompt is coming.
+- A browser gives a page no reason for a failed connection, so "not running" and "permission refused" share one line.
+- The page security policy gains one loopback address, `ws://127.0.0.1:9191`, in both copies
   (`deploy/web/entrypoint.sh` and `tools/lib/web-release.mjs`), with both pinning tests updated. The comment there
-  says no other host is ever added; approving this design approves this one.
+  says no other host is ever added; approving this design approves this one. The policy change and the release switch
+  both come after a live check with the real Rynth.
 
 ## Testing
 
@@ -274,7 +275,7 @@ With no link, those words behave as they do today.
 | 4 | `actions` | 1 |
 | 5 | `movement`, `pose`, `gate` | 1 |
 | 6 | `controller`, `main.ts` wiring, exclusion with auto-play | 2, 3, 4, 5 |
-| 7 | WebSocket, pairing, Settings row, security policy, recorded frames, switch on for players | 6 and Rynth's published changes |
+| 7 | WebSocket, connector, Settings row; then, after a live check, security policy, recorded frames, switch on for players | 6 and Rynth's published changes |
 
 PRs 1 and 2 run in parallel, then 3, 4 and 5. Until PR 7 the switch is on only in the agent test build, so no
 player can reach any of it.

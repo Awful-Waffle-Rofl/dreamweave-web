@@ -82,6 +82,10 @@ export class LinkSession {
   get state(): LinkState { return this.current; }
   get commandPrefixes(): readonly string[] { return this.prefixes; }
   get tracksResults(): boolean { return this.tracked; }
+  /** A link opened now would be refused: the record a new link needs is gone. */
+  get late(): boolean { return this.kept === null; }
+  /** A link opened now would say HELLO at once. */
+  get accountKnown(): boolean { return this.account !== null && !this.awaitingList; }
 
   open(transport: LinkTransport, token: string): void {
     this.close();

@@ -70,6 +70,36 @@ function rig() {
   };
 }
 
+describe('what a connector asks', () => {
+  it('late: once the world was entered, until the next list', () => {
+    const r = rig();
+    expect(r.s.late).toBe(false);
+    r.login();
+    r.s.enteredWorld();
+    expect(r.s.late).toBe(true);
+    r.login();
+    expect(r.s.late).toBe(false);
+  });
+
+  it('late: past what is kept', () => {
+    const r = rig();
+    r.login();
+    r.s.serverMessage(msg(1, 256 * KIB));
+    expect(r.s.late).toBe(true);
+  });
+
+  it('accountKnown: from a readable list until the game connection ends', () => {
+    const r = rig();
+    expect(r.s.accountKnown).toBe(false);
+    r.login();
+    expect(r.s.accountKnown).toBe(true);
+    r.s.sessionEnded();
+    expect(r.s.accountKnown).toBe(false);
+    r.login();
+    expect(r.s.accountKnown).toBe(true);
+  });
+});
+
 describe('the account in a CharacterList', () => {
   it('is read from the real layout, also out of a larger buffer', () => {
     const list = charList('Some Account', ['Ann', 'Bobby', '+Cy']);
