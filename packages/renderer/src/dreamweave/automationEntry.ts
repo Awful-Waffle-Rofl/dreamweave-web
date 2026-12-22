@@ -7,7 +7,7 @@
  * no-op wrapper while `automationAllowed()` is true (upstream behaviour); `guardStartAutoPlay` follows the
  * separate auto-play switch (`autoPlayAllowed()`).
  */
-import { agentTestApiAllowed, autoPlayAllowed, automationAllowed, bridgeEventAllowed, isDreamWeave } from './edition.js';
+import { agentTestApiAllowed, autoPlayAllowed, automationAllowed, bridgeEventAllowed, isDreamWeave, rynthLinkAllowed } from './edition.js';
 
 /** `startAgent`: builds the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync. Does nothing when off. */
 export function guardStartAgent<A extends unknown[]>(startAgent: (...args: A) => void): (...args: A) => void {
@@ -74,6 +74,14 @@ export function guardStartTestAgent(start: (exposeApi: true) => void, build?: bo
  */
 export function guardAgentAutoplay<F>(make: () => F, build?: boolean): F | null {
   return agentTestApiAllowed(build) && autoPlayAllowed() ? make() : null;
+}
+
+/**
+ * The RynthLink controller (dreamweave/rynthlink/): `make()` while `rynthLinkAllowed()`, otherwise null and `make` is not called.
+ * `build` is a test seam, as in guardStartTestAgent.
+ */
+export function guardRynthLink<T>(make: () => T, build?: boolean): T | null {
+  return rynthLinkAllowed(build) ? make() : null;
 }
 
 /** What the debug run hook drives: the auto-play controller's HUD entry (controller.ts `setRun`). */

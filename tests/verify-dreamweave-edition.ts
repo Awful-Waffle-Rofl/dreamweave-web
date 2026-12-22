@@ -18,7 +18,7 @@ import { join, resolve } from 'node:path';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH, WORLD_MAP_PATH as RELEASE_WORLD_MAP } from '../tools/lib/web-release.mjs';
 import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH, WORLD_MAP_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
-import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, setEdition, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
+import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, rynthLinkAllowed, setEdition, worldTelemetryAllowed } from '../packages/renderer/src/dreamweave/edition.js';
 import { brandKit } from '../packages/renderer/src/dreamweave/brandKit.js';
 import { DREAMWEAVE_WORLD_NAME, dreamweaveDirectory, loadDirectoryFor } from '../packages/renderer/src/dreamweave/world.js';
 import { agentApiEnabled, automationUiEnabled } from '../packages/renderer/src/agent/AgentApi.js';
@@ -47,6 +47,20 @@ const connectOf = (csp: string) => /connect-src ([^;]+);/.exec(csp)![1].split(' 
 const frameOf = (csp: string) => /frame-src ([^;]+)/.exec(csp)?.[1] ?? null;
 
 afterEach(() => resetEdition());
+
+describe('rynthLinkAllowed', () => {
+  it('is on only in the DreamWeave edition of the agent test build, whatever the config says', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    expect(rynthLinkAllowed(true)).toBe(true);
+    expect(rynthLinkAllowed(false)).toBe(false);
+    expect(rynthLinkAllowed()).toBe(false); // the build define is absent here, as in a player bundle
+    expect(automationAllowed()).toBe(false);
+    setEdition({ edition: 'dreamweave', features: { automation: true } });
+    expect(rynthLinkAllowed(false)).toBe(false);
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(rynthLinkAllowed(true)).toBe(false);
+  });
+});
 
 describe('deploy/web/env/dreamweave*.json', () => {
   for (const { file, relay, catalog } of ENVS) {
