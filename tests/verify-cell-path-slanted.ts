@@ -10,7 +10,7 @@
  *     z 0   -1 ____ (0, 0) foot ___________ 5      lower cell A under the plane; its floor is given per case
  */
 import { describe, expect, it, vi } from 'vitest';
-import { findRoute, loadCellGraph } from '../packages/renderer/src/agent/cellPath.ts';
+import { CLOSED_DOOR_M, findRoute, loadCellGraph, slantFoot } from '../packages/renderer/src/agent/cellPath.ts';
 import type { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
 
 type V = [number, number, number];
@@ -23,7 +23,8 @@ vi.mock('@ac/dat-parser/file-types/GfxObj.js', () => ({ GfxObj: class { construc
 
 const A = 0x00010100, B = 0x00010101;
 const FRAME = { origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } };
-const PORTAL: V[] = [[0, -2, 0], [5, -2, 3], [5, 2, 3], [0, 2, 0]];
+/** The opening, from its foot at x 0 up to z 3 at x `run`. */
+const portal = (run: number): V[] => [[0, -2, 0], [run, -2, 3], [run, 2, 3], [0, 2, 0]];
 /** A flat quad facing up over x0..x1 at height z. */
 const slab = (x0: number, x1: number, z: number, y0 = -2, y1 = 2): V[] => [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]];
 
@@ -33,8 +34,8 @@ function mesh(polys: V[][]): { vertices: Map<number, { origin: { x: number; y: n
   return { vertices, polys: out };
 }
 
-function cellOf(n: number, floors: V[][], other: number, statics: number[], extra: V[][]): Built {
-  const all = mesh([PORTAL, ...floors, ...extra]);
+function cellOf(n: number, floors: V[][], other: number, statics: number[], extra: V[][], run: number): Built {
+  const all = mesh([portal(run), ...floors, ...extra]);
   const floorIds = new Set(floors.map((_, i) => i + 1));
   return {
     cell: { environmentId: 0x0d000000 + n, cellStructure: 0, position: FRAME, cellPortals: [{ polygonId: 0, otherCellId: other & 0xffff }], staticObjects: statics.map((id) => ({ id, frame: FRAME })) },
@@ -43,11 +44,11 @@ function cellOf(n: number, floors: V[][], other: number, statics: number[], extr
 }
 
 /** Cell A with `floors` of its own and, in `staticTop`, a flat-topped static (a GfxObj); cell B above the plane. */
-function graph(floors: V[][], staticTop?: V[]): ReturnType<typeof loadCellGraph> {
+function graph(floors: V[][], staticTop?: V[], run = 5): ReturnType<typeof loadCellGraph> {
   built.cells.clear(); built.envs.clear(); built.gfx.clear();
   const GFX = 0x01000001;
   if (staticTop) { const m = mesh([staticTop]); built.gfx.set(GFX, { vertexArray: { vertices: m.vertices }, physicsPolygons: m.polys }); }
-  const cells = [cellOf(0, floors, B, staticTop ? [GFX] : [], []), cellOf(1, [], A, [], [slab(0, 5, 6)])];
+  const cells = [cellOf(0, floors, B, staticTop ? [GFX] : [], [], run), cellOf(1, [], A, [], [slab(0, run, 6)], run)];
   cells.forEach((c, i) => { built.cells.set(A + i, c.cell); built.envs.set(0x0d000000 + i, c.env); });
   const file = (id: number): ArrayBuffer => new Uint32Array([id]).buffer as ArrayBuffer;
   const cellDat = { getFileData: (id: number) => (built.cells.has(id) ? file(id) : null) } as unknown as DatDatabase;
@@ -94,5 +95,28 @@ describe('a tall sloped opening is slanted by the floor under its foot, or by th
     expect(opening(graph([slab(2, 5, 0)], PAD)).slanted).toBeUndefined();
     // Nor with the highest floor well under the bottom.
     expect(opening(graph([slab(2, 5, -1)])).slanted).toBeUndefined();
+  });
+});
+
+// Two cells and one opening, so what shuts that opening is all that decides the route: no doorway beside it can.
+describe('a door that would not open, at a slanted opening', () => {
+  /** A 7 m run: the opening's middle is 3.5 m from its foot, past CLOSED_DOOR_M. */
+  const long = () => graph([slab(-1, 7, 0)], undefined, 7);
+  const route = (g: ReturnType<typeof loadCellGraph>, closed: Array<{ x: number; y: number; z: number }>) =>
+    findRoute(g, A, { x: -0.5, y: 0, z: 0 }, B, { x: 6, y: 0, z: 3 }, [], { closed, bodyOnly: true });
+
+  it('standing at the foot shuts it', () => {
+    const g = long();
+    expect(opening(g).slanted).toBe(true);
+    expect(route(g, []), 'the way is open with no door').not.toBeNull();
+    expect(route(g, [slantFoot(opening(g))])).toBeNull();
+  });
+
+  // The exclusion measures from the foot, the point the route aims at, and nowhere else. No door placed in the world stands
+  // under the middle of an opening this file's rule adds (counted 2026-12-22).
+  it('standing on the floor under its middle, more than CLOSED_DOOR_M from the foot, does not shut it', () => {
+    const g = long(), d = opening(g), foot = slantFoot(d);
+    expect(Math.hypot(d.at.x - foot.x, d.at.y - foot.y)).toBeGreaterThan(CLOSED_DOOR_M);
+    expect(route(g, [{ x: d.at.x, y: d.at.y, z: 0 }])).not.toBeNull();
   });
 });

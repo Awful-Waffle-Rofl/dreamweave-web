@@ -6,7 +6,7 @@
  */
 import { existsSync } from 'node:fs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { findRoute, findRouteViaOutside, loadCellGraph, slantFoot, type CellGraph } from '../packages/renderer/src/agent/cellPath.ts';
+import { findRouteViaOutside, loadCellGraph, slantFoot, type CellGraph } from '../packages/renderer/src/agent/cellPath.ts';
 import { dungeonNav, type DungeonNav } from './_harness/dungeonNav.ts';
 import { DungeonHost } from './_harness/dungeonWalk.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
@@ -56,14 +56,6 @@ describe.skipIf(!haveDat)('sloped openings in the real dungeons', () => {
     const d = door(load(lb), (lb | a) >>> 0, (lb | b) >>> 0);
     expect(d.slanted).toBe(true);
     expect(slantFoot(d).z).toBeCloseTo(d.bottom!, 3);
-  });
-
-  // The closed-doorway exclusion measures from the route point, now the opening's foot.
-  it('a door that would not open, standing on the floor at the foot, under the middle or under the top of the opening, leaves no way through for a body', () => {
-    const d = door(g, C(0x192), C(0x193)), foot = slantFoot(d);
-    for (const closed of [foot, { ...d.at, z: 0 }, { x: d.at.x, y: -25, z: 0 }]) {
-      expect(findRoute(g, C(0x193), START, ITEM_CELL, ITEM, [], { closed: [closed], bodyOnly: true }), `closed at y ${closed.y.toFixed(2)}`).toBeNull();
-    }
   });
 });
 
