@@ -15,7 +15,7 @@ import { WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET } from '../packages/acgl2/src/
 import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
-import { boomPitchWalk, oldHardSwitchRel, originPoint, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
+import { boomPitchWalk, boomYawSweep, oldHardSwitchRel, originPoint, proportionalClampRel, spread, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const mk = () => { const fake = createFakeGl(); const cache = new GlStateCache(fake.gl); const sys = new WaterSystem(fake.gl, cache, () => 0, 1e9); return { fake, sys }; };
@@ -83,6 +83,25 @@ describe('WaterSystem writes the anchor lane: character minus camera, zeros with
     expect(block(fake)[A]).toBe(ANCHOR_REL_MAX_M - 1);
     sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M + 30, 0, 0]);
     expect(block(fake)[A], 'past 64 m, clamped to 64 m along the line to the character').toBe(ANCHOR_REL_MAX_M);
+  });
+  it('in the clamp band (full zoom, pitched 83 degrees: a 82 m boom) turning moves nothing: the water anchor point is identical at all 72 yaws, at the character\'s x and z; the proportional clamp swung it', () => {
+    const char = [1000.5, 31.5, 2000.25];
+    const cams = boomYawSweep(char, { pitchDeg: 83 });
+    expect(cams.length).toBe(72);
+    const { fake, sys } = mk();
+    const pts: V3[] = [], swung: V3[] = [];
+    for (const cam of cams) {
+      expect(Math.hypot(char[0] - cam[0], char[1] - cam[1], char[2] - cam[2]), 'the boom is in the band').toBeGreaterThan(ANCHOR_REL_MAX_M + 10);
+      sys.beginFrame(input(), cam, char);
+      const rel = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(rel[0], rel[1], rel[2]), 'the offset is 64 m long').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+      pts.push(originPoint(cam, rel));
+      swung.push(originPoint(cam, proportionalClampRel(char, cam)));
+    }
+    expect(spread(pts), 'the anchor point is the same at every yaw (float32 lane)').toBeLessThan(1e-3);
+    expect(pts[0][0], 'at the character\'s x').toBeCloseTo(char[0], 2);
+    expect(pts[0][2], 'and z').toBeCloseTo(char[2], 2);
+    expect(spread(swung), 'positive control: the proportional clamp moved it metres with the yaw').toBeGreaterThan(1);
   });
   it('the full-zoom boom pitched down through 75..88 degrees (64 m at about 81 degrees, about 100 m at the end): the water anchor never jumps and stays within 64 m of the camera; the old hard switch jumped', () => {
     const char = [1000.5, 31.5, 2000.25];
@@ -163,6 +182,13 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
       const on = allocPerFrame(step, { frames: 500, warmup: 20000 });
       expect(on.bytesPerFrame - off.bytesPerFrame, `${describeAlloc(on)} vs ${describeAlloc(off)}`).toBeLessThan(8);
       expect(block(fake)[A], 'the frames really wrote the anchor').not.toBe(0);
+      // the clamp branch: the camera 90 m over the character (full zoom-out pitched down)
+      cam[1] = char[1] + 90;
+      for (let i = 0; i < 8; i++) step();
+      const lane = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(lane[0], lane[1], lane[2]), 'the probe really is in the clamp branch (offset 64 m, not the 90 m it was)').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+      const clamped = allocPerFrame(step, { frames: 500, warmup: 20000 });
+      expect(clamped.bytesPerFrame - off.bytesPerFrame, `clamp branch ${describeAlloc(clamped)} vs ${describeAlloc(off)}`).toBeLessThan(8);
       const ctl = positiveControl({ frames: 500 });
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally { fake.setQuiet(false); }

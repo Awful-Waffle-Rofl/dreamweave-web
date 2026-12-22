@@ -47,3 +47,25 @@ export function oldHardSwitchRel(char: readonly number[], cam: readonly number[]
   const d: V3 = [char[0] - cam[0], char[1] - cam[1], char[2] - cam[2]];
   return Math.hypot(...d) <= 64 ? d : [0, 0, 0];
 }
+
+/** One camera position per yaw (72 by default), the character fixed, the boom at full zoom-out pitched `pitchDeg` down: the boom is CAMERA_FAR_LIMIT / cos(pitch) long, the horizontal part of it rotates, the vertical part does not. */
+export function boomYawSweep(char: readonly number[], opts: { pitchDeg?: number; yawStepDeg?: number } = {}): V3[] {
+  const { pitchDeg = 83, yawStepDeg = 5 } = opts;
+  const e = Math.min((pitchDeg * Math.PI) / 180, CAMERA_MAX_ELEVATION), h = CAMERA_FAR_LIMIT;
+  const cams: V3[] = [];
+  for (let yd = 0; yd < 360; yd += yawStepDeg) { const y = (yd * Math.PI) / 180; cams.push([char[0] - Math.sin(y) * h, char[1] + h * Math.tan(e), char[2] - Math.cos(y) * h]); }
+  return cams;
+}
+
+/** The first revision's clamp, for the positive control only: the whole offset scaled to 64 m long (it scales the rotating horizontal part too, so the origin swings with the yaw). */
+export function proportionalClampRel(char: readonly number[], cam: readonly number[]): V3 {
+  const d: V3 = [char[0] - cam[0], char[1] - cam[1], char[2] - cam[2]];
+  const len = Math.hypot(...d);
+  const k = len <= 64 ? 1 : 64 / len;
+  return [d[0] * k, d[1] * k, d[2] * k];
+}
+
+/** The largest spread (max - min) over the points on each axis. */
+export function spread(points: readonly V3[], axes: readonly number[] = [0, 1, 2]): number {
+  return Math.max(...axes.map((a) => Math.max(...points.map((p) => p[a])) - Math.min(...points.map((p) => p[a]))));
+}

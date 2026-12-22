@@ -22,7 +22,7 @@ import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { lastFrameBlock } from './_harness/acgl2ViewportRig.ts';
 import { BlockAnchor } from '../packages/world-geom/src/distanceAnchor.js';
-import { boomPitchWalk, oldHardSwitchRel, originPoint, worstJump } from './_harness/boomPitchWalk.ts';
+import { boomPitchWalk, boomYawSweep, oldHardSwitchRel, originPoint, proportionalClampRel, spread, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
 import { writeAnchorRel } from '../packages/acgl2/src/anchorRel.js';
 
 const NEAR = 150, FAR = 2400;
@@ -214,6 +214,24 @@ describe('Frame.fogOrigin: packed by packFrame, filled by the real World', () =>
     expect(worstJump(cams, oldOrigins), 'positive control: the old hard switch moved the origin tens of metres in one step').toBeGreaterThan(30);
   });
 
+  it('in the clamp band (full zoom, pitched 83 degrees: a 82 m boom) turning moves nothing: the fog origin is identical at all 72 yaws, at the character\'s x and z; the proportional clamp swung it', () => {
+    const cams = boomYawSweep(CHAR, { pitchDeg: 83 });
+    expect(cams.length).toBe(72);
+    const origins: V3[] = [], swung: V3[] = [];
+    for (const cam of cams) {
+      expect(Math.hypot(CHAR[0] - cam[0], CHAR[1] - cam[1], CHAR[2] - cam[2]), 'the boom is in the band').toBeGreaterThan(ANCHOR_REL_MAX_M + 10);
+      const o = originOf(fogFrame(cam, CHAR, true));
+      expect(o[3], 'per pixel').toBe(1);
+      expect(Math.hypot(o[0], o[1], o[2]), 'the offset is 64 m long').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+      origins.push(originPoint(cam, o));
+      swung.push(originPoint(cam, proportionalClampRel(CHAR, cam)));
+    }
+    expect(spread(origins), 'the origin is the same point at every yaw').toBeLessThan(1e-3);
+    expect(origins[0][0], 'at the character\'s x').toBeCloseTo(CHAR[0], 3);
+    expect(origins[0][2], 'and z').toBeCloseTo(CHAR[2], 3);
+    expect(spread(swung), 'positive control: the proportional clamp moved the origin metres with the yaw').toBeGreaterThan(1);
+  });
+
   it('the character walks across a landblock line (the anchor block steps): the origin follows the character continuously, no step at the change', () => {
     const anchor = new BlockAnchor();
     const cam0: Vec = [191.5, 5, 400];
@@ -257,6 +275,15 @@ describe('writeAnchorRel (the shared anchor placement: fog, grass and water)', (
     expect([mid.v[0], mid.v[1] / 0.6, mid.v[2] / 0.8].map((x) => Math.round(x * 1e6) / 1e6), 'the character\'s direction').toEqual([0, ANCHOR_REL_MAX_M, ANCHOR_REL_MAX_M]);
     expect(rel([ANCHOR_MISMATCH_MAX_M, 0, 0], [0, 0, 0]).ok, 'at the mismatch bound it still counts').toBe(true);
     expect(rel([ANCHOR_MISMATCH_MAX_M + 0.01, 0, 0], [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
+    for (const sy of [-1, 1]) { // the band, a boom-like offset (horizontal 10 m): dx and dz stay exact, only the height is pulled in to make it 64 m long
+      const b = rel([6, sy * 90, 8], [0, 0, 0]);
+      expect(b.ok).toBe(true);
+      expect([b.v[0], b.v[2]], 'horizontal offset exact').toEqual([6, 8]);
+      expect(b.v[1], 'height pulled in, same side').toBeCloseTo(sy * Math.sqrt(ANCHOR_REL_MAX_M ** 2 - 100), 9);
+      expect(Math.hypot(...b.v)).toBeCloseTo(ANCHOR_REL_MAX_M, 9);
+      const just = Math.sqrt(ANCHOR_REL_MAX_M ** 2 - 100);
+      expect(Math.abs(rel([6, sy * (just + 1e-6), 8], [0, 0, 0]).v[1] - rel([6, sy * (just - 1e-6), 8], [0, 0, 0]).v[1]), 'continuous across 64 m').toBeLessThan(1e-4);
+    }
     expect(rel(undefined, [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
     expect(rel([NaN, 0, 0], [0, 0, 0])).toEqual({ ok: false, v: [0, 0, 0] });
   });

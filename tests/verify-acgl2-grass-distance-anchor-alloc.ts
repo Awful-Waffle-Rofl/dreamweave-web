@@ -7,8 +7,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GRASS_DEFAULTS, type GrassInput } from '../packages/acgl2/src/grass/contract.js';
+import { writeAnchorRel } from '../packages/acgl2/src/anchorRel.js';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
+
+/** Still, walking, and still with the camera 90 m over the character (the clamp branch of the anchor offset). */
+const LEGS = [{ name: 'still', moving: false, lift: 1.5 }, { name: 'walking', moving: true, lift: 1.5 }, { name: 'clamp-branch', moving: false, lift: 90 }];
 
 describe('anchored passive grass: nothing per frame', () => {
   it('a frame with grass allocates no more than one without (paired), a still character and a walking one, the camera swinging on a 10 m boom, with a positive control', () => {
@@ -19,12 +23,12 @@ describe('anchored passive grass: nothing per frame', () => {
     const grass: GrassInput = { ...GRASS_DEFAULTS, timeSec: 0 };
     const input = { ...f, grass: null as GrassInput | null, anchorChar: char };
     let t = 0, yaw = 0;
-    let walk = false;
+    let walk = false, lift = 1.5; // lift: the camera's height over the character (90 m: full zoom-out pitched down, the anchor offset's clamp branch)
     const step = (): void => {
       t = (t + 0.016) % 10000; grass.timeSec = t;
       yaw = (yaw + 0.05) % (2 * Math.PI);
       if (walk) char[0] += 0.5; // crosses a 24 m cell every 48 frames: with the one cell band, the window repacks every second crossing
-      f.cameraPos[0] = char[0] - Math.sin(yaw) * 10; f.cameraPos[1] = char[1] + 1.5; f.cameraPos[2] = char[2] - Math.cos(yaw) * 10;
+      f.cameraPos[0] = char[0] - Math.sin(yaw) * 10; f.cameraPos[1] = char[1] + lift; f.cameraPos[2] = char[2] - Math.cos(yaw) * 10;
       r.a.beginFrame(input); r.a.drawOpaque(target); r.a.drawAlpha(target);
     };
     r.fake.setQuiet(true);
@@ -32,17 +36,21 @@ describe('anchored passive grass: nothing per frame', () => {
     const on: Record<string, ReturnType<typeof allocPerFrame>> = {};
     try {
       for (let i = 0; i < 8; i++) step();
-      for (const moving of [false, true]) { walk = moving; off[String(moving)] = allocPerFrame(step, { frames: 500, warmup: 20000 }); }
+      for (const leg of LEGS) { walk = leg.moving; lift = leg.lift; off[leg.name] = allocPerFrame(step, { frames: 500, warmup: 20000 }); }
     } finally { r.fake.setQuiet(false); }
     walk = false; input.grass = grass; step(); step(); step();
     r.fake.setQuiet(true);
     try {
       for (let i = 0; i < 8; i++) step();
-      for (const moving of [false, true]) {
-        walk = moving;
-        on[String(moving)] = allocPerFrame(step, { frames: 500, warmup: 20000 });
-        console.log(`anchored grass ${moving ? 'walking' : 'still'} off: ${describeAlloc(off[String(moving)])}\nanchored grass ${moving ? 'walking' : 'still'} on:  ${describeAlloc(on[String(moving)])}`);
-        expect(on[String(moving)].bytesPerFrame - off[String(moving)].bytesPerFrame, `${describeAlloc(on[String(moving)])} vs ${describeAlloc(off[String(moving)])}`).toBeLessThan(8);
+      for (const leg of LEGS) {
+        walk = leg.moving; lift = leg.lift;
+        step(); // place the camera for this leg, then check which branch of the anchor placement it is in
+        const g = [0, 0, 0];
+        expect(writeAnchorRel(char, f.cameraPos, g, 0), `${leg.name}: the anchor counts`).toBe(true);
+        if (leg.lift > 50) expect(Math.hypot(g[0], g[1], g[2]), `${leg.name}: the clamp branch (offset 64 m, not the 90 m it was)`).toBeCloseTo(64, 3);
+        on[leg.name] = allocPerFrame(step, { frames: 500, warmup: 20000 });
+        console.log(`anchored grass ${leg.name} off: ${describeAlloc(off[leg.name])}\nanchored grass ${leg.name} on:  ${describeAlloc(on[leg.name])}`);
+        expect(on[leg.name].bytesPerFrame - off[leg.name].bytesPerFrame, `${describeAlloc(on[leg.name])} vs ${describeAlloc(off[leg.name])}`).toBeLessThan(8);
         expect(r.a.grassStats?.instances ?? 0).toBeGreaterThan(0);
         expect(r.a.grassStats!.draws).toBe(1);
       }

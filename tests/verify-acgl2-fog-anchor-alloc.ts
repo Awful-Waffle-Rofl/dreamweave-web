@@ -30,6 +30,14 @@ describe('the fog origin upload allocates nothing per frame', () => {
     expect(out[44 + 3], 'and it reached the block').toBe(1);
     expect(steady.bytesPerFrame, describeAlloc(steady)).toBeGreaterThan(-1);
     expect(steady.bytesPerFrame, describeAlloc(steady)).toBeLessThan(5);
+    // the clamp branch (the character about 90 m below the camera: full zoom-out pitched down), same machinery
+    char[1] = cam[1] - 90;
+    on = 0;
+    const clamped = allocPerFrame(once, { frames: 2000, warmup: 20_000 });
+    expect(on, 'control: the clamp branch really ran with the origin on').toBeGreaterThan(1000);
+    expect(Math.hypot(origin[0], origin[1], origin[2]), 'and the offset was clamped to 64 m').toBeCloseTo(64, 3);
+    expect(clamped.bytesPerFrame, `clamp branch ${describeAlloc(clamped)}`).toBeGreaterThan(-1);
+    expect(clamped.bytesPerFrame, `clamp branch ${describeAlloc(clamped)}`).toBeLessThan(5);
     const ctl = positiveControl();
     expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
   });
@@ -54,6 +62,14 @@ describe('the fog origin upload allocates nothing per frame', () => {
       const on = allocPerFrame(once, { frames: 1000, warmup: 20_000 });
       expect(off.bytesPerFrame, `off (Classic) ${describeAlloc(off)}`).toBeLessThan(5); // the baseline: today's upload allocates nothing, so an absolute bound is meaningful
       expect(on.bytesPerFrame, `on ${describeAlloc(on)} | off ${describeAlloc(off)}`).toBeLessThan(5);
+      // the clamp branch: the character about 90 m below the camera (full zoom-out pitched down)
+      (f.anchorChar as Float64Array)[1] = (f.cameraPos as Float64Array)[1] - 90;
+      const g = [0, 0, 0];
+      once();
+      writeAnchorRel(f.anchorChar, f.cameraPos, g, 0);
+      expect(Math.hypot(g[0], g[1], g[2]), 'the probe really is in the clamp branch (offset 64 m, not the 90 m it was)').toBeCloseTo(64, 3);
+      const clamped = allocPerFrame(once, { frames: 1000, warmup: 20_000 });
+      expect(clamped.bytesPerFrame, `clamp branch ${describeAlloc(clamped)}`).toBeLessThan(5);
       const ctl = positiveControl();
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally { r.fake.setQuiet(false); }

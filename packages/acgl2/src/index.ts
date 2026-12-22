@@ -167,14 +167,14 @@ export interface FrameInput {
    * The character's position [x, feet y, z] as the host last fed the anchor: exact, so it moves every frame (unlike `anchorPos`). Present exactly when `anchorPos` is. Reused like `anchorPos`.
    * In a dungeon these (and `anchorBlock`) are in the stream-offset frame the terrain streamer uses (`playerWorldX/Z`), not global landblock ids.
    * Read by: the passive grass (lattice centre, draw radius, edge fade and terrain window centre) and the level 2 water (ripple and foam distance fades), through `writeAnchorRel` (anchorRel.ts), which places it at the character, or
-   * (past ANCHOR_REL_MAX_M from `cameraPos`, as at full zoom-out pitched steeply down, where the boom is about 100 m) ANCHOR_REL_MAX_M out along the line to the character, and ignores it only when it is more than
+   * (past ANCHOR_REL_MAX_M from `cameraPos`, as at full zoom-out pitched steeply down, where the boom is about 100 m) at the character's x and z with the height pulled in until the offset is ANCHOR_REL_MAX_M, and ignores it only when it is more than
    * ANCHOR_MISMATCH_MAX_M from `cameraPos` (a frame mismatch).
    * `World.cull` measures every object detail decision from it (the part degrade level and the level that hides a part, the billboard level) with a band: finer exactly where the camera rule turns finer, coarser only a band (max(2 m, 10%)) past it. The camera stays the origin of the frustum, the draw-sort key and the billboard heading. Absent: from the camera, as before.
    */
   anchorChar?: Float64Array;
   /**
    * Distance rule (fog): the fog factor of this frame is measured PER PIXEL from the character (`anchorChar`) instead of retail's per-vertex fog from the eye. The host sets it on every Enhanced preset and leaves it
-   * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor `writeAnchorRel` accepts (within ANCHOR_MISMATCH_MAX_M of the camera, its offset clamped to ANCHOR_REL_MAX_M) and fog on; with no anchor (Map View, before login) the frame fogs
+   * off (absent) on Classic, which keeps retail's fog bit for bit. Takes effect only with an anchor `writeAnchorRel` accepts (within ANCHOR_MISMATCH_MAX_M of the camera, its offset's height clamped so it is at most ANCHOR_REL_MAX_M long) and fog on; with no anchor (Map View, before login) the frame fogs
    * from the eye exactly as before. Same near, far, ramp and colour as the per-vertex fog; only the origin and the per-pixel evaluation change (`Frame.fogOrigin`, shaders/common.ts `fragFog`).
    */
   fogFromCharacter?: boolean;
