@@ -230,7 +230,7 @@ describe('6. the agent memory follows the game page to a new Vite port, and a sa
   const SEEN = JSON.stringify([['pumpkin buffer', { spells: [['Incantation of Strength Other', 0]], maxHit: 0, words: false }]]);
 
   it('saved on 3133, restored into the 3139 launch (the daemon names its game origin); a stranger origin still gets nothing', () => {
-    const saved = { origin: 'http://localhost:3133', items: [['acAgent.seenKinds.Claude Bulwark', SEEN], ['acAgent.places.Claude Bulwark', '[]']] as Array<[string, string]> };
+    const saved = { origin: 'http://localhost:3133', items: [['acAgent.seenKinds.Claude Bulwark', SEEN], ['acAgent.corpses.Claude Bulwark', '[]']] as Array<[string, string]> };
     const url = 'http://localhost:3139/?ace&agent&bridge=ws://localhost:9131&account=claudebulwark&password=claudebulwark';
     expect(gameOriginOf(url)).toBe('http://localhost:3139');
     const page = new FakeStorage();
@@ -244,12 +244,12 @@ describe('6. the agent memory follows the game page to a new Vite port, and a sa
   it('a page that started without the memory saves over the file without wiping it', () => {
     const dir = mkdtempSync(join(tmpdir(), 'acjs-pagestorage-1021-')); dirs.push(dir);
     const file = pageStorageFile(dir, 'soldier');
-    writePageStorage(file, { origin: 'http://localhost:3133', items: [['acAgent.seenKinds.Claude Bulwark', SEEN], ['acAgent.places.Claude Bulwark', '[["Pawn shop",1]]']] });
-    // The 3139 page's first save: its places only (it learned nothing yet of the Pumpkin Buffer).
-    writePageStorage(file, mergePageStorage(readPageStorage(file), { origin: 'http://localhost:3139', items: [['acAgent.places.Claude Bulwark', '[["Pawn shop",1],["Scriveners",2]]'], ['acjs.options', '{}']] }));
+    writePageStorage(file, { origin: 'http://localhost:3133', items: [['acAgent.seenKinds.Claude Bulwark', SEEN], ['acAgent.corpses.Claude Bulwark', '[["Pawn shop",1]]']] });
+    // The 3139 page's first save: its corpses only (it learned nothing yet of the Pumpkin Buffer).
+    writePageStorage(file, mergePageStorage(readPageStorage(file), { origin: 'http://localhost:3139', items: [['acAgent.corpses.Claude Bulwark', '[["Pawn shop",1],["Scriveners",2]]'], ['acjs.options', '{}']] }));
     const now = readPageStorage(file)!;
     expect(now.origin).toBe('http://localhost:3139');
-    expect(Object.fromEntries(now.items)).toEqual({ 'acAgent.seenKinds.Claude Bulwark': SEEN, 'acAgent.places.Claude Bulwark': '[["Pawn shop",1],["Scriveners",2]]' });
+    expect(Object.fromEntries(now.items)).toEqual({ 'acAgent.seenKinds.Claude Bulwark': SEEN, 'acAgent.corpses.Claude Bulwark': '[["Pawn shop",1],["Scriveners",2]]' });
   });
 });
 

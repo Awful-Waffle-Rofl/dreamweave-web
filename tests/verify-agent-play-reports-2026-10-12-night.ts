@@ -163,17 +163,12 @@ describe('agent play reports 2026-10-12 (night)', () => {
     beforeEach(() => {
       host.cellSealed = (c: number) => ((c & 0xffff) < 0x100 ? false : (c >>> 16) === 0x01f6);
     });
-    it('walk_to a place seen outdoors, from inside the dungeon: refused at once with where it is, not a walk 34 km long', async () => {
-      // Seen outside by the portal (remembered), then the portal.
+    it('walk_to a thing still held from outdoors, from inside the dungeon: refused at once with where it is, not a walk 34 km long', async () => {
+      // Seen outside by the portal, then through it, with the client still holding the sign.
       host.me.cell = 0xa8b50030; host.me.x = 108; host.me.y = 170; host.me.z = 28;
       host.add({ guid: 0x7a8b5001, name: 'Holtburg Dungeon Directions', itemType: 0x10, cell: 0xa8b50030, x: 110.6, y: 173.4, z: 28 });
       run(api, host, 200, { physics: false });
-      // Through portal space: the teleport drops the landscape's objects (not the server removing them).
-      host.screenName = 'portal-space';
-      host.objs.delete(0x7a8b5001);
       intoDungeon();
-      run(api, host, 200, { physics: false });
-      host.screenName = 'world';
       run(api, host, 200, { physics: false });
       const r = await api.walkTo('Holtburg Dungeon Directions');
       expect(r.ok).toBe(false);

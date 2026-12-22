@@ -193,11 +193,11 @@ describe('1b. the daemon carries the macro\'s item timers across a launch (the r
     ledger.bind(me);
     const coat = { guid: 0x8000c000, name: 'Leather Bracers' };
     ledger.note([coat], { id: 2093, category: 159, power: 200, duration: 1800 });
-    mem.set('acAgent.places.Claude Arcanist', '[]');
+    mem.set('acAgent.corpses.Claude Arcanist', '[]');
     mem.set('someGameSetting', '1');
     // What the daemon saves at shutdown (pageStorage.pickAgentStorage over the page's localStorage), and its page read.
     const saved = pickAgentStorage(mem);
-    expect(saved.map(([k]) => k).sort()).toEqual(['acAgent.places.Claude Arcanist', 'acjs.vtank.itemTimers.v1.claude arcanist.50000a11']);
+    expect(saved.map(([k]) => k).sort()).toEqual(['acAgent.corpses.Claude Arcanist', 'acjs.vtank.itemTimers.v1.claude arcanist.50000a11']);
     const page = new Function('localStorage', 'location', `return ${READ_PAGE_STORAGE_JS}`)({ length: mem.size, key: (i: number) => [...mem.keys()][i], getItem: (k: string) => mem.get(k) ?? null }, { origin: 'http://localhost:3133' }) as { items: Array<[string, string]> };
     expect(page.items.map(([k]) => k)).toContain('acjs.vtank.itemTimers.v1.claude arcanist.50000a11');
     // The next launch: a fresh storage holding only what was carried; 5 min later the bane has 25 min left.

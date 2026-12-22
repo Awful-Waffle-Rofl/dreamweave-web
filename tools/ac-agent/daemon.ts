@@ -452,7 +452,7 @@ async function main(): Promise<void> {
     });
     // The human's own tab answers its own dialogs.
     page.on('dialog', (d) => void d.dismiss());
-    // The agent API's memory (creatures seen only buffing you, remembered places) from the last launch: this
+    // The agent API's memory (creatures seen only buffing you, corpses, gear casts) from the last launch: this
     // context's localStorage starts empty (pageStorage.ts).
     const saved = readPageStorage(storageFile);
     // For this launch's game origin too: Vite's port moves from launch to launch (pageStorage.ts).

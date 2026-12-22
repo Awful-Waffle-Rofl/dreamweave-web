@@ -133,7 +133,6 @@ describe('a routine user\'s tick stays cheap (PERF.agent-tick-cost)', () => {
     const lean = api.look({ radius: 60 });
     expect(lean.nearby.length).toBeGreaterThan(0);
     expect(lean.me?.name).toBe(host.me.name);
-    expect(lean.remembered).toEqual([]);
     expect(lean.buffsMissing).toBeUndefined();
     const full = api.snapshot();
     expect(windowReads).toBe(1);

@@ -93,7 +93,7 @@ describe('agent play reports 2026-10-13', () => {
     });
   });
 
-  describe('4. a name means the living one here before a corpse or a place remembered elsewhere', () => {
+  describe('4. a name means the living one here before a corpse, and never a longer name's object', () => {
     it('cast at "Claude Bulwark" never takes his corpse; with him in view it is him', async () => {
       host.fellows = () => [fellow(BULWARK, 'Claude Bulwark')];
       host.add({ guid: 0x80006001, name: 'Corpse of Claude Bulwark', itemType: 0x200, objectDescFlags: 0x2000, x: 82, y: 22 });
@@ -105,28 +105,6 @@ describe('agent play reports 2026-10-13', () => {
       expect(api.resolve('Claude Bulwark corpse')).toBe(0x80006001);
       host.add({ guid: BULWARK, name: 'Claude Bulwark', itemType: 0x10, objectDescFlags: 0x8, x: 85, y: 25 });
       expect(api.resolve('Claude Bulwark')).toBe(BULWARK);
-    });
-
-    it('"Surface" in Holtburg Dungeon is its own exit, not Dungeon Fern\'s remembered one', () => {
-      const FERN_SURFACE = 0x701b300b, HOLTBURG_SURFACE = 0x701f6062;
-      host.me = { ...host.me, cell: 0x01b30120, x: 40, y: -10, z: 0 };
-      host.add({ guid: FERN_SURFACE, name: 'Surface', itemType: 0x10000, objectDescFlags: 0x40000, cell: 0x01b30120, x: 40, y: -1, z: 0 });
-      run(api, host, 200, { physics: false });
-      // Through portal space to Holtburg Dungeon: the teleport drops Fern's objects (not the server removing them).
-      host.screenName = 'portal-space';
-      host.objs.delete(FERN_SURFACE);
-      run(api, host, 200, { physics: false });
-      host.screenName = 'world';
-      host.me = { ...host.me, cell: 0x01f60224, x: 34, y: -48, z: 0 };
-      host.add({ guid: HOLTBURG_SURFACE, name: 'Surface', itemType: 0x10000, objectDescFlags: 0x40000, cell: 0x01f6022e, x: 38.86, y: 1.4, z: 0.07 });
-      run(api, host, 200, { physics: false });
-      expect(api.resolve('Surface', 'world')).toBe(HOLTBURG_SURFACE);
-      // Both only remembered now: the one in this landblock first.
-      host.objs.get(HOLTBURG_SURFACE)!.lost = true; // released out of range first (world/ObjectMaint.ts)
-      run(api, host, 200, { physics: false });
-      host.objs.delete(HOLTBURG_SURFACE);
-      run(api, host, 200, { physics: false });
-      expect(api.resolve('Surface', 'world')).toBe(HOLTBURG_SURFACE);
     });
 
     it('"Holtburg Dungeon Directions" (a sign) is never the "Holtburg Dungeon" portal; the exact name wins when both are here', () => {

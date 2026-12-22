@@ -53,14 +53,6 @@ export function relativeDirection(rel: number): string {
 
 const pct = (f: number): string => `${Math.round(f * 100)}%`;
 
-/** "45s", "12m", "3h", "2d": how long ago a remembered place was seen. */
-export function seenAgoText(s: number): string {
-  if (s < 120) return `${Math.round(s)}s`;
-  if (s < 2 * 3600) return `${Math.round(s / 60)}m`;
-  if (s < 2 * 86400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
-}
-
 export function formatObject(o: AgentObject): string {
   const bits = [
     `#${o.guid.toString(16)}`,
@@ -94,7 +86,6 @@ export function formatObject(o: AgentObject): string {
   }
   if (o.seen) bits.push(`seen: ${o.seen}`);
   if (o.lineOfFireBlockedAt !== undefined) bits.push(`no line of fire: blocked ${o.lineOfFireBlockedAt.toFixed(1)} m along it${o.lineOfFireBlocker ? ` by ${o.lineOfFireBlocker}` : ''} (${o.lineOfFireArc ? 'your arrow\'s arc would hit that' : 'a bolt or arrow would hit that'})`);
-  if (o.seenAgo !== undefined) bits.push(`last seen ${seenAgoText(o.seenAgo)} ago`);
   return bits.join('  ');
 }
 
@@ -339,10 +330,6 @@ export function formatObservation(obs: AgentObservation): string {
   if (obs.unseen?.length) {
     out.push(`also in range, in rooms out of sight of yours (${obs.unseen.length}; where the server last placed them, they may have moved):`);
     for (const o of obs.unseen) out.push(`  ${formatObject(o)}`);
-  }
-  if (obs.remembered?.length) {
-    out.push('remembered, out of view (walk_to / use them by name):');
-    for (const o of obs.remembered) out.push(`  ${formatObject(o)}`);
   }
   if (obs.chat.length) {
     out.push('chat/log since last look:');

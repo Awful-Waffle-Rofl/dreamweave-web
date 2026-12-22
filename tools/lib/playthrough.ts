@@ -861,7 +861,7 @@ export function planSupplies(stock: VendorStockRow[], inv: AgentItem[], purse: n
 
 // ── Step definitions ────────────────────────────────────────────────────────
 
-type Obs = { me: AgentSelf | null; nearby: AgentObject[]; remembered: AgentObject[]; dialogs: Array<{ text: string; buttons: string[] }>; windows?: string[] };
+type Obs = { me: AgentSelf | null; nearby: AgentObject[]; dialogs: Array<{ text: string; buttons: string[] }>; windows?: string[] };
 const observe = (ctx: StepContext, o: Record<string, unknown>): Promise<Obs> => ctx.driver.call<Obs>('observe', [o], 60_000);
 const self = (ctx: StepContext): Promise<AgentSelf | null> => ctx.driver.call<AgentSelf | null>('self');
 const shots = async (ctx: StepContext, ...names: string[]): Promise<string[]> => (await Promise.all(names.map((n) => ctx.driver.screenshot(n)))).filter((p): p is string => !!p);
@@ -939,7 +939,7 @@ export const vendorBuyStep: Step = {
     const { driver } = ctx;
     const inView = async (): Promise<AgentObject[]> => {
       const o = await observe(ctx, { filter: 'vendor', radius: 400, max: 10 });
-      return [...o.nearby, ...o.remembered].filter((x) => x.kind === 'vendor').sort((a, b) => a.dist - b.dist);
+      return o.nearby.filter((x) => x.kind === 'vendor').sort((a, b) => a.dist - b.dist);
     };
     const pickVendor = (vs: AgentObject[], want?: string): AgentObject | undefined =>
       vs.find((x) => want !== undefined && x.name === want) ?? vs.find((x) => GENERAL_VENDOR.test(x.name)) ?? vs[0];
@@ -981,7 +981,7 @@ export const vendorBuyStep: Step = {
         v = pickVendor(await inView());
       }
     }
-    if (!v) return skip(`no vendor in view or remembered within 400 m${walked}`);
+    if (!v) return skip(`no vendor in view within 400 m${walked}`);
     let opened = await driver.call<AgentResult>('vendorAt', [v.guid, null], 200_000);
     if (!opened.ok && VENDOR_BUSY.test(opened.message)) {
       await driver.sleep(VENDOR_BUSY_WAIT_MS);

@@ -2,7 +2,7 @@
  * The agent page's own memory across daemon launches. The daemon opens a fresh browser context each launch
  * (chromium.launch + newPage), so the page's localStorage starts empty every time, and the stream restarts each
  * profile's daemon every segment or so (Bulwark's: 17 launches on 2026-10-16). What the agent API keeps there
- * (`acAgent.*`: the kinds of creature seen only buffing you, remembered places) was gone each time: the Pumpkin
+ * (`acAgent.*`: the kinds of creature seen only buffing you, among others) was gone each time: the Pumpkin
  * Buffer, seen casting 28 Incantations on Bulwark in the morning, was a stranger again after the 20:51Z launch and
  * stopped his walk "421.4 m short … coming at you (turned to face you)" at 21:12:13Z.
  *
@@ -14,7 +14,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ITEM_TIMERS_KEY_PREFIX } from '../../packages/renderer/src/agent/macro/itemBuffLedger.ts';
 
-/** The localStorage keys the agent API owns (AgentApi seenKinds / places / corpses / gearCasts). */
+/** The localStorage keys the agent API owns (AgentApi seenKinds / corpses / gearCasts). */
 export const AGENT_STORAGE_PREFIX = 'acAgent.';
 /**
  * Every prefix carried across launches: the agent API's, and the routine macro's item-buff timers (VTank BuffedItems,
@@ -22,7 +22,9 @@ export const AGENT_STORAGE_PREFIX = 'acAgent.';
  * all seven Banes V missing and recast them on ten pieces 5 and 6 minutes after the last round (07:19, 08:21Z).
  */
 export const AGENT_STORAGE_PREFIXES: readonly string[] = [AGENT_STORAGE_PREFIX, ITEM_TIMERS_KEY_PREFIX];
-const carried = (k: string): boolean => AGENT_STORAGE_PREFIXES.some((p) => k.startsWith(p));
+/** The place lists older builds saved by object number: the page deletes them (AgentApi.dropSavedPlaces), so none is carried back in. */
+const DROPPED_PREFIX = `${AGENT_STORAGE_PREFIX}places.`;
+const carried = (k: string): boolean => !k.startsWith(DROPPED_PREFIX) && AGENT_STORAGE_PREFIXES.some((p) => k.startsWith(p));
 
 export interface SavedPageStorage { origin: string; items: Array<[string, string]> }
 
@@ -73,7 +75,7 @@ export function writePageStorage(file: string, saved: SavedPageStorage): boolean
  * is taken (3133 until 07:18Z, 3139 from the 08:20Z launch, 2026-10-18). The restore matched the saved origin only, put
  * nothing back on 3139, and the next minute's save wrote the empty page over the file: the Pumpkin Buffer seen buffing
  * Bulwark all week was a stranger again and stopped his walk "344.2 m short … coming at you (turned to face you)" at
- * 10:00:12Z, and his remembered places were gone.
+ * 10:00:12Z.
  */
 export function restorePageStorageScript(saved: SavedPageStorage, gameOrigin?: string): string {
   const origins = [...new Set([saved.origin, ...(gameOrigin ? [gameOrigin] : [])])];

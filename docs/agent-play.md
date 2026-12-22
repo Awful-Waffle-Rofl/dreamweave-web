@@ -1216,7 +1216,7 @@ heal and hand control back on danger. The brief only listed a routine beside tho
   - *Busy.* A cast or use (by hand, or the routine's kit or drink) waits up to 10 s for the one already under way, until
     the server's UseDone (`BUSY_WAIT_MS`), and says so. A hand Heal Other had gone out at the old 4 s cap, 0.4 s before
     the routine's own Heal Other ended ("You're too busy!").
-  - *Namesakes out of view.* `walk_to` / `use` by a name that several remembered places in this dungeon share take the
+  - *Namesakes out of view.* `walk_to` / `use` by a name that several objects in view in this dungeon share take the
     one a walk reaches, nearest by the doorway route, and the walk's answer says which it took. Before, "Surface" took the
     484 m one across a one-way drop.
   - *Corpses out of sight.* `walk_to` and `loot` by a corpse's id go to where it lies. A corpse doesn't move. Loot opens
@@ -1277,7 +1277,7 @@ heal and hand control back on danger. The brief only listed a routine beside tho
 - **Live 2026-10-18 16:27–17:04Z (Aerbax Laboratory, then the Qalaba'r portal ring), fixed 2026-10-18**
   (`tests/verify-stream-live-2026-10-18-1700.ts`):
   - *walk_to a portal that was out of view at the start.* Bulwark's `walk_to "Qalabar Oasis Settlement"` set off 429 m
-    away (the portal a remembered place) and stood 3+ minutes 34 m short in the ring: the walk's arrival reach was fixed
+    away (the portal not yet in view) and stood 3+ minutes 34 m short in the ring: the walk's arrival reach was fixed
     at the start (the default 2 m, no reach, no portal stand-off), while the planner's disk round the goal portal itself,
     once in view, was its 1.92 m reach + 0.8 = 2.72 m, so no point within 2 m of its middle was outside it and every
     search failed. The probe trace showed it: the straight line stopped 2.75 m from the middle (the disk's rim) and went
@@ -1719,8 +1719,7 @@ here, not having to hardcode behavior").
 - **Windows.** A panel gmPanelUI hands back when the one over it closes (a book over the Character panel, closed or
   dropped by its range check after a portal) is listed as `Character (back when the Book over it closed)`.
 - **Waits, places, walks.** `types=chat,tell` wakes on every chat line (tell only narrows a wait without chat);
-  observe's radius and filter apply to remembered places, and without a radius only this region's (1 km) are
-  listed; `ac_walk_to "10m north"` / `"5m ahead"` walks an offset; `ac_use` gives up its walk after 45 s (inside the
+  observe applies its radius and filter; `ac_walk_to "10m north"` / `"5m ahead"` walks an offset; `ac_use` gives up its walk after 45 s (inside the
   tool's time), stops it, and names an open dialog; stopped within 6 m of the object on its floor, it uses it from
   there (the server walks the last metres), and a use that ran past 18 s ends with its own `task-done` (`use: …`), its
   walk's end staying quiet (Bulwark's portal use, 2026-10-17 10:13Z: the only word was "interrupted (ac_use stopped
@@ -1954,8 +1953,7 @@ here, not having to hardcode behavior").
   `ServerObject.serverPlaceAt`) is in view whatever the PVS says; `stay_with` walks on through a fellow beside you
   dropping from view for up to 10 s; `map` and `fellows:` read the same list. The fellows line says `up/down N m`.
   Names: a corpse "Corpse of X" ranks under anything else unless "corpse" is asked for (a cast at "Claude Bulwark" took
-  his corpse; with only the corpse here the answer says he isn't in view), remembered places in your landblock come before
-  ones elsewhere ("Surface" took Dungeon Fern's exit), and a creature or place whose name the query has words beyond is
+  his corpse; with only the corpse here the answer says he isn't in view), and a creature or place whose name the query has words beyond is
   no match ("Holtburg Dungeon Directions", a sign, took the "Holtburg Dungeon" portal; an item named with its material
   still matches). The cast's no-line-of-fire refusal and the archer's clear-line test name the blocker. A cast's reply
   leads with its outcome (fizzle, resist, damage) on the line after the head, before the incantation (a fizzle printed
@@ -2052,7 +2050,7 @@ provide.**
   off by default (CLAUDE.md "Always Match Retail's Defaults").
 - **Its work runs only while an agent runs** (AGENT.idle-no-agent-work, Jake 2026-11-04). The API object exists
   for every automation player (the Decal plugins are built on it), but its watchers (creature sampler and
-  background level looks, door / buff / fellow watchers, object diff, remembered places, chat parsers, the
+  background level looks, door / buff / fellow watchers, object diff, chat parsers, the
   `[AC:Chat]` console line) run only while `AgentApi.agentRunning()`: the `?agent` API exposed, Claude on for
   the tab, or the API's own work under way (a task, a wait, an attack order, held keys, a routine loaded).
   Idle, its tick is the routine engine's stand-by upkeep and the death event UtilityBelt reads. When an agent
@@ -2064,7 +2062,15 @@ provide.**
 
 ## Walking: `ac_walk_to` and `ac_map`
 
-Targets: an object, a remembered place, map coordinates (with or without the comma, any spacing: "42.6N, 33.6E",
+**No memory of places (2026-12-22).** The API keeps no list of NPCs, vendors, portals or lifestones it has seen: it
+was saved by object number, the server gives a number out again, and a carried portal gem walked 9.4 km to the old
+place of its number. `walk_to` / `use` find what is in view, what you carry, and the portal your last trip went by
+("you are through"); for anywhere else give coordinates or a cell. A walk under way to an NPC, vendor, portal or
+lifestone that goes out of view still goes where it last saw it. A thing you carry or wear is never walked to. A list
+saved by an older build (`acAgent.places.<character>`) is deleted at the first tick. Older entries below that speak of
+a place out of view describe the client as it was then.
+
+Targets: an object in view, map coordinates (with or without the comma, any spacing: "42.6N, 33.6E",
 "42.6N 33.6E", "42.6N33.6E"; one reader for walk_to, the routine documents and the stream tools, `@ac/shared
 mapCoordsText`; half a pair such as "42.6N" is refused, never searched as a name), an offset ("10m NNW"), or a room by its cell id
 (`target=0x01850148`: the floor under the cell's middle; an id the landblock hasn't says which ids it has). From
@@ -2338,8 +2344,6 @@ identify themselves.
   6–10 death that drops only pyreals leaves an empty corpse that rots in about 10 s (Corpse.EmptyDecayTime). The
   agent forgets the line's spot once it has stood within 60 m of it for 5 s with no "Corpse of <you>" there
   (`AgentApi.CORPSE_SIGHT_M` / `CORPSE_ABSENT_GRACE_MS`), so `my-corpse-within` stops sending you back to nothing.
-  The same shape for remembered places: one the server deletes while it is in view (a summoned Gateway rotting)
-  is forgotten; one released out of range, or dropped by a teleport, is kept.
 - **Follow and walk_to plan alike; a stay_with partner off your way is gone back to; a foe of a moment ago stays a
   target (Mountain Keep, 2026-10-17).** A follow plans the way to the leader with walk_to's own planner (planRoute's
   doorway route, bridges, drops and leaps, then the legs), and plans again when the leader goes into another room or
@@ -2380,9 +2384,9 @@ identify themselves.
   - `ac_use` refuses at once what the server marks unusable (ItemUseable No; the Pumpkin Buffer, wcid 32205): retail's
     client sends no Use for it. A use's reply never includes another player's words (channels, a fellow's say or tell).
   - Names: "lifestone" matches "Life Stone" (two words run together), and a town in the name narrows the match to that
-    town's places, in view or remembered ("Holtburg lifestone"; the town notes are `agent/towns.ts`).
-  - A walk to a portal remembered out of view that goes through it is its own portal (the name comes from the object
-    once seen, or the remembered place), not "a fault to report".
+    town's places that are in view ("Holtburg lifestone"; the town notes are `agent/towns.ts`).
+  - A walk that goes through the portal it was sent to is its own portal (the name is kept from the start of the
+    walk), not "a fault to report".
   - A far walk whose stretch leads into a building's rooms plans the doorways out; a stuck answer names only doors
     found locked in this landblock.
   - A stall where the probe walks on and no creature is beside sidesteps off the wall first (to the side with more
