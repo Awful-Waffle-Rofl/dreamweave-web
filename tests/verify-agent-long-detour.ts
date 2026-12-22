@@ -230,6 +230,29 @@ describe('the walker (AgentApi): long ways round and locked doors', () => {
     expect(visits()).toBe(4);
   });
 
+  it('the count of a ladder cut short goes when the door is seen open', async () => {
+    const w = lockedDoorway();
+    host.inv.push({ guid: 0x90000003, name: 'Lockpick', where: 'pack', itemType: ITEM_KEY, objectDescFlags: 0x20000 } as AgentItem);
+    host.useWithTarget = (src: number, target: number) => { host.sent.push(`usewith ${src.toString(16)} ${target.toString(16)}`); api.pushChat('You have failed to pick the lock.'); return true; };
+    const visits = (): number => host.sent.filter((s) => s === `use ${DOOR.toString(16)}`).length;
+    const cut = async (): Promise<void> => {
+      host.me.x = 74; host.me.y = 40;
+      const before = host.sent.filter((s) => s.startsWith('usewith')).length;
+      const p = api.walkTo('Skeleton Warrior', { within: 1.5, giveUp: () => (host.sent.filter((s) => s.startsWith('usewith')).length > before ? 'the caller stopped the walk' : null) });
+      run(api, host, 90_000);
+      await p;
+    };
+    await cut();
+    await cut();
+    const door = host.objs.get(DOOR)!;
+    door.physicsState = 0x4;
+    run(api, host, 3000);
+    door.physicsState = 0;
+    for (let i = 0; i < 5; i++) await cut();
+    expect(visits(), lines.join('\n')).toBe(5);
+    expect(w.tried().length).toBeGreaterThan(0);
+  });
+
   it('a door noted with nothing to try stays left out when what is picked up cannot be used (a pick, untrained)', async () => {
     const w = lockedDoorway();
     host.skillList = () => [{ id: AgentApi.LOCKPICK_SKILL_ID, training: 'untrained' }] as never;
