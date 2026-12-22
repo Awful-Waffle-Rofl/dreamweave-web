@@ -1474,6 +1474,10 @@ export interface WalkProgress {
    * A tier started again for the same aim (a re-planned leg, a rerun ladder) is not counted again.
    */
   tierStarts: number;
+  /** Grows when the walk takes another route having ruled out a doorway it had not before (once per doorway per walk). */
+  routeNews?: number;
+  /** Written by the caller's `giveUp`: grows each time it saw the route ahead get shorter than ever; the walk's own deadline moves with it. */
+  gains?: number;
   /** Metres of doorway route still ahead (body to each waypoint to the goal), as of the last giveUp check; null when there is no route. */
   routeLeftM: number | null;
   /** Grows each time the walk puts a different doorway route in place of the one it had (a re-plan), as seen at a giveUp check. */
@@ -1664,7 +1668,7 @@ export function doorOnTheWay(p: { x: number; y: number }, me: { x: number; y: nu
  * What one walk keeps of the shut doors that won't open by hand (AgentApi.leverNote): `round` the ones planRoute went round, `said` the last route line it
  * traced, `wall` the doors a plan found no way past that the data has no opener for (null: none), read by the walk right after its own plan.
  */
-export interface LeverNote { round: Set<number>; said: string; wall: number[] | null }
+export interface LeverNote { round: Set<number>; said: string; noRoute: string; wall: number[] | null }
 
 export class AgentApi {
   readonly version = 1;
@@ -4690,12 +4694,55 @@ export class AgentApi {
     return `${ids.join(',')}|${this.host.skillList?.().find((k) => k.id === AgentApi.LOCKPICK_SKILL_ID)?.training ?? '?'}`;
   }
   static readonly LOCKPICK_SKILL_ID = 23;
+  /** Whether you carry anything left to try on locked door `g`: a key it has not refused (and it takes keys), or a pick with Lockpick not untrained. */
+  private leftToTry(g: number): boolean {
+    const refused = this.doorSkipItems.get(g >>> 0);
+    const noPick = this.host.skillList?.().find((k) => k.id === AgentApi.LOCKPICK_SKILL_ID)?.training === 'untrained';
+    return this.host.inventory().some((i) => ((i.itemType ?? 0) & ITEM_TYPE_KEY) !== 0 && i.where !== 'equipped' && !refused?.has(i.guid)
+      && (((i.objectDescFlags ?? 0) & OBJECT_DESC_LOCKPICK) !== 0 ? !noPick : !this.doorTakesNoKey.has(g >>> 0)));
+  }
+  /**
+   * A playtest attempt starts as a player who has not been here: forgets what earlier walks learned about doors, leaps, routes and places, each of
+   * which changes where a later walk goes. Only the playtest calls it (like setPlaytestSearchSlice); normal play never does.
+   */
+  forgetWalkerMemory(): boolean {
+    this.lockedDoors.clear();
+    this.doorKeys.clear();
+    this.doorSkipItems.clear();
+    this.doorTakesNoKey.clear();
+    this.doorUnfinished.clear();
+    this.doorsRefusedByHand.clear();
+    this.leapsFailed = [];
+    this.leapsMade = [];
+    this.deadEnds = [];
+    this.lastNoRoute = null;
+    this.lastLockedOnly = null;
+    this.lineHint = null;
+    this.chaseBars.clear();
+    this.longStuck.clear();
+    this.aggroStall.clear();
+    this.monsterSeen.clear();
+    this.portalTrips.clear();
+    this.lastTrip = null;
+    this.fellowPlaces.clear();
+    this.fellowPortalTaken.clear();
+    return true;
+  }
   /** The key that last unlocked a door, by door guid: a door that locks itself again (Door.Reset) takes it first. */
   private doorKeys = new Map<number, number>();
   /** The items the server refused on a door (wrong key, a lock that takes no key) or that answered nothing: a lock does not change, so they are not tried on it again this session. */
   private doorSkipItems = new Map<number, Set<number>>();
   /** Doors the server said take no key at all (no lock code: "You can't lock or unlock that!"): a lock does not change, so no walk tries a key on one again. */
   private doorTakesNoKey = new Set<number>();
+  /**
+   * Ladders IN A ROW on a locked door that gained nothing (the walk ended first, or a key answered nothing), by door guid: `n` of them at `mark`
+   * (ladderMark). Another key or pick, the skill changed, or one more item refused is a new mark, so the count starts again. At UNLOCK_UNFINISHED_MAX
+   * with the mark unchanged, later routes leave the door out. Gone when a ladder unlocks it or the walk sees it open.
+   */
+  private doorUnfinished = new Map<number, { n: number; mark: string }>();
+  static readonly UNLOCK_UNFINISHED_MAX = 3;
+  /** What a run of ladders on door `g` is counted against: what you carry to open locks with, and how many items the door has refused. */
+  private ladderMark(g: number): string { return `${this.unlockKit()}/${this.doorSkipItems.get(g >>> 0)?.size ?? 0}`; }
   /** The client as the door ladder (doorUnlock.ts) reads it. */
   private unlockEnv(): UnlockEnv {
     return {
@@ -4733,9 +4780,12 @@ export class AgentApi {
   private lockedClosed(from?: { x: number; y: number }): Array<{ guid: number; cell: number; x: number; y: number; z: number }> {
     const out: Array<{ guid: number; cell: number; x: number; y: number; z: number }> = [];
     for (const [g, d] of this.lockedDoors) {
-      if (this.doorOpenNow(g)) { this.lockedDoors.delete(g); continue; }
-      // Found locked with the keys and picks you carried then; carrying others now (or the skill trained) gives the door another try.
-      if (d.kit !== undefined && d.kit !== this.unlockKit()) continue;
+      if (this.doorOpenNow(g)) { this.lockedDoors.delete(g); this.doorUnfinished.delete(g); continue; }
+      // Another try only with something left to try: a key or pick it has not refused. `kit`: a ladder ended with what you carried then, and
+      // until that changes (or the skill does) the door stays left out; so it does after UNLOCK_UNFINISHED_MAX ladders in a row that gained nothing.
+      const cut = this.doorUnfinished.get(g);
+      const stalled = !!cut && cut.n >= AgentApi.UNLOCK_UNFINISHED_MAX && cut.mark === this.ladderMark(g);
+      if (!stalled && this.leftToTry(g) && (d.kit === undefined || d.kit !== this.unlockKit())) continue;
       // Locked from both sides, or tried twice: locked from everywhere (a far end of your side can lie past the door's plane).
       const side = from && d.sides.length && d.tries < 2 ? this.doorSide(g, from) : null;
       if (side && !d.sides.includes(side)) continue;
@@ -4766,7 +4816,7 @@ export class AgentApi {
    * `round` the doors planRoute went round (the walk's answer says "went round ..."), `said` the last route line it traced (a plan runs
    * many times a walk and the answer rarely changes), so the next walk, with its own value, traces again.
    */
-  static leverNote(): LeverNote { return { round: new Set<number>(), said: '', wall: null }; }
+  static leverNote(): LeverNote { return { round: new Set<number>(), said: '', noRoute: '', wall: null }; }
   /**
    * The doors a strict playtest's data names an opener for (the playbook's leverDoors, as the executor reads it): null outside a playtest, and then a shut door that
    * won't open by hand is only ever a door to go round while another way exists (#874). With the set, a shut not-by-hand door NOT in it has nothing in the data that
@@ -4810,6 +4860,7 @@ export class AgentApi {
     for (const [g, d] of this.lockedDoors) {
       if (!this.doorOpenNow(g)) continue;
       this.lockedDoors.delete(g);
+      this.doorUnfinished.delete(g);
       const ago = Math.max(0, Math.round((now - d.at) / 1000));
       this.push('chat', `(system) [Agent] ${this.nameOf(g)} #${(g >>> 0).toString(16)}, found locked ${buffTimeText(ago)} ago, stands open now (opened from its far side, by a key or a lockpick; ACE doors shut and lock again by themselves a while after a use): walks and attacks go through it again while it is open`, g);
     }
@@ -4827,7 +4878,8 @@ export class AgentApi {
     if (side && !sides.includes(side)) sides.push(side);
     const now = this.host.now();
     const tries = (was?.tries ?? 0) + (!was || now - was.at > AgentApi.LOCKED_DOOR_SAME_TRY_MS ? 1 : 0);
-    this.lockedDoors.set(g >>> 0, { cell: o.cell >>> 0, ...p, z: o.z, why: was && /key doesn't fit/i.test(was.why) && !/key doesn't fit/i.test(why) ? was.why : why, at: now, sides, tries, ...((kit ?? was?.kit) !== undefined ? { kit: (kit ?? was?.kit)! } : {}) });
+    const held = kit ?? was?.kit;
+    this.lockedDoors.set(g >>> 0, { cell: o.cell >>> 0, ...p, z: o.z, why: was && /key doesn't fit/i.test(was.why) && !/key doesn't fit/i.test(why) ? was.why : why, at: now, sides, tries, ...(held !== undefined ? { kit: held } : {}) });
   }
   /**
    * A door's locked reply in the chat: the door is the nearest shut one within reach on your storey (the server answers
@@ -7133,6 +7185,8 @@ export class AgentApi {
   static readonly LOOP_RADIUS_M = 4;
   static readonly LOOP_AWAY_M = 12;
   static readonly LOOP_GAIN_M = 5;
+  /** A walk whose caller saw the route ahead get shorter keeps at least this long (ms) from then, whatever its time limit was. */
+  static readonly ROUTE_GAIN_KEEP_MS = 60_000;
 
   /**
    * What lies on the line from `from` toward `to` that a player can't cross, from the landscape (host.navTerrain):
@@ -11951,6 +12005,10 @@ export class AgentApi {
     // WalkOpts.progress: the (aim, tier) starts seen so far, and the route array last seen (a re-plan puts a new one in its place).
     const tiersStarted = new Set<string>();
     let routeSeen: RouteStep[] | null = null;
+    // The doorways (openings and leaps too) this walk has ruled out, each counted once: one given back and ruled out again teaches nothing.
+    const ruledOut = new Set<string>();
+    // WalkProgress.gains as last seen.
+    let gainsSeen = 0;
     // The last search found no way (the probe met walls all round), for the give-up message.
     let noWay = false;
     // The last "none" came from a leg's capped first search (LEG_SEARCH_POINTS): it says the doorway is far to search, not that it is shut.
@@ -13386,9 +13444,20 @@ export class AgentApi {
           return packStop(pack, d, 'going on brings you');
         }
       }
+      // The walk took another route. Looked at only then, never per frame: has it ruled out a doorway it had not before? Then the new way may well
+      // pass ground it stood on before it knew, so the circle check starts fresh from here, and the route ahead is measured afresh (routeNews).
+      if (route !== routeSeen) {
+        if (routeSeen && opts.progress) opts.progress.routeEpoch++;
+        routeSeen = route;
+        const known = ruledOut.size;
+        for (const p of [...doorsShut, ...dropsFailed, ...this.leapsFailed]) ruledOut.add(`${Math.round(p.x * 2)},${Math.round(p.y * 2)},${Math.round(p.z)}`);
+        if (ruledOut.size > known) {
+          trail.length = 0;
+          if (opts.progress) opts.progress.routeNews = (opts.progress.routeNews ?? 0) + 1;
+        }
+      }
       if (opts.giveUp && !jumping) {
         if (opts.progress) {
-          if (route !== routeSeen) { if (routeSeen) opts.progress.routeEpoch++; routeSeen = route; }
           const gl = goal();
           const pts = [{ x: me.g.x, y: me.g.y }, ...route, ...(gl ? [gl] : [])];
           opts.progress.routeLeftM = route.length ? pts.slice(1).reduce((sum, q, i) => sum + Math.hypot(q.x - pts[i]!.x, q.y - pts[i]!.y), 0) : null;
@@ -13402,6 +13471,9 @@ export class AgentApi {
           release(); gaveUp = true; this.trace(`walk: giving up: ${why}`);
           return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}` };
         }
+        // The route ahead got shorter than ever: the walk's own time limit moves with it, however long the way round is.
+        const gains = opts.progress?.gains ?? 0;
+        if (gains > gainsSeen) { gainsSeen = gains; timeoutMs = Math.max(timeoutMs, now - start - credit + AgentApi.ROUTE_GAIN_KEEP_MS); }
       }
       if (opts.stayWith) {
         // With a fellow: stand and wait while they are more than stayWithin BEHIND (farther from where you're going
@@ -14061,6 +14133,9 @@ export class AgentApi {
           const st = u.ladder.step();
           if (st.kind === 'waiting') { release(); return idle('key and lockpick ladder'); }
           unlock = null;
+          // Unlocked, in words: the count is over, whether or not the walk lasts to see the door open. (A ladder that failed records the kit, and a key
+          // that answered nothing has proved nothing until the door is seen open.)
+          if (st.kind === 'unlocked' && !st.silent) this.doorUnfinished.delete(u.guid >>> 0);
           if (u.ladder.lockTakesNoKey) this.doorTakesNoKey.add(u.guid);
           if (st.kind === 'unlocked') {
             // Opened (or found open): forget the lock, remember the key for the day the door locks itself again, and open the door. Only now:
@@ -14112,7 +14187,7 @@ export class AgentApi {
           }
         }
         replanAfterDoor = false;
-        if (used && isOpen) doorsOpened.add(used.guid);
+        if (used && isOpen) { doorsOpened.add(used.guid); this.doorUnfinished.delete(used.guid >>> 0); }
         // A door the Use did not open (ACE Door.ActOnUse: a locked one answers "The door is locked!" and needs
         // its key) is a wall: route round it rather than back to it. One that said nothing may have been busy
         // swinging (ACE ignores a Use then): it gets a second try.
@@ -14135,6 +14210,9 @@ export class AgentApi {
             // The server said locked (learned: lockedDoors). Keys first, then a lockpick, each try answered before the next (doorUnlock.ts).
             ladderRuns.set(used.guid, runs + 1);
             if (!this.doorSkipItems.has(used.guid)) this.doorSkipItems.set(used.guid, new Set());
+            const mark = this.ladderMark(used.guid);
+            const cut = this.doorUnfinished.get(used.guid >>> 0);
+            this.doorUnfinished.set(used.guid >>> 0, { n: cut?.mark === mark ? cut.n + 1 : 1, mark });
             this.noteLockedDoor(used.guid, 'locked');
             unlock = { guid: used.guid, name: used.name, ladder: new DoorUnlocker(this.unlockEnv(), { guid: used.guid, name: `${used.name} #${used.guid.toString(16)}`, plain: used.name }, this.doorKeys.get(used.guid), this.doorSkipItems.get(used.guid), ladderSilent.get(used.guid) ?? ladderSilent.set(used.guid, new Set()).get(used.guid), this.doorTakesNoKey.has(used.guid)) };
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} is locked; trying the keys you carry, then a lockpick${runs ? ' (it locked itself again)' : ''}`);
@@ -15871,7 +15949,12 @@ export class AgentApi {
         this.lastLockedOnly = (on.length ? on : locked).map((l) => l.guid);
       }
     }
-    if (!pts && !quiet && !outdoorPair && !crossIn) this.trace(`walk route: no doorway route from cell 0x${(fromCell >>> 0).toString(16)} to cell 0x${(toCell >>> 0).toString(16)}${shut.length ? ` (${shut.length} left out: door(s) that would not open, or doorway(s) this walk couldn't get into)` : ''}`);
+    if (!pts && !quiet && !outdoorPair && !crossIn) {
+      // The doors among those left out, by name (a doorway left out for what stands in it has none). A walk plans many times: once per change.
+      const named = [...new Set([...base.flatMap((c) => { const g = (c as { guid?: number }).guid; return g === undefined ? [] : [g >>> 0]; }), ...locked.map((l) => l.guid >>> 0), ...lever.map((l) => l.guid >>> 0)])].map((guid) => ({ guid }));
+      const line = `no doorway route from cell 0x${(fromCell >>> 0).toString(16)} to cell 0x${(toCell >>> 0).toString(16)}${shut.length ? ` (${shut.length} left out: door(s) that would not open, or doorway(s) this walk couldn't get into${named.length ? `; doors: ${doorsText(named)}` : ''})` : ''}`;
+      if (!leverNote || leverNote.noRoute !== line) { if (leverNote) leverNote.noRoute = line; this.trace(`walk route: ${line}`); }
+    }
     // Both ends in this landblock's rooms with no route between: what stands between them (a rift, a shaft), for the
     // walk's answer (barrierNote).
     this.lastNoRoute = !pts && interior(fromCell) && interior(toCell) && ((fromCell ^ toCell) & 0xffff0000) === 0
@@ -18580,6 +18663,8 @@ export class AgentApi {
       dataOpenerDoors: (guids: number[] | null) => this.setDataOpenerDoors(guids),
       // The strict playtest switches the bigger standing-search slice on for its run and off when the attempt ends (setPlaytestSearchSlice): nothing is sent in normal play.
       playtestSearchSlice: (on: boolean | null) => this.setPlaytestSearchSlice(on),
+      // The strict playtest starts each attempt with no memory of earlier ones (forgetWalkerMemory): nothing is sent in normal play.
+      forgetWalkerMemory: () => this.forgetWalkerMemory(),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),

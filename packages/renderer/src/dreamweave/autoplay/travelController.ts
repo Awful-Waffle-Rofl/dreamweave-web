@@ -60,6 +60,11 @@ export interface ActionControl {
    * (it ran out early, was stopped or threw): the window starts now. The deadlines still apply.
    */
   expectIdle?(ms: number): void;
+  /**
+   * The host saw this action's doorway route get shorter than ever: the progress window starts again and the action's deadline is at least
+   * `walkBaseMs` from now. The caller's trip budget still holds. Only ever called for a new best, so it cannot go on for ever.
+   */
+  gained?(): void;
   /** What the host is doing that the trip's log and status should say (a wait). */
   note?(text: string): void;
 }
@@ -584,9 +589,20 @@ export class TravelController {
     const f: Inflight = { key, why: null, trip: (why) => trip(why) };
     this.inflight = f;
     const budget = this.timeoutFor(action);
-    const endsAt = this.deps.now() + budget;
+    let endsAt = this.deps.now() + budget;
+    let cancelDeadline: () => void = () => {};
     // The action's own deadline, or the caller's trip budget when that comes first: a hop must not start in time the trip will not have.
     const ctl: ActionControl = { alive: () => f.why === null && !this.cancelled, remainingMs: () => Math.min(endsAt, this.tripEndsAt ?? Number.POSITIVE_INFINITY) - this.deps.now(),
+      gained: () => {
+        if (f.why !== null) return;
+        const now = this.deps.now();
+        this.progressAt = Math.max(this.progressAt, now);
+        const till = now + this.limits.walkBaseMs;
+        if (till <= endsAt) return;
+        endsAt = till;
+        cancelDeadline();
+        cancelDeadline = after(() => f.trip('timeout'), till - now);
+      },
       expectIdle: (ms: number) => {
         if (ms <= 0) this.progressAt = Math.min(this.progressAt, this.deps.now());
         else if (f.why === null) this.progressAt = Math.max(this.progressAt, this.deps.now() + ms);
@@ -596,7 +612,7 @@ export class TravelController {
         this.whereNow = `step ${action.step + 1} of ${this.total ?? '?'} ${action.kind} ${text}`;
         this.log(`step ${action.step + 1} ${action.kind}: ${text}`);
       } };
-    const cancelDeadline = after(() => f.trip('timeout'), budget);
+    cancelDeadline = after(() => f.trip('timeout'), budget);
     // The progress watch: samples the character each PROGRESS_POLL_MS, and cuts the step when a whole window passes with no progress.
     this.lastPos = null;
     this.anchorPos = null;

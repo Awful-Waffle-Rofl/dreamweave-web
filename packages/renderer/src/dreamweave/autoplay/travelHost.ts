@@ -87,9 +87,15 @@ export const NO_PROGRESS_MS = 20_000;
  * clock therefore also restarts when the body enters a cell it has not been in during this walk, when the doorway route still ahead gets shorter by
  * NO_PROGRESS_M, and when the walk starts a search tier it had not started for that aim (at most NO_PROGRESS_TIER_RESETS times between real gains).
  *
- * All three share ONE ceiling, NO_PROGRESS_EXTRA_MAX_MS, on the time they can add in total between real gains, so a walk with nothing but such credits is given up
- * by NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS (60 s) after its last straight-line progress (a real gain refills the ceiling and the tier cap): inside the controller's 90 s progress window and the walk's own
- * deadline, where the answer is still one a portal hop reads (HOPPABLE). A later give-up would reach the caller as a timeout, which no hop fixes.
+ * A REAL gain is either of two: the straight line to the goal, or the doorway route still ahead, getting NO_PROGRESS_M shorter than ever. The route's
+ * best is kept until the walk rules out a doorway it had not before (WalkProgress.routeNews), so a re-plan that flips between two routes, or a length
+ * that goes up and down, earns nothing past the best. A route gain also moves the walk's deadline and the controller's (ActionControl.gained), with no
+ * ceiling: a way round of hundreds of metres leads away from the goal for minutes.
+ *
+ * The other signs (a new cell, a search tier, a re-plan) share ONE ceiling, NO_PROGRESS_EXTRA_MAX_MS, on the time they can add in total between real
+ * gains, so a walk with nothing but such credits is given up by NO_PROGRESS_MS + NO_PROGRESS_EXTRA_MAX_MS (60 s) after its last real gain (which
+ * refills the ceiling and the tier cap): inside the controller's 90 s progress window and the walk's own deadline, where the answer is still one a
+ * portal hop reads (HOPPABLE). A later give-up would reach the caller as a timeout, which no hop fixes.
  */
 export const NO_PROGRESS_EXTRA_MAX_MS = 40_000;
 export const NO_PROGRESS_TIER_RESETS = 6;
@@ -214,6 +220,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     const cells = new Set<string>();
     let bestRouteM = Number.POSITIVE_INFINITY;
     let epochSeen = 0;
+    let newsSeen = 0;
     let tiersSeen = 0;
     let tierResets = 0;
     let lastNearerAt = bestAt;
@@ -246,8 +253,17 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       // measured against itself, not against the best of the routes before it.
       // The walk turning to another route (a leg's search found no way in and it routes round that doorway: AgentApi.LEG_SEARCH_WALL_MS) is a sign of life: the
       // time spent finding that out is forgiven, so the window is not spent on the route the walk has just left.
-      if (progress.routeEpoch !== epochSeen) { epochSeen = progress.routeEpoch; bestRouteM = Number.POSITIVE_INFINITY; credit('route'); }
-      if (progress.routeLeftM !== null && progress.routeLeftM < bestRouteM - NO_PROGRESS_M) { if (Number.isFinite(bestRouteM)) credit('route'); bestRouteM = progress.routeLeftM; }
+      if (progress.routeEpoch !== epochSeen) { epochSeen = progress.routeEpoch; credit('route'); }
+      if ((progress.routeNews ?? 0) !== newsSeen) { newsSeen = progress.routeNews ?? 0; bestRouteM = Number.POSITIVE_INFINITY; }
+      // Shorter than ever: real progress, past any ceiling.
+      if (progress.routeLeftM !== null && progress.routeLeftM < bestRouteM - NO_PROGRESS_M) {
+        if (Number.isFinite(bestRouteM)) {
+          bestAt = now(); lastNearerAt = bestAt; extraMs = 0; tierResets = 0;
+          progress.gains = (progress.gains ?? 0) + 1;
+          ctl.gained?.();
+        }
+        bestRouteM = progress.routeLeftM;
+      }
       // A search tier began (walkTo counts distinct aim and tier pairs): the walk is escalating, not idle. Capped, so a ladder that never ends cannot hold the walk.
       if (progress.tierStarts > tiersSeen) { tiersSeen = progress.tierStarts; if (tierResets < NO_PROGRESS_TIER_RESETS && credit('tier')) tierResets++; }
       if (now() - bestAt <= NO_PROGRESS_MS) return null;

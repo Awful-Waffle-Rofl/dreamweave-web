@@ -2234,6 +2234,8 @@ class Attempt implements AttemptApi {
     } finally { setupRec.ms = this.now() - s0; this.inSetup = false; }
     this.gate?.beginPlay();
     await this.announceOpeners();
+    // Once per attempt, never per reach: the page forgets what earlier attempts taught its walker (AgentApi.forgetWalkerMemory).
+    try { await this.ports.agent.forgetWalkerMemory?.(); } catch (e) { this.log(`the page was not told to forget what earlier attempts taught its walker: ${e instanceof Error ? e.message : String(e)}`); }
     // The setup record is kept only in the log: the report's steps are the plan's steps.
     this.log(`setup ok: ${setupRec.actions.length} actions`);
     for (const step of plan.steps) await this.runStep(step);
