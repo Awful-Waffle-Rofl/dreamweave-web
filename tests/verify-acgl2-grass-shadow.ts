@@ -15,6 +15,7 @@ import { GLSL_SHADOW_RECEIVE_GRASS } from '../packages/acgl2/src/shaders/shadow.
 import { GrassHost } from '../packages/renderer/src/dreamweave/acgl2/grassHost.ts';
 import { createGrassRecord } from '../packages/world-geom/src/records/grass.js';
 import { glslFunction } from './_harness/glslEval.ts';
+import { preAnchorGrass } from './_harness/preAnchorGrass.ts';
 import { preGroundGrass } from './_harness/preGroundGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
@@ -33,8 +34,9 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     const got = grassProgramSources(GRASS_ALL_PROGRAMS);
     expect(got.map((p) => p.name)).toEqual([...GRASS_ALL_PROGRAMS]);
     // The three blade-family vertex stages read the drawn ground since the grass placement PR (shaders/grassGround.ts); the pin compares them with exactly those edits undone (tests/_harness/preGroundGrass.ts),
-    // so any OTHER change to their text still fails. The shell program never got the ground read: raw pin.
-    for (const p of got) expect([sha(p.name === 'grassShell' ? p.vertex : preGroundGrass(p.vertex)), sha(p.fragment)], p.name).toEqual(GOLDEN_BEFORE[p.name]);
+    // so any OTHER change to their text still fails. The shell program never got the ground read. All four vertex stages also carry the distance-rule edits (the character-centred lattice and the 9 x 9 cell window,
+    // tests/_harness/preAnchorGrass.ts), undone first.
+    for (const p of got) expect([sha(p.name === 'grassShell' ? preAnchorGrass(p.vertex) : preGroundGrass(preAnchorGrass(p.vertex))), sha(p.fragment)], p.name).toEqual(GOLDEN_BEFORE[p.name]);
   });
 
   it('control: preGroundGrass is exact - one other edit to a blade-family vertex stage fails the pin, and the shell is not accepted by it', () => {
@@ -42,10 +44,16 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     for (const p of got.filter((x) => x.name !== 'grassShell')) {
       const edited = p.vertex.replace('emitNothing();', 'emitNothing(); ');
       expect(edited, p.name).not.toBe(p.vertex);
-      expect(() => sha(preGroundGrass(edited)), p.name).not.toThrow();
-      expect(sha(preGroundGrass(edited)), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
+      expect(() => sha(preGroundGrass(preAnchorGrass(edited))), p.name).not.toThrow();
+      expect(sha(preGroundGrass(preAnchorGrass(edited))), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
     }
-    expect(() => preGroundGrass(got.find((x) => x.name === 'grassShell')!.vertex)).toThrow();
+    expect(() => preGroundGrass(preAnchorGrass(got.find((x) => x.name === 'grassShell')!.vertex))).toThrow();
+    // and preAnchorGrass is exact too: an edit to the anchor lines themselves is refused, not silently undone
+    for (const p of got) {
+      const edited = p.vertex.replace(p.name === 'grassShell' ? 'p.x + aRel.x' : 'rel + u_g[3].yz', p.name === 'grassShell' ? 'p.x + aRel.y' : 'rel + u_g[3].zy');
+      expect(edited, p.name).not.toBe(p.vertex);
+      expect(() => preAnchorGrass(edited), p.name).toThrow();
+    }
   });
 
   it('with the receiver only the vertex stage changes (the fragment text is byte-identical), in all four programs, and the receiver is in the vertex text of each', () => {

@@ -99,7 +99,7 @@ void emitNothing() {
 }
 `;
 
-/** The window read of a point `rel` (camera-relative metres): the cell, the fraction in it and the four corner vertices. Rejects (returns from main) outside the window or on a building cell. */
+/** The window read of a point `rel` (metres relative to the lattice centre, the window offset's own origin): the cell, the fraction in it and the four corner vertices. Rejects (returns from main) outside the window or on a building cell. */
 const WINDOW_READ = `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   if (wl.x < 0.0 || wl.y < 0.0 || wl.x >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)} || wl.y >= ${f(GRASS_CELL_M * GRASS_WIN_CELLS)}) { emitNothing(); return; }
   vec2 cf = wl / ${f(GRASS_CELL_M)};
@@ -123,6 +123,7 @@ function placement(patchOn: boolean): string {
   vec2 rel = (vec2(float(di), float(dj)) + jit - u_g[0].xy) * spacing;
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
+  vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
 ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   vec2 wpos = (vec2(wt) + jit) * spacing; // stable world metres (camera independent; float32 is plenty for a noise of metres)
@@ -179,7 +180,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
   float t = float(lv >> 1) / float(pairs);
   float sideSign = (lv & 1) == 0 ? -1.0 : 1.0;
   float widthAt = bladeW * (1.0 - t * t);
-  vec2 horiz = rel + rootOff + right * (sideSign * 0.5 * widthAt) + bendDir * (bend * t * t);
+  vec2 horiz = relCam + rootOff + right * (sideSign * 0.5 * widthAt) + bendDir * (bend * t * t);
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + t * bladeH, horiz.y);
   pos += swayCore(t * bladeH, bladeH, phase, ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
@@ -187,7 +188,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
   // Rounded normal: tilted along the facing by the blade's bend, then across the width (left edge faces left, right edge right, the middle none), so the strip lights like a half cylinder.
   vec3 nCurve = normalize(nrm + vec3(bendDir.x, 0.0, bendDir.y) * 0.45);
   vec3 nRound = normalize(nCurve + vec3(right.x, 0.0, right.y) * (sideSign * 0.75 * (1.0 - t)));
-  v_light = ${receive ? `grassShadowLight(vertexLight(nRound), nRound, grassShadowVis(vec3(rel.x, gy - ${gu(GRASS_U.camY)}, rel.y), nrm))` : 'vertexLight(nRound)'};
+  v_light = ${receive ? `grassShadowLight(vertexLight(nRound), nRound, grassShadowVis(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm))` : 'vertexLight(nRound)'};
   v_rel = pos;
   v_t = t;
   v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
@@ -255,13 +256,13 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u)));
   float W = ${gs(GRASS_S.k1)};
   float uu = float(lv & 1), vv = float(lv >> 1);
-  vec2 horiz = rel + right * ((uu - 0.5) * W);
+  vec2 horiz = relCam + right * ((uu - 0.5) * W);
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + vv * H, horiz.y);
   pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
   ${receive ? `vec3 nCard = normalize(nrm + vec3(0.0, 0.7, 0.0)); // a card is not a slab: light it from the ground's side, tilted up
-  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVis(vec3(rel.x, gy - ${gu(GRASS_U.camY)}, rel.y), nrm));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
+  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVis(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
   v_rel = pos;
   v_uv = vec2(uu, vv);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
@@ -329,6 +330,7 @@ ${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_loc = vec2(0.0); v_dens
   vec2 cen = (vec2(float(qi - u_gI.w), float(qj - u_gI.w)) + 0.5 - u_g[0].xy) * gridM;
   if (length(cen) >= radius) { emitNothing(); return; }
   vec2 rel = cen;
+  vec2 aRel = ${grassSlot2(GRASS_U.anchorX)}; // the centre minus the camera: a position relative to the camera is p + aRel
 ${WINDOW_READ}  float densC = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.x), fr.y);
   if (densC < 0.02) { emitNothing(); return; }
   // The quad's two triangles follow the cell's own diagonal (NW-SE: sw-nw-se, se-nw-ne; SW-NE: sw-nw-ne, sw-ne-se): the corner order per vertex.
@@ -339,12 +341,12 @@ ${WINDOW_READ}  float densC = mix(mix(vSW.y, vSE.y, fr.x), mix(vNW.y, vNE.y, fr.
   float shell = float(gl_InstanceID + 1);
   float nShells = ${gs(GRASS_S.k0)};
   float kf = shell / nShells;
-  vec3 pos = vec3(p.x, gy - ${gu(GRASS_U.camY)} + shell * ${gs(GRASS_S.k1)}, p.y);
+  vec3 pos = vec3(p.x + aRel.x, gy - ${gu(GRASS_U.camY)} + shell * ${gs(GRASS_S.k1)}, p.y + aRel.y);
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   ${receive ? `vec3 nShell = normalize(vec3(-slope.x, 1.0, -slope.y));
-  v_light = grassShadowLight(vertexLight(nShell), nShell, grassShadowVis(vec3(p.x, gy - ${gu(GRASS_U.camY)}, p.y), nShell));` : `v_light = vertexLight(normalize(vec3(-slope.x, 1.0, -slope.y)));`}
+  v_light = grassShadowLight(vertexLight(nShell), nShell, grassShadowVis(vec3(p.x + aRel.x, gy - ${gu(GRASS_U.camY)}, p.y + aRel.y), nShell));` : `v_light = vertexLight(normalize(vec3(-slope.x, 1.0, -slope.y)));`}
   v_rel = pos;
   v_loc = frp * ${f(GRASS_CELL_M)};
   v_cell = u_gW.xy + cc;

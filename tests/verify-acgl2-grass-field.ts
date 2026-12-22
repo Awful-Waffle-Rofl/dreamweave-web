@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { computeCellSplitDir } from '@ac/shared';
 import { LandblockMesh } from '../packages/world-geom/src/index.js';
 import {
-  GRASS_BLOCK_FLOATS, GRASS_CELL_OFFSET, GRASS_WIN_BACK, grassCellIndex, grassVtxIndex,
+  GRASS_BLOCK_FLOATS, GRASS_CELL_OFFSET, GRASS_CELL_VEC4, GRASS_WIN_BACK, grassCellIndex, grassVtxIndex,
 } from '../packages/acgl2/src/grass/contract.js';
 import { FakeSrc, block } from './_harness/grassFixtures.ts';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
@@ -20,33 +20,34 @@ const vo = (c: number, r: number): number => grassVtxIndex(c, r) * 4;
 const co = (c: number, r: number): number => GRASS_CELL_OFFSET + grassCellIndex(c, r) * 4;
 
 describe('GrassField window', () => {
-  it('addresses the window from camera cell - GRASS_WIN_BACK and reads a shared edge vertex from whichever neighbour is loaded', () => {
+  it('addresses the window from centre cell - GRASS_WIN_BACK and reads a shared edge vertex from whichever neighbour is loaded', () => {
     const src = new FakeSrc();
     src.put(10, 10, block((c, r) => c * 10 + r, () => byteOf(GRASSLAND), TABLE)); // height index encodes (col, row)
     const f = new GrassField();
     expect(f.data.length).toBe(GRASS_BLOCK_FLOATS);
-    // Camera in cell (82, 83): window SW cell = (79, 80), so window vertex (c, r) is world vertex (79 + c, 80 + r).
+    // Centre cell (82, 83): window SW cell = (82 - BACK, 83 - BACK), so window vertex (c, r) is world vertex (82 - BACK + c, 83 - BACK + r); `wv` addresses a WORLD vertex.
     const camX = 82 * 24 + 5, camZ = 83 * 24 + 5;
+    const wv = (vx: number, vz: number): number => vo(vx - (82 - GRASS_WIN_BACK), vz - (83 - GRASS_WIN_BACK));
     expect(f.update(camX, camZ, src)).toBe(true);
     expect(f.originVx).toBe(82 - GRASS_WIN_BACK);
     expect(f.originVz).toBe(83 - GRASS_WIN_BACK);
-    expect(f.data[vo(1, 0)]).toBe(TABLE[0]); // world (80, 80) = block 10 col 0 row 0
-    expect(f.data[vo(1, 0) + 1]).toBe(1);
-    expect(f.data[vo(4, 3)]).toBe(TABLE[3 * 10 + 3]); // world (83, 83) = col 3 row 3
-    expect(Array.from(f.data.subarray(vo(0, 3), vo(0, 3) + 4))).toEqual([0, 0, 0, 0]); // world vx 79 is block 9: unloaded
+    expect(f.data[wv(80, 80)]).toBe(TABLE[0]); // world (80, 80) = block 10 col 0 row 0
+    expect(f.data[wv(80, 80) + 1]).toBe(1);
+    expect(f.data[wv(83, 83)]).toBe(TABLE[3 * 10 + 3]); // world (83, 83) = col 3 row 3
+    expect(Array.from(f.data.subarray(wv(79, 83), wv(79, 83) + 4))).toEqual([0, 0, 0, 0]); // world vx 79 is block 9: unloaded
     // Block 9 loads: its col 8 is world vx 80, a vertex block 10 also holds as col 0. Both loaded: both exist, the window shows a loaded one; world vx 79 is block 9 col 7.
     src.put(9, 10, block((c, r) => 100 + c * 10 + r, () => byteOf(GRASSLAND), TABLE));
     f.update(camX, camZ, src);
-    expect(f.data[vo(0, 3)]).toBe(TABLE[100 + 7 * 10 + 3]);
+    expect(f.data[wv(79, 83)]).toBe(TABLE[100 + 7 * 10 + 3]);
     // The owner (block 10) drops: world vx 80 is still held by block 9 as col 8, so it must still be read, from there.
     src.drop(10, 10);
     f.update(camX, camZ, src);
-    expect(f.data[vo(1, 3)]).toBe(TABLE[100 + 8 * 10 + 3]);
+    expect(f.data[wv(80, 83)]).toBe(TABLE[100 + 8 * 10 + 3]);
     // The same across the south edge, and the corner (both axes) read from the diagonal neighbour: block (9, 9) col 8 row 8 = world (80, 80).
     src.drop(9, 10);
     src.put(9, 9, block((c, r) => 200 + (c === 8 && r === 8 ? 7 : 0), () => byteOf(GRASSLAND), TABLE));
     f.update(camX, camZ, src);
-    expect(f.data[vo(1, 0)]).toBe(TABLE[207]);
+    expect(f.data[wv(80, 80)]).toBe(TABLE[207]);
     // A vertex beyond the world edge (block -1) is unloaded rather than an error.
     const g = new GrassField();
     expect(() => g.update(5, 5, src)).not.toThrow();
@@ -58,17 +59,17 @@ describe('GrassField window', () => {
     src.put(5, 5, block((c, r) => c + r, (c, r) => (c === 2 ? byteOf(ROCK) : r === 6 ? byteOf(GRASSLAND, 1) : byteOf(GRASSLAND)), TABLE));
     src.put(6, 5, block((c, r) => c + r, () => byteOf(GRASSLAND), undefined)); // no table: raw * 2
     const f = new GrassField();
-    // Window SW cell = block (5,5) origin (40, 40): camera cell (43, 43).
-    f.update(43 * 24, 43 * 24, src);
+    // Window SW cell = block (5,5) origin (40, 40): centre cell (40 + BACK, 40 + BACK).
+    f.update((40 + GRASS_WIN_BACK) * 24, (40 + GRASS_WIN_BACK) * 24, src);
     expect(f.originVx).toBe(40);
     expect(f.data[vo(1, 1)]).toBe(TABLE[2]);
     expect(Array.from(f.data.subarray(vo(1, 1), vo(1, 1) + 4))).toEqual([TABLE[2], 1, 0, GRASSLAND]);
     expect(Array.from(f.data.subarray(vo(2, 1), vo(2, 1) + 4))).toEqual([TABLE[3], 0, 0, ROCK]); // rock: bare
     expect(Array.from(f.data.subarray(vo(1, 6), vo(1, 6) + 4))).toEqual([TABLE[7], 1, 1, GRASSLAND]); // road bits: the road flag is 1 and the density is the type's own (the road surface is bare by the road weight, not by density)
-    // Block (6,5) col 0 is world vx 48 = window col 8; with block 5's col 8 also loaded (same vertex) the window shows block 5 or 6, both fine; col 1+ of block 6 is outside the window.
+    // Block (6,5) col 0 is world vx 48 = window col 8; with block 5's col 8 also loaded (same vertex) the window shows block 5 or 6, both fine; col 1 of block 6 is the window's last column.
     const g = new GrassField();
     src.drop(5, 5);
-    g.update(43 * 24, 43 * 24, src);
+    g.update((40 + GRASS_WIN_BACK) * 24, (40 + GRASS_WIN_BACK) * 24, src);
     expect(g.data[vo(8, 0)]).toBe(0 * 2); // block 6 col 0 row 0, raw height 0
     expect(g.data[vo(8, 3)]).toBe(3 * 2); // raw * 2
   });
@@ -78,7 +79,7 @@ describe('GrassField window', () => {
     for (const [bx, by] of [[0, 0], [17, 200], [254, 3], [128, 128]]) {
       src.put(bx, by, block((c, r) => c * 3 + r, () => byteOf(GRASSLAND), TABLE));
       const f = new GrassField();
-      f.update((bx * 8 + GRASS_WIN_BACK) * 24, (by * 8 + GRASS_WIN_BACK) * 24, src); // the window is exactly this block's 8 x 8 cells
+      f.update((bx * 8 + GRASS_WIN_BACK) * 24, (by * 8 + GRASS_WIN_BACK) * 24, src); // the window starts at this block's origin: its 8 x 8 cells are the window's first eight columns and rows
       expect(f.originVx).toBe(bx * 8);
       const mesh = new LandblockMesh({ heights: src.grassTerrain(bx, by)!.heights as number[], terrain: src.grassTerrain(bx, by)!.terrain as number[], landHeightTable: TABLE, landblockId: ((bx << 24) | (by << 16) | 0xffff) >>> 0 });
       const idx = mesh.geometry.indices;
@@ -111,14 +112,14 @@ describe('GrassField window', () => {
     expect(f.data[co(0, 0) + 1]).toBe(0);
     // Slide the window one block east: block 21 is not loaded, so its cells are excluded.
     f.update((21 * 8 + GRASS_WIN_BACK) * 24, (20 * 8 + GRASS_WIN_BACK) * 24, src);
-    for (let i = 0; i < 64; i++) expect(f.data[GRASS_CELL_OFFSET + i * 4 + 1]).toBe(1);
+    for (let i = 0; i < GRASS_CELL_VEC4; i++) expect(f.data[GRASS_CELL_OFFSET + i * 4 + 1]).toBe(1);
     // Half and half: window straddling blocks 20 and 21 (block 20 loaded).
     f.update((20 * 8 + 4 + GRASS_WIN_BACK) * 24, (20 * 8 + GRASS_WIN_BACK) * 24, src);
     expect(f.data[co(0, 0) + 1]).toBe(0); // block 20 cell 4
     expect(f.data[co(4, 0) + 1]).toBe(1); // block 21
   });
 
-  it('repacks only when the camera cell or the generation changes', () => {
+  it('repacks only when the centre cell or the generation changes', () => {
     const src = new FakeSrc();
     src.put(30, 30, block(() => 0, () => byteOf(GRASSLAND), TABLE));
     const f = new GrassField();

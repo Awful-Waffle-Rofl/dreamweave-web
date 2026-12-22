@@ -20,6 +20,7 @@ import { PIPE_MESH_OPAQUE } from '../packages/acgl2/src/draw/Pipelines.js';
 import { goldenHashes } from '../tools/w1-grade-golden.ts';
 import { preMoonBoxSky } from './_harness/preMoonBoxSky.ts';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
+import { preAnchorWater } from './_harness/preAnchorWater.ts';
 import { readFileSync } from 'node:fs';
 import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
 import { createGradeStage } from '../packages/acgl2/src/post/GradeStage.js';
@@ -355,7 +356,8 @@ describe('the effect key', () => {
 describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origin/acgl2 (240b3f963) built', () => {
   const golden = JSON.parse(readFileSync(new URL('./fixtures/w1-grade-golden-240b3f963.json', import.meta.url), 'utf8')) as ReturnType<typeof goldenHashes>;
   // The land family's fragment is hashed with the grass placement PR's shared-decode edits undone (tests/_harness/preSharedLandFragment.ts): any OTHER land change still fails.
-  const now = goldenHashes((name, fragment) => (/^land/.test(name) ? preSharedLandFragment(fragment) : fragment));
+  // The level 2 water fragment also has the distance-rule PR's anchor lane undone (tests/_harness/preAnchorWater.ts).
+  const now = goldenHashes((name, fragment) => (/^land/.test(name) ? preSharedLandFragment(preAnchorWater(fragment)) : fragment));
   it('the fixture is the full program set: some 20 programs with twins, and a vertex, fragment and (when graded) twin hash each', () => {
     expect(Object.keys(golden.programs).length).toBeGreaterThan(20);
     expect(Object.values(golden.programs).filter((x) => x.tf !== undefined).length).toBeGreaterThanOrEqual(20);
