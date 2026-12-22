@@ -45,6 +45,7 @@ export const GLSL_BLOCKS = `layout(std140) uniform Frame {
   vec4 u_fogParams;
   vec4 u_detailTiling;
   vec4 u_look;
+  vec4 u_fogOrigin;
 };
 // The hemisphere ambient tint (Frame.look.x = 1 when on; docs/acgl2-dropped-enhanced.md section 4): the multiplier on the render ambient for a surface with world normal n,
 // ground colour at n.y = -1, sky colour at n.y = +1, linear in between (n.y * 0.5 + 0.5). 1.0 exactly when off, so the ambient times it is bit-identical to the ambient.
@@ -58,7 +59,7 @@ vec3 hemiTint(vec3 n) {
  * The Frame block as the VIVID grade variants declare it (W1): two more vec4s at the end (u_gradeA, u_gradeB: shaders/gradeMath.ts). Only the vivid twins use it, in BOTH their stages (a block must
  * match across the stages of one program); every other program keeps GLSL_BLOCKS, byte for byte. The buffer is larger than the plain programs' declaration, which GL allows.
  */
-export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_look;\n};', '  vec4 u_look;\n  vec4 u_gradeA;\n  vec4 u_gradeB;\n};');
+export const GLSL_BLOCKS_VIVID = GLSL_BLOCKS.replace('  vec4 u_fogOrigin;\n};', '  vec4 u_fogOrigin;\n  vec4 u_gradeA;\n  vec4 u_gradeB;\n};');
 
 
 /**
@@ -214,9 +215,25 @@ export function reencode(p: ShaderParams, v: string): string {
  * (D3DRS_RANGEFOGENABLE = 1: retail and the pre-acgl2 client fog by the length of the view-space position, not the view depth), and `w` is the clip
  * w, which only makes the screen-space interpolation come out affine (the ratio of the two interpolated components is the interpolated factor).
  */
-export const GLSL_VERTEX_FOG = `vec2 vertexFog(float range, float w) {
+export const GLSL_VERTEX_FOG = `out vec4 v_fogRel;
+vec2 vertexFog(float range, float w) {
   float f = u_fogColor.w > 0.5 ? clamp((range - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
   return vec2(f * w, w);
+}
+`;
+
+/**
+ * Fragment-stage fog from the CHARACTER (the distance rule: fog is a distance decision, so it measures from the character, not from the camera that turns on its boom). The vertex stage
+ * leaves `v_fogRel = vec4(rel, scale)` beside the per-vertex `v_fog`: the camera-relative position (a varying is linear in it, so the fragment gets the exact pixel position) and the range
+ * scale (1; a particle that fogs four times as fast 4; one that does not fog 0, which keeps its fog factor at 0 whatever the origin). `Frame.fogOrigin` is the character minus the camera with
+ * w = 1 while the frame fogs per pixel (Enhanced presets with an anchor); with w = 0 (Classic, Map View, before login, a second viewport) `fragFog` returns the vertex stage's `v_fog` untouched,
+ * so those frames take today's per-vertex retail fog bit for bit. Same near, same far, same linear ramp as `vertexFog`; the result is the same `vec2(f * w, w)` shape (w = 1: f is exact per pixel).
+ */
+export const GLSL_FRAGMENT_FOG = `in vec4 v_fogRel;
+vec2 fragFog(vec2 vertexFactor, vec4 r) {
+  if (u_fogOrigin.w < 0.5) return vertexFactor;
+  float f = u_fogColor.w > 0.5 ? clamp((length(r.xyz - u_fogOrigin.xyz) * r.w - u_fogParams.x) / max(u_fogParams.y - u_fogParams.x, 1e-6), 0.0, 1.0) : 0.0;
+  return vec2(f, 1.0);
 }
 `;
 

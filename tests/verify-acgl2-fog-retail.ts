@@ -55,7 +55,7 @@ describe('acgl2 fog is retail D3DFOG_LINEAR over the eye distance', () => {
 
   it('the horizon ring fogs by the same range per fragment', () => {
     const fs = programSources({ partsPerRow: 256, surfacesPerRow: 512 }).find((p) => p.name === 'horizon')!.fragment;
-    expect(fs).toContain('float d = length( v_rel );');
+    expect(fs).toContain('float d = length( v_rel - u_fogOrigin.xyz * u_fogOrigin.w );'); // from the character while the frame fogs per pixel (w = 1), else the eye's: x - 0.0 is x
   });
 });
 

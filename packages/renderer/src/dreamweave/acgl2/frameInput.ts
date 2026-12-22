@@ -10,6 +10,7 @@ import { softGlowRecord as sharedSoftGlow, type SoftGlowRecord } from '@ac/world
 import { multiPassAlphaRecord as sharedMultiPassAlpha, type MultiPassAlphaRecord } from '@ac/world-geom/records/multiPassAlpha.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
+import { fogOriginRecord as sharedFogOrigin, type FogOriginRecord } from '@ac/world-geom/records/fogOrigin.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
 import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world-geom/records/mipChain.js';
 import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/records/water.js';
@@ -36,6 +37,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   glow?: GlowRecord;
   /** The detail-fade record (`records/detailFade`): whether this frame cross-fades degrade-level switches (detailFadeHost.ts writes it). Absent: the shared one. */
   detailFade?: DetailFadeRecord;
+  /** The fog origin record (`records/fogOrigin`): whether this frame fogs per pixel from the character (fogOriginHost.ts writes it). Absent: the shared one. */
+  fogOrigin?: FogOriginRecord;
   /** The foliage record (`records/foliage`): whether the `foliage` effect is on this frame (foliageHost.ts writes it). Absent: the shared one. */
   foliage?: FoliageRecord;
   /** The contact shadow record (`records/contactShadow`): this frame's blob shadow list (contactShadowHost.ts writes it). Absent: the shared one. */
@@ -124,6 +127,7 @@ export class FrameInputBuilder {
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
   private readonly detailFadeRec: DetailFadeRecord;
+  private readonly fogOriginRec: FogOriginRecord;
   private readonly foliageRec: FoliageRecord;
   private readonly contactRec: ContactShadowRecord;
   private readonly mipChainRec: MipChainRecord;
@@ -154,6 +158,7 @@ export class FrameInputBuilder {
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
     this.detailFadeRec = src.detailFade ?? sharedDetailFade;
+    this.fogOriginRec = src.fogOrigin ?? sharedFogOrigin;
     this.foliageRec = src.foliage ?? sharedFoliage;
     this.contactRec = src.contactShadows ?? sharedContact;
     this.mipChainRec = src.mipChain ?? sharedMipChain;
@@ -214,6 +219,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.detailFade = this.detailFadeRec.on;
+    this.out.fogFromCharacter = this.fogOriginRec.on; // distance rule: Enhanced presets fog per pixel from the character (the core also needs an anchor); Classic leaves it off
     this.out.foliageA2c = this.foliageRec.on;
     this.out.smoothAlphaTest = this.foliageRec.smoothAlpha;
     this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none

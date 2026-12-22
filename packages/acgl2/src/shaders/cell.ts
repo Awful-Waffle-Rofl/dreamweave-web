@@ -27,7 +27,7 @@
  * UNCLIPPED (retail's draw: no portal clip plane in this program or in PIPE_CELL).
  */
 import {
-  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
+  GLSL_A2C_COVERAGE, GLSL_BLOCKS, GLSL_DETAIL_FRAGMENT, GLSL_DETAIL_TILING_CELL, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_HAZE, GLSL_LIGHTS_BLOCK, GLSL_DETAIL_FADE, GLSL_DRAW_SLOT, GLSL_PART_FADE, GLSL_PRECISION, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, encodeFunc, multiDrawHeader, reencode, partFetch, partUvFetch, surfaceFetch,
   type ShaderParams,
 } from './common.js';
 import { LIGHT_SET_OBJECT_BASE, LIGHT_SET_SIZE } from '../gl/Lights.js';
@@ -96,7 +96,7 @@ void main() {
   vec3 n;
   vec3 rel = partToCameraRel(a_pos, a_normal, n);
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  v_fog = vertexFog(length(rel), gl_Position.w);
+  v_fog = vertexFog(length(rel), gl_Position.w); v_fogRel = vec4(rel, 1.0);
   v_rel = rel; // the haze tint's view ray (GLSL_FOG_COLOR_HAZE)
   int lset = int(floor(g_partMeta.y + 0.5));
   // An object's clip / alpha batch is drawn from retail's delayed list under the sun set (GLSL_CELL_DELAYED_LIGHT); everything else takes its light set. A4.7 part diffuse.
@@ -120,7 +120,7 @@ in vec2 v_uv;
 in vec3 v_light;
 in vec3 v_rel;
 in vec2 v_fog;
-flat in int v_slot;
+${GLSL_FRAGMENT_FOG}flat in int v_slot;
 flat in vec2 v_part;
 flat in float v_dt;
 in vec2 v_duv;
@@ -139,8 +139,8 @@ ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x
 ${p.fade ? '  if (detailFadeDiscard(v_slot)) discard; // V4 fade variant only: after the texture sample, so the implicit derivatives are taken first\n' : ''}  bool additive = mod(s1.w, 2.0) >= 1.0;
   float emissive = partEmissive(s0.w, v_part.y); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10), else the part's
   vec3 rgb;
-  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, v_fog, additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
-  else rgb = retailColor(texel.rgb, v_light, emissive, v_fog, additive);
+  if (v_dt > 0.0 && u_pass != 2) rgb = retailColorDetail(texel.rgb, v_light, emissive, fragFog(v_fog, v_fogRel), additive, textureGrad(u_detail, v_duv, dduvx * exp2(u_sunColor.w), dduvy * exp2(u_sunColor.w)), s0.z, u_pass);
+  else rgb = retailColor(texel.rgb, v_light, emissive, fragFog(v_fog, v_fogRel), additive);
   o_color = vec4(rgb, alpha);
 }
 `;

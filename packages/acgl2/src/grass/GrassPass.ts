@@ -181,7 +181,7 @@ export class GrassPass {
 
   /**
    * Repack the window (when its centre cell or the source's generation changed) and compute this frame's uniforms. `cam` is the frame's camera position (f64); `anchor` the frame's `anchorChar` (the
-   * character, f64) or undefined: the lattice centre is the character when it is given (and within ANCHOR_REL_MAX_M of the camera), else the camera. Returns the instances that will draw (0 for no input). Allocates nothing.
+   * character, f64) or undefined: the lattice centre is the character when it is given (placed by `writeAnchorRel`: the character, or at its x and z with the height pulled in to ANCHOR_REL_MAX_M past that, and not at all beyond ANCHOR_MISMATCH_MAX_M), else the camera. Returns the instances that will draw (0 for no input). Allocates nothing.
    */
   stage(input: GrassInput | null | undefined, cam: ArrayLike<number>, src: GrassTerrainSource, anchor?: ArrayLike<number>): number {
     this.n = 0; this.layerCount = 0; this.soft = false;

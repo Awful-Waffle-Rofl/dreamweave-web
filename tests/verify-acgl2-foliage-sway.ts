@@ -34,6 +34,7 @@ import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts'
 import { FrameInputBuilder } from '../packages/renderer/src/dreamweave/acgl2/frameInput.ts';
 import { FoliageHost, installFoliage } from '../packages/renderer/src/dreamweave/acgl2/foliageHost.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
+import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { glslFunction } from './_harness/glslEval.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
 
@@ -339,7 +340,8 @@ describe('the shader consumers: who displaces by partSway', () => {
     expect(programs.map((p) => p.name).sort()).toEqual(Object.keys(PARENT).sort());
     // sky: the moon box (PR #861) changed its fragment on purpose; the pin compares the fragment with those edits undone, so any other sky change still fails
     // land: the grass placement PR moved the cell-layer decode into shared GLSL (land.ts GLSL_LAND_LAYER_DECODE); same rule, tests/_harness/preSharedLandFragment.ts; mesh and cell families: the smoothAlphaTest edits are undone the same way (tests/_harness/preSmoothAlpha.ts)
-    for (const p of programs) expect([hash(p.vertex), hash(p.name === 'sky' ? preMoonBoxSky(p.fragment) : p.name === 'land' ? preSharedLandFragment(p.fragment) : /^(mesh|cell)/.test(p.name) ? preSmoothAlpha(p.fragment) : p.fragment)], p.name).toEqual(PARENT[p.name]);
+    // every program also has the distance-rule fog PR's edits undone first (tests/_harness/preDistanceFog.ts)
+    for (const p of programs) { const frag = preDistanceFog(p.fragment); expect([hash(preDistanceFog(p.vertex)), hash(p.name === 'sky' ? preMoonBoxSky(frag) : p.name === 'land' ? preSharedLandFragment(frag) : /^(mesh|cell)/.test(p.name) ? preSmoothAlpha(frag) : frag)], p.name).toEqual(PARENT[p.name]); }
   });
 
   it('no base program mentions the sway: no partSway, no g_partY, no sway record read', () => {
@@ -450,7 +452,7 @@ describe('the Frame block carries nothing for the sway: the sway is selected by 
   };
   it('FRAME_OFFSET has no sway slot, a `sway` field handed to packFrame changes no float, and no two features share a Frame float (the look vec4 keeps its slots for the other features)', () => {
     expect('sway' in FRAME_OFFSET).toBe(false);
-    expect(FRAME_FLOATS).toBe(52);
+    expect(FRAME_FLOATS).toBe(56);
     const a = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(c, { ...base, sway: true } as never);
     expect([...c]).toEqual([...a]);

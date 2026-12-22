@@ -11,6 +11,7 @@ import { ModelLib, PIPE_MESH_CLIP, PIPE_MESH_OPAQUE, REC_INTS, World } from '../
 import { REC_SURFACE } from '../packages/acgl2/src/draw/Executor.js';
 import { GLSL_DETAIL_FADE, GLSL_DRAW_SLOT } from '../packages/acgl2/src/shaders/common.js';
 import { fadeProgramSources, programSources } from '../packages/acgl2/src/shaders/index.js';
+import { preDistanceFog } from './_harness/preDistanceFog.ts';
 import { createHash } from 'node:crypto';
 import { DETAIL_FADE_S, DETAIL_FADE_SHIFT, DETAIL_FADE_STEPS, bayer8, detailFadeCode, detailFadeKeeps, detailFadeStep } from '../packages/acgl2/src/world/DetailFade.js';
 import { createDetailFadeRecord } from '../packages/world-geom/src/records/detailFade.js';
@@ -142,7 +143,7 @@ describe('V4 detail fade: the GLSL text computes the same masks (evaluated, not 
     const got: Record<string, string> = {};
     for (const [k, extra] of Object.entries({ plain: {}, linear: { linearTex: true } })) for (const multi of [false, true]) {
       for (const s of programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: multi, ...extra })) {
-        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${s.vertex}\u0000${preSmoothAlpha(s.fragment)}`).digest('hex').slice(0, 16);
+        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${preDistanceFog(s.vertex)}\u0000${preSmoothAlpha(preDistanceFog(s.fragment))}`).digest('hex').slice(0, 16);
       }
     }
     expect(got).toEqual(PARENT_PLAIN_HASHES);

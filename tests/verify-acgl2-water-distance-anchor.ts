@@ -9,12 +9,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GlStateCache } from '../packages/acgl2/src/gl/GlStateCache.js';
-import { ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
+import { ANCHOR_MISMATCH_MAX_M, ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
 import { GLSL_WATER_LEVEL2 } from '../packages/acgl2/src/shaders/water.js';
 import { WATER_BLOCK2_FLOATS, WATER_BLOCK2_OFFSET } from '../packages/acgl2/src/water/contract.js';
 import { WaterSystem } from '../packages/acgl2/src/water/WaterSystem.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
+import { boomPitchWalk, boomYawSweep, oldHardSwitchRel, originPoint, proportionalClampRel, spread, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
 import { allocPerFrame, CONTROL_MIN_BYTES_PER_FRAME, describeAlloc, positiveControl } from './_harness/allocProbe.ts';
 
 const mk = () => { const fake = createFakeGl(); const cache = new GlStateCache(fake.gl); const sys = new WaterSystem(fake.gl, cache, () => 0, 1e9); return { fake, sys }; };
@@ -72,14 +73,52 @@ describe('WaterSystem writes the anchor lane: character minus camera, zeros with
     const g = block(fake);
     expect([g[A], g[A + 1], g[A + 2], g[A + 3]]).toEqual([0, 0, 0, 0]);
   });
-  it('an anchor farther than ANCHOR_REL_MAX_M, or not a number, is ignored (a dungeon frame feeds the anchor in another frame)', () => {
+  it('an anchor farther than ANCHOR_MISMATCH_MAX_M, or not a number, is ignored (a dungeon frame feeds the anchor in another frame); between ANCHOR_REL_MAX_M and that it is placed ANCHOR_REL_MAX_M out toward the character', () => {
     const { fake, sys } = mk();
-    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M + 1, 0, 0]);
+    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_MISMATCH_MAX_M + 1, 0, 0]);
     expect([...block(fake).subarray(A, A + 3)]).toEqual([0, 0, 0]);
     sys.beginFrame(input(), [0, 0, 0], [NaN, 0, 0]);
     expect([...block(fake).subarray(A, A + 3)]).toEqual([0, 0, 0]);
     sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M - 1, 0, 0]);
     expect(block(fake)[A]).toBe(ANCHOR_REL_MAX_M - 1);
+    sys.beginFrame(input(), [0, 0, 0], [ANCHOR_REL_MAX_M + 30, 0, 0]);
+    expect(block(fake)[A], 'past 64 m, clamped to 64 m along the line to the character').toBe(ANCHOR_REL_MAX_M);
+  });
+  it('in the clamp band (full zoom, pitched 83 degrees: a 82 m boom) turning moves nothing: the water anchor point is identical at all 72 yaws, at the character\'s x and z; the proportional clamp swung it', () => {
+    const char = [1000.5, 31.5, 2000.25];
+    const cams = boomYawSweep(char, { pitchDeg: 83 });
+    expect(cams.length).toBe(72);
+    const { fake, sys } = mk();
+    const pts: V3[] = [], swung: V3[] = [];
+    for (const cam of cams) {
+      expect(Math.hypot(char[0] - cam[0], char[1] - cam[1], char[2] - cam[2]), 'the boom is in the band').toBeGreaterThan(ANCHOR_REL_MAX_M + 10);
+      sys.beginFrame(input(), cam, char);
+      const rel = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(rel[0], rel[1], rel[2]), 'the offset is 64 m long').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+      pts.push(originPoint(cam, rel));
+      swung.push(originPoint(cam, proportionalClampRel(char, cam)));
+    }
+    expect(spread(pts), 'the anchor point is the same at every yaw (float32 lane)').toBeLessThan(1e-3);
+    expect(pts[0][0], 'at the character\'s x').toBeCloseTo(char[0], 2);
+    expect(pts[0][2], 'and z').toBeCloseTo(char[2], 2);
+    expect(spread(swung), 'positive control: the proportional clamp moved it metres with the yaw').toBeGreaterThan(1);
+  });
+  it('the full-zoom boom pitched down through 75..88 degrees (64 m at about 81 degrees, about 100 m at the end): the water anchor never jumps and stays within 64 m of the camera; the old hard switch jumped', () => {
+    const char = [1000.5, 31.5, 2000.25];
+    const { cams, offsets } = boomPitchWalk(char);
+    expect(Math.min(...offsets)).toBeLessThan(ANCHOR_REL_MAX_M - 10);
+    expect(Math.max(...offsets)).toBeGreaterThan(95);
+    const { fake, sys } = mk();
+    const pts: V3[] = [], oldPts: V3[] = [];
+    for (const cam of cams) {
+      sys.beginFrame(input(), cam, char);
+      const rel = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(rel[0], rel[1], rel[2]), 'the anchor is never past 64 m from the camera').toBeLessThanOrEqual(ANCHOR_REL_MAX_M + 1e-3);
+      pts.push(originPoint(cam, rel));
+      oldPts.push(originPoint(cam, oldHardSwitchRel(char, cam)));
+    }
+    expect(worstJump(cams, pts), 'the anchor point moves no more than the camera\'s own step explains (float32 lane)').toBeLessThan(1e-2);
+    expect(worstJump(cams, oldPts), 'positive control: the old hard switch').toBeGreaterThan(30);
   });
   it('a level 1 frame does not touch the lane (the level 1 block is 16 floats)', () => {
     const { fake, sys } = mk();
@@ -134,6 +173,12 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
     const w = input(); const char = new Float64Array([1010, 3, 2000]); const cam = new Float64Array([1000, 4.5, 1990]);
     let t = 0, anchored = false;
     const step = (): void => { t = (t + 0.016) % 10000; w.time = t; cam[0] = 1000 + Math.sin(t) * 10; cam[2] = 1990 + Math.cos(t) * 10; sys.beginFrame(w, cam, anchored ? char : undefined); };
+    { // the clamp branch is really the one the paired probe below runs: the camera 90 m over the character, read back with the fake GL not quiet (a quiet one keeps no buffer contents)
+      const c2 = new Float64Array([1000, char[1] + 90, 1990]);
+      sys.beginFrame(w, c2, char);
+      const lane = [...block(fake).subarray(A, A + 3)];
+      expect(Math.hypot(lane[0], lane[1], lane[2]), 'the clamp branch: offset 64 m, not the 90 m it was').toBeCloseTo(ANCHOR_REL_MAX_M, 3);
+    }
     fake.setQuiet(true);
     try {
       for (let i = 0; i < 8; i++) step();
@@ -143,6 +188,11 @@ describe('the Water block write with an anchor allocates nothing per frame', () 
       const on = allocPerFrame(step, { frames: 500, warmup: 20000 });
       expect(on.bytesPerFrame - off.bytesPerFrame, `${describeAlloc(on)} vs ${describeAlloc(off)}`).toBeLessThan(8);
       expect(block(fake)[A], 'the frames really wrote the anchor').not.toBe(0);
+      // the clamp branch: the camera 90 m over the character (full zoom-out pitched down)
+      cam[1] = char[1] + 90;
+      for (let i = 0; i < 8; i++) step();
+      const clamped = allocPerFrame(step, { frames: 500, warmup: 20000 });
+      expect(clamped.bytesPerFrame - off.bytesPerFrame, `clamp branch ${describeAlloc(clamped)} vs ${describeAlloc(off)}`).toBeLessThan(8);
       const ctl = positiveControl({ frames: 500 });
       expect(ctl.bytesPerFrame, describeAlloc(ctl)).toBeGreaterThan(CONTROL_MIN_BYTES_PER_FRAME);
     } finally { fake.setQuiet(false); }

@@ -22,6 +22,7 @@
  * `RetailDrawPlanner` (ring order of blocks and cells, per-cell CYpt sort, the flush points). See ListFill.ts and the README ("Retail list fill").
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import { writeAnchorRel } from '../anchorRel.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { swayPhase, type PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
@@ -108,6 +109,8 @@ export interface FrameInputLike {
   anchorBlock?: Int32Array;
   /** The character's position [x, feet y, z] (see FrameInput.anchorChar): every detail decision (degrade level, billboard level, which point a distance is measured to) measures from it. Absent: from the camera. */
   anchorChar?: Float64Array;
+  /** The host asks for per-pixel fog measured from the character (an Enhanced preset; see FrameInput.fogFromCharacter). Absent or false: retail's per-vertex fog from the eye. */
+  fogFromCharacter?: boolean;
   env: {
     sunDir: Float32Array; sunColor: Float32Array; ambient: Float32Array; objectAmbientScale: number;
     fog: { color: Float32Array; near: number; far: number } | null;
@@ -2204,6 +2207,10 @@ export class World implements GrassTerrainSource {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
+    // Distance rule (fog): per pixel from the character only when the host asks (an Enhanced preset), the frame fogs at all, and the anchor is present and accepted by writeAnchorRel (the origin is the character, or at its x and z with the height pulled in so it is 64 m out at full zoom-out pitched steeply down; a frame mismatch is refused); otherwise w = 0 and every program takes retail's per-vertex fog.
+    const fo = this.fogOriginIn;
+    fo[3] = f.fogFromCharacter === true && f.env.fog !== null && writeAnchorRel(f.anchorChar, f.cameraPos, fo, 0) ? 1 : 0;
+    u.fogOrigin = fo;
     u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
     u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = f.gradeParams;
@@ -2218,6 +2225,8 @@ export class World implements GrassTerrainSource {
   detailBuilding = 0;
   detailEnvironment = 0;
   setDetailTilings(building: number, environment: number): void { this.detailBuilding = building; this.detailEnvironment = environment; }
+  /** `Frame.fogOrigin` as `updateUniforms` writes it: the character minus the camera, then 1 for per-pixel fog from the character, 0 for retail's per-vertex fog. Reused every frame. */
+  private readonly fogOriginIn = new Float64Array(4);
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */
   private readonly uboIn: FrameUboInput = {
     view: ZERO16, proj: ZERO16, sunDir: ZERO16, sunColor: ZERO16, ambient: ZERO16, objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,

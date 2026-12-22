@@ -9,6 +9,7 @@
  * hidden: tests which silhouettes the ring draws). Per azimuth it records how many pixels of the horizon band differ base vs base2 (noise), base vs far2 and base vs nohz.
  * `--still <secs>`: the live loop untouched for that long; per second a clip of the horizon band is taken and diffed against the previous one, with the page's per-frame books (draw distance,
  * dynamic resolution, horizon ring sectors, haze far) sampled every animation frame.
+ * `--fog-cost` (distance rule: fog from the character): the paired cost of the per-pixel fog against retail's per-vertex fog, arms interleaved in one page, per scene (`--fog-scenes a,b`, `--chunks`, `--chunk-ms`); submit it `--class exclusive --machine midrange1`.
  * Writes <out>/mountain-live.json and a few PNG crops. Never reads or logs `location.search`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -36,6 +37,18 @@ const INSTALL_FAR_JS = `(() => {
     h.__mfWrapped = true;
   }
   return !!h;
+})()`;
+/** Installs the fog arm switch: while `window.__fogArm` is 'vertex' the frame's `fogFromCharacter` is forced off in `World.updateUniforms` (retail's per-vertex fog from the eye), else the build's own (per pixel from the character). `window.__fogW` is the Frame.fogOrigin.w the last frame carried. */
+const INSTALL_FOG_JS = `(() => {
+  const i = window.__ac.acgl2.debugInstance();
+  const w = i && i.world;
+  if (!w || typeof w.updateUniforms !== 'function') return false;
+  if (w.__fogWrapped) return true;
+  const orig = w.updateUniforms.bind(w);
+  window.__fogArm = 'pixel';
+  w.updateUniforms = (f) => { if (window.__fogArm === 'vertex') f.fogFromCharacter = false; orig(f); const o = w.frameUboInput.fogOrigin; window.__fogW = o ? o[3] : -1; };
+  w.__fogWrapped = true;
+  return true;
 })()`;
 const SET_ARM_JS = (far: number | null, noRing: boolean, noCull: boolean): string => `(() => { window.__mfNoRing = ${noRing}; window.__mfNoCull = ${noCull}; window.__mfFarAbs = ${far === null ? 'null' : far}; const r = window.__ac.sceneManager.cameraRecord; r.setLens(r.fovDeg, r.aspect, r.near, r.far); r.update(); return r.far; })()`;
 const SHOT_JS = (look: { az: number; alt: number; hfov: number }): string => `(() => {
@@ -243,6 +256,41 @@ async function main(argv: string[]): Promise<number> {
         log(`[mf] cost ${name}: ${JSON.stringify(costs[costs.length - 1])}`);
       }
       report.cost = costs;
+    }
+
+    if (argv.includes('--fog-cost')) {
+      // Paired cost of the distance rule's per-pixel fog (the build's own, from the character) vs retail's per-vertex fog from the eye (the same build with `FrameInput.fogFromCharacter` forced off), the arms interleaved in short
+      // chunks in ONE page, per scene. The switch is a wrapper on the world's `updateUniforms` (the frame input's flag is overwritten there), so nothing else differs. Submit it exclusive on a perf machine.
+      const wrapped = await page.evaluate(INSTALL_FOG_JS);
+      if (wrapped !== true) throw new Error('the acgl2 world is not on the debug instance');
+      const names = flag('fog-scenes', 'mountain-owner,mountain-owner-night,mountain-owner-rain,holtburg-town-view').split(',').filter(Boolean);
+      const chunks = Number(flag('chunks', '12')), chunkMs = Number(flag('chunk-ms', '3000'));
+      const SAMP = (ms: number): string => `new Promise((resolve) => { const dt = [], fm = []; const t0 = performance.now(); let last = t0; const step = () => { const now = performance.now(); dt.push(now - last); const a = window.__ac && window.__ac.acgl2; fm.push(a && typeof a.frameMs === 'number' ? a.frameMs : 0); last = now; if (now - t0 < ${ms}) requestAnimationFrame(step); else resolve({ dt, fm }); }; requestAnimationFrame(step); })`;
+      const q = (xs: number[], f: number): number => { const t = [...xs].sort((a, b) => a - b); return t[Math.min(t.length - 1, Math.floor(f * t.length))]!; };
+      const costs: Array<Record<string, unknown>> = [];
+      for (const name of names) {
+        const sc2 = deps.loadScenario(name);
+        if (name !== scenario) { const w2 = await deps.goto(pp, { ...sc2, name: `fog-cost-${name}`, measure: { ...sc2.measure, settleMs: 8000 } }); if (!w2.arrived) throw new Error(`${name}: the teleport did not arrive`); }
+        await pinWorldLook(bp, 2500, { timeOfDay: Number(sc2.pins.timeOfDay), dayGroup: sc2.pins.dayGroup as number | string });
+        await page.evaluate(HIDE_SKY_PARTICLES_JS);
+        await page.waitForTimeout(6000);
+        const acc: Record<string, { dt: number[]; fm: number[] }> = { perVertex: { dt: [], fm: [] }, perPixel: { dt: [], fm: [] } };
+        const wSeen: Record<string, number> = {};
+        for (let c = 0; c < chunks; c++) {
+          for (const arm of (c % 2 === 0 ? ['perVertex', 'perPixel'] : ['perPixel', 'perVertex']) as Array<'perVertex' | 'perPixel'>) {
+            await page.evaluate(`window.__fogArm = ${JSON.stringify(arm === 'perVertex' ? 'vertex' : 'pixel')}`);
+            await page.waitForTimeout(700);
+            wSeen[arm] = (await page.evaluate(`window.__fogW`)) as number; // Frame.fogOrigin.w the last frame carried: 1 = per pixel, 0 = per vertex
+            const r = (await page.evaluate(SAMP(chunkMs))) as { dt: number[]; fm: number[] };
+            acc[arm]!.dt.push(...r.dt.slice(5)); acc[arm]!.fm.push(...r.fm.slice(5));
+          }
+        }
+        await page.evaluate(`window.__fogArm = 'pixel'`);
+        const row = (a: 'perVertex' | 'perPixel') => ({ frames: acc[a]!.dt.length, originW: wSeen[a], medianDtMs: +q(acc[a]!.dt, 0.5).toFixed(3), p95DtMs: +q(acc[a]!.dt, 0.95).toFixed(3), meanCpuFrameMs: +(acc[a]!.fm.reduce((x, y) => x + y, 0) / Math.max(1, acc[a]!.fm.length)).toFixed(3), medianCpuFrameMs: +q(acc[a]!.fm, 0.5).toFixed(3) });
+        costs.push({ scene: name, chunks, chunkMs, perVertex: row('perVertex'), perPixel: row('perPixel') });
+        log(`[mf] fog-cost ${name}: ${JSON.stringify(costs[costs.length - 1])}`);
+      }
+      report.fogCost = costs;
     }
 
     if (argv.includes('--gr')) {

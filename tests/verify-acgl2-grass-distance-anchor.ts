@@ -21,10 +21,11 @@ import {
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
-import { ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
+import { ANCHOR_MISMATCH_MAX_M, ANCHOR_REL_MAX_M } from '../packages/acgl2/src/anchorRel.js';
 import { GRASS_U, grassPlacement } from '../packages/acgl2/src/shaders/grass.js';
 import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { FakeSrc } from './_harness/grassFixtures.ts';
+import { boomPitchWalk, boomYawSweep, oldHardSwitchRel, originPoint, proportionalClampRel, spread, worstJump, type V3 } from './_harness/boomPitchWalk.ts';
 
 const CELL = 24;
 const SRC = new FakeSrc();
@@ -342,15 +343,52 @@ describe('no anchor, or an anchor that cannot be the character: the grass is wha
     }
   });
 
-  it('an anchor farther from the camera than ANCHOR_REL_MAX_M (a dungeon frame feeds the anchor in another frame) is ignored: camera centre, zero offset', () => {
+  it('an anchor farther from the camera than ANCHOR_MISMATCH_MAX_M (a dungeon frame feeds the anchor in another frame) is ignored: camera centre, zero offset; between ANCHOR_REL_MAX_M and that it is placed ANCHOR_REL_MAX_M out toward the character', () => {
     const rig = rigPass();
-    const far = [CAM[0] + ANCHOR_REL_MAX_M + 1, CAM[1], CAM[2]];
+    const far = [CAM[0] + ANCHOR_MISMATCH_MAX_M + 1, CAM[1], CAM[2]];
     const a = frameOf(rig, CAM, far), b = frameOf(rigPass(), CAM, undefined);
     expect(a.u).toEqual(b.u); expect(a.ints).toEqual(b.ints);
     const near = frameOf(rigPass(), CAM, [CAM[0] + ANCHOR_REL_MAX_M - 1, CAM[1], CAM[2]]);
     expect(near.u[GRASS_U.anchorX], 'just inside the bound the anchor counts').toBeCloseTo(ANCHOR_REL_MAX_M - 1, 4);
+    const out = frameOf(rigPass(), CAM, [CAM[0] + ANCHOR_REL_MAX_M + 30, CAM[1], CAM[2]]);
+    expect(out.u[GRASS_U.anchorX], 'past it, clamped to ANCHOR_REL_MAX_M along the line to the character').toBeCloseTo(ANCHOR_REL_MAX_M, 4);
     const nan = frameOf(rigPass(), CAM, [NaN, 0, 0]);
     expect(nan.u).toEqual(b.u);
+  });
+
+  it('in the clamp band (full zoom, pitched 83 degrees: a 82 m boom) turning moves nothing: the lattice centre is the character\'s x and z at all 72 yaws; the proportional clamp swung it', () => {
+    const cams = boomYawSweep(CHAR, { pitchDeg: 83 });
+    expect(cams.length).toBe(72);
+    const rig = rigPass();
+    const centres: V3[] = [], swung: V3[] = [];
+    for (const cam of cams) {
+      expect(Math.hypot(CHAR[0] - cam[0], CHAR[1] - cam[1], CHAR[2] - cam[2]), 'the boom is in the band').toBeGreaterThan(ANCHOR_REL_MAX_M + 10);
+      const s = frameOf(rig, cam, CHAR);
+      centres.push(originPoint(cam, [s.u[GRASS_U.anchorX], 0, s.u[GRASS_U.anchorZ]]));
+      const p = proportionalClampRel(CHAR, cam);
+      swung.push(originPoint(cam, [p[0], 0, p[2]]));
+    }
+    for (const c of centres) { expect(c[0], 'the character\'s x').toBeCloseTo(CHAR[0], 3); expect(c[2], 'the character\'s z').toBeCloseTo(CHAR[2], 3); }
+    expect(spread(centres, [0, 2]), 'identical at every yaw').toBeLessThan(1e-3);
+    expect(spread(swung, [0, 2]), 'positive control: the proportional clamp moved the centre metres with the yaw').toBeGreaterThan(1);
+  });
+
+  it('the full-zoom boom pitched down through 75..88 degrees (64 m at about 81 degrees, about 100 m at the end): the lattice centre never jumps and stays within 64 m of the camera; the old hard switch moved it ten metres in one step', () => {
+    const { cams, offsets } = boomPitchWalk(CHAR);
+    expect(Math.min(...offsets)).toBeLessThan(ANCHOR_REL_MAX_M - 10);
+    expect(Math.max(...offsets)).toBeGreaterThan(95);
+    const rig = rigPass();
+    const centres: V3[] = [], oldCentres: V3[] = [];
+    for (const cam of cams) {
+      const s = frameOf(rig, cam, CHAR);
+      const rel: V3 = [s.u[GRASS_U.anchorX], 0, s.u[GRASS_U.anchorZ]];
+      expect(Math.hypot(rel[0], rel[2]), 'the offset is never past 64 m').toBeLessThanOrEqual(ANCHOR_REL_MAX_M + 1e-3);
+      centres.push(originPoint(cam, rel));
+      const old = oldHardSwitchRel(CHAR, cam);
+      oldCentres.push(originPoint(cam, [old[0], 0, old[2]]));
+    }
+    expect(worstJump(cams, centres, [0, 2]), 'the lattice centre moves no more than the camera\'s own step explains').toBeLessThan(0.05);
+    expect(worstJump(cams, oldCentres, [0, 2]), 'positive control: the old hard switch').toBeGreaterThan(5);
   });
 
   it('the anchor leaving (Map View on) and coming back: the lattice is the camera\'s then the character\'s again, never a mix; the window, snapped to the camera\'s cell meanwhile, stays (it is within the band of the character)', () => {

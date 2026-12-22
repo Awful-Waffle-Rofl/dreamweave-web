@@ -219,7 +219,7 @@ describe('acgl2 cell program (A2.0): baked colour + ambient + dynamic lights, pe
     expect(cell.vertex).toContain('v_part = g_partMeta.zw;');
     expect(cell.fragment).toContain('float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * partAlpha(v_part.x);');
     expect(cell.fragment).toContain('float emissive = partEmissive(s0.w, v_part.y);'); // A4.0: the surface's own luminosity wins when above 0 (RenderMeshSubset @ 0059ca10)
-    expect(cell.fragment).toContain('retailColor(texel.rgb, v_light, emissive, v_fog, additive)');
+    expect(cell.fragment).toContain('retailColor(texel.rgb, v_light, emissive, fragFog(v_fog, v_fogRel), additive)');
   });
 
   it('the light sum is clamp(baked + ambient + dynamic term) and skips static lights and out-of-range indices', () => {

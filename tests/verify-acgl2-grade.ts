@@ -64,10 +64,10 @@ describe('consumers: which programs read the ceiling (Frame.look.y)', () => {
       expect(norm(p.vertex), `${name} vertex`).toContain('return clamp(sum, 0.0, u_look.y);');
       expect(norm(p.fragment), `${name} fragment`).toContain('u_look.y)');
     }
-    expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, v_fog, false, u_look.y)');
-    expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, v_fog, false, u_look.y)');
+    expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel0.rgb, shadedLight(v_light) + glow, s0.w, fragFog(v_fog, v_fogRel), false, u_look.y)');
+    expect(norm(byName('land').fragment)).toContain('retailColorCeil(texel.rgb, shadedLight(v_light) + glow, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)');
     const m = norm(byName('mesh').fragment);
-    expect(m).toContain('retailColorCeil(texel.rgb, lit, emissive, v_fog, additive, u_look.y)');
+    expect(m).toContain('retailColorCeil(texel.rgb, lit, emissive, fragFog(v_fog, v_fogRel), additive, u_look.y)');
     expect(m).toContain('s0.z, u_pass, u_look.y)'); // the building detail path takes it too
   });
   it('the cell program, particles, the horizon ring, the shadow caster, the punch and the sky never read look.y', () => {
@@ -126,9 +126,9 @@ describe('the Frame block carries the ceiling', () => {
     view: new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), proj: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
     sunDir: [0, 1, 0], sunColor: [1, 1, 1], ambient: [0.1, 0.2, 0.3], objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,
   };
-  it('look.y is float 41 and the block is 52 floats (W1 added the two vivid-grade vec4s); omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
+  it('look.y is float 41 and the block is 56 floats (W1 added the two vivid-grade vec4s, the fog origin the vec4 before them); omitted, 1, 0.5 and NaN-free garbage below 1 all write 1.0; 1.3 writes 1.3', () => {
     expect(FRAME_OFFSET.hdrCeiling).toBe(41);
-    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([52, 208]);
+    expect([FRAME_FLOATS, FRAME_BYTES]).toEqual([56, 224]);
     const a = new Float32Array(FRAME_FLOATS), b = new Float32Array(FRAME_FLOATS), c = new Float32Array(FRAME_FLOATS), d = new Float32Array(FRAME_FLOATS);
     packFrame(a, base); packFrame(b, { ...base, hdrCeiling: 1 }); packFrame(c, { ...base, hdrCeiling: 1.3 }); packFrame(d, { ...base, hdrCeiling: 0.5 });
     expect(a[41]).toBe(1); // NOT 0: the block is zero-filled, and a zero ceiling would black out land and mesh

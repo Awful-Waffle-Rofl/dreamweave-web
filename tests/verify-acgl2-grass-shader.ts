@@ -140,7 +140,7 @@ describe('the program text', () => {
     expect(f).toContain('vec3 acFogColor()');
     expect(f).toContain('float bayer8( ivec2 p )');
     expect(norm(f)).toContain('bayer8(ivec2(gl_FragCoord.xy)) >= v_fade');
-    expect(norm(f)).toContain('retailColorCeil(v_col, v_light, 0.0, v_fog, false, u_look.y)');
+    expect(norm(f)).toContain('retailColorCeil(v_col, v_light, 0.0, fragFog(v_fog, v_fogRel), false, u_look.y)');
   });
   it('a point that draws nothing emits one position outside the clip volume, and every early reject uses it', () => {
     expect(v).toContain('gl_Position = vec4(2.0, 2.0, 2.0, 1.0);');
