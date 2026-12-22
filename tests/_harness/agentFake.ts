@@ -15,6 +15,7 @@ import type { AgentItem, AgentSpell } from '../../packages/renderer/src/agent/ty
 export const HOLTBURG = 0xa9b40019; // landblock 0xA9,0xB4 outdoor cell
 
 export class FakeHost implements AgentHost {
+  sharedCooldownId(_guid: number): number { return 0; }
   t = 0;
   objs = new Map<number, AgentHostObject>();
   me: AgentHostSelf = {
