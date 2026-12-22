@@ -9372,7 +9372,8 @@ export class AgentApi {
     const name = this.nameOf(g);
     // Within its use range the server takes it from here. Else it walks you in a straight line: round a wall or to
     // another floor, the planner's way first, with the same drops as walk_to (an explicit order).
-    const lying = this.host.object(g);
+    // Moving a thing you already carry (out of a side pack) walks nowhere.
+    const lying = this.carried(g) ? null : this.host.object(g);
     const magic = (): boolean => this.host.self()?.combatMode === 'magic';
     if (lying && !this.inUseRange(lying, magic())) {
       if (this.floorApart(lying) || this.straightStopsShort(lying, 1.5)) {
@@ -11302,6 +11303,8 @@ export class AgentApi {
       const ms = this.monsterLastSeen(target);
       if (ms) return this.walkToMonsterLastSeen(ms, opts);
     }
+    // A thing you carry or wear is where you are: never walked to, whatever old position the client holds for it.
+    if (typeof target === 'number' && this.carried(target)) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(target >>> 0)}: you carry or wear it, so there is nothing to walk to` });
     let within = Math.max(opts.within ?? 2, 0.5);
     /** An object target's reach and portal stand-off taken into `within` as the client comes to know them (each look). */
     let refreshTargetReach = (): void => {};
@@ -11444,9 +11447,10 @@ export class AgentApi {
     } else {
       const g0 = this.need(target, 'world', 'object', false, true);
       if (typeof g0 !== 'number') return Promise.resolve(g0);
-      // The portal your last trip went by, out of view since: there is nothing to walk to, and why is said.
-      const gone = this.host.object(g0) || !this.lastTripPortal(g0) ? null : this.cameThroughNote(g0);
-      if (gone) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(g0)}: ${gone}. It is not in view, so there is nothing to walk to; to go back out, use the way out on this side (ac_observe filter=portal)` });
+      // The portal your last trip went by (or one on its spot): you are through it, as use says, whether the client still
+      // holds it or not. After an outdoor trip the walk would otherwise head back to the far side.
+      const came = this.cameThroughNote(g0);
+      if (came) return Promise.resolve({ ok: false, message: `walking to ${this.nameOf(g0)}: ${came}. No walk goes back to it from here; to go back out, use the way out on this side (ac_observe filter=portal)` });
       // An id nothing answers to (it died, left, or was never seen): say so now, not "target vanished" on the first tick.
       if (!this.host.object(g0)) return Promise.resolve({ ok: false, message: `no object #${g0.toString(16)} in view (it died, left, or was never seen here; ac_observe lists what is). A cell id (0xXXYYCCCC) works for a room or an outdoor cell of any landblock.` });
       // Of several of that name, the one a walk reaches (a dungeon's two Exits).
@@ -11516,9 +11520,6 @@ export class AgentApi {
       const ca = coords ? coordsAt() : null;
       if (ca === 'no-room') return Promise.resolve({ ok: false, message: `${label}: that point is in this dungeon's landblock, but no room of the dungeon is under it (rock between the corridors). Pick a point in a room or corridor (ac_map shows them).` });
       const why = me0 ? (coords ? (this.inDungeon(me0.s.cell) && !ca ? 'map coordinates are the landscape, and you are in a dungeon' : null) : tc ? this.otherSpace(me0.s.cell, tc) : null) : null;
-      // The portal you came through (or your routine's Follow took you through): you're on its far side, not lost.
-      const came = why && targetGuid ? this.cameThroughNote(targetGuid) : null;
-      if (came) return Promise.resolve({ ok: false, message: `${label}: ${came}. No walk goes back to it from here; to go back out, use the way out on this side (ac_observe filter=portal)` });
       if (why) {
         const where = tc && (tc & 0xffff) < 0x100 ? (() => { const o = goalLocal()!; const g = toGlobal(tc, o.x, o.y); return ` (it is at ${mapCoordinateText(mapCoordsOfCell(Math.floor(g.x / CELL_LENGTH), Math.floor(g.y / CELL_LENGTH)))})`; })() : '';
         return Promise.resolve({ ok: false, message: `${label}: ${why}${where}. No walk gets there from here: leave by the way out (a portal: ac_observe filter=portal; or /lifestone), then walk.` });

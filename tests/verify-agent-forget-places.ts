@@ -85,6 +85,41 @@ describe('a carried item is used where you stand', () => {
     });
   }
 
+  for (const [where, released] of [['pack', false], ['equipped', false], ['pack', true]] as const) {
+    it(`walk_to its number (${where}${released ? ', the old record released' : ''}): refused at once, you carry it`, async () => {
+      carry(GEM, 'Portal Gem', where, {});
+      if (released) host.objs.get(GEM)!.lost = true;
+      run(api, host, 200);
+      const r = await settle(api, host, api.walkTo(GEM), 30_000);
+      expect(r).toEqual({ ok: false, message: 'walking to Portal Gem: you carry or wear it, so there is nothing to walk to' });
+      expectStoodStill();
+    });
+  }
+
+  it('pick_up of its number (from a side pack): sent from here, no walk', async () => {
+    carry(GEM, 'Portal Gem', 'pack', {});
+    run(api, host, 200);
+    const asked = walks();
+    await settle(api, host, api.pickUp(GEM), 60_000);
+    expect(asked.n()).toBe(0);
+    expectStoodStill();
+    expect(host.sent).toContain(`pickup ${GEM.toString(16)}`);
+  });
+
+  it('no server walk is waited out for it: an old position takes the use no longer than none does', async () => {
+    const took = async (): Promise<number> => {
+      const from = host.t;
+      await settle(api, host, api.use(GEM), 60_000);
+      return host.t - from;
+    };
+    carry(GEM, 'Portal Gem');
+    run(api, host, 200);
+    const without = await took();
+    host.add({ guid: GEM, name: 'Portal Gem', itemType: 0x800, x: 80, y: 120 });
+    run(api, host, 200);
+    expect(await took()).toBe(without);
+  });
+
   it('give to a thing you carry: no walk', async () => {
     carry(GEM, 'Portal Gem', 'pack', {});
     carry(GEM + 1, 'Peas');
@@ -204,6 +239,49 @@ describe('after the last portal trip, the portal by name, out of view', () => {
   });
 });
 
+describe('after an outdoor to outdoor trip, while the client still holds the portal', () => {
+  const PORTAL = 0x7a9b4080;
+  const NAME = 'Portal to Town Network';
+  const NOTE = 'you came through Portal to Town Network';
+  beforeEach(() => {
+    host.wall = null;
+    host.add({ guid: PORTAL, name: NAME, itemType: 0x10000, objectDescFlags: PORTAL_FLAG, x: 80, y: 30 });
+    host.me.x = 80; host.me.y = 28.5;
+    run(api, host, 200);
+    host.screenName = 'portal-space';
+    run(api, host, 500);
+    host.me.cell = 0x10100019; host.me.x = 60; host.me.y = 60;
+    // Released out of range, not yet deleted (world/ObjectMaint.ts holds it 25 s).
+    host.objs.get(PORTAL)!.lost = true;
+    host.screenName = 'world';
+    run(api, host, 2500);
+  });
+
+  it('use by name says you are through', async () => {
+    const r = await settle(api, host, api.use(NAME), 10_000);
+    expect(r?.ok).toBe(true);
+    expect(r?.message).toContain(`used ${NAME}: ${NOTE}`);
+    expectStoodStill_at(60, 60);
+  });
+
+  for (const [how, target] of [['name', NAME], ['number', PORTAL]] as const) {
+    it(`walk_to by ${how} says so too, and starts no walk`, async () => {
+      const r = await settle(api, host, api.walkTo(target), 10_000);
+      expect(r?.ok).toBe(false);
+      expect(r?.message).toContain(NOTE);
+      expectStoodStill_at(60, 60);
+    });
+  }
+
+  it('a portal of the same name standing near you is walked to', async () => {
+    host.add({ guid: PORTAL + 1, name: NAME, itemType: 0x10000, objectDescFlags: PORTAL_FLAG, cell: 0x10100019, x: 60, y: 90 });
+    run(api, host, 200);
+    const r = await settle(api, host, api.walkTo(NAME), 30_000);
+    expect(r?.message).not.toContain('you came through');
+    expect(host.me.y).toBeGreaterThan(75);
+  });
+});
+
 function expectStoodStill_at(x: number, y: number): void {
   expect([host.me.x, host.me.y]).toEqual([x, y]);
   expect([...host.keys]).toEqual([]);
@@ -231,6 +309,34 @@ describe('a target that goes out of view during a walk', () => {
       expect(host.me.y).toBeGreaterThan(52);
     });
   }
+
+  it('gone during portal space (the port took it): the answer is the port, not "vanished"', async () => {
+    host.add({ guid: ID, name: 'Far Thing', itemType: CREATURE, x: 80, y: 60 });
+    run(api, host, 200);
+    let looks = 0;
+    const r = await settle(api, host, api.walkTo(ID, { within: 2 }), 30_000, () => {
+      looks++;
+      if (looks === 10) { host.screenName = 'portal-space'; host.objs.delete(ID); }
+      if (looks === 15) { host.me.cell = 0x10100019; host.me.x = 60; host.me.y = 60; }
+      if (looks === 20) host.screenName = 'world';
+    });
+    expect(r?.message).not.toMatch(/vanished/);
+    expect(r?.message).toMatch(/portal/);
+  });
+
+  it('a thing lying about that leaves view is not walked on to', async () => {
+    host.add({ guid: ID, name: 'Far Thing', itemType: 0x800, x: 80, y: 60 });
+    run(api, host, 200);
+    let looks = 0;
+    const r = await settle(api, host, api.walkTo(ID, { within: 2 }), 30_000, () => {
+      looks++;
+      if (looks === 10) host.objs.get(ID)!.lost = true;
+      if (looks === 20) host.objs.delete(ID);
+    });
+    expect(r?.ok).toBe(false);
+    expect(r?.message).toMatch(/vanished/);
+    expect(host.me.y).toBeLessThan(45);
+  });
 
   it('removed by the server while in view: the walk ends, as before', async () => {
     host.add({ guid: ID, name: 'Far Thing', itemType: CREATURE, x: 80, y: 60 });

@@ -284,6 +284,8 @@ describe('Hollow Lair movement reports (fake host)', () => {
       const r = await settle(api, host, api.walkTo('Exit'), 60_000);
       expect(traces.some((l) => /Exit #7a9b4001 is out of reach on foot \(no doorway route\); taking #7a9b4002 of that name, a 60 m way/.test(l)), traces.join('\n')).toBe(true);
       expect(r, traces.join('\n')).toMatchObject({ ok: true });
+      // The answer says which of them it took.
+      expect(r!.message).toMatch(/of 2 named "Exit", took #7a9b4002 /);
       expect(host.me.y).toBeLessThan(-30);
     });
     it('an id is that object, reachable or not', async () => {
