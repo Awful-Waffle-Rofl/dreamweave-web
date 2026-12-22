@@ -18,7 +18,7 @@ import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { NO_EFFECTS, type GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import { sameEffects, type GfxFeatureInstaller } from '../runtime.js';
-import { FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, scaledFogNear, scaledTarget } from './fogReach.js';
+import { BASE_NEAR_M, FogEase, HAZE_FOG_TARGET_M, MARGIN_M, effectiveFogEnd, farPlaneFor, farState, ringReachM, scaledFogNear, scaledTarget } from './fogReach.js';
 
 export const HAZE_HOOK_ID = 'haze';
 export const HAZE_DEBUG_INFO = 'haze';
@@ -79,11 +79,13 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     };
     camera();
     /** Far plane for a fog end, or the retail plane (null): written to the camera record (lens kept, matrices re-derived). */
+    const ringScratch = { reachM: 0, near: BASE_NEAR_M };
     const setPlane = (fogEnd: number | null): void => {
       const rec = camera();
       if (!rec || retailPlane === null) return;
-      // The ring's reach: its drawn outer radius plus five blocks: the unpublished 384 m the horizon books call `reach`, a block diagonal and the camera offset from the anchor.
-      const ring = farState.ringDrawnM !== null ? { reachM: farState.ringDrawnM + 5 * MARGIN_M, near: rec.near } : undefined;
+      // The ring's reach (ringReachM) and the base near (the portal-arrival zoom must not swing the plane), written into one scratch record: no allocation per frame.
+      let ring: { reachM: number; near: number } | undefined;
+      if (farState.ringDrawnM !== null) { ringScratch.reachM = ringReachM(farState.ringDrawnM); ringScratch.near = Math.max(rec.near, BASE_NEAR_M); ring = ringScratch; }
       const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane, ring);
       if (rec.far === far) return;
       rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
