@@ -1388,6 +1388,11 @@ export type LootDecision = 'take' | 'skip' | 'wait';
 
 /** VirindiTank's corpse timings for {@link AgentApi.loot} (CorpseOpenTimeoutSeconds, CorpseItemAppearanceTimeoutSeconds, CorpseLootItemMaxAttempts). */
 export interface LootOptions {
+  /**
+   * The walks this loot starts take no drop and no leap (WalkOptions.noDrops). Auto Play's own looting sets it: a player
+   * shooting from a roof stays on it. An explicit order leaves it unset and drops as walk_to does.
+   */
+  noDrops?: boolean;
   /** How long the open may take before it counts as failed (default 20 s). */
   openTimeoutMs?: number;
   /** An open corpse that lists nothing waits this long for its items to appear before it counts as empty (default 0). */
@@ -9380,13 +9385,12 @@ export class AgentApi {
     if (typeof g !== 'number') return g;
     const name = this.nameOf(g);
     // Within its use range the server takes it from here. Else it walks you in a straight line: round a wall or to
-    // another floor, the planner's way first. A walk for another floor takes no one-way drop away from a fellow.
+    // another floor, the planner's way first, with the same drops as walk_to (an explicit order).
     const lying = this.host.object(g);
     const magic = (): boolean => this.host.self()?.combatMode === 'magic';
     if (lying && !this.inUseRange(lying, magic())) {
-      const apart = this.floorApart(lying);
-      if (apart || this.straightStopsShort(lying, 1.5)) {
-        const w = await this.walkTo(g, { within: 1.5, quietDone: true, ...(apart ? { dropLeavesFellows: true } : {}) });
+      if (this.floorApart(lying) || this.straightStopsShort(lying, 1.5)) {
+        const w = await this.walkTo(g, { within: 1.5, quietDone: true });
         const there = this.host.object(g) ?? lying;
         if (AgentApi.walkCutShort(w) || !this.inUseRange(there, magic())) {
           if (!w.ok) return AgentApi.notReached(`couldn't reach ${name}: ${w.message}`, w);
@@ -17530,7 +17534,7 @@ export class AgentApi {
     const away = this.host.object(guid);
     if (away && this.released(away) && !opts.walked) {
       const from = this.distanceTo(guid);
-      return this.walkTo(guid, { within: 2 }).then((w) => {
+      return this.walkTo(guid, { within: 2, ...(opts.noDrops ? { noDrops: true } : {}) }).then((w) => {
         const back = this.host.object(guid);
         const spot = `where it was last seen${from !== null ? ` (${from.toFixed(0)} m off when you set off)` : ''}`;
         if (!w.ok) return AgentApi.notReached(`${name} #${guid.toString(16)} is out of sight; walking to ${spot} didn't get there: ${w.message}`, w);
@@ -17547,7 +17551,7 @@ export class AgentApi {
       if (opts.walked) {
         if (apart) return Promise.resolve(this.otherFloor(name, lying));
       } else if (apart || this.straightStopsShort(lying, 2)) {
-        return this.walkTo(guid, { within: 2, quietDone: true, ...(apart ? { dropLeavesFellows: true } : {}) }).then((w) => {
+        return this.walkTo(guid, { within: 2, quietDone: true, ...(opts.noDrops ? { noDrops: true } : {}) }).then((w) => {
           const there = this.host.object(guid);
           if (w.ok || (!AgentApi.walkCutShort(w) && there && this.inUseRange(there))) return this.loot(guid, match, decide, { ...opts, walked: true });
           return AgentApi.notReached(`couldn't reach ${name}: ${w.message}`, w);

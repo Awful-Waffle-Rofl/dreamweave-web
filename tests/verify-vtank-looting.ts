@@ -643,14 +643,69 @@ describe('a corpse the walk does not reach is not marked looted (NAV-W1)', () =>
     expect(uses()).toBe(2); // opened, and closed when done
   });
 
-  it('a walk cut short by a fight is no attempt: looted once the way is clear', async () => {
-    const walk = vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: false, message: "you're under attack", attacked: true });
-    api.routine.start(corpseProfile({ ...APPROACH, BlacklistCorpseOpenTimeoutSeconds: 3600 }));
-    await tick(60_000);
-    expect(walk.mock.calls.length).toBeGreaterThan(3);
-    walk.mockRestore();
-    level();
-    await tick(60_000);
+  for (const [how, answer] of [
+    ['a fight', { ok: false, message: "you're under attack", attacked: true }],
+    ['another order', { ok: false, message: 'walking to Corpse of Drudge Skulker: interrupted (stopped)' }],
+  ] as const) {
+    it(`a walk cut short by ${how} is no attempt: looted once the way is clear`, async () => {
+      const walk = vi.spyOn(api, 'walkTo').mockResolvedValue({ ...answer });
+      api.routine.start(corpseProfile({ ...APPROACH, BlacklistCorpseOpenTimeoutSeconds: 3600 }));
+      await tick(60_000);
+      expect(walk.mock.calls.length).toBeGreaterThan(3);
+      walk.mockRestore();
+      level();
+      await tick(60_000);
+      expect(uses()).toBe(2);
+    });
+  }
+
+  it('after the blacklist time it gets three tries again, not one', async () => {
+    const walk = vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: false, message: 'no walkable way there' });
+    api.routine.start(corpseProfile({ ...APPROACH, BlacklistCorpseOpenTimeoutSeconds: 300 }));
+    await tick(200_000);
+    expect(walk).toHaveBeenCalledTimes(3);
+    await tick(250_000);
+    expect(walk).toHaveBeenCalledTimes(6);
+  });
+
+  it('a kill whose corpse is set aside is no longer loot to fetch; before that it is', async () => {
+    vi.spyOn(api, 'walkTo').mockResolvedValue({ ok: false, message: 'no walkable way there' });
+    const lootOne = (api.routine as unknown as { lootOne(c: { guid: number; dist: number }, k: { looted?: boolean }, p: RoutineProfile): Promise<unknown> }).lootOne.bind(api.routine);
+    const kill: { looted?: boolean } = {};
+    const seen: Array<boolean | undefined> = [];
+    for (let i = 0; i < 3; i++) { await lootOne({ guid: G, dist: 3 }, kill, corpseProfile({})); seen.push(kill.looted); }
+    expect(seen).toEqual([undefined, undefined, true]);
+  });
+
+  // Auto Play's own looting takes no drop: a kill made from a ledge 6 m up, 3 m out, stays where it is.
+  it('a corpse below a ledge: the character stays up, tries three times and leaves it', async () => {
+    host.floors = (x, y) => (x >= 75 && x <= 85 && y >= 15 && y <= 21 ? [94, 100] : [94]);
+    host.me.z = 100;
+    host.objs.get(G)!.z = 94;
+    const walk = vi.spyOn(api, 'walkTo');
+    api.routine.start(corpseProfile({ LootAllCorpses: true, 'CorpseApproachRange-Max': 20, BlacklistCorpseOpenTimeoutSeconds: 3600 }));
+    await tick(400_000);
+    expect(host.me.z).toBe(100);
+    expect(host.launches).toEqual([]);
+    expect(uses()).toBe(0);
+    expect(walk).toHaveBeenCalledTimes(3);
+  });
+
+  it('a corpse down a ramp from your platform is walked to and looted', async () => {
+    host.floors = (x, y) => {
+      const fs = [94];
+      if (x >= 79 && x <= 83) {
+        if (y >= 19 && y <= 21) fs.push(103);
+        else if (y > 21 && y <= 50) fs.push(94 + ((50 - y) / 29) * 9);
+      }
+      return fs;
+    };
+    host.routeTo = [{ x: 81, y: 21, z: 103 }, { x: 81, y: 50, z: 94 }, { x: 81, y: 53, z: 94 }, { x: 86, y: 53, z: 94 }, { x: 86, y: 20, z: 94 }];
+    host.me.z = 103;
+    Object.assign(host.objs.get(G)!, { x: 81, y: 20, z: 94 });
+    api.routine.start(corpseProfile({ LootAllCorpses: true, 'CorpseApproachRange-Max': 20 }));
+    await tick(200_000);
     expect(uses()).toBe(2);
+    expect(host.me.z).toBe(94);
   });
 });

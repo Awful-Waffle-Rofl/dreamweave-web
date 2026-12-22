@@ -2721,13 +2721,15 @@ export class RoutineEngine {
       return 'take';
     };
     // VTank's corpse timings (CorpseOpenTimeoutSeconds, CorpseItemAppearanceTimeoutSeconds, CorpseLootItemMaxAttempts)
-    // for the macro; a rule's loot keeps the agent's own. Either way the corpse is closed when done.
+    // for the macro; a rule's loot keeps the agent's own. Either way the corpse is closed when done. The looting's own
+    // walks take no drop and no leap: a corpse below a ledge is left where it is (counted as not reached).
     const opts = p.macro ? {
       openTimeoutMs: Math.max(250, (Number(st.CorpseOpenTimeoutSeconds) || 1.5) * 1000),
       appearMs: Math.min(300, Math.max(0, Number(st.CorpseItemAppearanceTimeoutSeconds) || 0)) * 1000,
       itemTries: Math.min(100, Math.max(1, Math.round(Number(st.CorpseLootItemMaxAttempts) || 20))),
       close: true,
-    } : { close: true };
+      noDrops: true,
+    } : { close: true, noDrops: true };
     const since = this.api.currentSeq();
     const r = await this.api.loot(corpse.guid, null, decide, opts);
     // Not reached (no Use was sent): the corpse is still to be looted. A walk cut short by a fight or another order is no

@@ -159,7 +159,7 @@ describe('NAV-W1: pick-up and loot respect floors', () => {
     const walk = walkAnswers({ ok: false, message: 'no way' });
     const r = await settle(api, host, api.pickUp(ITEM), 30_000);
     expect(walk).toHaveBeenCalledTimes(1);
-    expect(walk.mock.calls[0]![1]).toEqual({ within: 1.5, quietDone: true, dropLeavesFellows: true });
+    expect(walk.mock.calls[0]![1]).toEqual({ within: 1.5, quietDone: true });
     expect(r).toEqual({ ok: false, message: "couldn't reach Silver Gem: no way", unreached: true });
     expect(pickups()).toEqual([]);
   });
@@ -278,9 +278,9 @@ describe('NAV-W1: pick-up and loot respect floors', () => {
     expect(r).toMatchObject({ ok: false, unreached: true, interrupted: true });
   });
 
-  // A kill made from a height: you stand on a ledge, its corpse on the ground below, 3 m out. The walker's own rules
-  // decide the way down, as for any walk_to: a drop your health takes is taken, a deadlier one is not, and none is
-  // taken that leaves a fellow up there.
+  // A kill made from a height: you stand on a ledge, its corpse on the ground below, 3 m out. An explicit order drops
+  // as walk_to does: a drop your health takes is taken, a deadlier one is not. (Auto Play's own looting takes none:
+  // verify-vtank-looting.ts.)
   const ledge = (drop: number): void => {
     host.floors = (x, y) => (x >= 75 && x <= 85 && y >= 15 && y <= 21 ? [GROUND, GROUND + drop] : [GROUND]);
     host.me.z = GROUND + drop;
@@ -302,14 +302,38 @@ describe('NAV-W1: pick-up and loot respect floors', () => {
     expect(uses()).toEqual([]);
   });
 
-  it('a corpse below a ledge with a fellow beside you: the drop is not taken without them', async () => {
+  it('an item below a ledge, asked for by name: down the drop, and picked up from its floor', async () => {
     ledge(6);
-    const full = { cur: 50, max: 50 };
-    host.fellows = () => [{ guid: 0x50000002, name: 'Claude Bulwark', health: full, stamina: full, mana: full }];
-    host.add({ guid: 0x50000002, name: 'Claude Bulwark', itemType: 0x10, objectDescFlags: 0x8, x: 79, y: 19, z: GROUND + 6 });
+    host.objs.delete(CORPSE);
+    item(GROUND);
+    host.objs.get(ITEM)!.y = 23;
+    const r = await settle(api, host, api.pickUp(ITEM), 200_000);
+    expect(r).toMatchObject({ ok: true });
+    expect(heights).toEqual([GROUND]);
+  });
+
+  it('a corpse down a ramp from your platform is walked to', async () => {
+    ramp(host);
+    host.routeTo = [...host.routeTo!].reverse().concat({ x: 86, y: 53, z: GROUND }, { x: 86, y: 20, z: GROUND }).filter((p) => !(p.x === 90));
+    host.me.z = UP;
+    corpse(GROUND);
     const r = await settle(api, host, api.loot(CORPSE, null), 200_000);
-    expect(r).toMatchObject({ ok: false, unreached: true });
-    expect(host.me.z).toBe(GROUND + 6);
-    expect(uses()).toEqual([]);
+    expect(r).toMatchObject({ ok: true });
+    expect(heights).toEqual([GROUND]);
+  });
+
+  it('a loot told to take no drops tells its walk to a corpse out of view so', async () => {
+    host.add({ guid: CORPSE, name: 'Corpse of Young Mosswart', objectDescFlags: 0x2000, x: 81, y: 20, z: UP, lost: true });
+    const walk = walkAnswers({ ok: false, message: 'no way' });
+    await settle(api, host, api.loot(CORPSE, null, undefined, { noDrops: true }), 30_000);
+    expect(walk.mock.calls[0]![1]).toEqual({ within: 2, noDrops: true });
+  });
+
+  it('a walk replaced by another order sends no pick-up, even within range', async () => {
+    reachItem(5, 90);
+    walkAnswers({ ok: false, message: 'walking to Silver Gem: interrupted (stopped)' }, comeNear);
+    const r = await settle(api, host, api.pickUp(ITEM), 30_000);
+    expect(r).toMatchObject({ ok: false, unreached: true, interrupted: true });
+    expect(pickups()).toEqual([]);
   });
 });
