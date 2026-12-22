@@ -20,16 +20,28 @@ import type { CameraController, MovementEventSource } from '../../scene/CameraCo
 import { agentYawHost } from '../autoplay/agentYawHost.js';
 import type { ThreadZoneState } from '../autoplay/threadZone.js';
 import { PLAIN_SENDER, type ChatSender } from '../ui/chatTextLayer.js';
-import { createActions, type ActionDeps } from './actions.js';
+import { createActions, MAX_RUNS_PER_WINDOW, RATE_WINDOW_MS, type ActionDeps } from './actions.js';
 import { RESULT, type RynthFrame, type RynthTap } from './contracts.js';
 import { closeLine, RYNTH_COPY } from './copy.js';
 import { createGate, type Gate } from './gate.js';
 import { controllerMoving, createMovement } from './movement.js';
 import { createPoseFeed, type PoseDeps, type PoseFeed } from './pose.js';
+import { createRateWindow } from './rate.js';
 import type { CloseReason, LinkSession, LinkState } from './session.js';
 
 /** The longest PRINT line shown. */
 export const PRINT_MAX = 2000;
+/** PRINT lines shown a second. `/ra help` prints 114 at once; the lines held for a chat log are 200 as well. */
+export const PRINT_PER_SECOND = 200;
+/**
+ * Controls Rynth may put down a second (keys, Shift, autorun on, a jump), and Stop Movings apart. Steering taps a few a
+ * second; the relay drops messages past 200 a second, shared with actions and selections (50).
+ */
+export const KEY_PRESSES_PER_SECOND = 20;
+/** Printed lines that would read as a tell or as the server's own message. */
+const RESERVED_COLOURS: ReadonlySet<string> = new Set(
+  [ChatMessageType.Tell, ChatMessageType.OutgoingTell, ChatMessageType.System].map((t) => chatColorFor(t)),
+);
 /** The command Rynth is sent on entering a Thread, when its prefix is one of Rynth's. */
 const STOP_PREFIX = '/ra';
 const STOP_LINE = '/ra stop';
@@ -113,10 +125,20 @@ export function serverDialog(plate: () => unknown, hide: () => void, respond: (y
   };
 }
 
-/** PRINT text is untrusted: control characters out (line breaks and tabs become a space), cut at PRINT_MAX. */
+/**
+ * PRINT text is untrusted: control and direction-override characters out (line breaks and tabs become a space), cut at
+ * PRINT_MAX.
+ */
 export function plainPrint(text: string): string {
   // eslint-disable-next-line no-control-regex
-  return text.replace(/[\t\r\n\u2028\u2029]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').slice(0, PRINT_MAX);
+  return text.replace(/[\t\r\n\u2028\u2029]+/g, ' ').replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, PRINT_MAX);
+}
+
+/** The lines of one PRINT, each saying it is Rynth's; at most one more than a second shows, so the rest is seen as left out. */
+export function printLines(text: string): string[] {
+  return text.slice(0, PRINT_PER_SECOND * PRINT_MAX).split(/\r\n|[\r\n\u2028\u2029]/, PRINT_PER_SECOND + 1)
+    .map(plainPrint).filter(Boolean)
+    .map((line) => (line.startsWith('[Rynth') ? line : `[Rynth] ${line}`));
 }
 
 export interface RynthWorld {
@@ -176,7 +198,16 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
   /** Moved on with each line about the link itself: a held one that a later one has overtaken is not said. */
   let news = 0;
 
+  /** One window for the link's life, whatever table or world comes and goes. */
+  const admitSend = createRateWindow(MAX_RUNS_PER_WINDOW, RATE_WINDOW_MS, () => d.now());
+  const admitPrint = createRateWindow(PRINT_PER_SECOND, RATE_WINDOW_MS, () => d.now());
+  const admitPrintCut = createRateWindow(1, RATE_WINDOW_MS, () => d.now());
+  /** The last SELECT not yet applied: of a frame's many only one goes. */
+  let pendingSelect: number | null = null;
+
   const movement = createMovement({
+    admit: createRateWindow(KEY_PRESSES_PER_SECOND, RATE_WINDOW_MS, () => d.now()),
+    admitStop: createRateWindow(KEY_PRESSES_PER_SECOND, RATE_WINDOW_MS, () => d.now()),
     key: (code, down) => { if (down) d.camera.simulateKeyDown(code, 'agent'); else d.camera.simulateKeyUp(code, 'agent'); },
     playerHolds: (code) => d.camera.isCodeHeldElsewhere(code),
     moving: (code) => controllerMoving(d.camera, code),
@@ -206,6 +237,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
 
   /** Lets go of everything of Rynth's that would go on by itself. */
   const release = (): void => {
+    pendingSelect = null;
     movement.releaseAll();
     parts?.agentHostAttack.cancel();
     if (!rynthAttacked) return;
@@ -277,6 +309,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       return open && open.dialog.shown() ? { type: open.type, context: open.context, answer: (yes) => open.dialog.answer(yes) } : null;
     },
     now: () => d.now(),
+    admit: admitSend,
     log: (line) => d.log(line),
   }));
 
@@ -306,9 +339,13 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
     if (running) say(RYNTH_COPY.autoPlayStopped, () => true);
   };
 
-  const selectFor = (id: number): void => {
-    if (gate.state() !== 'open') return;
-    if (id === 0 && d.selectedId() === 0) return;
+  /** A selection can send a health query, so it counts as an action does; over the limit it waits. */
+  const selectPending = (): void => {
+    const id = pendingSelect;
+    if (id === null) return;
+    if (gate.state() !== 'open' || (id === 0 && d.selectedId() === 0)) { pendingSelect = null; return; }
+    if (!admitSend()) return;
+    pendingSelect = null;
     pose?.noteRynthSelect(id);
     if (id === 0) d.clearSelection();
     else d.select(id);
@@ -323,6 +360,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       if (dead && !wasDead) release();
       wasDead = dead;
       watchThread(p);
+      selectPending();
       movement.tick(nowMs);
       pose?.tick(nowMs);
     },
@@ -399,6 +437,7 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
       if (!p) return;
       switch (f.kind) {
         case 'sendAction': {
+          selectPending(); // in the order Rynth sent them
           const outcome = table(p).run(f.type, f.payload);
           if (f.id !== null) p.actionResult(f.id, outcome);
           if (f.type === GameActionType.QueryHealth && outcome.status === RESULT.accepted) restoreHealthQuery(p, f.payload);
@@ -411,14 +450,19 @@ export function createRynthWorld(d: RynthWorldDeps): RynthWorld {
           movement.frame(f);
           return;
         case 'select':
-          selectFor(f.objectId >>> 0);
+          pendingSelect = f.objectId >>> 0;
           return;
         case 'print': {
-          const text = plainPrint(f.text);
-          if (!text) return;
-          const type = ChatMessageType[f.chatType] !== undefined ? f.chatType : ChatMessageType.System;
-          // PLAIN_SENDER: no coordinate or name link is made of it.
-          d.chatLine(text, chatColorFor(type), type, PLAIN_SENDER);
+          const known = ChatMessageType[f.chatType] !== undefined;
+          const type = known && !RESERVED_COLOURS.has(chatColorFor(f.chatType)) ? f.chatType : ChatMessageType.Broadcast;
+          for (const text of printLines(f.text)) {
+            if (!admitPrint()) {
+              if (admitPrintCut()) say(RYNTH_COPY.printCut);
+              return;
+            }
+            // PLAIN_SENDER: no coordinate or name link is made of it.
+            d.chatLine(text, chatColorFor(type), type, PLAIN_SENDER);
+          }
           return;
         }
         default:
