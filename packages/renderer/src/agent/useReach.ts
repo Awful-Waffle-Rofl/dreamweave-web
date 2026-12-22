@@ -3,7 +3,7 @@
  * edge to edge, no wall test). It limits the window / counter spot a route may end on (cellPath.findRouteViaOutside)
  * and is what "arrived at the counter" is judged by (AgentApi.walkTo).
  */
-import { getMeleeCylinderDistance } from '../controllers/CombatController.js';
+import { getMeleeCylinderDistance } from '../controllers/meleeCylinderDistance.js';
 
 /** The goal object's use range and the two bodies a use is measured between. */
 export interface UseReach {
