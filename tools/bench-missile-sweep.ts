@@ -9,9 +9,12 @@
  * proportions (of 603 Setups with 10 or more parts: 82% two spheres, 11% one sphere, 6% CylSpheres). Projectiles (0.2 m sphere, 15 - 30 m/s) cross the disc; one that stopped on a
  * creature or flew 1.5 s is launched again between frames, outside the timer, so all of them sweep every frame.
  *
+ * Two arms on identical scenes, one frame of each in turn (which goes first alternates): `before` builds every creature's shapes (missileCreatureTooFar answers false, the loop as it
+ * was), `after` drops the far creatures first. The arms must end with every projectile in exactly the same place, or the bench fails.
+ *
  *   npx tsx tools/bench-missile-sweep.ts [--frames 3000] [--warmup 600] [--spread 40] [--seed 1]
  *
- * Prints, per case, median and p95 ms per frame, and creature shape builds per frame (counted in a separate untimed pass).
+ * Prints, per case and arm, median and p95 ms per frame, and creature shape builds per frame (counted in a separate untimed pass).
  */
 import { BinaryReader, parseCreateObjectFromReader, type CreateObjectData } from '@ac/network';
 import { ItemType, PhysicsState } from '@ac/shared';
@@ -78,9 +81,13 @@ const BOLT_STATE = 0x28b48;
 interface Shot { body: MissileBody; age: number }
 interface Scene { som: ServerObjectManager; shots: Shot[]; launch: (s: Shot) => void; step: () => void }
 
-function buildScene(c: Case): Scene {
+const ARMS = ['before', 'after'] as const;
+type Arm = (typeof ARMS)[number];
+
+function buildScene(c: Case, arm: Arm): Scene {
   const rand = rng(SEED);
   const som = new ServerObjectManager({ loadSetupModel: (id: number) => SETUPS.get(id) ?? null } as never, {} as never);
+  if (arm === 'before') (som as unknown as { missileCreatureTooFar(): boolean }).missileCreatureTooFar = () => false;
   som.missileEnvironmentSweep = () => null;
   som.missileObjectSweep = () => null;
   const place = () => {
@@ -136,27 +143,35 @@ function relaunch(s: Scene): number {
 const quantile = (a: number[], q: number): number => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * q))]; };
 
 /** Creature shape builds and hits per frame, in a pass of its own (the counter is not in the timed runs). */
-function countBuilds(c: Case, frames: number): { builds: number; hits: number } {
-  const scene = buildScene(c);
-  const som = scene.som as unknown as { creatureMissileShapes(o: unknown): unknown };
+function countBuilds(c: Case, arm: Arm, frames: number): { builds: number; hits: number } {
+  const scene = buildScene(c, arm);
+  const som = scene.som as unknown as { creatureMissileShapes(...a: unknown[]): unknown };
   const real = som.creatureMissileShapes.bind(scene.som);
   let builds = 0, hits = 0;
-  som.creatureMissileShapes = (o) => { builds++; return real(o); };
+  som.creatureMissileShapes = (...a) => { builds++; return real(...a); };
   for (let f = 0; f < frames; f++) { hits += relaunch(scene); scene.step(); }
   return { builds: builds / frames, hits: hits / frames };
 }
 
 console.log(`node ${process.version}; ${FRAMES} frames per case after ${WARMUP} warm-up, dt=1/60, disc radius ${SPREAD} m, seed ${SEED}; walls and object sweeps stubbed`);
 for (const c of CASES) {
-  const scene = buildScene(c);
-  const ms: number[] = [];
+  const scenes = { before: buildScene(c, 'before'), after: buildScene(c, 'after') };
+  const ms: Record<Arm, number[]> = { before: [], after: [] };
   for (let f = 0; f < WARMUP + FRAMES; f++) {
-    relaunch(scene);
-    const t0 = process.hrtime.bigint();
-    scene.step();
-    const t = Number(process.hrtime.bigint() - t0) / 1e6;
-    if (f >= WARMUP) ms.push(t);
+    for (const arm of f % 2 === 0 ? ARMS : ([...ARMS].reverse() as Arm[])) {
+      const scene = scenes[arm];
+      relaunch(scene);
+      const t0 = process.hrtime.bigint();
+      scene.step();
+      const t = Number(process.hrtime.bigint() - t0) / 1e6;
+      if (f >= WARMUP) ms[arm].push(t);
+    }
   }
-  const n = countBuilds(c, 600);
-  console.log(`${c.name}: median ${quantile(ms, 0.5).toFixed(3)} ms, p95 ${quantile(ms, 0.95).toFixed(3)} ms per frame; ${n.builds.toFixed(0)} shape builds, ${n.hits.toFixed(2)} hits per frame`);
+  const where = (arm: Arm): string => JSON.stringify(scenes[arm].shots.map((s) => [s.body.pos, s.body.vel, s.body.state]));
+  if (where('before') !== where('after')) throw new Error(`${c.name}: the two arms ended with projectiles in different places`);
+  console.log(c.name);
+  for (const arm of ARMS) {
+    const n = countBuilds(c, arm, 600);
+    console.log(`  ${arm.padEnd(6)} median ${quantile(ms[arm], 0.5).toFixed(3)} ms, p95 ${quantile(ms[arm], 0.95).toFixed(3)} ms per frame; ${n.builds.toFixed(1)} shape builds, ${n.hits.toFixed(2)} hits per frame`);
+  }
 }
