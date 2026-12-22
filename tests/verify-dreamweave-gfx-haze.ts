@@ -77,7 +77,7 @@ describe('fog reach math', () => {
     // The depth the GL stores (24 bits) for a surface z metres down the view axis, near n, far f: the god rays call a texel sky at or above GODRAYS_SKY_DEPTH.
     const stored = (z: number, n: number, f: number): number => Math.floor(((f / (f - n)) * (1 - n / z)) * (2 ** 24 - 1)) / (2 ** 24 - 1);
     expect(SKY_DEPTH_EPS).toBeCloseTo(1 - GODRAYS_SKY_DEPTH, 12); // the two constants cannot drift apart
-    const reach = 6384 + 2 * MARGIN_M, near = 0.1;
+    const reach = 6384 + 5 * MARGIN_M, near = 0.1;
     const old = farPlaneFor(6000, 4000); // no ring: the plane at the fog end + MARGIN_M (6192)
     expect(old).toBe(6192);
     // The defect: with that plane the ring's far peaks (6006 m and beyond along the view axis) store a depth the god rays call sky.
@@ -349,8 +349,8 @@ describe('installHaze', () => {
     try {
       r.enable();
       r.frames(1.5);
-      expect(r.camera.far).toBeGreaterThanOrEqual(skyClearPlane(6384 + 2 * MARGIN_M, r.camera.near));
-      expect(r.camera.far).toBeGreaterThan(6384 + 2 * MARGIN_M);
+      expect(r.camera.far).toBeGreaterThanOrEqual(skyClearPlane(6384 + 5 * MARGIN_M, r.camera.near));
+      expect(r.camera.far).toBeGreaterThan(6384 + 5 * MARGIN_M);
       farState.ringDrawnM = null; farState.ringOuterM = null;
       r.frames(3);
       expect(r.camera.far).toBeLessThan(6384); // no ring: back to the fog end plus the margin

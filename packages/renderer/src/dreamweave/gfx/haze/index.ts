@@ -82,8 +82,8 @@ export function createHazeInstaller(now: () => number = () => performance.now() 
     const setPlane = (fogEnd: number | null): void => {
       const rec = camera();
       if (!rec || retailPlane === null) return;
-      // The ring's reach: its drawn outer radius plus the two-block slack the horizon books call `reach` (a block's far corner, the anchor's hysteresis).
-      const ring = farState.ringDrawnM !== null ? { reachM: farState.ringDrawnM + 2 * MARGIN_M, near: rec.near } : undefined;
+      // The ring's reach: its drawn outer radius plus five blocks: the unpublished 384 m the horizon books call `reach`, a block diagonal and the camera offset from the anchor.
+      const ring = farState.ringDrawnM !== null ? { reachM: farState.ringDrawnM + 5 * MARGIN_M, near: rec.near } : undefined;
       const far = fogEnd === null ? retailPlane : farPlaneFor(fogEnd, retailPlane, ring);
       if (rec.far === far) return;
       rec.setLens(rec.fovDeg, rec.aspect, rec.near, far);
