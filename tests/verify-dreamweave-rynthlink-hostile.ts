@@ -1,0 +1,202 @@
+/**
+ * RynthLink against a hostile peer: any program on the player's PC can listen on the bridge's port. The real runtime,
+ * controller and camera (tests/_harness/rynthWorldRig.ts), with FakeRynth sending what a hostile one would.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GameActionType, GameMessageOpcode, type ConnectionEvent, type GameMessage, type NetConnection } from '@ac/network';
+import { ChatMessageType, chatColorFor } from '@ac/shared';
+import { createRynthRuntime } from '../packages/renderer/src/dreamweave/rynthlink/runtime.ts';
+import { createRynthHub } from '../packages/renderer/src/dreamweave/rynthlink/tap.ts';
+import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
+import { BAT, RAT, charList, rynthWorldRig, words, type RynthWorldRig } from './_harness/rynthWorldRig.ts';
+import { FakeRynth } from './_harness/fakeRynth.ts';
+
+const FORWARD = 0x44000007;
+
+beforeEach(() => {
+  setEdition({ edition: 'dreamweave', features: { automation: false } });
+  vi.stubGlobal('WebSocket', class { send(): void {} close(): void {} });
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+});
+afterEach(() => {
+  resetEdition();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function started(): RynthWorldRig {
+  const rig = rynthWorldRig();
+  rig.start();
+  rig.chat.length = 0;
+  rig.calls.length = 0;
+  return rig;
+}
+
+const selects = (rig: RynthWorldRig): unknown[] => rig.calls.filter((c) => c[0] === 'select').map((c) => c[1]);
+
+describe('HELLO_ACK command prefixes', () => {
+  it('claims only the words that are Rynth\'s, whatever the peer asks for', () => {
+    const rig = rynthWorldRig();
+    rig.login();
+    rig.open();
+    rig.rynth.ack({ commandPrefixes: ['@passwd', '/passwd', '/tell', 'hello', '/myquests', '/RA', '/lua', '/vt', '/mt', '/ub'] });
+    rig.runtime.bindWorld(rig.world);
+    rig.enterWorld();
+    rig.frame();
+    for (const line of ['@passwd a b', '/passwd a b', '/tell Ann, hi', 'hello there', '/myquests', '/rax']) {
+      expect(rig.world.chat(line), line).toBe(false);
+    }
+    expect(rig.world.chat('/ra help')).toBe(true);
+    expect(rig.world.chat('/LUA x')).toBe(true);
+    for (const line of ['/vt start', '/mt help', '/ub help']) expect(rig.world.chat(line), line).toBe(true);
+    expect(rig.rynth.received.filter((r) => r.type === 0x05).map((r) => r.text)).toEqual(['/ra help', '/LUA x', '/vt start', '/mt help', '/ub help']);
+    expect(rig.logs.filter((l) => l.includes('command prefixes'))).toEqual(['rynthlink: ignored 5 command prefixes that are not Rynth\'s']);
+    expect(rig.runtime.state).toBe('linked');
+  });
+
+  it('does not parse a second HELLO_ACK', () => {
+    const rig = started();
+    const parse = vi.spyOn(JSON, 'parse');
+    rig.rynth.ack({ commandPrefixes: ['/tell'] });
+    expect(parse).not.toHaveBeenCalled();
+    expect(rig.world.chat('/ra help')).toBe(true);
+  });
+});
+
+describe('selections', () => {
+  it('applies only the last of a frame', () => {
+    const rig = started();
+    for (let i = 0; i < 1000; i++) rig.rynth.select(i % 2 ? RAT : BAT);
+    rig.frame();
+    rig.frame();
+    expect(selects(rig)).toEqual([RAT]);
+  });
+
+  it('counts them in the actions\' window: 1000 in a second reach the client at most 50 times', () => {
+    const rig = started();
+    for (let frame = 0; frame < 50; frame++) {
+      for (let i = 0; i < 20; i++) rig.rynth.select(frame % 2 ? RAT : BAT);
+      rig.frame();
+    }
+    expect(selects(rig).length).toBeLessThanOrEqual(50);
+  });
+
+  it('shares that window with actions', () => {
+    const rig = started();
+    for (let i = 0; i < 50; i++) { rig.rynth.select(i % 2 ? RAT : BAT); rig.frame(); }
+    expect(selects(rig).length).toBe(50);
+    expect(rig.ask(GameActionType.QueryHealth, words(RAT))?.status).toBe(1);
+  });
+
+  it('keeps a selection in its place before the action that follows it', () => {
+    const rig = started();
+    rig.rynth.select(RAT);
+    rig.ask(GameActionType.QueryHealth, words(RAT));
+    expect(selects(rig)).toEqual([RAT]);
+  });
+});
+
+describe('keys', () => {
+  it('1000 KEYs ending in a release leave nothing held, with few presses', () => {
+    const rig = started();
+    const down = vi.spyOn(rig.camera, 'simulateKeyDown');
+    for (let i = 0; i < 1000; i++) rig.rynth.key(FORWARD, i % 2 === 0, true);
+    rig.run(100);
+    expect(rig.held()).toEqual([]);
+    expect(new Set(down.mock.calls.map((c) => c[0])).size).toBeLessThanOrEqual(1);
+    expect(down.mock.calls.length).toBeLessThanOrEqual(20);
+  });
+
+  it('presses a key left wanted once the second is over, and STOP lets go at once', () => {
+    const rig = started();
+    for (let i = 0; i < 100; i++) rig.rynth.key(FORWARD, i % 2 === 0, true);
+    rig.rynth.key(FORWARD, true, true);
+    expect(rig.held()).not.toContain('KeyW');
+    rig.run(1100);
+    expect(rig.held()).toContain('KeyW');
+    rig.rynth.stop();
+    expect(rig.held()).toEqual([]);
+  });
+});
+
+describe('printed lines', () => {
+  it('5000 PRINTs show a second\'s worth and one line saying the rest was left out', () => {
+    const rig = started();
+    for (let i = 0; i < 5000; i++) rig.rynth.print(0, `line ${i}`);
+    expect(rig.chat.length).toBe(201);
+    expect(rig.lines().filter((l) => l.includes('left out')).length).toBe(1);
+  });
+
+  it('lets /ra help\'s 114 lines through whole, one to a frame or all in one', () => {
+    const help = Array.from({ length: 114 }, (_, i) => `[RynthAi] help ${i}`);
+    const rig = started();
+    for (const line of help) rig.rynth.print(0, line);
+    expect(rig.lines()).toEqual(help);
+    rig.chat.length = 0;
+    rig.run(1100);
+    rig.rynth.print(0, help.join('\r\n'));
+    expect(rig.lines()).toEqual(help);
+  });
+
+  it('cannot pass for a tell or a server line, on any of its lines', () => {
+    const rig = started();
+    for (const type of [ChatMessageType.Tell, ChatMessageType.AdminTell, ChatMessageType.OutgoingTell, ChatMessageType.System]) {
+      rig.chat.length = 0;
+      rig.rynth.print(type, '+Admin tells you, "x"\n\u202eAnn says, "y"');
+      expect(rig.lines()).toEqual(['[Rynth] +Admin tells you, "x"', '[Rynth] Ann says, "y"']);
+      for (const line of rig.chat) {
+        expect(line.type).toBe(ChatMessageType.Broadcast);
+        for (const reserved of [ChatMessageType.Tell, ChatMessageType.OutgoingTell, ChatMessageType.System]) {
+          expect(line.color).not.toBe(chatColorFor(reserved));
+        }
+      }
+    }
+    rig.chat.length = 0;
+    rig.rynth.print(ChatMessageType.Combat, 'hit');
+    expect(rig.chat[0]).toMatchObject({ text: '[Rynth] hit', type: ChatMessageType.Combat, color: chatColorFor(ChatMessageType.Combat) });
+  });
+});
+
+describe('action payloads', () => {
+  it('refuses one larger than any listed action needs', () => {
+    const rig = started();
+    const big = new Uint8Array(20_000);
+    big.set([1, 0, 0, 0]);
+    expect(rig.ask(GameActionType.Talk, big)?.status).toBe(2);
+  });
+});
+
+describe('the message copy with no link', () => {
+  function page() {
+    let emit: (e: ConnectionEvent) => void = () => {};
+    const connection = { on: (fn: (e: ConnectionEvent) => void) => { emit = fn; }, sendMessage: () => {} };
+    const hub = createRynthHub({ log: () => {} });
+    const runtime = createRynthRuntime({ tap: hub.tap, now: () => 0, every: () => () => {}, log: () => {} });
+    hub.connect(connection as unknown as NetConnection, true);
+    let reads = 0;
+    /** A message whose every copy is counted: the copy is what reads its payload. */
+    const arrive = (opcode: number, payload: Uint8Array): void => {
+      const message = { type: 'direct', opcode, get payload() { reads++; return payload; } } as unknown as GameMessage;
+      emit({ type: 'message', data: message } as ConnectionEvent);
+    };
+    return { runtime, arrive, reads: () => reads };
+  }
+
+  it('copies nothing in the world, and keeps what a link opened at character select needs', () => {
+    const p = page();
+    p.arrive(GameMessageOpcode.CharacterList, charList('alpha').slice(4));
+    p.arrive(0xf7e0, words(0, 0));
+    const atSelect = p.reads();
+    expect(atSelect).toBeGreaterThan(1);
+    const rynth = new FakeRynth();
+    p.runtime.open(rynth.transport, 'REDACTED');
+    rynth.ack();
+    expect(rynth.opcodes()).toEqual([0xf658, 0xf7e0]);
+    rynth.close();
+
+    p.arrive(GameMessageOpcode.PlayerCreate, words(1));
+    const atEntry = p.reads();
+    for (let i = 0; i < 100; i++) p.arrive(0xf748, words(i));
+    expect(p.reads()).toBe(atEntry);
+  });
+});

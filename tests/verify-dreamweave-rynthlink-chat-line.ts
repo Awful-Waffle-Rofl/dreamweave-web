@@ -66,10 +66,11 @@ async function page(o: { fight?: boolean } = {}) {
     log: () => {},
   });
   let inWorld = false;
+  let clock = 0;
   const state = { fight: !!o.fight, patrol: false };
   // Only what linking and closing reach.
   const world = createRynthWorld({
-    now: () => 0,
+    now: () => clock,
     inWorld: () => inWorld,
     teleporting: () => false,
     zone: () => 'outside',
@@ -99,6 +100,8 @@ async function page(o: { fight?: boolean } = {}) {
     /** The 5 s wait after a failed or lost link is over. */
     retry() { retry(); },
     print(text: string) { host.print(0, text); },
+    /** The world's clock moves on. */
+    later(ms: number) { clock += ms; },
     drop() { host.close(); },
     /** How often each line is on screen, and the lines in the order they are there. */
     count: (line: string): number => log().split(line).length - 1,
@@ -297,7 +300,9 @@ describe('RynthLink lines over the real chat log', () => {
     p.ack();
     p.enter();
     p.select(); // the link stays, so only what is printed is held
-    for (let i = 1; i <= HELD_MAX + 1; i++) p.print(printed(i));
+    for (let i = 1; i <= HELD_MAX; i++) p.print(printed(i));
+    p.later(1000); // past the second's limit on printed lines
+    p.print(printed(HELD_MAX + 1));
     p.enter();
     expect([1, 2, HELD_MAX + 1].map((i) => p.count(printed(i)))).toEqual([0, 1, 1]);
   }));
