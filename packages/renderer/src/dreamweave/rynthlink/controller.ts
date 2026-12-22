@@ -73,7 +73,7 @@ export interface RynthWorldDeps {
   /** Builds the agent host on the first call. */
   host(): RynthHostParts;
   /** The attack key's request controller; null before the world has one. */
-  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
+  attackRequest(): Pick<AttackRequestController, 'dropUnsent' | 'attackRequestInProgress' | 'buildInProgress' | 'currentBuildIsAutomatic'> | null;
   sendGameAction: ActionDeps['sendGameAction'];
   inventoryBusy: ActionDeps['inventoryBusy'];
   place: ActionDeps['place'];
