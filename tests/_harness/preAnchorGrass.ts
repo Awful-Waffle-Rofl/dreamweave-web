@@ -27,7 +27,6 @@ export const preAnchorGrass = (vertex: string): string => {
     // 2. the shell's quad: the camera-relative position and the shadow tap add the centre's offset to the camera
     v = cut(v, '  vec2 aRel = u_g[3].yz; // the centre minus the camera: a position relative to the camera is p + aRel\n', '');
     v = cut(v, 'vec3 pos = vec3(p.x + aRel.x, gy - u_g[1].z + shell * u_gS[3].y, p.y + aRel.y);', 'vec3 pos = vec3(p.x, gy - u_g[1].z + shell * u_gS[3].y, p.y);');
-    v = cut(v, 'grassShadowVis(vec3(p.x + aRel.x, gy - u_g[1].z, p.y + aRel.y), nShell)', 'grassShadowVis(vec3(p.x, gy - u_g[1].z, p.y), nShell)', 0);
     expect(v).not.toContain('aRel');
   } else {
     v = cut(v, '  vec2 relCam = rel + u_g[3].yz; // relative to the camera, where the geometry is drawn\n', '');

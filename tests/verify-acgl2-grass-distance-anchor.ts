@@ -14,9 +14,10 @@
  *      covered by the window (nothing disappears early);
  *   3. no anchor (Map View, before login), an anchor that cannot be this frame's character, the camera standing on the character: the grass is exactly what it was.
  */
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, GRASS_WIN_BACK, GRASS_WIN_CELLS, GRASS_WIN_HYST_CELLS, type GrassInput,
+  GRASS_DEFAULTS, GRASS_MAX_RADIUS_M, grassInputForStyle, GRASS_WIN_BACK, GRASS_WIN_CELLS, GRASS_WIN_HYST_CELLS, type GrassInput,
 } from '../packages/acgl2/src/grass/contract.js';
 import { GrassField } from '../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../packages/acgl2/src/grass/GrassPass.js';
@@ -42,15 +43,24 @@ function rigPass() {
 }
 type Rig = ReturnType<typeof rigPass>;
 
-interface Staged { ints: number[]; u: number[]; originVx: number; originVz: number; rebuilds: number }
+/** One staged layer's lattice uniforms (`u_gI`, `u_g`). */
+interface LayerU { ints: number[]; u: number[] }
+/** The first layer's uniforms (`ints`, `u`), every further layer's (`more`: the hybrid style's second lattice), and the window. */
+interface Staged { ints: number[]; u: number[]; more: LayerU[]; originVx: number; originVz: number; rebuilds: number }
 /** Stage and draw one frame; `anchor` undefined = the frame carries no anchorChar. Returns the uniforms the draw handed the GL. */
 function frameOf(rig: Rig, cam: readonly number[], anchor: readonly number[] | undefined, look: GrassInput = LOOK): Staged {
   const from = rig.fake.log.length;
   rig.p.stage(look, Float64Array.from(cam), SRC, anchor === undefined ? undefined : Float64Array.from(anchor));
   rig.p.draw();
   const calls = rig.fake.since(from);
-  const last = (n: string): number[] => Array.from(calls.filter((c) => c.name === n).slice(-1)[0].args[1] as ArrayLike<number>);
-  return { ints: last('uniform4iv'), u: last('uniform4fv'), originVx: rig.field.originVx, originVz: rig.field.originVz, rebuilds: rig.field.rebuilds };
+  // A styled layer writes its window / style uniforms first and its lattice (`u_gI`, `u_g`) second; the unstyled `grass` layer writes only the lattice.
+  const layers = rig.p.stats.draws, stride = look.style !== undefined && look.style !== 0 ? 2 : 1;
+  const all = (n: string): number[][] => calls.filter((c) => c.name === n).map((c) => Array.from(c.args[1] as ArrayLike<number>));
+  const iv = all('uniform4iv'), fv = all('uniform4fv');
+  expect(iv.length, 'one lattice upload per drawn layer').toBe(layers * stride);
+  const at = (k: number): LayerU => ({ ints: iv[k * stride + stride - 1]!, u: fv[k * stride + stride - 1]! });
+  const first = at(0);
+  return { ints: first.ints, u: first.u, more: Array.from({ length: layers - 1 }, (_, k) => at(k + 1)), originVx: rig.field.originVx, originVz: rig.field.originVz, rebuilds: rig.field.rebuilds };
 }
 
 /** The camera `boom` metres behind the character at heading `yawDeg`, 1.5 m up (the horizontal offset is what turning in place changes). */
@@ -91,6 +101,8 @@ function drawnPoints(s: Staged, cam: readonly number[], from: readonly [number, 
 // The character stands 2 m past a cell line on both axes: a boom of 2.9 m or 10 m puts the camera on either side of it as the yaw turns.
 const CHAR = [42 * CELL + 2, 3, 84 * CELL + 2] as const;
 const BOOMS = [2.9, 10] as const;
+/** The styled programs: thin blades (grassBlade), procedural cards (grassCard), shell fuzz (grassShell) and a hybrid with a second layer. */
+const STYLES = [1, 5, 6, 7] as const;
 const yaws = (): number[] => Array.from({ length: 72 }, (_, k) => k * 5);
 
 describe('a yaw sweep at a fixed character position (the camera swings on its boom)', () => {
@@ -146,6 +158,59 @@ describe('a yaw sweep at a fixed character position (the camera swings on its bo
       expect(dp.maxDist, `yaw ${yaw}: the disc is full out to the radius (within a lattice step)`).toBeGreaterThan(radius - 2 * sp);
     }
   });
+});
+
+/** The slots of a layer that decide WHERE its lattice is centred and how far it reaches: tile, fractions, spacing, radius and the window offset. */
+const CENTRE_SLOTS = [GRASS_U.fracX, GRASS_U.fracZ, GRASS_U.spacing, GRASS_U.radius, GRASS_U.winX, GRASS_U.winZ] as const;
+
+// The styled programs build their lattice in their own staging path (GrassPass.stageStyled): the unstyled sweeps above never reach it, so a styled lattice centred on the camera would pass them.
+describe('the styled grass lattices (thin blades, procedural cards, shell fuzz, the hybrid and its second layer) are centred on the character too', () => {
+  for (const style of STYLES) {
+    const look = (): GrassInput => grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
+    for (const boom of BOOMS) {
+      it(`style ${style}, boom ${boom} m, anchored: every layer's tile, fractions, spacing, radius and window offset are the character's at every yaw`, () => {
+        const rig = rigPass();
+        let ref: Staged | null = null;
+        for (const yaw of yaws()) {
+          const cam = camBehind(CHAR, yaw, boom);
+          const s = frameOf(rig, cam, CHAR, look());
+          const layers = [{ ints: s.ints, u: s.u }, ...s.more];
+          expect(layers.length, `style ${style} layers`).toBe(style === 7 ? 2 : 1);
+          for (const [k, l] of layers.entries()) {
+            expect(cam[0] + l.u[GRASS_U.anchorX], `yaw ${yaw} layer ${k} x`).toBeCloseTo(CHAR[0], 4);
+            expect(cam[2] + l.u[GRASS_U.anchorZ], `yaw ${yaw} layer ${k} z`).toBeCloseTo(CHAR[2], 4);
+          }
+          if (ref === null) { ref = s; continue; }
+          const refLayers = [{ ints: ref.ints, u: ref.u }, ...ref.more];
+          expect(s.originVx, `yaw ${yaw}`).toBe(ref.originVx);
+          expect(s.originVz, `yaw ${yaw}`).toBe(ref.originVz);
+          for (const [k, l] of layers.entries()) {
+            expect(l.ints, `yaw ${yaw} layer ${k}`).toEqual(refLayers[k]!.ints);
+            for (const slot of CENTRE_SLOTS) expect(l.u[slot], `yaw ${yaw} layer ${k} slot ${slot}`).toBe(refLayers[k]!.u[slot]);
+          }
+        }
+        expect(rig.field.rebuilds, 'one window pack for the whole sweep').toBe(1);
+      });
+
+      it(`style ${style}, boom ${boom} m, NO anchor (positive control): the same sweep moves every layer's lattice with the camera, so the test above can fail`, () => {
+        const rig = rigPass();
+        const tiles = new Set<string>(), fracs = new Set<string>();
+        let layerCount = 0;
+        for (const yaw of yaws()) {
+          const cam = camBehind(CHAR, yaw, boom);
+          const s = frameOf(rig, cam, undefined, look());
+          layerCount = 1 + s.more.length;
+          for (const l of [{ ints: s.ints, u: s.u }, ...s.more]) {
+            tiles.add(`${l.ints[0]},${l.ints[1]}`); fracs.add(`${l.u[GRASS_U.fracX]},${l.u[GRASS_U.fracZ]}`);
+            expect(l.u[GRASS_U.anchorX]).toBe(0); expect(l.u[GRASS_U.anchorZ]).toBe(0);
+          }
+        }
+        expect(layerCount).toBe(style === 7 ? 2 : 1);
+        expect(fracs.size, 'the lattice fraction follows the swinging camera').toBeGreaterThan(10 * layerCount);
+        expect(tiles.size, 'and so does the tile').toBeGreaterThan(layerCount);
+      });
+    }
+  }
 });
 
 describe('the window follows the character with one cell of hysteresis', () => {
@@ -236,6 +301,37 @@ describe('no anchor, or an anchor that cannot be the character: the grass is wha
     expect(s2.originVx).toBe(s.originVx + 1);
   });
 
+  it('GOLDEN: with no anchor the lattice and the drawn world tiles are exactly what origin/acgl2 (80828c98f, before this PR) staged, for two cameras, the default look and style 5', () => {
+    // Taken by running origin/acgl2 80828c98f's own GrassPass, GrassField and shader placement over this file's rig (a probe test in a checkout of that commit), so "unchanged" is a fact about the old code and
+    // not a comparison of the new code with itself. The signature is the sha256 of the sorted world-tile list `drawnPoints` builds. Only the window offset differs, by exactly the one cell the window grew
+    // (4 cells back instead of 3, GRASS_WIN_BACK): the old probe read winX -95 / winZ -91 and -89.25 / -72.5.
+    const camA = [42 * CELL + 2 - 3, 4.5, 84 * CELL + 2 - 7], camB = [-13 * CELL + 17.25, 9, 5 * CELL + 0.5];
+    const sha = (sig: string): string => createHash('sha256').update(sig).digest('hex');
+    const GOLD = {
+      A: { sig: 'f1bed0e94bb7e2025fcb5ff65475540fb873b8e85f47f782fc2f720b1ce02e53', n: 1965, ints: [503, 1005, 51, 25], fracX: 0.5, fracZ: 0.5, winX: -95 - CELL, winZ: -91 - CELL,
+        s5: { ints: [1056, 2109, 69, 34], fracX: 0.15051010251045227, fracZ: 0.15459367632865906, spacing: 0.9534626007080078, radius: 32 } },
+      B: { sig: 'fc5625f995468eae4790f56993f681f5cc60cba4487369416ea6baa5cb57c5da', n: 1962, ints: [-148, 60, 51, 25], fracX: 0.625, fracZ: 0.25, winX: -89.25 - CELL, winZ: -72.5 - CELL,
+        s5: { ints: [-310, 126, 69, 34], fracX: 0.8635920286178589, fracZ: 0.38146620988845825, spacing: 0.9534626007080078, radius: 32 } },
+    } as const;
+    for (const [name, cam] of [['A', camA], ['B', camB]] as const) {
+      const g = GOLD[name];
+      const s = frameOf(rigPass(), cam, undefined);
+      const dp = drawnPoints(s, cam, [cam[0], cam[2]]);
+      expect(dp.n, `${name} count`).toBe(g.n);
+      expect(sha(dp.sig), `${name} drawn world tiles`).toBe(g.sig);
+      expect(s.ints, `${name} ints`).toEqual(g.ints);
+      expect(s.u[GRASS_U.fracX], `${name} fracX`).toBe(g.fracX);
+      expect(s.u[GRASS_U.fracZ], `${name} fracZ`).toBe(g.fracZ);
+      expect(s.u[GRASS_U.spacing]).toBe(2); expect(s.u[GRASS_U.radius]).toBe(50);
+      expect(s.u[GRASS_U.winX], `${name} winX`).toBe(g.winX); expect(s.u[GRASS_U.winZ], `${name} winZ`).toBe(g.winZ);
+      const c = frameOf(rigPass(), cam, undefined, grassInputForStyle(5, { ...GRASS_DEFAULTS, timeSec: 0 }));
+      expect(c.ints, `${name} style 5 ints`).toEqual(g.s5.ints);
+      expect(c.u[GRASS_U.fracX], `${name} style 5 fracX`).toBe(g.s5.fracX);
+      expect(c.u[GRASS_U.fracZ], `${name} style 5 fracZ`).toBe(g.s5.fracZ);
+      expect(c.u[GRASS_U.spacing], `${name} style 5 spacing`).toBe(g.s5.spacing);
+      expect(c.u[GRASS_U.radius], `${name} style 5 radius`).toBe(g.s5.radius);
+    }
+  });
   it('the camera standing on the character (first person, boom 0): the anchored frame carries exactly the uniforms and the window of the unanchored one', () => {
     for (const cam of [[101.7, 12, 233.4], [-40.2, 5, -300.9], [48000.123, 40, 47000.456]]) {
       const a = frameOf(rigPass(), cam, undefined);

@@ -14,6 +14,10 @@
  */
 export const ANCHOR_REL_MAX_M = 64;
 const MAX_SQ = ANCHOR_REL_MAX_M * ANCHOR_REL_MAX_M;
+/*
+ * The bound is a plain threshold with no latch: a character that drifts across 64 m from the camera makes the fade pop from the character to the camera for as long as it is out. That is accepted: a boom is
+ * at most 10 m, so only a frame mismatch (which has no right answer) gets there, and a latch would need state in a function that allocates nothing and is called with arrays only.
+ */
 
 /**
  * Write `char - cam` (x, y, z) into `out[o..o + 2]` and return true; or write zeros and return false when `char` is absent or not within ANCHOR_REL_MAX_M of the camera.
