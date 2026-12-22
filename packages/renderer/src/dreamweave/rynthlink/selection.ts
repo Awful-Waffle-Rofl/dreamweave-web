@@ -10,7 +10,7 @@ export interface RynthSelectionDeps {
   setArmed(guid: number): void;
   /** The client's selectGuid. */
   select(guid: number): void;
-  /** Rynth is linked: the agent host's own selections are then made for it. */
+  /** Rynth is linked: the agent host's and Auto Target's selections are then made for it. */
   linked(): boolean;
 }
 
@@ -19,11 +19,18 @@ export function createRynthSelection(d: RynthSelectionDeps): {
   rynth(guid: number): void;
   /** The agent host's swing and cast selection: Rynth's while linked, otherwise Auto Fight's, unchanged. */
   host(guid: number): void;
+  /** Any other selection the client makes by itself (Auto Target): put aside while linked, otherwise unchanged. */
+  around(select: () => void): void;
 } {
-  const rynth = (guid: number): void => {
+  const aside = (select: () => void): void => {
     const held = d.armed();
     d.setArmed(0);
-    try { d.select(guid); } finally { d.setArmed(held); }
+    try { select(); } finally { d.setArmed(held); }
   };
-  return { rynth, host: (guid) => (d.linked() ? rynth(guid) : d.select(guid)) };
+  const rynth = (guid: number): void => aside(() => d.select(guid));
+  return {
+    rynth,
+    host: (guid) => (d.linked() ? rynth(guid) : d.select(guid)),
+    around: (select) => (d.linked() ? aside(select) : select()),
+  };
 }

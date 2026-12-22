@@ -219,8 +219,11 @@ switches windows, so the wanted keys are applied again on the next frame.
   sent, cancels a swing waiting on a stance change and sends CancelAttack, inside `asRynth`. It does this once per
   attack. An attack the player has made by hand since is left alone, and so is an attack key the player holds, which
   Rynth's own cancel leaves held too.
-- A selection made for Rynth (SELECT, and the swing's and the cast's while linked) leaves an armed "use item on..."
-  waiting for the player's own pick.
+- A selection made for Rynth (SELECT, and while linked the swing's, the cast's and Auto Target's) leaves an armed
+  "use item on..." waiting for the player's own pick.
+- While the player holds an attack key, Rynth's attack is answered busy and its delayed swing is not sent.
+- A key or button let go unheard (focus lost, the attack button let go off the button) would hold that for good, so
+  while linked the request is abandoned then, and once when a link becomes linked. A repeat the server runs is kept.
 - The server keeps one health target per player. After Rynth asks for another creature's health, the client asks for
   its selection's again, if it had asked for it.
 

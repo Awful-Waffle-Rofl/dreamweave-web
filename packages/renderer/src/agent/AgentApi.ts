@@ -4784,6 +4784,22 @@ export class AgentApi {
     this.dataOpenerDoors = guids ? new Set(guids.map((g) => g >>> 0)) : null;
     return this.dataOpenerDoors?.size ?? 0;
   }
+  /**
+   * A strict playtest's bigger standing-search slice (PLAYTEST_SEARCH_FRAME_SHARE and PLAYTEST_SEARCH_FRAME_MAX_MS instead of SEARCH_FRAME_SHARE and
+   * SEARCH_FRAME_MAX_MS): off outside a playtest, which announces it at the start of a guide and clears it when the attempt ends.
+   */
+  private playtestSearchSlice = false;
+  /** The playtest switches the bigger slice on (true) or back to the normal-play one (false, or nothing). Returns whether it is on. */
+  setPlaytestSearchSlice(on: boolean | null | undefined): boolean {
+    this.playtestSearchSlice = on === true;
+    return this.playtestSearchSlice;
+  }
+  /** The slice (ms) a standing search may use in a frame of `frameMs`: the normal-play share, or the playtest's when it is switched on. */
+  searchSliceMs(frameMs: number): number {
+    const share = this.playtestSearchSlice ? AgentApi.PLAYTEST_SEARCH_FRAME_SHARE : AgentApi.SEARCH_FRAME_SHARE;
+    const max = this.playtestSearchSlice ? AgentApi.PLAYTEST_SEARCH_FRAME_MAX_MS : AgentApi.SEARCH_FRAME_MAX_MS;
+    return Math.min(max, Math.max(AgentApi.SEARCH_FRAME_MIN_MS, frameMs * share));
+  }
   /** How often (ms) the tick looks for a door found locked that stands open now. */
   static readonly LOCKED_DOOR_WATCH_MS = 1000;
   private lockedWatchAt = -Infinity;
@@ -10218,10 +10234,19 @@ export class AgentApi {
   static readonly IDLE_TRACE_EVERY_MS = 3000;
   /**
    * The share of each frame a standing search may use (the body isn't moving, so a slower frame costs nothing),
-   * between 6 and 25 ms. A fixed 6 ms a frame searched only ~55 points a second in a 10 fps headless window,
+   * between SEARCH_FRAME_MIN_MS and SEARCH_FRAME_MAX_MS. A fixed 6 ms a frame searched only ~55 points a second in a 10 fps headless window,
    * and the 15 s cap then cut off searches that found the way (Bulwark in Holtburg's south houses, 2026-10-10).
+   * This is the normal-play slice: 0.4 and 25 ms. A strict playtest raises it to PLAYTEST_SEARCH_FRAME_SHARE and PLAYTEST_SEARCH_FRAME_MAX_MS
+   * (setPlaytestSearchSlice): the same doorway search found its way in 1,967 points and 5.5 s in one strict run and was cut at 1,597 points
+   * (6.1 s) in the next, on a slower page, since a search's points a second go with the slice and TIER_SEARCH_WALL_MS is a time. The bigger slice
+   * is for testing only (owner ruling): `frameMs` feeds back, so on a player's page it would cost frame rate while the body stands searching.
    */
   static readonly SEARCH_FRAME_SHARE = 0.4;
+  static readonly SEARCH_FRAME_MIN_MS = 6;
+  static readonly SEARCH_FRAME_MAX_MS = 25;
+  /** The slice a strict playtest asks for (setPlaytestSearchSlice): about twice the points a second in a 100 ms frame. */
+  static readonly PLAYTEST_SEARCH_FRAME_SHARE = 0.7;
+  static readonly PLAYTEST_SEARCH_FRAME_MAX_MS = 50;
 
   /** One raise toward `upTo`, with what changed: the routine's train action. */
   raiseOnce(stat: string, upTo: number): { ok: true; name: string; from: number; to: number; cost: number } | { ok: false; message: string; reached: boolean } {
@@ -11713,7 +11738,19 @@ export class AgentApi {
     // same spot over the same world finds no way again. The stall replans ran the same box and jump searches from the same
     // spot up to three times (AC1999 tutorial 0x0179, Jump 50 and no key: 2 × 26 s of probing over again, ~50 s more
     // standing for each live, and the test that walks it passed alone at 116 s of its 120 and timed out under load).
-    const searchMemo = new Map<string, { reach: number; r: PlanResult; at: number; capped?: boolean }>();
+    const searchMemo = new Map<string, { reach: number; r: PlanResult; at: number; capped?: boolean; stoodMs?: number }>();
+    // This search's frames while it stood: their count and total time (the trace says the measured frame time and the points a second).
+    let timedFrames = 0;
+    let timedFrameMs = 0;
+    // The last search that found none was cut (a rung's wall or a leg's point cap), not run out: how long it stood and how many points it had.
+    let noWayCut: { s: number; n: number } | null = null;
+    // The last none was cut at a rung's wall (indoors, the ladder's TIER_SEARCH_WALL_MS): the doorway is deferred once, not shut (see rungDeferred).
+    let noWayRungCut = false;
+    // The doorways (aimKey) already deferred once on a rung cut in this walk. The bound on the retry: a doorway deferred is given back at most once, and
+    // its retry (a search of RETRY_RUNG_WALL_MS) that is cut again leaves it out for good, so one walk spends at most one extra search per doorway of its routes.
+    const rungDeferred = new Set<string>();
+    // The searches that are a doorway's retry after its rung cut (see rungDeferred): they stand RETRY_RUNG_WALL_MS and are not handed a cut result from the memo.
+    const retriedSearches = new WeakSet<PathSearch>();
     let timedWorld = '';
     let lastTick = start;
     let best = Infinity;
@@ -12143,10 +12180,16 @@ export class AgentApi {
       const near = (x: number, y: number): number => Math.hypot(x - r0.x, y - r0.y);
       const disks = allDisks().filter((d) => near(d.x, d.y) <= AgentApi.DOORWAY_NEAR_TRACE_M + d.r)
         .map((d) => `${(d as { label?: string }).label ?? 'disk'} at (${d.x.toFixed(1)}, ${d.y.toFixed(1)}) r ${d.r.toFixed(1)} (${near(d.x, d.y).toFixed(1)} m off)`);
-      const doors = this.nearby(AgentApi.DOORWAY_NEAR_TRACE_M + 40, undefined, undefined, undefined, true).filter((o) => o.kind === 'door')
+      // nearby() measures from the body, so the ask reaches the doorway's own neighbourhood only when it is as far as the doorway is: a doorway 57 m off was
+      // looked at with a 44 m radius and reported "no door within 4 m" (strict run 7). Past DOORWAY_NEAR_LOOK_MAX_M the trace says it did not look.
+      const meNow = this.liveMe();
+      const away = meNow ? Math.hypot(meNow.g.x - r0.x, meNow.g.y - r0.y) : 0;
+      const reach = Math.min(AgentApi.DOORWAY_NEAR_LOOK_MAX_M, Math.max(AgentApi.DOORWAY_NEAR_TRACE_M + 40, away + AgentApi.DOORWAY_NEAR_TRACE_M + 2));
+      const beyond = away + AgentApi.DOORWAY_NEAR_TRACE_M > reach;
+      const doors = this.nearby(reach, undefined, undefined, undefined, true).filter((o) => o.kind === 'door')
         .map((o) => ({ o, p: this.objectPoint(o) })).filter((dd): dd is { o: AgentObject; p: { x: number; y: number; z: number } } => !!dd.p && near(dd.p.x, dd.p.y) <= AgentApi.DOORWAY_NEAR_TRACE_M)
         .map((dd) => `${dd.o.name} #${dd.o.guid.toString(16)} ${dd.o.open ? 'open' : 'shut'} at (${dd.p.x.toFixed(1)}, ${dd.p.y.toFixed(1)}) (${near(dd.p.x, dd.p.y).toFixed(1)} m off)`);
-      return `${disks.length ? `disks: ${disks.join('; ')}` : 'no avoid disk'}; ${doors.length ? `doors: ${doors.join('; ')}` : 'no door'} within ${AgentApi.DOORWAY_NEAR_TRACE_M} m`;
+      return `${disks.length ? `disks: ${disks.join('; ')}` : 'no avoid disk'}; ${doors.length ? `doors: ${doors.join('; ')}` : beyond ? `doors: not looked for, the doorway is ${away.toFixed(0)} m from the body, past the ${reach.toFixed(0)} m asked about` : 'no door'} within ${AgentApi.DOORWAY_NEAR_TRACE_M} m`;
     };
     // The doorway of the only doorway route that such a creature was found standing in (the searches found no way into it).
     let standerMet: { o: AgentHostObject; at: { x: number; y: number; z?: number } } | null = null;
@@ -12258,6 +12301,7 @@ export class AgentApi {
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
       ladderSearches.add(search);
       if (legCap) legCappedSearches.add(search);
+      if (t === 0 && !doorDetour && route.length > 0 && aim === route[0] && aim.drop === undefined && rungDeferred.has(aimKey(aim)) && fullLadder.has(aimKey(aim))) retriedSearches.add(search);
     };
     /**
      * Every search toward a door the walk is going to open (close by, wider, wider with jumps, the other floor's way down): a rung
@@ -14032,12 +14076,16 @@ export class AgentApi {
         const sr = search as PathSearch;
         let r: PlanResult | null = null;
         let tierCapped = false;
+        let memoStoodMs: number | null = null;
         // Indoors, each rung of the ladder stands TIER_SEARCH_WALL_MS at most; the far search and the walk's last resort (the wide
         // search straight for the goal, with no route kept to fall back on) keep their own, longer walls.
-        const rungCapped = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
+        const indoorRung = ladderSearches.has(sr) && sr !== farSearch && (me.s.cell & 0xffff) >= 0x100 && !(directWide && !detourKept);
+        // A doorway's retry after its rung was cut stands RETRY_RUNG_WALL_MS, not the rung's TIER_SEARCH_WALL_MS, and is never handed the cut result from the memo.
+        const retried = indoorRung && retriedSearches.has(sr);
+        const rungCapped = indoorRung && !retried;
         const legCapped = legCappedSearches.has(sr);
         if (sr !== timed) {
-          timed = sr; timedAt = now; cutShortUnderAttack = false;
+          timed = sr; timedAt = now; cutShortUnderAttack = false; timedFrames = 0; timedFrameMs = 0;
           timedWorld = searchWorld();
           const seen = searchMemo.get(`${sr.signature}|${timedWorld}`);
           // A result cut at a rung's wall says nothing of what the same search would find standing its full wall: on foot with no jump
@@ -14045,11 +14093,12 @@ export class AgentApi {
           if (seen && seen.reach >= sr.reach && (!seen.capped || rungCapped || legCapped)) {
             r = seen.r;
             tierCapped = !!seen.capped;
+            memoStoodMs = seen.stoodMs ?? null;
             this.trace(`walk: the same search from here found no way ${((now - seen.at) / 1000).toFixed(0)} s ago, and nothing it sees has changed; not standing through it again`);
           }
         }
         let fresh = false;
-        if (!r) { r = sr.step(Math.min(25, Math.max(6, frameMs * AgentApi.SEARCH_FRAME_SHARE))); fresh = !!r; }
+        if (!r) { timedFrames++; timedFrameMs += frameMs; r = sr.step(this.searchSliceMs(frameMs)); fresh = !!r; }
         if (!r && underAttack && now - timedAt > AgentApi.FLEE_SEARCH_MS) {
           // Hit while standing searching: a player under attack doesn't stand still to think. Take what the search
           // has (below) after a moment.
@@ -14057,12 +14106,12 @@ export class AgentApi {
           cutShortUnderAttack = true;
           this.trace(`walk search stopped after ${((now - timedAt) / 1000).toFixed(1)} s: under attack`);
         }
-        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : legCapped ? AgentApi.LEG_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
+        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : retried ? AgentApi.RETRY_RUNG_WALL_MS : legCapped ? AgentApi.LEG_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
           // Cut short, not run out: the next rung (wider) can still find more than this box did.
-          if ((rungCapped || legCapped) && r.status === 'none') { tierCapped = true; r = { ...r, boxed: true }; }
-          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? (legCapped ? ' (the most a leg\'s first search stands)' : ' (the most one rung of the ladder stands)') : ''}`);
+          if ((rungCapped || retried || legCapped) && r.status === 'none') { tierCapped = true; r = { ...r, boxed: true }; }
+          this.trace(`walk search stopped after ${Math.round((now - timedAt) / 1000)} s standing still${tierCapped ? (legCapped ? ' (the most a leg\'s first search stands)' : retried ? ' (the most a retried rung stands)' : ' (the most one rung of the ladder stands)') : ''}`);
         }
         if (!r) return idle('search');
         // A leg search that stopped at its point cap met no edge of its box and is not closed in: it is "boxed" (a wider box can still find more), as the
@@ -14073,12 +14122,15 @@ export class AgentApi {
           const k = `${sr.signature}|${timedWorld}`;
           const had = searchMemo.get(k);
           // A full-wall none replaces a capped one of the same reach.
-          if ((had?.reach ?? -1) < sr.reach || (had?.capped && !tierCapped && had.reach <= sr.reach)) searchMemo.set(k, { reach: sr.reach, r, at: now, ...(tierCapped ? { capped: true } : {}) });
+          if ((had?.reach ?? -1) < sr.reach || (had?.capped && !tierCapped && had.reach <= sr.reach)) searchMemo.set(k, { reach: sr.reach, r, at: now, stoodMs: now - timedAt, ...(tierCapped ? { capped: true } : {}) });
         }
         search = null;
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
         noWayCapped = noWay && legCapped;
+        // A none cut short (a rung's wall or a leg's point cap, not run out): said as that, with how long it stood and how many points it had, where the doorway is left out.
+        noWayCut = noWay && (tierCapped || legCapped) ? { s: (memoStoodMs ?? (now - timedAt)) / 1000, n: r.expanded } : null;
+        noWayRungCut = noWay && rungCapped && tierCapped;
         if (r.status === 'found') leapNone = null;
         // The wide search that went first for a stair: found the way, and the walk goes on by it, the route kept for its failing is not wanted
         // back (a stale one would also lift the last resort's longer wall); found none, the route's own ladder runs, below. The search for
@@ -14102,7 +14154,7 @@ export class AgentApi {
             return null;
           }
         }
-        this.trace(`walk search ${r.status} after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s (${((now - start) / 1000).toFixed(1)} s into the walk)${legs.length ? `: ${legs.map(legText).join(' ')}` : ''}`);
+        this.trace(`walk search ${r.status} after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s (${((now - start) / 1000).toFixed(1)} s into the walk)${timedFrames > 0 && now > timedAt ? `; frames ${(timedFrameMs / timedFrames).toFixed(0)} ms, ${(r.expanded / ((now - timedAt) / 1000)).toFixed(0)} points/s` : ''}${legs.length ? `: ${legs.map(legText).join(' ')}` : ''}`);
         // A take-off search for the route's leap that found none: its grid is laid from where you stand, and a corner leap's
         // take-off is a point or two of it (a 0.6 m grid tries jumps only from its points, in its eight directions). Laid
         // again from a few spots a step aside before the leap is given up. Arcanist's searches from (280.8, 40255.0) found
@@ -14337,9 +14389,15 @@ export class AgentApi {
             }
             const shutR0 = { x: r0.x, y: r0.y, z: r0.z ?? here.z };
             doorsShut.push(shutR0);
-            // A capped search found no way in the points it was given: the doorway is deferred, not shut for good (below).
-            if (noWayCapped) deferredShut.push(shutR0);
-            noWayCapped = false;
+            // A capped search found no way in the points it was given: the doorway is deferred, not shut for good (below). A leg's point cap defers it
+            // as it always did; a rung's wall (indoors) defers it once per doorway in this walk (rungDeferred: the bound), and its retry is cut for good.
+            const r0Key = aimKey(r0);
+            const rungDefers = noWayRungCut && !noWayCapped && !rungDeferred.has(r0Key);
+            const cutSaid = noWayCut;
+            const deferNow = noWayCapped || rungDefers;
+            if (deferNow) deferredShut.push(shutR0);
+            if (rungDefers) rungDeferred.add(r0Key);
+            noWayCapped = false; noWayRungCut = false; noWayCut = null;
             const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst, [], leverNote);
             // A way round many times the way it replaces (a ramp's or ledge's doorway the box search missed, not a
             // doorway blocked by shelves): one wide search straight for the goal, jumps included, first; the long way
@@ -14354,7 +14412,7 @@ export class AgentApi {
               detourKept = null;
             }
             this.trace(`walk: near that doorway: ${standNear(r0)}`);
-            this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (something stands in it); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
+            this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (${cutSaid ? `search cut at ${cutSaid.s.toFixed(1)} s after ${cutSaid.n} points${deferNow ? '; left out for now, searched again if no other route is left' : '; left out'}` : 'something stands in it'}); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
             if (again.length) { route = again; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
             { const i = doorsShut.lastIndexOf(shutR0); if (i >= 0) doorsShut.splice(i, 1); const k = deferredShut.indexOf(shutR0); if (k >= 0) deferredShut.splice(k, 1); }
             // No route round this one, but doorways were left out on a capped search alone: they are given back, and each searches its full box (the points a
@@ -15109,6 +15167,11 @@ export class AgentApi {
    */
   static readonly TIER_SEARCH_WALL_MS = 6000;
   /**
+   * The wall (ms) of a rung's search that is a retry: the first search toward a doorway that was left out on a rung cut at TIER_SEARCH_WALL_MS and
+   * is given back once no other route is left (walkTo's `rungDeferred`). Under the 20 s no-progress window, as LEG_SEARCH_WALL_MS is.
+   */
+  static readonly RETRY_RUNG_WALL_MS = 15_000;
+  /**
    * The first search of a leg along a doorway route, outdoors (the box search toward the next doorway's doorstep), stands at most this many
    * points before the walk tries the route round that doorway. A search that finds its way needs a few hundred points (a building's entrance
    * found in 193-257 live); the doomed ones (a doorstep behind the building's own wall, reachable only through another entrance) ran 3,000-4,600
@@ -15122,6 +15185,8 @@ export class AgentApi {
   static readonly LEG_SEARCH_WALL_MS = 15_000;
   /** The trace of a doorway the searches found no way into names the avoid disks and doors within this of it (m). */
   static readonly DOORWAY_NEAR_TRACE_M = 4;
+  /** The farthest (m, from the body) the doorway trace looks for doors round a doorway: past it the trace says so instead of "no door". */
+  static readonly DOORWAY_NEAR_LOOK_MAX_M = 150;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
   static readonly PRESSING_STALL_MS = 600;
   /** ACE's MoveTo for a Use gives up after 15 s (Player_Move.cs defaultMoveToTimeout). */
@@ -18461,6 +18526,8 @@ export class AgentApi {
       approachState: () => this.approachState(),
       // The strict playtest tells the page which doors its data names an opener for (setDataOpenerDoors): nothing is sent in normal play.
       dataOpenerDoors: (guids: number[] | null) => this.setDataOpenerDoors(guids),
+      // The strict playtest switches the bigger standing-search slice on for its run and off when the attempt ends (setPlaytestSearchSlice): nothing is sent in normal play.
+      playtestSearchSlice: (on: boolean | null) => this.setPlaytestSearchSlice(on),
       where: () => { const me = this.me(); return me ? { x: me.g.x, y: me.g.y, z: me.s.z, cell: me.s.cell >>> 0, heading: me.heading } : null; },
       swearAllegiance: (t: TargetArg) => this.swearAllegiance(t),
       breakAllegiance: (n?: string) => this.breakAllegianceAnswered(n),

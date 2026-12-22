@@ -88,7 +88,7 @@ export function updateTierButtons(group: HTMLElement, host: TierButtonsHost, con
     const cap = group.ownerDocument.createElement('div');
     cap.className = 'dw-gfx-custom-caption';
     cap.textContent = GFX_CUSTOM_LABEL;
-    Object.assign(cap.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px', textAlign: 'right' });
+    Object.assign(cap.style, { fontSize: '11px', paddingTop: '2px', textAlign: 'right', color: '#e5e5e5' });
     group.after(cap);
   } else existing?.remove();
 }
@@ -151,7 +151,7 @@ export function addTierButtons(
     const note = doc.createElement('div');
     note.className = 'dw-gfx-disabled-reason';
     note.textContent = GFX_SOFTWARE_REASON;
-    Object.assign(note.style, { fontSize: '11px', opacity: '0.75', paddingTop: '2px' });
+    Object.assign(note.style, { fontSize: '11px', paddingTop: '2px', color: '#e5e5e5' });
     wrap.appendChild(note);
   }
   container.appendChild(wrap);

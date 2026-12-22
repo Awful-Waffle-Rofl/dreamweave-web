@@ -435,6 +435,42 @@ describe('the page is told which doors the data has an opener for (AgentApi.setD
     }
   });
 
+  /** A rig whose port records every playtestSearchSlice call (the bigger standing-search slice, AgentApi.setPlaytestSearchSlice) with how many walks had happened. */
+  function sliceRig() {
+    const r = rig();
+    const told: Array<{ on: boolean; walksBefore: number }> = [];
+    (r.ports.agent as unknown as Record<string, unknown>).playtestSearchSlice = async (on: boolean) => { told.push({ on, walksBefore: r.world.acts.length }); return on; };
+    return { ...r, told };
+  }
+
+  it('SEARCH SLICE: a strict run switches the page\'s bigger search slice on at the guide start, before any walk, and off when the attempt ends', async () => {
+    const { shard, ports, told } = sliceRig();
+    shard.required = ['s0'];
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('pass');
+    expect(told[0]).toEqual({ on: true, walksBefore: 0 });
+    expect(told.at(-1)!.on).toBe(false);
+    expect(told.filter((t) => t.on).length).toBeGreaterThan(0);
+  });
+
+  it('SEARCH SLICE: the clear (off) also runs when the attempt ends by a throw', async () => {
+    const { shard, ports, agent, told } = sliceRig();
+    shard.required = ['s0'];
+    agent.use = async () => { throw new Error('the daemon went away'); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { strict: true, retries: 0, leverDoors: MAP2 });
+    expect(rec.result).toBe('fail');
+    expect(told.some((t) => t.on)).toBe(true);
+    expect(told.at(-1)!.on).toBe(false);
+  });
+
+  it('SEARCH SLICE: a run that is not strict never switches it on, and clears what an earlier run left', async () => {
+    const { shard, ports, told } = sliceRig();
+    shard.required = ['s0'];
+    await runPlan(planOf([stepOf('s0', [useEdda])]), ports, { retries: 0, strict: false, leverDoors: MAP2 });
+    expect(told.length).toBeGreaterThan(0);
+    expect(told.every((t) => !t.on)).toBe(true);
+  });
+
   it('the run log shows the count the page answered, and a failure of the call is logged, not swallowed', async () => {
     const ok = tellRig((g) => (g === null ? 0 : g.length));
     ok.shard.required = ['s0'];
