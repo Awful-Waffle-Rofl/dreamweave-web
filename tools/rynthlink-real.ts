@@ -121,13 +121,18 @@ const WATCH_SOCKETS = `(() => { const Real = window.WebSocket; window.__rlSocket
       at: Math.round(performance.now()), linesThen: r.target.children.length, inWorld: !!(window.acDebug && window.acDebug.collisionState && window.acDebug.collisionState()?.x > 0) }); } })
     .observe(document, { childList: true, subtree: true }); })()`;
 
+/** The client's own console lines about a Use: what it sent, what it kept back and why, and what the server answered. */
+const useLines: Array<{ at: number; line: string }> = [];
+const USE_LINE = /\[AC\] (Use (refused|suppressed)|UseDone: |ACE: Sent Use |ACE: Sent .*ChangeCombatMode)|\[WeenieError\] /;
+let lastAttackDoneAt = 0;
 function listen(page: Page): void {
   page.on('console', (m) => {
     const text = m.text();
     // ACE ends a swing inside a repeat with a plain AttackDone. It sends ActionCancelled when an attack ends, after a
     // killing swing as after a refusal. `attacks` takes all of them ("nothing happens"), `hits` the plain ones ("it
     // fights"); a kill in one swing shows as a corpse that names the character.
-    if (/\[AttackDone\] /.test(text)) attacks++;
+    if (/\[AttackDone\] /.test(text)) { attacks++; lastAttackDoneAt = Date.now(); }
+    if (USE_LINE.test(text) || /\[(AttackDone|CommenceAttack)\]/.test(text)) useLines.push({ at: Date.now(), line: clean(text).slice(0, 220) });
     if (/\[AttackDone\] errorType=0x0\b/.test(text)) hits++;
     const server = /\[AC\] ServerName .{1,3} world="([^"\\/]+)"/.exec(text);
     if (server && !server[1].includes('..')) worldName = server[1];
@@ -901,25 +906,47 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     let entered = false;
     let uses = 0;
     let swingingAtEntry = false;
+    // What the client shows without logging it: its own refusal of a Use, and the server's "too busy" line.
+    await ev(page, `(() => { const ui = window.__ac.gameUI; window.__rlShown = [];
+      if (!ui.__rlWrapped) { ui.__rlWrapped = true; const was = ui.displayErrorText.bind(ui);
+        ui.displayErrorText = (text, ...rest) => { window.__rlShown.push({ at: Date.now(), text: String(text).slice(0, 80) }); return was(text, ...rest); }; } })()`);
+    /** One use of the gem, and everything about it for `ms`: milliseconds are from the call. */
+    const useGem = async (ms: number): Promise<Record<string, unknown>> => {
+      const sinceAttackDoneMs = lastAttackDoneAt ? Date.now() - lastAttackDoneAt : -1;
+      const from = useLines.length;
+      const shownFrom = await ev<number>(page, 'window.__rlShown.length');
+      const at = Date.now();
+      await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      const inside = await until(page, async () => (await zone(page)) === 'inside', ms);
+      const lines = useLines.slice(from).map((l) => ({ ms: l.at - at, line: l.line }));
+      const shown = (await ev<Array<{ at: number; text: string }>>(page, `window.__rlShown.slice(${shownFrom})`)).map((t) => ({ ms: t.at - at, text: t.text }));
+      const sent = lines.some((l) => l.line.includes(`Sent Use (0x0036) for entity 0x${gem.toString(16)}`));
+      return { use: uses + 1, sinceAttackDoneMs, sent, inside, lines: lines.slice(0, 40), shown };
+    };
+    const tries: Array<Record<string, unknown>> = [];
     while (uses < 10 && !entered) {
       const from = attacks;
       swingingAtEntry = await until(page, () => attacks > from, 6000);
-      await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      const one = await useGem(6000);
+      tries.push(one);
+      log(`use ${JSON.stringify(one)}`);
       uses++;
-      entered = await until(page, async () => (await zone(page)) === 'inside', 6000);
+      entered = !!one.inside;
     }
     const refusedMidSwing = (await refusals()) - refusedFrom;
     if (!entered) {
       // Refused every time: out of the dummies' reach, which stay alive, and the gem once more.
       await goTo(page, AWAY);
       swingingAtEntry = false;
-      await ev(page, `window.__ac.gameUI.dragCallbacks.onUseObject(${gem})`);
+      const last = await useGem(15_000);
+      tries.push(last);
+      log(`use ${JSON.stringify(last)}`);
       uses++;
-      entered = await until(page, async () => (await zone(page)) === 'inside', 15_000);
+      entered = !!last.inside;
     }
     if (!entered) {
       await stopRynthAi();
-      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, uses, refusedMidSwing });
+      record('R11', name, 'FAIL', { reason: 'the gem did not take the character inside', attackingOutside, uses, refusedMidSwing, tries });
       return;
     }
     await sleep(page, 6000);
@@ -942,7 +969,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, orig
     await ensureFoes(page, 2, DUMMY);
     const after = activity(await watch(page, 15_000));
     record('R11', name, threadVerdict({ attackingOutside, entered, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after }), {
-      attackingOutside, entered, uses, refusedMidSwing, swingingAtEntry, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
+      attackingOutside, entered, uses, refusedMidSwing, swingingAtEntry, tries, hostilesInside, threadLines, inside, newEnchantmentsInside, left, after,
     });
     await stopRynthAi();
   });
