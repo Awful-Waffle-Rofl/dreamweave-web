@@ -16,7 +16,7 @@ import { createEngageFilter } from '../packages/renderer/src/dreamweave/autoplay
 import { AutoPlayController, type AutoPlayDeps } from '../packages/renderer/src/dreamweave/autoplay/controller.ts';
 import { agentAutoplayMarker, DEATH_POLL_MS, makeAgentAutoplay, questTargetMatch, ZONE_RESUBSCRIBE_WAIT_MS, ZONE_WAIT_MS, type AgentAutoplayDeps } from '../packages/renderer/src/dreamweave/autoplay/agentAutoplay.ts';
 import { outdoorPatrolPlan } from '../packages/renderer/src/dreamweave/autoplay/patrolRing.ts';
-import { guardAgentAutoplay } from '../packages/renderer/src/dreamweave/automationEntry.ts';
+import { guardAgentAutoplay, guardRynthLink } from '../packages/renderer/src/dreamweave/automationEntry.ts';
 import { agentTestApiAllowed, automationAllowed, autoPlayAllowed, resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.ts';
 import { autoplayOutput, result, TOOL_BY_NAME, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools.ts';
 import { autoplayAnswer, lootAnswer, makeAgentPort } from '../tools/playtest/session.ts';
@@ -519,6 +519,22 @@ describe('the guard: the method exists only in the agent test build', () => {
   it('AgentApi.surface() itself carries no autoplay: only the guarded assignment in main.ts adds it', () => {
     const surface = new AgentApi(new FakeHost()).surface();
     expect('autoplay' in surface).toBe(false);
+  });
+});
+
+describe('guardRynthLink', () => {
+  afterEach(() => resetEdition());
+
+  it('makes the RynthLink part only while the RynthLink switch is on', () => {
+    setEdition({ edition: 'dreamweave', features: { automation: false } });
+    const part = { name: 'link' };
+    const make = vi.fn(() => part);
+    expect(guardRynthLink(make, true)).toBe(part);
+    expect(guardRynthLink(make, false)).toBeNull();
+    expect(guardRynthLink(make)).toBeNull();
+    setEdition({ edition: 'webac', features: { automation: true } });
+    expect(guardRynthLink(make, true)).toBeNull();
+    expect(make).toHaveBeenCalledTimes(1);
   });
 });
 

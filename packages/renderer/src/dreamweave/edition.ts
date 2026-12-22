@@ -109,6 +109,17 @@ export function agentTestApiAllowed(build: boolean = DW_AGENT_BUILD): boolean { 
  */
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
+/** RynthLink has not been released to players: it turns true with the socket, pairing and the Settings row. */
+const RYNTH_LINK_RELEASED: boolean = false;
+
+/**
+ * The RynthLink switch (docs/superpowers/specs/2026-12-21-rynthlink-phase1-design.md): the client copies the server's messages to the
+ * player's own `rynth-host` and carries out what it asks. Its own switch, never `isDreamWeave()` alone and never `automationAllowed()`:
+ * the DreamWeave edition only, and until RYNTH_LINK_RELEASED only in the agent test build. A code constant, never a config value. `build`
+ * is a test seam.
+ */
+export function rynthLinkAllowed(build: boolean = DW_AGENT_BUILD): boolean { return isDreamWeave() && (RYNTH_LINK_RELEASED || build); }
+
 /**
  * The sharp-text switch (owner ruling 2026-12-20): in-game UI text drawn from real fonts at devicePixelRatio
  * (dreamweave/ui/vectorText/) instead of the dat's bitmap fonts, which blur under browser zoom. On exactly in

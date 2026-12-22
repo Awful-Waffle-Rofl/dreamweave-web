@@ -137,7 +137,7 @@ later PRs are built in parallel on top of them.
 `sendMessage` on the connection is the one funnel every sender uses. The tap reports outgoing game actions as
 OWN_ACTION, except movement, ping and login-complete messages, and except Rynth's own (`asRynth`). Double
 reporting matters: Rynth adds to its busy count for each use and cast it hears about, so its own actions coming
-back would stall it. For chat and tells, only the type is sent, not the text.
+back would stall it. Only the type is ever sent, never the contents.
 
 Some operations send later than the call that asked for them: an attack from the wrong stance swings about a second
 after the stance change, and a wield into a full slot waits for the old item to come off. Those late sends are

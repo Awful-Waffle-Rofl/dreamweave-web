@@ -646,6 +646,7 @@ import { createSplitpea } from './ui/splitpea/SplitpeaPlugin.js';
 import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair } from './session/PlayerModuleSave.js';
 import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
 import { createNetConnection } from './network/NetWorkerClient.js';
+import { tapConnection } from './dreamweave/rynthlink/tap.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -9316,6 +9317,7 @@ async function main() {
     eventDiag: diagOn, // DreamWeave fork: off, the worker's diagnostics ride its 250 ms snapshot, not every message
     inThread: (url) => createConnection(url, { loginProfile: loginCase.profile(activeEra.login) }),
   });
+  if (!doorConnection) tapConnection(aceConnection); // RynthLink: first listener; the door's connection is tapped where it is made
   /** BUG.login-credential-case — the connection logs in with the password case loginCase holds now. */
   const syncLoginProfile = (): void => {
     if (aceConnection.loginProfile.passwordCase !== loginCase.current) aceConnection.loginProfile = loginCase.profile(activeEra.login);
