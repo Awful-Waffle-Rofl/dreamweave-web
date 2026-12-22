@@ -15,7 +15,27 @@
       "grass-holtburg-field",
       "grass-holtburg-edge",
       "grass-holtburg-road",
-      "grass-open-flat"
+      "grass-open-flat",
+      "grass-holtburg-rock",
+      "grass-holtburg-portal-net",
+      "grass-holtburg-portal-spire",
+      "grass-eastham-west",
+      "grass-holtburg-saved",
+      "grass-holtburg-owner",
+      "grass-holtburg-owner-n"
+    ],
+    "grass-shadow": [
+      "grass-eastham-shade"
+    ],
+    "shadow-dist": [
+      "shadow-dist-holtburg",
+      "shadow-dist-eastham"
+    ],
+    "mountain": [
+      "mountain-owner",
+      "mountain-owner-adapt",
+      "mountain-owner-night",
+      "mountain-owner-rain"
     ],
     "crowd": [
       "crowd-npcs"
@@ -156,6 +176,17 @@
     "sky-rain": [
       "eastham-square-rain"
     ],
+    "god-rays": [
+      "eastham-square-godrays"
+    ],
+    "forest": [
+      "forest-34da-n",
+      "forest-34da-e",
+      "forest-34da-w"
+    ],
+    "sky-sun": [
+      "eastham-square-sun"
+    ],
     "water": [
       "water-river",
       "water-coast",
@@ -180,7 +211,8 @@
       "a9b4-census-doorsview"
     ],
     "dungeon-east": [
-      "dungeon-1-east"
+      "dungeon-1-east",
+      "dungeon-1-medium"
     ],
     "milestone": [
       "ms-drift-021e",

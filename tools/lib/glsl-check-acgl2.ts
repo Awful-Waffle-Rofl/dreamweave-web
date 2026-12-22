@@ -3,7 +3,9 @@
  * Variants: the full family with the gl_DrawID programs (WEBGL_multi_draw; the page enables the extension before compiling),
  * and a narrow-device build (16 parts per row, 32 surfaces per row) proving the limits-derived constants still compile.
  */
-import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import { GRASS_ALL_PROGRAMS, grassProgramSources, programSources, swayProgramSources, waterLevel2ProgramSources, waterProgramSources, type ShaderParams } from '../../packages/acgl2/src/shaders/index.js';
+import { gradeTwinFragment, gradeTwinVivid, hasGradeTwin } from '../../packages/acgl2/src/shaders/gradeInline.js';
+import { softProgramSources } from '../../packages/acgl2/src/shaders/softDepth.js';
 import type { GlslProgram, GlslProgramProvider } from './glsl-check.ts';
 
 const VARIANTS: ReadonlyArray<{ id: string; params: ShaderParams }> = [
@@ -18,6 +20,18 @@ export function acgl2Programs(): GlslProgram[] {
     // landWater2 (Enhanced water level 2, E12) likewise: its own ProgramSet, so a compile error would only show as the level 1 water.
     // grass (Enhanced passive grass PoC) likewise: its own ProgramSet, so a compile error would only show as no grass (and one console.warn).
     for (const s of [...programSources(v.params), ...waterProgramSources(v.params), ...waterLevel2ProgramSources(v.params), ...grassProgramSources(GRASS_ALL_PROGRAMS)]) out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+    // the grass programs WITH the sun-shadow receiver (GrassInput.receiveShadow): a vertex-stage sampler2DShadow tap; a compile error would only show as no grass on High
+    for (const s of grassProgramSources(GRASS_ALL_PROGRAMS, true)) out.push({ name: `acgl2/${v.id}/${s.name}+receive`, vertex: s.vertex, fragment: s.fragment });
+    // the soft glow variants (softGlow, Medium and High) with their grade twins and their VIVID twins (High: vividGrade + softGlow): each is compiled by the core only while the effect is on, and a link failure
+    // in a vivid twin latches the vivid grade off for the whole context, so a compile error here would only show as a High frame without vivid
+    const soft = softProgramSources([...programSources(v.params), ...swayProgramSources(v.params, { single: true, multi: v.params.multiDraw === true, fadeSingle: false, fadeMulti: false })]);
+    for (const s of soft) {
+      out.push({ name: `acgl2/${v.id}/${s.name}`, vertex: s.vertex, fragment: s.fragment });
+      if (!hasGradeTwin(s.name)) continue;
+      out.push({ name: `acgl2/${v.id}/${s.name}+grade`, vertex: s.vertex, fragment: gradeTwinFragment(s.fragment) });
+      const vivid = gradeTwinVivid(s);
+      out.push({ name: `acgl2/${v.id}/${s.name}+vivid`, vertex: vivid.vertex, fragment: vivid.fragment });
+    }
   }
   return out;
 }

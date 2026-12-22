@@ -1,18 +1,23 @@
 import type { FrameInput, SkyFrameInput } from '@ac/acgl2';
 import type { GrassInput } from '@ac/acgl2/grass/contract.js';
+import { distanceAnchor, type DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
 import type { OptionSources } from './optionSources.js';
 import type { CellCamera } from '@ac/world-geom/records/cellVisibility.js';
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import { foliageRecord as sharedFoliage, type FoliageRecord } from '@ac/world-geom/records/foliage.js';
 import { farShadingRecord as sharedFarShading, type FarShadingRecord } from '@ac/world-geom/records/farShading.js';
+import { softGlowRecord as sharedSoftGlow, type SoftGlowRecord } from '@ac/world-geom/records/softGlow.js';
+import { multiPassAlphaRecord as sharedMultiPassAlpha, type MultiPassAlphaRecord } from '@ac/world-geom/records/multiPassAlpha.js';
 import { glowRecord as sharedGlow, type GlowRecord } from '@ac/world-geom/records/glow.js';
 import { detailFadeRecord as sharedDetailFade, type DetailFadeRecord } from '@ac/world-geom/records/detailFade.js';
+import { fogOriginRecord as sharedFogOrigin, type FogOriginRecord } from '@ac/world-geom/records/fogOrigin.js';
 import { contactShadowRecord as sharedContact, type ContactShadowRecord } from '@ac/world-geom/records/contactShadow.js';
 import { mipChainRecord as sharedMipChain, type MipChainRecord } from '@ac/world-geom/records/mipChain.js';
 import { waterRecord as sharedWater, type WaterRecord } from '@ac/world-geom/records/water.js';
 import { hemiRecord as sharedHemi, type HemiRecord } from '@ac/world-geom/records/hemi.js';
 import { hazeRecord as sharedHaze, type HazeRecord } from '@ac/world-geom/records/haze.js';
 import { gradeRecord as sharedGrade, type GradeRecord } from '@ac/world-geom/records/grade.js';
+import type { GodRaysRecord } from '@ac/world-geom/records/godRays.js';
 import { skyFog as sharedFog, skyLights as sharedLights, type SkyFogRecord, type SkyLightsRecord } from '@ac/world-geom/records/skyLight.js';
 
 /** The wrap period of `FrameInput.timeSec` in seconds: the core's `TEXTURE_SCROLL_PERIOD_S` (a test pins them equal; the renderer imports the core's types only). */
@@ -20,6 +25,8 @@ export const SCROLL_CLOCK_PERIOD_S = 10000;
 
 /** What the frame input reads from the world (the sun, ambient and object ambient scale are the sky lights record's, the fog the sky fog record's). */
 export interface FrameInputSources extends Partial<OptionSources> {
+  /** The distance anchor (`distanceAnchor.ts`, written by the host once per frame from the character). Absent: the shared one. */
+  anchor?: DistanceAnchorView;
   /** The world camera record (`records/camera`, written by SceneManager.publishCameraPose and applyGameFov). */
   camera: CameraRecord;
   /** The sky fog record (`records/skyLight`). Absent: the shared one SkyboxRenderer and SceneManager write. */
@@ -30,6 +37,8 @@ export interface FrameInputSources extends Partial<OptionSources> {
   glow?: GlowRecord;
   /** The detail-fade record (`records/detailFade`): whether this frame cross-fades degrade-level switches (detailFadeHost.ts writes it). Absent: the shared one. */
   detailFade?: DetailFadeRecord;
+  /** The fog origin record (`records/fogOrigin`): whether this frame fogs per pixel from the character (fogOriginHost.ts writes it). Absent: the shared one. */
+  fogOrigin?: FogOriginRecord;
   /** The foliage record (`records/foliage`): whether the `foliage` effect is on this frame (foliageHost.ts writes it). Absent: the shared one. */
   foliage?: FoliageRecord;
   /** The contact shadow record (`records/contactShadow`): this frame's blob shadow list (contactShadowHost.ts writes it). Absent: the shared one. */
@@ -40,12 +49,18 @@ export interface FrameInputSources extends Partial<OptionSources> {
   water?: WaterRecord;
   /** The far-shading record (`records/farShading`): whether reduced terrain blocks take the full-resolution normals (farShadingHost.ts writes it). Absent: the shared one. */
   farShading?: FarShadingRecord;
+  /** The soft glow record (`records/softGlow`): the fade distance of the glow edges this frame, 0 = off (softGlowHost.ts writes it). Absent: the shared one. */
+  softGlow?: SoftGlowRecord;
+  /** The multi-pass alpha record (`records/multiPassAlpha`): whether the `multiPassAlpha` effect is on this frame (multiPassAlphaHost.ts writes it); joined with the retail Options row. Absent: the shared one. */
+  multiPassAlphaEffect?: MultiPassAlphaRecord;
   /** The hemisphere record (`records/hemi`): whether the ambient tint is on this frame (hemiHost.ts writes it). Absent: the shared one. */
   hemi?: HemiRecord;
   /** The haze record (`records/haze`): whether the haze colour tint is wanted this frame and how much of it applies (hazeColourHost.ts writes it). Absent: the shared one. */
   haze?: HazeRecord;
   /** The grade record (`records/grade`): the HDR light ceiling this frame (gradeHost.ts writes it). Absent: the shared one. */
   grade?: GradeRecord;
+  /** The god rays record (`records/godRays`): where the sun is on the screen and the rays' strength (godRaysHost.ts writes it; the acgl2 install hands it to the post chain, not to the frame input). Absent: the shared one. */
+  godRays?: GodRaysRecord;
   /** The degrade controller's degMul in [-1, 1] (0 when there is none). */
   degMul(): number;
   /** Render::object_distance_2dsq as the degrade controller holds it (A5.4; `FrameInput.objectDistance2dSq`). Absent: acgl2 derives it from `degMul`. */
@@ -112,6 +127,7 @@ export class FrameInputBuilder {
   private readonly lightsRec: SkyLightsRecord;
   private readonly glowRec: GlowRecord;
   private readonly detailFadeRec: DetailFadeRecord;
+  private readonly fogOriginRec: FogOriginRecord;
   private readonly foliageRec: FoliageRecord;
   private readonly contactRec: ContactShadowRecord;
   private readonly mipChainRec: MipChainRecord;
@@ -119,13 +135,19 @@ export class FrameInputBuilder {
   /** The `FrameInput.water` object, reused each frame (the input carries it only while the level is above 0). */
   private readonly waterIn = {
     level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false,
-    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0,
+    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0, foamStrength: -1,
   };
   private readonly farShadingRec: FarShadingRecord;
+  private readonly softGlowRec: SoftGlowRecord;
+  private readonly multiPassAlphaRec: MultiPassAlphaRecord;
   private readonly hemiRec: HemiRecord;
   private readonly hazeRec: HazeRecord;
   private readonly gradeRec: GradeRecord;
   private readonly cam: CellCamera;
+  private readonly anchorSrc: DistanceAnchorView;
+  private readonly anchorPos = new Float64Array(3);
+  private readonly anchorBlock = new Int32Array(2);
+  private readonly anchorChar = new Float64Array(3);
   private readonly out: FrameInput;
   private frameNo = 0;
 
@@ -136,14 +158,18 @@ export class FrameInputBuilder {
     this.lightsRec = src.lights ?? sharedLights;
     this.glowRec = src.glow ?? sharedGlow;
     this.detailFadeRec = src.detailFade ?? sharedDetailFade;
+    this.fogOriginRec = src.fogOrigin ?? sharedFogOrigin;
     this.foliageRec = src.foliage ?? sharedFoliage;
     this.contactRec = src.contactShadows ?? sharedContact;
     this.mipChainRec = src.mipChain ?? sharedMipChain;
     this.waterRec = src.water ?? sharedWater;
     this.farShadingRec = src.farShading ?? sharedFarShading;
+    this.softGlowRec = src.softGlow ?? sharedSoftGlow;
+    this.multiPassAlphaRec = src.multiPassAlphaEffect ?? sharedMultiPassAlpha;
     this.hemiRec = src.hemi ?? sharedHemi;
     this.hazeRec = src.haze ?? sharedHaze;
     this.gradeRec = src.grade ?? sharedGrade;
+    this.anchorSrc = src.anchor ?? distanceAnchor;
     this.out = {
       view: this.view, proj: this.proj, cameraPos: this.cameraPos,
       env: {
@@ -177,6 +203,13 @@ export class FrameInputBuilder {
       env.fog = { color: this.fogColor, near: fog.near, far: fog.far };
     } else env.fog = null;
 
+    const an = this.anchorSrc;
+    if (an.placed && !an.suspended) {
+      this.anchorPos[0] = an.pos[0]; this.anchorPos[1] = an.pos[1]; this.anchorPos[2] = an.pos[2];
+      this.anchorBlock[0] = an.block[0]; this.anchorBlock[1] = an.block[1];
+      this.anchorChar[0] = an.char[0]; this.anchorChar[1] = an.char[1]; this.anchorChar[2] = an.char[2];
+      this.out.anchorPos = this.anchorPos; this.out.anchorBlock = this.anchorBlock; this.out.anchorChar = this.anchorChar;
+    } else { this.out.anchorPos = undefined; this.out.anchorBlock = undefined; this.out.anchorChar = undefined; }
     this.out.degMul = this.src.degMul();
     this.out.degradeDistance = this.src.degradeDistance();
     this.out.objectDistance2dSq = this.src.objectDistance2dSq ? this.src.objectDistance2dSq() : undefined;
@@ -186,6 +219,7 @@ export class FrameInputBuilder {
     this.out.landscapeTexScale = this.src.landscapeTexScale();
     this.out.glowGain = this.glowRec.gain;
     this.out.detailFade = this.detailFadeRec.on;
+    this.out.fogFromCharacter = this.fogOriginRec.on; // distance rule: Enhanced presets fog per pixel from the character (the core also needs an anchor); Classic leaves it off
     this.out.foliageA2c = this.foliageRec.on;
     this.out.contactShadows = this.contactRec.active ? this.contactRec : null; // Enhanced V3: the host wrote a list this frame (Low / Medium), else the frame carries none
     const wr = this.waterRec;
@@ -195,7 +229,7 @@ export class FrameInputBuilder {
       for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
       if (wr.level >= 2) { // the level 2 inputs (E12)
         for (let i = 0; i < 3; i++) { w.sunDir[i] = wr.sunDir[i]; w.sunGlint[i] = wr.sunGlint[i]; w.moonDir0[i] = wr.moonDir0[i]; w.moonDir1[i] = wr.moonDir1[i]; }
-        w.night = wr.night; w.moon0 = wr.moon0; w.moon1 = wr.moon1; w.rawTime = wr.rawTime;
+        w.night = wr.night; w.moon0 = wr.moon0; w.moon1 = wr.moon1; w.rawTime = wr.rawTime; w.foamStrength = wr.foamStrength;
       }
       this.out.water = w;
     } else this.out.water = undefined;
@@ -205,6 +239,7 @@ export class FrameInputBuilder {
     this.out.hazeFade = this.hazeRec.fade;
     this.out.weaponGlowGain = this.glowRec.weaponGain;
     this.out.hdrCeiling = this.gradeRec.hdrCeiling;
+    this.out.gradeParams = this.gradeRec.vivid ? this.gradeRec.params : null; // W1 vividGrade: the inline grade's parameters (the frame drops them with the inline grade)
     this.out.anisotropy = this.src.anisotropy();
     this.out.fullMipChain = this.mipChainRec.full;
     // The retail graphics option rows beyond the four above (optionSources.ts owns what each means); a source the host did not give is the field's default.
@@ -215,9 +250,13 @@ export class FrameInputBuilder {
     this.out.environmentHighRes = src.environmentHighRes ? src.environmentHighRes() : null;
     this.out.farLodScheme = src.farLodScheme ? src.farLodScheme() : 'retail';
     this.out.farShading = this.farShadingRec.on;
+    this.out.softGlow = this.softGlowRec.fadeM;
     this.out.detailTexturing = src.detailTexturing ? src.detailTexturing() : false;
     this.out.landscapeDetailTextures = src.landscapeDetailTextures ? src.landscapeDetailTextures() : true;
-    this.out.multiPassAlpha = src.multiPassAlpha ? src.multiPassAlpha() : false;
+    // The retail Options row (Render.MultiPassAlpha) OR the `multiPassAlpha` effect: either draws the clip list blended (acgl2 draw/Pipelines.ts makeMultiPassAlphaPipelines). `||` short-circuits: no call when the effect is on.
+    this.out.multiPassAlpha = this.multiPassAlphaRec.on || (src.multiPassAlpha ? src.multiPassAlpha() : false);
+    this.out.multiPassAlphaDepthFirst = this.multiPassAlphaRec.depthFirst; // the `mpaDepthFirst` debug switch (default true); acgl2 only reads it while Multiple Pass Alpha is on
+    this.out.multiPassAlphaDepthCut = this.multiPassAlphaRec.depthCut; // the `mpaDepthCut` debug value (default 0)
     if (src.timeSec) this.out.timeSec = src.timeSec();
     this.out.grass = src.grass ? src.grass(this.out.timeSec ?? 0) : null;
     this.out.sky = sky && src.sky ? src.sky() : undefined;

@@ -13,7 +13,7 @@
  * Lighting is the object kind of `mesh`: sun + ambient * the object ambient scale per vertex, the surface luminosity added per fragment. An env cell's
  * light set (retail lights a particle in a cell with the cell's pool) is not fed yet: README "Particles" lists it.
  */
-import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_PLAIN, GLSL_PRECISION, GLSL_VERSION, GLSL_VERTEX_FOG, encodeFunc, reencode, surfaceFetch, vertexLight, type ShaderParams } from './common.js';
+import { GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_FOG_COLOR_PLAIN, GLSL_PRECISION, GLSL_VERSION, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, encodeFunc, reencode, surfaceFetch, vertexLight, type ShaderParams } from './common.js';
 
 export function particleVertex(p: ShaderParams): string {
   return `${GLSL_VERSION}${GLSL_PRECISION}invariant gl_Position;
@@ -40,9 +40,9 @@ void main() {
   vec3 rel = qrot(i_quat, a_pos * i_posScale.w) + i_posScale.xyz;
   vec3 n = normalize(qrot(i_quat, a_normal));
   gl_Position = u_viewProj * vec4(rel, 1.0);
-  if (u_partFog.x < 0.5) v_fog = vertexFog(length(rel), gl_Position.w);
-  else if (u_partFog.x < 1.5) v_fog = vec2(0.0, gl_Position.w);
-  else v_fog = vertexFog(length(rel) * 4.0, gl_Position.w);
+  if (u_partFog.x < 0.5) { v_fog = vertexFog(length(rel), gl_Position.w); v_fogRel = vec4(rel, 1.0); }
+  else if (u_partFog.x < 1.5) { v_fog = vec2(0.0, gl_Position.w); v_fogRel = vec4(rel, 0.0); } // no fog: scale 0 keeps the per-pixel factor 0
+  else { v_fog = vertexFog(length(rel) * 4.0, gl_Position.w); v_fogRel = vec4(rel, 4.0); }
   v_light = vertexLight(n);
   vec4 s1 = texelFetch(u_surfaces, surfaceTexel(u_draw.y) + ivec2(1, 0), 0);
   v_uv = a_uv + s1.yz * u_fogParams.w;
@@ -59,7 +59,7 @@ uniform int u_pass;
 in vec2 v_uv;
 in vec3 v_light;
 in vec2 v_fog;
-in float v_alpha;
+${GLSL_FRAGMENT_FOG}in float v_alpha;
 flat in int v_slot;
 out vec4 o_color;
 ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_PLAIN}${GLSL_COLOR_PATH}void main() {
@@ -72,7 +72,7 @@ ${GLSL_COLOR_FUNCS}${encodeFunc(p)}${GLSL_FOG_COLOR_PLAIN}${GLSL_COLOR_PATH}void
 ${reencode(p, 'texel')}  float alpha = u_pass == 0 ? 1.0 : texel.a * (1.0 - s1.x) * v_alpha;
   if (u_pass == 1 && texel.a < s0.z) discard;
   bool additive = mod(s1.w, 2.0) >= 1.0;
-  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, v_fog, additive), alpha);
+  o_color = vec4(retailColor(texel.rgb, v_light, s0.w, fragFog(v_fog, v_fogRel), additive), alpha);
 }
 `;
 }

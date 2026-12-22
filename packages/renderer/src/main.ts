@@ -57,8 +57,11 @@ import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
+import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
+import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
+import { attachAdaptiveGates, feedAdaptiveGates } from './scene/adaptiveGateFeed.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
-import { cameraGateView } from './scene/cameraGateView.js';
+import { cameraGateView, gateDistanceOrigin } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
 import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
@@ -212,6 +215,9 @@ import { WorldParticleAdopter } from './dreamweave/acgl2/worldParticles.js';
 import { HorizonAdopter } from './dreamweave/acgl2/horizonAdopter.js';
 import { MarkerAdopter } from './dreamweave/acgl2/markerAdopter.js';
 import { NO_MISSILES, OwnEquipmentEffects, WeaponGlowAdopter } from './dreamweave/acgl2/weaponGlow.js';
+import { HoverHighlightAdopter } from './dreamweave/acgl2/hoverHighlightAdopter.js';
+import { hoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
+import { hoverGuidFor } from './dreamweave/hover/hoverTarget.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
@@ -2944,9 +2950,19 @@ async function main() {
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);
+  // Owner distance rule (P2): the terrain grid is decided by the CHARACTER's distance anchor (a coarse block with hysteresis), never the camera; Map View streams
+  // around the raw player position as before. The object ring stays on the character's own block (loading is never later than before); only its hiding has hysteresis.
+  const streamingStep = new StreamingStep({
+    terrain: (x, z) => { terrainStreamer.update(x, z); },
+  });
+  // An arrival (world entry, teleport, blip) places the anchor at the destination first (a jump of more than 2 blocks resets it), then streams that centre.
+  const arrivalCentre = (worldX: number, worldZ: number, feetY: number) => {
+    distanceAnchor.update(worldX, worldZ, feetY);
+    return streamingStep.centreNow(distanceAnchor, worldX, worldZ);
+  };
   // The held-arrival sites' terrain update: the streamer loads the data and logs the landblocks (the hub follows the log once per frame).
-  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainStreamer.update(worldX, worldZ);
-  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
+  const arrivalTerrainUpdate = (worldX: number, worldZ: number, feetY: number) => { const c = arrivalCentre(worldX, worldZ, feetY); terrainStreamer.update(c.x, c.z); };
+  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => { landblockObjects.forgetViewer(); arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed); };
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // Skybox
@@ -3114,6 +3130,8 @@ async function main() {
   // degrade level has doorway polygons. `?farinterior=` (on by default in DreamWeave) or acDebug.setFarInterior; the level pick is every part's.
   let farInteriorDebug: boolean | null = null;
   const farInteriorLevel: NonNullable<SurfaceView['interiorLevel']> = (chain, distance) => degradeLod.levelFor(chain, distance);
+  const farInteriorLevelBanded: NonNullable<SurfaceView['interiorLevelBanded']> = (chain, distance, invScale, prevLevel) => degradeLod.levelForBanded(chain, distance, invScale, prevLevel);
+  const farInteriorShellLevel: NonNullable<SurfaceView['shellLevel']> = (base) => acgl2Handle?.doorwayQuery?.shellLevel(base) ?? 255;
   // DreamWeave perf (W3, dreamweave/world/closedDoorGate.ts): a doorway whose doors are all closed and opaque opens only its entry cells. `?doorclose=0` turns it off (on by default in
   // DreamWeave) or acDebug.setClosedDoorGate; it reads the doors from the server objects and acts at the gate, whatever `?doorwaycull=` says.
   let closedDoorDebug: boolean | null = null;
@@ -3197,7 +3215,11 @@ async function main() {
     // and a viewpoint is on its enterable side. Gate data is in AC world
     // coords; three world (X,Y,Z) = AC (x,z,y), so swap y/z on conversion.
     cameraGateView(sceneManager.cameraRecord, surfaceView);
-    surfaceView.interiorLevel = (farInteriorDebug ?? farInteriorOn()) ? farInteriorLevel : undefined;
+    gateDistanceOrigin(distanceAnchor, surfaceView); // the far-interior distance is the character's (the doorway side and the frustum stay the camera's)
+    const farInteriorWanted = farInteriorDebug ?? farInteriorOn();
+    surfaceView.interiorLevel = farInteriorWanted ? farInteriorLevel : undefined;
+    surfaceView.interiorLevelBanded = farInteriorWanted ? farInteriorLevelBanded : undefined;
+    surfaceView.shellLevel = farInteriorWanted ? farInteriorShellLevel : undefined;
     if (closedDoorDebug ?? closedDoorOn()) surfaceView.closedDoorGates = closedDoorGates.update(surfaceCellRecord.blocks, landblockObjects.surfaceCellGeneration);
     else if (surfaceView.closedDoorGates) { surfaceView.closedDoorGates = undefined; closedDoorGates.clear(); }
     const cr = sceneManager.cameraRecord, q = cr.quat, p = doorwayQueryPose;
@@ -3450,7 +3472,8 @@ async function main() {
     console.log(`[AC] Landscape draw distance → ${r} landblocks (${r * 2 + 1}×${r * 2 + 1} grid)`);
     // Nothing streamed yet (pre-world) — startGame() loads with the new radii.
     if (terrainStreamer.loadedBlockCount === 0) return true;
-    terrainStreamer.update(playerWorldX, playerWorldZ);
+    const sc = streamingStep.centreNow(distanceAnchor, playerWorldX, playerWorldZ);
+    terrainStreamer.update(sc.x, sc.z);
     feedTerrainCollision(playerWorldX, playerWorldZ);
     const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
     // REND.landblock-streaming-one-frame — a wider window (up to 51×51 at
@@ -3952,6 +3975,9 @@ async function main() {
   // CORE.18.b — the character's feet height as of the last frame (the
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
+  const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
+  /** Distance rule P10: Adaptive Degrade's deg_mul steps and dynamic resolution's draw-distance steps go through adaptive gates (world-geom/adaptiveGate.ts); fed once per frame below. */
+  const adaptiveGates = attachAdaptiveGates(degradeLod.controller, sceneManager.distanceStepGate);
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -5311,10 +5337,13 @@ async function main() {
   /** The per-frame sr_MouseOver find (called from animate). */
   function runHoverFind(): void {
     const req = hoverFind.frame(gameUI.hudDragInProgress());
-    if (req) hoverWorldAt(req.x, req.y, req.dragging);
+    const found = req ? hoverWorldAt(req.x, req.y, req.dragging) : null;
+    // Rewritten every frame from this frame's find, so a pointer that left, a find that did not run (no game, no renderer, no object manager) or a stale guid marks nothing.
+    hoverHighlightRecord.guid = hoverGuidFor(req !== null, found, { mouseLooking: cameraController.isMouseLookActive, hasPointer: hoverFind.hasPointer });
   }
-  function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
-    if (!gameStarted || !sceneManager.renderer) return;
+  /** The find this frame (the one hoverWorldAt ran), or null when it did not run. */
+  function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): ReturnType<typeof findUnderRay> {
+    if (!gameStarted || !sceneManager.renderer) return null;
 
     const rect = canvasViewport;
     aimPickCaster(pickCaster, sceneManager.cameraRecord, clientX, clientY, rect);
@@ -5364,7 +5393,9 @@ async function main() {
       // bitmaps (retail ClientUISystem::UpdateCursorState); cursor updates
       // regardless of the tooltip setting since it isn't a "tooltip".
       updateWorldCursor(!!hit);
+      return found;
     }
+    return null;
   }
 
   // ── Toolbar / key Use + Examine on a selected object ─────────────────
@@ -6460,7 +6491,7 @@ async function main() {
     return groundY;
   }
 
-  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null) {
+  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null, startFeetY = 0) {
     // Show portal space transition while world loads
     showArrivalTunnel();
     acgl2WorldReady.arm(performance.now()); // the tunnel holds until acgl2 reports the arrival's world ready
@@ -6468,7 +6499,7 @@ async function main() {
     // Always load outdoor terrain and objects — even when starting inside a surface building
     // (like Holtburg starter). The terrain is visible through doors/windows and needed when
     // the player walks outside. Real underground dungeons won't show terrain due to fog/depth.
-    arrivalTerrainUpdate(startX, startZ);
+    arrivalTerrainUpdate(startX, startZ, startFeetY);
     feedTerrainCollision(startX, startZ);
 
     // Load static objects (buildings, scenery from LandblockInfo)
@@ -6728,7 +6759,7 @@ async function main() {
     // interior mode when no surface collision holds that cell.
     let surfaceArrivalGroundY: number | null = null;
     if (surfaceArrivalCell !== 0) {
-      arrivalTerrainUpdate(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ, z);
       feedTerrainCollision(worldX, worldZ);
       const { blockX: sbx, blockY: sby } = TerrainManager.worldToBlock(worldX, worldZ);
       arrivalLoad(sbx, sby, worldX, worldZ);
@@ -6775,7 +6806,7 @@ async function main() {
       cameraController.serverTurnedBody(teleportYaw);
 
       // Load terrain around new position (needed for surface buildings)
-      terrainStreamer.update(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ, z);
       feedTerrainCollision(worldX, worldZ);
 
       // DreamWeave perf (arrival ring) - a sealed arrival's ring loads budgeted, no hold; off: nothing, as before.
@@ -6813,7 +6844,7 @@ async function main() {
 
       if (surfaceArrivalGroundY === null) {
         // Load terrain around new position
-        arrivalTerrainUpdate(worldX, worldZ);
+        arrivalTerrainUpdate(worldX, worldZ, z);
         feedTerrainCollision(worldX, worldZ);
 
         // Load landscape objects
@@ -6959,7 +6990,7 @@ async function main() {
           dungeonRenderer.updateStream(localX, localY, dungeonLandblockId);
           cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
         } else {
-          terrainStreamer.update(decision.worldX, decision.worldZ);
+          arrivalTerrainUpdate(decision.worldX, decision.worldZ, z);
           feedTerrainCollision(decision.worldX, decision.worldZ);
           // BUG.stale-surface-cell-sent — the blip puts the body where the server says without a swept
           // transition (SmartBox::BlipPlayer → SetPosition at the server's cell): the surface cell
@@ -7165,6 +7196,7 @@ async function main() {
     // hide the canvas again so render() stops drawing the world behind it.
     sceneManager.setWorldShown(false);
     gameStarted = false;
+    distanceAnchor.reset(); // readers fall back to the camera; a relogin is a new epoch
     gameplayUi.reset();
     preGameTeleportPos = null; // BUG.6 — don't let a stale stash leak into the next login
     console.log('[AC] World state torn down');
@@ -21139,7 +21171,7 @@ async function main() {
               console.log(`[AC] ACE: start position ${worldX.toFixed(0)}, ${worldZ.toFixed(0)} (landblock 0x${pos.landblock.toString(16)})`);
               frontDoorHandoff.progress(); // DreamWeave front door: the landblock load starts (handoff.ts no-progress timeout)
               startGame(worldX, worldZ, mode.kind === 'outdoor' && mode.surfaceCellId !== 0
-                ? { cellId: mode.surfaceCellId, z: pos.z } : null);
+                ? { cellId: mode.surfaceCellId, z: pos.z } : null, pos.z);
             }
 
             // Make the player's object from the exact server appearance data (C1b-3e-3: nothing is built - acgl2 draws the player from the CreateObject's own look
@@ -23465,6 +23497,9 @@ async function main() {
       // meshes laid out against Render::viewer_pos (the camera) and the
       // degrade preferences (billboards, the particle LOD cut).
       { const cp = sceneManager.cameraRecord.pos, vv = particleView.viewer; vv.x = cp[0]; vv.y = cp[1]; vv.z = cp[2]; }
+      anchorStep.gameStarted = gameStarted; anchorStep.mapView = sceneManager.isFogSystemDisabled; anchorStep.x = playerWorldX; anchorStep.feetY = playerFeetY; anchorStep.z = playerWorldZ;
+      stepDistanceAnchor(distanceAnchor, anchorStep); // the shared distance anchor (world-geom/distanceAnchor.ts), once per frame, before the particles update and the terrain streams (moved up for P7: the particle freeze and the frame input read the same frame's character)
+      particleView.anchor = distanceAnchor.placed && !distanceAnchor.suspended ? distanceAnchor.char : undefined; // distance rule P7: the degrade-distance freeze measures from the character (banded), not the camera; Map View and the pre-login frames keep the camera
       particleView.degradeDistance = degradeLod.effectiveDegradeDistance;
       particleView.bias = degradeLod.bias;
       particleView.particleDistance2dSq = degradeLod.controller.particleDistance2dSq;
@@ -23543,33 +23578,36 @@ async function main() {
       checkPlayerDeath();
 
       framePhases.mark(PHASE.fx);
-      // Terrain streaming (based on player position, not camera) — always stream terrain
-      // even when in surface buildings so outdoor terrain is visible through doors/windows
+      // Terrain streaming (based on the character, not the camera): always stream terrain
+      // even when in surface buildings so outdoor terrain is visible through doors/windows.
+      // Owner distance rule (P2): the terrain grid is centred on the distance anchor's block,
+      // which follows the character only once it is 48 m inside the next landblock, so a walk
+      // back and forth over a block line streams nothing. Map View (anchor suspended) streams
+      // around the raw player position every 96 m or block crossing, as before.
+      // `streamingStep` owns the decision and the grid's centre.
+      const streamed = streamingStep.frame(distanceAnchor, playerWorldX, playerWorldZ);
       const tdx = playerWorldX - lastTerrainX;
       const tdz = playerWorldZ - lastTerrainZ;
-      // DECOMP.terrain-lod — also on every landblock crossing: retail's
-      // LScape::update_block re-generates each block's LOD
-      // (get_block_orient) as soon as the viewer changes block.
+      // The terrain COLLISION follows the character itself (its own block and neighbours): it is fed on the old
+      // cadence (every 96 m, and DECOMP.terrain-lod's every landblock crossing, since retail's
+      // LScape::update_block re-generates each block's LOD as soon as the viewer changes block)
+      // and whenever the grid was re-streamed (new meshes to feed).
       const blockCrossed = Math.floor(playerWorldX / 192) !== Math.floor(lastTerrainX / 192)
         || Math.floor(playerWorldZ / 192) !== Math.floor(lastTerrainZ / 192);
-      if (tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
-        terrainStreamer.update(playerWorldX, playerWorldZ);
+      if (streamed || tdx * tdx + tdz * tdz > 96 * 96 || blockCrossed) {
         feedTerrainCollision(playerWorldX, playerWorldZ);
         lastTerrainX = playerWorldX;
         lastTerrainZ = playerWorldZ;
-
-        // REND.landblock-streaming-one-frame — the new row's objects queue
-        // for the budgeted loader (pumped below) instead of all building in
-        // this frame; blocks the player walked away from leave the queue.
-        const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
-        // Unload distant objects for memory/performance
-        landblockObjects.streamAround(bx, by);
       }
       {
+        // The object ring stays on the CHARACTER's block (retail LScape::update_loadpoint), so objects load no later
+        // than before and the sync ring is the character's block +/-1; only HIDING a block has hysteresis (the streamer's
+        // `viewer`-keyed band: hidden once the character is 48 m past the ring's edge).
         const { blockX: pbx, blockY: pby } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
+        landblockObjects.setHideBand(distanceAnchor.placed && !distanceAnchor.suspended); // Map View (anchor suspended) keeps the plain ring
         arrivalRing.tick(performance.now());
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
       }
@@ -23788,6 +23826,8 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
+    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final (scene/adaptiveGateFeed.ts).
+    feedAdaptiveGates(adaptiveGates, now, sceneManager.cameraRecord.quat, distanceAnchor);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
@@ -24137,6 +24177,7 @@ async function main() {
       groundHeight: (x, z, fromY, indoor) => (indoor
         ? (playerInDungeon && dungeonCollision ? dungeonCollision.getFloorHeight(x, z, fromY, 4) : null)
         : terrainCollision.getHeightAt(x, z)),
+      markerRecord: () => markerRecord,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
@@ -24210,6 +24251,8 @@ async function main() {
           liveProjectiles: () => (serverObjectManager === null || serverObjectManager === undefined ? NO_MISSILES : serverObjectManager.liveProjectileObjects()),
         });
       })(),
+      // The hover highlight: the object under the pointer (the hover find writes the record's guid), marked in acgl2.
+      hoverHighlight: new HoverHighlightAdopter(),
       // M6: acgl2 draws the sky gradient sphere under the retail sky objects while it draws those. Since C4-gd three builds no sphere: the adopter copies the skyGradient record SkyboxRenderer writes (`?acgl2sky=0` only hands the sky back).
       skyGradient: new SkyGradientAdopter(),
       skyClouds: new SkyCloudAdopter(),

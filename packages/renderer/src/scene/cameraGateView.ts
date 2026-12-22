@@ -4,6 +4,7 @@
  */
 import type { CameraRecord } from '@ac/world-geom/records/camera.js';
 import type { SurfaceView } from '../world/buildingCells.js';
+import type { DistanceAnchorView } from '@ac/world-geom/distanceAnchor.js';
 
 /**
  * The building-portal gates' view for this frame (applySurfaceCellVisibility):
@@ -33,5 +34,21 @@ export function cameraGateView(camera: CameraRecord, out: SurfaceView): SurfaceV
     const fp = out.frustum[i] ?? (out.frustum[i] = { nx: 0, ny: 0, nz: 0, d: 0 });
     fp.nx = f[i * 4]; fp.ny = f[i * 4 + 2]; fp.nz = f[i * 4 + 1]; fp.d = f[i * 4 + 3];
   }
+  return out;
+}
+
+/** The one reused point `gateDistanceOrigin` hands out (a per-frame call allocates nothing). */
+const gateOrigin = { x: 0, y: 0, z: 0 };
+
+/**
+ * The far-interior rule's distance origin for this frame: the character (the distance anchor's exact position, three [x, feet y, z] -> AC [x, z, y]) while the anchor is placed and Map View is not
+ * suspending it, else none (the rule measures from the camera, as before). Only the distance moves: `cameraGateView`'s viewpoint stays the camera, so which side of a doorway the viewer
+ * is on, and the frustum, do not change.
+ */
+export function gateDistanceOrigin(anchor: DistanceAnchorView, out: SurfaceView): SurfaceView {
+  if (anchor.placed && !anchor.suspended) {
+    gateOrigin.x = anchor.char[0]; gateOrigin.y = anchor.char[2]; gateOrigin.z = anchor.char[1];
+    out.distanceOrigin = gateOrigin;
+  } else out.distanceOrigin = undefined;
   return out;
 }

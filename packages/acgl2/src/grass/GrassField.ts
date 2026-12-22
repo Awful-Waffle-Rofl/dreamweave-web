@@ -1,6 +1,6 @@
 /**
- * Passive grass window (PoC): pure data, no GL, no three. Packs the `Grass` uniform block (contract.ts) from the terrain the World already holds: an 9 x 9 vertex / 8 x 8 cell window whose
- * south-west cell is the camera's cell minus GRASS_WIN_BACK on each axis. Rewritten only when the camera's cell, the source or the source's generation changes; update() allocates nothing.
+ * Passive grass window (PoC): pure data, no GL, no three. Packs the `Grass` uniform block (contract.ts) from the terrain the World already holds: a 10 x 10 vertex / 9 x 9 cell window whose
+ * south-west cell is the window centre cell minus GRASS_WIN_BACK on each axis (GrassPass picks the centre cell: the character's, with a cell of hysteresis). Rewritten only when the centre cell, the source or the source's generation changes; update() allocates nothing.
  *
  * World vertex (vx, vz) is (blockX * 8 + col, blockY * 8 + row) in 24 m units (the mapping WaterField.addBlock uses), the terrain byte is type in bits 2-6 and road in bits 0-1, and a
  * block's vertex (col, row) is at `col * 9 + row`. A vertex on a block edge exists in both neighbours (col/row 8 of one is 0 of the next): it is read from whichever is loaded.
@@ -19,25 +19,39 @@ export class GrassField implements GrassFieldApi {
   originVx = 0;
   originVz = 0;
   rebuilds = 0;
+  /** Window cells packed with the land's block slot in the last repack. */
+  groundCells = 0;
+  /** Window cells whose block has terrain loaded in the last repack. */
+  loadedCells = 0;
   private cx = NaN;
   private cz = NaN;
   private gen = NaN;
   private lastSrc: GrassTerrainSource | null = null;
+  private ground = true;
+  private packedGround = true;
 
-  update(camX: number, camZ: number, src: GrassTerrainSource): boolean {
-    return this.updateCell(Math.floor(camX / GRASS_CELL_M), Math.floor(camZ / GRASS_CELL_M), src);
+  /** Whether the window carries the land's block slots (the ground read); a change repacks at the next update. */
+  setGround(on: boolean): void { this.ground = on; }
+
+  /** The last repack packed block slots (the ground knob was not off). */
+  get groundArmed(): boolean { return this.packedGround; }
+
+  update(x: number, z: number, src: GrassTerrainSource): boolean {
+    return this.updateCell(Math.floor(x / GRASS_CELL_M), Math.floor(z / GRASS_CELL_M), src);
   }
 
-  /** `update` for a camera whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
+  /** `update` for a window centre whose cell is already known: whole-number arguments, so a caller V8 does not inline passes them without boxing a double per call (the per-frame path, GrassPass.stage). */
   updateCell(cx: number, cz: number, src: GrassTerrainSource): boolean {
     const gen = src.grassGeneration();
-    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc) return false;
+    if (cx === this.cx && cz === this.cz && gen === this.gen && src === this.lastSrc && this.ground === this.packedGround) return false;
+    this.packedGround = this.ground;
     this.cx = cx; this.cz = cz; this.gen = gen; this.lastSrc = src;
     const ox = cx - GRASS_WIN_BACK, oz = cz - GRASS_WIN_BACK;
     this.originVx = ox; this.originVz = oz;
     for (let r = 0; r < GRASS_WIN_VERTS; r++) {
       for (let c = 0; c < GRASS_WIN_VERTS; c++) this.packVertex(src, ox + c, oz + r, (c + r * GRASS_WIN_VERTS) * 4);
     }
+    this.groundCells = 0; this.loadedCells = 0;
     for (let r = 0; r < GRASS_WIN_CELLS; r++) {
       for (let c = 0; c < GRASS_WIN_CELLS; c++) this.packCell(src, ox + c, oz + r, GRASS_CELL_OFFSET + (c + r * GRASS_WIN_CELLS) * 4);
     }
@@ -83,8 +97,13 @@ export class GrassField implements GrassFieldApi {
     const cellX = wx - bx * BV, cellY = wz - bz * BV;
     const inRange = bx >= 0 && bx <= 255 && bz >= 0 && bz <= 255;
     const loaded = inRange && src.grassTerrain(bx, bz) !== null;
+    if (loaded) this.loadedCells++;
     d[o] = inRange && computeCellSplitDir(bx, bz, cellX, cellY) ? 1 : 0;
     d[o + 1] = !loaded || src.grassBuildingCell(bx, bz, cellX, cellY) ? 1 : 0;
-    d[o + 2] = 0; d[o + 3] = 0;
+    // The land's slot for this block (+ 1; 0 = none) and the cell's index in it: the grass program reads the land's own cell layers by them (shaders/grassGround.ts).
+    const slot = loaded && this.packedGround && src.grassBlockSlot ? src.grassBlockSlot(bx, bz) : -1;
+    d[o + 2] = slot >= 0 ? slot + 1 : 0;
+    if (slot >= 0) this.groundCells++;
+    d[o + 3] = slot >= 0 ? cellX + cellY * BV : 0;
   }
 }

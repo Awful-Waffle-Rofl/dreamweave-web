@@ -592,13 +592,13 @@ describe('Distant Terrain Detail and the carried rows reach acgl2', () => {
     r.a.beginFrame(r.build());
     expect(r.build().detailTexturing).toBe(true); // a fresh DetailTexturing: the option is on (the EoL default)
     expect(tilings()).toEqual([3, 5]);
-    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: false }); // the 1999 landscape box is off
+    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: false, multiPassAlphaDepthFirst: true }); // the 1999 landscape box is off
     r.detail.setEnabled(false); // the option off, live: both tilings drop to 0 in the Frame block
     r.state.multiPassAlpha = true;
     r.a.beginFrame(r.build());
     expect(r.build().detailTexturing).toBe(false);
     expect(tilings()).toEqual([0, 0]);
-    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: true });
+    expect(r.a.options).toEqual({ landscapeDetailTextures: false, multiPassAlpha: true, multiPassAlphaDepthFirst: true });
     r.detail.setEnabled(true);
     r.a.beginFrame(r.build());
     expect(tilings()).toEqual([3, 5]);
@@ -610,7 +610,7 @@ describe('Distant Terrain Detail and the carried rows reach acgl2', () => {
     const bare: FrameInput = { ...r.build() };
     delete bare.detailTexturing; delete bare.landscapeDetailTextures; delete bare.multiPassAlpha; delete bare.mipFilter; delete bare.mipBias; delete bare.environmentTextureShift; delete bare.farLodScheme;
     r.a.beginFrame(bare);
-    expect(r.a.options).toEqual({ landscapeDetailTextures: true, multiPassAlpha: false });
+    expect(r.a.options).toEqual({ landscapeDetailTextures: true, multiPassAlpha: false, multiPassAlphaDepthFirst: true });
     expect(tilings()).toEqual([0, 0]); // an omitted detailTexturing draws what acgl2 drew before the option existed
     expect(r.a.textures!.mipFilter).toBe('linear');
     expect(r.a.textures!.baseShift).toBe(0);

@@ -64,7 +64,7 @@ function build(mutate?: (g: DayGroup) => void) {
   return { r, sky, input, cam, recs };
 }
 
-interface Pass { /** u_skyUv (all four values) as it stood at each draw. */ uvAtDraw: number[][]; /** u_skyUv.w as it stood at each draw (the edge fade flag the batch was drawn with). */ fades: number[]; firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
+interface Pass { /** u_skyBlendAdd (both programs: the coverage rule's "this draw blends additively") as it stood at each draw. */ blendAdds: number[]; /** u_skyUv (all four values) as it stood at each draw. */ uvAtDraw: number[][]; /** u_skyUv.w as it stood at each draw (the edge fade flag the batch was drawn with). */ fades: number[]; /** u_gradeAdd (the vivid grade twin's "this draw blends additively") as it stood at each draw. */ adds: number[]; firstIndices: number[]; blends: Array<[number, number] | null>; depthTest: boolean | null; depthMask: boolean | null; params: number[][]; uvs: number[][]; draws: number }
 
 /** Run `draw(pass)` and read what the GL saw: the draws' first indices, the blend each used, the last depth test and mask, and the uniform values set. */
 function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
@@ -73,9 +73,11 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
   const from = r.fake.log.length;
   sky.draw(pass);
   const calls = r.fake.since(from);
-  const out: Pass = { uvAtDraw: [], fades: [], firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
+  const out: Pass = { blendAdds: [], uvAtDraw: [], fades: [], adds: [], firstIndices: [], blends: [], depthTest: null, depthMask: null, params: [], uvs: [], draws: 0 };
   let blend: [number, number] | null = null;
   let fadeNow = 0;
+  let addNow = -1;
+  let blendAddNow = -1;
   let uvNow: number[] = [];
   for (const c of calls) {
     if (c.name === 'enable' && c.args[0] === gl.DEPTH_TEST) out.depthTest = true;
@@ -84,13 +86,22 @@ function observe(t: ReturnType<typeof build>, pass: 0 | 1): Pass {
     else if (c.name === 'disable' && c.args[0] === gl.BLEND) blend = null;
     else if (c.name === 'enable' && c.args[0] === gl.BLEND) blend = [-1, -1];
     else if (c.name === 'blendFuncSeparate') blend = [c.args[0] as number, c.args[1] as number];
+    else if (c.name === 'uniform1f' && (c.args[0] as { name?: string } | null)?.name === 'u_gradeAdd') addNow = c.args[1] as number;
+    else if (c.name === 'uniform1f' && (c.args[0] as { name?: string } | null)?.name === 'u_skyBlendAdd') blendAddNow = c.args[1] as number;
     else if (c.name === 'uniform4f') {
       const name = (c.args[0] as { name: string }).name;
       if (name === 'u_skyParams') out.params.push(c.args.slice(1) as number[]);
       else if (name === 'u_skyUv') { out.uvs.push(c.args.slice(1) as number[]); fadeNow = c.args[4] as number; uvNow = c.args.slice(1) as number[]; }
-    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.fades.push(fadeNow); out.uvAtDraw.push(uvNow); out.blends.push(blend); out.draws++; }
+    } else if (c.name === 'drawElements') { out.firstIndices.push((c.args[3] as number) / 4); out.fades.push(fadeNow); out.adds.push(addNow); out.blendAdds.push(blendAddNow); out.uvAtDraw.push(uvNow); out.blends.push(blend); out.draws++; }
   }
   return out;
+}
+
+/** The plain sky program declares no `u_gradeAdd` (only its vivid grade twin does), so the fake answers null for it; hand the pass a live location, as the twin gives, so the writes are observable. */
+function withGradeAddLocation(t: ReturnType<typeof build>): void {
+  const gl = t.r.fake.gl as unknown as { getUniformLocation(p: unknown, n: string): unknown };
+  const real = gl.getUniformLocation.bind(gl);
+  gl.getUniformLocation = (p, n) => (n === 'u_gradeAdd' ? { kind: 'uniformLocation', program: p, name: n } : real(p, n));
 }
 
 describe('SkyPass - what each pass draws and in what state', () => {
@@ -337,6 +348,45 @@ describe('SkyPass DreamWeave sky (follow): what the shader receives', () => {
       }
       expect(walked).toBe(3);
     }
+  });
+
+  it('u_gradeAdd (the vivid grade twin\'s additive flag) follows the blend the draw really used, not the surface: an arc on a NON-additive surface and a DAT additive batch both 1, base sky and alpha batches 0', () => {
+    const t = build();
+    withGradeAddLocation(t);
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    expect(p0.blends.map((b) => b !== null && b[1] === 1)).toEqual([false, true, false]); // base (opaque), the sun arc (SRC_ALPHA, ONE), the cloud (alpha): the blends the draws used...
+    expect(p0.adds).toEqual([0, 1, 0]);                                                      // ...and the flag the twin was given, the sun arc's surface having no additive bit (PIPE_MESH_ALPHA)
+    const p1 = observe(t, 1);
+    expect(p1.adds).toEqual([1, 0]); // the rain sheet: its DAT additive batch, then its alpha batch (an object that is not an arc takes the flag from its batch)
+    expect(p1.blends.map((b) => b !== null && b[1] === 1)).toEqual([true, false]);
+  });
+
+  it('u_skyBlendAdd (the coverage rule, declared by the plain program too) follows the blend the draw really used: an arc on a NON-additive surface 1, a DAT additive batch 1, base sky and alpha batches 0, every draw, every pass', () => {
+    const t = build(); // the plain program: no u_gradeAdd location, and still the coverage flag
+    t.sky.update(t.input, t.cam);
+    const p0 = observe(t, 0);
+    expect(p0.blends.map((b) => b !== null && b[1] === 1)).toEqual([false, true, false]);
+    expect(p0.blendAdds).toEqual([0, 1, 0]); // base sky, the sun arc on a PIPE_MESH_ALPHA (non-additive) surface, the cloud layer
+    expect(observe(t, 1).blendAdds).toEqual([1, 0]); // the rain sheet: its DAT additive batch, then its alpha batch
+    expect(observe(t, 0).blendAdds).toEqual([0, 1, 0]); // written again in the next draw (unknown at its start)
+  });
+
+  it('with the plain sky program (no u_gradeAdd: only the vivid twin declares it) the pass issues no write for it at all, so the key-off call sequence is what it was', () => {
+    const t = build();
+    t.sky.update(t.input, t.cam);
+    const from = t.r.fake.log.length;
+    const p0 = observe(t, 0);
+    expect(p0.adds).toEqual([-1, -1, -1]); // never written
+    expect(t.r.fake.since(from).filter((c) => c.name === 'uniform1f' && c.args[0] === null).length).toBe(0);
+  });
+
+  it('u_gradeAdd is written again for the next draw call even when the last one ended on 1 (a probe face, a second pass)', () => {
+    const t = build();
+    withGradeAddLocation(t);
+    t.sky.update(t.input, t.cam);
+    expect(observe(t, 0).adds).toEqual([0, 1, 0]);
+    expect(observe(t, 0).adds).toEqual([0, 1, 0]);
   });
 
   it('follow: only the arc whose texture border is not black gets the edge fade (u_skyUv.w); without follow none does', () => {

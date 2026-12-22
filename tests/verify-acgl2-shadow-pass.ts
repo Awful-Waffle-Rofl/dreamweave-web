@@ -12,8 +12,8 @@ import type { FrameInput } from '../packages/acgl2/src/index.js';
 
 const CLASS_OF_SLOT = [SURF_OPAQUE, SURF_CLIP, SURF_NO_CAST];
 
-function shadowRig(): Rig {
-  const r = rig();
+function shadowRig(fakeOpts: Parameters<typeof rig>[1] = {}): Rig {
+  const r = rig({}, fakeOpts);
   const st = r.w.store as { casterBits?: (c: number, ch: boolean) => number; batchCaster?: (row: number) => number };
   st.casterBits = (chain, character) => {
     const m = r.meshes[r.chains[chain].levelMesh[0]];
@@ -178,6 +178,8 @@ describe('Acgl2 shadow draw and receiver on the fake GL', () => {
 describe('acgl2 owns the near cascade map', () => {
   const creates = (r: Rig, from: number, name: string): number => r.fake.since(from).filter((c) => c.name === name).length;
   const storages = (r: Rig, from: number): number[][] => r.fake.since(from).filter((c) => c.name === 'texStorage2D').map((c) => c.args.slice(3) as number[]);
+  /** The depth maps allocated since `from` (square storage of 2048 or more; the fake has no DEPTH_COMPONENT24 constant): the part and surface tables a caster draw flushes are other, narrower textures. */
+  const depthMaps = (r: Rig, from: number): number[][] => r.fake.since(from).filter((c) => c.name === 'texStorage2D' && c.args[3] === c.args[4] && (c.args[3] as number) >= 2048).map((c) => c.args.slice(3) as number[]);
 
   it('the first caster draw allocates a depth texture of the given size and a depth-only framebuffer; the next frames and a repeat of the same size allocate nothing', () => {
     const r = shadowRig();
@@ -259,8 +261,40 @@ describe('acgl2 owns the near cascade map', () => {
     expect(r.fake.since(from).filter((c) => c.name === 'clear' || c.name === 'drawElementsInstanced')).toEqual([]);
     expect(creates(r, from, 'deleteFramebuffer')).toBe(1);
     expect(creates(r, from, 'deleteTexture')).toBe(1);
+    // The failure is LATCHED (F5): a map that cannot be had is not allocated and deleted again every frame, even once the GL would say complete.
     r.fake.setOptions({ incompleteFramebuffer: false });
-    expect(r.a.drawShadowCasters(1024, MAP)).toBe(1); // the next frame tries again and works
+    const later = r.fake.log.length;
+    expect(r.a.drawShadowCasters(1024, MAP)).toBe(-1);
+    expect(creates(r, later, 'createTexture') + creates(r, later, 'createFramebuffer')).toBe(0);
+  });
+
+  it('F5: a side the GPU cannot give falls back to 2048, reports the cap to the host, and never asks for the larger one again', () => {
+    const r = shadowRig({ limits: { maxTextureSize: 2048 } });
+    const slot = r.w.addBlock(blockId(0, 0));
+    r.w.addPart(slot, addChain(r, [addMesh(r, [PIPE_MESH_OPAQUE], { radius: 2 })]), matrix(10, 10, 10), 10, 10, 10);
+    r.a.beginFrame(frame([50, 50, -30]));
+    expect(r.a.shadowMapCap).toBe(0);
+    const from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
+    expect(depthMaps(r, from)).toEqual([[2048, 2048]]);
+    expect(r.a.shadowMapCap).toBe(2048);
+    const again = r.fake.log.length;
+    expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
+    expect(creates(r, again, 'createTexture') + creates(r, again, 'createFramebuffer') + creates(r, again, 'deleteTexture')).toBe(0); // no per-frame recreate
+  });
+
+  it('F5: a 4096 framebuffer the driver calls incomplete falls back to 2048 once and latches it', () => {
+    let armed = false, calls = 0; // the rig's own set-up checks framebuffers too: only the map's allocations count
+    const r = shadowRig({ limits: { maxTextureSize: 16384 }, framebufferStatus: () => (armed && ++calls === 1 ? 0 : 0x8cd5) }); // a GPU that CAN make 4096, so the fallback is the framebuffer's, not the limit's
+    armed = true;
+    r.a.beginFrame(frame([50, 50, -30]));
+    const from = r.fake.log.length;
+    expect(r.a.drawShadowCasters(4096, MAP)).toBeGreaterThanOrEqual(0);
+    expect(depthMaps(r, from)).toEqual([[4096, 4096], [2048, 2048]]);
+    expect(r.a.shadowMapCap).toBe(2048);
+    const again = r.fake.log.length;
+    r.a.drawShadowCasters(4096, MAP);
+    expect(depthMaps(r, again)).toEqual([]);
   });
 
   it('a texture handed in with the receiver overrides the map (the GL smoke draws into a map of its own)', () => {

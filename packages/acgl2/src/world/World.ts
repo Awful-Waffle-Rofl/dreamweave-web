@@ -22,6 +22,7 @@
  * `RetailDrawPlanner` (ring order of blocks and cells, per-cell CYpt sort, the flush points). See ListFill.ts and the README ("Retail list fill").
  */
 import { MAX_BLOCKS } from '../gl/Capabilities.js';
+import { writeAnchorRel } from '../anchorRel.js';
 import type { GlStateCache } from '../gl/GlStateCache.js';
 import { swayPhase, type PartMatrices } from '../gl/DataTextures.js';
 import type { FrameUbos, FrameUboInput } from '../gl/Ubo.js';
@@ -35,11 +36,13 @@ import { PART_BUILDING, PART_CELL, PART_CELL_MESH, PART_NO_DEGRADE, PART_SCENERY
 import { DETAIL_FADE_S, DETAIL_FADE_SEEN_S, DETAIL_FADE_STEPS } from './DetailFade.js';
 import { PART_FADED, PART_UNDRAWN } from './PartFade.js';
 import { LIGHT_SET_OBJECT_BASE } from '../gl/Lights.js';
-import { cellBaseTerrainType, selectDegradeLevel, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
+import { cellBaseTerrainType, selectDegradeLevel, selectDegradeLevelBandedIn, degradeLevelDerived, MAX_CELL_2D_DEGRADE_DISTANCE, billboardRotationInto, isBillboardMode } from '@ac/world-geom';
 import { chainHasBillboard, composeInto, decomposeInto } from './Billboard.js';
 
 /** Slots of `World.fv`. */
 const FV_CAM_X = 0, FV_CAM_Y = 1, FV_CAM_Z = 2, FV_DEG_MUL = 3, FV_OBJ_DIST2 = 4, FV_DEGRADE_DIST = 5, FV_RAW = 6, FV_TIME = 7;
+/** The point detail decisions measure from: the distance anchor's character position, or the camera when the frame carries none (FV_VIEW_X = 8, then y, z). The camera slots above stay the camera (sort key, view geometry). */
+const FV_VIEW_X = 8;
 
 /** Degrade Distance when the host gives none (the retail default, Render::s_rDegradeDistance). */
 export const DEFAULT_DEGRADE_DISTANCE = 50;
@@ -102,6 +105,12 @@ export interface FrameInputLike {
   view: Float64Array;
   proj: Float32Array;
   cameraPos: Float64Array;
+  /** The distance anchor's landblock [bx, by] (see FrameInput.anchorBlock): the terrain LOD rings centre on it. Absent: the camera's block. */
+  anchorBlock?: Int32Array;
+  /** The character's position [x, feet y, z] (see FrameInput.anchorChar): every detail decision (degrade level, billboard level, which point a distance is measured to) measures from it. Absent: from the camera. */
+  anchorChar?: Float64Array;
+  /** The host asks for per-pixel fog measured from the character (an Enhanced preset; see FrameInput.fogFromCharacter). Absent or false: retail's per-vertex fog from the eye. */
+  fogFromCharacter?: boolean;
   env: {
     sunDir: Float32Array; sunColor: Float32Array; ambient: Float32Array; objectAmbientScale: number;
     fog: { color: Float32Array; near: number; far: number } | null;
@@ -127,10 +136,16 @@ export interface FrameInputLike {
   hemi?: boolean;
   /** The HDR light ceiling (see FrameInput.hdrCeiling); 1 when omitted. */
   hdrCeiling?: number;
+  /** Multiple Pass Alpha (see FrameInput.multiPassAlpha, multiPassAlphaDepthFirst, multiPassAlphaDepthCut): the depth cut reaches the Frame block only while the effect is on and draws depth first. */
+  multiPassAlpha?: boolean;
+  multiPassAlphaDepthFirst?: boolean;
+  multiPassAlphaDepthCut?: number;
   /** The grade is applied inline (see FrameInput.gradeInline). */
   gradeInline?: boolean;
   gradeWidth?: number;
   gradeHeight?: number;
+  /** The vivid grade's parameters (see FrameInput.gradeParams). */
+  gradeParams?: ArrayLike<number> | null;
 }
 
 export interface WorldStats {
@@ -222,6 +237,18 @@ export class World implements GrassTerrainSource {
   /** Set by the host of the lights (`Acgl2`): picks a light set per object part in the drawn cells. Null = every object of a cell takes its cell's set. */
   objectLights: ObjectLightPicker | null = null;
   ox!: Float64Array; oy!: Float64Array; oz!: Float64Array;
+  /**
+   * Per part row: the radius (m) of the sphere about the OBJECT origin (`ox`, `oy`, `oz`) that holds every part of the object the row belongs to; the same value on every row of one object, so the sun shadow can
+   * decide a whole object at once (draw/ShadowCoverage.ts). 0 = unknown (a bare `addPart`): the part's own sphere stands in for the object.
+   */
+  objRad!: Float32Array;
+  /** Per part row: the height (m) of the highest point of the object above its origin (the same on every row of one object); 0 = unknown, and the object's radius stands in. How far its shadow reaches along the light. */
+  objH!: Float32Array;
+  /**
+   * Per part row: the row whose `ox`/`oy`/`oz`, `objRad` and `objH` decide this row's shadow (its own row unless it is a held item's, which takes its holder's first row: a creature and the weapon in its hand are
+   * decided together, so the map's edge never keeps one and drops the other). Set by `DynamicParts.setObjectShadowAnchor`; every other row is its own.
+   */
+  objRow!: Int32Array;
   rad!: Float32Array; invScale!: Float32Array;
   chainOf!: Int32Array; blockOf!: Int32Array; stamp!: Int32Array; nextInBlock!: Int32Array; punchOf!: Int32Array;
   /** The owning object's id (Setup or GfxObj) per part, for diagnostics. */
@@ -314,6 +341,15 @@ export class World implements GrassTerrainSource {
   private partSpheres = new Map<number, Float64Array>();
   /** Per part: the doorway key base (`buildingGateKey(block, building, 0)`) of a building part whose punch carries portal indices; the polygon's key is the base plus its portal index. */
   private partGate = new Map<number, number>();
+  /**
+   * A doorway key base to the row of the building's PART 0 (the Setup part with index 0), the shell the host's far-interior rule must agree with: `farBuildingInterior.ts`
+   * `resolveBuildingInteriorLod` builds its record from Setup part 0 (`getPartPlacements(setup)[0]`) and requires that part's level 0 to hold portal nodes. It is NOT keyed by the punch:
+   * the punch (`WorldLoader.punchFor`, filed through `addObject`'s `punchOf`) lands on EVERY part whose GfxObj has portal polygons and can be refused for part 0 itself (a polygon
+   * on the x/y = +-12 edge, a portal index past the building's list), so the first part with a punch is not always part 0. `partShell` is the reverse (row to base), the check that
+   * a freed or reused row is no longer a shell.
+   */
+  private gateShell = new Map<number, number>();
+  private partShell = new Map<number, number>();
   /** The key base the loader sets around a building's `addObject` (-1 none): every part added with a punch carrying portal indices takes it. */
   gateBase = -1;
   /**
@@ -350,6 +386,15 @@ export class World implements GrassTerrainSource {
    * the level it is cross-fading FROM (255 = not fading), when that fade began and when the part was last visited (frame time, s). Written only while `FrameInput.detailFade` is on.
    */
   private lastLvl: Uint8Array = new Uint8Array(0);
+  /**
+   * The degrade level each part's detail pick last settled on (255 = none), kept whether or not the detail fade is on and written for a part the pick hides too (`lastLvl` is only the
+   * last DRAWN level, and only under the fade). It is the band's history: with the distance anchor a part turns finer where today's rule does and coarser only a band past it
+   * (`selectDegradeLevelBandedIn`). Written by the visit and the billboard pass alike (idempotent: the same distance gives the same answer again).
+   */
+  private bandLvl: Uint8Array = new Uint8Array(0);
+  /** This frame: the offset in `fv` of the point detail decisions measure from (`FV_VIEW_X` with the distance anchor, 0 = the camera: today's rule). */
+  private viewOff = 0;
+  private readonly bandIn = new Float64Array(4);
   private fadeFrom: Uint8Array = new Uint8Array(0);
   private fadeT0: Float64Array = new Float64Array(0);
   private lastSeen: Float64Array = new Float64Array(0);
@@ -393,9 +438,11 @@ export class World implements GrassTerrainSource {
   wideDrawn = 0;
   wideNoCell = 0;
   private camGen = 1;
-  private readonly camKey = new Float64Array(30);
+  private readonly camKey = new Float64Array(33);
   private viewerBX = -9999;
   private viewerBY = -9999;
+  /** The last plan centred on the distance anchor (true) or on the camera block (false): a flip re-plans from scratch (login, logout and Map View all flip it; a teleport moves the anchor block itself). */
+  private planAnchored = false;
   private lodDirty = true;
   private readonly activeSlots = new Int32Array(MAX_BLOCKS);
   private activeCount = 0;
@@ -419,6 +466,9 @@ export class World implements GrassTerrainSource {
   alphaKey = new Float32Array(1024);
   /** Split of `opaqueList` for the indoor view: records [0, opaqueSplit) are the landscape's, [opaqueSplit, opaqueCount) the cells' (= opaqueCount when there is no cell record). */
   opaqueSplit = 0;
+  /** The runs of `opaqueList` that are clip records, [start, end) pairs (`ListOut.clipRanges`): what Multiple Pass Alpha's depth pass redraws. */
+  clipRanges = new Int32Array(64);
+  clipRangeCount = 0;
   /** Split of `alphaList` at the landscape's last flush (`FLUSH_LANDSCAPE_END`), the same point as `opaqueSplit`: [0, alphaSplit) is the alpha the indoor view flushes before its depth clear (`PView::DrawCells @ 005a4840`: `LScape::draw`, `FlushAlphaList(0.0)`, `Clear(4)`), the rest the cells'. = alphaCount when there is no cell record. */
   alphaSplit = 0;
   /** What the retail list fill counted this frame (list entries, flushes by reason, drops). Separate from `stats`, and from the host's pinned FrameStats keys. */
@@ -526,6 +576,13 @@ export class World implements GrassTerrainSource {
     return slot >= 0 && this.grassBuildingCells[slot * 64 + cellX * 8 + cellY] !== 0;
   }
 
+  /** The block's slot in the world's block tables (what the `land` program reads its cell layers and block origin by), or -1 when the block has none or has no terrain yet (shaders/grassGround.ts). */
+  grassBlockSlot(bx: number, by: number): number {
+    if (bx < 0 || bx > 255 || by < 0 || by > 255) return -1;
+    const slot = this.slotByKey[bx << 8 | by];
+    return slot >= 0 && this.terrain[slot] ? slot : -1;
+  }
+
   grassGeneration(): number { return this.grassGen; }
 
   /** Record which landcells of a block hold a building (`buildingCellMask`: index cellX * 8 + cellY); replaces the previous set. Called by WorldLoader. */
@@ -600,6 +657,12 @@ export class World implements GrassTerrainSource {
   terrainLodKey(slot: number): number { return this.terrain[slot]?.curKey ?? -1; }
 
   // ===================================================================================================== part storage
+  /** `objRow` at `cap` rows: the old ones kept, the new ones their own row. */
+  private growObjRow(cap: number): void {
+    const n = new Int32Array(cap), old = this.objRow;
+    for (let i = 0; i < cap; i++) n[i] = old && i < old.length ? old[i] : i;
+    this.objRow = n;
+  }
   private growParts(cap: number): void {
     const f64 = (a: Float64Array | undefined): Float64Array => { const n = new Float64Array(cap); if (a) n.set(a); return n; };
     const f32 = (a: Float32Array | undefined): Float32Array => { const n = new Float32Array(cap); if (a) n.set(a); return n; };
@@ -609,13 +672,14 @@ export class World implements GrassTerrainSource {
     this.sx = f64(this.sx); this.sy = f64(this.sy); this.sz = f64(this.sz);
     this.lcx = f64(this.lcx); this.lcy = f64(this.lcy); this.lcz = f64(this.lcz); this.lrad = f64(this.lrad);
     this.ox = f64(this.ox); this.oy = f64(this.oy); this.oz = f64(this.oz);
-    this.rad = f32(this.rad); this.invScale = f32(this.invScale);
+    this.rad = f32(this.rad); this.objRad = f32(this.objRad); this.objH = f32(this.objH); this.invScale = f32(this.invScale);
     this.chainOf = i32(this.chainOf); this.blockOf = i32(this.blockOf); this.stamp = i32(this.stamp);
-    this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf);
+    this.nextInBlock = i32(this.nextInBlock); this.punchOf = i32(this.punchOf); this.objOf = i32(this.objOf); this.growObjRow(cap);
     this.flags = u8(this.flags); this.alive = u8(this.alive); this.casterFlags = u8(this.casterFlags); this.doorExempt = u8(this.doorExempt);
     { const g = new Uint32Array(cap); if (this.partGen) g.set(this.partGen); this.partGen = g; }
     { const g = new Int32Array(cap); g.set(this.reuseGen); this.reuseGen = g; }
     { const g = new Uint8Array(cap).fill(255); g.set(this.lastLvl); this.lastLvl = g; }
+    { const g = new Uint8Array(cap).fill(255); g.set(this.bandLvl); this.bandLvl = g; }
     { const g = new Uint8Array(cap).fill(255); g.set(this.fadeFrom); this.fadeFrom = g; }
     { const g = new Float64Array(cap); g.set(this.fadeT0); this.fadeT0 = g; }
     { const g = new Float64Array(cap).fill(-1e30); g.set(this.lastSeen); this.lastSeen = g; }
@@ -759,9 +823,10 @@ export class World implements GrassTerrainSource {
     // Nothing in an env cell casts: its own mesh is the host's `envcell` kind (never a caster), and a stab (`cellobject`) is excluded by the owner (2026-12-13): its shadow
     // would land on cell floors, which do not receive. Every other object part is classified like the host's.
     this.casterFlags[i] = (flags & PART_CELL) !== 0 || !this.store.casterBits ? 0 : this.store.casterBits(chain, false);
-    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec;
+    this.punchOf[i] = punch; this.objOf[i] = this.curObj; this.partRec[i] = this.curRec; this.objRad[i] = 0; this.objH[i] = 0; this.objRow[i] = i;
     if (this.partPunchPlanes.size > 0) this.partPunchPlanes.delete(i);
     if (this.partGate.size > 0) this.partGate.delete(i);
+    if (this.partShell.size > 0) { const old = this.partShell.get(i); if (old !== undefined && this.gateShell.get(old) === i) this.gateShell.delete(old); this.partShell.delete(i); }
     if (this.partSpheres.size > 0) this.partSpheres.delete(i);
     if (punch >= 0 && this.punchSides[punch]) {
       this.partPunchPlanes.set(i, placePunchPlanes(this.punchSides[punch]!, m));
@@ -792,14 +857,23 @@ export class World implements GrassTerrainSource {
     // everything else are never swayed). The sway program variant moves it only while the switch is on.
     const sway = (flags & PART_SCENERY) !== 0 && this.store.isFoliage !== undefined && this.store.isFoliage(rec);
     const swayHeight = sway ? this.objectHeight(rec, entry) : 0;
+    let rows = this.addedRows;
+    if (rows.length < rec.parts.length) rows = this.addedRows = new Int32Array(rec.parts.length * 2);
     for (const p of rec.parts) {
       mul4(m, entry, p.local);
       const i = this.addPart(slot, p.chain, m, entry[12], entry[13], entry[14], flags, punchOf ? punchOf(p.gfxId) : -1);
-      if (i >= 0) { n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
+      if (i >= 0 && p.index === 0 && this.gateBase !== -1) { this.gateShell.set(this.gateBase, i); this.partShell.set(i, this.gateBase); } // the building's part 0, punch or not (see `gateShell`)
+      if (i >= 0) { rows[n] = i; n++; this.store.retainObject?.(rec); if (uvVel) this.scrollPart(i, uvVel, p.index); if (sway) this.parts.setSway(i, m[13] - entry[13], swayHeight, swayPhase(entry[12], entry[14])); }
     }
     this.curRec = null;
+    // The object's own sphere about its origin: every part's sphere is inside it, and every row of the object carries the same value (draw/ShadowCoverage.ts decides the whole object by it).
+    let r = 0;
+    for (let k = 0; k < n; k++) { const i = rows[k]; { const dx = this.cx[i] - entry[12], dy = this.cy[i] - entry[13], dz = this.cz[i] - entry[14]; r = Math.max(r, Math.sqrt(dx * dx + dy * dy + dz * dz) + this.rad[i]); } }
+    const h = n > 0 ? this.objectHeight(rec, entry) : 0;
+    for (let k = 0; k < n; k++) { this.objRad[rows[k]] = r; this.objH[rows[k]] = h; }
     return n;
   }
+  private addedRows = new Int32Array(64);
   /**
    * The height of object `rec` placed at `entry` above its base (the entry's origin), in metres along the world up axis: the highest corner of any part's local bounding box through the part's world
    * matrix. A part with no box (a test store) is judged by its bounding sphere. At least 0.0625 m (the sway record's smallest height).
@@ -1430,13 +1504,17 @@ export class World implements GrassTerrainSource {
     this.frustum.setFromViewProj(f.view, f.proj);
     const cam = f.cameraPos;
     const camX = cam[0], camY = cam[1], camZ = cam[2];
-    const vbx = Math.floor(camX / BLOCK_SIZE), vby = Math.floor(camZ / BLOCK_SIZE);
+    // The terrain detail rings centre on the distance anchor's block (the character, in coarse blocks with hysteresis), so turning the camera on its boom never re-plans them;
+    // with no anchor (before login, after logout, Map View) they follow the camera's block. Int32 reads: no double crosses a call.
+    const ab = f.anchorBlock;
+    const anchored = ab !== undefined;
+    const vbx = anchored ? ab[0] : Math.floor(camX / BLOCK_SIZE), vby = anchored ? ab[1] : Math.floor(camZ / BLOCK_SIZE);
     const farShading = f.farShading === true;
     if (farShading !== this.fullResFarNormals) { this.fullResFarNormals = farShading; this.lodDirty = true; } // before any block is built below; the key carries the mode, so every reduced block re-plans
     const scheme = f.farLodScheme ?? 'retail';
     if (scheme !== this.scheme) { this.scheme = scheme; this.lodDirty = true; } // the Distant Terrain Detail row changed: every block re-plans its level
-    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY) {
-      this.viewerBX = vbx; this.viewerBY = vby; this.lodDirty = false;
+    if (this.lodDirty || vbx !== this.viewerBX || vby !== this.viewerBY || anchored !== this.planAnchored) {
+      this.viewerBX = vbx; this.viewerBY = vby; this.planAnchored = anchored; this.lodDirty = false;
       this.planLods(vbx, vby);
     }
     if (this.lodCompNext < this.lodCompN) this.runLodPlan();
@@ -1457,6 +1535,11 @@ export class World implements GrassTerrainSource {
     // that inlines the halves into `cull` is small (measured A2.5, and again A4.1 when the fill grew this function).
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_DEG_MUL] = degMul; fv[FV_OBJ_DIST2] = objDist2dSq; fv[FV_DEGRADE_DIST] = dd; fv[FV_TIME] = f.timeSec ?? 0;
+    // Detail decisions (degrade level, the level that hides a part, the billboard level, which point a distance is measured to) measure from the CHARACTER when the host feeds the distance anchor, so turning
+    // the camera on its boom changes none of them; the camera slots above stay for what is view geometry (the frustum, the sort key, the billboard heading). No anchor (before login, Map View): the camera.
+    const ac = f.anchorChar;
+    if (ac !== undefined) { fv[FV_VIEW_X] = ac[0]; fv[FV_VIEW_X + 1] = ac[1]; fv[FV_VIEW_X + 2] = ac[2]; this.viewOff = FV_VIEW_X; }
+    else { fv[FV_VIEW_X] = camX; fv[FV_VIEW_X + 1] = camY; fv[FV_VIEW_X + 2] = camZ; this.viewOff = 0; }
     // Only when the frame draws the landscape: an env-cell-only frame (a dungeon view) draws no outdoor part, so posing them would dirty rows for nothing.
     // Safe with the version scheme: bbLast* only advances inside the pass, so the first pass after the landscape returns sees the camera it last posed for.
     if (this.reuseStatic) this.noteCameraState();
@@ -1487,21 +1570,25 @@ export class World implements GrassTerrainSource {
     if (!this.frustum.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) { fill.markHidden(i); return false; }
     const lib = this.store;
     const chain = lib.chains[this.chainOf[i]];
-    this.distanceOf(i);
-    const raw = fv[FV_RAW];
+    this.distanceOf(i, this.viewOff);
     const deg = chain.degrades;
     // selectDegradeLevel (degrade.ts) with no forced level, written out here: called from this depth it is past V8's inlining budget, and a call that is not inlined boxes
     // its double arguments (a heap number each, per part per frame). `pickLevel` below still calls the shared function; a test pins the two to the same level.
     let level = 0;
     if (deg && (this.flags[i] & PART_NO_DEGRADE) === 0) { // PART_NO_DEGRADE: the local player's own parts stay at level 0 (CPhysicsPart::UpdateViewerDistance @ 0050e030)
-      const n = deg.length, bias = fv[FV_DEG_MUL];
-      const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
-      const d = shifted >= 0 ? shifted : 0;
-      level = n === 0 ? 0 : n - 1;
-      if (bias >= 0) {
-        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
-      } else {
-        for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
+      if (this.viewOff !== 0) level = this.bandedLevel(i, deg); // measured from the character, with the band (`bandedLevel`); the walk below is today's rule for a frame without an anchor
+      else {
+        const raw = fv[FV_RAW];
+        const n = deg.length, bias = fv[FV_DEG_MUL];
+        const shifted = Math.abs(raw * this.invScale[i]) - fv[FV_DEGRADE_DIST];
+        const d = shifted >= 0 ? shifted : 0;
+        level = n === 0 ? 0 : n - 1;
+        if (bias >= 0) {
+          for (let k = 0; k < n; k++) { const l = deg[k]; if (d < l.idealDist - (l.idealDist - l.maxDist) * bias) { level = k; break; } }
+        } else {
+          for (let k = 0; k < n; k++) { const l = deg[k]; if (d < (l.idealDist - l.minDist) * bias + l.idealDist) { level = k; break; } }
+        }
+        this.bandLvl[i] = level; // the band's history stays current while there is no anchor, so an anchor that appears (login, Map View closing) continues from the level the part has
       }
     }
     const mi = chain.levelMesh[level];
@@ -1520,7 +1607,9 @@ export class World implements GrassTerrainSource {
     if (i < this.dynCap) this.dyn!.noteDrawnLevel(i, level); // A5.3: what a pick may hit is what this frame drew, at this level
     const rm = this.markDrawn(i); // the drawn bit and the surface remap of a dynamic part (null for a static one): the contract of every list walk
     // CYpt is the distance BEFORE the degrade rule's 1 / scale (CPhysicsPart::UpdateViewerDistance @ 0050e030 stores it, then divides by the scale for get_degrade).
-    fill.key[0] = raw; // by array: a double argument would be boxed
+    // It orders the draw list, which is view geometry: it always measures from the camera, whatever point the level pick measured from.
+    if (this.viewOff !== 0) this.distanceOf(i, 0);
+    fill.key[0] = fv[FV_RAW]; // by array: a double argument would be boxed
     fill.setPart(i, lib.batches, mesh.batchStart, mesh.batchEnd, mesh.ordered, rm, rm !== null ? this.dyn!.ordinalOf(i) : -1, cellWalk, (fl & PART_FADED) !== 0);
     if (fadeFrom >= 0) { const old = lib.meshes[fadeFrom]; fill.setFade(i, lib.batches, old.batchStart, old.batchEnd, this.fadeStepOut); this.fadingParts++; }
     return true;
@@ -1528,7 +1617,7 @@ export class World implements GrassTerrainSource {
 
   /** V4: forget a row's level history (a new part, or a recycled dynamic row: DynamicParts.addObject), so the next object on it starts with no fade. */
   resetFadeState(i: number): void {
-    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30;
+    this.lastLvl[i] = 255; this.fadeFrom[i] = 255; this.lastSeen[i] = -1e30; this.bandLvl[i] = 255;
   }
 
   private fadeStepOut = 0;
@@ -1581,7 +1670,7 @@ export class World implements GrassTerrainSource {
   }
   private ownSlot = 0;
   /** The frame's doubles (see `cull`) and the last part distance. */
-  private readonly fv = new Float64Array(8);
+  private readonly fv = new Float64Array(12);
   private ownCell = 0;
 
   /** H12: does this frame's camera state (the six frustum planes and the frame's degrade doubles) equal the last frame's? If not, a new `camGen` (no part's last visit counts any more). */
@@ -1590,6 +1679,7 @@ export class World implements GrassTerrainSource {
     let same = true;
     for (let a = 0; a < 24; a++) if (k[a] !== pl[a]) { same = false; k[a] = pl[a]; }
     for (let a = 0; a < 6; a++) if (k[24 + a] !== fv[a]) { same = false; k[24 + a] = fv[a]; }
+    for (let a = 0; a < 3; a++) if (k[30 + a] !== fv[FV_VIEW_X + a]) { same = false; k[30 + a] = fv[FV_VIEW_X + a]; } // the detail pick's viewpoint: the character moves, the camera may not
     if (same) return;
     if (++this.camGen > 0x3fffffff) { this.reuseGen.fill(0); this.camGen = 1; }
   }
@@ -1998,8 +2088,11 @@ export class World implements GrassTerrainSource {
     for (let b = 0; b < this.billCount; b++) {
       const i = this.billPart[b];
       if (!fr.sphereVisible(this.cx[i], this.cy[i], this.cz[i], this.rad[i])) continue;
-      const level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
       const degrades = chains[this.chainOf[i]].degrades;
+      let level: number;
+      if (this.viewOff === 0) level = this.pickLevel(i, camX, camY, camZ, degMul, objDist2dSq, dd);
+      else if (!degrades || (this.flags[i] & PART_NO_DEGRADE) !== 0) level = 0;
+      else { this.distanceOf(i, this.viewOff); level = this.bandedLevel(i, degrades); } // from the character, with the band: the level (and the heading source `pickSrc`) the walk will take
       const mode = degrades !== null && level < degrades.length ? degrades[level].degradeMode : 1;
       const slot = this.blockOf[i];
       org[0] = this.blockOrigins[slot * 3]; org[1] = this.blockOrigins[slot * 3 + 1]; org[2] = this.blockOrigins[slot * 3 + 2];
@@ -2042,9 +2135,9 @@ export class World implements GrassTerrainSource {
    * building part its own sort-centre distance; any other part the viewer's 2-D distance to its land cell's centre when that is beyond
    * MAX_CELL_2D_DEGRADE_DISTANCE, else the object origin when beyond object_distance_2dsq, else the part's sort centre.
    */
-  private distanceOf(i: number): void {
+  private distanceOf(i: number, at: number): void {
     const fv = this.fv;
-    const camX = fv[FV_CAM_X], camY = fv[FV_CAM_Y], camZ = fv[FV_CAM_Z];
+    const camX = fv[at], camY = fv[at + 1], camZ = fv[at + 2]; // the viewer: the camera (`at` 0) or the character (`FV_VIEW_X`)
     let d: number;
     this.pickSrc = 0; // where the distance was measured from (see `orientBillboards`): 0 the sort centre, 1 the object origin, 2 the land cell's centre
     if (this.flags[i] & PART_BUILDING) {
@@ -2076,7 +2169,7 @@ export class World implements GrassTerrainSource {
   private viewerDistance(i: number, camX: number, camY: number, camZ: number, objDist2dSq: number): number {
     const fv = this.fv;
     fv[FV_CAM_X] = camX; fv[FV_CAM_Y] = camY; fv[FV_CAM_Z] = camZ; fv[FV_OBJ_DIST2] = objDist2dSq;
-    this.distanceOf(i);
+    this.distanceOf(i, 0);
     return fv[FV_RAW];
   }
 
@@ -2086,6 +2179,24 @@ export class World implements GrassTerrainSource {
     if (!deg || (this.flags[i] & PART_NO_DEGRADE) !== 0) return 0;
     return selectDegradeLevel(deg, this.viewerDistance(i, camX, camY, camZ, objDist2dSq) * this.invScale[i], degradeDistance, degMul);
   }
+
+  /**
+   * Part `i`'s degrade level from the character with the band (`selectDegradeLevelBandedIn`): the distance `distanceOf` left in `fv[FV_RAW]` (measured from the character), the frame's degrade
+   * distance and bias from `fv`, the part's own last level as the history. Records the answer as the new history. Allocation free: the doubles go through `bandIn`, not arguments.
+   */
+  private bandedLevel(i: number, deg: NonNullable<ChainRec['degrades']>): number {
+    const fv = this.fv, p = this.bandIn, inv = this.invScale[i];
+    p[0] = fv[FV_RAW] * inv; p[1] = fv[FV_DEGRADE_DIST]; p[2] = fv[FV_DEG_MUL]; p[3] = inv;
+    const level = selectDegradeLevelBandedIn(deg, p, this.bandLvl[i]);
+    this.bandLvl[i] = level;
+    return level;
+  }
+
+  /** The level the degrade band last settled on for part `i` (255: none yet): tests and diagnostics. */
+  bandLevelOf(i: number): number { return this.bandLvl[i]; }
+
+  /** The band level of the building's part 0 filed under doorway key base `base` (`gateShell`): 255 when no part is filed under it or the band has no history for it yet. */
+  shellLevelOf(base: number): number { const i = this.gateShell.get(base); return i === undefined || this.alive[i] === 0 || this.partShell.get(i) !== base ? 255 : this.bandLvl[i]; }
 
   /** The mesh part `i` draws at `level` (-1: nothing). */
   meshOfPart(i: number, level: number): number { return this.store.chains[this.chainOf[i]].levelMesh[level]; }
@@ -2100,10 +2211,15 @@ export class World implements GrassTerrainSource {
     u.view = f.view; u.proj = f.proj; u.sunDir = f.env.sunDir; u.sunColor = f.env.sunColor; u.ambient = this.ambientOverride ?? f.env.ambient;
     u.objectAmbientScale = this.ambientOverride ? 1 : f.env.objectAmbientScale; u.fog = f.env.fog; u.outputSrgb = f.outputSrgb; u.time = f.timeSec ?? 0; u.landTexScale = f.landscapeTexScale ?? 1; u.mipBias = f.mipBias ?? 0;
     u.detailBuilding = this.detailBuilding; u.detailEnvironment = this.detailEnvironment;
+    // Distance rule (fog): per pixel from the character only when the host asks (an Enhanced preset), the frame fogs at all, and the anchor is present and accepted by writeAnchorRel (the origin is the character, or at its x and z with the height pulled in so it is 64 m out at full zoom-out pitched steeply down; a frame mismatch is refused); otherwise w = 0 and every program takes retail's per-vertex fog.
+    const fo = this.fogOriginIn;
+    fo[3] = f.fogFromCharacter === true && f.env.fog !== null && writeAnchorRel(f.anchorChar, f.cameraPos, fo, 0) ? 1 : 0;
+    u.fogOrigin = fo;
     u.haze = this.ambientOverride ? 0 : this.hazeStrength; // no sky behind a sealed interior's fog: off whatever the host says
     u.hemi = f.hemi === true && !this.ambientOverride; // a sealed interior (ambientOverride, cell frame mode 2) has no sky to tint the ambient: off whatever the host says
-    u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight;
+    u.gradeInline = f.gradeInline === true; u.gradeWidth = f.gradeWidth; u.gradeHeight = f.gradeHeight; u.gradeParams = f.gradeParams;
     u.hdrCeiling = this.ambientOverride ? 1 : f.hdrCeiling ?? 1; // a sealed interior (ambientOverride, cell frame mode 2) keeps retail's clamp whatever the host says (the old `hdrActive`: not sealed)
+    u.mpaDepthCut = f.multiPassAlpha === true && f.multiPassAlphaDepthFirst !== false ? f.multiPassAlphaDepthCut ?? 0 : 0;
     this.ubos.update(u, this.blockOrigins, this.blockCount, f.cameraPos, this.blockSide);
   }
   /** The haze colour tint's strength for the next `updateUniforms` (Frame.look.z; `Acgl2.beginFrame` sets it): 0 = off. */
@@ -2114,6 +2230,8 @@ export class World implements GrassTerrainSource {
   detailBuilding = 0;
   detailEnvironment = 0;
   setDetailTilings(building: number, environment: number): void { this.detailBuilding = building; this.detailEnvironment = environment; }
+  /** `Frame.fogOrigin` as `updateUniforms` writes it: the character minus the camera, then 1 for per-pixel fog from the character, 0 for retail's per-vertex fog. Reused every frame. */
+  private readonly fogOriginIn = new Float64Array(4);
   /** The uniform-buffer input, reused every frame (no per-frame allocation). */
   private readonly uboIn: FrameUboInput = {
     view: ZERO16, proj: ZERO16, sunDir: ZERO16, sunColor: ZERO16, ambient: ZERO16, objectAmbientScale: 1, fog: null, outputSrgb: true, time: 0,

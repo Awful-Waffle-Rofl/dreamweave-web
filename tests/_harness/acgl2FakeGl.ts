@@ -130,6 +130,8 @@ export interface FakeGl {
   /** Object lists, created/deleted. */
   created(kind: string): FakeObject[];
   deleted(kind: string): FakeObject[];
+  /** The draw framebuffer (null = the canvas) bound at each drawArrays call, in order. */
+  drawFramebuffers(): Array<FakeObject | null>;
   /** Allocation-free mode: methods are no-ops and nothing is logged (draw-path allocation probes). */
   setQuiet(on: boolean): void;
   setOptions(o: Partial<FakeGlOptions>): void;
@@ -237,6 +239,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
   let activeUnit = REAL.TEXTURE0;
   /** The framebuffer bound for drawing (null: the default one). */
   let drawFb: FakeObject | null = null;
+  const drawFbs: Array<FakeObject | null> = [];
   const multi = {
     multiDrawElementsWEBGL: (...args: unknown[]): void => {
       log.push({ name: 'multiDrawElementsWEBGL', args: args.map(snapshot) });
@@ -317,7 +320,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     deleteTexture: (t) => remove('texture', t),
     deleteShader: (s) => remove('shader', s),
     deleteProgram: (p) => remove('program', p),
-    deleteFramebuffer: (f) => remove('framebuffer', f),
+    deleteFramebuffer: (f) => { remove('framebuffer', f); if (drawFb === f) drawFb = null; }, // deleting the bound framebuffer rebinds the default one, as GL does
     deleteRenderbuffer: (r) => remove('renderbuffer', r),
     deleteVertexArray: (v) => remove('vao', v),
     bindBuffer: (target, buf) => {
@@ -403,7 +406,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
       if (a[5] === REAL.UNSIGNED_BYTE && !(out instanceof Uint8Array)) throw new Error('fakeGl: readPixels(UNSIGNED_BYTE) needs a Uint8Array');
       out.set(opts.readPixelsBytes ?? [255, 255, 255, 255]);
     },
-    drawArrays: () => { if (opts.throwOnDrawArrays) throw new Error('fakeGl: drawArrays threw'); },
+    drawArrays: () => { if (opts.throwOnDrawArrays) throw new Error('fakeGl: drawArrays threw'); drawFbs.push(drawFb); },
   };
 
   // Quiet mode (allocation probes): every method is one shared no-op, nothing is logged, constants are served from a cache. The fake
@@ -455,6 +458,7 @@ export function createFakeGl(initial: FakeGlOptions = {}): FakeGl {
     linkStatusReads: () => linkChecks,
     created: (kind) => createdObjs.get(kind) ?? [],
     deleted: (kind) => deletedObjs.get(kind) ?? [],
+    drawFramebuffers: () => drawFbs,
     setOptions: (o) => { opts = { ...opts, ...o }; },
     setQuiet: (on) => { quiet = on; if (!on) { for (const k of quietOwn) delete glObject[k]; quietOwn.length = 0; } },
   };

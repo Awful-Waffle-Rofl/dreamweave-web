@@ -325,11 +325,11 @@ describe('acgl2 Acgl2 constructor', () => {
     a.invalidateGlState(); // beginFrame already bound the Frame block through the cache: forget it so each pass has to bind both itself
     const from = fake.log.length;
     a.drawOpaque(t);
-    expect(fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1]); // Frame and Lights, both through the cache
+    expect(fake.since(from).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1, 4]); // Frame, Lights and the hover highlight's block (binding 4), all through the cache
     a.invalidateGlState();
     const again = fake.log.length;
     a.drawAlpha(t);
-    expect(fake.since(again).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1]);
+    expect(fake.since(again).filter((c) => c.name === 'bindBufferBase').map((c) => c.args[1])).toEqual([0, 1, 4]);
     expect(a.stats.draws).toBe(0);
   });
 
