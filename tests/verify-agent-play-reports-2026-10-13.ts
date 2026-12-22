@@ -93,7 +93,7 @@ describe('agent play reports 2026-10-13', () => {
     });
   });
 
-  describe('4. a name means the living one here before a corpse, and never a longer name's object', () => {
+  describe('4. a name means the living one here before a corpse, and never an object with a longer name', () => {
     it('cast at "Claude Bulwark" never takes his corpse; with him in view it is him', async () => {
       host.fellows = () => [fellow(BULWARK, 'Claude Bulwark')];
       host.add({ guid: 0x80006001, name: 'Corpse of Claude Bulwark', itemType: 0x200, objectDescFlags: 0x2000, x: 82, y: 22 });
