@@ -274,3 +274,12 @@ describe('nav follow: a step at a height of its own carries it (elevated)', () =
     expect(decide(goldenAt(2), { groundAt: () => null })).toMatchObject({ kind: 'walk', elevated: false });
   });
 });
+
+describe('a final walk ended by an attack', () => {
+  it('is never arrival, in use range or not', () => {
+    const last: FollowLast = { step: 2, action: 'walk', result: 'attacked', tries: 1, waitedMs: 0 };
+    const a = decideFollow({ state: goldenAt(2), indicator: null, me: ME, last, inUseRange: () => true });
+    expect(a).toMatchObject({ kind: 'failed', reason: 'attacked' });
+  });
+});
+
