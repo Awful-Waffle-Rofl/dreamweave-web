@@ -59,6 +59,7 @@ import { dungeonViewerDistance, surfaceViewerCell, surfaceViewerDistance, type S
 import { boomDistanceWithObjects, createViewerObjectSweep } from './scene/ViewerObjectSweep.js';
 import { distanceAnchor, stepDistanceAnchor, type AnchorStepInput } from '@ac/world-geom/distanceAnchor.js';
 import { StreamingStep } from '@ac/world-geom/distanceStreaming.js';
+import { attachAdaptiveGates, feedAdaptiveGates } from './scene/adaptiveGateFeed.js';
 import { cellPortalGraph, outsidePortalPolygons, type ClipRect, type PortalGraph } from '@ac/world-geom/portalFlood.js';
 import { cameraGateView } from './scene/cameraGateView.js';
 import type { Vec3Like } from '@ac/world-geom/gatePortalPoly.js';
@@ -3931,6 +3932,8 @@ async function main() {
   // camera rides a pivot boom now, so camera.y − EYE_HEIGHT is not the feet).
   let playerFeetY = 0;
   const anchorStep: AnchorStepInput = { gameStarted: false, mapView: false, x: 0, feetY: 0, z: 0 }; // reused each frame by stepDistanceAnchor (no per-frame literal)
+  /** Distance rule P10: Adaptive Degrade's deg_mul steps and dynamic resolution's draw-distance steps go through adaptive gates (world-geom/adaptiveGate.ts); fed once per frame below. */
+  const adaptiveGates = attachAdaptiveGates(degradeLod.controller, sceneManager.distanceStepGate);
   // MOVE.chunked-motion-judder — the body is drawn (and the camera aimed)
   // between its sequence's whole-frame steps (animation/StepSmoother.ts);
   // playerWorldX / Z and the feet height stay the simulated position.
@@ -23645,6 +23648,8 @@ async function main() {
     // CORE.17.h.g.c.c — degrade levels: Render::CalcDegLevel (auto bias)
     // then CPhysicsPart::UpdateViewerDistance for every pooled instance and
     // every registered per-object part (Render::viewer_pos = the camera).
+    // Distance rule P10: both adaptive systems see the same facts once per frame, the camera being final (scene/adaptiveGateFeed.ts).
+    feedAdaptiveGates(adaptiveGates, now, sceneManager.cameraRecord.quat, distanceAnchor);
     degradeLod.tick(dt);
     // BUG.chargen-preview-after-sweep — only the world scene's parts take the
     // world camera's distance; the UI viewports' own scenes stay at level 0.
