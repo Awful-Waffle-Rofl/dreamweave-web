@@ -1,6 +1,6 @@
 /**
- * The hover highlight adopter on a fake feed that carries the real feed's handleOf / forEachHeldCopy / forEachHeldCopyOf wiring (a record per object, the held copies on their
- * holder; the player's own record is the self record and handleOf finds it by selfGuid, as ObjectFeed does).
+ * The hover highlight adopter on a fake feed that MIRRORS the real feed's handleOf / forEachHeldCopy / forEachHeldCopyOf (a record per object, the held copies on their holder).
+ * It is a mirror, not the feed: the real methods run in tests/verify-acgl2-object-feed.ts (forEachHeldCopyOf, the selfRec branch included). The fake counts the walks of every record.
  */
 import { describe, expect, it } from 'vitest';
 import { createHoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
@@ -13,14 +13,15 @@ interface Rec { h: number; held: HeldRec[] }
 function fakeFeed() {
   const recs = new Map<number, Rec>();
   let visiting: ((h: number, itemGuid: number) => void) | null = null;
+  const walks = { n: 0 };
   const walk = (r: Rec): void => { for (let i = 0; i < r.held.length; i++) { const hr = r.held[i]!; if (hr.h >= 0) visiting!(hr.h, hr.guid); } };
   const feed: HoverHighlightFeed = {
     handleOf: (g) => recs.get(g)?.h ?? -1,
     // a bound walk like the real feed's (`heldVisit` + `walkHeld`): a closure per call would be the FAKE's allocation, not the adopter's
-    forEachHeldCopy: (visit) => { visiting = visit; recs.forEach(walk); visiting = null; },
+    forEachHeldCopy: (visit) => { walks.n++; visiting = visit; recs.forEach(walk); visiting = null; },
     forEachHeldCopyOf: (holder, visit) => { const r = recs.get(holder); if (!r) return; for (let i = 0; i < r.held.length; i++) { const hr = r.held[i]!; if (hr.h >= 0) visit(hr.h, hr.guid); } },
   };
-  return { recs, feed };
+  return { recs, feed, walks };
 }
 
 interface Call { handles: number[]; n: number; style: number; r: number; g: number; b: number; strength: number; pulseHz: number }
@@ -58,6 +59,42 @@ describe('HoverHighlightAdopter', () => {
     w.rec.guid = SWORD;
     w.adopter.frame(w.target, w.feed);
     expect(w.calls.map((c) => c.handles)).toEqual([[21]]);
+  });
+  it('a world object never walks every record for held copies (only a miss of handleOf does)', () => {
+    const w = world();
+    w.rec.guid = DOOR;
+    for (let i = 0; i < 5; i++) w.adopter.frame(w.target, w.feed);
+    w.rec.guid = GOBLIN; w.rec.withHeld = true;
+    for (let i = 0; i < 5; i++) w.adopter.frame(w.target, w.feed);
+    expect(w.walks.n).toBe(0);
+    w.rec.guid = SWORD;
+    w.adopter.frame(w.target, w.feed);
+    expect(w.walks.n).toBe(1); // control: a held item does walk
+  });
+  it('a core whose setHighlight throws is asked once: the books end at nothing, release does not throw, and later frames do not call it again', () => {
+    const w = world();
+    let calls = 0;
+    const bad: HoverHighlightTarget = { setHighlight: () => { calls++; throw new Error('core down'); } };
+    w.rec.guid = DOOR;
+    expect(() => w.adopter.frame(bad, w.feed)).toThrow('core down');
+    expect(w.adopter.marked).toBe(0);
+    expect(() => w.adopter.release()).not.toThrow(); // what the install does after the throw
+    for (let i = 0; i < 5; i++) w.adopter.frame(bad, w.feed);
+    expect(calls).toBe(1);
+    // a different (rebuilt) core is told again
+    w.adopter.frame(w.target, w.feed);
+    expect(w.calls.map((c) => c.n)).toEqual([1]);
+  });
+  it('release books end at nothing even when the clearing call throws', () => {
+    const w = world();
+    let throwNow = false;
+    const flaky: HoverHighlightTarget = { setHighlight: (_h, n) => { if (throwNow && n === 0) throw new Error('late'); } };
+    w.rec.guid = DOOR;
+    w.adopter.frame(flaky, w.feed);
+    expect(w.adopter.marked).toBe(1);
+    throwNow = true;
+    expect(() => w.adopter.release()).toThrow('late');
+    expect(w.adopter.marked).toBe(0);
   });
   it('withHeld adds the holder\'s copies after its own handle; off, it does not', () => {
     const w = world();

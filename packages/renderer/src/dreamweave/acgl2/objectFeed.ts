@@ -525,7 +525,7 @@ export class Acgl2ObjectFeed {
 
   /**
    * Every held copy the feed has in the layer (a copy on a creature, another player or the local player), as the layer's handle and the HELD ITEM's guid: what the DreamWeave
-   * weapon glow reads to find the wielded items it lights (dreamweave/acgl2/weaponGlow.ts). Walks the books, so it runs on that adopter's scan cadence, not every frame.
+   * weapon glow reads to find the wielded items it lights (dreamweave/acgl2/weaponGlow.ts), and the hover highlight reads to find a hovered held item (a miss of `handleOf`). Walks every record, so the weapon glow runs it on its scan cadence and the hover highlight only on that miss, never for a world object.
    * A copy that is not attached (handle < 0) is skipped.
    */
   forEachHeldCopy(visit: (h: number, itemGuid: number) => void): void {
@@ -543,7 +543,7 @@ export class Acgl2ObjectFeed {
     const list = rec.held;
     for (let i = 0; i < list.length; i++) { const hr = list[i]!; if (hr.h >= 0) visit(hr.h, hr.guid as number); }
   }
-  /** The visitor of the walk in progress and the walk itself, bound once: `forEachHeldCopy` runs every 15 frames and builds no closure. */
+  /** The visitor of the walk in progress and the walk itself, bound once: `forEachHeldCopy` builds no closure per walk. */
   private heldVisit: ((h: number, itemGuid: number) => void) | null = null;
   private readonly walkHeld = (rec: ObjRec): void => {
     const list = rec.held, visit = this.heldVisit!;

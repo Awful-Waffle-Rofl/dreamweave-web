@@ -216,7 +216,7 @@ import { MarkerAdopter } from './dreamweave/acgl2/markerAdopter.js';
 import { NO_MISSILES, OwnEquipmentEffects, WeaponGlowAdopter } from './dreamweave/acgl2/weaponGlow.js';
 import { HoverHighlightAdopter } from './dreamweave/acgl2/hoverHighlightAdopter.js';
 import { hoverHighlightRecord } from '@ac/world-geom/records/hoverHighlight.js';
-import { hoverHighlightGuid } from './dreamweave/hover/hoverTarget.js';
+import { hoverGuidFor } from './dreamweave/hover/hoverTarget.js';
 import { SkyGradientAdopter } from './dreamweave/acgl2/skyGradientAdopter.js';
 import { SkyCloudAdopter } from './dreamweave/acgl2/skyCloudAdopter.js';
 import { SkyDetailAdopter } from './dreamweave/acgl2/skyDetailAdopter.js';
@@ -5289,11 +5289,13 @@ async function main() {
   /** The per-frame sr_MouseOver find (called from animate). */
   function runHoverFind(): void {
     const req = hoverFind.frame(gameUI.hudDragInProgress());
-    if (req) hoverWorldAt(req.x, req.y, req.dragging);
-    else hoverHighlightRecord.guid = 0; // the pointer left the view: nothing is under it (lastHoverFoundGuid keeps its old value, as before)
+    const found = req ? hoverWorldAt(req.x, req.y, req.dragging) : null;
+    // Rewritten every frame from this frame's find, so a pointer that left, a find that did not run (no game, no renderer, no object manager) or a stale guid marks nothing.
+    hoverHighlightRecord.guid = hoverGuidFor(req !== null, found, { mouseLooking: cameraController.isMouseLookActive, hasPointer: hoverFind.hasPointer });
   }
-  function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
-    if (!gameStarted || !sceneManager.renderer) return;
+  /** The find this frame (the one hoverWorldAt ran), or null when it did not run. */
+  function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): ReturnType<typeof findUnderRay> {
+    if (!gameStarted || !sceneManager.renderer) return null;
 
     const rect = canvasViewport;
     aimPickCaster(pickCaster, sceneManager.cameraRecord, clientX, clientY, rect);
@@ -5308,7 +5310,6 @@ async function main() {
       const hit = found && 'ownGuid' in found ? { guid: found.ownGuid, name: found.name } : found;
       const foundChanged = (hit?.guid ?? 0) !== lastHoverFoundGuid;
       lastHoverFoundGuid = hit?.guid ?? 0;
-      hoverHighlightRecord.guid = hoverHighlightGuid(found, { mouseLooking: cameraController.isMouseLookActive, hasPointer: hoverFind.hasPointer });
       // sr_MouseOver (1): never lights, but a find of a different object (or
       // of nothing) restores the one still blinking — retail's wrapper re-finds
       // under the mouse every frame (Global_Loop) and RecvNotice restores on
@@ -5344,7 +5345,9 @@ async function main() {
       // bitmaps (retail ClientUISystem::UpdateCursorState); cursor updates
       // regardless of the tooltip setting since it isn't a "tooltip".
       updateWorldCursor(!!hit);
+      return found;
     }
+    return null;
   }
 
   // ── Toolbar / key Use + Examine on a selected object ─────────────────

@@ -19,3 +19,11 @@ export function hoverHighlightGuid(found: HoverFound, ctx: HoverTargetContext): 
   if ('ownGuid' in found) return 0;
   return found.guid;
 }
+
+/**
+ * The record's guid for THIS frame, a pure function of this frame (no earlier guid goes in, so none can go stale). `requested` is whether the per-frame find was asked
+ * for at all (the pointer is in the view); `found` is what the find returned, null when it did not run (no game, no renderer, no object manager). No request is 0.
+ */
+export function hoverGuidFor(requested: boolean, found: HoverFound, ctx: HoverTargetContext): number {
+  return requested ? hoverHighlightGuid(found, ctx) : 0;
+}
