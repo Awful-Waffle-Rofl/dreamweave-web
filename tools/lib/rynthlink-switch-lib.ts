@@ -87,6 +87,6 @@ export function atSelectVerdict(v: { openBefore: number; closedMs: number | null
 }
 
 /** W5. A page that loads while the switch is off: the link may open before the server is asked, and nothing acts. */
-export function freshPageVerdict(v: { after: Activity; openAtEnd: number }): Verdict {
-  return verdictOf(quiet(v.after, 8) && v.openAtEnd === 0);
+export function freshPageVerdict(v: { after: Activity; openAtEnd: number; attacksSinceEntry: number }): Verdict {
+  return verdictOf(quiet(v.after, 8) && v.openAtEnd === 0 && v.attacksSinceEntry === 0);
 }

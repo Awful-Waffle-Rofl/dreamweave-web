@@ -87,6 +87,6 @@ describe('the server switch step', () => {
     eachBreaks(atSelectVerdict, { openBefore: 1, closedMs: 900 as number | null, reopened: true, row: 'Connected.' }, [
       { openBefore: 0 }, { closedMs: null }, { closedMs: 2500 }, { reopened: false }, { row: 'Off.' },
     ]);
-    eachBreaks(freshPageVerdict, { after: still, openAtEnd: 0 }, [{ after: busy }, { openAtEnd: 1 }]);
+    eachBreaks(freshPageVerdict, { after: still, openAtEnd: 0, attacksSinceEntry: 0 }, [{ after: busy }, { openAtEnd: 1 }, { attacksSinceEntry: 1 }]);
   });
 });

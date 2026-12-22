@@ -1162,7 +1162,6 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const w1 = { fought, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
         lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
       record('W1', 'off in the middle of a fight', offVerdict(w1), w1);
-      await stopRynthAi();
 
       // W2
       const madeBefore = await socketsMade();
@@ -1181,6 +1180,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const onLines = (await chatCount(page, LINE.serverOnAgain)) - onBefore;
       const socketsInWorld = (await socketsMade()) - inWorldFrom;
       const openAtSelect = await relink(page);
+      // Its macro was never told to stop: the link was closed under it.
+      await stopRynthAi();
       await lockDown();
       const foughtAgain = await fights();
       const w3 = { onLines, socketsInWorld, openAtSelect, row: await rowNow(page), foughtAgain };
@@ -1214,15 +1215,17 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await sleep(page, 3000);
       const attacksFrom = attacks;
       await enterAgain(page);
+      // A new page: judged again before the first admin command.
+      await assertLocalCrowdPage(page);
       await ensureFoes(page, 2, DUMMY);
       const quietAfter = activity(await watch(page, 15_000));
       const sockets = await ev<Array<{ openedAt: number; closedAt: number }>>(page, '(window.__rlSockets ?? []).map((s) => ({ openedAt: s.__rl.openedAt, closedAt: s.__rl.closedAt }))');
       const frames = rynthFrames.slice(framesFrom);
       const byType = (fromPage: boolean): Record<string, number> => frames.filter((f) => f.fromPage === fromPage).reduce<Record<string, number>>(
         (out, f) => ({ ...out, [`0x${f.type.toString(16).padStart(2, '0')}`]: (out[`0x${f.type.toString(16).padStart(2, '0')}`] ?? 0) + 1 }), {});
-      const w5 = { after: quietAfter, openAtEnd: await openSockets(page) };
+      const w5 = { after: quietAfter, openAtEnd: await openSockets(page), attacksSinceEntry: attacks - attacksFrom };
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {
-        ...w5, attacksSinceBeforeEntry: attacks - attacksFrom,
+        ...w5,
         socketOpenMs: sockets.map((s) => (s.openedAt && s.closedAt ? Math.round(s.closedAt - s.openedAt) : null)),
         toRynthBeforeTheClose: byType(true), fromRynthBeforeTheClose: byType(false),
       });
