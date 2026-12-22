@@ -35,6 +35,8 @@ export class WaterHost {
   private readonly fog: SkyFogRecord;
   /** The level the last frame wrote (0: off). */
   level = 0;
+  /** The live foam strength override (`gfxDebug.set('waterFoamStrength', n)`); negative = none, acgl2's default (WATER_LOOK2.foamStrength). */
+  foamStrengthOverride = -1;
 
   constructor(opts: WaterHostOptions = {}) {
     this.record = opts.record ?? waterRecord;
@@ -58,6 +60,13 @@ export class WaterHost {
     if (level >= 2) this.writeLevel2(ctx, r);
   }
 
+  /** The live foam strength: 0..1 (clamped), or any negative number to drop the override and use the shipped default. Non-finite is refused. */
+  setFoamStrength(v: number): boolean {
+    if (!Number.isFinite(v)) return false;
+    this.foamStrengthOverride = v < 0 ? -1 : v > 1 ? 1 : v;
+    return true;
+  }
+
   private readonly dir = new Float64Array(3);
 
   /**
@@ -66,6 +75,7 @@ export class WaterHost {
    * none indoors). Allocation-free.
    */
   private writeLevel2(ctx: GfxFrameContext, r: WaterRecord): void {
+    r.foamStrength = this.foamStrengthOverride;
     const env = ctx.env;
     const indoors = env.sealedInterior() || env.indoorView();
     const sun = env.sun();
@@ -121,5 +131,7 @@ export const installWater: GfxFeatureInstaller = (rt) => {
   const host = new WaterHost();
   // Not `rendersWithThree`: the level is data acgl2 reads.
   rt.pipeline.addFrameHook({ id: 'water', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
-  rt.debugInfo('water', () => ({ level: host.level, skyOk: host.skyOk }));
+  // The owner's tuning knob for the shore foam (debug pages only): `__ac.gfxDebug.set('waterFoamStrength', 0..1)`; a negative number restores the shipped default. Level 2 water (Medium and High) only.
+  rt.debugValue?.('waterFoamStrength', (v) => { host.setFoamStrength(v); });
+  rt.debugInfo('water', () => ({ level: host.level, skyOk: host.skyOk, foamStrength: host.foamStrengthOverride }));
 };

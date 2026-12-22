@@ -135,7 +135,7 @@ export class FrameInputBuilder {
   /** The `FrameInput.water` object, reused each frame (the input carries it only while the level is above 0). */
   private readonly waterIn = {
     level: 0, time: 0, loadRadius: 0, skyH: new Float64Array(3), skyZ: new Float64Array(3), skyOk: false,
-    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0,
+    sunDir: new Float64Array([0, 1, 0]), sunGlint: new Float64Array(3), night: 0, moonDir0: new Float64Array([0, 1, 0]), moon0: 0, moonDir1: new Float64Array([0, 1, 0]), moon1: 0, rawTime: 0, foamStrength: -1,
   };
   private readonly farShadingRec: FarShadingRecord;
   private readonly softGlowRec: SoftGlowRecord;
@@ -229,7 +229,7 @@ export class FrameInputBuilder {
       for (let i = 0; i < 3; i++) { w.skyH[i] = wr.skyH[i]; w.skyZ[i] = wr.skyZ[i]; }
       if (wr.level >= 2) { // the level 2 inputs (E12)
         for (let i = 0; i < 3; i++) { w.sunDir[i] = wr.sunDir[i]; w.sunGlint[i] = wr.sunGlint[i]; w.moonDir0[i] = wr.moonDir0[i]; w.moonDir1[i] = wr.moonDir1[i]; }
-        w.night = wr.night; w.moon0 = wr.moon0; w.moon1 = wr.moon1; w.rawTime = wr.rawTime;
+        w.night = wr.night; w.moon0 = wr.moon0; w.moon1 = wr.moon1; w.rawTime = wr.rawTime; w.foamStrength = wr.foamStrength;
       }
       this.out.water = w;
     } else this.out.water = undefined;

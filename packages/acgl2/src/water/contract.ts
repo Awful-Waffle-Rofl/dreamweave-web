@@ -160,6 +160,11 @@ export const WATER_LOOK2 = Object.freeze({
   foamPulse: 0.9,
   /** Foam fades out between these distances (m); coarse (reduced) blocks draw none. patch.ts:110. */
   foamFade: Object.freeze([300, 450] as const),
+  /**
+   * The foam's peak opacity multiplier (1 = the foam colour at full weight, as before; 0 = no foam). The host may override it live (`gfxDebug.set('waterFoamStrength', n)`); a frame that carries none gets this.
+   * 0.5 by the owner's request "Water edge could be toned down a bit" (a night shore drew a bright, saturated band against dark ground).
+   */
+  foamStrength: 0.5,
 });
 /** The Fresnel reflection's cap. 95ea11c5 water/constants.ts:16. */
 export const WATER_FRESNEL_MAX = 0.3;
@@ -224,7 +229,7 @@ export const WATER_BLOCK2_OFFSET = { sun: 16, night: 19, sunCol: 20, skyOn: 23, 
  * (x and y of octave 0, then of octave 1; period = that octave's lattice, in noise cells), the foam's lattice scroll (its lattice) and the foam pulse phase (2 pi). The shader adds them as they
  * are, so none of these terms depends on the water clock's wrap (`WATER_TIME_PERIOD_S`, which only the level 1 terms ride) and none pops: the ripples' and the foam's 0.9, 0.55, -0.7, 1.1 and 0.35
  * cells per second do not divide the 12000 s period, and the pulse's 0.9 rad per second cannot divide any. Block lanes: rip[0..3] then foam[0] (scroll) and foam[1] (pulse phase), at
- * `WATER_BLOCK2_OFFSET.rip` and `.foam`.
+ * `WATER_BLOCK2_OFFSET.rip` and `.foam`. The foam's third lane (`foam + 2`) carries the foam strength (not a phase), written as it is: `FrameInput.water.foamStrength`, else WATER_LOOK2.foamStrength.
  */
 export const WATER_PHASE_RATES = new Float64Array([WATER_LOOK2.rippleScroll[0][0], WATER_LOOK2.rippleScroll[0][1], WATER_LOOK2.rippleScroll[1][0], WATER_LOOK2.rippleScroll[1][1], WATER_LOOK2.foamScroll, WATER_LOOK2.foamPulse]);
 export const WATER_PHASE_PERIODS = new Float64Array([WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[0], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.rippleLattice[1], WATER_LOOK2.foamLattice, 2 * Math.PI]);
