@@ -117,6 +117,7 @@ export function spawnPool(map: SpawnMap, wcids: readonly number[], realm: number
  * route alone and would send the body to a creature that is not there). A wcid with no spawn row stays (nothing is known against it), and so does one with any live row. Unchanged
  * when no listed wcid is live or none is event-only, or the verb is not a `navto npc` list. `eventOnlyAll` is true when no listed wcid has a live spawn and at least one has an
  * event-only one: whichever creature the server picks then exists only while a world event runs.
+ * WaffleACE #2798 applies the same rule live on the server; this client copy guards against an older server that still picks an event-only creature.
  */
 export function liveNavto(verb: string, map: SpawnMap, realm: number): { verb: string; dropped: number[]; eventOnlyAll: boolean } {
   const wcids = navtoNpcWcids(verb);

@@ -889,10 +889,12 @@ function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
   }
   if (sources.some(isGroundSource)) return { actions: strictPickup(ctx, wcid), held: false, gap: null };
   // No ground source, but a generator that creates the item INSIDE itself (a chest's contents): walk to the container, open it and take the item out. Which one when the data names
-  // several: the first with a baked spawn (the client can walk there on its own), else the first listed.
+  // several: the first with a LIVE baked spawn (the client can walk there on its own; a row marked `eventOnly` exists only while a world event runs), else the first with any baked spawn,
+  // else the first listed. No realm filter here (as before the eventOnly key), so a playbook without the key picks the same holder as ever.
   const holders = sources.filter(isContainerSource).map((s) => s.source).filter((w): w is number => typeof w === 'number');
   if (holders.length > 0) {
-    const holder = holders.find((w) => (ctx.pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? holders[0];
+    const rows = (w: number) => ctx.pb.spawns?.[String(w)] ?? [];
+    const holder = holders.find((w) => rows(w).some((r) => !isEventOnlySpawn(r))) ?? holders.find((w) => rows(w).length > 0) ?? holders[0];
     return strictTakeFrom(ctx, wcid, holder);
   }
   const giver = sources.find((s) => s.kind === 'give');
