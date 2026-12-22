@@ -36,9 +36,10 @@ function rig(o: { on?: boolean; permission?: RynthPermissionState } = {}) {
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } } as unknown as Storage;
   const timers: Array<() => void> = [];
   const attempts: Array<{ peer: FakeRynth; signal: AbortSignal; open(): void; fail(): void }> = [];
+  let heard: (e: { key: string | null }) => void = () => {};
   const connector = createRynthConnector({
     runtime: w.runtime,
-    setting: createRynthSetting(storage, null),
+    setting: createRynthSetting(storage, { addEventListener: (_type, fn) => { heard = fn; } }),
     permission: { state: o.permission ?? 'granted', watch: () => {} },
     openTransport: (signal) => new Promise<LinkTransport>((resolve, reject) => {
       const peer = new FakeRynth();
@@ -68,6 +69,8 @@ function rig(o: { on?: boolean; permission?: RynthPermissionState } = {}) {
     peer: () => attempts[attempts.length - 1].peer,
     row: () => connector.status().text,
     server: (allowed: boolean) => w.arrive(update(allowed ? 1 : 0)),
+    /** Another tab ticks or unticks the box. */
+    otherTab(on: boolean): void { data.set(RYNTH_LINK_KEY, on ? '1' : '0'); heard({ key: RYNTH_LINK_KEY }); },
     /** Every line either side put in chat. */
     lines: () => [...w.lines(), ...said],
     /** Frames for `ms`: long enough for the attack bar to fill and the swing to go out. */
@@ -408,6 +411,14 @@ describe('a tick while "off" still owes the permission question', () => {
     expect(r.attempts).toHaveLength(0);
     r.server(true);
     expect(r.attempts).toHaveLength(1);
+  });
+
+  it('owes nothing after another tab unticks and ticks again: only the player\'s own tick asks', () => {
+    const r = staleOff();
+    r.otherTab(false);
+    r.otherTab(true);
+    r.server(true);
+    expect(r.attempts).toHaveLength(0);
   });
 
   it('owes nothing once unticked', () => {

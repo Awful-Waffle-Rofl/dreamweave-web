@@ -355,8 +355,6 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       owesQuestion = ask && !allowed;
       attempt(ask);
     } else {
-      offSeen = false;
-      owesQuestion = false;
       giveUp();
       d.runtime.close();
     }
