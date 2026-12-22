@@ -93,10 +93,30 @@ export function writeHoverHighlightSettings(s: HoverHighlightSettings): void {
 
 /** The player's choice from the Options toggle: stored as explicit, wins over the preset on every preset. */
 export function setHoverHighlightEnabled(on: boolean): void {
-  writeHoverHighlightSettings({ ...readHoverHighlightSettings(), style: on ? 1 : 0, explicit: true });
+  restoreHoverHighlightChoice({ explicit: true, style: on ? 1 : 0 });
+}
+
+function notifyChange(): void {
   for (const fn of [...listeners]) {
     try { fn(); } catch { /* a listener must not break the Options row */ }
   }
+}
+
+/** The stored choice (for Reset to put back). */
+export function hoverHighlightChoice(): { explicit: boolean; style: number } {
+  const { explicit, style } = readHoverHighlightSettings();
+  return { explicit, style };
+}
+
+/** Put a choice back as it was (Reset). */
+export function restoreHoverHighlightChoice(c: { explicit: boolean; style: number }): void {
+  writeHoverHighlightSettings({ ...readHoverHighlightSettings(), explicit: c.explicit, style: c.style });
+  notifyChange();
+}
+
+/** Back to following the preset (Options Defaults): no explicit choice, so Classic is off and Low, Medium and High are on. */
+export function clearHoverHighlightChoice(): void {
+  restoreHoverHighlightChoice({ explicit: false, style: HOVER_HIGHLIGHT_DEFAULTS.style });
 }
 
 /** What the Options toggle shows: whether the highlight is in force under this preset. */

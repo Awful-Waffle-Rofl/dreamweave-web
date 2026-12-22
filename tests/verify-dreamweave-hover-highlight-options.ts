@@ -27,7 +27,17 @@ describe('GameUI Options: hover highlight row', () => {
         const root = doc.createElement('div');
         parent.appendChild(root);
         const elements = new Map<number, HTMLElement>();
-        for (const id of OPT_IDS) { const el = doc.createElement('div'); root.appendChild(el); elements.set(id, el); }
+        for (const id of OPT_IDS) {
+          const el = doc.createElement('div'); root.appendChild(el); elements.set(id, el);
+          if (id === 0x10000211) { // the footer buttons (Apply, Reset, Defaults) live under this pane
+            for (const bid of [0x100001fc, 0x100001fd, 0x100001fe]) {
+              const btn = doc.createElement('div');
+              btn.dataset.elementId = `0x${bid.toString(16)}`;
+              for (const sid of [0x100002ce, 0x100002cf, 0x100002d0]) { const slice = doc.createElement('div'); slice.dataset.elementId = `0x${sid.toString(16)}`; btn.appendChild(slice); }
+              el.appendChild(btn);
+            }
+          }
+        }
         return {
           root, elements, setState: () => {}, setText: () => {}, setInteractive: () => {}, setVisible: () => {},
           setTexture: () => {}, onClick: () => {}, close: () => { root.remove(); },
@@ -86,5 +96,31 @@ describe('GameUI Options: hover highlight row', () => {
     row()!.click();
     expect(readHoverHighlightSettings()).toMatchObject({ explicit: true, style: 1 });
     expect(isHoverHighlightEnabled('classic')).toBe(true);
+  });
+  const footer = (id: number): HTMLElement => {
+    const btn = H.ui.optionsPanel?.querySelector(`[data-element-id="0x${id.toString(16)}"]`) as HTMLElement | null;
+    expect(btn, `footer button 0x${id.toString(16)}`).toBeTruthy();
+    return btn!;
+  };
+  const click = (el: HTMLElement): void => { el.dispatchEvent(new H.win.MouseEvent('click', { bubbles: true })); };
+
+  it('Defaults clears an explicit choice: on High, then Classic gives off (an explicit on would have held)', () => {
+    dw(); withPreset('high'); open();
+    row()!.click(); // explicit off
+    row()!.click(); // explicit on
+    expect(readHoverHighlightSettings()).toMatchObject({ explicit: true, style: 1 });
+    click(footer(0x100001fe));
+    expect(readHoverHighlightSettings().explicit).toBe(false);
+    expect(isHoverHighlightEnabled('high')).toBe(true);
+    expect(isHoverHighlightEnabled('classic')).toBe(false);
+  });
+  it('Reset puts the stored choice back as it was when the panel opened', () => {
+    dw(); withPreset('high'); open();
+    expect(readHoverHighlightSettings().explicit).toBe(false);
+    row()!.click(); // explicit off
+    expect(readHoverHighlightSettings().explicit).toBe(true);
+    click(footer(0x100001fd));
+    expect(readHoverHighlightSettings().explicit).toBe(false); // back to following the preset
+    expect(isHoverHighlightEnabled('high')).toBe(true);
   });
 });

@@ -78,7 +78,7 @@ import {
   readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
   COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
-import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, isHoverHighlightEnabled, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
+import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, clearHoverHighlightChoice, hoverHighlightChoice, isHoverHighlightEnabled, restoreHoverHighlightChoice, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
 import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
 import {
   getItemPopoverSettings, setItemPopoverEnabled, setItemPopoverDwellMs, ITEM_POPOVER_ENABLED_OPTION_KEY, ITEM_POPOVER_ENABLED_OPTION_LABEL,
@@ -3248,6 +3248,8 @@ export class GameUI {
   // footer "Reset" button can revert the session's edits (our toggles apply
   // live, so there is no staged-changes buffer to roll back without this).
   private optionsSnapshot: Record<string, boolean | number | string> | null = null;
+  /** DreamWeave: the hover highlight's stored choice when optionsSnapshot was taken (Reset puts it back). */
+  private hoverChoiceSnapshot: { explicit: boolean; style: number } | null = null;
   /** DreamWeave: the chosen graphics tier when optionsSnapshot was taken (Reset restores it). */
   private gfxSnapshotChosen: GfxPreset | null = null;
   /** The visible page's Apply / Reset handles (PlayerOptionPage::OnOptionChanged gates them). */
@@ -31889,6 +31891,7 @@ export class GameUI {
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
+      if (isDreamWeave()) this.hoverChoiceSnapshot = hoverHighlightChoice();
       this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
       this.renderOptionsPanel();
     } else {
@@ -32526,6 +32529,7 @@ export class GameUI {
     const OPT_FOOTER_BTNS: Array<{ id: number; str: number; fallback: string; action: () => void }> = [
       { id: 0x100001fc, str: 10525769, fallback: 'Apply', action: () => {
         this.optionsSnapshot = { ...this.optionsSettings };
+        if (isDreamWeave()) this.hoverChoiceSnapshot = hoverHighlightChoice();
         this.gfxSnapshotChosen = this.gfxUiOn() ? this.gfxController!.get().chosen : null;
         this.saveOptionsSettings();
         this.flushChatOptionsSave();
@@ -32548,6 +32552,7 @@ export class GameUI {
         } else {
           this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsSnapshot));
         }
+        if (isDreamWeave() && this.hoverChoiceSnapshot) restoreHoverHighlightChoice(this.hoverChoiceSnapshot);
         this.markChatOpacityOptionsPresent(changed);
       } },
       { id: 0x100001fe, str: 85969299, fallback: 'Defaults', action: () => {
@@ -32569,6 +32574,7 @@ export class GameUI {
         } else {
           this.applyOptionsBulk(this.pickVisiblePageOptions(this.optionsPageDefaults()));
         }
+        if (isDreamWeave() && this.optionsTab === 'config') clearHoverHighlightChoice(); // back to following the preset; the repainted row shows the preset default
         // Retail restores only the visible page's options; the Chat page
         // owns the two sliders.
         if (this.optionsTab === 'chat') this.markChatOpacityOptionsPresent(['chatInactiveOpacity', 'chatActiveOpacity']);
@@ -32654,7 +32660,7 @@ export class GameUI {
     const defaults: Record<string, boolean | number | string> = {
       ...GameUI.OPTIONS_DEFAULTS, ...rules.optionDefaults, ...rules.configDefaultsValues, ...GameUI.dreamWeaveConfigDefaults(),
       [DECAL_PLUGINS_OPTION_KEY]: rules.decalPlugins,
-      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: this.hoverHighlightShown(), [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
+      ...(isDreamWeave() ? { [MAP_OPTION_KEY]: true, [QUICK_MOVE_OPTION_KEY]: true, [QUEST_DIRECTION_OPTION_KEY]: true, [HOVER_HIGHLIGHT_OPTION_KEY]: (this.gfxController?.get().chosen ?? 'classic') !== 'classic', [ITEM_POPOVER_ENABLED_OPTION_KEY]: true, [ITEM_POPOVER_DWELL_OPTION_KEY]: ITEM_POPOVER_DEFAULT_DWELL_MS, ...(this.questsPinsControl ? { [QP_OPTION_KEY]: true } : {}) } : {}), // Enhanced map, quick move, quest direction marker, item popover and the Quests & Pins window defaults
     };
     for (const k of rules.configDefaultsKeep) {
       if (this.optionsSettings[k] !== undefined) defaults[k] = this.optionsSettings[k];
@@ -32708,7 +32714,7 @@ export class GameUI {
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
     if (isDreamWeave() && QUEST_DIRECTION_OPTION_KEY in target) setQuestDirectionEnabled(!!this.optionsSettings[QUEST_DIRECTION_OPTION_KEY]);
-    if (isDreamWeave() && HOVER_HIGHLIGHT_OPTION_KEY in target) setHoverHighlightEnabled(!!this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY]);
+    // The hover highlight is not applied here: Reset and Defaults own it (restore / clear the choice), so Defaults follows the preset again.
     if (this.questsPinsControl && QP_OPTION_KEY in target) {
       this.bulkApplying = true;
       try { this.questsPinsControl.setWanted(!!this.optionsSettings[QP_OPTION_KEY]); } finally { this.bulkApplying = false; }

@@ -6,7 +6,7 @@ import { GfxDebugRegistry, GfxEffectsFanout, type GfxRuntime } from '../packages
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { installHoverHighlightFor } from '../packages/renderer/src/dreamweave/hover/hoverHighlightHost.ts';
 import {
-  HOVER_HIGHLIGHT_DEFAULTS, HOVER_HIGHLIGHT_STORE_KEY, effectiveHoverStyle, isHoverHighlightEnabled, readHoverHighlightSettings, resetHoverHighlightMemory, setHoverHighlightEnabled,
+  HOVER_HIGHLIGHT_DEFAULTS, HOVER_HIGHLIGHT_STORE_KEY, effectiveHoverStyle, isHoverHighlightEnabled, readHoverHighlightSettings, resetHoverHighlightMemory, setHoverHighlightEnabled, clearHoverHighlightChoice, hoverHighlightChoice, restoreHoverHighlightChoice,
 } from '../packages/renderer/src/dreamweave/hover/hoverHighlightSettings.ts';
 
 let store: Map<string, string>;
@@ -61,6 +61,28 @@ describe('the Options toggle store', () => {
     setHoverHighlightEnabled(true);
     expect(PRESETS.map((p) => isHoverHighlightEnabled(p))).toEqual([true, true, true, true]);
     expect(JSON.parse(store.get(HOVER_HIGHLIGHT_STORE_KEY)!)).toMatchObject({ explicit: true, style: 1 });
+  });
+  it('clearing the choice (Defaults) returns to following the preset: High on, then Classic off', () => {
+    setHoverHighlightEnabled(true);
+    clearHoverHighlightChoice();
+    expect(hoverHighlightChoice()).toEqual({ explicit: false, style: 0 });
+    expect(PRESETS.map((p) => isHoverHighlightEnabled(p))).toEqual([false, true, true, true]);
+  });
+  it('restoring a choice (Reset) puts back what was stored, explicit or not', () => {
+    setHoverHighlightEnabled(false);
+    const before = hoverHighlightChoice();
+    setHoverHighlightEnabled(true);
+    restoreHoverHighlightChoice(before);
+    expect(isHoverHighlightEnabled('high')).toBe(false);
+    restoreHoverHighlightChoice({ explicit: false, style: 0 });
+    expect(isHoverHighlightEnabled('high')).toBe(true);
+  });
+  it('clearing moves a live record that follows the preset', () => {
+    const { rec, setPreset } = rig();
+    setPreset('high');
+    setHoverHighlightEnabled(false); expect(rec.style).toBe(0);
+    clearHoverHighlightChoice(); expect(rec.style).toBe(1);
+    setPreset('classic'); expect(rec.style).toBe(0);
   });
   it('a blocked store keeps the choice for the page', () => {
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } });
