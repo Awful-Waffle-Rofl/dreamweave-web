@@ -1,26 +1,25 @@
 /**
- * Nav-to route follower, the decision half (see navWire.ts, navStore.ts; contract Docs/WebClient/nav-route-v1.md in the ACE repo).
+ * Nav-to route follower, the decision half (see navWire.ts, navStore.ts, navWatch.ts).
  *
  * Pure: `decideFollow` takes what the client knows (the held route state, where the character stands, the outcome of the
  * action it asked for last) and returns the ONE next thing to do. No DOM, no clock, no network, no agent API: the executor
  * (autoplay/travelController.ts) owns time, retries' bookkeeping and the walking itself. A player-safe core: it never invents
  * a step, it only does what the server planned, one step at a time, and ends in a typed reason when it cannot.
  *
- * How the server shapes a route (NavPlanner, doc "Semantics"):
- *  - the steps are an ordered list of at most 16; `current` is the step the player is on; the whole route is sent again when
- *    the plan lands and whenever `current` advances (and again after a replan, which the client sees as Pending first);
+ * The route:
+ *  - the steps are an ordered list of at most 16; `current` is the step the player is on;
  *  - a step's cell/xyz is the place the player must reach for that step: the portal to walk into, the NPC to talk to, or (the
  *    one final Walk) the target. A Recall or Gem has no place to reach (flag NoWaypoint): the player uses it where they stand;
- *  - progress is judged on the SERVER once a second: a jump (Portal, Talk, Recall, Gem) advances `current` when it sees the
- *    teleport, and the route ends with Cleared/Arrived within 10 m (3D) of the final waypoint. This module never decides a
- *    step is done on its own: after an action it waits for the server's word (CONFIRM_*_MS), and only then tries again or fails.
+ *  - the server answers once and judges nothing. A jump (Portal, Talk, Recall, Gem) is done when the trip watch sees the
+ *    teleport land where planned and advances `current`; the trip has ARRIVED when the final walk reports success and the
+ *    character is on the target's floor, or the walk ends within the use range of a thing standing at the target.
  */
-import { NavClearReason, NavStepFlag, NavStepKind, type NavStep } from './navWire.js';
+import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, NavClearReason, NavStepFlag, NavStepKind, type NavStep } from './navWire.js';
 import type { NavState } from './navStore.js';
 
 /** Why a trip ended without arriving. A fixed set: callers switch on it. */
 export const TRAVEL_FAIL_REASONS = [
-  /** The server found no way (NoRoute, GraphFailed). */
+  /** No route to follow: the server found none, or the trip watch gave up asking (the detail says which). */
   'noroute',
   /** The target, or the route's current step, is in a realm the character is not in. */
   'otherrealm',
@@ -34,11 +33,9 @@ export const TRAVEL_FAIL_REASONS = [
   'stopped',
   /** A walk could not make progress (the walker's own give-up) and its retry did not either. */
   'stuck',
-  /** A walk reported arrival twice and the server never moved the route on (the body is somewhere the server does not count as the place). */
-  'no-advance',
   /** The step's place is at a height (a roof, a ledge up a stair) the walk found no way to: it is not stuck on the ground, there is no way up from here. */
   'elevated-goal',
-  /** A step, the wait for the server's plan, or the whole route ran out of time. */
+  /** A step, the wait for a route, or the whole trip ran out of time. */
   'timeout',
   /** A portal could not be found or used, or using it did not move the route on. */
   'portal',
@@ -61,16 +58,15 @@ export const TRAVEL_FAIL_REASONS = [
 ] as const;
 export type TravelFailReason = (typeof TRAVEL_FAIL_REASONS)[number];
 
-/** The server's arrival radius (3D, metres) for the final waypoint: the contract's "within 10 m". */
-export const ARRIVE_M = 10;
-/** How near a walk aims to get to its waypoint (well inside ARRIVE_M so the server's 3D test passes with slack). */
+/** How near a walk aims to get to its waypoint. */
 export const WALK_WITHIN_M = 3;
 /** Tries per step (the first and one retry) before a step's failure ends the trip. */
 export const MAX_TRIES = 2;
-/** After a walk reports arrival, how long the server's Cleared(Arrived) is waited for before the walk is tried again. */
-export const CONFIRM_ARRIVE_MS = 5000;
-/** After a portal, talk, recall or gem reports it worked, how long the server's step advance (or replan) is waited for. */
-export const CONFIRM_JUMP_MS = 8000;
+/**
+ * After a portal, talk, recall or gem reports it worked, how long the step advance is waited for before it is tried again. The
+ * trip watch advances on the teleport message itself, which is in before the action reports, so this is only slack.
+ */
+export const CONFIRM_JUMP_MS = 1000;
 /** Landblock edge, metres (the server's local x/y are within one landblock). */
 export const LANDBLOCK_M = 192;
 /**
@@ -84,9 +80,9 @@ export interface FollowMe { x: number; y: number; z: number; realm: number | nul
 
 /** What the action asked for last did, as the executor saw it. */
 export type FollowResult =
-  /** It reported success (walked to within reach, went through, recalled). The server has yet to confirm. */
+  /** It reported success (walked to within reach, went through, recalled). */
   | 'ok'
-  /** Something else moved the character under the action (a death, a recall): the server's replan is waited for as after `ok`, before trying again. */
+  /** Something else moved the character under the action (a death, a recall): a new route is waited for as after `ok`, before trying again. */
   | 'moved'
   /** A walk that gave up (the walker's stall rules ended it). */
   | 'stuck'
@@ -126,19 +122,21 @@ export interface FollowInput {
   last: FollowLast | null;
   /** The terrain's height (global metres) under a point, or null when unknown: what tells a step up a tower from a step on the ground. */
   groundAt?: (x: number, y: number) => number | null;
+  /** The trip's target, when it is not the route's own last step (cell and landblock-local point). */
+  target?: { cell: number; x: number; y: number; z: number };
+  /** Whether a thing in view at the target can be used from where the character stands (TravelHost.inUseRange). */
+  inUseRange?: (at: { cell: number; x: number; y: number; z: number }) => boolean;
 }
 
 export interface GlobalPoint { x: number; y: number; z: number }
 export interface Landing { cell: number; x: number; y: number; z: number }
 
 export type FollowWaitWhy =
-  /** A plan is being computed (Pending), or none has landed yet. */
+  /** A route is being asked for (the first, or a new one), or none is held yet. */
   | 'pending'
   /** Another indicator's route is the held one. */
   | 'foreign'
-  /** A walk reported arrival; the server's Cleared(Arrived) is awaited. */
-  | 'confirm-arrival'
-  /** A jump reported success; the server's advance is awaited. */
+  /** A jump reported success; the step advance is awaited. */
   | 'confirm-jump';
 
 export type FollowAction =
@@ -235,11 +233,14 @@ function clearedAction(reason: number): FollowAction {
     case NavClearReason.Arrived: return { kind: 'done' };
     case NavClearReason.Stopped: return failed('stopped', null, 'the route was stopped');
     case NavClearReason.TargetGone: return failed('targetgone', null, 'the target is gone');
-    case NavClearReason.NoRoute: return failed('noroute', null, 'the server found no route');
+    case NavClearReason.NoRoute: return failed('noroute', null, 'no route: the server found none');
     case NavClearReason.GraphFailed: return failed('noroute', null, 'the server could not plan a route (graph failed)');
     case NavClearReason.OtherRealm: return failed('otherrealm', null, 'the target is in another realm');
     case NavClearReason.NotHere: return failed('nothere', null, 'no route can be planned from here');
     case NavClearReason.Disabled: return failed('disabled', null, 'Nav is turned off');
+    case NavClearReason.NotReady: case NavClearReason.TooSoon: return failed('noroute', null, 'not ready: the route planner stayed not ready');
+    case CLIENT_ROUTE_LOST: return failed('noroute', null, 'route lost: asked again too many times in a minute');
+    case CLIENT_NO_ANSWER: return failed('noroute', null, 'no answer: the server did not answer the route request');
     default: return failed('noroute', null, `the route ended (reason ${reason})`);
   }
 }
@@ -248,11 +249,12 @@ function clearedAction(reason: number): FollowAction {
  * The next thing to do. Total and pure: any input yields exactly one action.
  *
  * With no route held it waits (the executor bounds how long); a Cleared ends the trip by its reason; with a route it asks for
- * the current step's action, and once an action has been tried it waits for the server to confirm it, then retries once, then
- * ends the trip with that kind's reason (or the walker's: stuck, timeout, attacked; a missing item or spell ends it at once).
+ * the current step's action. The final walk that succeeds on the target's floor is `done`. Another action that succeeds waits
+ * briefly for the step to advance, then is retried once, then ends the trip with that kind's reason (or the walker's: stuck,
+ * timeout, attacked; a missing item or spell ends it at once).
  */
 export function decideFollow(input: FollowInput): FollowAction {
-  const { state, indicator, me, last, groundAt } = input;
+  const { state, indicator, me, last, groundAt, target, inUseRange } = input;
   switch (state.kind) {
     case 'none':
     case 'pending':
@@ -271,28 +273,38 @@ export function decideFollow(input: FollowInput): FollowAction {
   if (!step) return failed('unknown-step', index, `no step ${index} in a route of ${state.steps.length}`);
   const what = actionKindOf(step.kind);
   if (what === null) return failed('unknown-step', index, `step ${index + 1} has kind ${step.kind}, which this client does not know`);
-  // A step starting in another realm than the character's cannot be done from here (the server replans on a teleport; a
-  // route that stays out of step with the realm is one this follower does not try to fix).
-  if (me && me.realm !== null && step.realm !== me.realm) return failed('otherrealm', index, `step ${index + 1} is in realm ${step.realm}, the character is in ${me.realm}`);
-
   const mine = last && last.step === index && last.action === what ? last : null;
   if (mine) {
-    const verdict = afterAttempt(mine, what, index, step, me);
+    if (what === 'walk' && index === state.steps.length - 1) {
+      // Within the target's own use range the trip has arrived, whatever floor the walk ended on and however it ended.
+      if (mine.result !== 'attacked' && inUseRange?.(target ?? step)) return { kind: 'done' };
+      if (mine.result === 'ok') return afterFinalWalk(mine, index, step, me, groundAt, target?.z);
+    }
+    const verdict = afterAttempt(mine, what, index, step);
     if (verdict) return verdict;
   }
   return actionFor(what, index, step, me, groundAt);
 }
 
+/**
+ * The final walk said it arrived. It has, if the character is on the target's floor (the walker judges height only when the
+ * walk carried one). Off the floor, it is walked once more with the height, so the walker takes the stairs.
+ */
+function afterFinalWalk(last: FollowLast, index: number, step: NavStep, me: FollowMe | null, groundAt?: (x: number, y: number) => number | null, targetZ?: number): FollowAction {
+  const gap = me ? Math.abs(me.z - (targetZ ?? stepPoint(step).z)) : 0;
+  if (gap < ELEVATED_GOAL_M) return { kind: 'done' };
+  if (last.tries >= MAX_TRIES) return failed('elevated-goal', index, `the walk to step ${index + 1} ended ${gap.toFixed(1)} m above or below the target`);
+  const again = actionFor('walk', index, step, me, groundAt) as Extract<FollowAction, { kind: 'walk' }>;
+  return { ...again, elevated: !again.indoor };
+}
+
 /** What to do about an action already tried at this step: a verdict (wait, fail), or null to try it (again). */
-function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, step: NavStep, me: FollowMe | null): FollowAction | null {
+function afterAttempt(last: FollowLast, what: FollowActionKind, index: number, step: NavStep): FollowAction | null {
   if (last.result === 'ok' || last.result === 'moved') {
-    const confirm = what === 'walk' ? CONFIRM_ARRIVE_MS : CONFIRM_JUMP_MS;
-    if (last.waitedMs < confirm) return { kind: 'wait', why: what === 'walk' ? 'confirm-arrival' : 'confirm-jump' };
+    if (last.waitedMs < CONFIRM_JUMP_MS) return { kind: 'wait', why: 'confirm-jump' };
     if (last.tries >= MAX_TRIES) {
-      const near = what === 'walk' && me ? ` (${distanceTo(me, stepPoint(step)).toFixed(1)} m from it)` : '';
-      // A walk that arrived by its own count and was not credited is not stuck: the walker moved, the server's place is elsewhere (a floor off).
       const said = last.result === 'moved' ? 'was interrupted by a move' : 'reported done';
-      return failed(what === 'walk' ? 'no-advance' : kindReason(what), index, `${what} at step ${index + 1} ${said}, but the server did not move the route on${near}`);
+      return failed(kindReason(what), index, `${what} at step ${index + 1} ${said}, but the route did not move on`);
     }
     return null;
   }

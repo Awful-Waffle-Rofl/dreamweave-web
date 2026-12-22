@@ -8,3 +8,6 @@ pending: 01000000030500000000006500000000
 req_subscribe: 0100000000000000
 req_start_quest: 0100000001000000
 req_stop: 0100000002000000
+# A Start on indicator 2 with requestId 0x1234 and its NotReady answer (ACE branch nav-answer-once, same doc).
+req_start_id: 0100000001023412
+cleared_not_ready_id: 01000000010200000000006500093412

@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  MAX_REQUEST_ID, NOTE_NOT_READY, NOTE_NO_ANSWER, NOTE_ROUTE_LOST, NOTE_TARGET_GONE, REASON_NOT_READY, REASON_TOO_SOON,
+  CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, MAX_REQUEST_ID, NOTE_NOT_READY, NOTE_NO_ANSWER, NOTE_ROUTE_LOST, NOTE_TARGET_GONE,
   initialWatchState, watchStep,
   type WatchInput, type WatchPin, type WatchPos, type WatchRequest, type WatchResult, type WatchState,
 } from '../packages/renderer/src/dreamweave/nav/navWatch.js';
@@ -71,7 +71,7 @@ class Sim {
   }
 
   answer(msg: Partial<NavRouteMsg>, requestId = this.last.requestId): void {
-    this.feed({ type: 'answer', requestId, msg: { kind: 'snapshot', indicator: 1, serverNowUnix: 0, current: 0, reason: 0, steps: [], ...msg } });
+    this.feed({ type: 'answer', requestId, msg: { kind: 'snapshot', indicator: 1, serverNowUnix: 0, current: 0, reason: 0, requestId, steps: [], ...msg } });
   }
 
   snapshot(steps: NavStep[], requestId?: number): void { this.answer({ steps }, requestId); }
@@ -500,7 +500,7 @@ describe('the ask-again table', () => {
     expect([asked(s), s.failedSteps]).toEqual([1, 1]);
   });
 
-  it.each([REASON_NOT_READY, REASON_TOO_SOON])('reason %i: retries every 2 s for up to 20 s, then says so', (reason) => {
+  it.each([NavClearReason.NotReady, NavClearReason.TooSoon])('reason %i: retries every 2 s for up to 20 s, then says so', (reason) => {
     const s = new Sim();
     s.start();
     for (let i = 0; i < 30 && s.route.kind === 'pending'; i++) {
@@ -516,7 +516,7 @@ describe('the ask-again table', () => {
   it('a retry that succeeds ends the chain', () => {
     const s = new Sim();
     s.start();
-    s.cleared(REASON_NOT_READY);
+    s.cleared(NavClearReason.NotReady);
     s.pass(2000);
     s.snapshot(jumpRoute());
     s.pass(60_000);
@@ -533,7 +533,7 @@ describe('the ask-again table', () => {
     s.pass(9900);
     expect(s.notes).toEqual([]);
     s.pass(100);
-    expect([s.notes, s.route.kind]).toEqual([[NOTE_NO_ANSWER], 'none']);
+    expect([s.notes, s.route]).toEqual([[NOTE_NO_ANSWER], { kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER }]);
     s.pass(60_000);
     expect(asked(s)).toBe(1);
   });
@@ -580,7 +580,7 @@ describe('limits', () => {
     }
     expect(asked(s)).toBe(5);
     expect(s.notes).toEqual([NOTE_ROUTE_LOST]);
-    expect(s.route).toEqual({ kind: 'none' });
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_ROUTE_LOST });
     s.pass(120_000);
     expect(asked(s)).toBe(5);
     // Pressing Directions again starts over.
@@ -615,7 +615,7 @@ describe('limits', () => {
     s.feed({ type: 'stop' });
     s.position(elsewhere);
     s.pass(10_000);
-    expect([asked(s), s.route.kind]).toEqual([0, 'none']);
+    expect([asked(s), s.route]).toEqual([0, { kind: 'cleared', indicator: 1, reason: NavClearReason.Stopped }]);
   });
 
   it('the previous state is not changed', () => {
@@ -834,7 +834,7 @@ describe('review 910', () => {
   it('a pin moved during a "not ready" chain sends pin-moved, not a retry', () => {
     const s = new Sim();
     s.start({ pin: pinAt(target) });
-    s.cleared(REASON_NOT_READY);
+    s.cleared(NavClearReason.NotReady);
     s.pin(pinAt(elsewhere));
     s.pass(2000);
     expect(s.sent.map((q) => q.reason)).toEqual(['start', 'pin-moved']);
@@ -855,5 +855,105 @@ describe('review 910', () => {
     s.snapshot([walk(target)]);
     s.position(target);
     expect([s.sent.length, s.route.kind]).toEqual([1, 'route']);
+  });
+});
+
+describe('a refresh does not take a good route away', () => {
+  const gated = (): NavStep[] => [jump(portalAt, landing, NavStepKind.Portal, NavStepFlag.Locked), walk(target)];
+  /** A trip whose quest-gate refresh is on the wire. */
+  const refreshing = (opts: Parameters<Sim['start']>[0] = {}): Sim => {
+    const s = held(gated(), opts);
+    s.pass(3000);
+    s.feed({ type: 'tracker' });
+    expect(s.last.reason).toBe('quest-gate');
+    return s;
+  };
+
+  it('quest gate: the route stays held while the ask waits, and a new one replaces it', () => {
+    const s = refreshing();
+    expect([s.route.kind, s.current]).toEqual(['route', 0]);
+    s.snapshot([walk(target)]);
+    expect(s.route.kind === 'route' && s.route.steps.length).toBe(1);
+  });
+
+  it.each([NavClearReason.NoRoute, NavClearReason.NotReady, NavClearReason.GraphFailed])('quest gate: refusal %i keeps the old route and drops the ask', (reason) => {
+    const s = refreshing();
+    const before = s.route;
+    s.cleared(reason);
+    s.pass(60_000);
+    expect([s.route, asked(s), s.notes]).toEqual([before, 1, []]);
+  });
+
+  it('quest gate: no answer keeps the old route, quietly, after one resend', () => {
+    const s = refreshing();
+    const before = s.route;
+    s.pass(60_000);
+    expect([s.route, asked(s), s.last.reason, s.notes]).toEqual([before, 2, 'resend', []]);
+    // The route still works.
+    teleport(s, landing);
+    expect(s.current).toBe(1);
+  });
+
+  it('quest gate: a planned teleport while waiting advances the held route and asks again later', () => {
+    const s = refreshing();
+    const stale = s.last.requestId;
+    teleport(s, landing);
+    expect([s.route.kind, s.current]).toEqual(['route', 1]);
+    s.snapshot(gated(), stale);
+    expect(s.current).toBe(1);
+  });
+
+  it('quest gate: a real break while waiting still clears the route', () => {
+    for (const breaks of [(s: Sim) => teleport(s, elsewhere), (s: Sim) => s.feed({ type: 'portalRefused' })]) {
+      const s = refreshing({ autoPlay: true });
+      const stale = s.last.requestId;
+      breaks(s);
+      expect(s.route.kind).toBe('pending');
+      s.snapshot(gated(), stale);
+      expect(s.route.kind).toBe('pending');
+    }
+  });
+
+  const moved = (autoPlay = false): Sim => {
+    const s = held([walk(target)], { autoPlay, pin: pinAt(target) });
+    s.pass(5000);
+    s.pin(pinAt(outdoor(13100, 10000)));
+    s.pass(2000);
+    expect(s.last.reason).toBe('pin-moved');
+    return s;
+  };
+
+  it('moved pin: the old route stays drawn until the new one, and reaching its end is not arrival', () => {
+    for (const autoPlay of [false, true]) {
+      const s = moved(autoPlay);
+      s.position(target);
+      s.feed({ type: 'walkArrived' });
+      expect(s.route.kind).toBe('route');
+      s.snapshot([walk(outdoor(13100, 10000))]);
+      s.position(outdoor(13100, 10000));
+      s.feed({ type: 'walkArrived' });
+      expect(s.route.kind).toBe('cleared');
+    }
+  });
+
+  it('moved pin: a failed ask shows the reason and clears', () => {
+    const s = moved();
+    s.cleared(NavClearReason.NoRoute);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.NoRoute });
+  });
+
+  it('moved pin: not ready is retried with the old route still drawn, then clears with the reason', () => {
+    const s = moved();
+    for (let i = 0; i < 30 && s.route.kind === 'route'; i++) {
+      s.cleared(NavClearReason.NotReady);
+      s.pass(2000);
+    }
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: NavClearReason.NotReady });
+  });
+
+  it('moved pin: no answer clears with the reason', () => {
+    const s = moved();
+    s.pass(25_000);
+    expect(s.route).toEqual({ kind: 'cleared', indicator: 1, reason: CLIENT_NO_ANSWER });
   });
 });

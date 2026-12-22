@@ -7447,6 +7447,14 @@ export class AgentApi {
     return !!me && !!use && withinUseReach({ x: me.g.x, y: me.g.y, z: me.s.z }, magic ? { ...use, range: Math.max(0, use.range - 0.2) } : use);
   }
 
+  /**
+   * Whether a thing in view standing at a map point (within STANDS_AT_GOAL_M, as a walk's point goal) can be used from where
+   * you stand (inUseRange). False with nothing in view there. For the route follower, whose target is only a point.
+   */
+  pointInUseRange(at: { cell: number; x: number; y: number; z: number }): boolean {
+    return this.inUseRange({ guid: 0, name: '', itemType: 0, objectDescFlags: 0, ...at }, this.host.self()?.combatMode === 'magic');
+  }
+
   /** A walk ended by a fight or another order, not for want of a way. */
   private static walkCutShort(w: AgentResult): boolean {
     return !w.ok && (w.attacked === true || /interrupted/.test(w.message));

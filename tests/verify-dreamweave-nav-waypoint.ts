@@ -10,7 +10,7 @@ import type { NavPart } from '../packages/renderer/src/dreamweave/nav/NavWaypoin
 import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { pinBeamGeometry } from '../packages/renderer/src/dreamweave/pins/PinBeamOverlay.js';
 import { landblockX, landblockY } from '@ac/shared';
-import { NavStore } from '../packages/renderer/src/dreamweave/nav/navStore.js';
+import { NavStore } from './_harness/navMessageStore.js';
 import { NavStepFlag, NavStepKind, parseNavRoute, type NavRouteMsg, type NavStep } from '../packages/renderer/src/dreamweave/nav/navWire.js';
 import {
   NAV_BEAM_HEIGHT, NAV_BEAM_RADIUS, NAV_COLUMN_HEIGHT, NAV_COLUMN_RADIUS, NavWaypointOverlay, quantiseNavDistance,
@@ -91,7 +91,7 @@ describe('nav waypoint: the next waypoint position', () => {
     expect(nextWaypoint(store(GOLDEN, 0).state)).toBeNull();
     expect(nextWaypoint(new NavStore().state)).toBeNull();
     const pending = new NavStore();
-    pending.apply({ kind: 'pending', indicator: 0, serverNowUnix: 0, current: 0, reason: 0, steps: [] });
+    pending.apply({ kind: 'pending', indicator: 0, serverNowUnix: 0, current: 0, reason: 0, requestId: 0, steps: [] });
     expect(nextWaypoint(pending.state)).toBeNull();
   });
 });
