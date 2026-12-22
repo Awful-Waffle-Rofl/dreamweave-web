@@ -116,7 +116,9 @@ const RYNTH_LINK_RELEASED: boolean = false;
  * The RynthLink switch (docs/superpowers/specs/2026-12-21-rynthlink-phase1-design.md): the client copies the server's messages to the
  * player's own `rynth-host` and carries out what it asks. Its own switch, never `isDreamWeave()` alone and never `automationAllowed()`:
  * the DreamWeave edition only, and until RYNTH_LINK_RELEASED only in the agent test build. A code constant, never a config value. `build`
- * is a test seam.
+ * is a test seam. A bundle built as upstream and then configured as `dreamweave` has `__DW_AGENT__` true, so it is on there too, as the
+ * agent page API is; the release tool (tools/build-web-release.mjs) and the container entrypoint (deploy/web/entrypoint.sh) both refuse
+ * that combination.
  */
 export function rynthLinkAllowed(build: boolean = DW_AGENT_BUILD): boolean { return isDreamWeave() && (RYNTH_LINK_RELEASED || build); }
 
