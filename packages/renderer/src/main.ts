@@ -649,7 +649,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { autoPlayBlock, createRynthWorld, serverDialog, type RynthWorld } from './dreamweave/rynthlink/controller.js';
 import { rynthConnection, rynthConnector, rynthRuntime, rynthTestConnector } from './dreamweave/rynthlink/runtime.js';
 import { createRynthSelection } from './dreamweave/rynthlink/selection.js';
-import { bindRynthChat } from './dreamweave/rynthlink/connector.js';
+import { bindRynthChat, rynthChatLine } from './dreamweave/rynthlink/connector.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
@@ -20572,7 +20572,7 @@ async function main() {
       vendorOpen: () => gameUI.isVendorVisible,
       vendorGuid: () => activeVendorGuid,
       autoPlay: () => autoPlay,
-      chatLine: (text, color, type, sender) => gameUI.addSystemMessage(text, color, type, 0, null, null, sender),
+      chatLine: rynthChatLine(rynthConnector(), gameUI), // held for the next chat log while no world is on screen
       log: (line) => console.warn(`[AC] ${line}`),
     }));
     rynthRuntime()?.bindWorld(rynthWorld);
