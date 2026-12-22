@@ -26,7 +26,6 @@ Deleted in C7 (with the three shadow pass): the foliage alpha-to-coverage files 
 | Haze colour tint and sky probe (REINSTATED, see section 14) | `haze` (colour half) | yes | yes | yes | 14 |
 | God rays (NEW, not a port; see section 15) | `godRays` | no | no | yes | 15 |
 | Sun glare (NEW Enhanced effect, not a retail or pre-acgl2 feature; see its note after the table) | `sunGlare` | no | no | yes | - |
-| Player ring and light pool (NEW, W3, see the section after V3) | `playerRing` | no | no | yes | W3 |
 | Soft glow edges (NEW, glows fade where they meet terrain and walls; see the acgl2 README) | `softGlow` | no | yes | yes | - |
 | Vivid colour grade (NEW, Pyreal-inspired, see section 3a) | `vividGrade` | no | no | yes | 3a |
 | Multiple Pass Alpha (retail's graphics option; see section 16) | `multiPassAlpha` | no | yes | yes | 16 |
@@ -208,15 +207,6 @@ There is no old code for this, so nothing was dropped: a soft dark ellipse under
 - Ground: terrain height outdoors (two 0.5 m slope samples tilt the quad), the dungeon collision floor indoors. A landscape-block interior has no floor query, so it falls back to the object's feet.
 - Fade: opacity 0.42, times a height fade (full to 0.35 m, gone at 2.5 m) and the object's own translucency, then a distance smoothstep from 0.7 to 1.0 of the degrade distance (default 60 m). The nearest 64 creatures are drawn.
 - Deviation: the `contact` program is linked at boot with the rest of the family (one tiny extra link), never bound when off.
-
-## W3: player ring (a new look, not a dropped effect)
-
-A thin white ring (0.9 m) and a soft warm additive light pool (1.6 m) on the ground round the local player, High only (`playerRing`), drawn by the marker pass from `acgl2/playerRingHost.ts` (the geometry is `PinBeamOverlay`'s ring and pool). Shown at all times when on, not only in combat.
-
-- Hidden in first person (the camera within 1.5 m of the player's head), with no local player, and with the key off (no item; the meshes are removed when the key goes off).
-- Ground: terrain outdoors with a 0.5 m slope sample (the meshes are tilted into the hill by rewriting their vertex heights), the dungeon floor indoors; a lookup is reused while the player moves less than 0.15 m. Fade with height above the ground, as the contact shadow does (gone at 2.5 m).
-- The pool is drawn ground light: the retail viewer light is indoors-only and never reaches the landscape, and it does not light the character.
-- Cost: not measured here; see the gfx-ab run in the PR.
 
 ## 16. Multiple Pass Alpha (retail's option, on in Medium and High)
 
