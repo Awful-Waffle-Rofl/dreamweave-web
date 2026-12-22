@@ -11,6 +11,7 @@ import { TextureArrays, RETAIL_MAX_MIP_LEVELS, type FilterSpace, type MipFilter,
 import { PartMatrices, SurfaceRecords } from './gl/DataTextures.js';
 import { FrameUbos } from './gl/Ubo.js';
 import { LightTable, LightUbo, MAX_LIGHT_SETS } from './gl/Lights.js';
+import { HighlightUbo } from './gl/Highlight.js';
 import { ProgramSet, type LinkedProgram } from './gl/ProgramSet.js';
 import { TEX_UNIT_CELLS, TEX_UNIT_HAZE, TEX_UNIT_PART_UV, TEX_UNIT_PARTS, TEX_UNIT_SURFACES } from './gl/Units.js';
 import { DetailTextures } from './gl/DetailTextures.js';
@@ -510,6 +511,8 @@ export class Acgl2 {
    * `lights.update(lightTable)`; both the draw paths bind the block, so a `cell` draw sees whatever the last update wrote (count 0 before the first).
    */
   readonly lights: LightUbo | null = null;
+  /** The `Highlight` uniform block (gl/Highlight.ts): the hover highlight's ranges and look, written by `setHighlight`, read by the `mesh` and `cell` programs. */
+  readonly highlight: HighlightUbo | null = null;
   /** The building and environment detail images and their tilings (A4.6), set from the region by `attachDats`. Null while the GL core is unhealthy. */
   readonly detail: DetailTextures | null = null;
   readonly lightTable = new LightTable();
@@ -695,7 +698,7 @@ export class Acgl2 {
     }
     const check = init.selfCheck === false ? { ok: true } : runSelfCheck(gl);
     if (!check.ok) { this.healthState = { ok: false, reason: check.reason }; return; }
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'detail']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'textures' | 'parts' | 'surfaces' | 'ubos' | 'lights' | 'highlight' | 'detail']: Acgl2[K] };
     this.filterSpace = init.textures?.filterSpace ?? 'gamma';
     // The linearTex key is present only in the measurement mode, so the default params object is exactly what it was.
     this.shaderParams = { partsPerRow: partsPerRow(this.caps), surfacesPerRow: surfacesPerRow(this.caps), ...(this.filterSpace === 'linear' ? { linearTex: true } : {}) };
@@ -710,6 +713,7 @@ export class Acgl2 {
     mutable.surfaces = new SurfaceRecords(gl, this.cache, this.caps);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    mutable.highlight = new HighlightUbo(gl, this.cache);
     mutable.detail = new DetailTextures(gl, this.cache);
     const empty: ModelStore = { batches: new BatchTable(), meshes: [], chains: [] };
     (this as { world: World | null }).world = new World(this.cache, this.arena!, this.parts!, this.ubos!, empty, { dynamicParts: init.dynamicParts ?? 0 });
@@ -772,6 +776,33 @@ export class Acgl2 {
     if (vp !== null) return vp.setRemap(h, remap);
     return this.world?.dyn?.setRemap(h, remap) ?? false;
   };
+
+  /**
+   * The hover highlight (prototype): tint the objects named by `handles[0..n)` (at most 4; the rest are ignored; a dead handle is skipped). Call it when the handle set or the look
+   * CHANGES (calling it every frame is fine too). The handles are COPIED, so the caller may reuse its array. The core keeps the request and re-resolves the handles to part-row ranges
+   * (`DynamicParts.rowsOf`) itself on every world draw, so an object that moves in the band, is freed, or whose handle is reused is followed without another call. The `Highlight` block
+   * (gl/Highlight.ts) is uploaded only when the packed bytes changed, so a steady hover, and nothing hovered (n = 0, style 0 or no live handle: the all-zero block the buffer starts with), cost no GL
+   * call. The core allocates nothing, in the call or in the per-frame re-resolve (a fractional look passed through a non-inlined call is boxed by the caller).
+   *   style     0 off; any other value (NaN excepted) is the tint, added to the lit term before retail's clamp. (The owner dropped glow and rim; the lane is kept so the host needs no change.)
+   *   r, g, b   the colour (0..1, not clamped); `strength` its weight (above 0, else off); `pulseHz` 0 for steady, else the rate of a 0.65 +/- 0.35 sine on the frame clock.
+   * Only the `mesh` and `cell` programs read it (objects, held items, env cells); land, particles, shadows, markers and the viewport scenes' own passes are untouched. Switching the
+   * look is a buffer write: no shader is rebuilt. A held item or a viewport (paperdoll) object is a handle of its own, so it highlights only when its handle is passed.
+   * A no-op while the GL core is unhealthy.
+   */
+  setHighlight(handles: Int32Array, n: number, style: number, r: number, g: number, b: number, strength: number, pulseHz: number): void {
+    const dyn = this.world?.dyn;
+    const ubo = this.highlight;
+    if (!ubo || !dyn) return;
+    ubo.style = style; ubo.r = r; ubo.g = g; ubo.b = b; ubo.strength = strength; ubo.pulseHz = pulseHz; // stored here, not passed on: no double crosses a call boundary
+    ubo.takeHandles(handles, n);
+    ubo.refresh(dyn);
+  }
+
+  /** The frame's re-resolve of the held highlight (see `setHighlight`). */
+  private refreshHighlight(): void {
+    const dyn = this.world?.dyn;
+    if (dyn) this.highlight?.refresh(dyn);
+  }
 
   /** The particle layer of the viewport that holds the object `h`, or null for a world object (`Particles.start` routes a viewport object's emitter there; A4.8b). */
   scopeFor(h: number): Particles | null {
@@ -1155,6 +1186,8 @@ export class Acgl2 {
     this.cache.bindTexture2D(TEX_UNIT_SURFACES, this.surfaces.tex.texture);
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const tex = this.textures;
     if (shadowed) this.shadowPass?.enterWorld(); else this.shadowPass?.enterOff(); // a caller's own list is shadowed only when it says so (the frame's receiver, if set)
     try { return this.executor.execute(list, recordCount, { vao: this.arena.vertexArray, pipelines: pl, bucketTexture: (b) => tex.texture(b) }); } finally { this.shadowPass?.leave(); }
@@ -2302,6 +2335,8 @@ export class Acgl2 {
     if (this.hazeCube !== null) this.cache.bindTextureCube(TEX_UNIT_HAZE, this.hazeCube); // only while the haze tint is on: the land, mesh and cell programs read it from the fog mix
     this.ubos.bind();
     this.lights?.bind();
+    this.highlight?.bind(); // through the state cache: a call only after `invalidateGlState`, like Frame and Lights (foreign GL may run between frames)
+    this.refreshHighlight(); // the held handles' rows may have moved or died since `setHighlight`: re-resolve (4 rowsOf at most) and upload only on a change
     const ctx = this.execCtx;
     ctx.vao = this.arena.vertexArray; ctx.pipelines = plWorld;
     this.shadowPass?.enterWorld();
@@ -2636,7 +2671,7 @@ export class Acgl2 {
   restoreContext(init: Pick<Acgl2Init, 'arena'> = {}): void {
     if (!this.world || !this.textures || !this.parts || !this.surfaces) throw new Error(`acgl2: unusable (${this.healthState.reason ?? 'unhealthy'})`);
     const gl = this.gl;
-    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights']: Acgl2[K] };
+    const mutable = this as { -readonly [K in 'programs' | 'arena' | 'ubos' | 'lights' | 'highlight']: Acgl2[K] };
     this.programsDone = false; this.pipelines = null; this.a2cTable = null; this.mpaTable = null; this.sampleProbe = null; this.programFailure = null;
     this.softDepth.contextLost();
     if (this.doorwayQueries) { this.doorwayQueries.contextLost(); this.doorwayQueries.contextRestored(); } this.doorProbe = null; // every query object died with the context
@@ -2652,6 +2687,9 @@ export class Acgl2 {
     mutable.arena = new MeshArena(gl, init.arena);
     mutable.ubos = new FrameUbos(gl, this.cache);
     mutable.lights = new LightUbo(gl, this.cache);
+    const heldHighlight = this.highlight;
+    mutable.highlight = new HighlightUbo(gl, this.cache); // a new zero-filled buffer (off) ...
+    if (heldHighlight) mutable.highlight.adoptRequest(heldHighlight); // ... refilled from the request the old one held at the first draw: the host sends only on a change and keeps its state across a restore, so it will not send it again
     this.lights!.update(this.lightTable); // the CPU table survives the loss: put the last frame's lights back (an empty table uploads count 0)
     this.textures.contextLost();
     this.parts.tex.contextLost();
@@ -2751,6 +2789,7 @@ export class Acgl2 {
     this.surfaces?.dispose();
     this.ubos?.dispose();
     this.lights?.dispose();
+    this.highlight?.dispose();
     this.programs?.dispose();
     this.terrainArrays?.terr.dispose(); this.terrainArrays?.alpha.dispose();
     this.world?.cellTex?.dispose();

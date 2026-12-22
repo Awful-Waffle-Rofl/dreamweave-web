@@ -54,6 +54,8 @@ export const TEX_UNIT_WATER = 15;
 export const UBO_BINDING_WATER = 2;
 /** The std140 `Grass` block (grass/contract.ts GRASS_BLOCK_FLOATS): the passive grass PoC's terrain window, read by the `grass` program only. */
 export const UBO_BINDING_GRASS = 3;
+/** The std140 `Highlight` block (gl/Highlight.ts): the hover highlight's part-row ranges, colour and style, read by the `mesh` and `cell` program families only. Bindings 0-4 are in use; WebGL2 guarantees at least 24. */
+export const UBO_BINDING_HIGHLIGHT = 4;
 
 /**
  * The water's sky reflection (E12: `samplerCube`, fragment stage of the `landWater2` program only): the sky probe's cube (`Acgl2.createSkyProbe(SKY_PROBE_WATER)`), bound only on a frame that program draws.
