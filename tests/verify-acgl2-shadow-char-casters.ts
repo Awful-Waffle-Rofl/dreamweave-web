@@ -26,7 +26,7 @@ const LOW_SUN = [0.8, 0.12, 0.58];
 const HIGH_SUN = [0.3, 0.85, 0.2];
 const MAP_SIDE = 1024;
 
-interface Scene { r: Rig; rows: number[]; pos: number[][]; sp: ShadowPass }
+interface Scene { r: Rig; rows: number[]; pos: number[][]; sp: ShadowPass; chain: number }
 
 function scene(positions: number[][]): Scene {
   const r = rig();
@@ -43,7 +43,7 @@ function scene(positions: number[][]): Scene {
   expect(rows.length).toBe(positions.length);
   r.a.beginFrame(frame([0, 0, 0]));
   r.a.drawShadowCasters(MAP_SIDE, new NearCascadeFit({ size: MAP_SIDE }).map, true); // builds the pass
-  return { r, rows, pos: positions, sp: (r.a as unknown as { shadowPass: ShadowPass }).shadowPass };
+  return { r, rows, pos: positions, sp: (r.a as unknown as { shadowPass: ShadowPass }).shadowPass, chain };
 }
 
 /** The frame the host would make for this camera: the camera's own matrices, and (when `anchored`) the character as `anchorChar`. */
@@ -231,6 +231,22 @@ describe('a walk toward and away from an object, camera on a 10 m boom looking a
     expect(was.every((v) => v), 'was in: the jitter does not take it out').toBe(true);
     const flips = (a: boolean[]): number => a.reduce((n, v, i) => n + (i > 0 && v !== a[i - 1] ? 1 : 0), 0);
     expect(flips(was) + flips(never)).toBe(0);
+  });
+});
+
+describe('a row that is freed and made again', () => {
+  it('does not inherit the band memory of the object that had it: a new object in the band, never in, stays out', () => {
+    const s = scene([[CHAR[0] - 50, CHAR[1], CHAR[2]]]);
+    const fit = new NearCascadeFit({ size: MAP_SIDE });
+    const cam = chaseCam(CHAR, 270, 10); // the camera east of the character, looking west: the objects stand dead ahead
+    expect(draw(s, fit, cam, CHAR, HIGH_SUN, true).has(s.rows[0]), 'the first object is in').toBe(true);
+    const row0 = s.rows[0], rad = s.r.w.objRad[row0];
+    s.r.w.removeBlock(blockId(0, 0));
+    const slot = s.r.w.addBlock(blockId(0, 0));
+    expect(s.r.w.addObject(slot, makeRec(6001, [s.chain]), matrix(CHAR[0] - (SHADOW_CASTER_IN_M + 2 + rad), CHAR[1], CHAR[2]))).toBe(1); // nearest point 2 m inside the band
+    let row1 = -1; for (let i = 0; i < s.r.w.alive.length; i++) if (s.r.w.alive[i] && s.r.w.objOf[i] === 6001) row1 = i;
+    expect(row1, 'the new object took the freed row (or the check is vacuous)').toBe(row0);
+    expect(draw(s, fit, cam, CHAR, HIGH_SUN, true).has(row1), 'the new object was never in: the band does not hold it').toBe(false);
   });
 });
 
