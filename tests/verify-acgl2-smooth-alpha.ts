@@ -75,7 +75,9 @@ describe('the four taps', () => {
 
   // The shipped GLSL function, with the texture read, the derivatives and fwidth as stubs. One uv step per pixel is DX in x and DY in y (different, so an x/y mix-up shows).
   const DX = 0.01, DY = 0.02, U0 = 0.5, V0 = 0.25, LAYER = 3, BIAS = 1.5;
-  const alphaAt = (u: number, v: number): number => 0.6 + 10 * (u - U0) + 10 * (v - V0); // a linear ramp through the fragment's own uv
+  // A linear ramp through the fragment's own uv, with DIFFERENT slopes in u and v so the four taps read four different alphas (offsets -0.1, -0.175, +0.1, +0.175 round 0.6): a test where two taps
+  // read the same alpha cannot tell them apart, and a width or a value taken from the wrong tap would pass.
+  const alphaAt = (u: number, v: number): number => 0.6 + 10 * (u - U0) + 25 * (v - V0);
   const run = (ref: number, width: (a: number) => number): { cov: number; calls: Array<{ p: number[]; bias: number; tex: number }> } => {
     const calls: Array<{ p: number[]; bias: number; tex: number }> = [];
     const fn = glslFunction(between('float a2cSmoothCoverage', ''), {
@@ -89,8 +91,13 @@ describe('the four taps', () => {
     return { cov: fn(7, [U0, V0], LAYER, BIAS, ref) as number, calls };
   };
 
+  it('the stub ramp gives the four taps four DIFFERENT alphas (the premise of the two tests below)', () => {
+    const a = A2C_SMOOTH_TAPS.map((t) => alphaAt(U0 + t[0] * DX, V0 + t[1] * DY));
+    expect(new Set(a.map((x) => x.toFixed(9))).size).toBe(4);
+  });
+
   it('reads the four taps in order at uv + x * dFdx + y * dFdy, on the given layer and with the given bias (a swapped offset component, layer or bias argument fails here)', () => {
-    const { calls } = run(0.6, () => 0.3);
+    const { calls } = run(0.6, () => 0.5);
     expect(calls).toHaveLength(4);
     calls.forEach((c, i) => {
       const t = A2C_SMOOTH_TAPS[i];
@@ -103,11 +110,11 @@ describe('the four taps', () => {
   });
 
   it('a straight edge through the fragment\'s own alpha gets half coverage (a linear alpha ramp, the reference its own value at the centre, no tap clipped)', () => {
-    expect(run(alphaAt(U0, V0), () => 0.3).cov).toBeCloseTo(0.5, 12);
+    expect(run(alphaAt(U0, V0), () => 0.5).cov).toBeCloseTo(0.5, 12); // width 0.5: no tap is clipped (the largest offset is 0.175)
   });
 
   it('equals the mean of the ramp over the four taps, each with its own fwidth (the width of a tap follows that tap\'s alpha), for a reference off the centre', () => {
-    const w = (a: number): number => 0.02 + 0.5 * a;
+    const w = (a: number): number => 0.3 + a; // every tap's width differs, and no tap is clipped (|a - ref| / w stays under 0.5), so a width from the wrong tap changes the mean
     const ref = alphaAt(U0, V0) + 0.04;
     const want = A2C_SMOOTH_TAPS.map((t) => { const a = alphaAt(U0 + t[0] * DX, V0 + t[1] * DY); return Math.min(1, Math.max(0, (a - ref) / Math.max(w(a), 1e-4) + 0.5)); }).reduce((x, y) => x + y, 0) / 4;
     expect(want).toBeGreaterThan(0.05); expect(want).toBeLessThan(0.95); // not a saturated case: the widths matter
