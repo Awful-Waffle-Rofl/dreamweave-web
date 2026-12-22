@@ -134,6 +134,16 @@ describe('a marker is acted on only from here and now', () => {
     expect(await recover(left(over), server(false)).done).toBe('restored');
   });
 
+  it('leaves a marker whose run is alive to that run, after login as before it', async () => {
+    const path = left({ pid: 4242 });
+    const world = server(false);
+    const run = recover(path, world, { alive: (pid) => pid === 4242 });
+    expect(await run.done).toBe('refused');
+    expect([world.s.calls, existsSync(path)]).toEqual([[], true]);
+    expect(run.said.join('\n')).toMatch(/still running \(process 4242/);
+    expect(await recover(path, world, { alive: () => false }).done).toBe('restored');
+  });
+
   it('keeps the restore at start within its time', async () => {
     const world = server(false, { page: 'hangs', none: true });
     world.ops.reload = () => new Promise<never>(() => {});

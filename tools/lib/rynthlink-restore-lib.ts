@@ -81,14 +81,17 @@ const processAlive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
 };
 
+/** A marker whose run is alive is that run's to put right. */
+const stillRunning = (m: Marker, path: string, alive: (pid: number) => boolean): string | null =>
+  (m.pid && m.pid !== process.pid && alive(m.pid) ? `the run that changed ${SWITCH_KEY} is still running (process ${m.pid}, run ${m.run}); if it is not, delete ${path}` : null);
+
 /** Before anything logs in: a marker is said, and one whose run is still running keeps this run from starting (the reason, else null). */
 export function startCheck(path: string, say: (line: string) => void, alive: (pid: number) => boolean = processAlive): string | null {
   const m = readMarker(path);
   if (!m) return null;
   say(`!!!!!!!!!! A MARKER EXISTS (${path}): a run at ${m.at || 'an unknown time'} changed ${SWITCH_KEY} and has not put it back. `
     + `By hand: ${restoreCommand(m.original, path)} !!!!!!!!!!`);
-  if (m.pid && m.pid !== process.pid && alive(m.pid)) return `the run that changed ${SWITCH_KEY} is still running (process ${m.pid}, run ${m.run}); if it is not, delete ${path}`;
-  return null;
+  return stillRunning(m, path, alive);
 }
 
 /** One way back: sends the value and returns what the server then says, or null. `ms` is the most it may take. */
@@ -163,12 +166,12 @@ export const LEFT_OFF_BANNER = (original: boolean, path: string): string =>
  */
 export async function recoverMarker(path: string, o: {
   here: () => Promise<Server>; routesFor: (original: boolean) => readonly Route[]; say: (line: string) => void;
-  ms?: number; deadline?: () => number; now?: () => number;
+  ms?: number; deadline?: () => number; now?: () => number; alive?: (pid: number) => boolean;
 }): Promise<Found> {
   const marker = readMarker(path);
   if (!marker) return 'none';
   const now = o.now ?? Date.now;
-  const why = markerRefusal(marker, await o.here(), now());
+  const why = stillRunning(marker, path, o.alive ?? processAlive) ?? markerRefusal(marker, await o.here(), now());
   if (why) {
     o.say(`!!!!!!!!!! THE MARKER ${path} IS NOT ACTED ON: ${why}. NOTHING IS CHANGED. It reads ${JSON.stringify(marker)}. `
       + `Look at the switch, and where it should be on: ${restoreCommand(marker.original, path)} !!!!!!!!!!`);

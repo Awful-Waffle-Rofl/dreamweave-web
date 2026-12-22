@@ -287,9 +287,19 @@ computer acts on it:
 - It sends no change to a server that does not have the setting. Do not type the command on one either: such a server
   stores the name as false, and the switch is then off once the server learns it (read in ACE's source).
 
-The second account must not be the tested one. Others in the world are waited for up to 10 minutes. Each fight of step W
+The second account must not be the tested one. Others in the world are waited for up to 10 minutes. The switch is read
+again after a wait and before every off: where somebody else has turned it off, W stops, SKIPPED, and changes nothing.
+An off in a fight waits for a hit to land just before it, and Auto Fight counts as usable when a hit lands while it is on.
+Each fight of step W
 gets new target dummies: in the live runs RynthAi did not attack dummies that had been standing for a while, with no
-change of the switch or of the link, and where that comes from is not settled. Past `--max-minutes` (default 30) no further step starts, so keep
+change of the switch or of the link, and where that comes from is not settled.
+
+Step `standing` (`--only standing`, and part of a full run) records how RynthAi treats creatures that stood before it
+starts: dummies made 60 s earlier, monsters left out of aggro range for 2 minutes, and monsters present at login. It is
+marked RECORDED, not judged, and lists the objects the client told Rynth of and took back, with times.
+
+Every report names the commit, whether the tree was clean, when the server started, and its build where `@aceversion`
+is enabled. Past `--max-minutes` (default 40) no further step starts, so keep
 the job budget well over it: a signal leaves only the queue's 30 s grace to clean up in.
 
 ## How to play (any Claude Code session in this repo)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, parseChange, parseKnown, parsePopulation, parseSwitch, sameServer,
+  atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, flipInAFight, offStop, parseChange, parseKnown, parsePopulation, parseSwitch, sameServer,
   stillOffVerdict, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, untilAlone,
 } from '../tools/lib/rynthlink-switch-lib.js';
 import { buildZoneSubscribeMessage } from '../packages/renderer/src/dreamweave/autoplay/threadZone.js';
@@ -97,12 +97,36 @@ describe('the server switch step', () => {
     expect([t, looks]).toEqual([600_000, 31]);
   });
 
+  it('does an off only where the switch reads on, and says whose off it is where it does not', () => {
+    expect([offStop(true, false), offStop(true, true)]).toEqual([null, null]);
+    expect(offStop(null, false)).toMatch(/could not be read/);
+    expect(offStop(false, false)).toMatch(/somebody else has turned the switch off: it is left/);
+    expect(offStop(false, true)).toMatch(/still off from this run/);
+  });
+
+  it('flips only while a hit still lands, fighting again where a wait outlasted the fight', async () => {
+    const run = async (rises: boolean[], others: Array<string | null> = []) => {
+      const order: string[] = [];
+      const r = await flipInAFight({
+        others: async () => { order.push('others'); return others.shift() ?? null; },
+        rose: async () => { order.push('hit'); return rises.shift() ?? false; },
+        fight: async () => { order.push('fight'); },
+      });
+      return [r, order.join(' ')];
+    };
+    expect(await run([true])).toEqual([{ why: null, rising: true }, 'others hit']);
+    // Stale after the wait: fought again, then everything is asked again before the flip.
+    expect(await run([false, true])).toEqual([{ why: null, rising: true }, 'others hit fight others hit']);
+    expect(await run([false, false])).toEqual([{ why: null, rising: false }, 'others hit fight others hit']);
+    expect(await run([true], ['1 other'])).toEqual([{ why: '1 other', rising: false }, 'others']);
+  });
+
   it('judges each part of the step', () => {
     eachBreaks(offVerdict, {
-      fought: true, openAtFlip: 1, closedMs: 800 as number | null, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
+      fought: true, rising: true, autoHit: true, openAtFlip: 1, closedMs: 800 as number | null, after: still, aliveAfter: 2, row: 'off', offRow: 'off', offLines: 1, lostLines: 0, ticked: true,
       autoStarted: true, autoStopped: true,
     }, [
-      { fought: false }, { openAtFlip: 0 }, { closedMs: null }, { closedMs: 2001 }, { after: busy }, { after: { ...still, samples: 5 } }, { aliveAfter: 0 }, { row: 'Connected.' },
+      { fought: false }, { rising: false }, { autoHit: false }, { openAtFlip: 0 }, { closedMs: null }, { closedMs: 2001 }, { after: busy }, { after: { ...still, samples: 5 } }, { aliveAfter: 0 }, { row: 'Connected.' },
       { offLines: 0 }, { offLines: 2 }, { lostLines: 1 }, { ticked: false }, { autoStarted: false }, { autoStopped: false },
     ]);
     eachBreaks(stillOffVerdict, { socketsMade: 0, open: 0, after: still }, [{ socketsMade: 1 }, { open: 1 }, { after: busy }]);
