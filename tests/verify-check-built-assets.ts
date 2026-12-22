@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,6 +121,18 @@ describe('check-built-assets: DreamWeave workers', () => {
     const cli = spawnSync(process.execPath, [resolve(__dirname, '..', 'tools', 'check-built-assets.mjs'), join(root, 'dist/web'), '--root', root], { encoding: 'utf8' });
     expect(cli.status).toBe(1);
     expect(cli.stderr).toContain('byte ceiling');
+  });
+  // The image build measures the real chunk, but only after a merge: this finds a heavy import in the PR that adds it.
+  it('the planner worker loads neither three.js nor @ac/network, and fits its ceiling', async () => {
+    const repo = resolve(__dirname, '..');
+    const r = await build({
+      entryPoints: [join(repo, planner.source)], bundle: true, minify: true, write: false, metafile: true, format: 'esm', logLevel: 'silent', absWorkingDir: repo,
+      alias: Object.fromEntries(['shared', 'network', 'dat-parser', 'world-geom'].map((n) => [`@ac/${n}`, join(repo, 'packages', n, 'src')])),
+    });
+    const used = Object.entries(Object.values(r.metafile.outputs)[0]!.inputs).filter(([, v]) => v.bytesInOutput > 0).map(([f]) => f);
+    expect(used.some((f) => f.endsWith('planner.worker.ts'))).toBe(true);
+    expect(used.filter((f) => /node_modules\/three\/|packages\/network\//.test(f))).toEqual([]);
+    expect(r.outputFiles[0]!.contents.length).toBeLessThan(planner.maxBytes);
   });
   it('a worker listed without maxBytes has no ceiling', () => {
     touch(join(root, 'packages/a/src/other.worker.ts'));
