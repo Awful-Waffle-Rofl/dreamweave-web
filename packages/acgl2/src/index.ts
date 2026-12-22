@@ -2273,7 +2273,7 @@ export class Acgl2 {
 
   /**
    * One span of the opaque list while Multiple Pass Alpha is on, in the DEPTH-FIRST order (`FrameInput.multiPassAlphaDepthFirst`, the default; a deliberate deviation from retail, which layers every
-   * card): first `list[from, count)` through the depth-only table (`makeMultiPassAlphaDepthPipelines`: the opaque rows draw in colour as always, each clip record writes only DEPTH through the same alpha
+   * card): first `list[from, count)` through the depth-only table (`makeMultiPassAlphaDepthPipelines`: the opaque rows draw in colour with the entries of the table in force (the land slot is copied from it, so the water program draws), each clip record writes only DEPTH through the same alpha
    * test, LEQUAL), then the clip records again through the blended table (`ctx.pipelines` as handed in: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, LEQUAL, depth write off). Each pixel therefore blends only the
    * nearest surviving card, with the alpha test's soft edge (`FrameInput.multiPassAlphaDepthCut` raises the depth pass's own cut), and the depth buffer keeps the canopy for the post stages (god rays' sky
    * mask, sun glare occlusion, soft-glow snapshot) that read it where retail has none. The blended pass draws exactly the runs `ListFill` noted while it emitted the list (`World.clipRanges`), clipped to
@@ -2290,6 +2290,9 @@ export class Acgl2 {
   private multiPassAlphaSpan(c: { depth: ExecPipeline[] }, w: World, list: Int32Array, from: number, count: number, ctx: ExecContext): void {
     const blended = ctx.pipelines;
     let drew = false;
+    // The depth table is a copy of the STANDARD table, so it does not see what `runWorldList` swapped into the table in force (`waterSwapIn` edits the land slot). This pass draws the land in colour, so it takes
+    // the entry in force every time; nothing to restore, the slot is written before every use and the other reader of this table (`multiPassAlphaDepth`) draws clip records only.
+    c.depth[PIPE_LAND] = blended[PIPE_LAND]!;
     try {
       ctx.pipelines = c.depth;
       this.executor.execute(list, count, ctx, from);
