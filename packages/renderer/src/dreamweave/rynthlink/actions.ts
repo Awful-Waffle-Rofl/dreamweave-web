@@ -10,10 +10,13 @@ import type { AgentHost, AttackHeightName, CombatModeName } from '../../agent/Ag
 import { isGatedInventoryAction } from '../../inventory/InventoryRequests.js';
 import type { PlacementResult } from '../../inventory/ItemHolderPlacement.js';
 import { ERR_TOO_BUSY, RESULT, type ActionOutcome, type GateState, type RynthTap } from './contracts.js';
+import { createRateWindow } from './rate.js';
 
 /** More runs than this inside RATE_WINDOW_MS answer busy: the relay drops messages past 200 a second. */
 export const MAX_RUNS_PER_WINDOW = 50;
 export const RATE_WINDOW_MS = 1000;
+/** No action on the list needs more (a salvage or a sale of two thousand items fits), and it goes to the server as sent. */
+export const MAX_PAYLOAD_BYTES = 16 * 1024;
 
 export interface ActionDeps {
   gate(): GateState;
@@ -51,6 +54,8 @@ export interface ActionDeps {
   confirmation(): { type: number; context: number; answer(yes: boolean): void } | null;
   /** ms. */
   now(): number;
+  /** The rate window of the whole link (rate.ts), when selections share it; else the table keeps its own. */
+  admit?(): boolean;
   log(line: string): void;
 }
 
@@ -129,8 +134,7 @@ const TRADE_ACTIONS: Partial<Record<number, 'close' | 'add' | 'accept' | 'declin
 
 export function createActions(deps: ActionDeps): { run(type: number, payload: Uint8Array): ActionOutcome } {
   const { host } = deps;
-  /** When each run inside the current window reached the rate check. */
-  const runs: number[] = [];
+  const admit = deps.admit ?? createRateWindow(MAX_RUNS_PER_WINDOW, RATE_WINDOW_MS, () => deps.now());
   /** The target of the last attack accepted, for the "same target" rule. */
   let swingTarget = 0;
 
@@ -157,14 +161,6 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
     let others: Set<number> | undefined; // a salvage list can be long: built once
     return guids.every((guid) => guid !== 0 && (guid === self.guid || seen.carried().has(guid)
       || !!host.object(guid) || (others ??= openOrForSale()).has(guid)));
-  };
-
-  const rateLimited = (): boolean => {
-    const t = deps.now();
-    while (runs.length && t - runs[0] >= RATE_WINDOW_MS) runs.shift();
-    if (runs.length >= MAX_RUNS_PER_WINDOW) return true;
-    runs.push(t);
-    return false;
   };
 
   const raw = (type: GameActionType, payload: Uint8Array): Plan =>
@@ -367,12 +363,13 @@ export function createActions(deps: ActionDeps): { run(type: number, payload: Ui
         const gate = deps.gate();
         if (gate === 'offline' || gate === 'wait') return tooBusy();
         if (gate === 'thread') return refused();
+        if (payload.length > MAX_PAYLOAD_BYTES) return refused();
         let plan: Plan | null;
         try { plan = parse(type, payload); } catch { return refused(); }
         if (!plan) return refused();
         if (isGatedInventoryAction(type) && deps.inventoryBusy()) return tooBusy();
         if (ATTACK_TYPES.includes(type) && deps.attackKeyHeld()) return tooBusy();
-        if (rateLimited()) return tooBusy();
+        if (!admit()) return tooBusy();
         const outcome = perform(type, plan);
         if (outcome.status === RESULT.accepted) plan.accepted?.();
         return outcome;

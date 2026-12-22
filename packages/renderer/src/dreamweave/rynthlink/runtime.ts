@@ -25,6 +25,7 @@ export const CAPABILITIES: readonly string[] = ['move', 'jump', 'select', 'own_a
 export const TICK_MS = 1000;
 const PLAYER_CREATE = 0xf746;
 const CHARACTER_LIST = 0xf658;
+const SERVER_NAME = 0xf7e1;
 
 export interface RuntimeDeps {
   tap: Pick<RynthTap, 'attach' | 'asRynth'>;
@@ -105,6 +106,10 @@ export function createRynthRuntime(deps: RuntimeDeps): RynthRuntime {
   };
 
   deps.tap.attach({
+    // Once the world is entered with no link, no link can be made until the next list: nothing is worth a copy. The list,
+    // the server's name and PlayerCreate are what that is judged by.
+    wants: (opcode) => opcode === CHARACTER_LIST || opcode === SERVER_NAME || opcode === PLAYER_CREATE
+      || !session.late || session.state !== 'idle',
     serverMessage: (bytes) => {
       session.serverMessage(bytes);
       if (isMessage(bytes, CHARACTER_LIST)) tell((o) => o.characterList());

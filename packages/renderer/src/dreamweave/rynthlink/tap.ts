@@ -106,6 +106,9 @@ export function createRynthHub(deps: RynthHubDeps = {}): RynthHub {
     if (!sink || (e.type !== 'gameEvent' && e.type !== 'message')) return;
     const message = e.data as GameMessage;
     if (e.type === 'message' && message.type === 'event') return; // copied on its 'gameEvent'
+    let wanted = true;
+    toSink('wants', (s) => { wanted = s.wants?.(message.opcode) ?? true; });
+    if (!wanted) return;
     const bytes = wireBytes(message);
     if (bytes) toSink('serverMessage', (s) => s.serverMessage(bytes));
   };
@@ -117,8 +120,9 @@ export function createRynthHub(deps: RynthHubDeps = {}): RynthHub {
     const type = view.getUint32(8, true);
     if (rynthSent) { rynthSent.push(type); return; }
     if (connection < current || !sink || UNREPORTED_ACTIONS.has(type)) return;
-    // The payload is always empty: Rynth reads only the type, and so nothing the player writes can leave the page, whatever
-    // action carries it (chat, a tell, an inscription, a book page).
+    // The payload is always empty: Rynth reads only the type, so this report carries nothing the player wrote (chat, a tell,
+    // an inscription, a book page). The server's own echoes of it are copied as any message is, and a Rynth command typed
+    // in chat goes to Rynth.
     toSink('ownAction', (s) => s.ownAction(type, new Uint8Array(0)));
   };
 

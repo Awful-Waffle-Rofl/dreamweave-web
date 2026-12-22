@@ -56,6 +56,10 @@ export interface MovementDeps {
   gate(): GateState;
   dead(): boolean;
   onFaced(): void;
+  /** Rynth may put one more control down now (a rate window). Letting go is never counted. Absent: no limit. */
+  admit?(): boolean;
+  /** The same for STOP's Stop Moving, counted apart so that repeated STOPs cannot use up the presses. */
+  admitStop?(): boolean;
 }
 
 export interface Movement {
@@ -108,6 +112,11 @@ export function createMovement(deps: MovementDeps): Movement {
     deps.key(code, true);
     applied.add(code);
   };
+  const admit = (): boolean => deps.admit?.() ?? true;
+  /** A want put into the controller: over the limit it stays wanted and a later tick presses it. */
+  const press = (code: string): void => { if (applied.has(code) || admit()) down(code); };
+  /** A STOP came over the limit: its Stop Moving is still owed. */
+  let stopOwed = false;
   const up = (code: string): void => {
     if (!applied.delete(code)) return;
     // The player holds it too: it is theirs now.
@@ -148,6 +157,7 @@ export function createMovement(deps: MovementDeps): Movement {
     wanted.clear();
     again.clear();
     wantAutoRun = false;
+    stopOwed = false;
     letGo();
   };
 
@@ -158,23 +168,33 @@ export function createMovement(deps: MovementDeps): Movement {
     const ranAuto = deps.autoRunning();
     for (const code of [...applied]) if (code !== 'ShiftLeft' && !wanted.has(code)) up(code);
     const first = RUN_ORDER.find((c) => wanted.has(c));
-    if (first !== undefined && wanted.get(first) !== deps.runIsDefault()) down('ShiftLeft');
+    if (first !== undefined && wanted.get(first) !== deps.runIsDefault()) press('ShiftLeft');
     else up('ShiftLeft');
     for (const code of wanted.keys()) {
       if (again.has(code) && applied.has(code) && !deps.moving(code)) up(code);
-      down(code);
+      press(code);
     }
     again.clear();
     // A forward or backward press of ours switched autorun off: it is wanted back.
     if (ranAuto && !deps.autoRunning()) autoApplied = false;
     if (wantAutoRun) {
       if (autoApplied) return;
-      if (!deps.autoRunning()) deps.toggleAutoRun();
+      if (!deps.autoRunning()) {
+        if (!admit()) return;
+        deps.toggleAutoRun();
+      }
       autoApplied = true;
     } else if (autoApplied) {
       if (deps.autoRunning()) deps.toggleAutoRun();
       autoApplied = false;
     }
+  };
+
+  /** Stop Moving would also stop the key the player holds, and their autorun. */
+  const stop = (): void => {
+    if (!stopOwed) return;
+    if (playerActive()) stopOwed = false;
+    else if (deps.admitStop?.() ?? true) { stopOwed = false; deps.stopMoving(); }
   };
 
   const reconcile = (): void => {
@@ -212,8 +232,8 @@ export function createMovement(deps: MovementDeps): Movement {
           return;
         case 'stop': {
           releaseAll();
-          // Stop Moving would also stop the key the player holds, and their autorun.
-          if (!playerActive()) deps.stopMoving();
+          stopOwed = true;
+          stop();
           return;
         }
         case 'face':
@@ -223,7 +243,8 @@ export function createMovement(deps: MovementDeps): Movement {
           deps.onFaced();
           return;
         case 'jump':
-          if (drive || playerHasControl()) return;
+          // Counted too: STOP and JUMP in turns would press a jump's keys without end.
+          if (drive || playerHasControl() || !admit()) return;
           letGo();
           drive = new JumpDrive(io, { mode: jumpMode(f.vx, f.vy), power: f.extent, ceilingMs: JUMP_CEILING_MS }, ++jumps);
           return;
@@ -237,6 +258,9 @@ export function createMovement(deps: MovementDeps): Movement {
       playerPressed = false;
       if (closed()) { releaseAll(); return; }
       if (playerHasControl()) return;
+      // A want made since the STOP stands: stopping now would undo it.
+      if (wanted.size || wantAutoRun || drive) stopOwed = false;
+      stop();
       if (drive) {
         // A blur, or a Space tap between two frames, lets the drive's keys go, and a charge with Space up launches at once.
         for (const code of applied) down(code);
