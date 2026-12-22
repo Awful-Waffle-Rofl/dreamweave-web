@@ -42,11 +42,49 @@ export function scaledFogNear(retailNear: number, retailFar: number, newFar: num
 }
 
 /**
+ * The scene-depth margin below 1 that the god rays (acgl2 `GODRAYS_SKY_DEPTH`, 0.9999995) read as "nothing was drawn here". A test pins this equal to that constant, so the two cannot drift.
+ */
+export const SKY_DEPTH_EPS = 5e-7;
+
+/**
+ * The near plane the sky-clear term is computed for: the un-zoomed retail near (`RETAIL_ZNEAR`, SceneManager.ts; a test pins them equal). The portal-arrival zoom shrinks the live near to 0.01 and below, and a
+ * plane derived from that swings to 11 km or, past `reach * eps`, collapses to the reach itself; the plane is computed for the base lens and does not move with the zoom.
+ */
+export const BASE_NEAR_M = 0.1;
+
+/**
+ * How far past the ring's published outer radius a ring vertex can stand from the camera (metres): the horizon books' own reach inflation (HORIZON_REACH_INFLATE_M = 2 blocks = 384; a test pins the sum to
+ * that constant), the diagonal of the farthest included block (192 * sqrt 2, rounded up to 272), the camera's centre block being up to one block off the anchor (diagonal 272), and the camera's offset inside
+ * its own block (96 * sqrt 2 = 136). Measured on the real ring at High, draw distance 15, 81 camera positions: the farthest vertex was 7411.3 m for an outer radius of 6384.
+ */
+export const RING_REACH_PAD_M = 384 + 272 + 272 + 136;
+
+/** The farthest distance any vertex of a ring with this published outer radius can stand from the camera. */
+export function ringReachM(drawnOuterM: number): number {
+  return drawnOuterM + RING_REACH_PAD_M;
+}
+
+/**
+ * The nearest far plane at which a surface `reachM` away along the view axis still stores a depth BELOW the god rays' sky threshold. Depth is `(1 - n/z) / (1 - n/f)` for near `n` and far `f`, so a
+ * surface reads as sky once `1/z <= 1/f + (eps/n) (1 - n/f)`; solving for `f` at `z = reachM` gives `(1 - eps) / (1/reachM - eps/n)`, padded 1 percent for the depth buffer's own steps. At the 4 km plane
+ * the threshold sat at 4 km and the ring was inside it; at a 6192 m plane it sits at 6006 m, inside the 6384 m ring, so the ring's far peaks read as sky (and a plane that cuts the ring slices its far peaks).
+ * Without a finite answer (`reachM` past n / eps) the reach itself is returned.
+ */
+export function skyClearPlane(reachM: number, near: number): number {
+  const inv = 1 / reachM - SKY_DEPTH_EPS / near;
+  if (!(inv > 0) || !(near > 0)) return reachM;
+  return ((1 - SKY_DEPTH_EPS) / inv) * 1.01;
+}
+
+/**
  * Camera far plane for a fog end: past the fog end by MARGIN_M, and never below `retailPlane`, the camera's own far plane as
  * haze found it (retail RETAIL_ZFAR, 4000), so haze can only ever push the plane out and Classic's plane never moves.
+ * With a horizon ring drawn (`ring`: the farthest distance any ring vertex can stand from the camera, and the camera's near plane) the plane also clears that reach (no planar cut through the ring's far
+ * peaks, which turned as the camera did) and the god rays' sky threshold (skyClearPlane).
  */
-export function farPlaneFor(fogEnd: number, retailPlane: number): number {
-  return Math.max(retailPlane, fogEnd + MARGIN_M);
+export function farPlaneFor(fogEnd: number, retailPlane: number, ring?: { reachM: number; near: number }): number {
+  const plane = Math.max(retailPlane, fogEnd + MARGIN_M);
+  return ring ? Math.max(plane, skyClearPlane(ring.reachM, ring.near)) : plane;
 }
 
 /** Linear ease of a value toward a target at |target - start| / seconds per second. Starts at the retail Sunny fog end. */

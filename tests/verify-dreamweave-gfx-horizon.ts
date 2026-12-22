@@ -11,7 +11,8 @@ import { noteDatMiss } from '@ac/dat-parser/streaming/DatMiss.js';
 import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
-import { MARGIN_M, farState } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { MARGIN_M, RING_REACH_PAD_M, farPlaneFor, farState, ringReachM } from '../packages/renderer/src/dreamweave/gfx/haze/fogReach.js';
+import { GODRAYS_SKY_DEPTH } from '../packages/acgl2/src/shaders/godRays.js';
 import { createHazeInstaller } from '../packages/renderer/src/dreamweave/gfx/haze/index.js';
 import {
   HORIZON_DEBUG_INFO, HORIZON_FRAME_BUDGET_MS, HORIZON_HOOK_ID, HORIZON_HYSTERESIS_BLOCKS, HORIZON_MAX_SECTORS_PER_FRAME,
@@ -1031,5 +1032,93 @@ describe('M4: a teleport or an arrival during a shed drops the ring at once', ()
     r.w.loaded = 0;
     r.frame();
     expect(r.gone()).toBe(true);
+  });
+});
+
+describe('what is drawn far away does not depend on the camera: player-anchored selection, hysteresis, a plane that encloses it', () => {
+  type Cam = { x: number; y: number; z: number };
+  /** Every camera position the ring can be seen from while its anchor stays put: the centre block within one block of the anchor (the hysteresis recentres at two) and the camera within +-96 m of that block's midpoint on both axes: 81 positions. */
+  const cams = (home: { x: number; y: number }): Cam[] => {
+    const out: Cam[] = [];
+    for (let bx = -1; bx <= 1; bx++) for (let by = -1; by <= 1; by++) for (const ox of [-96, 0, 96]) for (const oz of [-96, 0, 96]) out.push({ x: (home.x + bx + 0.5) * 192 + ox, y: 100, z: (home.y + by + 0.5) * 192 + oz });
+    return out;
+  };
+  /** The depth the GL stores for a surface at view depth z (near n, far f), as a fraction: drivers floor or round the last of 24 bits. */
+  const stored = (q: (x: number) => number, z: number, n: number, f: number): number => q(((f / (f - n)) * (1 - n / z)) * (2 ** 24 - 1)) / (2 ** 24 - 1);
+  const STORAGES = { floor: Math.floor, round: Math.round } as const;
+  /** Ring vertices by view depth per camera yaw: [clipped by the far plane, read as sky by the god-ray mask under each storage] among the vertices inside a 90 degree horizontal view. Also the farthest vertex distance over all cameras. */
+  function census(meshes: HorizonSector[], cameras: Cam[], far: number, near: number): { rows: Array<{ yaw: number; clipped: number; floorSky: number; roundSky: number }>; maxD: number } {
+    const rows: Array<{ yaw: number; clipped: number; floorSky: number; roundSky: number }> = [];
+    let maxD = 0;
+    for (let yawDeg = 0; yawDeg < 360; yawDeg += 10) {
+      const fx = Math.sin((yawDeg * Math.PI) / 180), fz = Math.cos((yawDeg * Math.PI) / 180);
+      let clipped = 0, floorSky = 0, roundSky = 0;
+      for (const cam of cameras) {
+        for (const m of meshes) {
+          const p = m.positions;
+          for (let k = 0; k < p.length; k += 3) {
+            const dx = p[k]! - cam.x, dz = p[k + 2]! - cam.z;
+            if (yawDeg === 0) maxD = Math.max(maxD, Math.hypot(dx, dz, p[k + 1]! - cam.y));
+            const depth = dx * fx + dz * fz;
+            if (depth <= near || Math.abs(dx * fz - dz * fx) > depth) continue; // behind, or outside the 90 degree view
+            if (depth > far) { clipped++; continue; }
+            if (depth < 5000) continue; // nowhere near the sky threshold
+            if (stored(Math.floor, depth, near, far) >= GODRAYS_SKY_DEPTH) floorSky++;
+            if (stored(Math.round, depth, near, far) >= GODRAYS_SKY_DEPTH) roundSky++;
+          }
+        }
+      }
+      rows.push({ yaw: yawDeg, clipped, floorSky, roundSky });
+    }
+    return { rows, maxD };
+  }
+
+  it('the reach pad is pinned to the horizon books: inflate + two block diagonals + the in-block offset', () => {
+    expect(HORIZON_HYSTERESIS_BLOCKS).toBe(2); // the camera's block can be one block off the anchor (it recentres at two): the cameras above
+    expect(RING_REACH_PAD_M).toBe(HORIZON_REACH_INFLATE_M + 2 * Math.ceil(192 * Math.SQRT2) + Math.ceil(96 * Math.SQRT2));
+    expect(ringReachM(6384)).toBe(7448);
+  });
+
+  for (const home of [{ x: 100, y: 100 }, { x: 150, y: 60 }]) it(`the far plane derived from the drawn ring (ringReachM) clips and sky-classes no ring vertex at any yaw, from every camera position, under floor and round depth storage; the branch-point plane and the first 5-block reach do not (positive controls), at ${home.x},${home.y}`, () => {
+    const r = horizonRig({ tier: 'high', eff: 15, loaded: 15 });
+    r.w.centre = home;
+    r.enable('high'); r.settle(2000);
+    const outer = farState.ringDrawnM;
+    expect(outer).toBe(6384);
+    const near = 0.1, mesh = r.sectors(), cameras = cams(home);
+    expect(cameras.length).toBe(81);
+    const oldFar = farPlaneFor(6000, 4000);
+    const firstFar = farPlaneFor(6000, 4000, { reachM: outer! + 5 * MARGIN_M, near }); // the reach the first cut of this branch used
+    const newFar = farPlaneFor(6000, 4000, { reachM: ringReachM(outer!), near });
+    expect(oldFar).toBe(6192);
+    const nu = census(mesh, cameras, newFar, near);
+    for (const row of nu.rows) { expect(row.clipped, `new plane clipped, yaw ${row.yaw}`).toBe(0); expect(row.floorSky, `floor sky, yaw ${row.yaw}`).toBe(0); expect(row.roundSky, `round sky, yaw ${row.yaw}`).toBe(0); }
+    // The worst case itself, on the axis: the farthest vertex from any camera stays below the threshold under both storages, and is past the first 5-block reach (so that reach was understated).
+    expect(nu.maxD).toBeGreaterThan(outer! + 5 * MARGIN_M);
+    expect(nu.maxD).toBeLessThanOrEqual(ringReachM(outer!));
+    for (const [name, q] of Object.entries(STORAGES)) expect(stored(q, nu.maxD, near, newFar), name).toBeLessThan(GODRAYS_SKY_DEPTH);
+    expect(stored(Math.round, nu.maxD, near, firstFar)).toBeGreaterThanOrEqual(GODRAYS_SKY_DEPTH);
+    // The branch-point plane clips and sky-classes, with a count that moves with yaw.
+    const was = census(mesh, cameras, oldFar, near).rows;
+    expect(was.reduce((a, row) => a + row.clipped + row.roundSky, 0)).toBeGreaterThan(0);
+    expect(new Set(was.map((row) => row.clipped + row.roundSky)).size).toBeGreaterThan(5);
+  });
+
+  it('walking across the threshold loads once and does not toggle: the anchor (the selection) moves once per 2 blocks and a reversal inside the dead band changes nothing', () => {
+    const r = horizonRig({ tier: 'high', eff: 15, loaded: 15 });
+    r.enable('high'); r.settle(2000);
+    const anchors: string[] = [];
+    const step = (x: number): void => { r.w.centre = { x, y: 100 }; r.settle(2000); anchors.push(String(r.info().anchor)); };
+    for (const x of [101, 102, 103, 102, 103, 102, 103, 102]) step(x);
+    expect(new Set(anchors)).toEqual(new Set(['100,100', '102,100']));
+    expect(anchors.indexOf('102,100')).toBe(1);
+    expect(anchors.filter((a, i) => i > 0 && a !== anchors[i - 1]).length).toBe(1); // 100 -> 102 once, then never back
+    // the far selection (blocks beyond the old hole by a wide margin) after the jitter equals the one right after the recentre
+    const far = (): string[] => [...coveredBlocks(r.sectors())].filter((k) => Math.max(Math.abs(Math.floor(k / 256) - 102), Math.abs((k % 256) - 100)) > 20).sort().map(String);
+    const after = far();
+    r.builtSectors.length = 0;
+    for (const x of [103, 102, 103, 102, 103, 102]) { r.w.centre = { x, y: 100 }; r.settle(2000); }
+    expect(far()).toEqual(after);
+    expect(r.builtSectors.every((sc) => sc.x0 <= 103 + 16 && sc.x1 > 102 - 16)).toBe(true); // only sectors touching the hole rebuilt
   });
 });
