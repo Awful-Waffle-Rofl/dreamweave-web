@@ -41,7 +41,7 @@ ammunition it can make from what it carries.
 - `dreamweave/autoplay/profile.ts` already runs `modules.vitals: true`, puts healing kits from the loadout in
   Consumables, and VTank's `Recharge-Norm-HitP` defaults to 75 (`shared/src/routines/vtankOptions.ts:76`), so the
   engine heals below 75% through `agent/macro/rechargePlan.ts`'s `RECHARGE_HANDLER_SET`, with kits held to
-  `MinimumHealKitSuccessChance` 95.
+  `MinimumHealKitSuccessChance` 25 (set by the auto profile, owner ruling 2026-12-22; VTank's own default is 95).
 - Add a test that pins this on the profile `buildAutoProfile` returns: vitals on, the effective heal threshold 75,
   and the loadout's kits present in Consumables. Prove it fails with `vitals: false`.
 

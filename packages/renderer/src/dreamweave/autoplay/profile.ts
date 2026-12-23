@@ -54,6 +54,8 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
       // its points reached a run's reach early (outdoors every point; a dungeon tour's, steer.ts legRolls, only where the next is on
       // the same storey and the way is straight: the walk stops at a doorway as it always did).
       DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol,
+      // Health, stamina and mana kits are used from a 25% success chance (owner ruling 2026-12-22), not VTank's 95%: a failed kit is retried.
+      MinimumHealKitSuccessChance: 25,
     },
     vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };
