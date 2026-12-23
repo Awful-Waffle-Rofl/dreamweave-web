@@ -37,8 +37,8 @@ import { describeResult, SenderUnavailable, ShardTimeout } from './shard-control
 import type { ShardControl, ShardResult } from './shard-control.ts';
 import type { AgentPort, ShopView, TravelGoal } from './runner-core.ts';
 import { EXIT, redactSecrets } from './runner-core.ts';
-import { describeAction, distinctSetupItems } from './planner.ts';
-import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type PopupAnswer, type PopupPort } from './popups.ts';
+import { type Talk, describeAction, distinctSetupItems } from './planner.ts';
+import { MODAL_POLL_MS, MODAL_SETTLE_MS, modalLeftOpenReason, type DialogRule, type PopupAnswer, type PopupPort } from './popups.ts';
 import type { Action, Assertion, Plan, PlannedStep, SetupItem, Target } from './planner.ts';
 import { pct, recordKey, writeFailureFiles } from './report.ts';
 import { consoleText, recordsText, traceText, type PageEvidence } from './evidence.ts';
@@ -83,6 +83,8 @@ export interface ExecPorts {
 }
 
 export interface ExecOptions {
+  /** The dialog rules the session runs with (`--dialog-rules`): a talk that answers a question puts its own rule in front of them and takes it back. */
+  dialogRules?: readonly DialogRule[];
   /** How long one assertion is polled (ms). Default 90 s. */
   stepMs?: number;
   /** The whole guide's budget (ms). Default `defaultGuideTimeoutMs(plan)`. */
@@ -203,6 +205,16 @@ export const BUY_BUDGET_S = 300;
 export const USE_ON_ATTEMPTS = 2;
 export const USE_ON_CONFIRM_MS = 10_000;
 export const USE_ON_POLL_MS = 1000;
+/** A talk for an item: how often the NPC is used (the second time for an NPC that was busy), and how long the pack is asked after each use (the Give follows the emote's delays). */
+export const TALK_ATTEMPTS = 2;
+export const TALK_CONFIRM_MS = 30_000;
+export const TALK_POLL_MS = 1000;
+
+/** A regex that matches the dialog showing `question`: the text as it stands, any run of spaces, and anything where the server fills a `%` name in. */
+export function questionRegex(question: string): string {
+  const literal = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  return question.trim().split(/%[a-z]+/i).map(literal).join('.*?');
+}
 
 /** How long after the page's buy answered the shard may still not hold the item, and how often it is asked. */
 export const BUY_CONFIRM_MS = 6000;
@@ -240,7 +252,8 @@ export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
   const buys = buysOf(plan).length * BUY_BUDGET_S;
   const crafts = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.op === 'useOn').length, 0) * USE_ON_ATTEMPTS * (USE_ON_CONFIRM_MS / 1000 + 10);
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys + crafts) * 1000;
+  const talks = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.op === 'walkUse' && a.talk !== undefined).length, 0) * TALK_ATTEMPTS * (TALK_CONFIRM_MS / 1000 + 10);
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys + crafts + talks) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -867,7 +880,11 @@ class Attempt implements AttemptApi {
     try {
       let text: string;
       switch (a.op) {
-        case 'walkUse': text = await this.reach(label, target, `use ${target}`, (ref) => ag.use(ref), this.aimer(picked, target, rec, 'use')); break;
+        case 'walkUse': {
+          const use = (): Promise<string> => this.reach(label, target, `use ${target}`, (ref) => ag.use(ref), this.aimer(picked, target, rec, 'use'));
+          text = a.talk === undefined ? await use() : await this.talkFor(a.talk, use, target, label, rec);
+          break;
+        }
         case 'give': {
           const item = a.item ? this.nameOf(a.item, false) : String(picked.wcid);
           text = await this.reach(label, target, `give ${item} to ${target}`, (ref) => ag.give(item, ref), this.aimer(picked, target, rec, `give ${item}`));
@@ -1508,6 +1525,61 @@ class Attempt implements AttemptApi {
       if (unanswered) throw unanswered;
     }
     return Number(r.kv.have ?? (r.status === 'PASS' ? 1 : 0));
+  }
+
+  /**
+   * Have an NPC hand an item over by using it, and check the pack: nothing is used when the item is already there, the NPC is used a second time when nothing came
+   * (it was busy), and nothing is ever given by the shard. A `question` is answered Yes through the page's own dialog policy, by a rule for that text alone, set for
+   * this use and taken back after the one answer. Every other window the use raises fails the step with its words.
+   */
+  private async talkFor(talk: Talk, use: () => Promise<string>, name: string, label: string, rec: StepRecord): Promise<string> {
+    if ((await this.packCount(label, talk.item)) >= 1) return `item ${talk.item} is already held`;
+    const what = `used "${name}" for item ${talk.item}`;
+    const fail = (token: string, why: string): never => {
+      this.note(rec, `${what} => ${token}: ${why}`);
+      throw new GuideFailure(label, 'strict', `${token}: ${why}; strict mode gets the item from the NPC and never gives it`);
+    };
+    const popups = this.ports.popups;
+    const base = this.o.dialogRules ?? [];
+    const rule: DialogRule | null = talk.question === undefined ? null : { text: questionRegex(talk.question), button: 'Yes' };
+    if (rule !== null && popups === undefined) return fail('popup', `${what}: the NPC asks a question and this run has no dialog policy to answer it`);
+    await this.sweepPopups(label, rec); // what was open before this use is not its doing
+    let answered = false;
+    let said = '';
+    const check = async (): Promise<string | null> => {
+      if (popups === undefined) return null;
+      const seen = await popups.sweep();
+      this.recordDialogs(rec, seen.answered);
+      for (const d of seen.answered) {
+        if (d.why === 'close') continue;
+        if (rule !== null && !answered && d.why === 'rule' && d.button.toLowerCase() === 'yes' && new RegExp(rule.text, 'i').test(d.text)) {
+          answered = true;
+          await popups.setPolicy([...base]); // Yes is given once
+          continue;
+        }
+        fail('popup', `${what}: a popup appeared (answered ${d.button}): ${d.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+      }
+      return seen.modal;
+    };
+    try {
+      if (rule !== null) await popups!.setPolicy([rule, ...base]);
+      for (let attempt = 0; attempt < TALK_ATTEMPTS && !answered; attempt++) {
+        this.checkDeadline(label);
+        said = await use();
+        for (const end = this.now() + TALK_CONFIRM_MS; ;) {
+          const modal = await check();
+          if ((await this.packCount(label, talk.item)) >= 1) return `item ${talk.item} is in the pack${answered ? ', answered Yes' : ''}`;
+          if (this.now() >= end) {
+            if (modal !== null) fail('popup', `${what}: a ${modal} window the runner cannot answer`);
+            break;
+          }
+          await this.sleep(TALK_POLL_MS);
+        }
+      }
+    } finally {
+      if (rule !== null) await popups!.setPolicy([...base]);
+    }
+    return fail('notgiven', `${what}: the item is not in the pack${answered ? ' after answering Yes' : ''}; chat said: ${said.replace(/\s+/g, ' ').slice(0, 300) || 'nothing'}`);
   }
 
   /**
