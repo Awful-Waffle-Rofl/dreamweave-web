@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_RECEIVE_GRASS, GLSL_SHADOW_VERTEX } from '../packages/acgl2/src/shaders/shadow.ts';
+import { preSoftShadow } from './_harness/preSoftShadow.ts'; // the land receiver with its one hardware tap, which the grass mirrors
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 
 /** One function's text out of a GLSL block (comments removed, braces balanced). */
@@ -42,7 +43,7 @@ function receivers(uShA: number[], sun: readonly number[]) {
     /** The land's whole chain at one vertex: the vertex stage's `v_sh` and `v_sunShare`, then the fragment stage's `shadedLight`. */
     land: (rel: number[], n: readonly number[], light: number[]): number[] => {
       const v_sh = lCoord(rel, n), v_sunShare = lShare(n, 1);
-      const shaded = glslFunction(fnText(GLSL_SHADOW_FRAGMENT, 'shadedLight'), { names: { ...names, v_sh, v_sunShare }, fns: { texture } });
+      const shaded = glslFunction(fnText(preSoftShadow(GLSL_SHADOW_FRAGMENT), 'shadedLight'), { names: { ...names, v_sh, v_sunShare }, fns: { texture } });
       return shaded(light) as number[];
     },
     lCoord,

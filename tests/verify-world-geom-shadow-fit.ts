@@ -116,7 +116,7 @@ describe('near cascade fit: the sun key holds until the sun leaves the held dire
 
   it('a sun that moves less than the threshold from the held direction keeps the key, the sun direction and the whole map; one that moves more requantizes', () => {
     expect(SH_SUN_KEY_HYSTERESIS_DEG).toBe(0.4);
-    const fit = new NearCascadeFit();
+    const fit = new NearCascadeFit({ sunStepDeg: -1 }); // the earlier stepped rule (shadowSunStep -1); the shipped one is in verify-acgl2-shadow-soft.ts
     const sun0 = [0.3, 0.8, 0.2]; const n0 = Math.hypot(sun0[0], sun0[1], sun0[2]);
     fit.fit(view, proj, pose.pos, sun0.map((c) => c / n0));
     const key = fit.sunKey, q = Array.from(fit.sunQ), map = Array.from(fit.map);
@@ -172,7 +172,7 @@ describe('near cascade fit: invariants', () => {
       fit.fit(view, proj, pose.pos, [0.4, 0.7, -0.3]);
       const dot = (a: ArrayLike<number>, b: ArrayLike<number>): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
       for (const axis of [fit.r, fit.u]) {
-        const q = dot(fit.center, axis) / fit.texel;
+        const q = (dot(fit.center, axis) - dot(fit.anchor, axis)) / fit.texel; // whole texels of the grid, which is anchored at a world point near the view
         expect(Math.abs(q - Math.round(q))).toBeLessThan(1e-6);
       }
       const tx = (dot(world, fit.r) - (dot(fit.center, fit.r) - fit.radius)) / fit.texel;

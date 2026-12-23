@@ -33,6 +33,8 @@ export class ShadowRecord {
   readonly map = new Float64Array(16);
   sx = 0; sy = 1; sz = 0;
   strength = 0; offset = 0; bias = 0; size = 0;
+  /** The soft receiver filter's tent half width in texels (0 = one hardware tap) and the largest receiver slope its plane bias follows (map depth per texel). */
+  soft = 0; slope = 0;
   /** Whole-object shadows: acgl2 draws a caster only when its whole object's shadow fits the map (false: the old per-part box test). */
   wholeObjects = true;
   /** The fit is the character-anchored region (distance rule P8): acgl2 then decides a caster by its distance from the character and the camera frustum, not by whether its shadow fits the map. False: the camera slice and the containment rule. */
@@ -54,7 +56,7 @@ export class ShadowRecord {
   reset(): void {
     this.valid = false; this.map.fill(0);
     this.sx = 0; this.sy = 1; this.sz = 0;
-    this.strength = 0; this.offset = 0; this.bias = 0; this.size = 0; this.wholeObjects = true; this.charAnchored = false; this.sizeCap = 0;
+    this.strength = 0; this.offset = 0; this.bias = 0; this.size = 0; this.soft = 0; this.slope = 0; this.wholeObjects = true; this.charAnchored = false; this.sizeCap = 0;
     this.volumeValid = false;
     this.cx = 0; this.cy = 0; this.cz = 0; this.radius = 0; this.centerDepth = 0; this.pullback = 0; this.texel = 0;
     this.drawn = false;

@@ -11,9 +11,13 @@
  *   (SH_REACH_M + SH_CASTER_BAND_M) of the CHARACTER (`charRegionSphere`): the map covers exactly the on-screen ground a caster within the band can shadow. The chase camera sits on a boom up to 10 m
  *   behind the character, so the camera-based slice reached only ~54 m past the character and moved with the boom; the character-based region does not. Its radius depends on the lens and on where
  *   the character sits in the view (the boom), not on the yaw, and is rounded up to SH_REGION_STEP_M so a pitch wobble does not change the texel every frame.
- * - The light basis depends only on the QUANTIZED sun direction (SH_SUN_STEP_DEG in azimuth and elevation, with a hysteresis so a sun hovering on a step boundary does not flip
- *   the basis every frame). The sphere centre is projected into it and snapped to whole texels, so a fixed world point keeps its fractional texel position as the camera moves:
- *   shadow edges do not shimmer.
+ * - The light basis depends only on the HELD sun direction: the sun as it was when it last left the held direction by more than `sunStepDeg` (shipped 0,
+ *   SH_SUN_STEP_DEFAULT_DEG: it follows every frame, so the shadows move continuously). The sphere centre is projected into the basis and snapped to whole texels, so a fixed world point keeps its fractional texel position as the
+ *   camera moves: shadow edges do not shimmer. The texel grid is anchored at a world point near the view (held until the camera is SH_GRID_ANCHOR_M from it): a turn of the basis then moves a
+ *   point's place in its texel by (its distance from the anchor) x (the angle), a small fraction of a texel, instead of by its distance from the world origin (kilometres: a random phase at
+ *   every turn). The basis' up is world +Z (north), which the sun's east-west path never passes through, so no basis switch happens at the zenith.
+ * - `sunStepDeg` below 0 is the earlier rule (SH_LEGACY_FIT): the sun snapped to SH_SUN_STEP_DEG in azimuth and elevation, rebuilt only past SH_SUN_KEY_HYSTERESIS_DEG (a visible jump of
+ *   about half a degree every 9 s of play), an unanchored grid and up = world +Y.
  * - The map matrix is what three's DirectionalLightShadow.matrix was: world -> [0,1]^3, the ortho projection of the light's camera (looking from `eye` toward `center`, up = the basis'
  *   `u`, near 0, far `depthRange`) with the 0.5 bias folded in. Depth included, so `clip = 2 * map.xyz - 1` is the light's clip space (acgl2 ShadowPass.build).
  *
@@ -52,6 +56,38 @@ export const SH_NEAR_MAP_SIZE = 4096;
 export const SH_SUN_STEP_DEG = 0.25;
 /** The basis keeps its quantized sun until the sun has moved this far (degrees) from it, so a sun on a step boundary does not flip the basis frame after frame. */
 export const SH_SUN_KEY_HYSTERESIS_DEG = 0.4;
+
+/**
+ * How far (degrees) the sun may leave the held direction before the basis follows it (the shipped `sunStepDeg`): 0, every frame. Measured live with the soft filter on and the camera fixed (15 s of
+ * play, a 640 x 400 crop): following every frame changes about 800 pixels a frame, none strongly; a 0.02 degree hold jumps about 11,000 pixels every ninth frame, and the earlier half-degree steps
+ * up to 65,000 at once.
+ */
+export const SH_SUN_STEP_DEFAULT_DEG = 0;
+/**
+ * The texel grid's world anchor is held until the camera is this far (m) from it (walking, or a long boom swung round), then re-seated by a WHOLE number of texels along the map's two axes, so
+ * the grid lines, and every fixed point's place in its texel, are the same before and after.
+ */
+export const SH_GRID_ANCHOR_M = 32;
+/** The soft filter's penumbra widths (m, fully lit to fully shadowed) by strength: `shadowSoft` 0 (one hardware tap), 1 (4 taps), 2 (9 taps). */
+export const SH_SOFT_WIDTHS_M: readonly number[] = [0, 0.08, 0.14];
+/** The shipped `shadowSoft` strength. */
+export const SH_SOFT_DEFAULT = 2;
+/** The filter's tent half width in texels is kept in this range (the lower: about one hardware tap; the upper: what 3 taps per axis cover). */
+export const SH_SOFT_MIN_TEXELS = 0.5;
+export const SH_SOFT_MAX_TEXELS = 2.5;
+/**
+ * The extra normal offset and depth bias per texel of half width above the single tap's, as a share of the single tap's own: 0, none. Each tap already compares against the receiver's own plane,
+ * and close frames of feet in the open, a torch post and a low-sun slope showed no acne at 0, 0.1 or 0.25; 0 keeps the single tap's contact distance (the `shadowSoftBias` debug value raises it).
+ */
+export const SH_SOFT_BIAS_PER_TEXEL = 0;
+/** The steepest receiver (depth per metre across the map) the soft filter's plane bias follows. */
+export const SH_SOFT_MAX_SLOPE = 6;
+
+/** The soft filter's tent half width in texels for a penumbra `widthM` metres wide on a map whose texel is `texelM`: 0 when the width is 0 (one hardware tap). */
+export function shadowSoftTexels(widthM: number, texelM: number): number {
+  if (!(widthM > 0) || !(texelM > 0)) return 0;
+  return Math.max(SH_SOFT_MIN_TEXELS, Math.min(SH_SOFT_MAX_TEXELS, widthM / (2 * texelM)));
+}
 
 /** How dark a fully shadowed surface's direct (sun) share gets: 0.72 removes 72% of it. */
 export const SH_STRENGTH = 0.72;
@@ -204,11 +240,15 @@ export interface CascadeFitOptions {
   wholeObjects: boolean;
   /** Scale the depth bias with the texel (`SH_DEPTH_BIAS_M` is for a `SH_BIAS_REF_TEXEL_M` texel): a coarser texel needs a larger bias or the sloped ground shows acne. False keeps the legacy constant bias. */
   texelBias: boolean;
+  /** How far (degrees) the sun leaves the held direction before the basis follows; 0 = every frame; below 0 = the earlier stepped rule (see the header). */
+  sunStepDeg: number;
+  /** The soft receiver filter's penumbra width (m); 0 = one hardware tap. */
+  softM: number;
 }
 /** The fit before the shadow-distance change: an 18 m slice in a 2048 map, a fixed 150 m pullback. The live A/B's old arm and what the goldens were computed from. */
-export const SH_LEGACY_FIT: Readonly<CascadeFitOptions> = { size: 2048, reachM: SH_NEAR_SPLIT_M, casterHeightM: 0, wholeObjects: false, texelBias: false };
+export const SH_LEGACY_FIT: Readonly<CascadeFitOptions> = { size: 2048, reachM: SH_NEAR_SPLIT_M, casterHeightM: 0, wholeObjects: false, texelBias: false, sunStepDeg: -1, softM: 0 };
 /** The shipped fit. */
-export const SH_DEFAULT_FIT: Readonly<CascadeFitOptions> = { size: SH_NEAR_MAP_SIZE, reachM: SH_REACH_M, casterHeightM: SH_CASTER_HEIGHT_M, wholeObjects: true, texelBias: true };
+export const SH_DEFAULT_FIT: Readonly<CascadeFitOptions> = { size: SH_NEAR_MAP_SIZE, reachM: SH_REACH_M, casterHeightM: SH_CASTER_HEIGHT_M, wholeObjects: true, texelBias: true, sunStepDeg: SH_SUN_STEP_DEFAULT_DEG, softM: SH_SOFT_WIDTHS_M[SH_SOFT_DEFAULT] };
 
 /**
  * The shadow strength: SH_STRENGTH, faded in with the sun's elevation (`sunY`, the y of its unit direction) and its intensity. 0 at night, and 0 below SH_STRENGTH_FLOOR
@@ -250,9 +290,9 @@ export function readProjLens(proj: ArrayLike<number>, out: ProjLens): boolean {
  * copy it into a ShadowRecord.
  */
 export class NearCascadeFit {
-  /** The quantized sun direction the basis is built from. */
+  /** The held sun direction the basis is built from. */
   readonly sunQ = new Float64Array([0, 1, 0]);
-  /** The quantized step pair (NaN until the first fit). */
+  /** The held direction's key (NaN until the first fit): the quantized step pair under the earlier rule, else the count of follows. */
   sunKey = Number.NaN;
   /** How many times the quantized sun key changed. */
   sunKeyChanges = 0;
@@ -277,6 +317,15 @@ export class NearCascadeFit {
   wholeObjects: boolean;
   /** Whether the depth bias follows the texel (`CascadeFitOptions.texelBias`). */
   texelBias: boolean;
+  /** `CascadeFitOptions.sunStepDeg` and `.softM`; both may change between frames (the host's debug values). */
+  sunStepDeg: number;
+  softM: number;
+  /** The soft filter's extra bias and normal offset per texel of half width (`SH_SOFT_BIAS_PER_TEXEL`; the host's `shadowSoftBias` debug value changes it). */
+  softBiasPerTexel = SH_SOFT_BIAS_PER_TEXEL;
+  /** The texel grid's world anchor (smooth rule). */
+  readonly anchor = new Float64Array([Number.NaN, 0, 0]);
+  /** Whether the basis in force was built under the earlier stepped rule. */
+  private legacyBasis = false;
   /** The largest map side the GPU could give (acgl2 reports it when it fell back from `size`): 0 = no limit. The fit then works at `min(size, sizeCap)`, texel snap and bias included. */
   sizeCap = 0;
   /** The slice sphere's view depth. */
@@ -297,16 +346,18 @@ export class NearCascadeFit {
 
   constructor(opts: Partial<CascadeFitOptions> = {}) {
     const o = { ...SH_DEFAULT_FIT, ...opts };
-    this.size = o.size; this.reachM = o.reachM; this.casterHeightM = o.casterHeightM; this.wholeObjects = o.wholeObjects; this.texelBias = o.texelBias;
+    this.size = o.size; this.reachM = o.reachM; this.casterHeightM = o.casterHeightM; this.wholeObjects = o.wholeObjects; this.texelBias = o.texelBias; this.sunStepDeg = o.sunStepDeg; this.softM = o.softM;
+    this.legacyBasis = !(o.sunStepDeg >= 0);
     this.basis();
   }
 
-  /** The basis of `sunQ`: up is world +Y made perpendicular, or world +Z when the sun is near the zenith. */
+  /** The basis of `sunQ`: up is world +Z (north) made perpendicular, or world +Y when the sun is near north or south; the earlier rule: +Y, or +Z when the sun is near the zenith. */
   private basis(): void {
     const r = this.r, u = this.u, z = this.z, q = this.sunQ;
     let l = Math.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) || 1;
     z[0] = q[0] / l; z[1] = q[1] / l; z[2] = q[2] / l;
-    if (Math.abs(z[1]) < 0.9) { u[0] = 0; u[1] = 1; u[2] = 0; } else { u[0] = 0; u[1] = 0; u[2] = 1; }
+    const north = this.legacyBasis ? !(Math.abs(z[1]) < 0.9) : Math.abs(z[2]) < 0.9;
+    u[0] = 0; u[1] = north ? 0 : 1; u[2] = north ? 1 : 0;
     const d = u[0] * z[0] + u[1] * z[1] + u[2] * z[2];
     u[0] -= d * z[0]; u[1] -= d * z[1]; u[2] -= d * z[2];
     l = Math.sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) || 1;
@@ -314,6 +365,31 @@ export class NearCascadeFit {
     r[0] = u[1] * z[2] - u[2] * z[1]; r[1] = u[2] * z[0] - u[0] * z[2]; r[2] = u[0] * z[1] - u[1] * z[0];
     l = Math.sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) || 1;
     r[0] /= l; r[1] /= l; r[2] /= l;
+  }
+
+  /** Move the held sun direction `sunQ` (and its basis) after the sun, under the rule `sunStepDeg` names. */
+  private followSun(sun: ArrayLike<number>): void {
+    const q = this.sunQ, legacy = !(this.sunStepDeg >= 0);
+    if (legacy !== this.legacyBasis) { this.legacyBasis = legacy; this.sunKey = Number.NaN; this.anchor[0] = Number.NaN; }
+    if (legacy) {
+      // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG.
+      if (Number.isNaN(this.sunKey) || sunAngle(sun, q) > (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180) {
+        const key = quantizeSunDir(sun[0], sun[1], sun[2], SH_SUN_STEP_DEG, q);
+        if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; this.basis(); }
+      }
+      return;
+    }
+    const l = Math.sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+    const x = l > 0 ? sun[0] / l : 0, y = l > 0 ? sun[1] / l : 1, z = l > 0 ? sun[2] / l : 0;
+    if (!Number.isNaN(this.sunKey)) {
+      if (x === q[0] && y === q[1] && z === q[2]) return;
+      // The angle from the chord: exact for the hundredths of a degree this compares (acos of the dot is not).
+      const dx = x - q[0], dy = y - q[1], dz = z - q[2];
+      if (Math.sqrt(dx * dx + dy * dy + dz * dz) <= (this.sunStepDeg * Math.PI) / 180) return;
+    }
+    q[0] = x; q[1] = y; q[2] = z;
+    this.sunKey = ++this.sunKeyChanges;
+    this.basis();
   }
 
   /**
@@ -326,11 +402,7 @@ export class NearCascadeFit {
    */
   fit(view: ArrayLike<number>, proj: ArrayLike<number>, pos: ArrayLike<number>, sun: ArrayLike<number>, char: ArrayLike<number> | null = null): boolean {
     const q = this.sunQ;
-    // Requantize only once the sun has left the held direction by SH_SUN_KEY_HYSTERESIS_DEG.
-    if (Number.isNaN(this.sunKey) || sunAngle(sun, q) > (SH_SUN_KEY_HYSTERESIS_DEG * Math.PI) / 180) {
-      const key = quantizeSunDir(sun[0], sun[1], sun[2], SH_SUN_STEP_DEG, q);
-      if (key !== this.sunKey) { this.sunKey = key; this.sunKeyChanges++; this.basis(); }
-    }
+    this.followSun(sun);
     const lens = this.lens;
     if (!readProjLens(proj, lens)) return false;
     const farEnd = Math.min(SH_FAR_END_M, lens.far);
@@ -348,8 +420,22 @@ export class NearCascadeFit {
     const r = this.r, u = this.u, z = this.z;
     const half = sp.radius;
     const texel = (2 * half) / this.mapSide;
-    const x = Math.round((cx * r[0] + cy * r[1] + cz * r[2]) / texel) * texel;
-    const y = Math.round((cx * u[0] + cy * u[1] + cz * u[2]) / texel) * texel;
+    // The grid's origin in light space: the anchor's projection (smooth rule), the world origin's (earlier rule).
+    let gx = 0, gy = 0;
+    if (!this.legacyBasis) {
+      const a = this.anchor, ax = pos[0] - a[0], ay = pos[1] - a[1], az = pos[2] - a[2];
+      if (!(ax * ax + ay * ay + az * az <= SH_GRID_ANCHOR_M * SH_GRID_ANCHOR_M)) {
+        if (Number.isFinite(a[0] + a[1] + a[2])) {
+          // Re-seat by whole texels along r and u (z is free): the grid stays where it was.
+          const dr = Math.round((ax * r[0] + ay * r[1] + az * r[2]) / texel) * texel, du = Math.round((ax * u[0] + ay * u[1] + az * u[2]) / texel) * texel;
+          const dz = ax * z[0] + ay * z[1] + az * z[2];
+          a[0] += r[0] * dr + u[0] * du + z[0] * dz; a[1] += r[1] * dr + u[1] * du + z[1] * dz; a[2] += r[2] * dr + u[2] * du + z[2] * dz;
+        } else { a[0] = pos[0]; a[1] = pos[1]; a[2] = pos[2]; }
+      }
+      gx = a[0] * r[0] + a[1] * r[1] + a[2] * r[2]; gy = a[0] * u[0] + a[1] * u[1] + a[2] * u[2];
+    }
+    const x = gx + Math.round((cx * r[0] + cy * r[1] + cz * r[2] - gx) / texel) * texel;
+    const y = gy + Math.round((cx * u[0] + cy * u[1] + cz * u[2] - gy) / texel) * texel;
     const zz = cx * z[0] + cy * z[1] + cz * z[2];
     const c = this.center, e = this.eye;
     c[0] = r[0] * x + u[0] * y + z[0] * zz; c[1] = r[1] * x + u[1] * y + z[1] * zz; c[2] = r[2] * x + u[2] * y + z[2] * zz;
@@ -383,7 +469,9 @@ export class NearCascadeFit {
   publishMap(rec: ShadowRecord, strength: number): void {
     rec.map.set(this.map);
     rec.sx = this.sunQ[0]; rec.sy = this.sunQ[1]; rec.sz = this.sunQ[2];
-    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS; rec.bias = (this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects; rec.charAnchored = this.anchored;
+    const soft = shadowSoftTexels(this.softM, this.texel), wide = 1 + this.softBiasPerTexel * Math.max(0, soft - SH_SOFT_MIN_TEXELS);
+    rec.soft = soft; rec.slope = (SH_SOFT_MAX_SLOPE * this.texel) / this.depthRange;
+    rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS * wide; rec.bias = ((this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) * wide) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects; rec.charAnchored = this.anchored;
     rec.valid = true;
   }
 }
