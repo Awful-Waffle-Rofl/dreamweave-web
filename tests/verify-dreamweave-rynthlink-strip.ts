@@ -351,6 +351,23 @@ describe('the hover text', () => {
   });
 });
 
+describe('after a lost link', () => {
+  it('keeps why it ended while Rynth is gone, and says it waits once Rynth is back', async () => {
+    const r = rig();
+    r.select();
+    await r.open();
+    await r.ack();
+    r.enter();
+    r.last().peer.close('remote');
+    await r.fail();
+    expect([r.light(), r.connector.status().text]).toEqual(['dull', RYNTH_COPY.lost]);
+    expect(rynthIconText(r.connector).split('\n').slice(0, 2)).toEqual([RYNTH_COPY.lost, RYNTH_COPY.iconLook]);
+    r.tick();
+    await r.open();
+    expect([r.light(), r.connector.status().text]).toEqual(['ready', RYNTH_COPY.statusWaiting]);
+  });
+});
+
 describe('the picture', () => {
   afterEach(() => { document.body.replaceChildren(); });
 

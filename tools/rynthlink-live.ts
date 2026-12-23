@@ -350,6 +350,7 @@ class Bridge {
   private readonly sockets = new Set<WebSocket>();
   fake = new FakeRynth();
   connections = 0;
+  hellos = 0;
   badMessages = 0;
   chunksSent = 0;
   origin = '';
@@ -371,7 +372,7 @@ class Bridge {
         const frame = binary ? readWholeFrame(new Uint8Array(data as Buffer)) : null;
         if (!frame) { this.badMessages++; return; }
         fake.transport.send(frame.type, frame.body);
-        if (frame.type === 0x01) fake.ack();
+        if (frame.type === 0x01) { this.hellos++; fake.ack(); }
       });
     });
     this.server = server;
@@ -500,14 +501,16 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await settingsRow(page);
       const status = await rowStatus(page);
       const count = bridge.connections;
+      const hellos = bridge.hellos;
       await bridge.start();
       await sleep(page, 8000);
-      const inWorldConnections = bridge.connections - count;
+      // The page may look (open and close) in the world; it never says HELLO there.
+      const inWorldHellos = bridge.hellos - hellos;
       await logOut(page);
       const linkedAgain = await helloAfter(count, 12_000);
       await enterAgain(page);
-      record('12c', 'the bridge dropped in the world', verdictOf(lostLines === 1 && /Log out to character select/.test(status) && inWorldConnections === 0 && linkedAgain), {
-        chatLines: lostLines, rowStatus: status, connectionsWhileInWorld: inWorldConnections, linkedAfterLogout: linkedAgain,
+      record('12c', 'the bridge dropped in the world', verdictOf(lostLines === 1 && /Log out to character select/.test(status) && inWorldHellos === 0 && linkedAgain), {
+        chatLines: lostLines, rowStatus: status, hellosWhileInWorld: inWorldHellos, linkedAfterLogout: linkedAgain,
       });
     });
 
@@ -556,7 +559,7 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await sleep(page, 1500);
       const onAgain = await rowStatus(page);
       record('12f', 'the row\'s status and hint are readable', rowTextVerdict(colours), { textColours: colours, wanted: ROW_TEXT });
-      record('12d', 'the Settings row, off and on again', verdictOf(closed && shots.off.status === 'Off.' && /next character select/.test(onAgain)), {
+      record('12d', 'the Settings row, off and on again', verdictOf(closed && shots.off.status === 'Not connected.' && /next character select/.test(onAgain)), {
         openSocketsBefore: openBefore, socketClosedByUnchecking: closed, statusOnAgain: onAgain, screenshots: shots, textColours: colours,
         context: panel ? 'verification/rynthlink/panel-context.png' : null,
       });

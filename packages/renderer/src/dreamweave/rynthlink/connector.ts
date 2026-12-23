@@ -215,7 +215,9 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   /** A try reached a program on the port, or did not. What it answered wrongly before stays said. */
   const heard = (there: boolean): void => {
     answered = there;
-    if (problem !== 'unexpected') problem = there ? null : 'notFound';
+    // Finding nothing does not replace why the last link ended: that line also says to log out.
+    if (problem === 'unexpected' || (!there && (problem === 'lost' || problem === 'late'))) return;
+    problem = there ? null : 'notFound';
   };
 
   const look = (): void => {
