@@ -37,7 +37,12 @@ const PILLAR: Rect = [44.8, 45.2, 49.8, 50.2];
 const PILLAR_ROUTE: Point[] = [{ x: 49.5, y: 50, z: 0, leap: 2.8 }, { x: 60, y: 50, z: 0 }, { x: 66, y: 50, z: 0 }];
 const PAST_PILLAR: Rect = [48, 72, 47, 53];
 
-const goWalking = (opts: { stayWith?: string; giveUp?: () => string | null } = {}) => api.walkTo('Far Post', { within: 1.5, timeoutMs: 300_000, ...opts });
+/** A stepping stone in a 7.5 m gap: no jump crosses it, two do. */
+const STONE: Rect = [52.5, 55, 48, 52];
+const STONE_WORLD: Rect[] = [NEAR, STONE, [57.5, 72, 47, 53]];
+const STONE_ROUTE: Point[] = [{ x: 59, y: 50, z: 0, leap: 7.5 }, { x: 66, y: 50, z: 0 }];
+
+const goWalking = (opts: { stayWith?: string; giveUp?: () => string | null; progress?: { tierStarts: number; routeLeftM: number | null; routeEpoch: number } } = {}) => api.walkTo('Far Post', { within: 1.5, timeoutMs: 300_000, ...opts });
 /** The walk run to its end, and the body's furthest aside (y) once across the gap. */
 async function walk(ms = 90_000, opts: Parameters<typeof goWalking>[0] = {}) {
   const p = goWalking(opts);
@@ -47,13 +52,14 @@ async function walk(ms = 90_000, opts: Parameters<typeof goWalking>[0] = {}) {
 }
 const said = (re: RegExp): string[] => lines.filter((l) => re.test(l));
 /** While a take-off is being checked (a search found one, not refused yet), the jump your legs give is a feeble one. */
-function feebleAtTakeoff(refusals: number): void {
+function feebleAtTakeoff(refusals: number, when: () => boolean = () => true): void {
   const real = Object.getOwnPropertyDescriptor(FakeHost.prototype, 'jumpLaunch')!.get!;
   Object.defineProperty(host, 'jumpLaunch', {
+    configurable: true,
     get() {
       const launch = real.call(host) as NonNullable<FakeHost['jumpLaunch']>;
       const refused = said(/does not hold from where you stand/).length;
-      const checking = said(/walk search found/).length > refused && refused < refusals;
+      const checking = said(/walk search found/).length > refused && refused < refusals && when();
       return checking ? (power: number, walkPace: boolean) => ({ ...launch(power, walkPace), up: 0.5 }) : launch;
     },
   });
@@ -69,12 +75,43 @@ describe('walkTo across a route leap', () => {
     expect(r.aside).toBeLessThan(51);
   });
 
-  it('a stepping stone in the gap: nothing jumps straight across, so a last search hops over it', async () => {
-    world([NEAR, [52.5, 55, 48, 52], [57.5, 72, 47, 53]], [{ x: 59, y: 50, z: 0, leap: 7.5 }, { x: 66, y: 50, z: 0 }]);
-    const r = await walk();
-    expect(said(/hops on the way allowed/)).toHaveLength(1);
+  it('a stepping stone in the gap: nothing jumps straight across, so the search with hops crosses it, before any step aside', async () => {
+    world(STONE_WORLD, STONE_ROUTE);
+    const progress = { tierStarts: 0, routeLeftM: null, routeEpoch: 0 };
+    let before = 0, after: number | null = null;
+    const r = await walk(90_000, {
+      progress,
+      giveUp: () => {
+        if (!said(/hops on the way/).length) before = progress.tierStarts;
+        else after ??= progress.tierStarts;
+        return null;
+      },
+    });
+    expect(said(/hops on the way/)).toHaveLength(1);
+    // The hops do it: not the step-aside tries, not the wide search straight for the goal.
+    expect(said(/a step aside/)).toHaveLength(0);
+    expect(said(/searching wide/)).toHaveLength(0);
     expect(r).toMatchObject({ ok: true });
     expect(host.launches.length).toBe(2);
+    // A rung of its own to the caller's give-up window.
+    expect(after).toBe(before + 1);
+  });
+
+  it('the jump across refused from the stone: the walk says so with you standing on it, and the next walk goes on', async () => {
+    world(STONE_WORLD, STONE_ROUTE);
+    feebleAtTakeoff(Infinity, () => host.me.x > STONE[0]);
+    const r = await walk(200_000);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/did not hold from where you stood/);
+    expect(r.message).not.toMatch(/lifestone/);
+    expect(host.launches.length).toBe(1);
+    expect(host.me.z).toBe(0);
+    expect(host.me.x).toBeGreaterThanOrEqual(STONE[0]);
+    expect(host.me.x).toBeLessThanOrEqual(STONE[1]);
+    expect(host.me.health).toEqual({ current: 50, max: 50 });
+    // A new walk has no refusals of its own: with your legs as they are, it goes on from the stone.
+    delete (host as { jumpLaunch?: unknown }).jumpLaunch;
+    expect(await walk()).toMatchObject({ ok: true });
   });
 
   it('a landing 3 m past the planned touchdown counts by where the body came to rest', async () => {
@@ -95,15 +132,38 @@ describe('walkTo across a route leap', () => {
     expect(host.launches.length).toBe(1);
   });
 
-  it('refused twice the take-off is left out, and a leap lost that way is remembered only briefly', async () => {
+  it('refused twice the take-off is left out: the walk ends saying so, not closed in, and remembers the leap briefly', async () => {
     world([PILLAR, PAST_PILLAR], PILLAR_ROUTE);
     feebleAtTakeoff(Infinity);
-    // The walk ends once the take-off searches are spent, as a travel's stall check ends one.
-    const r = await walk(20_000, { giveUp: () => (said(/hops on the way allowed/).length ? 'enough' : null) });
-    expect(r).toMatchObject({ ok: false });
+    const r = await walk(200_000);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/the take-off of the 2\.8 m leap did not hold from where you stood 2 times/);
+    expect(r.message).not.toMatch(/closed in|lifestone/);
     expect(host.launches.length).toBe(0);
     expect(said(/does not hold/)).toHaveLength(2);
+    expect(said(/hops on the way/)).toHaveLength(1);
     expect(said(/remembering the 2.8 m leap/)).toEqual([expect.stringContaining('for 1 min')]);
+  });
+
+  it('a refusal at one leap does not shorten the memory of a later one that has no jump at all', async () => {
+    world([NEAR, [53, 62, 47, 53], [85, 100, 47, 53]], [{ x: 54.5, y: 50, z: 0, leap: 3 }, { x: 60, y: 50, z: 0 }, { x: 86, y: 50, z: 0, leap: 23 }], { x: 92, y: 50 });
+    feebleAtTakeoff(1);
+    const r = await walk(60_000, { giveUp: () => (said(/hops on the way/).length ? 'enough' : null) });
+    expect(r.ok).toBe(false);
+    expect(said(/does not hold/)).toHaveLength(1);
+    expect(host.launches.length).toBe(1);
+    expect(said(/remembering the 23.0 m leap/)).toEqual([expect.stringContaining('for 5 min')]);
+  });
+
+  it('a walk closed in past a leap it did jump does not end for that leap\'s earlier refusal', async () => {
+    world([NEAR, [53, 62, 47, 53], [85, 100, 47, 53]], [{ x: 54.5, y: 50, z: 0, leap: 3 }, { x: 60, y: 50, z: 0 }, { x: 86, y: 50, z: 0, leap: 23 }], { x: 92, y: 50 });
+    feebleAtTakeoff(1);
+    const r = await walk(200_000);
+    expect(said(/does not hold/)).toHaveLength(1);
+    expect(host.launches.length).toBe(1);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/closed in/);
+    expect(r.message).not.toMatch(/did not hold/);
   });
 
   it('take-offs that never hold, with room to try others: nothing is jumped and the walk gives up at its limit', async () => {
