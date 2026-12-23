@@ -13,7 +13,7 @@
  *   the character sits in the view (the boom), not on the yaw, and is rounded up to SH_REGION_STEP_M so a pitch wobble does not change the texel every frame.
  * - The light basis depends only on the HELD sun direction: the sun as it was when it last left the held direction by more than `sunStepDeg` (shipped 0,
  *   SH_SUN_STEP_DEFAULT_DEG: it follows every frame, so the shadows move continuously). The sphere centre is projected into the basis and snapped to whole texels, so a fixed world point keeps its fractional texel position as the
- *   camera moves: shadow edges do not shimmer. The texel grid is anchored at a world point near the view (held until the centre is SH_GRID_ANCHOR_M from it): a turn of the basis then moves a
+ *   camera moves: shadow edges do not shimmer. The texel grid is anchored at a world point near the view (held until the camera is SH_GRID_ANCHOR_M from it): a turn of the basis then moves a
  *   point's place in its texel by (its distance from the anchor) x (the angle), a small fraction of a texel, instead of by its distance from the world origin (kilometres: a random phase at
  *   every turn). The basis' up is world +Z (north), which the sun's east-west path never passes through, so no basis switch happens at the zenith.
  * - `sunStepDeg` below 0 is the earlier rule (SH_LEGACY_FIT): the sun snapped to SH_SUN_STEP_DEG in azimuth and elevation, rebuilt only past SH_SUN_KEY_HYSTERESIS_DEG (a visible jump of
@@ -63,7 +63,7 @@ export const SH_SUN_KEY_HYSTERESIS_DEG = 0.4;
  * up to 65,000 at once.
  */
 export const SH_SUN_STEP_DEFAULT_DEG = 0;
-/** The texel grid's world anchor is held until the snapped centre is this far (m) from it. */
+/** The texel grid's world anchor (a past camera position) is held until the camera is this far (m) from it: turning on the spot or orbiting the boom never moves it. */
 export const SH_GRID_ANCHOR_M = 32;
 /** The soft filter's penumbra widths (m, fully lit to fully shadowed) by strength: `shadowSoft` 0 (one hardware tap), 1 (4 taps), 2 (9 taps). */
 export const SH_SOFT_WIDTHS_M: readonly number[] = [0, 0.08, 0.14];
@@ -415,8 +415,8 @@ export class NearCascadeFit {
     // The grid's origin in light space: the anchor's projection (smooth rule), the world origin's (earlier rule).
     let gx = 0, gy = 0;
     if (!this.legacyBasis) {
-      const a = this.anchor, ax = cx - a[0], ay = cy - a[1], az = cz - a[2];
-      if (!(ax * ax + ay * ay + az * az <= SH_GRID_ANCHOR_M * SH_GRID_ANCHOR_M)) { a[0] = cx; a[1] = cy; a[2] = cz; }
+      const a = this.anchor, ax = pos[0] - a[0], ay = pos[1] - a[1], az = pos[2] - a[2];
+      if (!(ax * ax + ay * ay + az * az <= SH_GRID_ANCHOR_M * SH_GRID_ANCHOR_M)) { a[0] = pos[0]; a[1] = pos[1]; a[2] = pos[2]; }
       gx = a[0] * r[0] + a[1] * r[1] + a[2] * r[2]; gy = a[0] * u[0] + a[1] * u[1] + a[2] * u[2];
     }
     const x = gx + Math.round((cx * r[0] + cy * r[1] + cz * r[2] - gx) / texel) * texel;

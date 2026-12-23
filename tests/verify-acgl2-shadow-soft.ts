@@ -284,7 +284,18 @@ describe('the sun the near cascade follows', () => {
     expect(worst).toBeLessThan(0.3);
   });
 
-  it('the grid stays fixed to the world as the camera moves, across an anchor move too', () => {
+  it('turning on the spot never moves the grid: the same texel phase at every yaw', () => {
+    const fit = new NearCascadeFit(), sun = arc(40, 0.2), p = [31010, 38, 11970], cam = [31000, 40, 12000];
+    fit.fit(VIEW, PROJ, cam, sun);
+    const first = phase(fit, p);
+    for (let k = 1; k < 16; k++) {
+      const c = Math.cos(k * 0.4), s = Math.sin(k * 0.4);
+      fit.fit([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1], PROJ, cam, sun);
+      expect(wrapped(first, phase(fit, p)), `yaw step ${k}`).toBeLessThan(1e-4);
+    }
+  });
+
+  it('the grid stays fixed to the world as the camera moves a few metres', () => {
     const fit = new NearCascadeFit(), sun = arc(40, 0.2), p = [31010, 38, 11970];
     fit.fit(VIEW, PROJ, [31000, 40, 12000], sun);
     const before = phase(fit, p);
