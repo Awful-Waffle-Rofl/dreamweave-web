@@ -153,6 +153,31 @@ describe('the three looks', () => {
   });
 });
 
+describe('after something that stopped it', () => {
+  it.each([
+    ['the permission', (r: ReturnType<typeof rig>) => r.permission('denied'), (r: ReturnType<typeof rig>) => r.permission('granted')],
+    ['the server\'s switch', (r: ReturnType<typeof rig>) => r.connector.serverPolicy(false), (r: ReturnType<typeof rig>) => r.connector.serverPolicy(true)],
+    ['the setting', (r: ReturnType<typeof rig>) => r.connector.setEnabled(false), (r: ReturnType<typeof rig>) => r.connector.setEnabled(true)],
+    ['the connection', (r: ReturnType<typeof rig>) => r.logout(), (r: ReturnType<typeof rig>) => { r.select(); r.enter(); }],
+  ])('restoring %s is not yellow on the old answer', async (_what, stop, restore) => {
+    const r = rig();
+    await r.ready();
+    expect(r.light()).toBe('ready');
+    stop(r);
+    restore(r);
+    expect(r.light()).toBe('dull');
+  });
+
+  it('a link already made stays green whatever the permission then says, as the row does', async () => {
+    const r = rig();
+    r.select();
+    await r.open();
+    await r.ack();
+    r.permission('denied');
+    expect([r.light(), r.connector.status().text]).toEqual(['connected', RYNTH_COPY.statusConnected]);
+  });
+});
+
 describe('the look', () => {
   it('never dials, and arms no timer, without the setting', async () => {
     const r = rig({ on: false });

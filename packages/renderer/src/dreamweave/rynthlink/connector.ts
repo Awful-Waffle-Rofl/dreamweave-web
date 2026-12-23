@@ -197,10 +197,10 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     return { kind: 'waiting', text: RYNTH_COPY.statusWaiting };
   };
 
+  /** `answered` is dropped wherever it stops counting: blocked, the server's "off", the setting off, a disconnect. */
   const light = (): RynthLight => {
-    if (!d.setting.get() || !allowed || permission.state === 'denied') return 'dull';
+    if (!d.setting.get()) return 'dull';
     if (d.runtime.state === 'linked') return 'connected';
-    if (attempting && permission.state === 'prompt') return 'dull';
     return answered && problem !== 'unexpected' ? 'ready' : 'dull';
   };
 
