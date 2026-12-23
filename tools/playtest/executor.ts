@@ -199,6 +199,11 @@ const TAKE_ATTEMPTS = 2;
 
 /** How long one `buy` may take, walk up to the seller included, and the seconds a guide's budget grows by for it. */
 export const BUY_BUDGET_S = 300;
+/** A `useOn`: how many times it is sent, how long the pack is watched after each, and how often. */
+export const USE_ON_ATTEMPTS = 2;
+export const USE_ON_CONFIRM_MS = 10_000;
+export const USE_ON_POLL_MS = 1000;
+
 /** How long after the page's buy answered the shard may still not hold the item, and how often it is asked. */
 export const BUY_CONFIRM_MS = 6000;
 const BUY_CONFIRM_POLL_MS = 1000;
@@ -234,7 +239,8 @@ export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const fights = plan.steps.reduce((k, s) => k + s.actions.reduce((j, a) => j + (a.kind === 'fight' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.count : a.kind === 'fightLoot' ? FIGHT_BASE_S + FIGHT_BLOCKERS_S + FIGHT_KILL_S * a.cap : 0), 0), 0);
   const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
   const buys = buysOf(plan).length * BUY_BUDGET_S;
-  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys) * 1000;
+  const crafts = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.op === 'useOn').length, 0) * USE_ON_ATTEMPTS * (USE_ON_CONFIRM_MS / 1000 + 10);
+  return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys + crafts) * 1000;
 }
 
 type ShardAction = Extract<Action, { kind: 'shard' }>;
@@ -852,6 +858,7 @@ class Attempt implements AttemptApi {
   private async runAgent(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
     // travel / pickUp have their own procedures (doTravel, doPickUp); one reaching here is a fallback that is itself a travel or pickup, which no plan has.
     if (a.op === 'travel' || a.op === 'pickUp') throw new GuideFailure(label, 'runner', `agent ${a.op} cannot run as a fallback`);
+    if (a.op === 'useOn') { await this.runUseOn(a, label, rec); return; }
     const picked = this.pickedTarget(a, label, rec);
     const target = this.nameOf(picked, true);
     const ag = this.ports.agent;
@@ -1492,6 +1499,67 @@ class Attempt implements AttemptApi {
 
   /** Run `fn` with the strict gate open for a creature-drop grant (a plain run has no gate: nothing to open). */
   private withGrant<T>(wcid: number, fn: () => Promise<T>): Promise<T> { return this.gate === null ? fn() : this.gate.grantDrop(wcid, fn); }
+
+  /** How many of `wcid` the pack holds, by the shard. */
+  private async packCount(label: string, wcid: number): Promise<number> {
+    const r = await this.shardCall(label, 'assert', ['item', String(wcid), '>=1']);
+    if (r.status !== 'PASS') {
+      const unanswered = this.notAnswer(label, `assert item ${wcid} >=1`, r);
+      if (unanswered) throw unanswered;
+    }
+    return Number(r.kv.have ?? (r.status === 'PASS' ? 1 : 0));
+  }
+
+  /**
+   * `useOn`: use one pack item on another and read the shard for the result: the pack decides, not the reply. The body is put in peace stance first (ACE
+   * RecipeManager refuses a craft in combat stance). One retry when nothing arrived and both parts are still held. A popup is a failure carrying its text: the
+   * runner presses nothing for it (the page's own dialog policy declines a question). Failure tokens `popup`, `notcombined` (strict step failures).
+   */
+  private async runUseOn(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
+    if (a.op === 'travel' || a.item === undefined || a.result === undefined) throw new GuideFailure(label, 'runner', `${describeAction(a)}: a useOn needs the item used and the result`);
+    const ag = this.ports.agent;
+    const want = a.need ?? 1;
+    const result = a.result.wcid;
+    if ((await this.packCount(label, result)) >= want) { this.note(rec, `${describeAction(a)} => item ${result} is already held`); return; }
+    const used = this.weenieNameOf(a.item.wcid, false, label, 'item');
+    const on = this.weenieNameOf(a.target.wcid, false, label, 'item');
+    const parts = `used "${used}" (${a.item.wcid}) on "${on}" (${a.target.wcid})`;
+    const fail = (token: string, why: string): never => {
+      this.note(rec, `${describeAction(a)} => ${token}: ${why}`);
+      throw new GuideFailure(label, 'strict', `${token}: ${why}; strict mode makes the item for real and never gives it`);
+    };
+    if (ag.useOn === undefined) return fail('notcombined', `${parts}: this agent port cannot use one item on another`);
+    if (ag.peace !== undefined) await this.agentCall(() => ag.peace!());
+    let said = '';
+    for (let attempt = 0; attempt < USE_ON_ATTEMPTS; attempt++) {
+      this.checkDeadline(label);
+      const before = await this.packCount(label, result);
+      const r = await this.fallibleAgentCall(() => ag.useOn!(used, on));
+      said = r.text;
+      await this.failOnPopup(rec, parts, said, fail);
+      for (const end = this.now() + USE_ON_CONFIRM_MS; ;) {
+        const have = await this.packCount(label, result);
+        if (have >= want) { this.note(rec, `${describeAction(a)} => ${parts}: ${have} in the pack`); return; }
+        // Fewer than wanted arrived: a second use would need a second set of parts.
+        if (have > before) return fail('notcombined', `${parts}: the pack holds ${have} of item ${result}, ${want} wanted`);
+        if (this.now() >= end) break;
+        await this.sleep(USE_ON_POLL_MS);
+      }
+      await this.failOnPopup(rec, parts, said, fail);
+      if (attempt + 1 < USE_ON_ATTEMPTS && !((await this.packCount(label, a.item.wcid)) >= 1 && (await this.packCount(label, a.target.wcid)) >= 1)) break;
+    }
+    return fail('notcombined', `${parts}: item ${result} is not in the pack; chat said: ${said.replace(/\s+/g, ' ').slice(0, 300) || 'nothing'}`);
+  }
+
+  /** A window the use raised (a question, a message): read it, record it, and fail with its words. */
+  private async failOnPopup(rec: StepRecord, parts: string, said: string, fail: (token: string, why: string) => never): Promise<void> {
+    const popups = this.ports.popups;
+    if (popups === undefined) return;
+    const seen = await popups.sweep();
+    this.recordDialogs(rec, seen.answered);
+    const text = seen.answered.map((x) => x.text.replace(/\s+/g, ' ')).join(' | ') || (seen.modal === null ? '' : `a ${seen.modal} window`);
+    if (text !== '') fail('popup', `${parts}: a popup appeared: ${text.slice(0, 300)}; chat said: ${said.replace(/\s+/g, ' ').slice(0, 200) || 'nothing'}`);
+  }
 
   private async itemHeld(label: string, wcid: number): Promise<boolean> {
     const r = await this.shardCall(label, 'assert', ['item', String(wcid), '>=1']);

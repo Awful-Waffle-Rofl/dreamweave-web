@@ -117,6 +117,20 @@ export const isContainerSource = (s: ItemSource): boolean => s.kind === 'generat
 /** A source a player can walk to and pick up from the ground: a placed object or a generator's spawn that does not hold the item inside itself. */
 export const isGroundSource = (s: ItemSource): boolean => s.kind === 'placed' || (s.kind === 'generated' && !isContainerSource(s));
 
+/**
+ * One crafting recipe as the exporter lists it (optional `recipes`, keyed by the recipe id of a `{ kind: 'recipe' }` source). Either a recipe that CANNOT FAIL, with
+ * `pairs` of [item used, item it is used on] (both pack items), how many of each one use consumes (`toolUse`, `targetUse`; 0 = kept) and how many of the result it
+ * `makes`; or `blocked`, the reason the exporter refuses it (a skill roll, requirement rows, a target that is not a pack item, ...). The client judges nothing
+ * about the recipe itself: success and consumption are the server's rules, applied by the exporter.
+ */
+export interface Recipe {
+  pairs?: Array<[number, number]>;
+  toolUse?: number;
+  targetUse?: number;
+  makes?: number;
+  blocked?: string;
+}
+
 export interface Playbook {
   schema: 1 | 2;
   guidesSha: string;
@@ -130,6 +144,13 @@ export interface Playbook {
   carriers?: Record<string, number[]>;
   /** Schema 2: item wcid (decimal string) -> its sources. A wanted wcid absent here has an unknown source; an empty list means no sources. */
   items?: Record<string, ItemSource[]>;
+  /** Optional: recipe id (decimal string) -> how it is made (see `Recipe`). Absent in an older playbook, whose recipe sources stay gaps. */
+  recipes?: Record<string, Recipe>;
+  /**
+   * Optional: item wcid -> sources, for recipe parts that `items` does not list. Read only while planning a combination, never by the give-only or hand-in
+   * rules, so listing a part cannot change how any other item is planned.
+   */
+  partSources?: Record<string, ItemSource[]>;
   /**
    * Optional (absent in an older playbook, which then behaves exactly as before): item wcid (decimal string) -> the quest the item's Quest string stamps when
    * it is picked up while generator-controlled or from any corpse that is not the picker's own, a creature's corpse included (ACE Player_Inventory.VerifyQuest). Already cut at the first '@' the way the server
@@ -389,6 +410,24 @@ export function playbookIssues(v: unknown): string[] {
       });
     }
   }
+  if (v.recipes !== undefined) {
+    if (!isObj(v.recipes)) out.push('recipes: an object keyed by recipe id is required');
+    else for (const [id, r] of Object.entries(v.recipes)) {
+      if (!isObj(r)) { out.push(`recipes.${id}: an object is required`); continue; }
+      if (r.blocked !== undefined) { if (typeof r.blocked !== 'string' || r.blocked === '') out.push(`recipes.${id}.blocked: a non-empty string is required`); continue; }
+      if (!Array.isArray(r.pairs) || r.pairs.length === 0 || !r.pairs.every((p) => Array.isArray(p) && p.length === 2 && p.every(isPosInt))) out.push(`recipes.${id}.pairs: a non-empty array of [used, on] wcid pairs is required`);
+      for (const k of ['toolUse', 'targetUse', 'makes'] as const) {
+        const n = r[k];
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < (k === 'makes' ? 1 : 0)) out.push(`recipes.${id}.${k}: an integer of at least ${k === 'makes' ? 1 : 0} is required`);
+      }
+    }
+  }
+  if (v.partSources !== undefined) {
+    if (!isObj(v.partSources)) out.push('partSources: an object keyed by wcid is required');
+    else for (const [wcid, list] of Object.entries(v.partSources)) {
+      if (!Array.isArray(list) || !list.every((src) => isObj(src) && typeof src.kind === 'string' && src.kind !== '')) out.push(`partSources.${wcid}: an array of sources, each with a string kind, is required`);
+    }
+  }
   if (v.pickupQuests !== undefined) {
     if (!isObj(v.pickupQuests)) out.push('pickupQuests: an object keyed by item wcid is required');
     else for (const [wcid, q] of Object.entries(v.pickupQuests)) {
@@ -483,6 +522,8 @@ export function validatePlaybook(v: unknown): Playbook {
   const pb: Playbook = { schema: raw.schema as 1 | 2, guidesSha: raw.guidesSha as string, guides, dropped: raw.dropped as Playbook['dropped'], writers, weenies: raw.weenies as Playbook['weenies'] };
   if (raw.carriers !== undefined) pb.carriers = raw.carriers as Record<string, number[]>;
   if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
+  if (raw.recipes !== undefined) pb.recipes = raw.recipes as Record<string, Recipe>;
+  if (raw.partSources !== undefined) pb.partSources = raw.partSources as Record<string, ItemSource[]>;
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
   if (raw.spawns !== undefined) pb.spawns = raw.spawns as SpawnMap;

@@ -45,6 +45,10 @@ export interface AgentPort {
   /** Examine an object (the ac_appraise tool); `self` is the character. Optional: the run setup needs it to aim `@setproperty` (run-setup.ts). */
   appraise?(target: string): Promise<{ ok: boolean; text: string }>;
   give(item: string, target: string): Promise<{ ok: boolean; text: string }>;
+  /** Use one pack item on another (the ac_use_on tool, AgentApi.useOnReported): the answer carries what chat said. Absent: a port that cannot combine. */
+  useOn?(item: string, target: string): Promise<{ ok: boolean; text: string }>;
+  /** Peace stance (ac_combat_mode peace): the server crafts only out of combat unless it is set otherwise. */
+  peace?(): Promise<{ ok: boolean; text: string }>;
   /** Attack a creature (the ac_attack tool: runs up, swings until it dies, you stop, or the timeout). */
   attack(target: string): Promise<{ ok: boolean; text: string }>;
   /**
