@@ -76,6 +76,14 @@ describe('which strict plans are parked', () => {
     expect(parkedOf({ anyOf: [{ stamp: 'nobody-writes-this' }, killRandom] })).toBe(REASON);
   });
 
+  it('anyOf: an option that needs a setup item does not beat a hunting one', () => {
+    const fromRandom: Condition = { hasItem: ITEM };
+    const unsourced: Condition = { hasItem: ITEM + 1 };
+    for (const anyOf of [[fromRandom, unsourced], [unsourced, fromRandom]]) {
+      expect(parkedOf({ anyOf }, drops(RANDOM))).toBe(REASON);
+    }
+  });
+
   it('a kill list whose first creature is random walks to the first one with a fixed place', () => {
     expect(walkOf({ kill: [RANDOM, NOWHERE, FIXED, NPC], need: 2 })).toEqual([`navto npc ${FIXED}`, `fight ${FIXED}`]);
     expect(parkedOf({ kill: [RANDOM, NOWHERE, FIXED], need: 2 })).toBeUndefined();
@@ -179,15 +187,22 @@ describe('run-guides.ts with parked guides', () => {
   const pbPath = join(dir, 'pb.json');
   writeFileSync(pbPath, JSON.stringify(pbOf([guideOf('G', [{ kill: RANDOM, need: 1 }]), guideOf('H', [{ talk: RANDOM }]), guideOf('R', [{ kill: FIXED, need: 1 }]), guideOf('Z', [{ kill: RANDOM, need: 1 }, { stamp: 'nobody-writes-this' }])])));
 
+  const onlyParkedPath = join(dir, 'parked-only.json');
+  writeFileSync(onlyParkedPath, JSON.stringify(pbOf([guideOf('G', [{ kill: RANDOM, need: 1 }]), guideOf('H', [{ talk: RANDOM }])])));
+
   // No --character and a server address nothing listens on: a run that tried to log in or open a session could not exit 4.
-  const run = (out: string, ...select: string[]) => spawnSync(process.execPath, [TSX, 'tools/playtest/run-guides.ts', '--playbook', pbPath, '--strict', '--out', join(dir, out), ...select], {
+  const runOn = (playbook: string, out: string, ...select: string[]) => spawnSync(process.execPath, [TSX, 'tools/playtest/run-guides.ts', '--playbook', playbook, '--strict', '--out', join(dir, out), ...select], {
     encoding: 'utf8', timeout: 60_000, env: { ...process.env, AC_CHARACTER: '', AC_URL: '', AC_BASE: '', AC_BRIDGE: '' },
   });
+  const run = (out: string, ...select: string[]) => runOn(pbPath, out, ...select);
   const reportOf = (out: string) => JSON.parse(readFileSync(join(dir, out, 'report.json'), 'utf8')) as { server: { guidesSha: string | null }; totals: { skipped: number; fail: number }; guides: Array<{ id: string; result: string; failure: { reason: string } }>; pending: string[] };
 
-  for (const [name, select, ids] of [['--guide', ['--guide', 'G'], ['G']], ['--list-like', ['--guide', 'G,H,Z'], ['G', 'H', 'Z']]] as const) {
+  for (const [name, playbook, select, ids] of [
+    ['--guide', pbPath, ['--guide', 'G'], ['G']], ['--list-like', pbPath, ['--guide', 'G,H,Z'], ['G', 'H', 'Z']],
+    ['--all', onlyParkedPath, ['--all'], ['G', 'H']], ['--tier', onlyParkedPath, ['--tier', 'A'], ['G', 'H']],
+  ] as const) {
     it(`${name}: exit 4 (all skipped), each listed with the reason`, () => {
-      const r = run(name.slice(2), ...select);
+      const r = runOn(playbook, name.slice(2), ...select);
       expect(r.stderr).toBe('');
       expect(r.status).toBe(4);
       const report = reportOf(name.slice(2));

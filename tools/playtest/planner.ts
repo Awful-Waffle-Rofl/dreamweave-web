@@ -1254,10 +1254,12 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
   return best;
 }
 
-/** True when leaf `l` is strictly better than `best` for an anyOf: of two that can run, the one with no hunt (`Leaf.hunts`); else higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
+/** True when leaf `l` is strictly better than `best` for an anyOf: of two that can run and are alike in needing setup items, the one with no hunt (`Leaf.hunts`); else higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
 function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   const runs = (x: Leaf): boolean => x.mode !== 'gap' && x.mode !== 'skip';
-  if (runs(l) && runs(best) && (l.hunts === undefined) !== (best.hunts === undefined)) return l.hunts === undefined;
+  // Only between options alike in needing setup items: a hunting option must not lose to one a strict run passes on a given item.
+  const given = (x: Leaf): boolean => x.setupItems.length > 0;
+  if (runs(l) && runs(best) && given(l) === given(best) && (l.hunts === undefined) !== (best.hunts === undefined)) return l.hunts === undefined;
   if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
   if (l.organic !== best.organic) return l.organic;
   if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
