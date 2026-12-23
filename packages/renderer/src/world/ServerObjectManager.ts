@@ -3490,7 +3490,7 @@ export class ServerObjectManager {
     }
 
     // Update projectile physics (velocity + gravity + rotation)
-    this.updateProjectiles(deltaTime);
+    this.updateProjectiles(deltaTime, gateMe);
 
     // Setup DefaultAnimation loops (objects without a motion table).
     for (const [guid, d] of this.defaultAnims) {
@@ -3605,7 +3605,7 @@ export class ServerObjectManager {
    * (on by default in DreamWeave); false (the default) = every object is stepped every frame, as before.
    */
   activityGate = false;
-  /** How many objects the last updateAnimations left inactive (beyond 96 m of the player): diagnostics and tests. */
+  /** How many objects, missiles aside, the last updateAnimations left inactive (beyond 96 m of the player): diagnostics and tests. */
   inactiveLastFrame = 0;
 
   /**
@@ -3614,7 +3614,7 @@ export class ServerObjectManager {
    * `applyPositionUpdate` and `transitionFor` measure. Our own character is never beyond it.
    */
   private beyondActivityRange(
-    obj: ServerObject, body: RemotePhysicsObject, me: { x: number; z: number; y?: number },
+    obj: ServerObject, body: { readonly pos: { x: number; y: number; z: number } }, me: { x: number; z: number; y?: number },
   ): boolean {
     if (obj.guid === this.localPlayerGuid || obj.guid === this.playerGuid) return false;
     const dx = me.x - body.pos.x, dy = me.z - body.pos.y, dz = (me.y ?? body.pos.z) - body.pos.z;
@@ -4297,8 +4297,13 @@ export class ServerObjectManager {
    * (MissilePhysics.advanceMissile: retail CPhysicsObj::update_object) and
    * copy the result onto its mesh. No homing, no lifetime guess: the server's
    * SetState / VectorUpdate / DeleteObject end the flight.
+   *
+   * `gateMe` (the player's position, null = no gate): a missile more than 96 m from the player is as inactive as any other
+   * object (update_object @ 00515d10, dreamweave/perf/activityGate.ts). It hangs where it is, untested, until the server
+   * deletes it, places it elsewhere (a received position still counts) or the player comes back within range; then it flies
+   * on from there with no catch-up.
    */
-  private updateProjectiles(dt: number): void {
+  private updateProjectiles(dt: number, gateMe: { x: number; z: number; y?: number } | null = null): void {
     const toRemove: number[] = [];
     this.missileTargetsShared = true; // the missiles of this frame share one list of what they can hit (missileTargetsNow)
     this.missileTargetsFresh = false;
@@ -4306,6 +4311,10 @@ export class ServerObjectManager {
       const obj = this.objects.get(guid);
       if (!obj?.record?.geometry) {
         toRemove.push(guid);
+        continue;
+      }
+      if (gateMe && this.beyondActivityRange(obj, body, gateMe)) {
+        body.carry = 0; // set_active @ 0050fc40 re-stamps update_time: no time is owed on return
         continue;
       }
       const events = advanceMissile(body, dt, this.missileSweepFor(guid));

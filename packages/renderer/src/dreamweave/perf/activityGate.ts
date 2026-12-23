@@ -36,7 +36,10 @@
  * an inactive object skips, so a MoveTo that was inactive for seconds sees the same stale progress timestamps in retail: a
  * retail-matching delay of its arrival check, not a bug.
  *
- * Not ported: missiles (`updateProjectiles` flies them on their own loop) and the default-animation loop (see animate_static_object).
+ * Missiles follow the same rule on their own loop (ServerObjectManager.updateProjectiles): past 96 m one hangs where it is, with no
+ * flight step and no collision sweep, until the server deletes or places it or the player is back in range.
+ *
+ * Not ported: the default-animation loop (see animate_static_object).
  *
  * Switch: `pagePerfSwitch('activitygate', true)`: on by default in the DreamWeave edition, off in upstream; `?activitygate=0` turns it
  * off everywhere (A/B and kill switch).
