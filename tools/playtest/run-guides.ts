@@ -58,7 +58,7 @@ import { join, resolve } from 'node:path';
 import { findDaemon } from '../ac-agent/client.ts';
 import { REPO } from '../lib/game-session.ts';
 import { runLive } from '../lib/perf-preflight.ts';
-import { defaultGuideTimeoutMs, exitFor, runBatch, runChain, type BatchOptions, type BatchResult, type ExecPorts } from './executor.ts';
+import { defaultGuideTimeoutMs, exitFor, parkedRecord, runBatch, runChain, type BatchOptions, type BatchResult, type ExecPorts } from './executor.ts';
 import { openAllSessions, sessionTag } from './parallel-open.ts';
 import {
   effectiveSessions, effectiveViewport, initialPending, maskLogins, MAX_SESSIONS, ParallelError, ParallelReport, parseSessionLogins, parseViewport, resumeSlice, roundsForSession, sessionIds, sessionLines,
@@ -394,8 +394,16 @@ async function main(): Promise<number> {
     for (const l of formatCoverage(plans.map((p) => coverageRowFor(p, planOptions(args))))) console.log(l);
     return EXIT.PASS;
   }
+  let resume: Report | null = null;
+  if (args.resume !== null) {
+    try { resume = loadReport(args.resume); } catch (e) { console.error(`cannot resume from ${args.resume}: ${e instanceof ReportError ? e.message : (e as Error).message}`); return EXIT.SETUP; }
+    if (!resumeMatchesStrict(resume, args)) { console.error(`${args.resume} was a ${resume.strict === true ? 'STRICT' : 'plain'} run, so --resume must ${resume.strict === true ? 'also pass' : 'not pass'} --strict: its records would otherwise carry the wrong label`); return EXIT.SETUP; }
+    if (resume.server.playbookSha !== pb.guidesSha) { console.error(`${args.resume} was made from playbook ${resume.server.playbookSha}, but this playbook is ${pb.guidesSha}: its records do not describe these guides`); return EXIT.SETUP; }
+  }
+  // Nothing but parked guides: the run is over before any browser, login or character. (A chain stops at its parked link, in runChain.)
+  if (chainSpec === null && plans.every((p) => p.parked !== undefined)) return reportParked(args, pb, plans, resume);
   // Parallel: never more sessions than there is work to share (guides, or the rounds of a chain).
-  const n = effectiveSessions(args.sessions, chainSpec !== null ? args.repeat : plans.length);
+  const n = effectiveSessions(args.sessions, chainSpec !== null ? args.repeat : plans.filter((p) => p.parked === undefined).length);
   if (n < args.sessions) console.log(`[run] --sessions ${args.sessions}: only ${n} session${n === 1 ? '' : 's'} opened, there is no work for more`);
   let logins: SessionLogin[] = [];
   if (n > 1) {
@@ -406,12 +414,6 @@ async function main(): Promise<number> {
     }
   } else if (!args.character) { console.error(`--character (or AC_CHARACTER) is required: the Developer-access character the run plays\n${USAGE}`); return EXIT.SETUP; }
   const character = args.character ?? '';
-  let resume: Report | null = null;
-  if (args.resume !== null) {
-    try { resume = loadReport(args.resume); } catch (e) { console.error(`cannot resume from ${args.resume}: ${e instanceof ReportError ? e.message : (e as Error).message}`); return EXIT.SETUP; }
-    if (!resumeMatchesStrict(resume, args)) { console.error(`${args.resume} was a ${resume.strict === true ? 'STRICT' : 'plain'} run, so --resume must ${resume.strict === true ? 'also pass' : 'not pass'} --strict: its records would otherwise carry the wrong label`); return EXIT.SETUP; }
-    if (resume.server.playbookSha !== pb.guidesSha) { console.error(`${args.resume} was made from playbook ${resume.server.playbookSha}, but this playbook is ${pb.guidesSha}: its records do not describe these guides`); return EXIT.SETUP; }
-  }
   const buildHint = wrongBuildHint(process.env, !!process.env.AC_BASE);
   const refused = shardTargetProblem([{ label: 'AC_URL', value: process.env.AC_URL }, { label: 'AC_BASE', value: process.env.AC_BASE }, { label: 'AC_BRIDGE', value: process.env.AC_BRIDGE }]);
   if (refused) { console.error(refused); return EXIT.SETUP; }
@@ -419,10 +421,11 @@ async function main(): Promise<number> {
   // Each session's share: guides split by the shard rule, or (a chain) the whole chain with its rounds split.
   const planById = new Map(plans.map((p) => [p.guideId, p]));
   const specs: SessionSpec[] = [];
+  const shares = sessionShares(plans, n);
   for (let k = 1; k <= n; k++) {
     specs.push({
       k, profile: sessionProfile(args.profile, k, n), login: n > 1 ? logins[k - 1] : null,
-      plans: chainSpec !== null || n === 1 ? plans : sessionIds(ids, k, n).map((id) => planById.get(id)!),
+      plans: chainSpec !== null || n === 1 ? plans : shares[k - 1].map((id) => planById.get(id)!),
       rounds: chainSpec !== null ? (n === 1 ? args.repeat : roundsForSession(args.repeat, k, n)) : args.repeat,
     });
   }
@@ -432,7 +435,7 @@ async function main(): Promise<number> {
 
   const perSessionS = specs.map((sp) => defaultRunTimeoutS(sp.plans, { retries: args.retries, repeat: sp.rounds, guideTimeoutS: args.guideTimeoutS, strict: args.strict }));
   const runMs = (args.runTimeoutS ?? Math.min(8 * 3600, Math.max(...perSessionS) + 300 * (n - 1))) * 1000;
-  const runDir = args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
+  const runDir = runDirOf(args);
   const startedAt = new Date().toISOString();
   const viewport = effectiveViewport(args.viewport, n);
   const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: null, playbookSha: pb.guidesSha, clientSha: clientSha(), character, ...(args.strict ? { strict: true } : {}) };
@@ -493,7 +496,7 @@ async function main(): Promise<number> {
       const kits: Array<ReturnType<typeof kitOptions> | null> = opened.map(() => null);
       if (args.strict) {
         for (let i = 0; i < opened.length; i++) {
-          const d = decideKit(sheetReads[i], specs[i].plans.some(planHasFight));
+          const d = decideKit(sheetReads[i], specs[i].plans.some((p) => p.parked === undefined && planHasFight(p)));
           if (d.fail !== null) { console.error(mask(`${tag(specs[i].k)} cannot run its fights: ${d.fail}`)); return EXIT.SETUP; }
           if (d.warn !== null) console.warn(mask(`${tag(specs[i].k)} WARNING: ${d.warn}`));
           if (d.kit !== null) { kits[i] = kitOptions(d.kit); console.log(mask(`${tag(specs[i].k)} kit: ${d.kit.items.map((k) => `${k.name} (${k.wcid})`).join(', ')} for ${d.kit.skill}`)); }
@@ -512,7 +515,7 @@ async function main(): Promise<number> {
         : null;
       if (merged !== null) {
         for (const sp of specs) {
-          const mine = resume === null ? [] : resumeSlice(resume, ids, sp.k, n).guides;
+          const mine = resume === null ? [] : resumeSlice(resume, shares[sp.k - 1], 1, 1).guides;
           merged.init(sp.k, initialPending(sp.plans.map((p) => p.guideId), sp.rounds, new Set(mine.map((g) => recordKey(g.id, g.repeat)))), mine);
         }
       }
@@ -540,7 +543,7 @@ async function main(): Promise<number> {
           : (guides, pending, aborted) => merged.update(sp.k, guides, pending, aborted);
         const opts: BatchOptions = {
           playbookSha: pb.guidesSha, weenieName: (wcid) => pb.weenies[String(wcid)]?.name ?? null, ...(kits[i] ?? {}), allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
-          resume: resume === null ? null : n > 1 ? resumeSlice(resume, ids, sp.k, n) : resume, retries: args.retries,
+          resume: resume === null ? null : n > 1 ? resumeSlice(resume, shares[sp.k - 1], 1, 1) : resume, retries: args.retries,
           ...(args.strict ? { strict: true } : {}), ...(args.strict && pb.leverDoors !== undefined ? { leverDoors: pb.leverDoors } : {}), ...(args.strict && pb.spawns !== undefined ? { spawns: pb.spawns } : {}), guideRealm: (id: string) => pb.guides[id]?.realm, respawnReload: args.reloadLb, stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },
         };
@@ -604,6 +607,41 @@ async function main(): Promise<number> {
     }
   };
   return runLive(() => body());
+}
+
+/**
+ * The guide ids of each of `n` sessions: the guides that will run, split by the shard rule, so no session is opened for parked ones; those are only recorded, and
+ * the first session records them.
+ */
+export function sessionShares(plans: readonly Pick<Plan, 'guideId' | 'parked'>[], n: number): string[][] {
+  const run = plans.filter((p) => p.parked === undefined).map((p) => p.guideId);
+  const parked = plans.filter((p) => p.parked !== undefined).map((p) => p.guideId);
+  return Array.from({ length: n }, (_, i) => [...sessionIds(run, i + 1, n), ...(i === 0 ? parked : [])]);
+}
+
+/** The run directory `--out` names, else a new one under verification/playtest. */
+function runDirOf(args: RunArgs): string {
+  return args.out !== null ? resolve(args.out) : join(REPO, 'verification', 'playtest', runDirName(utcStamp(), args.label));
+}
+
+/**
+ * The report of a selection that is parked in full: every guide skipped with its reason, no session opened. A `--resume` report's records stand, as in any resumed
+ * run, and a guide it already has is not recorded again. Exit as for those records.
+ */
+function reportParked(args: RunArgs, pb: Playbook, plans: readonly Plan[], resume: Report | null): number {
+  const rounds = Math.max(1, args.repeat);
+  const kept = resume?.guides ?? [];
+  const done = new Set(kept.map((g) => recordKey(g.id, g.repeat)));
+  const added = Array.from({ length: rounds }, (_, r) => plans.filter((p) => !done.has(recordKey(p.guideId, r + 1))).map((p) => parkedRecord(p, rounds > 1 ? r + 1 : undefined))).flat();
+  const guides = [...kept, ...added];
+  const startedAt = new Date().toISOString();
+  const header: ReportHeader = { runId: runDirName(startedAt.replace(/[:.]/g, '-'), args.label), label: args.label, startedAt, guidesSha: resume?.server.guidesSha ?? null, playbookSha: pb.guidesSha, clientSha: clientSha(), character: args.character ?? resume?.character ?? '', ...(args.strict ? { strict: true } : {}) };
+  const report = buildReport(header, guides, null, []);
+  const runDir = runDirOf(args);
+  writeReport(runDir, report);
+  for (const l of renderSummary(report)) console.log(l);
+  console.log(`[run] report: ${join(runDir, 'report.json')}`);
+  return exitFor(guides, null);
 }
 
 if (process.argv[1] && /run-guides\.ts$/.test(process.argv[1])) {

@@ -161,7 +161,12 @@ export interface Plan {
   notes: string[];
   /** Strict only: the items setup hands over because nothing in the playbook sources them (one entry per need), and the step that needs each. */
   setupItems?: SetupItem[];
+  /** Strict only: why the guide is left out of automatic runs (`parkedReason`): a step's plan walks only to targets the playbook lists in `randomSpawns`. */
+  parked?: string;
 }
+
+/** The reason a parked guide is skipped with; `name` is the target's (a creature or an object). */
+export const parkedReason = (name: string): string => `parked: needs something that spawns only at random spots (${name})`;
 
 /** `plan.setupItems` once per item (the first step that needs it): the count a report shows. Setup still gives one copy per need. */
 export function distinctSetupItems(plan: Pick<Plan, 'setupItems'>): SetupItem[] {
@@ -550,6 +555,8 @@ interface Leaf {
   effects: Effect[];
   /** Strict: items the setup must give for this leaf. */
   setupItems: SetupItem[];
+  /** Strict: the target that spawns only at random spots, when this leaf's plan walks to no target with a fixed place (`huntOnly`). */
+  hunts?: number;
 }
 
 const leaf = (mode: StepMode, actions: Action[], notes: string[] = [], organic = true, effects: Effect[] = [], setupItems: SetupItem[] = []): Leaf => ({ mode, actions, notes, organic, effects, setupItems });
@@ -1145,7 +1152,39 @@ function planEnter(ctx: Ctx, key: string): Leaf {
   return leaf('gap', [], [`enter ${key}: no pin, npc or coordinate, and the guide has no landblock set ${key}`], false);
 }
 
+/**
+ * The target of `pb.randomSpawns` (no fixed place: only an `encounter` spot spawns it) that `actions` walk to with no walked target that has one, or undefined. It
+ * judges what the plan DOES, one `navto|goto npc|item` walk at a time (`killTarget` and `leafBetter` are where a plan turns to a fixed place the guide also accepts).
+ * A walked list counts when it names such a target and no target with a fixed place (`pb.spawns`); a target that spawns nowhere at all is no way on either.
+ */
+function huntOnly(pb: Playbook, actions: readonly Action[]): number | undefined {
+  const random = new Set(pb.randomSpawns ?? []);
+  for (const a of actions) {
+    const m = a.kind === 'shard' ? /^(?:navto|goto) (?:npc|item) ([\d,]+)$/.exec(a.verb) : null;
+    if (m === null) continue;
+    const walked = m[1].split(',').map(Number);
+    const hunted = walked.find((w) => random.has(w));
+    if (hunted !== undefined && !walked.some((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0)) return hunted;
+  }
+  return undefined;
+}
+
+/** `planLeaf`, plus the strict `hunts` mark of a single condition (`allOf` combines its parts' marks and `anyOf` keeps its chosen part's, in `planLeaf`). */
 function planCondition(ctx: Ctx, c: Condition): Leaf {
+  const l = planLeaf(ctx, c);
+  if (ctx.opts.strict !== true || 'allOf' in c || 'anyOf' in c) return l;
+  const hunts = huntOnly(ctx.pb, l.actions);
+  return hunts === undefined ? l : { ...l, hunts };
+}
+
+/** The creature a strict `kill` walks to: the first of the list, unless it spawns only at random spots and a later one has a fixed place (`pb.spawns`). */
+function killTarget(pb: Playbook, kill: WcidOrList): number {
+  const list = Array.isArray(kill) ? kill : [kill];
+  if (pb.randomSpawns?.includes(list[0]) !== true) return list[0];
+  return list.find((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? list[0];
+}
+
+function planLeaf(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
@@ -1163,7 +1202,10 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     }
     return leaf('shortcut', [{ kind: 'wait', ms: HAS_ITEM_WAIT_MS }, shard(withCount(`give ${c.hasItem}`, c.count), true)], [], true, [{ kind: 'item', wcid: c.hasItem, n: c.count ?? 1, consumed: false, ifMissing: true }]);
   }
-  if ('kill' in c && ctx.opts.strict) return leaf('kill', [...navtoTravel(`npc ${first(c.kill)}`), { kind: 'fight', creature: first(c.kill), count: c.need }]);
+  if ('kill' in c && ctx.opts.strict) {
+    const creature = killTarget(ctx.pb, c.kill);
+    return leaf('kill', [...navtoTravel(`npc ${creature}`), { kind: 'fight', creature, count: c.need }]);
+  }
   if ('kill' in c) return leaf('kill', [shard(withCount(`kill ${first(c.kill)}`, c.need))]);
   if ('talk' in c) {
     const npc = first(c.talk);
@@ -1201,7 +1243,8 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
     const setupItems = leaves.flatMap((l) => l.setupItems);
     if (live.length === 0) return leaf('skip', actions, notes, true, effects, setupItems);
     const worst = live.reduce((a, b) => (MODE_RANK[b.mode] < MODE_RANK[a.mode] ? b : a));
-    return leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects, setupItems);
+    const hunts = leaves.find((l) => l.hunts !== undefined)?.hunts;
+    return { ...leaf(worst.mode, actions, notes, live.every((l) => l.organic), effects, setupItems), ...(hunts !== undefined ? { hunts } : {}) };
   }
   // anyOf: the single best leaf; the first of equals, except that a non-enter leaf beats an enter leaf of the same mode, then fewer setup gives, then a leaf
   // that spends an item already held, then a leaf with no kill to loot (see `leafBetter`).
@@ -1211,8 +1254,12 @@ function planCondition(ctx: Ctx, c: Condition): Leaf {
   return best;
 }
 
-/** True when leaf `l` is strictly better than `best` for an anyOf: higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
+/** True when leaf `l` is strictly better than `best` for an anyOf: of two that can run and are alike in needing setup items, the one with no hunt (`Leaf.hunts`); else higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
 function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
+  const runs = (x: Leaf): boolean => x.mode !== 'gap' && x.mode !== 'skip';
+  // Only between options alike in needing setup items: a hunting option must not lose to one a strict run passes on a given item.
+  const given = (x: Leaf): boolean => x.setupItems.length > 0;
+  if (runs(l) && runs(best) && given(l) === given(best) && (l.hunts === undefined) !== (best.hunts === undefined)) return l.hunts === undefined;
   if (leafRank(l) !== leafRank(best)) return leafRank(l) > leafRank(best);
   if (l.organic !== best.organic) return l.organic;
   if (l.setupItems.length !== best.setupItems.length) return l.setupItems.length < best.setupItems.length;
@@ -1264,6 +1311,8 @@ interface PlannedWithMeta {
   effects: Effect[];
   /** Strict: items setup must give for this step. */
   setupItems: SetupItem[];
+  /** Strict: `Leaf.hunts` of this step. */
+  hunts?: number;
 }
 
 type Latches = (effects: Effect[]) => boolean;
@@ -1306,6 +1355,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   let actions: Action[] = [];
   let effects: Effect[] = [];
   let setupItems: SetupItem[] = [];
+  let hunts: number | undefined;
 
   const wrap = gs.guide !== undefined ? expandWrapped(pb, guide, gs, opts, latches, heldHere, note, satisfied, heldHereCertain) : null;
   if (wrap !== null && 'sub' in wrap) {
@@ -1318,6 +1368,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
         actions.push(...s.step.actions);
         effects.push(...s.effects);
         setupItems.push(...s.setupItems);
+        hunts ??= s.hunts;
       });
       notes.push(`wraps ${gs.guide!.id} through ${gs.guide!.through}`);
     } else notes.push(`wrapped guide ${gs.guide!.id} has no live step through ${gs.guide!.through}`);
@@ -1328,6 +1379,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
     actions = l.actions;
     effects = l.effects;
     setupItems = l.setupItems;
+    hunts = l.hunts;
     notes.push(...l.notes);
   }
   if (opts.travel) actions = travelize(actions, opts.strict === true);
@@ -1336,7 +1388,7 @@ function planStep(pb: Playbook, guide: Guide, idx: number, opts: PlanOptions, la
   if (hasAgentOp(actions, 'pickUp')) step.pickup = true;
   if (sub !== undefined) step.sub = sub;
   if (notes.length > 0) step.note = notes.join('; ');
-  return { step, manual: false, effects, setupItems };
+  return { step, manual: false, effects, setupItems, ...(hunts !== undefined ? { hunts } : {}) };
 }
 
 interface PlannedSub {
@@ -1344,6 +1396,7 @@ interface PlannedSub {
   effects: Effect[];
   setupItems: SetupItem[];
   detector: boolean;
+  hunts?: number;
 }
 
 /**
@@ -1383,7 +1436,7 @@ function expandWrapped(pb: Playbook, outer: Guide, wrapper: GuideStep, opts: Pla
     const ctx: Ctx = { pb, guide: outer, setsGuide: inner, step: is, wrapper, gotoStepId: wrapper.id, hasPlace: stepHasPlace(is) || stepHasPlace(wrapper), latches, held, note, ...(satisfied !== undefined ? { satisfied } : {}), ...(opts.strict === true && heldCertain !== undefined ? { heldCertain } : {}), opts };
     const l = planCondition(ctx, is.done);
     note(l.effects);
-    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done) });
+    sub.push({ step: { ...common, mode: l.mode, actions: opts.travel ? travelize(l.actions, opts.strict === true) : l.actions, note: ['unasserted', ...l.notes].join('; ') }, effects: l.effects, setupItems: l.setupItems, detector: hasDetector(is.done), ...(l.hunts !== undefined ? { hunts: l.hunts } : {}) });
   }
   return { sub };
 }
@@ -1525,7 +1578,9 @@ export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = 
   }
   if (strict) for (const it of setupItems) setup.push(shard(`give ${it.wcid}`));
   setup.push(...setupTail);
-  return { guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes, ...(strict ? { setupItems } : {}) };
+  const hunted = planned.find((p) => p.hunts !== undefined)?.hunts;
+  const parked = hunted === undefined ? {} : { parked: parkedReason(pb.weenies[String(hunted)]?.name ?? `wcid ${hunted}`) };
+  return { ...parked, guideId: guide.id, tier: guide.tier, setup, steps, mode: classifyGuide(steps, latched, strict), final: { kind: 'guide', guideId: guide.id, state: 'complete' }, notes, ...(strict ? { setupItems } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------- reload landblocks
@@ -1619,6 +1674,8 @@ export interface CoverageRow {
   mode: GuideMode;
   steps: number;
   counts: Record<StepMode, number>;
+  /** The plan is parked (`Plan.parked`): a run skips it, whatever its mode and counts say. */
+  parked?: true;
   /** Steps with a travel route (only present when the plan was made with `travel`). */
   travel?: number;
   /** Steps with a ground pickup (only present when the plan was made with `pickups`). */
@@ -1637,6 +1694,7 @@ export function coverageRowFor(plan: Plan, opts: PlanOptions): CoverageRow {
   const counts: Record<StepMode, number> = { real: 0, kill: 0, shortcut: 0, skip: 0, gap: 0 };
   for (const s of plan.steps) counts[s.mode]++;
   const row: CoverageRow = { guideId: plan.guideId, tier: plan.tier, mode: plan.mode, steps: plan.steps.length, counts };
+  if (plan.parked !== undefined) row.parked = true;
   if (opts.travel) row.travel = plan.steps.filter((s) => s.travel === true).length;
   if (opts.pickups) row.pickups = plan.steps.filter((s) => s.pickup === true).length;
   return row;
@@ -1695,6 +1753,7 @@ export function describeAssertion(a: Assertion): string {
 /** A plan as indented text lines (the golden format). */
 export function planLines(plan: Plan): string[] {
   const out: string[] = [`${plan.guideId} tier=${plan.tier} mode=${plan.mode}`];
+  if (plan.parked !== undefined) out.push(`  ${plan.parked}`);
   out.push('  setup:');
   for (const a of plan.setup) out.push(`    ${describeAction(a)}`);
   const stepLines = (s: PlannedStep, pad: string): void => {

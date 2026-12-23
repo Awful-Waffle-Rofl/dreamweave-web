@@ -154,6 +154,8 @@ export interface GuideRecord {
   setupItems?: SetupItem[];
   /** Probabilistic creature drops the test granted after a looted corpse without the item (owner ruling 2026-12-22); present only when there were some, so a pass with a grant is not read as a natural drop. */
   granted?: GrantedDrop[];
+  /** A parked guide (`Plan.parked`): never attempted (attempt 0), so it does not count against a round. */
+  parked?: true;
   /** 1-based session (tab) that played the guide: set only by a `--sessions N` run with N > 1 (tools/playtest/parallel.ts). */
   session?: number;
 }
@@ -250,6 +252,7 @@ export function roundStats(r: Pick<Report, 'guides' | 'pending'>): RoundStats | 
   if (!r.guides.some((g) => g.repeat !== undefined)) return null;
   const state = new Map<number, boolean>();
   for (const g of r.guides) {
+    if (g.parked) continue;
     const n = g.repeat ?? 1;
     state.set(n, (state.get(n) ?? true) && (g.result === 'pass' || g.result === 'wired'));
   }
@@ -331,6 +334,13 @@ function grantedLines(guides: readonly GuideRecord[]): string[] {
 /** A drop chance as a percentage without float noise: 0.2 -> 20, 0.075 -> 7.5. */
 export const pct = (chance: number): string => String(Math.round(chance * 10000) / 100);
 
+/** The header's list of parked guides (skipped without a run), grouped by reason; nothing when there is none. */
+function parkedLines(guides: readonly GuideRecord[]): string[] {
+  const by = new Map<string, Set<string>>();
+  for (const g of guides) if (g.parked && g.failure) by.set(g.failure.reason, (by.get(g.failure.reason) ?? new Set<string>()).add(g.id));
+  return [...by].map(([reason, ids]) => `- skipped, not run, ${reason}: ${[...ids].join(', ')}`);
+}
+
 /** summary.md as lines. ASCII only (non-ASCII text is escaped as \\uXXXX). */
 export function renderSummary(r: Report): string[] {
   return renderSummaryRaw(r).map((l) => asciiEscape(redactSecrets(l)));
@@ -351,6 +361,7 @@ function renderSummaryRaw(r: Report): string[] {
     `- server guides sha: ${r.server.guidesSha ?? 'not reported'} (playbook ${r.server.playbookSha})`,
     `- guides: ${t.guides}  pass ${t.pass}  wired ${t.wired}  fail ${t.fail}  skipped ${t.skipped}${t['data-gap'] > 0 ? `  data-gap ${t['data-gap']}` : ''}  flaky ${t.flaky}  (${sec(t.ms)})`,
   ];
+  out.push(...parkedLines(r.guides));
   const rs = roundStats(r);
   if (rs) out.push(`- rounds: ${rs.rounds}  held ${rs.held}  streak ${rs.streak}`);
   const cls = CLASSIFICATIONS.filter((c) => t.byClassification[c] > 0).map((c) => `${c} ${t.byClassification[c]}`);
