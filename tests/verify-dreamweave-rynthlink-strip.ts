@@ -8,7 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ClientConnection } from '@ac/network';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import {
-  createRynthConnector, createRynthSetting, LOOK_MS, RYNTH_LINK_KEY, type RynthConnector,
+  createRynthConnector, createRynthSetting, LOOK_MS, RYNTH_LINK_KEY, type RynthConnector, type RynthLight,
 } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
 import type { TapSink } from '../packages/renderer/src/dreamweave/rynthlink/contracts.js';
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
@@ -285,16 +285,17 @@ function fakeHud() {
   const text = new Map<HTMLElement, string>();
   const asked: Array<{ question: string; answer(yes: boolean): void }> = [];
   const loggedOut: string[] = [];
+  const withdrawn: string[] = [];
   let shows = 0;
   const host: RynthStripHost = {
     // As the HUD: a changed text on the one shown takes it down.
     tag: (el, t) => { if (text.get(el) !== t && up === el) up = null; text.set(el, t); },
     shown: (el) => up === el,
     show: (el) => { up = el; shows++; },
-    logOut: (question) => { loggedOut.push(question); },
-    confirm: (question, answer) => { asked.push({ question, answer }); },
+    logOut: (question) => { loggedOut.push(question); return () => { withdrawn.push(question); }; },
+    confirm: (question, answer) => { asked.push({ question, answer }); return () => { withdrawn.push(question); }; },
   };
-  return { host, asked, loggedOut, shows: () => shows, textOf: (el: HTMLElement) => text.get(el)!, up: () => up };
+  return { host, asked, loggedOut, withdrawn, shows: () => shows, textOf: (el: HTMLElement) => text.get(el)!, up: () => up };
 }
 
 function icon(r: ReturnType<typeof rig>) {
@@ -320,6 +321,19 @@ describe('the hover text', () => {
     await r.world();
     await r.fail();
     expect(i.lines()).toEqual(['Rynth was not found on this PC.', 'Start RynthHost, then click to look again.', RYNTH_COPY.iconAbout]);
+  });
+
+  it.each([
+    ['the server has it off', (r: ReturnType<typeof rig>) => r.connector.serverPolicy(false), (r: ReturnType<typeof rig>) => r.connector.serverPolicy(true), RYNTH_COPY.serverOff],
+    ['the browser blocks it', (r: ReturnType<typeof rig>) => r.permission('denied'), (r: ReturnType<typeof rig>) => r.permission('prompt'), RYNTH_COPY.blocked],
+  ])('with the setting off says that %s, in place of click to connect, and follows', (_what, stop, restore, reason) => {
+    const r = rig({ on: false });
+    const i = icon(r);
+    expect(i.lines()[1]).toBe(RYNTH_COPY.iconOn);
+    stop(r);
+    expect(i.lines()).toEqual([reason, RYNTH_COPY.iconAbout]);
+    restore(r);
+    expect(i.lines()[1]).toBe(RYNTH_COPY.iconOn);
   });
 
   it('yellow and green say what the click asks; blocked and server-off offer no click', async () => {
@@ -458,6 +472,54 @@ describe('a click', () => {
   });
 });
 
+describe('a question its state has left', () => {
+  afterEach(() => { document.body.replaceChildren(); });
+
+  it.each([
+    ['Rynth is gone at the next look', async (r: ReturnType<typeof rig>) => { r.tick(); await r.fail(); }],
+    ['the server turns it off', async (r: ReturnType<typeof rig>) => { r.connector.serverPolicy(false); }],
+    ['the setting goes off', async (r: ReturnType<typeof rig>) => { r.connector.setEnabled(false); }],
+  ])('the log out question is taken down once when %s', async (_what, act) => {
+    const r = rig();
+    await r.ready();
+    const i = icon(r);
+    i.click();
+    expect(i.hud.withdrawn).toEqual([]);
+    await act(r);
+    expect(i.hud.withdrawn).toEqual([RYNTH_COPY.askLogOut]);
+    r.connector.serverPolicy(true);
+    r.connector.setEnabled(false);
+    expect(i.hud.withdrawn).toEqual([RYNTH_COPY.askLogOut]);
+  });
+
+  it('the disconnect question too, when the link is lost, also after the strip was rebuilt', async () => {
+    const r = rig();
+    r.select();
+    await r.open();
+    await r.ack();
+    r.enter();
+    const i = icon(r);
+    i.click();
+    icon(r); // the rebuilt strip's icon
+    r.last().peer.close('remote');
+    expect(i.hud.withdrawn).toEqual([RYNTH_COPY.askDisconnect]);
+  });
+
+  it('stays through a change that leaves the look as it was', async () => {
+    const r = rig();
+    await r.ready();
+    const i = icon(r);
+    i.click();
+    const told = vi.fn();
+    r.connector.onChange(told);
+    r.permission('prompt');
+    r.connector.serverPolicy(true);
+    r.tick();
+    await r.open();
+    expect(i.hud.withdrawn).toEqual([]);
+  });
+});
+
 describe('rebuilds', () => {
   afterEach(() => { document.body.replaceChildren(); });
 
@@ -559,15 +621,89 @@ describe('GameUI\'s status strip', () => {
     expect([rect(BURDEN)[0], rect(MINIGAME)[0], rect(LOGOUT)[0]]).toEqual([85, 105, 125]);
   });
 
-  it('logs out once, with the icon\'s question in place of the X\'s, and only on Yes', () => {
+  /** The icon GameUI mounted, with the connector made to show `light` and no socket behind a click. */
+  const mounted = (light: { now: RynthLight }) => {
     rynthConnection(new ClientConnection('ws://fake'));
+    const connector = rynthConnector()!;
+    vi.spyOn(connector, 'light').mockImplementation(() => light.now);
+    const setEnabled = vi.spyOn(connector, 'setEnabled').mockImplementation(() => {});
+    if (light.now !== 'dull') vi.spyOn(connector, 'enabled', 'get').mockReturnValue(true);
     build();
-    expect(H.ui.requestEndCharacterSession('Log out to character select to connect Rynth?')).toBe(true);
-    expect(doc().body.textContent).toContain('Log out to character select to connect Rynth?');
-    expect(H.ui.requestEndCharacterSession()).toBe(false); // one at a time, whoever asked
+    H.ui.layoutRenderer = null; // the dialogs below are then the client's own plate, with buttons to press
+    const press = (el: Element): void => { el.dispatchEvent(new H.win.MouseEvent('click', { bubbles: true })); };
+    return {
+      connector, setEnabled,
+      click: () => press(doc().getElementById('hud-indicator-rynth')!),
+      dialogs: () => [...doc().querySelectorAll('.ac-dialog-plate')].map((d) => d.textContent ?? ''),
+      answer: (yes: boolean) => press(doc().querySelectorAll('.ac-dialog-button')[yes ? 0 : 1]),
+      tooltip: () => doc().querySelector<HTMLElement>('[data-ac-tooltip-for="hud-indicator-rynth"]')?.dataset.acText ?? null,
+    };
+  };
+  afterEach(() => {
+    H.ui.hideConfirmationDialog();
+    (H.ui as unknown as { hudTooltipHover?: { reset(): void } }).hudTooltipHover?.reset();
+    loggedOut.mockClear();
+  });
+
+  it('yellow: a click asks; No does nothing; Yes logs out once', () => {
+    const m = mounted({ now: 'ready' });
+    m.click();
+    expect(m.dialogs()).toEqual([expect.stringContaining(RYNTH_COPY.askLogOut)]);
+    m.answer(false);
+    expect([m.dialogs(), loggedOut.mock.calls.length]).toEqual([[], 0]);
+    m.click();
+    m.answer(true);
+    expect([m.dialogs(), loggedOut.mock.calls.length]).toEqual([[], 1]);
+  });
+
+  it('green: a click asks; No keeps it; Yes turns the setting off', () => {
+    const m = mounted({ now: 'connected' });
+    m.click();
+    expect(m.dialogs()).toEqual([expect.stringContaining(RYNTH_COPY.askDisconnect)]);
+    m.answer(false);
+    expect(m.setEnabled).not.toHaveBeenCalled();
+    m.click();
+    m.answer(true);
+    expect(m.setEnabled.mock.calls).toEqual([[false]]);
     expect(loggedOut).not.toHaveBeenCalled();
-    H.ui.hideConfirmationDialog();
-    expect(H.ui.requestEndCharacterSession()).toBe(true);
-    H.ui.hideConfirmationDialog();
+  });
+
+  it('dull: a click brings up the hover text, which follows a change while it shows', () => {
+    const m = mounted({ now: 'dull' });
+    expect(m.tooltip()).toBeNull();
+    m.click();
+    expect(m.tooltip()).toContain('Not connected.');
+    m.connector.serverPolicy(false);
+    expect(m.tooltip()).toContain(RYNTH_COPY.serverOff);
+    m.connector.serverPolicy(true);
+  });
+
+  it.each(['ready', 'connected'] as const)('the %s question goes when the light leaves it, and no other dialog does', (asked) => {
+    const light = { now: asked as RynthLight };
+    const m = mounted(light);
+    m.click();
+    light.now = 'dull';
+    m.connector.serverPolicy(false);
+    expect(m.dialogs()).toEqual([]);
+    m.connector.serverPolicy(true);
+
+    light.now = asked;
+    m.click();
+    H.ui.showConfirmationDialog('Craft this?', () => {}); // takes the icon's place
+    light.now = 'dull';
+    m.connector.serverPolicy(false);
+    expect(m.dialogs()).toEqual([expect.stringContaining('Craft this?')]);
+    m.connector.serverPolicy(true);
+  });
+
+  it.each(['ready', 'connected'] as const)('%s: does not ask over another open question', (look) => {
+    const m = mounted({ now: look });
+    const answered = vi.fn();
+    H.ui.showConfirmationDialog('Join the fellowship?', answered);
+    m.click();
+    expect(m.dialogs()).toEqual([expect.stringContaining('Join the fellowship?')]);
+    m.answer(true);
+    expect(answered.mock.calls).toEqual([[true]]);
+    expect([loggedOut.mock.calls.length, m.setEnabled.mock.calls.length]).toEqual([0, 0]);
   });
 });

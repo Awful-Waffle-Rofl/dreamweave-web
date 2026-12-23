@@ -56,6 +56,7 @@ import {
   atSelectVerdict, findPolicyMessages, freshPageVerdict, offVerdict, onAgainVerdict, othersRefusal, sameServer, stillOffVerdict, SWITCH_KEY,
   parseChange, switchRefusal, switchUnavailable, SWITCH_LINES, wOnlyNotGreen, ALONE_WAIT_MS, untilAlone, flipInAFight, offStop,
 } from './lib/rynthlink-switch-lib.ts';
+import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.ts';
 import { clearMarker, flipAway, LEFT_OFF_BANNER, markerPath, recoverMarker, recoverThenOpen, restoreByRoutes, secondPassword, serialized, startCheck, switchRoutes, takeCrashes } from './lib/rynthlink-restore-lib.ts';
 import { ask, fetchSwitch, pageOps, population, readServer, serverHere, WORLD_SCRIPT } from './lib/rynthlink-switch-page.ts';
 import { copiedObjects, firstBack, OBJECT_CREATED, OBJECT_DELETED, onSpot, PLAYER_TELEPORT, treeState, AIMED_ACTIONS, jumpsSinceMade, standingAttack, standingVerdict, stoodThroughSwitchVerdict, type Aim, type Copied } from './lib/rynthlink-run-lib.ts';
@@ -86,10 +87,10 @@ const AWAY = '@teleloc 0xAAB10026 [96 124 126] 1 0 0 0';
 const SAMPLE_PATH = `(() => { window.__rlPath = []; clearInterval(window.__rlPathTimer); window.__rlPathTimer = setInterval(() => {
   const c = window.acDebug.collisionState(); window.__rlPath.push({ x: c.x - Math.floor(c.x / 192) * 192, y: c.z - Math.floor(c.z / 192) * 192 }); }, 100); })()`;
 const LINE = {
-  connected: 'Rynth is connected. Type /ra help for its commands.',
-  lost: 'Rynth disconnected.',
-  blocked: 'Auto Fight and Patrol are off while Rynth is connected.',
-  thread: 'Rynth is off inside Threads.',
+  connected: RYNTH_COPY.connected,
+  lost: RYNTH_COPY.closed,
+  blocked: RYNTH_COPY.autoPlayBlocked,
+  thread: RYNTH_COPY.thread,
   serverOff: SWITCH_LINES.off,
   serverOnAgain: SWITCH_LINES.onAgain,
   compsOff: 'You can now cast spells without components.',

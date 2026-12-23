@@ -33,7 +33,7 @@ being built into it by its author.
 | Colour | Means | A click |
 |---|---|---|
 | Dull | Not connected, and Rynth was not heard from. | Looks for Rynth again. |
-| Yellow | Rynth is on this PC, but not connected yet. | Offers to log out to character select, where it connects. |
+| Yellow | Rynth is on this PC, but not connected yet. With today's separate bridge: the bridge answered. | Offers to log out to character select, where it connects. |
 | Green | Connected. | Offers to disconnect. |
 
 Point at the icon to read what is going on. Once you have connected, the page checks in the game whether RynthHost is

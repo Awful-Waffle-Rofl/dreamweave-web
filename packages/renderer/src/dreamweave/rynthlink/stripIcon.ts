@@ -14,9 +14,12 @@ export interface RynthStripHost {
   shown(el: HTMLElement): boolean;
   /** Puts it up at once. */
   show(el: HTMLElement, x: number, y: number): void;
-  /** The gold X's way out, with this question in place of its own. */
-  logOut(question: string): void;
-  confirm(question: string, answer: (yes: boolean) => void): void;
+  /**
+   * The two questions ask only while no other is open: null where not asked, else what takes this question down again,
+   * and no other. `logOut` is the gold X's way out, with this question in place of its own.
+   */
+  logOut(question: string): (() => void) | null;
+  confirm(question: string, answer: (yes: boolean) => void): (() => void) | null;
 }
 
 export const rynthEmblemUrl = (): string => new URL('./art/rynth-emblem-80.png', import.meta.url).href;
@@ -32,6 +35,8 @@ const LOOKS: Readonly<Record<RynthLight, { ground: string; emblem: string }>> = 
 
 /** The status line, what a click does where it does anything, and what this is. */
 export function rynthIconText(connector: RynthConnector): string {
+  const refusal = connector.refusal();
+  if (!connector.enabled && refusal !== null) return `${refusal}\n${RYNTH_COPY.iconAbout}`;
   const light = connector.light();
   const short = connector.shortStatus();
   const click = !connector.enabled ? RYNTH_COPY.iconOn
@@ -44,6 +49,22 @@ export function rynthIconText(connector: RynthConnector): string {
 
 /** The last icon mounted for a connector leaves when the next is: the strip is rebuilt without telling what it held. */
 const leaving = new WeakMap<RynthConnector, () => void>();
+
+/** The watch on each connector's open question, apart from the slot: a rebuilt strip leaves the question up. */
+const watching = new WeakMap<RynthConnector, () => void>();
+
+/** Takes the icon's question down once the look it was asked in is gone: its Yes would act on what is no longer so. */
+function withdrawOnChange(connector: RynthConnector, withdraw: (() => void) | null): void {
+  if (!withdraw) return;
+  watching.get(connector)?.();
+  const asked = connector.light();
+  const stop = connector.onChange(() => {
+    if (connector.light() === asked) return;
+    stop();
+    withdraw();
+  });
+  watching.set(connector, stop);
+}
 
 export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector, host: RynthStripHost): void {
   leaving.get(connector)?.();
@@ -83,10 +104,10 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
     const light = connector.light();
     if (!connector.enabled) connector.setEnabled(true);
     else if (light === 'connected') {
-      host.confirm(RYNTH_COPY.askDisconnect, (yes) => { if (yes) connector.setEnabled(false); });
+      withdrawOnChange(connector, host.confirm(RYNTH_COPY.askDisconnect, (yes) => { if (yes) connector.setEnabled(false); }));
       return;
     } else if (light === 'ready') {
-      host.logOut(RYNTH_COPY.askLogOut);
+      withdrawOnChange(connector, host.logOut(RYNTH_COPY.askLogOut));
       return;
     } else connector.lookAgain();
     host.tag(slot, rynthIconText(connector));

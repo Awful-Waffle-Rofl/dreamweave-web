@@ -100,6 +100,9 @@ export interface RynthConnector {
   status(): RynthStatus;
   /** The strip icon's line where the status text also says what to do (not found, not answered); else null. */
   shortStatus(): string | null;
+  /** Why setting it now would not connect (the server has it off, or the browser blocks it), else null. */
+  refusal(): string | null;
+  /** 'ready' says a program answered on the port. Today's separate bridge opens RynthHost only after HELLO, so there: the bridge. */
   light(): RynthLight;
   /** Whether `lookAgain` would do anything. */
   readonly canLook: boolean;
@@ -256,10 +259,13 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     }, LOOK_MS);
   };
 
-  let shown = status().text + light();
+  const refusal = (): string | null => (!allowed ? RYNTH_COPY.serverOff : permission.state === 'denied' ? RYNTH_COPY.blocked : null);
+  /** What a listener can see; `refusal` too, which shows while the setting is off and the status does not change. */
+  const seen = (): string => status().text + light() + (refusal() ?? '');
+  let shown = seen();
   const publish = (): void => {
     keepLooking();
-    const next = status().text + light();
+    const next = seen();
     if (next === shown) return;
     shown = next;
     for (const fn of [...listeners]) {
@@ -506,6 +512,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       if (s.kind !== 'problem' || problem !== 'notFound' || s.text !== notFoundText()) return null;
       return permission.state === 'prompt' ? RYNTH_COPY.iconNoAnswer : RYNTH_COPY.iconNotFound;
     },
+    refusal,
     light,
     get canLook() {
       return d.setting.get() && allowed && permission.state !== 'denied' && d.runtime.state === 'idle';

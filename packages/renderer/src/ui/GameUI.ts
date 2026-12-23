@@ -12838,8 +12838,8 @@ export class GameUI {
           tag: (el, text) => this.tagHudTooltip(el, text),
           shown: (el) => !!this.hudTooltipHover?.shown && this.hudTooltipHover.entered === el,
           show: (el, x, y) => this.startHudTooltipAtMouse(el, x, y),
-          logOut: (question) => { this.requestEndCharacterSession(question); },
-          confirm: (question, answer) => this.showConfirmationDialog(question, answer),
+          logOut: (question) => this.askIfFree(() => { this.requestEndCharacterSession(question); }),
+          confirm: (question, answer) => this.askIfFree(() => this.showConfirmationDialog(question, answer)),
         });
         continue;
       }
@@ -40869,6 +40869,14 @@ export class GameUI {
     this.confirmExitContext = false;
     // gmGamePlayUI::RecvNotice_CloseDialog @ 004ea4f0 clears m_logoutContext.
     this.logoutContext = false;
+  }
+
+  /** DreamWeave, RynthLink's icon: asks only while no question is open; returns what takes down that one and no other. */
+  private askIfFree(ask: () => void): (() => void) | null {
+    if (this.confirmationDialog) return null;
+    ask();
+    const own = this.confirmationDialog;
+    return () => { if (this.confirmationDialog === own) this.hideConfirmationDialog(); };
   }
 
   /**
