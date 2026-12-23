@@ -12,6 +12,8 @@
  *     | { "leafOf": <parent door guid> } },
  *     "spawns": { "<wcid>": [ { "cell": "0x01E2012F", "x", "y", "z", "realm", "via": "direct"|"generator", "gen"?: <generator wcid>, "respawnS"?: <seconds> } ] } }
  *
+ * `randomSpawns` is optional (an older playbook has none): the wcids (creatures and objects) with no fixed place, spawned only by a world `encounter` spot that rolls one of several. A strict
+ * plan whose only way on is to walk to one is `parked` (planner.ts `huntOnly`) and a run records it skipped.
  * `spawns` is optional (an older playbook has none and plays exactly as before): every place a creature or NPC of that wcid appears in the world, `cell` the obj_Cell_Id
  * as a hex string and `x`, `y`, `z` landblock-local metres (the frame of `leverDoors` openers), so a run walks there with its own walker (spawn-walk.ts). `respawnS` (optional, seconds) is the WORST-CASE time until the creature is back
  * after it died (generator delay plus regeneration interval); it is absent when unknown and when the creature never respawns, and absent means no wait.
@@ -144,6 +146,8 @@ export interface Playbook {
    * target walks to it with the client's own walker instead of asking the server's `navto` (spawn-walk.ts); a creature absent at its spawn waits for a respawn of `respawnS` seconds.
    */
   spawns?: SpawnMap;
+  /** Schema 2, optional: wcids that only an `encounter` spot spawns (no fixed place). Absent in an older playbook. */
+  randomSpawns?: number[];
   /**
    * Optional (absent in an older playbook, which then has no container locks): the lock of each container (wcid) that holds an item, i.e. the `source` of a `generated` item source with
    * `where` 8. Where the container stands is its `spawns` entry.
@@ -395,6 +399,7 @@ export function playbookIssues(v: unknown): string[] {
   if (v.leverDoors !== undefined) checkLeverDoors(v.leverDoors, out);
   if (v.spawns !== undefined) checkSpawns(v.spawns, out);
   if (v.containers !== undefined) checkContainers(v.containers, out);
+  if (v.randomSpawns !== undefined && !(Array.isArray(v.randomSpawns) && v.randomSpawns.every(isPosInt))) out.push('randomSpawns: an array of wcids (positive integers) is required');
   return out;
 }
 
@@ -481,6 +486,7 @@ export function validatePlaybook(v: unknown): Playbook {
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
   if (raw.spawns !== undefined) pb.spawns = raw.spawns as SpawnMap;
+  if (raw.randomSpawns !== undefined) pb.randomSpawns = raw.randomSpawns as number[];
   if (raw.containers !== undefined) pb.containers = raw.containers as Record<string, ContainerLock>;
   return pb;
 }
