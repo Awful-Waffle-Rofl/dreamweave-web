@@ -107,7 +107,8 @@ describe('shadow distance: the map holds the whole frustum slice out to the reac
       const { view, proj } = matrices(pose);
       fit.fit(view, proj, pose.pos, [0.4, 0.7, -0.3]);
       for (const axis of [fit.r, fit.u]) {
-        const q = (fit.center[0] * axis[0] + fit.center[1] * axis[1] + fit.center[2] * axis[2]) / fit.texel;
+        const a = fit.anchor; // whole texels of the grid, which is anchored at a world point near the view
+        const q = ((fit.center[0] - a[0]) * axis[0] + (fit.center[1] - a[1]) * axis[1] + (fit.center[2] - a[2]) * axis[2]) / fit.texel;
         expect(Math.abs(q - Math.round(q))).toBeLessThan(1e-5);
       }
     }
@@ -209,7 +210,7 @@ describe('F1: a building facing the sun keeps its whole shadow (the depth range 
 describe('F4: the depth bias follows the texel', () => {
   it('the default fit publishes SH_DEPTH_BIAS_M scaled by texel / the reference texel over the depth range; the legacy fit keeps the constant', () => {
     const { view, proj } = matrices({ ...LENS, pos: [43210.5, 28, 9876.75], yaw: 0.4, pitch: -0.1 });
-    const grown = new NearCascadeFit(), legacy = new NearCascadeFit(SH_LEGACY_FIT);
+    const grown = new NearCascadeFit({ softM: 0 }), legacy = new NearCascadeFit(SH_LEGACY_FIT); // softM 0: the texel rule alone (the soft filter's own extra bias is in verify-acgl2-shadow-soft.ts)
     const a = new ShadowRecord(), b = new ShadowRecord();
     grown.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.4, 0.2]); grown.publishMap(a, 1);
     legacy.fit(view, proj, [43210.5, 28, 9876.75], [0.3, 0.4, 0.2]); legacy.publishMap(b, 1);
