@@ -434,7 +434,7 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
     } finally { host.dispose(); }
   }, 300_000);
 
-  it('2. from Arcanist\'s spot (03:21:02Z) the take-off search is laid again a step aside and finds the leap; a no-take-off search for a leap made before doesn\'t leave it out', async () => {
+  it('2. from Arcanist\'s spot (03:21:02Z) the take-off search finds the leap; a no-take-off search for a leap made before doesn\'t leave it out', async () => {
     const host = await newHost('Claude Arcanist');
     try {
       // Her jump over the gap, as made 02:02:23Z: from the take-off to the far lip.
@@ -442,10 +442,14 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
       const api = (host as unknown as { api: AgentApi }).api;
       expect(host.launches.length, `${r.message}\n${host.traces.slice(-30).join('\n')}`).toBeGreaterThan(0);
       const landed = host.landings[host.landings.length - 1];
-      const leap = { x: 192 + landed.x, y: 40320 + landed.y, z: landed.z, leap: 7.1 };
-      // From her own spot (280.8, 40255.0) the first take-off search finds none; laid again a step aside it does (03:21:02Z).
+      // From her own spot (280.8, 40255.0) the first take-off search found none live (03:21:02Z): a jump counted only when it came
+      // back to the leap's own point. Any landing that takes the route on counts now (AGENT.leap-advances-route).
       const walkTrace = host.traces.join('\n');
-      expect(walkTrace).toMatch(/walk: no take-off on that search's grid; laying it again from \([\d.]+, [\d.]+\), a step aside \(1 of \d\)/);
+      expect(walkTrace).toMatch(/walk: the leap took the route on/);
+      expect(walkTrace).not.toMatch(/no take-off on that search's grid/);
+      // The leap as the route names it (what a later search asks about), not where this jump came down.
+      const named = /walk leg jumps a 7\.1 m gap to \(([\d.]+), ([\d.]+)\)/.exec(walkTrace)!;
+      const leap = { x: Number(named[1]), y: Number(named[2]), z: landed.z, leap: 7.1 };
       expect(walkTrace).not.toMatch(/remembering the 7\.1 m leap/);
       // A take-off search that does find none later (a Dread stood in the run-up): not remembered as a leap her jump fails.
       const said = (): string => vi.mocked(console.log).mock.calls.map((c) => c.join(' ')).join('\n');

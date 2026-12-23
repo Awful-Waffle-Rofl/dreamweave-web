@@ -1,0 +1,212 @@
+/**
+ * AGENT.leap-advances-route: which landings of a route's leap count (leapAdvance), on flat synthetic floors (no DATs).
+ * Owner ruling, 2026-12-22: "Accept any landing that advances the current route"; never one that leads backwards or
+ * onto a different route. The live fault: the walker's leap searches found a jump that flew past the aim within a few
+ * points and then spent the whole rung looking for one that came back to it, so no take-off was "found".
+ *
+ * The world: a near floor x −10..0, a 4 m pit, a hall x 4..20 the route crosses to (5.5, 0), (10, 0), (18, 0) and turns
+ * north to the goal (18, 10). Round it, floors that are NOT the route: a loop behind (a walk round the pit), a corridor
+ * beside the hall behind a wall, a way to the goal from the far north, and a closed pocket.
+ */
+import { describe, expect, it } from 'vitest';
+import { judgeLeapLanding, leapWalkOn, makeLeapAdvance, type LeapRoutePoint } from '../packages/renderer/src/agent/leapAdvance.ts';
+import { jumpOptions, takeoffJump, type JumpKit, type JumpSpec } from '../packages/renderer/src/agent/jumpPlan.ts';
+import { PathSearch, type NavPoint, type NavProbe } from '../packages/renderer/src/agent/navPlanner.ts';
+
+type Rect = [number, number, number, number]; // x0 x1 y0 y1
+const inside = (rects: Rect[], x: number, y: number): boolean => rects.some((r) => x >= r[0] && x <= r[1] && y >= r[2] && y <= r[3]);
+/** A body walks a straight line while there is floor, on the floor it stands on. */
+const probeOf = (rects: Rect[]): NavProbe => (from, to) => {
+  const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 0.1));
+  let p: NavPoint = { x: from.x, y: from.y, z: from.z };
+  for (let i = 1; i <= n; i++) {
+    const x = from.x + ((to.x - from.x) * i) / n, y = from.y + ((to.y - from.y) * i) / n;
+    if (!inside(rects, x, y)) break;
+    p = { x, y, z: from.z };
+  }
+  return p;
+};
+
+const NEAR: Rect = [-10, 0, -2, 2];
+const HALL: Rect = [4, 20, -2, 2];
+const NORTH: Rect = [16, 20, -2, 12];
+const WORLD: Rect[] = [
+  NEAR, HALL, NORTH,
+  [-10, -8, -20, -2], [-10, 20, -20, -18], [16, 20, -20, -2], // the loop behind: near floor to the hall's far end
+  [4, 14, 2.4, 4.4], // a corridor beside the hall, a wall between
+  [4, 7, 4, 30], [4, 20, 27, 30], [16, 20, 12, 30], // and a long way from it to the goal
+  [6, 9, -6, -4], // a closed pocket
+];
+const ROUTE: LeapRoutePoint[] = [{ x: 5.5, y: 0, z: 0, leap: 4 }, { x: 10, y: 0, z: 0 }, { x: 18, y: 0, z: 0 }];
+const GOAL = { x: 18, y: 10, z: 0 };
+const FROM: NavPoint = { x: -0.5, y: 0, z: 0 };
+const at = (x: number, y: number, z = 0): NavPoint => ({ x, y, z });
+
+describe('the landings that take the route on', () => {
+  const rule = makeLeapAdvance(probeOf(WORLD), ROUTE, GOAL);
+
+  it.each([
+    ['just past the gap, beside the aim', 6, 1.5],
+    ['past the next doorway', 12, 0],
+    ['past two doorways', 19, 0.5],
+  ])('%s counts', (_name, x, y) => {
+    expect(rule(FROM, at(x, y))).not.toBeNull();
+  });
+
+  it('the walk goes on from the point that leaves the least to go, never back to one flown over', () => {
+    const bent = makeLeapAdvance(probeOf(WORLD), ROUTE, GOAL);
+    expect(bent(FROM, at(12, 0))).toBeGreaterThanOrEqual(2);
+    expect(bent(FROM, at(19, 0.5))).toBe(3); // the goal itself: the route's length
+  });
+
+  it.each([
+    ['backwards, farther back on the near floor (there is a walk round)', -6, 0, 0],
+    ['backwards, nearer the lip on the near floor', -0.1, 0, 0],
+    ['backwards, on the loop behind', -9, -19, 0],
+    ['a different route, far off', 10, 28.5, 0],
+    ['a corridor beside the hall behind a wall, within 5 m of the route', 9, 3.4, 0],
+    ['a closed side pocket', 7.5, -5, 0],
+    ['another floor, under the hall', 8, 0, -6],
+    ['in the pit', 2, 0, -6],
+  ])('%s is refused', (_name, x, y, z) => {
+    expect(rule(FROM, at(x, y, z))).toBeNull();
+  });
+
+  it('a landing that leaves less than 1 m less to go than the take-off is refused', () => {
+    // From half a metre short of the route's first point (23 m to go): 22.2 m is too little gain, 21.4 m is enough.
+    expect(rule(at(5, 0), at(5.8, 0))).toBeNull();
+    expect(rule(at(5, 0), at(6.6, 0))).not.toBeNull();
+  });
+
+  it('a spot farther than 5 m from the route ahead is refused, though a straight walk reaches it', () => {
+    const wide = makeLeapAdvance(probeOf([NEAR, [4, 20, -2, 12]]), ROUTE, GOAL);
+    expect(wide(FROM, at(10, 7))).toBeNull();
+    expect(wide(FROM, at(10, 4))).not.toBeNull();
+  });
+
+  it('a later drop or leap is never flown past', () => {
+    const dropped = makeLeapAdvance(probeOf(WORLD), [ROUTE[0], ROUTE[1], { ...ROUTE[2], drop: 6 }], GOAL);
+    expect(dropped(FROM, at(19, 0.5))).toBeNull(); // out past the doorway the drop starts from: not on the route up to it
+    expect(dropped(FROM, at(12, 0))).toBeLessThanOrEqual(1);
+  });
+
+  it('a goal with no height is not a point to land by', () => {
+    const flat = makeLeapAdvance(probeOf(WORLD), [ROUTE[0]], { x: 18, y: 0 });
+    expect(flat(FROM, at(17, 0))).toBeNull();
+  });
+});
+
+describe('walking on and judging the landing', () => {
+  const rule = makeLeapAdvance(probeOf(WORLD), ROUTE, GOAL);
+
+  it('drops the points flown past and takes the leap mark off', () => {
+    expect(leapWalkOn(ROUTE, 0)).toEqual([{ x: 5.5, y: 0, z: 0, leap: undefined }, ROUTE[1], ROUTE[2]]);
+    expect(leapWalkOn(ROUTE, 0)[0].leap).toBeUndefined();
+    expect(leapWalkOn(ROUTE, 2)).toEqual([ROUTE[2]]);
+    expect(leapWalkOn(ROUTE, 3)).toEqual([]);
+    expect(ROUTE[0].leap).toBe(4); // the route given is untouched
+  });
+
+  it('a leap\'s jump is judged by where the body came to rest', () => {
+    // A good touchdown that slid back to the near floor is a miss; a touchdown off the plan that rests on the route counts.
+    expect(judgeLeapLanding(true, rule, FROM, at(-6, 0))).toEqual({ onTarget: false, flown: null });
+    expect(judgeLeapLanding(false, rule, FROM, at(12, 0)).onTarget).toBe(true);
+    // Any other jump keeps the touchdown's verdict.
+    expect(judgeLeapLanding(true, null, FROM, at(-6, 0))).toEqual({ onTarget: true, flown: null });
+    expect(judgeLeapLanding(false, null, FROM, at(12, 0))).toEqual({ onTarget: false, flown: null });
+  });
+});
+
+/** A jump kit over the same floors: the pit is too deep to land in (MAX_DAMAGE), nothing stands in the air. */
+const MAX_DAMAGE = 10;
+function kitOf(rects: Rect[], forward = 8): JumpKit {
+  return {
+    floor: (x, y, fromZ) => (inside(rects, x, y) && fromZ >= -0.05 ? 0 : fromZ >= -30.05 ? -30 : null),
+    airStep: (from, dx, dy) => ({ x: from.x + dx, y: from.y + dy }),
+    launch: (power, walk) => ({ forward: walk ? 3.12 : forward, up: Math.sqrt(19.6 * 1.5 * power) }),
+    chargeSeconds: 1,
+  };
+}
+const EAST = { x: 1, y: 0 };
+const anywhereAcross = (rest: NavPoint): boolean => rest.x > 4 && Math.abs(rest.z) < 0.5;
+
+describe('a jump search under the rule', () => {
+  const kit = kitOf(WORLD);
+
+  it('takes only a jump whose rest passes, and every variation of it', () => {
+    expect(jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross })).toHaveLength(1);
+    expect(jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: () => false })).toHaveLength(0);
+    // Only the nominal rest passes: a variation that rests elsewhere refuses the jump.
+    const [o] = jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross });
+    const nominalOnly = (rest: NavPoint): boolean => Math.abs(rest.x - o.to.x) < 1e-6;
+    expect(jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: nominalOnly })).toHaveLength(0);
+  });
+
+  it('ends on the first jump that passes, and takes no other', () => {
+    const probe = probeOf(WORLD.filter((r) => r[2] === -2)); // the near floor, the hall and its north arm only
+    const run = (advance?: ReturnType<typeof makeLeapAdvance>) => {
+      const s = new PathSearch(probe, FROM, ROUTE[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: kitOf([NEAR, HALL, NORTH], 11), maxDamage: MAX_DAMAGE, ...(advance ? { advance } : {}) } });
+      let r; do r = s.step(1000); while (!r);
+      return r;
+    };
+    const r = run(makeLeapAdvance(probe, ROUTE, GOAL));
+    expect(r.status).toBe('found');
+    if (r.status !== 'found') return;
+    const last = r.path[r.path.length - 1];
+    expect(last.jump?.onward).toBe(true);
+    expect(last.x).toBeGreaterThan(8); // it rests past the aim, and the search does not walk back to it
+    // A rule that refuses everything leaves no jump at all, though the same search without it crosses.
+    const never = Object.assign((() => null) as () => number | null, { key: 'never' });
+    expect(run(never).status).toBe('none');
+    expect(run().status).toBe('found');
+  });
+});
+
+describe('the search that may hop on the way', () => {
+  // A stepping stone in a 7.5 m gap, and a jumper whose 4.4 m reaches it but never straight across.
+  const rects: Rect[] = [NEAR, [2.5, 5, -2, 2], [7.5, 20, -2, 2]];
+  const route: LeapRoutePoint[] = [{ x: 9, y: 0, z: 0, leap: 7.5 }, { x: 18, y: 0, z: 0 }];
+  const search = (advance: ReturnType<typeof makeLeapAdvance>, hops: boolean) => {
+    const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: kitOf(rects, 4), maxDamage: MAX_DAMAGE, advance, hops } });
+    let r = s.step(1e9);
+    while (!r) r = s.step(1e9);
+    return r;
+  };
+  const rule = makeLeapAdvance(probeOf(rects), route, null);
+
+  it('finds the way over the stone only when hops are allowed, the last jump passing the rule', () => {
+    expect(search(rule, false).status).toBe('none');
+    const r = search(rule, true);
+    expect(r.status === 'found' ? r.path.filter((q) => q.jump).map((q) => !!q.jump!.onward) : r.status).toEqual([false, true]);
+  });
+
+  it('never ends by walking on from a hop: with no landing passing the rule there is no way', () => {
+    const never = Object.assign(() => null, { key: 'never' });
+    expect(search(never, true).status).toBe('none');
+  });
+});
+
+describe('the check again from where the body stands', () => {
+  const kit = kitOf(WORLD);
+  const planned = (): JumpSpec => ({ ...jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross })[0], onward: true });
+
+  it('takes the re-aimed jump when it holds from here', () => {
+    const spec = takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, anywhereAcross);
+    expect(spec?.onward).toBe(true);
+    expect(spec?.from).toEqual(at(-0.7, 0));
+  });
+
+  it('does not jump when the re-aim finds no charge: the plan is never flown unchecked', () => {
+    // From 8 m back no charge lands within reach of the planned landing.
+    expect(takeoffJump(kit, at(-8.5, 0), planned(), MAX_DAMAGE, anywhereAcross)).toBeNull();
+    const unchecked = { ...planned(), onward: undefined };
+    expect(takeoffJump(kit, at(-8.5, 0), unchecked, MAX_DAMAGE, null)).toBe(unchecked); // any other jump: as before
+  });
+
+  it('does not jump when the re-aimed jump, or a variation of it, fails the rule from here', () => {
+    expect(takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, () => false)).toBeNull();
+    expect(takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, null)).toBeNull();
+    const spec = takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, anywhereAcross)!;
+    expect(takeoffJump(kit, at(-0.7, 0), planned(), MAX_DAMAGE, (rest) => Math.abs(rest.x - spec.to.x) < 1e-6)).toBeNull();
+  });
+});

@@ -301,7 +301,8 @@ describe('vitest result cache: plan and record', () => {
   it('the shipped sets.json: every milestone file exists, and no milestone file is also in the wide filter list by exact name', () => {
     const sets = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'tools/gate-cache/sets.json'), 'utf8'));
     // 16: verify-agent-colier-way-round (a whole-dungeon walk on real dats) joined the slow files.
-    expect(sets.milestone.files.length).toBe(16);
+    // 17: verify-agent-leap-advance-dat (walks over two real dungeons' leaps).
+    expect(sets.milestone.files.length).toBe(17);
     for (const f of sets.milestone.files) expect(fs.existsSync(path.join(REPO_ROOT, f)), f).toBe(true);
     for (const must of ['verify-bug-dungeon-login-black', 'verify-dreamweave-folder-dat-version', 'verify-stream-shops', 'verify-bug-remote-running-jump-snapback']) {
       expect(sets.milestone.files.some((f: string) => f.includes(must)), must).toBe(true);

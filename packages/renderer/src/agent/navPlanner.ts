@@ -14,6 +14,7 @@
  * share frames with rendering.
  */
 
+import type { LeapAdvance } from './leapAdvance.js';
 import { dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
 
 export interface NavPoint { x: number; y: number; z: number }
@@ -49,6 +50,16 @@ export interface JumpSearch {
    * 0.3 m further along went down (0x5779, 2026-10-17 11:28:41–11:29:30Z).
    */
   skipFrom?: () => ReadonlyArray<NavPoint>;
+  /**
+   * The search is for a doorway route's leap: only a jump whose landing takes the route on (leapAdvance) is taken, every
+   * other is refused, and the first one found ends the search.
+   */
+  advance?: LeapAdvance;
+  /**
+   * With `advance`: jumps on the way to the last one are taken as any search's are (a stepping stone in the gap); the last
+   * one must still take the route on. The walker's last search for a leap, after nothing jumped straight across.
+   */
+  hops?: boolean;
 }
 
 /** A take-off this near (m, horizontal; within half a metre of height) one in JumpSearch.skipFrom is not jumped from. */
@@ -243,7 +254,7 @@ export class PathSearch {
       q(this.start.x), q(this.start.y), q(this.start.z, 2),
       q(this.goal.x), q(this.goal.y), this.goal.z === undefined ? '-' : q(this.goal.z, 2), this.goal.zTop === undefined ? '-' : q(this.goal.zTop, 2),
       this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance,
-      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}` : '-',
+      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}${js.advance ? `,a${js.advance.key}${js.hops ? ',h' : ''}` : ''}` : '-',
     ].join(',');
   }
 
@@ -259,7 +270,8 @@ export class PathSearch {
       const p = this.at.get(k)!;
       const hp = this.h(p);
       if (hp < this.bestH) { this.bestH = hp; this.bestKey = k; }
-      if (this.reached(p)) {
+      // Under the leap's rule a way over jumps ends only in a jump that passes it (below), never by walking on from a hop.
+      if (this.reached(p) && !(this.jumps?.advance && this.jumps.hops && this.hopped(k))) {
         const path = this.smooth(this.trace(k));
         return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
       }
@@ -275,6 +287,10 @@ export class PathSearch {
         this.relax(k, this.key(ni, nj, this.band(got.z)), { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
       }
       if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
+      if (this.onward) {
+        const path: NavStep[] = [...this.smooth(this.trace(this.onward.k)), { ...this.onward.jump.to, jump: this.onward.jump }];
+        return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
+      }
     }
     // The open set ran dry inside the box, within the node budget and (with jumps) the flight budget: closed in.
     const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && (!this.jumps || this.flights < (this.jumps.maxFlights ?? 1500));
@@ -306,6 +322,9 @@ export class PathSearch {
    * somewhere: each landing is a node, reached by that jump. A way the body can't go even in the
    * air (a wall that stands higher than a jump) is skipped before any flight is simulated.
    */
+  /** A leap's jump that takes the route on (JumpSearch.advance), from node `k`: the search's answer. */
+  private onward: { k: number; jump: JumpSpec } | null = null;
+
   private tryJumps(k: number, p: NavPoint, stuck: Array<[number, number]>): void {
     const js = this.jumps!;
     const max = js.maxFlights ?? 1500;
@@ -323,7 +342,18 @@ export class PathSearch {
       let flights = 0;
       const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { flights++; return js.kit.launch(power, walk); } };
       const avoid = js.avoid?.() ?? [];
-      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...(avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {}) });
+      const advance = js.advance;
+      const accept = avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {};
+      if (advance) {
+        const [last] = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 1, passes: (rest: NavPoint) => advance(p, rest) !== null, ...accept });
+        if (last) {
+          this.flights += flights;
+          this.onward = { k, jump: { ...last, onward: true } };
+          return;
+        }
+        if (!js.hops) { this.flights += flights; continue; }
+      }
+      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...accept });
       this.flights += flights;
       for (const o of options) {
         const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
@@ -333,6 +363,12 @@ export class PathSearch {
         this.relax(k, nk, o.to, Math.hypot(o.to.x - p.x, o.to.y - p.y) + (js.penalty ?? 8), o);
       }
     }
+  }
+
+  /** Whether the way to node `k` has a jump on it. */
+  private hopped(k: number): boolean {
+    for (let c: number | undefined = k; c !== undefined; c = this.from.get(c)) if (this.via.has(c)) return true;
+    return false;
   }
 
   private trace(k: number): NavStep[] {
