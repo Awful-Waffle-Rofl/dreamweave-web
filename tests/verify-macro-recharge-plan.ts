@@ -19,6 +19,7 @@ import {
   type RechargeFamilies,
   type RechargeInput,
 } from '../packages/renderer/src/agent/macro/rechargePlan.js';
+import { buildAutoProfile } from '../packages/renderer/src/dreamweave/autoplay/profile.js';
 import { openDat } from './_harness/dat.js';
 
 // ── a synthetic spell table (descs in the DAT's wording) ──
@@ -153,6 +154,23 @@ describe('planRecharge', () => {
     expect(planRecharge(input({ ...at, settings: { MinimumHealKitSuccessChance: 70 } }))).toMatchObject({ kind: 'use', item: { guid: 12 } });
     // an untrained healer has no favourable kit: the next row
     expect(castName(planRecharge(input({ ...at, consumables: kits.slice(0, 3), skills: [skill(SkillId.LifeMagic, 150), skill(SkillId.Healing, 200, 'untrained')] })))).toBe('Heal Self');
+  });
+
+  it.each([
+    ['health', 2, { hp: 250 }],
+    ['stamina', 4, { st: 250 }],
+    ['mana', 6, { mn: 250 }],
+  ] as const)('the DreamWeave auto profile uses a %s kit from a success chance of 0.25, not 0.95', (_v, vital, low) => {
+    const settings = buildAutoProfile({ items: [], consumables: [], unexamined: [] }).settings!;
+    // Missing 350 of 600 in melee: difficulty 770. Specialized Healing 490 / 485, no kit bonus: effective 735 / 728.
+    const at = (healing: number, s: RechargeInput['settings']) => planRecharge(input({
+      ...low, max: 600, stance: 'melee', spells: [], skills: SKILLS(150, healing), consumables: [kit(10, 'Kit', vital, 0, 1.6, 50)], settings: s,
+    }));
+    expect(kitSuccessChance(skill(SkillId.Healing, 490), 0, 350, 'melee')).toBeCloseTo(0.259, 3);
+    expect(kitSuccessChance(skill(SkillId.Healing, 485), 0, 350, 'melee')).toBeCloseTo(0.221, 3);
+    expect(at(490, settings)).toMatchObject({ kind: 'use', item: { guid: 10 }, onYou: true });
+    expect(at(485, settings)).toBeNull();
+    expect(at(490, {})).toBeNull(); // VTank's default floor
   });
 
   it('GoToPeaceModeToUseKits: change to peace first, then use the kit', () => {
