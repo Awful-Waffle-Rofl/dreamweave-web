@@ -3605,7 +3605,7 @@ export class ServerObjectManager {
    * (on by default in DreamWeave); false (the default) = every object is stepped every frame, as before.
    */
   activityGate = false;
-  /** How many objects the last updateAnimations left inactive (beyond 96 m of the player): diagnostics and tests. */
+  /** How many objects, missiles aside, the last updateAnimations left inactive (beyond 96 m of the player): diagnostics and tests. */
   inactiveLastFrame = 0;
 
   /**
@@ -4300,7 +4300,8 @@ export class ServerObjectManager {
    *
    * `gateMe` (the player's position, null = no gate): a missile more than 96 m from the player is as inactive as any other
    * object (update_object @ 00515d10, dreamweave/perf/activityGate.ts). It hangs where it is, untested, until the server
-   * deletes it or the player comes back within range; then it flies on from there with no catch-up.
+   * deletes it, places it elsewhere (a received position still counts) or the player comes back within range; then it flies
+   * on from there with no catch-up.
    */
   private updateProjectiles(dt: number, gateMe: { x: number; z: number; y?: number } | null = null): void {
     const toRemove: number[] = [];

@@ -228,7 +228,10 @@ describe('a missile past 96 m of the player is inactive too', () => {
   const MISSILE = 0x80000123;
   /** A missile flying up at 15 m/s with the player `st.d` metres east of it (measured from where it is on every frame). */
   function missileRig(gate: boolean) {
-    const som = newManager();
+    // One collision sphere: a missile whose Setup has none is never swept at any distance.
+    const setup = { ...fakeSetup(1), radius: 0.5, height: 1.8, spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 0.2 }] };
+    const som = new ServerObjectManager({ loadSetupModel: () => setup } as never, {} as never);
+    som.setPlayerGuid(PLAYER);
     som.createObject({
       guid: MISSILE, name: 'Blast', weenieClassId: 1499, itemType: 0, setupId: 0x02000001, motionTableId: 0,
       position: { landblock: LB, x: 100, y: 100, z: 40, rw: 1, rx: 0, ry: 0, rz: 0 },
@@ -265,18 +268,24 @@ describe('a missile past 96 m of the player is inactive too', () => {
     const r = missileRig(true);
     r.som.updateAnimations(0.22); // one 0.2 s step, and 0.02 s carried to the next frame
     expect(r.body.carry).toBeCloseTo(0.02, 6);
+    const z = r.body.pos.z;
     r.st.d = 200; r.run(100);
     expect(r.body.carry).toBe(0);
-    const z = r.body.pos.z;
     r.st.d = 5; r.run(1);
     expect(r.body.pos.z - z).toBeCloseTo(15 / 20, 6);
   });
-  it('the server still stops and removes one that is out of range', () => {
-    const r = missileRig(true); r.st.d = 200; r.run(5);
+  it('the server still changes the state of, stops and removes one that is out of range', () => {
+    const r = missileRig(true); r.st.d = 200;
+    const at = { ...r.body.pos };
+    r.run(5);
+    const spent = PhysicsState.Missile | PhysicsState.Ethereal | PhysicsState.NoDraw;
+    r.som.setPhysicsState(MISSILE, spent);
+    r.run(5);
+    expect(r.som.getMissileBody(MISSILE)!.state).toBe(spent);
+    expect(r.som.getMissileBody(MISSILE)!.pos).toEqual(at);
     r.som.applyVectorUpdate(MISSILE, 0, 0, 0);
     expect(r.som.getMissileBody(MISSILE)!.vel).toEqual({ x: 0, y: 0, z: 0 });
     r.som.deleteObject(MISSILE);
-    r.run(1);
     expect(r.som.getMissileBody(MISSILE)).toBeUndefined();
   });
   it('with the gate off, or no player position yet, it flies at any distance', () => {

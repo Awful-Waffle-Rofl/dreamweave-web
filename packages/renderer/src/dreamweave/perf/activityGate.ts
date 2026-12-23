@@ -37,7 +37,7 @@
  * retail-matching delay of its arrival check, not a bug.
  *
  * Missiles follow the same rule on their own loop (ServerObjectManager.updateProjectiles): past 96 m one hangs where it is, with no
- * flight step and no collision sweep, until the server deletes it or the player is back in range.
+ * flight step and no collision sweep, until the server deletes or places it or the player is back in range.
  *
  * Not ported: the default-animation loop (see animate_static_object).
  *
