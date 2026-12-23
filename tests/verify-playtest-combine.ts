@@ -225,7 +225,7 @@ function rig(o: { landsOn?: number; reply?: string; popup?: string; consume?: bo
   const control = {
     call: async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
       const a = args.map(String);
-      if (verb === 'ping') return res('ping', 'PONG');
+      if (verb === 'ping') return res('ping', 'OK');
       if (verb === 'snapshot') return res('snapshot', 'OK', null, { stamps: '' });
       if (verb === 'assert' && a[0] === 'item') { const have = inv.get(a[1]) ?? 0; return res('assert-item', have >= Number(a[2].replace('>=', '')) ? 'PASS' : 'FAIL', null, { have: String(have) }); }
       if (verb === 'assert') return res(`assert-${a[0]}`, a.at(-1) === 'notdone' || inv.has(String(P)) ? 'PASS' : 'FAIL');
