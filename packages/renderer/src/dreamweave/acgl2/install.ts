@@ -604,7 +604,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
 
   // M6 sun shadow (`knobs.shadow`): the fit of this frame (the shadow record, valid only when the host fitted) is drawn and set as the receiver, in the frame's shadow step after `beginFrame`.
   const shSun = [0, 1, 0];
-  const shRecv = { map: shadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0 };
+  const shRecv = { map: shadowRecord.map, sun: shSun, strength: 0, offset: 0, bias: 0, soft: 0, slope: 0 };
   let shIdle = 0; // frames since the shadow last drew: the map is held for a while after the shadows turn off (a flip back is free), then freed
   const shadowStep = (a: Acgl2Instance): void => {
     const rec = shadowRecord;
@@ -618,6 +618,7 @@ export function installAcgl2(deps: Acgl2InstallDeps): Acgl2Installation {
     if (drew < 0) return; // nothing was cleared or drawn: no receiver, the frame is the knob-off frame
     shSun[0] = rec.sx; shSun[1] = rec.sy; shSun[2] = rec.sz;
     shRecv.strength = rec.strength; shRecv.offset = rec.offset; shRecv.bias = rec.bias;
+    shRecv.soft = rec.soft; shRecv.slope = rec.slope;
     a.setShadowReceiver(shRecv);
     rec.drawn = true;
   };

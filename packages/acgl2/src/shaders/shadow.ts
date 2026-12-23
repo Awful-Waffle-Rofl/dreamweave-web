@@ -7,8 +7,8 @@
  * sampled with the frame's mip bias); pass 0 draws every texel and samples nothing. No cull, no colour.
  *
  * Receiver (`GLSL_SHADOW_*`): per VERTEX the map coordinate of the position moved `u_shA.z` metres along the normal toward the sun (the host's normal
- * offset), per FRAGMENT one hardware-compare tap (`sampler2DShadow` on a LINEAR sampler object: the 2x2 PCF the hardware does for free), the host's depth bias
- * subtracted, lit outside the map. `u_shA` = (on, strength, normal offset m, depth bias); `on` 0 returns the light untouched (so a frame with shadows off is
+ * offset), per FRAGMENT one hardware-compare tap (`sampler2DShadow` on a LINEAR sampler object: the 2x2 PCF the hardware does for free) or, when `u_shB.x` is above 0, the soft filter
+ * (`GLSL_SHADOW_SOFT`: 4 or 9 such taps), the host's depth bias subtracted, lit outside the map. `u_shA` = (on, strength, normal offset m, depth bias); `on` 0 returns the light untouched (so a frame with shadows off is
  * byte-identical). The shadow scales only the SUN share of the per-vertex light (`v_sunShare`, the vertex light's own sun term), `max(light - share * (1 - f), 0)`:
  * where the vertex light had clamped at 1 the subtraction darkens a little more than the exact `clamp(ambient + share * f)` would.
  */
@@ -64,18 +64,62 @@ vec3 shadowCoord(vec3 rel, vec3 n) {
 vec3 sunShareD(vec3 n, float diffuse) { return u_sunColor.rgb * clamp(dot(n, u_sunDir.xyz), 0.0, 1.0) * diffuse; }
 `;
 
+/**
+ * The soft receiver's filter: a percentage-closer filter whose edge response is a tent of half width `h` TEXELS (penumbra, fully lit to fully shadowed: `2 h` texels; the host turns a width in
+ * metres into `h`, world-geom shadowFit.ts `shadowSoftTexels`), built from 2x2 (h <= 1.5) or 3x3 (h <= 2.5) hardware-compare taps. Each tap is a LINEAR compare fetch placed between two texels
+ * so that the hardware's own bilinear weights give both texels their exact weight (`shTentCdf` integrates the tent over each texel), so the result moves continuously with the sample position,
+ * the weights sum to 1 and a fully lit or fully shadowed region reads exactly as with one tap. Each tap compares against the receiver's OWN plane at the tap's position (`grad`, map depth per
+ * texel from the screen derivatives of the map coordinate, clamped to `maxSlope`), so a wider filter does not need a larger constant bias to keep sloped ground free of acne.
+ */
+export const GLSL_SHADOW_SOFT = `uniform vec2 u_shB; // x = the tent's half width in texels (0 = one hardware tap), y = the largest receiver slope (map depth per texel)
+// The share of a tent of half width h lying below each of t.
+vec3 shTentCdf(vec3 t, float h) { vec3 a = clamp(t / h, -1.0, 1.0); return vec3(0.5) + a * (vec3(1.0) - 0.5 * abs(a)); }
+// One axis, taps k = 0..2 covering texels i0 + 2k and i0 + 2k + 1; d = i0 - p (p = the sample position in texel units, centres on integers). Each tap's weight is its two texels' share of the tent.
+vec3 shWeights(float d, float h) { vec3 t = vec3(d) + vec3(0.0, 2.0, 4.0); return shTentCdf(t + 1.5, h) - shTentCdf(t - 0.5, h); }
+// Each tap's place past i0 (texels): between its two texels by the second one's share of the weight w.
+vec3 shPlaces(float d, float h, vec3 w) { vec3 t = vec3(d) + vec3(0.0, 2.0, 4.0); return vec3(0.0, 2.0, 4.0) + (shTentCdf(t + 1.5, h) - shTentCdf(t + 0.5, h)) / max(w, vec3(0.00001)); }
+// The first texel the tent at p reaches, and the taps per axis that cover it (2 texels a tap).
+float shFirst(float p, float h) { return floor(p - h + 0.5); }
+float shTaps(float h) { return h > 1.5 ? 3.0 : 2.0; }
+float shSoft(vec3 c, vec2 grad) {
+  float size = float(textureSize(u_shMap, 0).x), h = u_shB.x;
+  vec2 p = c.xy * size - 0.5;
+  vec2 i0 = vec2(shFirst(p.x, h), shFirst(p.y, h));
+  vec3 wx = shWeights(i0.x - p.x, h), wy = shWeights(i0.y - p.y, h);
+  vec3 ax = vec3(i0.x) + shPlaces(i0.x - p.x, h, wx), ay = vec3(i0.y) + shPlaces(i0.y - p.y, h, wy);
+  int n = int(shTaps(h));
+  float sum = 0.0;
+  for (int j = 0; j < n; j++) {
+    for (int i = 0; i < n; i++) {
+      vec2 at = vec2(ax[i], ay[j]);
+      float z = c.z + dot(grad, at - p);
+      sum += wx[i] * wy[j] * texture(u_shMap, vec3((at + 0.5) / size, z));
+    }
+  }
+  return sum;
+}
+// Map depth per texel of the receiver's plane, from the screen derivatives of the map coordinate (0 where they are degenerate).
+vec2 shPlane(vec3 dx, vec3 dy) {
+  float det = dx.x * dy.y - dx.y * dy.x;
+  if (abs(det) < 1e-16) return vec2(0.0);
+  vec2 g = vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / det;
+  return clamp(g / float(textureSize(u_shMap, 0).x), vec2(-u_shB.y), vec2(u_shB.y));
+}
+`;
+
 /** Fragment-stage receiver: `shadedLight(v_light)` is `v_light` itself while `u_shA.x` is 0. */
 export const GLSL_SHADOW_FRAGMENT = `precision highp sampler2DShadow;
 uniform vec4 u_shA;
 uniform sampler2DShadow u_shMap;
 in vec3 v_sh;
 in vec3 v_sunShare;
-vec3 shadedLight(vec3 light) {
+${GLSL_SHADOW_SOFT}vec3 shadedLight(vec3 light) {
   if (u_shA.x < 0.5) return light;
   vec3 c = v_sh;
   c.z -= u_shA.w;
   if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return light;
-  float f = mix(1.0, texture(u_shMap, c), u_shA.y);
+  float t = u_shB.x > 0.0 ? shSoft(c, shPlane(dFdx(v_sh), dFdy(v_sh))) : texture(u_shMap, c);
+  float f = mix(1.0, t, u_shA.y);
   return max(light - v_sunShare * (1.0 - f), vec3(0.0));
 }
 `;
