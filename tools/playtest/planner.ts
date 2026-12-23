@@ -1101,6 +1101,10 @@ function strictBuy(ctx: Ctx, wcid: number, sellers: number[]): Acquired {
 /** `container:key` pairs whose key acquisition is being planned, so a key whose route leads back to the locked container is a gap, not a loop. */
 const takesInProgress = new Set<string>();
 
+/** Marks a take planned from a locked container with no key held or planned (the lock kept as a hint), for `gapShutParts`. A symbol: a copy of the action keeps it, the plan's JSON does not. */
+const UNKEYED = Symbol('unkeyed take');
+type TakeFrom = Extract<Action, { kind: 'takeFrom' }> & { [UNKEYED]?: true };
+
 /**
  * Strict container take: walk to the container (`navto npc`, so the baked spawn walk applies) and take the item out of it; no fallback. A locked container that
  * lists keys needs one in the pack when the take runs (the executor opens with a key already held, or a lockpick), so the plan ACQUIRES a key first, by the same
@@ -1115,7 +1119,13 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
   const take: Action = { kind: 'takeFrom', container: target(ctx.pb, container), item: target(ctx.pb, wcid), ...(lock !== undefined ? { lock } : {}), ...(expectStamp !== undefined ? { expectStamp } : {}) };
   const walk = [...navtoTravel(`npc ${container}`), take];
   const keys = lock?.locked === true ? lock.keys ?? [] : [];
-  if (keys.length === 0 || keys.some((k) => ctx.held(k) >= 1)) return { actions: walk, held: false, gap: null };
+  // A recipe's part must really come out of its container, so a recipe never rests on a lock kept as a hint. That rule lives in this file alone (the exporter lists
+  // the recipe either way): here inside a recipe tree, so another route can be chosen, and in `gapShutParts` for a part an earlier step collected.
+  const hint = (): Acquired => { if (lock?.locked === true) (take as TakeFrom)[UNKEYED] = true; return { actions: walk, held: false, gap: null }; };
+  const inRecipe = ctx.tree !== undefined;
+  const shut = inRecipe && lock?.locked === true;
+  if (keys.some((k) => ctx.held(k) >= 1)) return { actions: walk, held: false, gap: null };
+  if (keys.length === 0 && !shut) return hint();
   const why: string[] = [];
   for (const k of keys) {
     // A key that is itself inside this container (or whose own route comes back here) cannot open it.
@@ -1126,11 +1136,11 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
     try { got = acquire(ctx, k); } finally { takesInProgress.delete(guard); }
     // A key the playbook knows no source for would be a setup give (the shard standing in for the route): no route for a lock, so a gap.
     // The generator-chest path (`setupKey`): a key with no source stays what it was before keys were planned, a hint on the lock, with no setup give added.
-    if (got.gap === null && got.setup !== undefined && setupKey) return { actions: walk, held: false, gap: null };
+    if (got.gap === null && got.setup !== undefined && setupKey && !inRecipe) return hint();
     if (got.gap === null && got.setup === undefined) return { ...got, actions: [...got.actions, ...walk], held: false };
     why.push(`key ${k}${target(ctx.pb, k).name ? ` "${target(ctx.pb, k).name}"` : ''}: ${got.gap ?? 'the playbook lists no source for it'}`);
   }
-  return { actions: [], held: false, gap: `takeFrom ${container}${target(ctx.pb, container).name ? ` "${target(ctx.pb, container).name}"` : ''} for item ${wcid}: locked and no listed key has a route (${why.join('; ')})` };
+  return { actions: [], held: false, gap: `takeFrom ${container}${target(ctx.pb, container).name ? ` "${target(ctx.pb, container).name}"` : ''} for item ${wcid}: locked and ${keys.length === 0 ? 'no key is listed' : `no listed key has a route (${why.join('; ')})`}` };
 }
 
 /** Strict pickup: walk to the ground item and pick it up; no fallback. */
@@ -1604,6 +1614,24 @@ export function classifyGuide(steps: ReadonlyArray<Pick<PlannedStep, 'mode'>>, l
   return 'full';
 }
 
+/** Turns a step that uses a part taken behind a lock with no key (by any step) into a gap that names the container and its keys: the runner could not open it. */
+function gapShutParts(pb: Playbook, steps: PlannedStep[]): void {
+  const shut = new Map<number, TakeFrom>();
+  for (const a of steps.flatMap((st) => st.actions)) if (a.kind === 'takeFrom' && (a as TakeFrom)[UNKEYED] === true) shut.set(a.item.wcid, a);
+  if (shut.size === 0) return;
+  const named = (w: number): string => `${w}${target(pb, w).name ? ` "${target(pb, w).name}"` : ''}`;
+  for (const st of steps) {
+    const takes = st.actions.flatMap((a) => (a.kind === 'agent' && a.op === 'useOn' ? [a.item?.wcid, a.target.wcid] : [])).map((w) => shut.get(w ?? 0));
+    const why = [...new Set(takes.flatMap((t) => (t === undefined ? [] : [
+      `recipe part ${named(t.item.wcid)} is behind takeFrom ${named(t.container.wcid)}: locked and ${t.lock?.keys?.length ? `no key is held or planned (keys ${t.lock.keys.map(named).join(', ')})` : 'no key is listed'}`,
+    ])))];
+    if (why.length === 0) continue;
+    st.mode = 'gap';
+    st.actions = [];
+    st.note = why.join('; ');
+  }
+}
+
 export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = {}): Plan {
   // Two passes, so combining can only ever fill a gap: a guide that plans with no gap today is returned as planned without it. The second pass replaces a plan
   // with gaps when it leaves no more of them (its gap notes also say why an item could not be made).
@@ -1695,6 +1723,7 @@ function planOnce(pb: Playbook, guideId: string, options: PlanOptions): Plan {
 
   const steps = planned.map((p) => p.step);
   if (strict) {
+    gapShutParts(pb, steps);
     for (const st of steps) {
       if (st.mode !== 'gap') continue;
       // A wrapped step's reason lives in its sub-steps: name each gap sub-step with its own note.

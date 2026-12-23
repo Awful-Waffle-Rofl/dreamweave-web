@@ -42,7 +42,7 @@ function rig(o: { held?: number[]; setproperty?: string | null | string[]; appra
 
 describe('the config', () => {
   it('the tracked run-setup.json names the gem and the Academy flag, so the runner holds no literal of its own', () => {
-    expect(loadRunSetup()).toEqual({ items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }], money: { wcid: 273, name: 'Pyreal', perBuy: 1000 } });
+    expect(loadRunSetup()).toEqual({ items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }], money: { wcid: 273, name: 'Pyreal', perBuy: 10500 } });
   });
 
   it('rejects a misspelt key, a bad wcid and a flag that is not a PropertyBool, instead of silently doing nothing', () => {
@@ -327,7 +327,7 @@ describe('prepareRunSetup (the wiring main() uses)', () => {
   it('the default config is the tracked run-setup.json', async () => {
     const r = rig();
     const out = await prepareRunSetup(args(), sessions([r]), [null], io().io);
-    expect(out).toEqual({ kits: [{ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [], purse: { wcid: 273, name: 'Pyreal', perBuy: 1000 } }] });
+    expect(out).toEqual({ kits: [{ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [], purse: { wcid: 273, name: 'Pyreal', perBuy: 10500 } }] });
   });
 
   it('a clear the server did not confirm returns exit 2 with the session tag and the reason, and no kit', async () => {

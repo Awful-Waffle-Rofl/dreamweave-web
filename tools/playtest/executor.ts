@@ -1534,6 +1534,8 @@ class Attempt implements AttemptApi {
     for (let attempt = 0; attempt < USE_ON_ATTEMPTS; attempt++) {
       this.checkDeadline(label);
       const before = await this.packCount(label, result);
+      // The result can land between the last look and this one: a use now would spend a second set of parts.
+      if (before >= want) { this.note(rec, `${describeAction(a)} => ${parts}: ${before} in the pack`); return; }
       const r = await this.fallibleAgentCall(() => ag.useOn!(used, on));
       said = r.text;
       await this.failOnPopup(rec, parts, said, fail);

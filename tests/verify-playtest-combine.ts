@@ -191,6 +191,78 @@ describe('planner: an item made from two pack items', () => {
     expect(p.steps[0].mode).toBe('gap');
     expect(why(p)).toMatch(/has sources the strict planner cannot walk \(recipe\)/);
   });
+
+  it('of two writers of a stamp, the one that needs no combining is taken, even with a kill', () => {
+    const writers = { x: [{ wcid: NPC, trigger: 'Give', itemWcid: P, itemName: null }, { wcid: 902, trigger: 'Give', itemWcid: C, itemName: null }] };
+    const drop: ItemSource = { kind: 'create', source: MOB, destination: 8, chance: 1 };
+    // The second step is a gap on the first pass, so the guide is planned with combining.
+    const o: Fixture = { steps: [step('s0', { stamp: 'x' }), step('s1', has(R))], items: { [P]: [made(1)], [C]: [drop], [R]: [made(2)] }, recipes: { 1: make(A, B), 2: make(D, E) }, partSources: all(A, B, D, E), names: { 902: 'Tanner' } };
+    const p = planGuide({ ...pbOf(o), writers }, 'G', { strict: true });
+    expect(p.steps[0].actions.map(describeAction)).toContain('fightLoot 901 for 103 (cap 3)');
+    expect(p.steps[0].actions.map(describeAction).filter((l) => l.startsWith('agent useOn'))).toEqual([]);
+  });
+
+  it('of two recipes, the one that needs no kill is taken', () => {
+    const drop: ItemSource = { kind: 'create', source: MOB, destination: 8, chance: 1 };
+    const p = plan({ items: { [P]: [made(1), made(2)] }, recipes: { 1: make(A, B), 2: make(D, E) }, partSources: { [A]: [drop], [B]: [ground], [D]: [ground], [E]: [ground] } });
+    expect(crafts(p)).toHaveLength(1);
+    expect(walks(p, D)).toBe(1);
+    expect(lines(p).filter((l) => l.startsWith('fightLoot'))).toEqual([]);
+  });
+});
+
+describe('planner: a recipe part behind a lock', () => {
+  const CHEST = 920, KEY = 777;
+  const inChest: ItemSource = { kind: 'generated', source: CHEST, where: 8 };
+  const locked = (keys: number[], o: Fixture, carriers: Playbook['carriers'] = {}): Plan => {
+    const pb = pbOf(o);
+    return planGuide({ ...pb, carriers, weenies: { ...pb.weenies, [CHEST]: { type: 20, name: 'Coffer' }, [KEY]: { type: 22, name: 'Coffer Key' } }, containers: { [CHEST]: { locked: true, resistLockpick: 9999, keys } } }, 'G', { strict: true });
+  };
+  const parts: Playbook['partSources'] = { [A]: [inChest], [B]: [ground] };
+
+  it('is a gap that names the container and the keys when no key has a source', () => {
+    const p = locked([KEY], { partSources: parts });
+    expect(p.steps[0].mode).toBe('gap');
+    expect(why(p)).toMatch(/takeFrom 920 "Coffer" for item 101: locked and no listed key has a route \(key 777 "Coffer Key"/);
+    expect(lines(p).filter((l) => l.startsWith('agent takeFrom'))).toEqual([]);
+  });
+
+  it('is a gap when no key is listed at all', () => {
+    const p = locked([], { partSources: parts });
+    expect(p.steps[0].mode).toBe('gap');
+    expect(why(p)).toMatch(/takeFrom 920 "Coffer" for item 101: locked and no key is listed/);
+  });
+
+  it('is taken after its key when the key has a route', () => {
+    const p = locked([KEY], { partSources: parts, items: { [P]: [made(1)], [KEY]: [ground] } });
+    expect(p.mode).toBe('full');
+    expect(walks(p, KEY)).toBe(1);
+  });
+
+  it('a part an earlier step took behind the lock makes the crafting step the gap', () => {
+    for (const keys of [[KEY], []]) {
+      const p = locked(keys, { steps: [step('s0', has(A)), step('s1', has(P))], items: { [P]: [made(1)], [A]: [inChest] }, partSources: { [B]: [ground] } });
+      expect(p.steps.map((x) => x.mode !== 'gap')).toEqual([true, false]);
+      expect(p.steps[1].actions).toEqual([]);
+      expect(why(p)).toMatch(/recipe part 101 "Ash" is behind takeFrom 920 "Coffer": locked and no (key is listed|key is held or planned \(keys 777 "Coffer Key"\))/);
+    }
+  });
+
+  it('a part an earlier step took with its key is used', () => {
+    const p = locked([KEY], { steps: [step('s0', has(A)), step('s1', has(P))], items: { [P]: [made(1)], [A]: [inChest], [KEY]: [ground] }, partSources: { [B]: [ground] } });
+    expect(p.mode).toBe('full');
+  });
+
+  it('sees the shut take through a step that reads its part by a stamp', () => {
+    const p = locked([KEY], { steps: [step('s0', { stamp: 'got' }), step('s1', has(P))], items: { [P]: [made(1)], [A]: [inChest] }, partSources: { [B]: [ground] }, pickupQuests: { [String(A)]: 'got' } }, { got: [A] });
+    expect(lines(p).filter((l) => l.startsWith('takeFrom') && l.endsWith('(expects stamp got)'))).toHaveLength(1);
+    expect(p.steps[1].mode).toBe('gap');
+  });
+
+  it('outside a recipe the lock stays a hint', () => {
+    const p = locked([], { steps: [step('s0', has(A))], items: { [A]: [inChest] } });
+    expect(p.steps[0].mode).not.toBe('gap');
+  });
 });
 
 describe('playbook: recipes and part sources', () => {
@@ -218,15 +290,17 @@ const res = (verb: string, status: ReplyStatus, reason: string | null = null, kv
 const shard = (verb: string): Action => ({ kind: 'shard', verb });
 const USE: Action = { kind: 'agent', op: 'useOn', item: { wcid: A, name: 'Ash' }, target: { wcid: B, name: 'Bone' }, result: { wcid: P, name: 'Pole' }, need: 1 };
 
-function rig(o: { landsOn?: number; reply?: string; popup?: string; consume?: boolean; held?: boolean } = {}) {
+function rig(o: { landsOn?: number; reply?: string; popup?: string; consume?: boolean; held?: boolean; eatsOnly?: boolean; landsLate?: boolean } = {}) {
   const inv = new Map<string, number>([[String(A), 1], [String(B), 1], ...(o.held ? [[String(P), 1] as [string, number]] : [])]);
   const log: string[] = [];
-  let now = 0, uses = 0, popped = false;
+  let now = 0, uses = 0, popped = false, looked = 0;
   const control = {
     call: async (verb: string, args: readonly (string | number)[] = []): Promise<ShardResult> => {
       const a = args.map(String);
       if (verb === 'ping') return res('ping', 'OK');
       if (verb === 'snapshot') return res('snapshot', 'OK', null, { stamps: '' });
+      // landsLate: the result is not there at the first look and is at every later one.
+      if (o.landsLate && verb === 'assert' && a[0] === 'item' && a[1] === String(P) && ++looked === 2) inv.set(String(P), 1);
       if (verb === 'assert' && a[0] === 'item') { const have = inv.get(a[1]) ?? 0; return res('assert-item', have >= Number(a[2].replace('>=', '')) ? 'PASS' : 'FAIL', null, { have: String(have) }); }
       if (verb === 'assert') return res(`assert-${a[0]}`, a.at(-1) === 'notdone' || inv.has(String(P)) ? 'PASS' : 'FAIL');
       return res(verb, 'OK');
@@ -239,6 +313,7 @@ function rig(o: { landsOn?: number; reply?: string; popup?: string; consume?: bo
     useOn: async (item: string, target: string) => {
       uses++;
       log.push(`use ${item} on ${target}`);
+      if (o.eatsOnly) { inv.delete(String(A)); inv.delete(String(B)); }
       if (uses === (o.landsOn ?? 1)) { inv.set(String(P), 1); if (o.consume !== false) { inv.delete(String(A)); inv.delete(String(B)); } }
       return { ok: true, text: o.reply ?? `used ${item} on ${target}:` };
     },
@@ -290,6 +365,27 @@ describe('executor: useOn', () => {
     expect(rec).toMatchObject({ result: 'fail', classification: 'strict' });
     expect(rec.failure?.reason).toMatch(/^notcombined: used "Ash" \(101\) on "Bone" \(102\).*The Ash cannot be used on the Bone\./s);
     expect(log.filter((l) => l.startsWith('use '))).toHaveLength(2);
+  });
+
+  it('does not use again once the parts are consumed with nothing delivered', async () => {
+    const { ports, log } = rig({ landsOn: 99, eatsOnly: true });
+    const rec = await runPlan(planOf([USE]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^notcombined:/);
+    expect(log.filter((l) => l.startsWith('use '))).toHaveLength(1);
+  });
+
+  it('does not use again when fewer than wanted arrived', async () => {
+    const { ports, log } = rig({ consume: false });
+    const rec = await runPlan(planOf([{ ...USE, need: 2 } as Action]), ports, OPTS);
+    expect(rec.failure?.reason).toMatch(/^notcombined: .*the pack holds 1 of item 201, 2 wanted/s);
+    expect(log.filter((l) => l.startsWith('use '))).toHaveLength(1);
+  });
+
+  it('does not use when the result lands between the two looks', async () => {
+    const { ports, log } = rig({ landsLate: true });
+    const rec = await runPlan(planOf([USE]), ports, OPTS);
+    expect(rec.result).toBe('pass');
+    expect(log.filter((l) => l.startsWith('use '))).toEqual([]);
   });
 
   it('a popup is a failure with its words, and nothing is used again', async () => {
