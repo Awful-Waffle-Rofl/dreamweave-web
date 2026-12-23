@@ -507,15 +507,15 @@ describe('a question its state has left', () => {
 
   it('stays through a change that leaves the look as it was', async () => {
     const r = rig();
-    await r.ready();
+    r.select();
+    await r.open();
+    await r.ack();
     const i = icon(r);
     i.click();
     const told = vi.fn();
     r.connector.onChange(told);
-    r.permission('prompt');
-    r.connector.serverPolicy(true);
-    r.tick();
-    await r.open();
+    r.permission('denied'); // the hover text's refusal changes; the link and its green do not
+    expect([told.mock.calls.length, r.light()]).toEqual([1, 'connected']);
     expect(i.hud.withdrawn).toEqual([]);
   });
 });
