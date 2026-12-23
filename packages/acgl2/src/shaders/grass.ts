@@ -15,7 +15,7 @@
  *   uniform vec4  u_g[4]    [0] = (centre fraction in tiles x, z, spacing m, radius m)
  *                           [1] = (window SW vertex minus the lattice centre x, z in metres, camera height m, clock s)
  *                           [2] = (blade height m, blade width m, far density 0..1, wind gain)
- *                           [3] = (edge fade fraction of the radius, lattice centre minus camera x, z in metres, 0)
+ *                           [3] = (edge fade fraction of the radius, read by the shell styles only; lattice centre minus camera x, z in metres; the rise band in metres)
  *                           The lattice CENTRE is the character (FrameInput.anchorChar), or the camera with no anchor: radius, thinning, fade and window are measured from it, so turning the camera on its boom changes none of them.
  *   block Grass (binding UBO_BINDING_GRASS, std140)   g_vtx[100], g_cell[81]: see grass/contract.ts for the layout.
  *
@@ -27,7 +27,7 @@
  * Wind: V5's `swayCore` with a per-blade hash phase and the frame clock, times GRASS_SWAY_SCALE and the `wind` gain (swayCore's tip travel is 4.5 percent of the height, which is a few
  * centimetres on a 0.4 m blade: the scale makes it read as grass). The blade also carries a fixed lean and a curve (offset grows with the square of the height fraction).
  *
- * Edge: the last `fadeFraction` of the radius dithers out with V4's `bayer8` (a flat per-blade fade, `v_fade`). Lighting and fog are the `land` program's: `vertexLight` (hdr ceiling, hemisphere
+ * Edge: a blade rises over `fadeBandM` metres up to its own end distance, at the latest the radius (GLSL_GRASS_GROW), and V4's `bayer8` dithers the start of the rise (a flat per-blade fade, `v_fade`). Lighting and fog are the `land` program's: `vertexLight` (hdr ceiling, hemisphere
  * tint) with the terrain triangle's normal, `vertexFog`, `retailColorCeil` and the haze fog colour, so a blade matches the ground at noon and at dusk. The colour is a per-terrain-type tint
  * darkened toward the root. Sun shadows (`receive`, GrassInput.receiveShadow): ONE tap of the shadow map at the blade's root in the vertex stage (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS), applied to the whole blade's
  * light the way the `land` fragment applies it, so a blade in shade matches the shadowed ground; compiled out (the source is byte-identical to the one before this) when the frame does not ask. The pipeline is opaque: depth test and write, no cull, no blend.
@@ -55,7 +55,8 @@ export const GRASS_WIDTH_VAR = 0.2;
 
 /**
  * Blade colour by terrain type (gamma-space texel values like the terrain textures; a stand-in for sampling the cell's base layer, which is the finished version's job). Types per the region's
- * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland.
+ * TerrainDesc order [?] (grass/contract.ts GRASS_DENSITY_BY_TYPE): 1 Grassland, 3 LushGrass, 4 MarshSparseSwamp, 8 PatchyDirt, 9 PatchyGrassland,
+ * 14 SemiBarrenRock, 21 forestfloor, 28 Moss.
  */
 export const GRASS_TINTS: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
   1: [0.34, 0.5, 0.18], 3: [0.2, 0.4, 0.13], 4: [0.36, 0.4, 0.2], 8: [0.46, 0.46, 0.22], 9: [0.4, 0.5, 0.2], 21: [0.34, 0.5, 0.17], 28: [0.4, 0.5, 0.2], 14: [0.27, 0.38, 0.17],
@@ -118,7 +119,7 @@ const gu = grassSlot;
 
 /**
  * A blade has no on / off distance: it rises out of the ground over `band` metres of the character's approach. The thinning keep test `rnd < keep * mix(1, farDensity, dist / radius)` is solved for
- * the point's own distance, pushed out by GRASS_FADE_SHIFT of the band (so the rise costs no visible grass) and held at the radius, and the blade's height and dither coverage follow a smoothstep that
+ * the point's own distance, pushed out by GRASS_FADE_SHIFT of the band (so height times coverage per ring stays about what the hard switch gave; the outermost band is shorter and more solid) and held at the radius, and the blade's height and dither coverage follow a smoothstep that
  * reaches 0 there. One rule for the mid range and the outer edge. It depends on the point and on the character's distance only: nothing changes when the camera turns or nothing moves.
  */
 export const GRASS_FADE_SHIFT = 0.625;

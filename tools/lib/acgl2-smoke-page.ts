@@ -824,7 +824,7 @@ function main(): unknown {
     const blockT: GrassBlockTerrain = { heights, terrain };
     const wordsFor = (flip: number): Uint32Array => {
       const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4);
-      for (let i = 0; i < 64; i++) row[i * 8] = 13; // every cell: base type 14, nothing else
+      for (let i = 0; i < 64; i++) row[i * 8] = 13; // every cell: base type 13, nothing else
       for (const c of cells) {
         const o = (c.cx * 8 + c.cy) * 8;
         const rot = (c.rot + flip) & 3;

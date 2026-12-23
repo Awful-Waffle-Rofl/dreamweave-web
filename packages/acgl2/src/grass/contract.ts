@@ -87,7 +87,7 @@ export interface GrassInput {
   widthM: number;
   /** The fraction of `radiusM` the SHELL styles' edge fade covers (the V4 bayer dither). Blades and cards use `fadeBandM`. */
   fadeFraction: number;
-  /** The distance, metres, over which a blade or card rises out of the ground as the character approaches (shaders/grass.ts GLSL_GRASS_GROW). 0 = the old on / off switch. `?acgl2grassband=N`, `knobs.grassBand`. */
+  /** The distance, metres, over which a blade or card rises out of the ground as the character approaches (shaders/grass.ts GLSL_GRASS_GROW). 0 = a hard on / off switch with no fade at the outer edge either (not the look before the band, which dithered its outer edge over `fadeFraction`). `?acgl2grassband=N`, `knobs.grassBand`. */
   fadeBandM: number;
   /** The density left at the edge before the fade, 0..1 (thinning is linear in distance from 0 to radiusM). */
   farDensity: number;
@@ -208,7 +208,7 @@ export const GRASS_DEFAULT_STYLE = 5;
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
   1: [0.34, 0.44, 0.17], 3: [0.22, 0.37, 0.13], 4: [0.35, 0.39, 0.21], 8: [0.44, 0.42, 0.22], 9: [0.39, 0.46, 0.2],
-  21: [0.34, 0.44, 0.16], 28: [0.39, 0.46, 0.2], // forestfloor's texture is type 1's green; Moss's is type 9's, so each takes that tone
+  21: [0.34, 0.44, 0.16], 28: [0.39, 0.46, 0.2], // forestfloor's texture is type 1's green; Moss's is type 9's, so each takes that tone (type 9's was tuned by eye and is lighter than its dark texture)
   14: [0.27, 0.33, 0.16], // SemiBarrenRock: from its moss (the green-dominant texels average 70,73,43, scaled as type 1's tone is to its own), not the rock average: the blades grow out of the moss
 });
 export const GRASS_GROUND_TONE_DEFAULT: readonly [number, number, number] = [0.34, 0.44, 0.17];

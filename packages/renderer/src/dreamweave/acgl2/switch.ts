@@ -207,7 +207,7 @@ export interface Acgl2Knobs {
   grassGround?: boolean | null;
   /**
    * The distance, metres, over which a blade or card of the passive grass rises out of the ground as the character approaches (acgl2 `GrassInput.fadeBandM`): `?acgl2grassband=N` (0..32), or live
-   * `__ac.acgl2.knobs.grassBand = 6`. 0 = the old on / off switch. Absent or `null`: the look's own band. Read every frame. Only matters while grass is on.
+   * `__ac.acgl2.knobs.grassBand = 6`. 0 = a hard on / off switch with no fade at the outer edge either (not the look before the band). Absent or `null`: the look's own band. Read every frame. Only matters while grass is on.
    */
   grassBand?: number | null;
 }

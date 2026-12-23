@@ -113,7 +113,7 @@ describe('a blade rises in over a band instead of switching on', () => {
     }
     expect(weight(R, 0.0001, 1)).toBe(0);
   });
-  it('a point the keep rejects is never drawn; no thinning (farDensity 1) still ends at the radius; band 0 is the old switch', () => {
+  it('a point the keep rejects is never drawn; no thinning (farDensity 1) still ends at the radius; band 0 is a hard switch', () => {
     expect(endDist(0.5, 0.45, FAR, R, BAND)).toBe(0);
     expect(endDist(0, 0, FAR, R, BAND)).toBe(0);
     expect(endDist(0.999, 1, 1, R, BAND)).toBe(R);
