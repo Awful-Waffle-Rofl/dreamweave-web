@@ -27,6 +27,9 @@ function world(rects: Rect[], route: Point[], goal = { x: 70, y: 50 }): void {
   Object.assign(host.me, { cell: DUNGEON + 0x21, x: 45, y: 50, z: 0 });
   host.add({ guid: 0x800000c0, name: 'Far Post', cell: DUNGEON + 0x22, x: goal.x, y: goal.y, z: 0 });
   host.routeTo = route;
+  // As the real planner does with a doorway shut: a route leaping to it is no route.
+  host.route = ((_from: number, _f: unknown, _to: number, to: { x: number; y: number; z: number }, opts?: { closed?: Array<{ x: number; y: number }> }) =>
+    (opts?.closed?.some((c) => route.some((p) => p.leap !== undefined && Math.hypot(c.x - p.x, c.y - p.y) < 1)) ? null : [...route, to])) as FakeHost['route'];
 }
 const NEAR: Rect = [40, 50, 48, 52];
 const FAR: Rect = [53, 72, 47, 53];
@@ -133,16 +136,20 @@ describe('walkTo across a route leap', () => {
   });
 
   it('refused twice the take-off is left out: the walk ends saying so, not closed in, and remembers the leap briefly', async () => {
-    world([PILLAR, PAST_PILLAR], PILLAR_ROUTE);
+    // The goal on an island no jump reaches, so the wide search finds nothing either.
+    world([PILLAR, PAST_PILLAR, [90, 92, 49, 51]], PILLAR_ROUTE, { x: 91, y: 50 });
     feebleAtTakeoff(Infinity);
     const r = await walk(200_000);
     expect(r.ok).toBe(false);
     expect(r.message).toMatch(/the take-off of the 2\.8 m leap did not hold from where you stood 2 times/);
     expect(r.message).not.toMatch(/closed in|lifestone/);
+    expect(said(/searching wide straight/)).toHaveLength(1);
     expect(host.launches.length).toBe(0);
     expect(said(/does not hold/)).toHaveLength(2);
     expect(said(/hops on the way/)).toHaveLength(1);
-    expect(said(/remembering the 2.8 m leap/)).toEqual([expect.stringContaining('for 1 min')]);
+    const remembered = said(/remembering the 2.8 m leap/);
+    expect(remembered.length).toBeGreaterThan(0);
+    expect(remembered.filter((l) => !l.includes('for 1 min'))).toEqual([]);
   });
 
   it('a refusal at one leap does not shorten the memory of a later one that has no jump at all', async () => {
@@ -155,14 +162,70 @@ describe('walkTo across a route leap', () => {
     expect(said(/remembering the 23.0 m leap/)).toEqual([expect.stringContaining('for 5 min')]);
   });
 
-  it('a walk closed in past a leap it did jump does not end for that leap\'s earlier refusal', async () => {
+  it('a walk that fails past a leap it did jump does not end for that leap\'s earlier refusal', async () => {
     world([NEAR, [53, 62, 47, 53], [85, 100, 47, 53]], [{ x: 54.5, y: 50, z: 0, leap: 3 }, { x: 60, y: 50, z: 0 }, { x: 86, y: 50, z: 0, leap: 23 }], { x: 92, y: 50 });
     feebleAtTakeoff(1);
     const r = await walk(200_000);
     expect(said(/does not hold/)).toHaveLength(1);
     expect(host.launches.length).toBe(1);
     expect(r.ok).toBe(false);
-    expect(r.message).toMatch(/closed in/);
+    expect(r.message).not.toMatch(/did not hold/);
+    expect(said(/remembering the 3.0 m leap/)).toHaveLength(0);
+  });
+
+  /** A near side too narrow to step aside on: a search that fails from it finds the floor closed in. */
+  const LEDGE: Rect = [40, 50, 49.8, 50.2];
+  const HOP_ROUTE: Point[] = [{ x: 59, y: 50, z: 0, leap: 7.5 }, { x: 66, y: 50, z: 0 }];
+
+  it('a stone 2 m down you cannot climb out of: the wide search has its turn before anything says closed in', async () => {
+    world([LEDGE], HOP_ROUTE);
+    host.floors = (x, y) => (x <= LEDGE[1] && y >= LEDGE[2] && y <= LEDGE[3] && x >= LEDGE[0] ? [0] : x >= 52.5 && x <= 55 && y >= 48 && y <= 52 ? [-2] : x >= 57.5 && x <= 72 && y >= 47 && y <= 53 ? [0] : [-30]);
+    Object.assign(host.me, { x: 45, y: 50, z: 0 });
+    const r = await walk(200_000);
+    expect(said(/searching wide straight/)).toHaveLength(1);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/the only doorway route there leaps/);
+    expect(said(/remembering the 7.5 m leap/)).toHaveLength(1);
+  });
+
+  it('a first hop that comes down back on the near side is searched for once more, and crosses', async () => {
+    world([LEDGE, STONE, [57.5, 72, 47, 53]], HOP_ROUTE);
+    let launched = 0;
+    host.onLaunch = () => { if (!launched++) { host.airborne!.vx = 0; host.airborne!.vy = 0; host.me.x -= 2; } };
+    const r = await walk(200_000);
+    expect(said(/hops on the way/)).toHaveLength(2);
+    expect(r).toMatchObject({ ok: true });
+    expect(host.launches.length).toBe(3);
+  });
+
+  it('hops that keep coming down on the near side get that one more search and no other', async () => {
+    world([LEDGE, STONE, [57.5, 72, 47, 53]], HOP_ROUTE);
+    host.onLaunch = () => { host.airborne!.vx = 0; host.airborne!.vy = 0; host.me.x -= 2; };
+    const r = await walk(200_000);
+    expect(r.ok).toBe(false);
+    expect(said(/hops on the way/)).toHaveLength(2);
+  });
+
+  it('refused once, then jumped down a floor into a dead end: closed in, not the old refusal', async () => {
+    world([NEAR], [{ x: 54.5, y: 50, z: -2, leap: 3 }, { x: 66, y: 50, z: 0 }]);
+    host.floors = (x, y) => (x >= NEAR[0] && x <= NEAR[1] && y >= NEAR[2] && y <= NEAR[3] ? [0] : x >= 53 && x <= 57 && y >= 47 && y <= 53 ? [-2] : [-30]);
+    feebleAtTakeoff(1);
+    const r = await walk(200_000);
+    expect(said(/does not hold/)).toHaveLength(1);
+    expect(host.launches.length).toBe(1);
+    expect(r.message).toMatch(/closed in.*lifestone/);
+    expect(r.message).not.toMatch(/did not hold/);
+    expect(said(/remembering the 3.0 m leap/)).toHaveLength(0);
+  });
+
+  it('refused once, then a jump that misses into a closed pocket: closed in, with the way out advised', async () => {
+    world([NEAR, FAR, [48, 58, 60, 64]], JOG);
+    feebleAtTakeoff(1);
+    host.onLaunch = () => { host.me.y += 12; };
+    const r = await walk(200_000);
+    expect(said(/does not hold/)).toHaveLength(1);
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/closed in.*lifestone/);
     expect(r.message).not.toMatch(/did not hold/);
   });
 

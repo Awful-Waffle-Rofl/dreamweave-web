@@ -12399,6 +12399,10 @@ export class AgentApi {
     };
     // The leap legs a search with hops has been laid for: once each a walk.
     const leapHopped = new Set<string>();
+    // The legs given that search a second time, after a hop came down back where it could be tried again.
+    const leapHopRetried = new Set<string>();
+    // Where a leap's leg was found closed in and the walk went on to the wide search: an end from that same spot says so.
+    let shutIn: { x: number; y: number; z: number; area: number } | null = null;
     // The leap's rule for the route as it stands (leapAdvance), while its first point is the far side of a leap.
     const leapRule = () => (probe && route[0]?.leap !== undefined ? makeLeapAdvance(probe, route, goal()) : null);
     // The fine re-search of a tight nook (FINE_SEARCH_*), and the spots it was laid from (once each).
@@ -12963,6 +12967,12 @@ export class AgentApi {
     const after = (r0: AgentResult & { attacked?: boolean; aggro?: boolean }): AgentResult & { attacked?: boolean; aggro?: boolean } => {
       let r = r0;
       const notes: string[] = [];
+      // Still closed in where the closed-in check let the wide search have its turn: the way out is advised all the same
+      // (not after a refused take-off: that answer is the take-off's).
+      const stood = shutIn && !r.ok && !refusedLeap ? this.me() : null;
+      if (stood && Math.hypot(stood.g.x - shutIn!.x, stood.g.y - shutIn!.y) < 1 && Math.abs(stood.s.z - shutIn!.z) < 1 && !/lifestone/.test(r.message)) {
+        r = { ...r, message: `${r.message} The ground you can reach is closed in (about ${shutIn!.area} m²). Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
+      }
       // "stopped N m short" is the straight line to the goal; in a dungeon the way there by its doorways, ramps and drops
       // can be far longer: both, when they differ. "stopped 86.4 m short" at the top of the 6 m drop into the Pristine
       // pocket read as wrong to a player who had cell 0x029E0197 as the room below (Bulwark, Aerbax Laboratory 0x029E,
@@ -14058,6 +14068,8 @@ export class AgentApi {
           const face = spec.facing ?? spec.dir;
           const faceTo = { x: me.g.x + face.x, y: me.g.y + face.y };
           this.host.setYaw(compassToYaw(bearing(me.g, faceTo)));
+          // Jumped: what was refused before is spent, whatever this jump comes to.
+          refusedLeap = null;
           const started = leap(spec);
           if (!started) { release(); jumping = null; return { ok: false, message: `stopped ${d.toFixed(1)} m short: this client has no jump controller to drive a ${isDrop(spec) ? 'drop' : 'jump'} with${featText()}` }; }
           this.trace(`walk ${isDrop(spec) ? `drop ${(here.z - spec.to.z).toFixed(1)} m` : 'jump'} from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}, z ${here.z.toFixed(1)}) facing ${Math.round(normDeg(bearing(me.g, faceTo)))}°, ${spec.walk ? 'walking' : 'running'}${spec.mode ? ` ${spec.mode}` : ''}, released at power ${spec.power.toFixed(2)} on the controller's own power bar (hold ${Math.round(spec.holdMs)} ms); landing (${spec.to.x.toFixed(1)}, ${spec.to.y.toFixed(1)}, z ${spec.to.z.toFixed(1)}) in ${spec.flight.toFixed(1)} s${spec.damage > 0 ? `, about ${Math.round(spec.damage)} fall damage` : ''}`);
@@ -14103,7 +14115,7 @@ export class AgentApi {
         if (driven) driven.verdict = { rule: verdict.rule, onTarget };
         const slideText = `slid ${slideM.toFixed(2)} m to rest at (${landedAt.x.toFixed(1)}, ${landedAt.y.toFixed(1)}, z ${landedAt.z.toFixed(1)})`;
         if (onTarget) {
-          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - landedAt.z); else { feats.jumps++; refusedLeap = null; this.noteLeapMade(j.spec.from, flown !== null ? { x: route[0].x, y: route[0].y, z: route[0].z ?? landedAt.z } : landedAt); }
+          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - landedAt.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, flown !== null ? { x: route[0].x, y: route[0].y, z: route[0].z ?? landedAt.z } : landedAt); }
           this.trace(`walk landed at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), ${touchErrH.toFixed(2)} m (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}) from the planned touchdown (${bounded ? 'on the target surface' : 'point error'}); ${slideText}`);
           mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', planTouch, touchedAt, false));
           // Down a one-way drop with stay_with and the fellow not down here yet: wait for them at the bottom (below).
@@ -14138,6 +14150,12 @@ export class AgentApi {
             this.trace(`walk: the route's ${lp.leap!.toFixed(1)} m leap came down in the gap (z ${landedAt.z.toFixed(1)}); ending`);
             return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${leapMissedText()}: you are ${(from.z - landedAt.z).toFixed(0)} m below the take-off, in the gap (cell 0x${(me.s.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}). Meet on this side, or go round by the way out${featText()}` };
           }
+        }
+        // A hop on the way over came down off its plan, back where the take-off can still be walked to: the search with hops is
+        // laid for the leg once more.
+        if (!j.spec.onward && route[0]?.leap !== undefined && leapHopped.has(aimKey(route[0])) && !leapHopRetried.has(aimKey(route[0])) && probe && straightWalk(probe, landedAt, from)) {
+          leapHopRetried.add(aimKey(route[0]));
+          leapHopped.delete(aimKey(route[0]));
         }
         // Came down where it took off: the leap never carried (no stamina, or something at the edge stops the body).
         const stayed = Math.hypot(landedAt.x - from.x, landedAt.y - from.y) < 1 && Math.abs(landedAt.z - from.z) < 0.5;
@@ -14567,11 +14585,15 @@ export class AgentApi {
               startSearch(here, aimNow, 2);
               return null;
             }
+            // On a leap's leg the wide search (no rule, no hop depth limit) has its turn first: the walk falls through to it.
+            if (route[0]?.leap !== undefined && !directWide) shutIn = { x: here.x, y: here.y, z: here.z, area: r.area };
+            else {
             release();
             // Closed in only because the leap on from here was refused: that is the answer, not a way out to look for.
             if (refusedLeap) return { ok: false, message: `${refusedEnd(refusedLeap, d)}${featText()}` };
             const blocker = this.wayBlocker(here, gl);
             return { ok: false, message: `stuck ${d.toFixed(1)} m short: no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
+            }
           }
         }
         if (sr === stretchSearch) {
