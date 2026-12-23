@@ -1528,11 +1528,6 @@ class Attempt implements AttemptApi {
   }
 
   /**
-   * `useOn`: use one pack item on another and read the shard for the result: the pack decides, not the reply. The body is put in peace stance first (ACE
-   * RecipeManager refuses a craft in combat stance). One retry when nothing arrived and both parts are still held. A popup is a failure carrying its text: the
-   * runner presses nothing for it (the page's own dialog policy declines a question). Failure tokens `popup`, `notcombined` (strict step failures).
-   */
-  /**
    * Have an NPC hand an item over by using it, and check the pack: nothing is used when the item is already there, the NPC is used a second time when nothing came
    * (it was busy), and nothing is ever given by the shard. A `question` is answered Yes through the page's own dialog policy, by a rule for that text alone, set for
    * this use and taken back after the one answer. Every other window the use raises fails the step with its words.
@@ -1587,6 +1582,11 @@ class Attempt implements AttemptApi {
     return fail('notgiven', `${what}: the item is not in the pack${answered ? ' after answering Yes' : ''}; chat said: ${said.replace(/\s+/g, ' ').slice(0, 300) || 'nothing'}`);
   }
 
+  /**
+   * `useOn`: use one pack item on another and read the shard for the result: the pack decides, not the reply. The body is put in peace stance first (ACE
+   * RecipeManager refuses a craft in combat stance). One retry when nothing arrived and both parts are still held. A popup is a failure carrying its text: the
+   * runner presses nothing for it (the page's own dialog policy declines a question). Failure tokens `popup`, `notcombined` (strict step failures).
+   */
   private async runUseOn(a: Extract<Action, { kind: 'agent' }>, label: string, rec: StepRecord): Promise<void> {
     if (a.op === 'travel' || a.item === undefined || a.result === undefined) throw new GuideFailure(label, 'runner', `${describeAction(a)}: a useOn needs the item used and the result`);
     const ag = this.ports.agent;

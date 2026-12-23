@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Recipe } from '../tools/playtest/playbook.ts';
 import { describeAction, planGuide, type Action, type Plan } from '../tools/playtest/planner.ts';
+import { DialogPolicy } from '../packages/renderer/src/dreamweave/dialogPolicy.js';
 import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { questionRegex, runPlan, TALK_ATTEMPTS, TALK_CONFIRM_MS, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { ReplyStatus, ShardResult } from '../tools/playtest/shard-control.ts';
@@ -107,6 +108,26 @@ describe('planner: talk to get it', () => {
     expect(used.steps[1].mode).toBe('gap');
   });
 
+  it('talks once per NPC: an item handed in and asked for again is a gap that says so', () => {
+    const p = plan({ steps: [step('s0', { handIn: P, npc: OTHER }), step('s1', { handIn: P, npc: OTHER })] });
+    expect(talks(p)).toHaveLength(1);
+    expect(p.steps[1].mode).toBe('gap');
+    expect(why(p)).toMatch(/npc 900 already handed item 201 over earlier in the plan/);
+  });
+
+  it('takes the other items of the first talk as held, and asserts them', () => {
+    const p = plan({ steps: [step('s0', { handIn: P, npc: OTHER }), step('s1', { handIn: R, npc: OTHER })], items: { [P]: [talkRow()], [R]: [talkRow()] } });
+    expect(p.mode).toBe('full');
+    expect(talks(p)).toEqual(['agent walkUse 900 "Smith" for item 201']);
+    expect(lines(p)).toContain('shard assert item 203 >=1');
+  });
+
+  it('leaves no mark from a candidate route the plan turns down', () => {
+    const p = plan({ steps: [step('s0', { anyOf: [has(P), has(C)] }), step('s1', has(P))], items: { [P]: [talkRow()], [C]: [drop] } });
+    expect(talks(p)).toEqual(['agent walkUse 900 "Smith" for item 201']);
+    expect(p.steps[1].mode).not.toBe('gap');
+  });
+
   it('works inside a wrapped guide', () => {
     const inner: Guide = { id: 'I', title: 'I', tier: 'A', requires: [], landblockSets: {}, steps: [step('get', has(P))], complete: { allSteps: true } };
     const outer = pbOf({ steps: [step('item', has(P), { guide: { id: 'I', through: 'get' } })] });
@@ -130,7 +151,8 @@ const YES = { text: 'Do you want the pole, Bob?', button: 'Yes', why: 'rule' };
 const BASE = [{ text: 'vitae', button: 'No' }];
 
 /** `landsOn`: the use that delivers (0: none). `popups`: what the page answered after each use. */
-function rig(o: { landsOn?: number; held?: boolean; popups?: Array<Array<{ text: string; button: string; why: string }>>; needsYes?: boolean; modal?: string } = {}) {
+function rig(o: { landsOn?: number; held?: boolean; popups?: Array<Array<{ text: string; button: string; why: string }>>; needsYes?: boolean; modal?: string; stale?: { text: string; button: string; why: string } } = {}) {
+  let stale = o.stale;
   let uses = 0, swept = 0, now = 0, have = o.held === true;
   const log: string[] = [];
   const sent: string[] = [];
@@ -161,7 +183,7 @@ function rig(o: { landsOn?: number; held?: boolean; popups?: Array<Array<{ text:
   const popups = {
     setPolicy: async (rules: Array<{ text: string; button: string }>) => { policies.push(rules); },
     sweep: async () => {
-      if (uses === 0) return { answered: [], modal: null };
+      if (uses === 0) { const left = stale; stale = undefined; return { answered: left ? [left] : [], modal: null }; }
       const answered = o.popups?.[swept++] ?? [];
       return { answered, modal: o.modal ?? null };
     },
@@ -213,7 +235,32 @@ describe('executor: talk to get it', () => {
     const r = await run(ASK, { needsYes: true, popups: [[YES]] });
     expect(r.rec.result).toBe('pass');
     expect(r.policies[0]).toEqual([{ text: questionRegex('Do you want the pole, %n?'), button: 'Yes' }, ...BASE]);
+    // the rule, its removal right after the one answer, and the removal on the way out
+    expect(r.policies).toHaveLength(3);
+    expect(r.policies[1]).toEqual(BASE);
     expect(r.policies.at(-1)).toEqual(BASE);
+  });
+
+  it('does not blame the talk for a popup that was up before the use', async () => {
+    const r = await run(TALK, { stale: { text: 'Old news', button: 'OK', why: 'ok-only' } });
+    expect(r.rec.result).toBe('pass');
+  });
+
+  it('fails on a window it cannot answer when nothing came', async () => {
+    const r = await run(TALK, { landsOn: 0, modal: 'dialog' });
+    expect(r.why).toMatch(/^popup: used "Smith" for item 201: a dialog window/);
+  });
+
+  it('answers Yes through the page policy with a default No behind it, and only for the marked question', () => {
+    const pressed: string[] = [];
+    let open: Array<{ text: string; buttons: string[] }> = [];
+    const policy = new DialogPolicy({ dialogs: () => open, answer: (label) => { pressed.push(label); open = []; return true; }, openWindows: () => [], closeWindow: () => null, modal: () => null, emit: () => undefined });
+    policy.setRules([{ text: questionRegex('Do you want to search (and loot) the corpse of %tn?'), button: 'Yes' }, { text: '.*', button: 'No' }]);
+    for (const text of ['Do you want to search (and loot) the corpse of Pon Mi?', 'Do you want to join the allegiance?']) {
+      open = [{ text, buttons: ['Yes', 'No'] }];
+      policy.tick();
+    }
+    expect(pressed).toEqual(['Yes', 'No']);
   });
 
   it('sets no rule for a talk that asks nothing', async () => {

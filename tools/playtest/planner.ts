@@ -751,6 +751,16 @@ export const MAX_RECIPE_DEPTH = 4;
 
 /** A pack item a recipe used up, remembered in the pack state under its negated wcid (no real item has one), so a later plan can tell "gone" from "never had". */
 const usedUp = (wcid: number): number => -wcid;
+/** The held key that says the plan has already talked to `npc` (below every `usedUp` key). */
+const talkedTo = (npc: number): number => -(1_000_000_000 + npc);
+
+/** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote). */
+function talkGives(pb: Playbook, npc: number): number[] {
+  const out = new Set<number>();
+  for (const map of [pb.items, pb.partSources])
+    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc)) out.add(Number(wcid));
+  return [...out];
+}
 
 /** `routeOrMake`, and when that is a gap for an item an NPC hands over for being used, the talk (second strict pass only). Talking is never preferred to a route that plans. */
 function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
@@ -769,14 +779,22 @@ function talkRoute(ctx: Ctx, wcid: number, n: number, got: Acquired): Acquired |
   if (rows.length === 0 || n > 1) return null;
   // The talk is certain for a character who has not had it: an item a recipe already used up is not talked for twice.
   if (ctx.held(usedUp(wcid)) >= 1) return null;
-  const row = rows.find((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).some((r) => !isEventOnlySpawn(r)));
+  // One talk per NPC in a plan: the first one stamps the character, so a second use does not hand the item over again.
+  const fresh = rows.filter((s) => ctx.held(talkedTo(s.source as number)) < 1);
+  if (fresh.length === 0) return { ...got, gap: `${got.gap}; npc ${String(rows[0]!.source)} already handed item ${wcid} over earlier in the plan, and using it again does not give it again` };
+  const row = fresh.find((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).some((r) => !isEventOnlySpawn(r)));
   if (row === undefined) {
     const eventOnly = rows.some((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).length > 0);
     return { ...got, gap: `${got.gap}; npc ${String(rows[0]!.source)} hands it over for being used, but the data places that npc ${eventOnly ? 'only while an event runs' : 'nowhere'}` };
   }
   const npc = row.source as number;
   const talk: Talk = { item: wcid, ...(row.confirm === true ? { question: row.question as string } : {}), ...(Array.isArray(row.stamps) && row.stamps.length > 0 ? { stamps: row.stamps as string[] } : {}) };
-  return { actions: [...navtoTravel(`npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc), talk }], held: false, gap: null };
+  // The mark and the NPC's other items travel in the leaf's effects, so a candidate leaf that is turned down leaves neither. The others are assumed: asserted before use.
+  const effects: Effect[] = [
+    { kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true },
+    ...talkGives(ctx.pb, npc).filter((w) => w !== wcid).map((w): Effect => ({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true })),
+  ];
+  return { actions: [...navtoTravel(`npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc), talk }], held: false, gap: null, effects };
 }
 
 /** What stands between a character and an NPC that hands an item over on use (the playbook's `needs` on a `give` row), in words. */
@@ -1487,7 +1505,6 @@ function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   return false;
 }
 
-/** True when the leaf makes an item by using one on another. */
 /** How far a leaf goes beyond the routes a first pass has: 2 when it talks an item out of an NPC, 1 when it combines, else 0. */
 function newness(l: Leaf): number {
   if (l.actions.some((a) => a.kind === 'agent' && a.op === 'walkUse' && a.talk !== undefined)) return 2;
