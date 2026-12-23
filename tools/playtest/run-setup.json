@@ -1,6 +1,6 @@
 {
-  "_comment": "What a strict playtest run needs of its character before a guide starts (tools/playtest/run-setup.ts). items: given in every attempt's setup when none is held (reset inv empties the pack first). clearFlags: character PropertyBools cleared once per session by @setproperty. 49563 = Facility Hub Portal Gem; PropertyBool 107 = RecallsDisabled, set on a character that never left the Training Academy, which leaves the server's nav with no recall. money: for a plan that buys from a shop, setup tops the purse up to perBuy pyreals for each purchase (273 = Pyreal) and lists what it gave.",
+  "_comment": "What a strict playtest run needs of its character before a guide starts (tools/playtest/run-setup.ts). items: given in every attempt's setup when none is held (reset inv empties the pack first). clearFlags: character PropertyBools cleared once per session by @setproperty. 49563 = Facility Hub Portal Gem; PropertyBool 107 = RecallsDisabled, set on a character that never left the Training Academy, which leaves the server's nav with no recall. money: for a plan that buys from a shop, setup tops the purse up to perBuy pyreals for each purchase (273 = Pyreal) and lists what it gave. perBuy covers the dearest shop buy a strict plan holds (10,000, weenie value times the vendor's sell rate) with a margin; two buys' purse is 84 pack slots, since each give of 250 is its own stack.",
   "items": [{ "wcid": 49563, "name": "Facility Hub Portal Gem" }],
-  "money": { "wcid": 273, "name": "Pyreal", "perBuy": 1000 },
+  "money": { "wcid": 273, "name": "Pyreal", "perBuy": 10500 },
   "clearFlags": [{ "property": "PropertyBool.RecallsDisabled", "id": 107 }]
 }

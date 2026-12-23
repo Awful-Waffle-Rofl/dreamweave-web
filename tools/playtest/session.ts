@@ -128,6 +128,8 @@ export function makeAgentPort(profile: string): AgentPort {
     use: (target) => tool('ac_use', { target }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
+    useOn: (item, target) => tool('ac_use_on', { item, target }),
+    peace: () => tool('ac_combat_mode', { mode: 'peace' }),
     attack: (target) => tool('ac_attack', { target }, true),
     travel: async (timeoutMs, arriveIn, goal) => {
       const o = await TOOL_BY_NAME.get('ac_travel')!.run({
