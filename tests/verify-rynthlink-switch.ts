@@ -131,10 +131,10 @@ describe('the server switch step', () => {
     ]);
     eachBreaks(stillOffVerdict, { socketsMade: 0, open: 0, after: still }, [{ socketsMade: 1 }, { open: 1 }, { after: busy }]);
     eachBreaks(onAgainVerdict, { onLines: 1, socketsInWorld: 0, openAtSelect: 1, row: 'Connected.', foughtAgain: true }, [
-      { onLines: 0 }, { socketsInWorld: 1 }, { openAtSelect: 0 }, { row: 'Off.' }, { foughtAgain: false },
+      { onLines: 0 }, { socketsInWorld: 1 }, { openAtSelect: 0 }, { row: 'Not connected.' }, { foughtAgain: false },
     ]);
     eachBreaks(atSelectVerdict, { openBefore: 1, closedMs: 900 as number | null, reopened: true, row: 'Connected.' }, [
-      { openBefore: 0 }, { closedMs: null }, { closedMs: 2500 }, { reopened: false }, { row: 'Off.' },
+      { openBefore: 0 }, { closedMs: null }, { closedMs: 2500 }, { reopened: false }, { row: 'Not connected.' },
     ]);
     eachBreaks(freshPageVerdict, {
       fought: true, socketsMade: 1, newAnswers: 1, row: 'off', offRow: 'off', rynthRunning: true, after: still, openAtEnd: 0, attacksSinceEntry: 0,

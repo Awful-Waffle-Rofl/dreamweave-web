@@ -3,7 +3,7 @@
  * and session are the real ones; the tap, the clock, the setting's storage and the sockets are stand-ins.
  */
 import { describe, expect, it } from 'vitest';
-import { createRynthConnector, createRynthSetting, RYNTH_LINK_KEY } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
+import { createRynthConnector, createRynthSetting, RYNTH_LINK_KEY, LOOK_MS } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
 import type { TapSink } from '../packages/renderer/src/dreamweave/rynthlink/contracts.js';
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
 import { createRynthRuntime } from '../packages/renderer/src/dreamweave/rynthlink/runtime.js';
@@ -28,12 +28,15 @@ const playerCreate = (): Uint8Array => Uint8Array.of(0x46, 0xf7, 0, 0, 1, 0, 0, 
 /** Timers fired by hand. */
 function timers() {
   const pending: Array<{ fn: () => void; ms: number }> = [];
+  /** The strip icon's look timer is kept apart: these tests are about the retries. */
+  const looks: Array<{ fn: () => void; ms: number }> = [];
   return {
     pending,
     schedule(fn: () => void, ms: number) {
       const t = { fn, ms };
-      pending.push(t);
-      return () => { const i = pending.indexOf(t); if (i >= 0) pending.splice(i, 1); };
+      const list = ms === LOOK_MS ? looks : pending;
+      list.push(t);
+      return () => { const i = list.indexOf(t); if (i >= 0) list.splice(i, 1); };
     },
     fire() { for (const t of pending.splice(0)) t.fn(); },
   };
@@ -190,9 +193,11 @@ describe('connecting at character select', () => {
   ])('gives up the attempt in flight at once when %s, with no retry', async (_what, act) => {
     const r = rig();
     r.list();
+    const first = r.last(); // entering the world starts a look after it
     act(r);
-    expect(r.last().signal.aborted).toBe(true);
-    await r.fail('aborted');
+    expect(first.signal.aborted).toBe(true);
+    first.fail();
+    await flush();
     expect(r.clock.pending).toEqual([]);
     expect(r.connector.status().kind).not.toBe('problem');
   });
@@ -362,7 +367,7 @@ describe('connecting at character select', () => {
 });
 
 describe('in the world', () => {
-  it('never tries again', async () => {
+  it('never retries there: one look, and no retry timer', async () => {
     const r = rig();
     r.list();
     await r.fail();
@@ -370,7 +375,7 @@ describe('in the world', () => {
     expect(r.clock.pending).toEqual([]);
     r.clock.fire();
     await flush();
-    expect(r.attempts.length).toBe(1);
+    expect(r.attempts.length).toBe(2);
   });
 
   it.each([
@@ -464,8 +469,10 @@ describe('in the world', () => {
     await r.link();
     r.enter();
     r.last().host.close();
+    const look = r.last(); // a lost link in the world is looked for at once
     r.list(); // no disconnect: the same game connection
-    expect(r.attempts.length).toBe(2);
+    expect(look.signal.aborted).toBe(true);
+    expect(r.attempts.length).toBe(3);
     expect(r.connector.status()).toEqual({ kind: 'connecting', text: RYNTH_COPY.statusConnecting });
     await r.fail();
     expect(r.connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.notFound });
@@ -526,16 +533,19 @@ describe('in the world', () => {
     expect(r.clock.pending).toEqual([]);
     r.logout();
     r.list();
-    expect(r.attempts.length).toBe(2);
+    expect(r.attempts.length).toBe(3); // the lost link's look, then the next character select's attempt
     expect(r.connector.status().kind).toBe('connecting');
   });
 
-  it('turned on there, with the login no longer held, only waits', () => {
+  it('turned on there, with the login no longer held, only looks and waits', async () => {
     const r = rig({ on: false });
     r.list();
     r.enter();
     r.connector.setEnabled(true);
-    expect(r.attempts.length).toBe(0);
+    expect(r.attempts.length).toBe(1);
+    await r.open();
+    expect(r.last().host.closed).toBe(true);
+    expect(r.last().host.received).toEqual([]);
     expect(r.connector.status()).toEqual({ kind: 'waiting', text: RYNTH_COPY.statusWaiting });
   });
 
@@ -627,12 +637,16 @@ describe('end to end over the WebSocket transport', () => {
     g.enter();
     sockets[0].drop();
     expect(connector.status()).toEqual({ kind: 'problem', text: RYNTH_COPY.lost });
-    g.logout();
-    g.list();
+    // The lost link is looked for at once: a socket that says nothing and is closed.
     sockets[1].open();
     await flush();
-    sockets[1].ack();
+    expect([sockets[1].frames, sockets[1].readyState]).toEqual([[], 3]);
+    g.logout();
+    g.list();
+    sockets[2].open();
+    await flush();
+    sockets[2].ack();
     expect(connector.status().kind).toBe('connected');
-    expect(sockets.length).toBe(2);
+    expect(sockets.length).toBe(3);
   });
 });

@@ -7,15 +7,20 @@ import { addRynthLinkRow } from '../packages/renderer/src/dreamweave/rynthlink/s
 
 function fake(enabled = false) {
   let on = enabled;
-  let status: RynthStatus = { kind: 'off', text: 'Off.' };
+  let status: RynthStatus = { kind: 'off', text: 'Not connected.' };
   const listeners = new Set<() => void>();
   const sets: boolean[] = [];
   const connector: RynthConnector = {
     get enabled() { return on; },
-    setEnabled(next) { on = next; sets.push(next); this.change({ kind: next ? 'waiting' : 'off', text: next ? 'w' : 'Off.' }); },
+    setEnabled(next) { on = next; sets.push(next); this.change({ kind: next ? 'waiting' : 'off', text: next ? 'w' : 'Not connected.' }); },
     status: () => status,
     onChange(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     serverAllows: true,
+    light: () => 'dull',
+    shortStatus: () => null,
+    refusal: () => null,
+    canLook: false,
+    lookAgain: () => {},
     serverPolicy: () => {},
     bindPolicy: () => {},
     bindChat: () => {},
@@ -43,7 +48,7 @@ describe('the Connect Rynth row', () => {
     expect(row.host.querySelector('label')?.textContent).toBe('Connect Rynth');
     expect(row.host.textContent).toContain(RYNTH_COPY.rowHint);
     expect(row.box.checked).toBe(true);
-    expect(row.status.textContent).toBe('Off.');
+    expect(row.status.textContent).toBe('Not connected.');
     expect(row.status.getAttribute('aria-live')).toBe('polite');
   });
 

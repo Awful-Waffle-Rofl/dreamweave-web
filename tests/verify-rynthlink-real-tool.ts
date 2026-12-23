@@ -25,7 +25,7 @@ function eachBreaks<T>(rule: (v: T) => string, good: T, breaks: Array<Partial<T>
 describe('real Rynth verdicts', () => {
   it('wants no link before Rynth runs, then a link at character select', () => {
     eachBreaks(linkVerdict, { before: { openSockets: 0, row: 'Rynth was not found.' }, openAtSelect: 1, row: 'Connected.', connectedLines: 1 }, [
-      { before: { openSockets: 1, row: 'Off.' } }, { before: { openSockets: 0, row: 'Connected.' } }, { openAtSelect: 0 }, { row: 'Off.' }, { connectedLines: 0 }, { connectedLines: 2 },
+      { before: { openSockets: 1, row: 'Not connected.' } }, { before: { openSockets: 0, row: 'Connected.' } }, { openAtSelect: 0 }, { row: 'Not connected.' }, { connectedLines: 0 }, { connectedLines: 2 },
     ]);
   });
 
@@ -65,7 +65,7 @@ describe('real Rynth verdicts', () => {
       { before: still }, { before: refused }, { portFreed: false }, { lostLines: 0 }, { lostLines: 2 }, { after: busy }, { aliveAfter: 0 }, { autoFightStarted: false }, { linkedAgain: false },
       { lockdown: { asked: 20, confirmed: 19 } }, { lockdown: { asked: 0, confirmed: 0 } },
     ]);
-    eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null }, [{ row: 'Off.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }]);
+    eachBreaks(refusesVerdict, { row: 'Connected.', blockedLines: 1, pressed: 'false' as string | null }, [{ row: 'Not connected.' }, { blockedLines: 0 }, { pressed: 'true' }, { pressed: null }]);
   });
 
   it('judges five minutes of fighting', () => {

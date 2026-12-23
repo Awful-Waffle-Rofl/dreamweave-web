@@ -299,6 +299,15 @@ code switch for whether the client has the feature, and this is the server's say
 - **Limits:** the server cannot tell Rynth's actions from the player's, so this switches off this client's own link and
   nothing else. It does not touch Rynth in the retail client, nor Auto Fight or Patrol.
 
+## The status strip icon
+
+The setting is also an icon in the status strip (`DW/rynthlink/stripIcon.ts`), in the slot retail's mini-game icon
+has: dull, yellow (Rynth answered on its port, no link) or green (linked). In the world, where a link is never made,
+the connector LOOKS for Rynth with the setting on: it opens the socket and closes it without HELLO, at world entry,
+on a click, after a lost link and every 30 s while the page is visible, one at a time. With the permission
+unanswered it looks from a click only. A look is cancelled at logout, on the server's "off" and when the setting
+goes off.
+
 ## Testing
 
 - `tests/_harness/fakeRynth.ts`: an in-memory `rynth-host` stand-in. No sockets.

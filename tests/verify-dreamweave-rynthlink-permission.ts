@@ -3,7 +3,7 @@
  * state. The runtime, session and transport are the real ones; the permission, clock and sockets are stand-ins.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createRynthConnector, createRynthSetting, RETRY_MS, RYNTH_LINK_KEY } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
+import { createRynthConnector, createRynthSetting, RETRY_MS, RYNTH_LINK_KEY, LOOK_MS } from '../packages/renderer/src/dreamweave/rynthlink/connector.js';
 import type { TapSink } from '../packages/renderer/src/dreamweave/rynthlink/contracts.js';
 import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.js';
 import { createRynthPermission, type RynthPermissionState } from '../packages/renderer/src/dreamweave/rynthlink/permission.js';
@@ -55,6 +55,8 @@ function rig(initial: RynthPermissionState, o: { on?: boolean } = {}) {
       attempts.push({ host, signal, open: () => resolve(host.transport), fail: () => reject(new Error('refused')) });
     }),
     schedule: (fn, ms) => {
+      // The strip icon's look timer is kept apart: these tests are about the retries.
+      if (ms === LOOK_MS) return () => {};
       const t = { fn, ms };
       pending.push(t);
       return () => { const i = pending.indexOf(t); if (i >= 0) pending.splice(i, 1); };
@@ -317,10 +319,10 @@ describe('allowed or unknown', () => {
     const r = rig('unknown');
     r.select();
     await r.fail();
-    expect(r.row()).toContain('Could not reach Rynth.');
+    expect(r.row()).toContain('If your browser asks for access, choose Allow.');
     expect(r.pending.map((t) => t.ms)).toEqual([RETRY_MS]);
     r.enter();
-    expect(r.chat).toEqual(['Rynth is not connected. Start it and let your browser reach it, then log out to character select and back in.']);
+    expect(r.chat).toEqual(['Rynth is not connected. Start RynthHost, then log out to character select and back in. If your browser asks for access, choose Allow.']);
   });
 });
 
@@ -364,15 +366,15 @@ describe('another tab, and a grant after a failure', () => {
 
 describe('the lines', () => {
   it('the waiting line says what to do with no question showing; the unknown lines name no browser control', () => {
-    expect(RYNTH_COPY.asking).toContain('If no question is showing, untick and tick this box.');
-    expect(RYNTH_COPY.notFound).toBe('Could not reach Rynth. Start Rynth and its browser bridge, and allow this site to reach your device if your browser asks.');
-    expect(RYNTH_COPY.notFoundWorld).toBe(`${RYNTH_COPY.notFound} Then log out to character select.`);
+    expect(RYNTH_COPY.asking).toContain('If no question is showing, click the Rynth icon at the top left.');
+    expect(RYNTH_COPY.notFound).toBe('Rynth was not found on this PC. Start RynthHost. If your browser asks for access, choose Allow.');
+    expect(RYNTH_COPY.notFoundWorld).toBe('Rynth was not found on this PC. Start RynthHost, then click the Rynth icon at the top left to look again. If your browser asks for access, choose Allow.');
   });
 });
 
 describe('the hint', () => {
   it('covers every character of this browser and says to tick it only while Rynth runs', () => {
     expect(RYNTH_COPY.rowHint).toContain('the characters you play in this browser');
-    expect(RYNTH_COPY.rowHint).toContain('tick this only while you run Rynth');
+    expect(RYNTH_COPY.rowHint).toContain('connect only while you run Rynth');
   });
 });

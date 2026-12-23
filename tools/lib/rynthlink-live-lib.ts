@@ -150,6 +150,31 @@ export function rowTextVerdict(row: { status?: string; hint?: string; statusChar
   return verdictOf(row.status === ROW_TEXT && row.hint === ROW_TEXT && (row.statusChars ?? 0) > 0 && (row.hintChars ?? 0) > 0);
 }
 
+// -- step 12: the status strip icon ----------------------------------------------------------------------------------
+
+type Light = string | null;
+
+/** A look in the world: the page opened a connection and closed it again, and sent nothing on it. */
+export function lookOnlyVerdict(v: { connections: number; messages: number; open: number }): Verdict {
+  return verdictOf(v.connections >= 1 && v.messages === 0 && v.open === 0);
+}
+/** With the setting off the icon is dull and nothing reaches the bridge. */
+export function iconOffVerdict(v: { light: Light; connections: number }): Verdict {
+  return verdictOf(v.light === 'dull' && v.connections === 0);
+}
+/** Yellow asks first: No leaves the character in the world, Yes goes to character select, where the link is made. */
+export function iconLogOutVerdict(v: { asked: boolean; stayedOnNo: boolean; atSelectOnYes: boolean; hellos: number; light: Light }): Verdict {
+  return verdictOf(v.asked && v.stayedOnNo && v.atSelectOnYes && v.hellos >= 1 && v.light === 'connected');
+}
+/** Green asks first: Yes closes the link and leaves the setting off. */
+export function iconDisconnectVerdict(v: { asked: boolean; open: number; light: Light; setting: string | null }): Verdict {
+  return verdictOf(v.asked && v.open === 0 && v.light === 'dull' && v.setting !== '1');
+}
+/** With nothing on the port the icon stays dull and its hover text says Rynth was not found. */
+export function iconNotFoundVerdict(v: { light: Light; hover: string | null }): Verdict {
+  return verdictOf(v.light === 'dull' && /not found/.test(v.hover ?? ''));
+}
+
 /** Cleanup passes only when it ran to the end and left nothing. */
 export function cleanupVerdict(result: { left: readonly unknown[] } | null): Verdict {
   return verdictOf(result !== null && result.left.length === 0);

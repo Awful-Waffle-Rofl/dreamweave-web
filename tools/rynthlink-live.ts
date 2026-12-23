@@ -21,6 +21,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { FakeRynth, type Received } from '../tests/_harness/fakeRynth.ts';
+import { RYNTH_COPY } from '../packages/renderer/src/dreamweave/rynthlink/copy.ts';
 import { AT_CHAR_SELECT_JS, PRESS_CHARSEL_ENTER_JS, REPO, enterWorld, gameUrl, inWorld, isTrue, redactSecrets, sessionArgs, waitForCharSelect, waitForWorld } from './lib/game-session.ts';
 import { assertLocalTarget, sessionEventKind } from './lib/perf-measure-lib.ts';
 import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.ts';
@@ -38,6 +39,7 @@ import {
   payload, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, round, rowTextVerdict, stillAfterStop, streamFrame, takeSignals,
   verdictOf, withoutSecrets,
   type PoseSample, type ResultSeen, type ServerMessage, type StepResult,
+  iconDisconnectVerdict, iconLogOutVerdict, iconNotFoundVerdict, iconOffVerdict, lookOnlyVerdict,
 } from './lib/rynthlink-live-lib.ts';
 
 /** An open field, then a second spot for the teleport step. */
@@ -76,11 +78,12 @@ const OUT = resolve(REPO, 'verification/rynthlink');
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : 'all';
 const control = process.argv.includes('--control');
 const LINE = {
-  connected: 'Rynth is connected. Type /ra help for its commands.',
-  lost: 'Rynth disconnected.',
-  notConnected: 'Rynth is not connected. Start it, then log out to character select and back in.',
-  stopped: 'Auto Fight and Patrol stopped: Rynth is connected.',
-  blocked: 'Auto Fight and Patrol are off while Rynth is connected.',
+  connected: RYNTH_COPY.connected,
+  lost: RYNTH_COPY.closed,
+  // The tool grants the browser's permission, so this is the line said where it is allowed.
+  notConnected: RYNTH_COPY.notConnectedAllowed,
+  stopped: RYNTH_COPY.autoPlayStopped,
+  blocked: RYNTH_COPY.autoPlayBlocked,
 };
 
 const steps: StepResult[] = [];
@@ -350,6 +353,9 @@ class Bridge {
   private readonly sockets = new Set<WebSocket>();
   fake = new FakeRynth();
   connections = 0;
+  hellos = 0;
+  /** Everything a page has sent, whole frames or not: a look sends none. */
+  messages = 0;
   badMessages = 0;
   chunksSent = 0;
   origin = '';
@@ -368,10 +374,11 @@ class Bridge {
         for (const piece of oddChunks(streamFrame(type, body))) { socket.send(piece); this.chunksSent++; }
       };
       socket.on('message', (data, binary) => {
+        this.messages++;
         const frame = binary ? readWholeFrame(new Uint8Array(data as Buffer)) : null;
         if (!frame) { this.badMessages++; return; }
         fake.transport.send(frame.type, frame.body);
-        if (frame.type === 0x01) fake.ack();
+        if (frame.type === 0x01) { this.hellos++; fake.ack(); }
       });
     });
     this.server = server;
@@ -500,14 +507,18 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await settingsRow(page);
       const status = await rowStatus(page);
       const count = bridge.connections;
+      const messages = bridge.messages;
       await bridge.start();
+      // The page looks every 30 s in the world: one has to land here, and send nothing.
+      await until(page, () => bridge.connections > count, 40_000);
       await sleep(page, 8000);
-      const inWorldConnections = bridge.connections - count;
+      const looks = { connections: bridge.connections - count, messages: bridge.messages - messages, open: bridge.open };
+      const beforeLogOut = bridge.connections;
       await logOut(page);
-      const linkedAgain = await helloAfter(count, 12_000);
+      const linkedAgain = await helloAfter(beforeLogOut, 12_000);
       await enterAgain(page);
-      record('12c', 'the bridge dropped in the world', verdictOf(lostLines === 1 && /Log out to character select/.test(status) && inWorldConnections === 0 && linkedAgain), {
-        chatLines: lostLines, rowStatus: status, connectionsWhileInWorld: inWorldConnections, linkedAfterLogout: linkedAgain,
+      record('12c', 'the bridge dropped in the world', verdictOf(lostLines === 1 && /Log out to character select/.test(status) && lookOnlyVerdict(looks) === 'PASS' && linkedAgain), {
+        chatLines: lostLines, rowStatus: status, looksWhileInWorld: looks, linkedAfterLogout: linkedAgain,
       });
     });
 
@@ -556,7 +567,7 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await sleep(page, 1500);
       const onAgain = await rowStatus(page);
       record('12f', 'the row\'s status and hint are readable', rowTextVerdict(colours), { textColours: colours, wanted: ROW_TEXT });
-      record('12d', 'the Settings row, off and on again', verdictOf(closed && shots.off.status === 'Off.' && /next character select/.test(onAgain)), {
+      record('12d', 'the Settings row, off and on again', verdictOf(closed && shots.off.status === 'Not connected.' && /next character select/.test(onAgain)), {
         openSocketsBefore: openBefore, socketClosedByUnchecking: closed, statusOnAgain: onAgain, screenshots: shots, textColours: colours,
         context: panel ? 'verification/rynthlink/panel-context.png' : null,
       });
@@ -585,6 +596,75 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       await freshPage(true);
       const onFirstEntry = await enterWatching();
       record('12e', 'the not-connected chat line', verdictOf(onRelog.onScreen > 0 && onFirstEntry.onScreen > 0), { onRelog, onFirstEntry });
+    });
+    await step('12h', 'the status strip icon, by the mouse', async () => {
+      const icon = page.locator('#hud-indicator-rynth');
+      const light = (): Promise<string | null> => ev(page, "document.getElementById('hud-indicator-rynth')?.dataset.rynthLight ?? null");
+      const hover = (): Promise<string | null> => ev(page, `document.querySelector('[data-ac-tooltip-for="hud-indicator-rynth"]')?.dataset.acText ?? null`);
+      // The dialog draws its text line by line, each line's words on its run.
+      const asked = async (question: string): Promise<boolean> => (await ev<string>(page, `[...document.querySelectorAll('.ac-dialog-plate [data-ac-line]')]
+        .map((t) => t.dataset.acLine).join(' ')`)).replace(/\s/g, '').includes(question.replace(/\s/g, ''));
+      const answer = (yes: boolean): Promise<void> => page.locator('.ac-dialog-button').nth(yes ? 0 : 1).click();
+      /** The strip alone, the pointer away so that no hover text covers it. */
+      const shoot = async (look: string): Promise<void> => {
+        await page.mouse.move(400, 300);
+        await sleep(page, 500);
+        mkdirSync(OUT, { recursive: true });
+        await page.locator('#hud-indicators').screenshot({ path: resolve(OUT, `strip-${look}.png`) });
+      };
+
+      await freshPage(false);
+      await bridge.start();
+      let count = bridge.connections;
+      await enterAgain(page);
+      await sleep(page, 35_000); // longer than the look's 30 s
+      const off = { light: await light(), connections: bridge.connections - count };
+      await shoot('dull');
+      record('12h-a', 'setting off: a dull icon and no connection', iconOffVerdict(off), off);
+
+      count = bridge.connections;
+      let messages = bridge.messages;
+      await icon.click();
+      await until(page, () => bridge.connections > count, 10_000);
+      await until(page, async () => (await light()) === 'ready' && bridge.open === 0, 5000);
+      await sleep(page, 1000);
+      const look = { connections: bridge.connections - count, messages: bridge.messages - messages, open: bridge.open };
+      const found = await light();
+      await shoot('ready');
+      record('12h-b', 'a click in the world: a look that sends nothing, and yellow', verdictOf(lookOnlyVerdict(look) === 'PASS' && found === 'ready' && await inWorld(page)), {
+        ...look, light: found,
+      });
+
+      await icon.click();
+      const askedLogOut = await asked(RYNTH_COPY.askLogOut);
+      await answer(false);
+      await sleep(page, 3000);
+      const stayedOnNo = await inWorld(page) && !(await asked(RYNTH_COPY.askLogOut));
+      const hellos = bridge.hellos;
+      await icon.click();
+      await answer(true);
+      const atSelectOnYes = await waitForCharSelect(page, { timeoutMs: 60_000, reloadEveryMs: 0, pollMs: 500 });
+      await until(page, () => bridge.hellos > hellos && bridge.linked(), 20_000);
+      await sleep(page, 2000);
+      await enterAgain(page);
+      await sleep(page, 2000);
+      const out = { asked: askedLogOut, stayedOnNo, atSelectOnYes: !!atSelectOnYes, hellos: bridge.hellos - hellos, light: await light() };
+      await shoot('connected');
+      record('12h-c', 'yellow: No stays, Yes logs out, links and turns green', iconLogOutVerdict(out), out);
+
+      await icon.click();
+      const askedDisconnect = await asked(RYNTH_COPY.askDisconnect);
+      await answer(true);
+      await until(page, () => bridge.open === 0, 5000);
+      const gone = { asked: askedDisconnect, open: bridge.open, light: await light(), setting: await ev<string | null>(page, `localStorage.getItem('${SETTING}')`) };
+      record('12h-d', 'green: Yes closes the link and leaves the setting off', iconDisconnectVerdict(gone), gone);
+
+      await bridge.stop();
+      await icon.click();
+      await until(page, async () => /not found/.test((await hover()) ?? ''), 10_000);
+      const missing = { light: await light(), hover: await hover() };
+      await page.screenshot({ path: resolve(OUT, 'strip-hover-not-found.png'), clip: { x: 0, y: 0, width: 520, height: 220 } });
+      record('12h-e', 'nothing on the port: dull, and the hover text says not found', iconNotFoundVerdict(missing), missing);
     });
     await step('12g', 'permission not answered: one attempt, then the next tick of the box', async () => {
       await bridge.stop();

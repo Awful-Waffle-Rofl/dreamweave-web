@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   angleDiff, armedKeptVerdict, castVerdict, cleanupVerdict, compassOfPose, containsAscii, exitCode, groundDistance, loginOrder, oddChunks, oneResult, payload,
-  pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, rowTextVerdict, stillAfterStop, streamFrame, takeSignals, withoutSecrets,
+  iconDisconnectVerdict, iconLogOutVerdict, iconNotFoundVerdict, iconOffVerdict, lookOnlyVerdict, pickCreated, queryHealthVerdict, readServerMessage, readWholeFrame, ROW_TEXT, rowTextVerdict, stillAfterStop, streamFrame, takeSignals, withoutSecrets,
 } from '../tools/lib/rynthlink-live-lib.js';
 
 /** A message of u32 words, as the server frames them. */
@@ -133,6 +133,21 @@ describe('step verdicts', () => {
     expect(rowTextVerdict({ ...row, status: 'rgb(0, 0, 0) opacity 1' })).toBe('FAIL');
     expect(rowTextVerdict({ ...row, hint: 'rgb(229, 229, 229) opacity 0.75' })).toBe('FAIL');
     expect(rowTextVerdict({})).toBe('FAIL');
+  });
+
+  it('passes each step of the strip icon only with every part of it', () => {
+    const each = <T,>(verdict: (v: T) => string, good: T, breaks: ReadonlyArray<Partial<T>>): void => {
+      expect(verdict(good)).toBe('PASS');
+      for (const b of breaks) expect(verdict({ ...good, ...b }), JSON.stringify(b)).toBe('FAIL');
+    };
+    each(lookOnlyVerdict, { connections: 1, messages: 0, open: 0 }, [{ connections: 0 }, { messages: 1 }, { open: 1 }]);
+    each(iconOffVerdict, { light: 'dull' as string | null, connections: 0 }, [{ light: 'ready' }, { light: null }, { connections: 1 }]);
+    each(iconLogOutVerdict, { asked: true, stayedOnNo: true, atSelectOnYes: true, hellos: 1, light: 'connected' as string | null },
+      [{ asked: false }, { stayedOnNo: false }, { atSelectOnYes: false }, { hellos: 0 }, { light: 'ready' }]);
+    each(iconDisconnectVerdict, { asked: true, open: 0, light: 'dull' as string | null, setting: null as string | null },
+      [{ asked: false }, { open: 1 }, { light: 'connected' }, { setting: '1' }]);
+    each(iconNotFoundVerdict, { light: 'dull' as string | null, hover: 'Rynth was not found on this PC.' as string | null },
+      [{ light: 'ready' }, { hover: 'Not connected.' }, { hover: null }]);
   });
 
   it('compares only samples that all held still', () => {

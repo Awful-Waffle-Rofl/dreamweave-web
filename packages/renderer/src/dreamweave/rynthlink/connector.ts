@@ -11,6 +11,10 @@
  * Ticking the box then asks at once, in the world too, on a socket that is closed as soon as it opens. While it is
  * blocked (`denied`) nothing is tried.
  *
+ * In the world a LOOK says whether Rynth is there, for the status strip icon (stripIcon.ts): the socket is opened and
+ * closed again, and no HELLO goes out. One runs at world entry, on a click, after a lost link and every LOOK_MS while
+ * the page is on screen; never without the setting, and with the permission unanswered never but from a click.
+ *
  * The server can turn Rynth off for everybody (policy.ts). While it is off there is no link, no attempt, no retry and no
  * permission question; the box stays ticked. Allowed again, a link is made at character select only.
  */
@@ -25,6 +29,7 @@ import type { LinkTransport } from './transport.js';
 
 export const RYNTH_LINK_KEY = 'dw.rynthLink';
 export const RETRY_MS = 5000;
+export const LOOK_MS = 30_000;
 
 export interface RynthLinkSetting {
   get(): boolean;
@@ -71,6 +76,9 @@ export function createRynthSetting(
   };
 }
 
+/** The strip icon's look: linked, Rynth is there but not linked, or neither is known. */
+export type RynthLight = 'dull' | 'ready' | 'connected';
+
 export type RynthStatusKind = 'off' | 'waiting' | 'connecting' | 'connected' | 'problem';
 export interface RynthStatus { kind: RynthStatusKind; text: string }
 
@@ -90,6 +98,16 @@ export interface RynthConnector {
   /** How to ask the server, for a box ticked in the world; true when a subscribe went out. */
   bindPolicy(ask: () => boolean): void;
   status(): RynthStatus;
+  /** The strip icon's line where the status text also says what to do (not found, not answered); else null. */
+  shortStatus(): string | null;
+  /** Why setting it now would not connect (the server has it off, or the browser blocks it), else null. */
+  refusal(): string | null;
+  /** 'ready' says a program answered on the port. Today's separate bridge opens RynthHost only after HELLO, so there: the bridge. */
+  light(): RynthLight;
+  /** Whether `lookAgain` would do anything. */
+  readonly canLook: boolean;
+  /** A click on the icon while it is on and dull: looks again, asking the browser where that is still to be done. */
+  lookAgain(): void;
   /** Returns the unsubscribe. */
   onChange(fn: () => void): () => void;
   /** Where the chat line goes. */
@@ -114,10 +132,18 @@ export interface RynthConnectorDeps {
   /** Runs `fn` after `ms` unless the returned function is called first. */
   schedule(fn: () => void, ms: number): () => void;
   log(line: string): void;
+  /** Whether the page is on screen: a hidden one is not looked for. The document's own when not given. */
+  visible?(): boolean;
 }
 
 export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   const permission = d.permission ?? pagePermission();
+  const visible = d.visible ?? ((): boolean => typeof document === 'undefined' || document.visibilityState !== 'hidden');
+  /** A program answered on Rynth's port at the last try. */
+  let answered = false;
+  /** The look in flight, and the next timed one. */
+  let looking: AbortController | null = null;
+  let cancelLook: (() => void) | null = null;
   let inWorld = false;
   /** The attempt in flight; its result counts only while it is this one. */
   let attempting: AbortController | null = null;
@@ -174,9 +200,72 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     return { kind: 'waiting', text: RYNTH_COPY.statusWaiting };
   };
 
-  let shown = status().text;
+  /** `answered` is dropped wherever it stops counting: blocked, the server's "off", the setting off, a disconnect. */
+  const light = (): RynthLight => {
+    if (!d.setting.get()) return 'dull';
+    if (d.runtime.state === 'linked') return 'connected';
+    return answered && problem !== 'unexpected' ? 'ready' : 'dull';
+  };
+
+  const mayLook = (): boolean => inWorld && allowed && d.setting.get();
+
+  const stopLook = (): void => {
+    const mine = looking;
+    looking = null;
+    mine?.abort();
+  };
+
+  /** A try reached a program on the port, or did not. What it answered wrongly before stays said. */
+  const heard = (there: boolean): void => {
+    answered = there;
+    // Finding nothing does not replace why the last link ended: that line also says to log out.
+    if (problem === 'unexpected' || (!there && (problem === 'lost' || problem === 'late'))) return;
+    problem = there ? null : 'notFound';
+  };
+
+  const look = (): void => {
+    if (looking || attempting || !mayLook() || d.runtime.state !== 'idle') return;
+    if (permission.state !== 'granted' && permission.state !== 'unknown') return;
+    const mine = new AbortController();
+    looking = mine;
+    d.openTransport(mine.signal).then(
+      (transport) => {
+        transport.close();
+        if (looking !== mine) return;
+        looking = null;
+        heard(true);
+        publish();
+      },
+      () => {
+        if (looking !== mine) return;
+        looking = null;
+        heard(false);
+        publish();
+      },
+    );
+  };
+
+  const keepLooking = (): void => {
+    if (!mayLook()) {
+      cancelLook?.();
+      cancelLook = null;
+      stopLook();
+      return;
+    }
+    cancelLook ??= d.schedule(() => {
+      cancelLook = null;
+      if (visible()) look();
+      keepLooking();
+    }, LOOK_MS);
+  };
+
+  const refusal = (): string | null => (!allowed ? RYNTH_COPY.serverOff : permission.state === 'denied' ? RYNTH_COPY.blocked : null);
+  /** What a listener can see; `refusal` too, which shows while the setting is off and the status does not change. */
+  const seen = (): string => status().text + light() + (refusal() ?? '');
+  let shown = seen();
   const publish = (): void => {
-    const next = status().text;
+    keepLooking();
+    const next = seen();
     if (next === shown) return;
     shown = next;
     for (const fn of [...listeners]) {
@@ -214,6 +303,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     if (!allowed || attempting || cancelRetry || permission.state === 'denied') return;
     const asking = ask && permission.state === 'prompt' && d.setting.get() && d.runtime.state === 'idle';
     if (!wanted() && !asking) return;
+    stopLook();
     const mine = new AbortController();
     attempting = mine;
     publish();
@@ -221,13 +311,16 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       (transport) => {
         if (attempting !== mine) { transport.close(); return; }
         attempting = null;
-        if (!wanted()) transport.close();
-        else d.runtime.open(transport, ''); // the bridge adds the token
+        if (!wanted()) {
+          transport.close();
+          heard(true);
+        } else d.runtime.open(transport, ''); // the bridge adds the token; the link or its end is the result
         publish();
       },
       () => {
         if (attempting !== mine) return;
         attempting = null;
+        answered = false;
         problem = 'notFound';
         // Never by a timer while the question is unanswered: each new one the player closes counts towards a block.
         if (!inWorld && (permission.state === 'granted' || permission.state === 'unknown')) retryLater();
@@ -263,6 +356,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
   const closed = (why: CloseReason): void => {
     const lost = wasLinked;
     wasLinked = false;
+    // A link that came too late to be made was answered all the same.
+    if (why !== 'local') answered = why === 'late' || why === 'overflow';
     // Our own close, or one after the game connection ended: nothing to report or to try at the login screen.
     if (!d.setting.get() || !allowed || why === 'local' || !d.runtime.accountKnown) return;
     const unexpected = why === 'bad-ack' || why === 'protocol' || why === 'timeout';
@@ -270,6 +365,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       const late = why === 'late' || why === 'overflow';
       problem = lost ? 'lost' : unexpected ? 'unexpected' : late ? 'late' : 'notFound';
       if (lineAfterHandshake) notConnected();
+      if (lost) look();
       return;
     }
     if (why === 'account-changed' || why === 'late' || why === 'overflow') return;
@@ -282,6 +378,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     linkState(state: LinkState, why: CloseReason | null) {
       if (state === 'linked') {
         wasLinked = true;
+        answered = true;
         problem = null;
         lineAfterHandshake = false;
       } else if (state === 'idle' && why) {
@@ -291,6 +388,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     },
     characterList() {
       inWorld = false;
+      stopLook();
       told = false;
       logBuilt = false;
       entry++;
@@ -314,6 +412,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
         if (d.runtime.state === 'handshake') lineAfterHandshake = true;
         else notConnected();
       }
+      look();
       publish();
     },
     sessionEnded() {
@@ -322,6 +421,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       entry++;
       session++;
       ended = true;
+      answered = false;
       stopRetry();
       giveUp();
       problem = null;
@@ -334,6 +434,8 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     if (permission.state === 'denied') {
       stopRetry();
       giveUp();
+      stopLook();
+      answered = false;
       problem = null;
     } else if (permission.state === 'granted') {
       if (problem === 'notFound') problem = null;
@@ -354,7 +456,9 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       offSeen = inWorld && !allowed && !sent;
       owesQuestion = ask && !allowed;
       attempt(ask);
+      if (ask) look(); // the player's own tick or click
     } else {
+      answered = false;
       giveUp();
       d.runtime.close();
     }
@@ -371,6 +475,7 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
       problem = null;
       lineAfterHandshake = false;
       d.runtime.close();
+      answered = false;
       if (d.setting.get()) offSeen = true;
       if (d.setting.get() && inWorld && !offSaid) {
         offSaid = true;
@@ -402,6 +507,28 @@ export function createRynthConnector(d: RynthConnectorDeps): RynthConnector {
     serverPolicy,
     bindPolicy(ask) { askPolicy = ask; },
     status,
+    shortStatus() {
+      const s = status();
+      if (s.kind !== 'problem' || problem !== 'notFound' || s.text !== notFoundText()) return null;
+      return permission.state === 'prompt' ? RYNTH_COPY.iconNoAnswer : RYNTH_COPY.iconNotFound;
+    },
+    refusal,
+    light,
+    get canLook() {
+      return d.setting.get() && allowed && permission.state !== 'denied' && d.runtime.state === 'idle';
+    },
+    lookAgain() {
+      if (!this.canLook) return;
+      // The player asks: what Rynth got wrong before may be put right by now.
+      if (problem === 'unexpected') problem = null;
+      stopRetry();
+      if (permission.state === 'prompt') {
+        giveUp(); // a question closed, or never shown: Chrome keeps the one it has up across attempts
+        attempt(true);
+      } else if (inWorld) look();
+      else attempt();
+      publish();
+    },
     onChange(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
