@@ -1313,6 +1313,34 @@ function killTarget(pb: Playbook, kill: WcidOrList): number {
   return list.find((w) => (pb.spawns?.[String(w)]?.length ?? 0) > 0) ?? list[0];
 }
 
+/** True when a later step of the plan needs `wcid` (as it is, or as a part of an item it needs): a hand-in that accepts other items should not spend it. */
+function neededLater(ctx: Ctx, wcid: number): boolean {
+  const after = (g: Guide, s: GuideStep): GuideStep[] => g.steps.slice(g.steps.indexOf(s) + 1);
+  let later = after(ctx.guide, ctx.wrapper ?? ctx.step);
+  if (ctx.wrapper !== undefined) {
+    // Inside a wrapped step: also the wrapped guide's steps up to `through`, and what the wrapper itself must hold.
+    if (requiresItem(ctx.wrapper.done, wcid)) return true;
+    const through = ctx.setsGuide.steps.findIndex((s) => s.id === ctx.wrapper!.guide!.through);
+    later = [...ctx.setsGuide.steps.slice(ctx.setsGuide.steps.indexOf(ctx.step) + 1, through + 1), ...later];
+  }
+  const pb = partsView(ctx.pb);
+  const isOrMakes = (item: number, depth = 0): boolean => item === wcid || (depth < MAX_RECIPE_DEPTH && (pb.items?.[String(item)] ?? []).some((src) =>
+    src.kind === 'recipe' && (pb.recipes?.[String(src.recipe)]?.pairs ?? []).some((pair) => pair.some((part) => isOrMakes(part, depth + 1)))));
+  const claims = (c: Condition): boolean => {
+    if ('hasItem' in c) return isOrMakes(c.hasItem);
+    if ('handIn' in c) return (Array.isArray(c.handIn) ? c.handIn : [c.handIn]).every((w) => isOrMakes(w));
+    if ('stamp' in c) { const w = pb.writers[c.stamp.toLowerCase()] ?? []; return w.length > 0 && w.every((x) => x.itemWcid === wcid); }
+    return 'allOf' in c && c.allOf.some(claims);
+  };
+  return later.some((s) => claims(s.done));
+}
+
+/** The item a strict hand-in gives: of those it accepts, the first the plan has seen arrive and no later step needs; with none, the first listed. */
+function handInItem(ctx: Ctx, items: WcidOrList): number {
+  const list = Array.isArray(items) ? items : [items];
+  return list.find((w) => (ctx.heldCertain?.(w) ?? 0) >= 1 && !neededLater(ctx, w)) ?? list[0];
+}
+
 function planLeaf(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
@@ -1341,7 +1369,7 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
     return leaf('real', [shard(`goto npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc) }]);
   }
   if ('handIn' in c) {
-    const item = first(c.handIn);
+    const item = ctx.opts.strict ? handInItem(ctx, c.handIn) : first(c.handIn);
     const npc = first(c.npc);
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);
