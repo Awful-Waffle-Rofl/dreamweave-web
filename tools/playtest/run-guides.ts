@@ -480,8 +480,8 @@ async function main(): Promise<number> {
       // Only a run that asks for it (--dialog-rules, or --strict, which a failed policy turns into a setup failure): every other run is exactly as before. A page without the policy
       // (a bundle that predates it, or a non-test build) is a warning for that session, not a setup failure.
       const policySessions = new Set<number>();
+      let dialogRules: ReturnType<typeof loadDialogRules> = [];
       if (wantsDialogPolicy(args)) {
-        let dialogRules: ReturnType<typeof loadDialogRules>;
         try { dialogRules = args.dialogRules === null ? [] : loadDialogRules(args.dialogRules); } catch (e) { console.error((e as Error).message); return EXIT.SETUP; }
         for (let i = 0; i < opened.length; i++) {
           try { await makePopupPort(opened[i].session.page).setPolicy(dialogRules); policySessions.add(i); } catch (e) {
@@ -543,7 +543,7 @@ async function main(): Promise<number> {
           : (guides, pending, aborted) => merged.update(sp.k, guides, pending, aborted);
         const opts: BatchOptions = {
           playbookSha: pb.guidesSha, weenieName: (wcid) => pb.weenies[String(wcid)]?.name ?? null, ...(kits[i] ?? {}), allowUnknownSha: args.allowUnknownSha, stopOnFail: args.stopOnFail, repeat: sp.rounds,
-          resume: resume === null ? null : n > 1 ? resumeSlice(resume, shares[sp.k - 1], 1, 1) : resume, retries: args.retries,
+          resume: resume === null ? null : n > 1 ? resumeSlice(resume, shares[sp.k - 1], 1, 1) : resume, retries: args.retries, dialogRules,
           ...(args.strict ? { strict: true } : {}), ...(args.strict && pb.leverDoors !== undefined ? { leverDoors: pb.leverDoors } : {}), ...(args.strict && pb.spawns !== undefined ? { spawns: pb.spawns } : {}), guideRealm: (id: string) => pb.guides[id]?.realm, respawnReload: args.reloadLb, stepMs: args.stepTimeoutS * 1000, guideTimeoutMs: args.guideTimeoutS === null ? undefined : args.guideTimeoutS * 1000, ...stamp,
           shouldStop: () => signal.expired, onProgress, onServerChecked: (sha) => { header.guidesSha = header.guidesSha ?? sha; },
         };

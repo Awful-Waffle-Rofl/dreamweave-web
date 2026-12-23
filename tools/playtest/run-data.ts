@@ -196,9 +196,16 @@ export function gateStampReader(pb: Playbook, plans: ReadonlyMap<string, Plan>):
     const npcs = new Set<number>();
     const g = pb.guides[guideId];
     if (g?.giver) npcs.add(g.giver.wcid);
-    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) if (a.kind === 'agent' && a.op !== 'travel' && a.op !== 'pickUp') for (const c of a.candidates ?? [a.target]) npcs.add(c.wcid);
+    // A talk for an item erases exactly the stamps the export says that talk writes, not everything its NPC ever writes.
+    const talked: string[] = [];
+    for (const st of plans.get(guideId)?.steps ?? []) for (const a of st.actions) {
+      if (a.kind !== 'agent' || a.op === 'travel' || a.op === 'pickUp') continue;
+      if (a.talk !== undefined) { talked.push(...(a.talk.stamps ?? [])); continue; }
+      for (const c of a.candidates ?? [a.target]) npcs.add(c.wcid);
+    }
     const names = new Set(Object.entries(pb.writers).filter(([, list]) => list.some((w) => npcs.has(w.wcid))).map(([k]) => k));
     for (const n of pickupQuestNames(pb, planItemWcids(pb, guideId, plans.get(guideId)))) names.add(n);
+    for (const n of talked) if (n.trim() !== '') names.add(n.trim().toLowerCase());
     const out = [...names].sort();
     cache.set(guideId, out);
     return out;

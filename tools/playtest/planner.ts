@@ -65,6 +65,9 @@ import type { Condition, ContainerLock, Guide, ItemSource, GuideStep, GuideTier,
 
 export type StepMode = 'real' | 'kill' | 'shortcut' | 'skip' | 'gap';
 export type GuideMode = 'full' | 'wired' | 'partial-gap' | 'none';
+/** On a `walkUse`: the NPC hands over `item` for being used (the playbook's `talk` mark). `question`: the Yes/No window to answer Yes to; `stamps`: what the talk writes. */
+export interface Talk { item: number; question?: string; stamps?: string[] }
+
 export type AgentOp = 'walkUse' | 'give' | 'useItem' | 'useOn' | 'attack' | 'pickUp' | 'travel';
 // fight and fightLoot are Action kinds, not AgentOps: see Action.
 
@@ -90,7 +93,7 @@ export type Action =
    * (the same trigger, the same item), so the plan's `navto npc W1,W2,..` lets the SERVER walk to the copy closest by route and reply `wcid=<picked>`. `target` is
    * only the first candidate; the executor swaps it for the candidate the reply named, and fails the step when the reply names none or an unlisted one.
    */
-  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true; candidates?: Target[]; result?: Target; need?: number }
+  | { kind: 'agent'; op: Exclude<AgentOp, 'travel'>; target: Target; item?: Target; fallback?: Action; expectStamp?: string; ifMissing?: true; candidates?: Target[]; result?: Target; need?: number; talk?: Talk }
   /** Follow the route the preceding shard `navto` verb set up, for at most `timeoutMs`. `fallback` is the original shard `goto`, run when travel fails; ABSENT in a strict plan (a failed travel fails the run). `arriveIn` (strict `enter` leaves only): landblock ids of the guide's set the trip is FOR, so the trip is done the moment the body stands in one of them (the portal landing, or the walk entering), not at the server's one spot inside it. */
   | { kind: 'agent'; op: 'travel'; timeoutMs: number; fallback?: Action; arriveIn?: number[] }
   /**
@@ -203,6 +206,8 @@ export interface PlanOptions {
    * another (`combine`). The first pass runs without it, so a guide that plans today plans the same.
    */
   combine?: boolean;
+  /** Strict, second pass: an item with no other route may be had by using the NPC that hands it over (`talkRoute`). The first pass runs without it. */
+  talk?: boolean;
   /** Strict: the weapon the setup gives, chosen by the runner from the character's TRAINED skills. Absent: no kit give is planned (the executor splices the kit in once it has read the character's skills). */
   weaponWcid?: number;
   /**
@@ -747,8 +752,44 @@ export const MAX_RECIPE_DEPTH = 4;
 /** A pack item a recipe used up, remembered in the pack state under its negated wcid (no real item has one), so a later plan can tell "gone" from "never had". */
 const usedUp = (wcid: number): number => -wcid;
 
-/** `directRoute`, and when that is a gap for an item some recipe makes, the recipe (second strict pass only). Any other route that plans is kept. */
+/** `routeOrMake`, and when that is a gap for an item an NPC hands over for being used, the talk (second strict pass only). Talking is never preferred to a route that plans. */
 function acquire(ctx: Ctx, wcid: number, n = 1, scan = false): Acquired {
+  const got = routeOrMake(ctx, wcid, n, scan);
+  if (scan || ctx.opts.talk !== true || got.held || got.gap === null) return got;
+  return talkRoute(ctx, wcid, n, got) ?? got;
+}
+
+/**
+ * Use the NPC that hands `wcid` over (a `give` row marked `talk`) and, when the row is marked `confirm`, answer Yes. The NPC must stand in the world (a spawn row
+ * that is not event-only). null when the playbook marks no such NPC; `got` with the reason added when it marks one the plan cannot use.
+ */
+function talkRoute(ctx: Ctx, wcid: number, n: number, got: Acquired): Acquired | null {
+  const sources = (ctx.opts.combine === true ? partsView(ctx.pb) : ctx.pb).items?.[String(wcid)] ?? [];
+  const rows = sources.filter((s) => s.kind === 'give' && s.talk === true && typeof s.source === 'number' && (s.confirm !== true || typeof s.question === 'string'));
+  if (rows.length === 0 || n > 1) return null;
+  // The talk is certain for a character who has not had it: an item a recipe already used up is not talked for twice.
+  if (ctx.held(usedUp(wcid)) >= 1) return null;
+  const row = rows.find((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).some((r) => !isEventOnlySpawn(r)));
+  if (row === undefined) {
+    const eventOnly = rows.some((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).length > 0);
+    return { ...got, gap: `${got.gap}; npc ${String(rows[0]!.source)} hands it over for being used, but the data places that npc ${eventOnly ? 'only while an event runs' : 'nowhere'}` };
+  }
+  const npc = row.source as number;
+  const talk: Talk = { item: wcid, ...(row.confirm === true ? { question: row.question as string } : {}), ...(Array.isArray(row.stamps) && row.stamps.length > 0 ? { stamps: row.stamps as string[] } : {}) };
+  return { actions: [...navtoTravel(`npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc), talk }], held: false, gap: null };
+}
+
+/** What stands between a character and an NPC that hands an item over on use (the playbook's `needs` on a `give` row), in words. */
+function needsText(pb: Playbook, needs: string): string {
+  const [kind, value] = needs.split('=', 2);
+  if (kind === 'stamp') return `wants the stamp ${value} first`;
+  if (kind === 'item') return `wants item ${value}${target(pb, Number(value)).name ? ` "${target(pb, Number(value)).name}"` : ''} handed over first`;
+  const words: Record<string, string> = { test: 'tests the level, a skill or a stat first', random: 'gives it only on a random roll', event: 'gives it only during an event', fellowship: 'wants a fellowship first', claim: 'gives it only once per claim', memory: 'gives it depending on what it remembers' };
+  return words[kind!] ?? `wants something first (${needs})`;
+}
+
+/** `directRoute`, and when that is a gap for an item some recipe makes, the recipe (second strict pass only). Any other route that plans is kept. */
+function routeOrMake(ctx: Ctx, wcid: number, n: number, scan: boolean): Acquired {
   const got = directRoute(ctx, wcid, n, scan);
   if (scan || ctx.opts.combine !== true || got.held) return got;
   if (got.gap === null && ctx.held(usedUp(wcid)) >= 1 && ctx.pb.pickupQuests?.[String(wcid)] !== undefined) {
@@ -1079,7 +1120,8 @@ function directRoute(ctx: Ctx, wcid: number, n: number, scan: boolean): Acquired
     const forWhat = mapped.length > 0 && !plain ? ` for a hand-in of ${mapped.map((m) => `item ${m}`).join(' or ')}` : '';
     // An NPC that gives several items, this one with no hand-in mapping: no plain give is assumed (see `giveRewards`), whether the others are mapped or not.
     const several = !scan && npc !== null && (mapped.length === 0 || plain) && giveOnlyItems(ctx, npc).length > 1;
-    const why = several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, npc!).length} such items and the playbook has no hand-in-to-reward mapping for this one, so no hand-in is assumed to earn it` : '';
+    const why = (several ? `; npc ${String(giver.source)} gives ${giveOnlyItems(ctx, npc!).length} such items and the playbook has no hand-in-to-reward mapping for this one, so no hand-in is assumed to earn it` : '')
+      + [...new Set(sources.filter((s) => s.kind === 'give' && typeof s.needs === 'string').map((s) => `; used, npc ${String(s.source)} ${needsText(ctx.pb, s.needs as string)}`))].join('');
     return { actions: [], held: false, giveOnly: true, gap: `${label}: only given by npc ${String(giver.source)}${forWhat}, and it is not in the pack from an earlier step${why}` };
   }
   // Setup gives an item ONLY when the playbook knows no source at all. Any other source the planner cannot walk (a create with another destination, a
@@ -1246,8 +1288,8 @@ function planStamp(ctx: Ctx, name: string, min: number | undefined): Leaf {
   // Within the first class that has a route, a route that spends an item already held, then one with no kill to loot, beats the first of equals (`tieBetter`).
   const pick = (ok: (l: Leaf) => boolean): Leaf | undefined => {
     const all = leaves.filter(ok);
-    const plain = all.filter((l) => !combines(l));
-    const cands = plain.length > 0 ? plain : all;
+    const least = Math.min(...all.map(newness));
+    const cands = all.filter((l) => newness(l) === least);
     let best = cands[0];
     for (const l of cands.slice(1)) if (l.mode === best.mode && tieBetter(ctx.pb, l, best)) best = l;
     return best;
@@ -1386,8 +1428,8 @@ function planLeaf(ctx: Ctx, c: Condition): Leaf {
 /** True when leaf `l` is strictly better than `best` for an anyOf: of two that can run and are alike in needing setup items, the one with no hunt (`Leaf.hunts`); else higher rank; else organic over enter; else fewer setup gives; else it spends an item already held; else it has no `fightLoot`. */
 function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
   const runs = (x: Leaf): boolean => x.mode !== 'gap' && x.mode !== 'skip';
-  // A route that needs no combining is kept over one that does.
-  if (runs(l) && runs(best) && combines(l) !== combines(best)) return !combines(l);
+  // A route that needs neither combining nor talking is kept over one that does, and combining over talking.
+  if (runs(l) && runs(best) && newness(l) !== newness(best)) return newness(l) < newness(best);
   // Only between options alike in needing setup items: a hunting option must not lose to one a strict run passes on a given item.
   const given = (x: Leaf): boolean => x.setupItems.length > 0;
   if (runs(l) && runs(best) && given(l) === given(best) && (l.hunts === undefined) !== (best.hunts === undefined)) return l.hunts === undefined;
@@ -1418,8 +1460,10 @@ function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
 }
 
 /** True when the leaf makes an item by using one on another. */
-function combines(l: Leaf): boolean {
-  return l.actions.some((a) => a.kind === 'agent' && a.op === 'useOn');
+/** How far a leaf goes beyond the routes a first pass has: 2 when it talks an item out of an NPC, 1 when it combines, else 0. */
+function newness(l: Leaf): number {
+  if (l.actions.some((a) => a.kind === 'agent' && a.talk !== undefined)) return 2;
+  return l.actions.some((a) => a.kind === 'agent' && a.op === 'useOn') ? 1 : 0;
 }
 
 function isManualOnly(c: Condition): boolean {
@@ -1632,13 +1676,24 @@ function gapShutParts(pb: Playbook, steps: PlannedStep[]): void {
   }
 }
 
+/** True when the playbook marks any item as had by talking; cached per playbook (an older export marks none). */
+const talkCache = new WeakMap<Playbook, boolean>();
+function marksTalk(pb: Playbook): boolean {
+  let marked = talkCache.get(pb);
+  if (marked === undefined) {
+    marked = [pb.items, pb.partSources].some((m) => Object.values(m ?? {}).some((list) => list.some((s) => s.talk === true)));
+    talkCache.set(pb, marked);
+  }
+  return marked;
+}
+
 export function planGuide(pb: Playbook, guideId: string, options: PlanOptions = {}): Plan {
   // Two passes, so combining can only ever fill a gap: a guide that plans with no gap today is returned as planned without it. The second pass replaces a plan
   // with gaps when it leaves no more of them (its gap notes also say why an item could not be made).
   const plain = planOnce(pb, guideId, { ...options, combine: false });
   const gaps = (p: Plan): number => p.steps.filter((s) => s.mode === 'gap').length;
-  if (options.strict !== true || pb.recipes === undefined || gaps(plain) === 0) return plain;
-  const combined = planOnce(pb, guideId, { ...options, combine: true });
+  if (options.strict !== true || (pb.recipes === undefined && !marksTalk(pb)) || gaps(plain) === 0) return plain;
+  const combined = planOnce(pb, guideId, { ...options, combine: true, talk: true });
   return gaps(combined) <= gaps(plain) ? combined : plain;
 }
 
@@ -1891,6 +1946,7 @@ export function describeAction(a: Action): string {
       const t = a.candidates !== undefined
         ? `one of ${a.candidates.map((c) => c.wcid).join(', ')}${a.target.name ? ` "${a.target.name}"` : ''}`
         : `${a.target.wcid}${a.target.name ? ` "${a.target.name}"` : ''}`;
+      if (a.talk !== undefined) return `agent ${a.op} ${t} for item ${a.talk.item}${a.talk.question !== undefined ? ' (answer Yes)' : ''}`;
       if (a.op === 'useOn' && a.item && a.result) return `agent useOn ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} on ${t} makes ${a.result.wcid}${a.result.name ? ` "${a.result.name}"` : ''}${(a.need ?? 1) > 1 ? ` x${a.need}` : ''}`;
       if (a.item) return `agent ${a.op} ${a.item.wcid}${a.item.name ? ` "${a.item.name}"` : ''} -> ${t}${fb}`;
       return `agent ${a.op} ${t}${fb}`;
