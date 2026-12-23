@@ -22,9 +22,13 @@ export interface GodRaysRecord {
   r: number;
   g: number;
   b: number;
+  /** The live debug knobs (gain, sky share, reach: packages/acgl2/src/shaders/godRays.ts). -1 = none, the shipped value; the stage clamps. */
+  gain?: number;
+  skyShare?: number;
+  reach?: number;
 }
 
-export function createGodRaysRecord(): GodRaysRecord { return { strength: 0, x: 0.5, y: 0.5, aspect: 1, r: 1, g: 1, b: 1 }; }
+export function createGodRaysRecord(): GodRaysRecord { return { strength: 0, x: 0.5, y: 0.5, aspect: 1, r: 1, g: 1, b: 1, gain: -1, skyShare: -1, reach: -1 }; }
 
 /** The shared record the god rays hook writes and the acgl2 install reads. */
 export const godRaysRecord: GodRaysRecord = createGodRaysRecord();
