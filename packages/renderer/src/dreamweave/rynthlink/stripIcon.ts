@@ -36,7 +36,7 @@ const LOOKS: Readonly<Record<RynthLight, { ground: string; emblem: string }>> = 
 /** The status line, what a click does where it does anything, and what this is. */
 export function rynthIconText(connector: RynthConnector): string {
   const refusal = connector.refusal();
-  if (!connector.enabled && refusal !== null) return `${refusal}\n${RYNTH_COPY.iconAbout}`;
+  if (!connector.enabled && refusal !== null) return [refusal, RYNTH_COPY.iconOnRefused, RYNTH_COPY.iconAbout].join('\n');
   const light = connector.light();
   const short = connector.shortStatus();
   const click = !connector.enabled ? RYNTH_COPY.iconOn

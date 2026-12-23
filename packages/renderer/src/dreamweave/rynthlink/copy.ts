@@ -22,6 +22,8 @@ export const RYNTH_COPY = {
   statusConnected: 'Connected.',
   // The status strip icon (stripIcon.ts): what a click does, and what it asks first.
   iconOn: 'Start RynthHost on this PC, then click to connect. Your browser may ask for access: choose Allow.',
+  // The setting is off while the server or the browser refuses: the click still turns it on.
+  iconOnRefused: 'Click to turn on Connect Rynth. It connects once Rynth is allowed again.',
   iconLook: 'Click to look for Rynth.',
   iconLookAgain: 'Start RynthHost, then click to look again.',
   // The icon's hover where the Settings row's line says what to do, which the icon says for itself.
