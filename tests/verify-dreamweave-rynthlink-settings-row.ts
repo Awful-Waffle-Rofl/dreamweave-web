@@ -18,6 +18,7 @@ function fake(enabled = false) {
     serverAllows: true,
     light: () => 'dull',
     shortStatus: () => null,
+    refusal: () => null,
     canLook: false,
     lookAgain: () => {},
     serverPolicy: () => {},
