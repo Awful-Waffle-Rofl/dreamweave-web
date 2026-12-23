@@ -63,7 +63,10 @@ export const SH_SUN_KEY_HYSTERESIS_DEG = 0.4;
  * up to 65,000 at once.
  */
 export const SH_SUN_STEP_DEFAULT_DEG = 0;
-/** The texel grid's world anchor (a past camera position) is held until the camera is this far (m) from it: turning on the spot or orbiting the boom never moves it. */
+/**
+ * The texel grid's world anchor is held until the camera is this far (m) from it (walking, or a long boom swung round), then re-seated by a WHOLE number of texels along the map's two axes, so
+ * the grid lines, and every fixed point's place in its texel, are the same before and after.
+ */
 export const SH_GRID_ANCHOR_M = 32;
 /** The soft filter's penumbra widths (m, fully lit to fully shadowed) by strength: `shadowSoft` 0 (one hardware tap), 1 (4 taps), 2 (9 taps). */
 export const SH_SOFT_WIDTHS_M: readonly number[] = [0, 0.08, 0.14];
@@ -72,8 +75,11 @@ export const SH_SOFT_DEFAULT = 2;
 /** The filter's tent half width in texels is kept in this range (the lower: about one hardware tap; the upper: what 3 taps per axis cover). */
 export const SH_SOFT_MIN_TEXELS = 0.5;
 export const SH_SOFT_MAX_TEXELS = 2.5;
-/** The extra normal offset and depth bias per texel of half width above the single tap's, as a share of the single tap's own. */
-export const SH_SOFT_BIAS_PER_TEXEL = 0.25;
+/**
+ * The extra normal offset and depth bias per texel of half width above the single tap's, as a share of the single tap's own: 0, none. Each tap already compares against the receiver's own plane,
+ * and close frames of feet in the open, a torch post and a low-sun slope showed no acne at 0, 0.1 or 0.25; 0 keeps the single tap's contact distance (the `shadowSoftBias` debug value raises it).
+ */
+export const SH_SOFT_BIAS_PER_TEXEL = 0;
 /** The steepest receiver (depth per metre across the map) the soft filter's plane bias follows. */
 export const SH_SOFT_MAX_SLOPE = 6;
 
@@ -314,6 +320,8 @@ export class NearCascadeFit {
   /** `CascadeFitOptions.sunStepDeg` and `.softM`; both may change between frames (the host's debug values). */
   sunStepDeg: number;
   softM: number;
+  /** The soft filter's extra bias and normal offset per texel of half width (`SH_SOFT_BIAS_PER_TEXEL`; the host's `shadowSoftBias` debug value changes it). */
+  softBiasPerTexel = SH_SOFT_BIAS_PER_TEXEL;
   /** The texel grid's world anchor (smooth rule). */
   readonly anchor = new Float64Array([Number.NaN, 0, 0]);
   /** Whether the basis in force was built under the earlier stepped rule. */
@@ -416,7 +424,14 @@ export class NearCascadeFit {
     let gx = 0, gy = 0;
     if (!this.legacyBasis) {
       const a = this.anchor, ax = pos[0] - a[0], ay = pos[1] - a[1], az = pos[2] - a[2];
-      if (!(ax * ax + ay * ay + az * az <= SH_GRID_ANCHOR_M * SH_GRID_ANCHOR_M)) { a[0] = pos[0]; a[1] = pos[1]; a[2] = pos[2]; }
+      if (!(ax * ax + ay * ay + az * az <= SH_GRID_ANCHOR_M * SH_GRID_ANCHOR_M)) {
+        if (Number.isFinite(a[0] + a[1] + a[2])) {
+          // Re-seat by whole texels along r and u (z is free): the grid stays where it was.
+          const dr = Math.round((ax * r[0] + ay * r[1] + az * r[2]) / texel) * texel, du = Math.round((ax * u[0] + ay * u[1] + az * u[2]) / texel) * texel;
+          const dz = ax * z[0] + ay * z[1] + az * z[2];
+          a[0] += r[0] * dr + u[0] * du + z[0] * dz; a[1] += r[1] * dr + u[1] * du + z[1] * dz; a[2] += r[2] * dr + u[2] * du + z[2] * dz;
+        } else { a[0] = pos[0]; a[1] = pos[1]; a[2] = pos[2]; }
+      }
       gx = a[0] * r[0] + a[1] * r[1] + a[2] * r[2]; gy = a[0] * u[0] + a[1] * u[1] + a[2] * u[2];
     }
     const x = gx + Math.round((cx * r[0] + cy * r[1] + cz * r[2] - gx) / texel) * texel;
@@ -454,7 +469,7 @@ export class NearCascadeFit {
   publishMap(rec: ShadowRecord, strength: number): void {
     rec.map.set(this.map);
     rec.sx = this.sunQ[0]; rec.sy = this.sunQ[1]; rec.sz = this.sunQ[2];
-    const soft = shadowSoftTexels(this.softM, this.texel), wide = 1 + SH_SOFT_BIAS_PER_TEXEL * Math.max(0, soft - SH_SOFT_MIN_TEXELS);
+    const soft = shadowSoftTexels(this.softM, this.texel), wide = 1 + this.softBiasPerTexel * Math.max(0, soft - SH_SOFT_MIN_TEXELS);
     rec.soft = soft; rec.slope = (SH_SOFT_MAX_SLOPE * this.texel) / this.depthRange;
     rec.strength = strength; rec.offset = this.texel * SH_NORMAL_OFFSET_TEXELS * wide; rec.bias = ((this.texelBias ? SH_DEPTH_BIAS_M * (this.texel / SH_BIAS_REF_TEXEL_M) : SH_DEPTH_BIAS_M) * wide) / this.depthRange; rec.size = this.mapSide; rec.wholeObjects = this.wholeObjects; rec.charAnchored = this.anchored;
     rec.valid = true;

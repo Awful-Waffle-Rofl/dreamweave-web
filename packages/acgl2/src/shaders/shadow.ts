@@ -115,10 +115,14 @@ in vec3 v_sh;
 in vec3 v_sunShare;
 ${GLSL_SHADOW_SOFT}vec3 shadedLight(vec3 light) {
   if (u_shA.x < 0.5) return light;
+  // The receiver plane's derivatives, taken while the control flow is still uniform (the returns below depend on the pixel).
+  vec3 dx = dFdx(v_sh);
+  vec3 dy = dFdy(v_sh);
+  if (all(equal(v_sunShare, vec3(0.0)))) return light; // no sun on this surface: nothing to take away, no taps
   vec3 c = v_sh;
   c.z -= u_shA.w;
   if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return light;
-  float t = u_shB.x > 0.0 ? shSoft(c, shPlane(dFdx(v_sh), dFdy(v_sh))) : texture(u_shMap, c);
+  float t = u_shB.x > 0.0 ? shSoft(c, shPlane(dx, dy)) : texture(u_shMap, c);
   float f = mix(1.0, t, u_shA.y);
   return max(light - v_sunShare * (1.0 - f), vec3(0.0));
 }
@@ -128,8 +132,9 @@ ${GLSL_SHADOW_SOFT}vec3 shadedLight(vec3 light) {
  * Vertex-stage receiver for the passive grass (`grass`, `grassBlade`, `grassCard`, `grassShell`; grass/contract.ts GrassInput.receiveShadow): ONE hardware-compare tap per vertex, taken at the
  * blade's ROOT (the ground under it, moved `u_shA.z` metres along the ground normal toward the sun exactly as the `land` receiver does), so the whole blade carries one shadow factor and a blade in
  * the shade of a caster matches the shadowed ground beneath it. Every vertex of one blade computes the same coordinate and taps the same texel (the draw has no index buffer, so there is no
- * sharing to be had): the cost is one coherent tap per vertex. The tap is the `land` one: `sampler2DShadow` on the LINEAR compare sampler object, a 2x2 hardware PCF (one fetch, softer than a single
- * tap, no extra cost), so a blade's factor steps from 0 to 1 over about one map texel at a shadow edge.
+ * sharing to be had): the cost is one coherent tap per vertex. The tap is the `land` receiver's ONE-TAP form: `sampler2DShadow` on the LINEAR compare sampler object, a 2x2 hardware PCF (one
+ * fetch), so a blade's factor steps from 0 to 1 over about one map texel at a shadow edge. With the soft filter on, the ground fades over up to 0.14 m instead, so inside that penumbra a blade and
+ * the ground under it can differ (the grass keeps its one tap per vertex).
  *
  * `u_shA.x` < 0.5 (shadows off this frame, or an indoor frame: ShadowPass writes the off state) returns 1 before any matrix or fetch: a uniform branch, no divergence. The pieces are split so tests
  * run the arithmetic on known inputs (`grassShadowCoord`, `grassShadowFactor`, `grassShadowLight`) and only the one `texture` call needs a GL context.

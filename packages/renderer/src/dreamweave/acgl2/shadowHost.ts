@@ -108,6 +108,8 @@ export class ShadowHost implements SunAimSource {
   setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; this.fit.sunStepDeg = o.sunStepDeg; this.fit.softM = o.softM; }
   /** The `shadowSoft` strength (0 = one hardware tap, 1 = the 4-tap width, 2 = the 9-tap width); any other value is ignored. */
   setSoft(v: number): void { const w = SH_SOFT_WIDTHS_M[v]; if (w !== undefined) this.fit.softM = w; }
+  /** The `shadowSoftBias` value: the soft filter's extra bias per texel of half width (0..1). */
+  setSoftBias(v: number): void { if (v >= 0 && v <= 1) this.fit.softBiasPerTexel = v; }
   /** The `shadowSunStep` value: degrees (0 = every frame), or -1 for the earlier stepped rule. */
   setSunStep(v: number): void { if (v === -1 || (v >= 0 && v <= 5)) this.fit.sunStepDeg = v; }
   /** The `shadowCharAnchor` debug switch: false puts the camera slice and the containment rule back for a live A/B (null and true: the anchor decides). */
@@ -247,6 +249,7 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   // `shadowSoft` = 0 (one hardware tap, the earlier look), 1 or 2 (the soft filter's two widths); `shadowSunStep` = degrees the sun moves before the map follows (0 every frame, -1 the earlier steps).
   rt.debugValue?.('shadowSoft', (v) => host.setSoft(v));
   rt.debugValue?.('shadowSunStep', (v) => host.setSunStep(v));
+  rt.debugValue?.('shadowSoftBias', (v) => host.setSoftBias(v));
   rt.debugInfo('shadows', () => host.report());
 };
 

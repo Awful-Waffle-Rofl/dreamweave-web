@@ -3,7 +3,7 @@
  * cascade follows (packages/world-geom/src/shadowFit.ts). The filter's edge response is composed from the shipped helpers and the hardware's linear compare fetch over a synthetic shadow map.
  */
 import { describe, expect, it } from 'vitest';
-import { GLSL_SHADOW_SOFT } from '../packages/acgl2/src/shaders/shadow.js';
+import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_SOFT } from '../packages/acgl2/src/shaders/shadow.js';
 import {
   NearCascadeFit, SH_LEGACY_FIT, SH_SOFT_MAX_TEXELS, SH_SOFT_MIN_TEXELS, SH_SOFT_WIDTHS_M, SH_SUN_STEP_DEFAULT_DEG, shadowSoftTexels,
 } from '../packages/world-geom/src/shadowFit.js';
@@ -116,11 +116,13 @@ describe('the soft shadow filter', () => {
     expect(rec.bias * one.depthRange).toBeCloseTo(0.03 * (one.texel / 0.0205), 12);
     const soft = new NearCascadeFit({ softM: SH_SOFT_WIDTHS_M[2]! }), rec2 = new ShadowRecord();
     soft.fit(POSE.view, POSE.proj, [0, 2, 0], [0.6, 0.7, 0.1]); soft.publishMap(rec2, 0.7);
-    // The wider filter biases a little more, and never as much as twice.
-    expect(rec2.offset).toBeGreaterThan(rec.offset);
-    expect(rec2.offset).toBeLessThan(2 * rec.offset);
-    expect(rec2.bias).toBeGreaterThan(rec.bias);
-    expect(rec2.bias).toBeLessThan(2 * rec.bias);
+    // Shipped, the wider filter biases no more than one tap does (its taps follow the receiver's plane), so shadows stay as close to their casters.
+    expect(rec2.offset).toBeCloseTo(rec.offset, 12);
+    expect(rec2.bias * soft.depthRange).toBeCloseTo(rec.bias * one.depthRange, 12);
+    // The debug value widens both with the half width.
+    soft.softBiasPerTexel = 0.25; soft.publishMap(rec2, 0.7);
+    expect(rec2.offset).toBeCloseTo(rec.offset * (1 + 0.25 * (rec2.soft - SH_SOFT_MIN_TEXELS)), 12);
+    expect(rec2.bias * soft.depthRange).toBeCloseTo(rec.bias * one.depthRange * (1 + 0.25 * (rec2.soft - SH_SOFT_MIN_TEXELS)), 12);
   });
 
   it('the host knobs: shadowSoft picks a width, shadowSunStep the rule; other values are ignored', () => {
@@ -131,10 +133,63 @@ describe('the soft shadow filter', () => {
     h.setSoft(1); h.setSoft(3); h.setSoft(1.5);
     expect(h.fit.softM).toBe(SH_SOFT_WIDTHS_M[1]);
     for (const v of [0, 0.05, -1]) { h.setSunStep(v); expect(h.fit.sunStepDeg).toBe(v); }
+    h.setSoftBias(0.1); h.setSoftBias(-1); h.setSoftBias(2);
+    expect(h.fit.softBiasPerTexel).toBe(0.1);
     h.setSunStep(0.02); h.setSunStep(-2); h.setSunStep(90);
     expect(h.fit.sunStepDeg).toBe(0.02);
     h.setFit(SH_LEGACY_FIT);
     expect([h.fit.softM, h.fit.sunStepDeg]).toEqual([0, -1]);
+  });
+});
+
+// ---- the receiver plane and the fragment receiver, from the shipped text ----
+
+/** The whole text of function `name` in `src` (a header at the line start to its closing brace). */
+const block = (src: string, head: string): string => {
+  const at = src.indexOf(`\n${head}`);
+  expect(at, `${head} is in the shipped text`).toBeGreaterThanOrEqual(0);
+  return src.slice(at + 1, src.indexOf('\n}', at) + 2);
+};
+
+describe('the receiver plane (shPlane, the shipped text)', () => {
+  const SIZE = 2048;
+  const plane = (maxSlope: number) => glslFunction(block(GLSL_SHADOW_SOFT, 'vec2 shPlane('), { names: { u_shB: [2, maxSlope], u_shMap: 0 }, fns: { textureSize: () => [SIZE, SIZE] } });
+  // Screen steps that are not aligned with the map's axes, so every term of the 2 x 2 solve matters.
+  const du = [0.002, -0.0004], dv = [0.0005, 0.003];
+  const deriv = (a: number, b: number, k: number): number[] => [du[k]!, dv[k]!, a * du[k]! + b * dv[k]!];
+
+  it('recovers a known plane as depth per texel', () => {
+    for (const [a, b] of [[0.4, 1.3], [-0.9, 0.2], [0, -2], [1.7, 0]] as const) {
+      const g = plane(1)(deriv(a, b, 0), deriv(a, b, 1)) as number[];
+      expect(g[0], `a ${a}`).toBeCloseTo(a / SIZE, 12);
+      expect(g[1], `b ${b}`).toBeCloseTo(b / SIZE, 12);
+    }
+  });
+
+  it('clamps a grazing slope, and is flat where the derivatives are degenerate', () => {
+    expect(plane(0.0001)(deriv(5, -7, 0), deriv(5, -7, 1))).toEqual([0.0001, -0.0001]);
+    expect(plane(1)(deriv(1, 1, 0), deriv(1, 1, 0))).toEqual([0, 0]);
+  });
+});
+
+describe('the fragment receiver (shadedLight, the shipped text)', () => {
+  const run = (sunShare: number[], halfWidth: number): { light: number[]; taps: number } => {
+    let taps = 0;
+    const tap = (): number => { taps++; return 0; };
+    const f = glslFunction(block(GLSL_SHADOW_FRAGMENT, 'vec3 shadedLight('), {
+      names: { u_shA: [1, 0.5, 0, 0], u_shB: [halfWidth, 1], u_shMap: 0, v_sh: [0.5, 0.5, 0.5], v_sunShare: sunShare },
+      fns: { dFdx: () => [0, 0, 0], dFdy: () => [0, 0, 0], shPlane: () => [0, 0], shSoft: tap, texture: tap },
+    });
+    return { light: f([0.8, 0.7, 0.6]) as number[], taps };
+  };
+
+  it('a surface with no sun share keeps its light and takes no tap, one with a share takes one and is darkened', () => {
+    for (const h of [0, 2]) {
+      expect(run([0, 0, 0], h)).toEqual({ light: [0.8, 0.7, 0.6], taps: 0 });
+      const lit = run([0.4, 0.4, 0.4], h);
+      expect(lit.taps).toBe(1);
+      expect(lit.light[0]).toBeCloseTo(0.8 - 0.4 * 0.5, 12); // fully shadowed at strength 0.5
+    }
   });
 });
 
@@ -294,6 +349,36 @@ describe('the sun the near cascade follows', () => {
       expect(wrapped(first, phase(fit, p)), `yaw step ${k}`).toBeLessThan(1e-4);
     }
   });
+
+  for (const [name, sunMoves] of [['held', false], ['moving', true]] as const) {
+    it(`walking 130 m at several headings with the sun ${name}: a fixed point's place in its texel moves only with the sun`, () => {
+      const PER_STEP_DEG = 0.0022; // the sun per frame at the game clock
+      for (const heading of [0, 0.7, 1.9, 3.6, 5.1]) {
+        const fit = new NearCascadeFit(), dirX = Math.sin(heading), dirZ = Math.cos(heading);
+        const points = [[31000 + dirX * 40 + 5, 38, 12000 + dirZ * 40 - 3], [31000 + dirX * 100 - 4, 41, 12000 + dirZ * 100 + 6]];
+        let worst = 0, reseats = 0, last: number[] = [], lastR: number[] = [], lastAnchor: number[] = [];
+        for (let k = 0; k <= 650; k++) {
+          const cam = [31000 + dirX * k * 0.2, 40 + Math.sin(k / 50), 12000 + dirZ * k * 0.2];
+          fit.fit(VIEW, PROJ, cam, arc(40 + (sunMoves ? k * PER_STEP_DEG : 0), 0.2));
+          const now = points.flatMap((q) => phase(fit, q)), r = [...fit.r, ...fit.u], anchor = [...fit.anchor];
+          if (k > 0) {
+            if (anchor.some((v, i) => v !== lastAnchor[i])) reseats++;
+            // The sun's own drift: (distance from the anchor) x (how far the axes turned), in texels.
+            const turn = Math.max(Math.hypot(r[0]! - lastR[0]!, r[1]! - lastR[1]!, r[2]! - lastR[2]!), Math.hypot(r[3]! - lastR[3]!, r[4]! - lastR[4]!, r[5]! - lastR[5]!));
+            points.forEach((q, i) => {
+              // The turn swings the grid about the anchor held when it happened: on a re-seat frame that is the one from the frame before.
+              const d = Math.max(...[anchor, lastAnchor].map((a) => Math.hypot(q[0]! - a[0]!, q[1]! - a[1]!, q[2]! - a[2]!)));
+              const moved = wrapped(last.slice(2 * i, 2 * i + 2), now.slice(2 * i, 2 * i + 2));
+              worst = Math.max(worst, moved - (d * turn) / fit.texel);
+            });
+          }
+          last = now; lastR = r; lastAnchor = anchor;
+        }
+        expect(reseats, `heading ${heading}`).toBeGreaterThanOrEqual(3);
+        expect(worst, `heading ${heading}`).toBeLessThan(1e-4);
+      }
+    });
+  }
 
   it('the grid stays fixed to the world as the camera moves a few metres', () => {
     const fit = new NearCascadeFit(), sun = arc(40, 0.2), p = [31010, 38, 11970];

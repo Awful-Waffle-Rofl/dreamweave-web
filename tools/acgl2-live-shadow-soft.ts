@@ -64,15 +64,15 @@ const TREES_JS = `(() => {
 })()`;
 
 interface Pose { pos: number[]; az: number; alt: number; hfov: number }
-interface Arm { name: string; soft: number; step: number; size: number; effects?: Record<string, boolean> }
+interface Arm { name: string; soft: number; step: number; size: number; bias?: number; effects?: Record<string, boolean> }
 
 const ARMS: readonly Arm[] = [
   { name: 'old', soft: 0, step: -1, size: 4096 },
   { name: 'old8192', soft: 0, step: -1, size: 8192 },
-  { name: 'soft1', soft: 1, step: 0.02, size: 4096 },
-  { name: 'soft2', soft: 2, step: 0.02, size: 4096 },
-  { name: 'soft2-2048', soft: 2, step: 0.02, size: 2048 },
-  { name: 'soft2-mpa', soft: 2, step: 0.02, size: 4096, effects: { multiPassAlpha: true } },
+  { name: 'soft1', soft: 1, step: 0, size: 4096 },
+  { name: 'soft2', soft: 2, step: 0, size: 4096 },
+  { name: 'soft2-2048', soft: 2, step: 0, size: 2048 },
+  { name: 'soft2-mpa', soft: 2, step: 0, size: 4096, effects: { multiPassAlpha: true } },
 ];
 
 const POSE_JS = (p: Pose): string => `
@@ -82,7 +82,22 @@ const POSE_JS = (p: Pose): string => `
   sm.publishCameraPose(${p.pos.join(',')}, hq);
   const unaim = aimCamera(${JSON.stringify({ az: p.az, alt: p.alt, hfov: p.hfov })}, gl.drawingBufferWidth, gl.drawingBufferHeight, sm);
   const restore = () => { unaim(); sm.publishCameraPose(home[0], home[1], home[2], hq); };
-  const arm = (a) => { g.set('shadowSunStep', a.step); g.set('shadowSoft', a.soft); g.set('shadowMapSize', a.size); };`;
+  const arm = (a) => { g.set('shadowSunStep', a.step); g.set('shadowSoft', a.soft); g.set('shadowMapSize', a.size); g.set('shadowSoftBias', a.bias === undefined ? 0 : a.bias); };`;
+
+/** The arms of the contact-bias shots: the one-tap state before the change, then the shipped filter at each extra bias. */
+const BIAS_ARMS: readonly Arm[] = [{ name: 'old', soft: 0, step: -1, size: 4096 }, { name: 'narrow', soft: 1, step: 0, size: 4096 }, ...[0, 0.1, 0.25].map((b) => ({ name: `bias${String(b).replace('.', '_')}`, soft: 2, step: 0, size: 4096, bias: b }))];
+
+/** Thin standing things near the camera (a torch, a post, a fence): small casters, nearest first. */
+const POSTS_JS = `(() => {
+  const ac = window.__ac, w = ac.acgl2.debugInstance().world, cam = ac.sceneManager.cameraRecord.pos, cur = w.casters, out = [];
+  cur.begin(0);
+  for (let r = cur.next(); r >= 0; r = cur.next()) {
+    const d = Math.hypot(w.cx[r] - cam[0], w.cz[r] - cam[2]);
+    if (d < 3.5 || d > 16 || w.rad[r] > 2.2 || w.rad[r] < 0.5) continue;
+    out.push({ d, rad: w.rad[r], c: [w.cx[r], w.cy[r], w.cz[r]] });
+  }
+  return out.sort((a, b) => a.d - b.d).slice(0, 3);
+})()`;
 
 const SHOT_JS = (p: Pose, a: Arm): string => `(() => {
   ${POSE_JS(p)}
@@ -170,6 +185,48 @@ export async function main(argv: string[]): Promise<number> {
       report.todPerSecond = rate;
       log(`[shadow-soft] clock: ${rate} of a day per second (${(1 / rate / 60).toFixed(1)} min a day)`);
       await look();
+      if (flag('mode', 'all') !== 'shimmer') {
+        const ts = deps.loadScenario(town);
+        const tw = await deps.goto(page, ts);
+        if (tw.arrived) {
+          await page.waitForTimeout(8000);
+          await look();
+          await ev(`(() => window.__ac.gfx.setEffects({ grass: false, foliage: false }, { persist: false }))()`);
+          await page.waitForTimeout(1500);
+          const c = await ev<number[]>(`(() => { const p = window.__ac.sceneManager.cameraRecord.pos; return [p[0], p[1], p[2]]; })()`);
+          report.townSun = await ev(`window.__ac.gfxDebug.info().shadows.sun`);
+          const ground = c[1]! - 2.2;
+          // The character in the open (the chase camera stands about 2.9 m south of it), from above and behind; then the square's torch post about 5 m to one side and 7 m ahead.
+          await shots('bias-feet', { pos: [c[0]! + 0.3, ground + 2.7, c[2]! + 0.7], az: 0, alt: -48, hfov: 55 }, BIAS_ARMS);
+          if (flag('mode', 'all') === 'feet') {
+            await shots('bias-torchW', { pos: [c[0]! - 4.6, ground + 2.4, c[2]! + 4.0], az: 0, alt: -34, hfov: 60 }, BIAS_ARMS);
+            await shots('bias-torchE', { pos: [c[0]! + 4.6, ground + 2.4, c[2]! + 4.0], az: 0, alt: -34, hfov: 60 }, BIAS_ARMS);
+            report.cam = c;
+            save();
+            return 0;
+          }
+          const posts = await ev<Array<{ d: number; rad: number; c: number[] }>>(POSTS_JS);
+          report.posts = posts;
+          log(`[shadow-soft] posts ${JSON.stringify(posts)}`);
+          let n = 0;
+          for (const q of posts) await shots(`bias-post${n++}`, { pos: [q.c[0]! + 0.3, ground + 2.2, q.c[2]! - 3], az: 0, alt: -32, hfov: 55 }, BIAS_ARMS);
+        } else log(`[shadow-soft] town: ${gotoFailureText(tw)}`);
+        const back = await deps.goto(page, scenario);
+        if (back.arrived) {
+          await page.waitForTimeout(8000);
+          await pinWorldLook({ evaluate: (js: string) => page.evaluate(js), waitForTimeout: (ms: number) => page.waitForTimeout(ms), front: async () => undefined, close: async () => undefined } as never, 2500, { timeOfDay: Number(flag('low-tod', '0.79')), dayGroup: 0 });
+          await page.waitForTimeout(3000);
+          await ev(`(() => window.__ac.gfx.setEffects({ grass: false, foliage: false }, { persist: false }))()`);
+          await page.waitForTimeout(1500);
+          report.lowSun = await ev(`window.__ac.gfxDebug.info().shadows.sun`);
+          log(`[shadow-soft] low sun ${JSON.stringify(report.lowSun)}`);
+          const c = await ev<number[]>(`(() => { const p = window.__ac.sceneManager.cameraRecord.pos; return [p[0], p[1], p[2]]; })()`);
+          await shots('bias-slope', { pos: [c[0]!, c[1]! + 2, c[2]!], az: 0, alt: -28, hfov: 85 }, BIAS_ARMS);
+          await shots('bias-slope-w', { pos: [c[0]!, c[1]! + 2, c[2]!], az: 270, alt: -28, hfov: 85 }, BIAS_ARMS);
+        }
+        save();
+        await look();
+      }
       const noGrass = `(() => { window.__ac.gfx.setEffects({ grass: false, foliage: false }, { persist: false }); const e = window.__ac.gfx.get().effects; return e; })()`;
       report.effects = await ev(`(() => window.__ac.gfx.get().effects)()`);
       const trees = await ev<{ cam: number[]; trees: Array<{ row: number; d: number; rad: number; c: number[]; leafTexelM: number | null; sizes: string[] }>; total: number }>(TREES_JS);
@@ -187,6 +244,7 @@ export async function main(argv: string[]): Promise<number> {
       // Camera poses looking at the shadow centre from the north or south of it (the sun's side is east or west, so the trunk is not in the way).
       const pose = (back: number, up: number, hfov: number): Pose => ({ pos: [shadowAt[0]!, groundY + up, shadowAt[2]! - back], az: 0, alt: -Math.atan2(up, back) * 180 / Math.PI, hfov });
       const close = pose(5, 5, 70), mid = pose(16, 8, 70);
+      if (flag('mode', 'all') === 'all') {
       await ev(noGrass);
       await page.waitForTimeout(1500);
       await shots('tree-close', close, ARMS);
@@ -198,6 +256,7 @@ export async function main(argv: string[]): Promise<number> {
       // The character's own shadow (feet, shape).
       const me: Pose = { pos: [trees.cam[0]!, groundY + 2.6, trees.cam[2]! - 0.5], az: 0, alt: -45, hfov: 70 };
       await shots('self', me, ARMS.filter((a) => a.name === 'old' || a.name === 'soft1' || a.name === 'soft2'));
+      }
       // Shimmer.
       await ev(noGrass);
       await page.waitForTimeout(1500);
@@ -208,7 +267,7 @@ export async function main(argv: string[]): Promise<number> {
         { name: 'every-frame-soft2', arm: { name: '', soft: 2, step: 0, size: 4096 }, shadows: true },
         { name: 'step0.02-soft2', arm: { name: '', soft: 2, step: 0.02, size: 4096 }, shadows: true },
         { name: 'step0.05-soft2', arm: { name: '', soft: 2, step: 0.05, size: 4096 }, shadows: true },
-        { name: 'step0.02-one-tap', arm: { name: '', soft: 0, step: 0.02, size: 4096 }, shadows: true },
+        { name: 'every-frame-one-tap', arm: { name: '', soft: 0, step: 0, size: 4096 }, shadows: true },
         { name: 'control-shadows-off', arm: { name: '', soft: 0, step: -1, size: 4096 }, shadows: false },
       ];
       const shimmer: Record<string, unknown> = {};
@@ -224,9 +283,9 @@ export async function main(argv: string[]): Promise<number> {
         log(`[shadow-soft] shimmer ${run.name} ${JSON.stringify(summarize(changed, strong, follows))} of ${px} px`);
         save();
       }
-      await ev(`(() => { window.__ac.gfx.setEffects({ grass: true, foliage: true }, { persist: false }); window.__ac.gfxDebug.set('shadowSoft', 2); window.__ac.gfxDebug.set('shadowSunStep', 0.02); window.__ac.gfxDebug.set('shadowMapSize', 4096); })()`);
+      await ev(`(() => { window.__ac.gfx.setEffects({ grass: true, foliage: true }, { persist: false }); window.__ac.gfxDebug.set('shadowSoft', 2); window.__ac.gfxDebug.set('shadowSunStep', 0); window.__ac.gfxDebug.set('shadowMapSize', 4096); })()`);
       // The town scene.
-      if (town !== 'none') {
+      if (town !== 'none' && flag('mode', 'all') === 'all') {
         const ts = deps.loadScenario(town);
         const tw = await deps.goto(page, ts);
         if (tw.arrived) {
