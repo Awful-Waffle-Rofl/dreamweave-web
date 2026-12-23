@@ -5,20 +5,23 @@
  * and forget everything, a link failure turns this stage off alone and says so once); what GL actually receives from the record (the sun position, the tint); and that with the key off the chain
  * is exactly the chain without the stage (not one GL call, the inline grade).
  */
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { glslFunction } from './_harness/glslEval.ts';
+import { preGodRaysKnobs } from './_harness/preGodRaysKnobs.ts';
 import { createFakeGl, type FakeCall, type FakeGl } from './_harness/acgl2FakeGl.js';
 import { PostChain } from '../packages/acgl2/src/post/PostChain.ts';
 import type { PostStage } from '../packages/acgl2/src/post/PostStage.ts';
 import { createGradeStage, GRADE_STAGE_ORDER } from '../packages/acgl2/src/post/GradeStage.ts';
-import { GODRAYS_DIVISOR, GODRAYS_STAGE_ID, GODRAYS_STAGE_ORDER, createGodRaysInput, createGodRaysStage, type GodRaysInput } from '../packages/acgl2/src/post/GodRaysStage.ts';
-import { GODRAYS_GAIN, GODRAYS_COMPOSITE_FRAGMENT, GODRAYS_MASK_FRAGMENT, GODRAYS_BLUR_FRAGMENT, GODRAYS_TAPS } from '../packages/acgl2/src/shaders/godRays.ts';
+import { GODRAYS_DIVISOR, godRaysKnob, GODRAYS_STAGE_ID, GODRAYS_STAGE_ORDER, createGodRaysInput, createGodRaysStage, type GodRaysInput } from '../packages/acgl2/src/post/GodRaysStage.ts';
+import { GODRAYS_GAIN, GODRAYS_COMPOSITE_FRAGMENT, GODRAYS_MASK_FRAGMENT, GODRAYS_BLUR_FRAGMENT, GODRAYS_TAPS, GODRAYS_DECAY, GODRAYS_WINDOW, GODRAYS_SKY_SHARE } from '../packages/acgl2/src/shaders/godRays.ts';
 import {
   GODRAYS_ELEVATION_FLOOR, GODRAYS_ELEVATION_FULL, GODRAYS_FULL_WITHIN, GODRAYS_GONE_BEYOND, createGodRaysRecord, godRaysStrength, projectDirection, sunDistanceWidths,
 } from '../packages/world-geom/src/records/godRays.ts';
 import { CameraRecord } from '../packages/world-geom/src/records/camera.ts';
 import { createSkyDiscRecord, setSkyDiscs, skyDiscDirection, type SkyDisc } from '../packages/world-geom/src/records/skyDisc.ts';
 import { createSkyLightsRecord } from '../packages/world-geom/src/records/skyLight.ts';
-import { GodRaysHost } from '../packages/renderer/src/dreamweave/acgl2/godRaysHost.ts';
+import { GodRaysHost, installGodRays } from '../packages/renderer/src/dreamweave/acgl2/godRaysHost.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
 import { loadScenario } from '../tools/lib/perf-scenario.ts';
@@ -642,5 +645,90 @@ describe('the cost scene and the live tool (what the live run is judged by)', ()
     expect(d.n).toBe(1); // the 2nd pixel (+30); the 3rd is within the tolerance, the 4th is masked out
     expect(d.maxD).toBe(30);
     expect(d.pct).toBeCloseTo(100 / 3, 2);
+  });
+});
+
+// ---- the strength knobs: godRaysGain, godRaysSkyShare, godRaysReach ----------------------------------------------------------------------------------------------------------------------
+
+/** The last numbers each knob-driven uniform received in one frame: the composite tint (first channel, sun colour 1 and strength 1, so it is the gain), the window, the decay, the sky share. */
+function received(p: Partial<GodRaysInput>): { gain: number; window: number; decay: number; skyShare: number; draws: number } {
+  const r = rig();
+  on(r, { strength: 1, r: 1, g: 1, b: 1, ...p });
+  frame(r);
+  const u = (name: string, fn: string): number => {
+    const c = r.fake.log.filter((x) => x.name === fn && (x.args[0] as { name?: string } | null)?.name === name).pop();
+    expect(c, `${fn} ${name}`).toBeDefined();
+    return (c!.args[1] as ArrayLike<number>)[0]!;
+  };
+  return { gain: u('u_tint', 'uniform3fv'), window: u('u_window', 'uniform1fv'), decay: u('u_decay', 'uniform1fv'), skyShare: u('u_skyShare', 'uniform1fv'), draws: r.fake.count('drawArrays') };
+}
+const f = Math.fround;
+
+describe('GodRaysStage: the strength knobs', () => {
+  it('untouched (and after a negative "restore"), GL receives the shipped numbers: gain 0.4, window 0.9, decay 0.95, sky share 0.3', () => {
+    const shipped = { gain: f(GODRAYS_GAIN), window: f(GODRAYS_WINDOW), decay: f(GODRAYS_DECAY), skyShare: f(GODRAYS_SKY_SHARE) };
+    expect([GODRAYS_GAIN, GODRAYS_WINDOW, GODRAYS_DECAY, GODRAYS_SKY_SHARE]).toEqual([0.4, 0.9, 0.95, 0.3]);
+    expect(received({})).toMatchObject(shipped);
+    expect(received({ gain: -1, skyShare: -5, reach: -0.5 })).toMatchObject(shipped);
+  });
+
+  it('each knob changes only its own number; reach lengthens the window and slows the decay by the same factor; the passes do not change', () => {
+    const base = received({});
+    expect(received({ gain: 1 })).toEqual({ ...base, gain: 1 });
+    expect(received({ skyShare: 0.75 })).toEqual({ ...base, skyShare: 0.75 });
+    const long = received({ reach: 2 });
+    expect(long).toEqual({ ...base, window: f(1.8), decay: f(Math.sqrt(0.95)) });
+    // "as many times as many taps to fall by the same factor": after 2 n taps at reach 2 a sample weighs what it weighed after n at the shipped decay.
+    near(long.decay ** 20, base.decay ** 10, 1e-6);
+  });
+
+  it('out-of-range values are clamped and non-finite ones are the shipped value', () => {
+    expect(received({ gain: 99, skyShare: 99, reach: 99 })).toMatchObject({ gain: 3, skyShare: 1, window: f(2.7) });
+    expect(received({ reach: 0 })).toMatchObject({ window: f(0.225), decay: f(Math.pow(0.95, 4)) });
+    expect(received({ gain: 0, skyShare: 0 })).toMatchObject({ gain: 0, skyShare: 0 });
+    for (const bad of [NaN, Infinity, -Infinity]) expect(received({ gain: bad, skyShare: bad, reach: bad }), String(bad)).toEqual(received({}));
+    expect([godRaysKnob(0.5, 9, 1, 2), godRaysKnob(3, 9, 1, 2), godRaysKnob(1.5, 9, 1, 2)]).toEqual([1, 2, 1.5]);
+  });
+
+  it('the host hands its debug values to the record the stage reads, and the record starts with none', () => {
+    const r = hostRig([0.2, 0.6, -1]);
+    r.run();
+    expect([r.rec.gain, r.rec.skyShare, r.rec.reach]).toEqual([-1, -1, -1]);
+    r.host.gain = 1; r.host.skyShare = 0.5; r.host.reach = 2;
+    r.run();
+    expect([r.rec.gain, r.rec.skyShare, r.rec.reach]).toEqual([1, 0.5, 2]);
+  });
+
+  it('the installer registers godRaysGain, godRaysSkyShare and godRaysReach, each reaching its own field', () => {
+    const values = new Map<string, (v: number) => void>();
+    let info: () => unknown = () => null;
+    installGodRays({ pipeline: { addFrameHook: () => () => {} }, debugSwitch: () => () => {}, debugValue: (n: string, fn: (v: number) => void) => { values.set(n, fn); return () => {}; }, debugInfo: (_n: string, fn: () => unknown) => { info = fn; return () => {}; } } as never);
+    expect([...values.keys()]).toEqual(['godRaysGain', 'godRaysSkyShare', 'godRaysReach']);
+    values.get('godRaysGain')!(1); values.get('godRaysSkyShare')!(0.5); values.get('godRaysReach')!(2);
+    expect((info() as { knobs: number[] }).knobs).toEqual([1, 0.5, 2]);
+  });
+});
+
+describe('god rays shaders: the knobs left the shipped picture where it was', () => {
+  const hash = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
+  const helper = (src: string, name: string): string => new RegExp(`(float|vec3) ${name}\\([^]*?\\n}`).exec(src)![0];
+
+  it('with the knobs undone the three fragments are the text from before them (hashes taken from that text)', () => {
+    expect([hash(preGodRaysKnobs.mask(GODRAYS_MASK_FRAGMENT)), hash(preGodRaysKnobs.blur(GODRAYS_BLUR_FRAGMENT)), hash(preGodRaysKnobs.composite(GODRAYS_COMPOSITE_FRAGMENT))])
+      .toEqual(['8e966cc053b9ca2b', '89dedfac82be5acc', 'f0afcacf653a5ece']);
+  });
+
+  it('the shipped helpers, run with the shipped uniform values, give the numbers of the old expressions; other values change them', () => {
+    const names: Record<string, number | number[]> = { u_window: 0.9, u_skyShare: 0.3, u_tint: [0.4, 0.3, 0.2] };
+    const mask = glslFunction(helper(GODRAYS_MASK_FRAGMENT, 'dwGrMask'), { names });
+    const add = glslFunction(helper(GODRAYS_COMPOSITE_FRAGMENT, 'dwGrAdd'), { names });
+    for (const sky of [0, 0.25, 1]) for (const d of [0, 0.2, 0.45, 0.9, 2]) { const w = 1 - Math.min(1, d / 0.9); near(mask(sky, d) as number, sky * w * w, 1e-12); }
+    for (const sky of [0, 1]) for (const r of [0, 0.5, 1]) {
+      const got = add([0.1, 0.2, 0.3], r, sky) as number[];
+      [0.1, 0.2, 0.3].forEach((b, i) => near(got[i]!, b + [0.4, 0.3, 0.2][i]! * r * (sky ? 0.3 : 1), 1e-12));
+    }
+    names.u_window = 1.8; names.u_skyShare = 1;
+    near(mask(1, 0.9) as number, 0.25, 1e-12);
+    near((add([0, 0, 0], 1, 1) as number[])[0]!, 0.4, 1e-12);
   });
 });

@@ -16,7 +16,10 @@
  */
 import type { PostStage, PostStageContext } from './PostStage.js';
 import { compilePostProgram } from './shaders.js';
-import { GODRAYS_BLUR_FRAGMENT, GODRAYS_COMPOSITE_FRAGMENT, GODRAYS_GAIN, GODRAYS_MASK_FRAGMENT } from '../shaders/godRays.js';
+import {
+  GODRAYS_BLUR_FRAGMENT, GODRAYS_COMPOSITE_FRAGMENT, GODRAYS_DECAY, GODRAYS_GAIN, GODRAYS_GAIN_MAX, GODRAYS_GAIN_MIN, GODRAYS_MASK_FRAGMENT, GODRAYS_REACH, GODRAYS_REACH_MAX, GODRAYS_REACH_MIN,
+  GODRAYS_SKY_SHARE, GODRAYS_SKY_SHARE_MAX, GODRAYS_SKY_SHARE_MIN, GODRAYS_WINDOW,
+} from '../shaders/godRays.js';
 
 export const GODRAYS_STAGE_ID = 'godRays';
 /** Run order: before the grade (1000), after nothing else the effects add. */
@@ -36,14 +39,24 @@ export interface GodRaysInput {
   r: number;
   g: number;
   b: number;
+  /** The live knobs (shaders/godRays.ts): a negative or non-finite number is the shipped value, anything else is clamped to the knob's range (`godRaysKnob`). */
+  gain: number;
+  skyShare: number;
+  reach: number;
 }
 
-export function createGodRaysInput(): GodRaysInput { return { strength: 0, x: 0.5, y: 0.5, aspect: 1, r: 1, g: 1, b: 1 }; }
+export function createGodRaysInput(): GodRaysInput { return { strength: 0, x: 0.5, y: 0.5, aspect: 1, r: 1, g: 1, b: 1, gain: -1, skyShare: -1, reach: -1 }; }
+
+/** One knob's value: `dflt` for a negative or non-finite one, else clamped to `min`..`max`. */
+export function godRaysKnob(v: number, dflt: number, min: number, max: number): number {
+  return !(v >= 0) || v === Infinity ? dflt : v < min ? min : v > max ? max : v;
+}
 
 interface Programs {
   mask: WebGLProgram; blur: WebGLProgram; comp: WebGLProgram;
   /** Locations, read once when the programs are first used (a null for a name a driver optimised away is legal: writing it is a no-op). */
   maskSun: WebGLUniformLocation | null; maskSize: WebGLUniformLocation | null; blurSun: WebGLUniformLocation | null; compTint: WebGLUniformLocation | null;
+  maskWindow: WebGLUniformLocation | null; blurDecay: WebGLUniformLocation | null; compSkyShare: WebGLUniformLocation | null;
   /** The samplers are set once, on the first render that uses the program. */
   configured: boolean;
 }
@@ -64,6 +77,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
   let logged = false;
   /** The per-frame uniform values, rewritten in place: a double handed to a GL call is boxed (an allocation per number per frame), a typed array is not. */
   const maskSunV = new Float32Array(3), blurSunV = new Float32Array(2), tintV = new Float32Array(3), sizeV = new Float32Array(2);
+  const windowV = new Float32Array(1), decayV = new Float32Array(1), skyShareV = new Float32Array(1);
 
   const link = (gl: WebGL2RenderingContext): Programs => {
     const made: WebGLProgram[] = [];
@@ -75,6 +89,7 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
       return {
         mask, blur, comp,
         maskSun: gl.getUniformLocation(mask, 'u_sun'), maskSize: gl.getUniformLocation(mask, 'u_size'), blurSun: gl.getUniformLocation(blur, 'u_sun'), compTint: gl.getUniformLocation(comp, 'u_tint'),
+        maskWindow: gl.getUniformLocation(mask, 'u_window'), blurDecay: gl.getUniformLocation(blur, 'u_decay'), compSkyShare: gl.getUniformLocation(comp, 'u_skyShare'),
         configured: false,
       };
     } catch (err) {
@@ -183,6 +198,9 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.uniform3fv(p.maskSun, maskSunV);
         sizeV[0] = t.qw; sizeV[1] = t.qh;
         gl.uniform2fv(p.maskSize, sizeV);
+        const reach = godRaysKnob(inp.reach, GODRAYS_REACH, GODRAYS_REACH_MIN, GODRAYS_REACH_MAX);
+        windowV[0] = GODRAYS_WINDOW * reach;
+        gl.uniform1fv(p.maskWindow, windowV);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.depth);
         c.drawFullscreen();
         // 2. the radial blur toward the sun, quarter size.
@@ -190,15 +208,19 @@ export function createGodRaysStage(input: () => Readonly<GodRaysInput>): PostSta
         gl.useProgram(p.blur);
         blurSunV[0] = inp.x; blurSunV[1] = inp.y;
         gl.uniform2fv(p.blurSun, blurSunV);
+        decayV[0] = Math.pow(GODRAYS_DECAY, 1 / reach);
+        gl.uniform1fv(p.blurDecay, decayV);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.maskTex);
         c.drawFullscreen();
         // 3. the composite onto the stage's own output, full size.
         gl.bindFramebuffer(gl.FRAMEBUFFER, c.target);
         gl.viewport(0, 0, c.width, c.height);
         gl.useProgram(p.comp);
-        const k = GODRAYS_GAIN * inp.strength;
+        const k = godRaysKnob(inp.gain, GODRAYS_GAIN, GODRAYS_GAIN_MIN, GODRAYS_GAIN_MAX) * inp.strength;
         tintV[0] = inp.r * k; tintV[1] = inp.g * k; tintV[2] = inp.b * k;
         gl.uniform3fv(p.compTint, tintV);
+        skyShareV[0] = godRaysKnob(inp.skyShare, GODRAYS_SKY_SHARE, GODRAYS_SKY_SHARE_MIN, GODRAYS_SKY_SHARE_MAX);
+        gl.uniform1fv(p.compSkyShare, skyShareV);
         gl.bindTexture(gl.TEXTURE_2D, c.color);
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, t.raysTex);
         c.drawFullscreen();

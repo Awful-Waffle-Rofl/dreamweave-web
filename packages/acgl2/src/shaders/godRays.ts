@@ -28,14 +28,28 @@ export const GODRAYS_SKY_SHARE = 0.3;
 /** A scene depth at or above this is "nothing was drawn there": the depth texture is cleared to exactly 1 and the sky writes none (24 bits hold 1 exactly; a surface at the 4 km far plane reads 0.999975). */
 export const GODRAYS_SKY_DEPTH = 0.9999995;
 
+/**
+ * The three live knobs (GodRaysStage.ts resolves them, the host's debug values set them). Shipped values: gain GODRAYS_GAIN, sky share GODRAYS_SKY_SHARE, reach 1.
+ * REACH is the beams' length, as a multiple of the shipped one: the mask's window around the sun is GODRAYS_WINDOW times it (screen heights), and the blur's weight takes that many times as many taps
+ * to fall by the same factor (per-tap decay GODRAYS_DECAY to the power 1 / reach). GODRAYS_DENSITY and the tap count do not move.
+ */
+export const GODRAYS_REACH = 1;
+export const GODRAYS_GAIN_MIN = 0, GODRAYS_GAIN_MAX = 3;
+export const GODRAYS_SKY_SHARE_MIN = 0, GODRAYS_SKY_SHARE_MAX = 1;
+export const GODRAYS_REACH_MIN = 0.25, GODRAYS_REACH_MAX = 3;
+
 const SKY = `const float SKY_DEPTH = ${GODRAYS_SKY_DEPTH};\n`;
 
-/** MASK: `u_depth` (unit 1, the resolved scene depth), `u_sun` (xy = the sun's screen position 0..1, z = aspect), `u_size` (this pass's target size in pixels). Writes R. */
+/** MASK: `u_depth` (unit 1, the resolved scene depth), `u_sun` (xy = the sun's screen position 0..1, z = aspect), `u_size` (this pass's target size in pixels), `u_window` (the radial window's radius in screen heights). Writes R. */
 export const GODRAYS_MASK_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_depth;
 uniform vec3 u_sun;
 uniform vec2 u_size;
+uniform float u_window;
 out vec4 o_color;
-${SKY}const float WINDOW = ${GODRAYS_WINDOW.toFixed(3)};
+${SKY}float dwGrMask( float sky, float d ) {
+  float w = 1.0 - clamp( d / u_window, 0.0, 1.0 );
+  return sky * w * w;
+}
 void main() {
   vec2 uv = ( gl_FragCoord.xy ) / u_size;
   ivec2 dim = textureSize( u_depth, 0 );
@@ -47,17 +61,16 @@ void main() {
                      + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2( -2,  1 ), ivec2( 0 ), hi ), 0 ).r )
                      + step( SKY_DEPTH, texelFetch( u_depth, clamp( p + ivec2(  1,  1 ), ivec2( 0 ), hi ), 0 ).r ) );
   float d = length( ( uv - u_sun.xy ) * vec2( u_sun.z, 1.0 ) );
-  float w = 1.0 - clamp( d / WINDOW, 0.0, 1.0 );
-  o_color = vec4( sky * w * w, 0.0, 0.0, 1.0 );
+  o_color = vec4( dwGrMask( sky, d ), 0.0, 0.0, 1.0 );
 }
 `;
 
-/** BLUR: `u_mask` (unit 0, linear), `u_sun` (xy = the sun's screen position 0..1). Writes R. */
+/** BLUR: `u_mask` (unit 0, linear), `u_sun` (xy = the sun's screen position 0..1), `u_decay` (the per-tap weight decay). Writes R. */
 export const GODRAYS_BLUR_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_mask;
 uniform vec2 u_sun;
+uniform float u_decay;
 out vec4 o_color;
 const int TAPS = ${GODRAYS_TAPS};
-const float DECAY = ${GODRAYS_DECAY.toFixed(3)};
 const float DENSITY = ${GODRAYS_DENSITY.toFixed(3)};
 void main() {
   vec2 uv = gl_FragCoord.xy / vec2( textureSize( u_mask, 0 ) );
@@ -69,25 +82,28 @@ void main() {
   for ( int i = 0; i < TAPS; i++ ) {
     acc += texture( u_mask, p ).r * wt;
     wsum += wt;
-    wt *= DECAY;
+    wt *= u_decay;
     p += step_;
   }
   o_color = vec4( acc / wsum, 0.0, 0.0, 1.0 );
 }
 `;
 
-/** COMPOSITE: `u_color` (unit 0, the picture so far), `u_depth` (unit 1), `u_rays` (unit 2, linear, quarter size), `u_tint` (rgb = the sun's colour times the gain times the strength). */
+/** COMPOSITE: `u_color` (unit 0, the picture so far), `u_depth` (unit 1), `u_rays` (unit 2, linear, quarter size), `u_tint` (rgb = the sun's colour times the gain times the strength), `u_skyShare`. */
 export const GODRAYS_COMPOSITE_FRAGMENT = `${GLSL_VERSION}${GLSL_PRECISION}uniform sampler2D u_color;
 uniform sampler2D u_depth;
 uniform sampler2D u_rays;
 uniform vec3 u_tint;
+uniform float u_skyShare;
 out vec4 o_color;
-${SKY}const float SKY_SHARE = ${GODRAYS_SKY_SHARE.toFixed(3)};
+${SKY}vec3 dwGrAdd( vec3 base, float r, float sky ) {
+  return base + u_tint * ( r * mix( 1.0, u_skyShare, sky ) );
+}
 void main() {
   ivec2 p = ivec2( gl_FragCoord.xy );
   vec4 s = texelFetch( u_color, p, 0 );
   float r = texture( u_rays, gl_FragCoord.xy / vec2( textureSize( u_color, 0 ) ) ).r;
   float sky = step( SKY_DEPTH, texelFetch( u_depth, p, 0 ).r );
-  o_color = vec4( s.rgb + u_tint * ( r * mix( 1.0, SKY_SHARE, sky ) ), s.a );
+  o_color = vec4( dwGrAdd( s.rgb, r, sky ), s.a );
 }
 `;

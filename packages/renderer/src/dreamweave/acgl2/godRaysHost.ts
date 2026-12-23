@@ -35,6 +35,10 @@ export class GodRaysHost {
   private readonly screen = { x: 0.5, y: 0.5, w: 0 };
   /** Debug switch `godRaysTintOff`: the stage runs (the chain is on, the passes draw) but adds nothing, so the frame is the picture under the rays. The live check's control for "the chain changes nothing but the rays". */
   tintOff = false;
+  /** Live tuning values (`gfxDebug.set('godRaysGain' | 'godRaysSkyShare' | 'godRaysReach', n)`); -1 = none, acgl2's shipped value. The stage clamps them. */
+  gain = -1;
+  skyShare = -1;
+  reach = -1;
   /** Frames the rays were wanted (tests, debug), and the last frame's answer (the record itself is zeroed in `endFrame`). */
   framesOn = 0;
   readonly last = { strength: 0, x: 0.5, y: 0.5 };
@@ -69,6 +73,7 @@ export class GodRaysHost {
     if (sun === null) return;
     const k = sun.sunIntensity;
     rec.x = s.x; rec.y = s.y; rec.aspect = aspect;
+    rec.gain = this.gain; rec.skyShare = this.skyShare; rec.reach = this.reach;
     const t = this.tintOff ? 0 : 1;
     rec.r = t * Math.min(1, Math.max(0, sun.sunColor[0] * k)); rec.g = t * Math.min(1, Math.max(0, sun.sunColor[1] * k)); rec.b = t * Math.min(1, Math.max(0, sun.sunColor[2] * k));
     rec.strength = strength;
@@ -85,5 +90,9 @@ export const installGodRays: GfxFeatureInstaller = (rt) => {
   // Not `rendersWithThree`: the record is data the acgl2 install hands the post chain.
   rt.pipeline.addFrameHook({ id: 'godRays', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   rt.debugSwitch('godRaysTintOff', (on) => { host.tintOff = on; });
-  rt.debugInfo('godRays', () => ({ ...host.last, tint: [godRaysRecord.r, godRaysRecord.g, godRaysRecord.b], framesOn: host.framesOn }));
+  // The owner's strength knobs (debug pages): `__ac.gfxDebug.set('godRaysGain', 0..3)` (shipped 0.4), `set('godRaysSkyShare', 0..1)` (0.3), `set('godRaysReach', 0.25..3)` (1); a negative number restores the shipped value.
+  rt.debugValue?.('godRaysGain', (v) => { host.gain = v; });
+  rt.debugValue?.('godRaysSkyShare', (v) => { host.skyShare = v; });
+  rt.debugValue?.('godRaysReach', (v) => { host.reach = v; });
+  rt.debugInfo('godRays', () => ({ ...host.last, tint: [godRaysRecord.r, godRaysRecord.g, godRaysRecord.b], knobs: [host.gain, host.skyShare, host.reach], framesOn: host.framesOn }));
 };
