@@ -21,8 +21,8 @@ export interface RynthStripHost {
 
 export const rynthEmblemUrl = (): string => new URL('./art/rynth-emblem-80.png', import.meta.url).href;
 
-/** A dark rim, so that the gold reads on yellow and the gem on green. */
-const RIM = 'drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000) drop-shadow(0 0 0.6px #000)';
+/** A thin dark rim, so that the gold reads on yellow and the gem on green. Each shadow also casts the one before. */
+const RIM = 'drop-shadow(0 0 0.5px #000) drop-shadow(0 0 0.5px #000)';
 const ground = (centre: string, edge: string): string => `radial-gradient(circle 13px at center, ${centre} 1px, ${edge} 13px)`;
 const LOOKS: Readonly<Record<RynthLight, { ground: string; emblem: string }>> = {
   dull: { ground: ground('#1b1710', '#0b0906'), emblem: 'grayscale(0.5) brightness(0.5)' },

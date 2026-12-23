@@ -351,6 +351,30 @@ describe('the hover text', () => {
   });
 });
 
+describe('the picture', () => {
+  afterEach(() => { document.body.replaceChildren(); });
+
+  it('greys the emblem on a dark ground while dull, and lights it on yellow, then on green', async () => {
+    const r = rig();
+    const { slot } = icon(r);
+    const emblem = slot.firstElementChild as HTMLElement;
+    const picture = (): [string | undefined, boolean, string] =>
+      [slot.dataset.rynthLight, emblem.style.filter.includes('grayscale'), slot.style.backgroundImage];
+    const dull = picture();
+    await r.ready();
+    const ready = picture();
+    r.select();
+    await r.open();
+    await r.ack();
+    const green = picture();
+    expect([dull[0], ready[0], green[0]]).toEqual(['dull', 'ready', 'connected']);
+    expect([dull[1], ready[1], green[1]]).toEqual([true, false, false]);
+    expect(ready[2]).toContain('#e2b62a');
+    expect(green[2]).toContain('#2fae3a');
+    expect(dull[2]).toContain('#0b0906');
+  });
+});
+
 describe('a click', () => {
   afterEach(() => { document.body.replaceChildren(); });
 
