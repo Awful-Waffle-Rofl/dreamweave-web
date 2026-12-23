@@ -55,7 +55,7 @@ export const SHADOW_FALLBACK_SIDE = 2048;
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /** A program's receiver uniform locations (null where it has none), and the epoch and on/off state its receiver was last written with. */
-interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; b: WebGLUniformLocation | null; sun: WebGLUniformLocation | null; epoch: number; on: boolean }
+interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; b: WebGLUniformLocation | null | undefined; program: WebGLProgram; sun: WebGLUniformLocation | null; epoch: number; on: boolean }
 
 export class ShadowPass {
   list = new Int32Array(REC_INTS * 2048);
@@ -207,9 +207,9 @@ export class ShadowPass {
     let l = this.locs.get(p.handle);
     if (!l) {
       const gl = this.gl;
-      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), b: gl.getUniformLocation(p.handle, 'u_shB'), sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
+      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), b: undefined, program: p.handle, sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
       this.locs.set(p.handle, l);
-      this.cache.note(4); // the four getUniformLocation calls
+      this.cache.note(3); // the three getUniformLocation calls (u_shB is asked for at the first write that turns the receiver on)
     }
     return l;
   }
@@ -272,6 +272,7 @@ export class ShadowPass {
     if (on) {
       if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
       if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
+      if (l.b === undefined) { l.b = gl.getUniformLocation(l.program, 'u_shB'); this.cache.note(1); } // a frame without a shadow never asks, so it makes the GL calls it made before
       if (l.b) gl.uniform2fv(l.b, this.recvB);
     }
     this.cache.note(on ? 4 : 1);

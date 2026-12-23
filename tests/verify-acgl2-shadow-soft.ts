@@ -144,6 +144,22 @@ describe('the filter reaches every receiver that draws', () => {
   const TARGET = { framebuffer: null, width: 64, height: 64 };
   const MAP = new Float64Array([0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 0.01, 0, 0, 0, 0, 1]);
   type Loc = { program: unknown; name: string };
+
+  it('a frame without a receiver never asks for the filter\'s uniform (shadows off makes the GL calls it made before); a frame with one does', () => {
+    const r = rig();
+    r.a.beginFrame(frame([50, 50, -30])); r.a.beginFrame(frame([50, 50, -30]));
+    const asked = (from: number): number => r.fake.since(from).filter((c) => c.name === 'getUniformLocation' && c.args[1] === 'u_shB').length;
+    const written = (from: number): number => r.fake.since(from).filter((c) => c.name === 'uniform2fv' && (c.args[0] as Loc | null)?.name === 'u_shB').length;
+    let from = r.fake.log.length;
+    r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+    expect([asked(from), written(from)]).toEqual([0, 0]);
+    r.a.beginFrame(frame([50, 50, -30]));
+    r.a.setShadowReceiver({ map: MAP, sun: [0, 1, 0], strength: 0.7, offset: 0.1, bias: 0.002, soft: 2, slope: 0.001 });
+    from = r.fake.log.length;
+    r.a.drawOpaque(TARGET); r.a.drawAlpha(TARGET);
+    expect(asked(from)).toBeGreaterThan(0);
+    expect(written(from)).toBeGreaterThan(0);
+  });
   const water = (level: number): NonNullable<FrameInput['water']> => ({ level, time: 3, loadRadius: 5, skyH: [0.7, 0.8, 0.9], skyZ: [0.1, 0.2, 0.9] });
 
   for (const [name, level, mpa] of [['plain', 0, false], ['water 1 and MPA', 1, true], ['water 2 and MPA', 2, true]] as const) {
