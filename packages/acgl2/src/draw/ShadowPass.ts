@@ -32,6 +32,9 @@ export interface ShadowReceiverInput {
   /** Normal offset in metres and depth bias in map depth units (the fit's constants times the cascade's texel and depth range). */
   offset: number;
   bias: number;
+  /** The soft filter's tent half width in texels (0 or absent: one hardware tap) and the largest receiver slope its plane bias follows (map depth per texel). */
+  soft?: number;
+  slope?: number;
 }
 
 /**
@@ -52,7 +55,7 @@ export const SHADOW_FALLBACK_SIDE = 2048;
 const IDENTITY = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
 /** A program's receiver uniform locations (null where it has none), and the epoch and on/off state its receiver was last written with. */
-interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; sun: WebGLUniformLocation | null; epoch: number; on: boolean }
+interface ProgramLocs { mat: WebGLUniformLocation | null; a: WebGLUniformLocation | null; b: WebGLUniformLocation | null | undefined; program: WebGLProgram; sun: WebGLUniformLocation | null; epoch: number; on: boolean }
 
 export class ShadowPass {
   list = new Int32Array(REC_INTS * 2048);
@@ -76,6 +79,7 @@ export class ShadowPass {
   private readonly recvMat = new Float32Array(16);
   private readonly recvA = new Float32Array(4);
   private readonly recvSun = new Float32Array(3);
+  private readonly recvB = new Float32Array(2);
   private placeholder: WebGLTexture | null = null;
   private sampler: WebGLSampler | null = null;
   /** The near cascade's map (a depth texture and the depth-only framebuffer it is attached to), or null before the first `ensureMap`. */
@@ -203,9 +207,9 @@ export class ShadowPass {
     let l = this.locs.get(p.handle);
     if (!l) {
       const gl = this.gl;
-      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
+      l = { mat: gl.getUniformLocation(p.handle, 'u_shMat'), a: gl.getUniformLocation(p.handle, 'u_shA'), b: undefined, program: p.handle, sun: gl.getUniformLocation(p.handle, 'u_shSun'), epoch: -1, on: false };
       this.locs.set(p.handle, l);
-      this.cache.note(3); // the three getUniformLocation calls
+      this.cache.note(3); // the three getUniformLocation calls (u_shB is asked for at the first write that turns the receiver on)
     }
     return l;
   }
@@ -223,6 +227,7 @@ export class ShadowPass {
     for (let row = 0; row < 4; row++) o[12 + row] = m[row] * cam[0] + m[4 + row] * cam[1] + m[8 + row] * cam[2] + m[12 + row];
     this.recvSun[0] = r.sun[0]; this.recvSun[1] = r.sun[1]; this.recvSun[2] = r.sun[2];
     const a = this.recvA; a[0] = 1; a[1] = r.strength; a[2] = r.offset; a[3] = r.bias;
+    this.recvB[0] = r.soft ?? 0; this.recvB[1] = r.slope ?? 0;
     this.tex = r.texture ?? this.mapTex;
   }
 
@@ -267,8 +272,10 @@ export class ShadowPass {
     if (on) {
       if (l.mat) gl.uniformMatrix4fv(l.mat, false, this.recvMat);
       if (l.sun) gl.uniform3fv(l.sun, this.recvSun);
+      if (l.b === undefined) { l.b = gl.getUniformLocation(l.program, 'u_shB'); this.cache.note(1); } // a frame without a shadow never asks, so it makes the GL calls it made before
+      if (l.b) gl.uniform2fv(l.b, this.recvB);
     }
-    this.cache.note(on ? 3 : 1);
+    this.cache.note(on ? 4 : 1);
   }
 
   /**

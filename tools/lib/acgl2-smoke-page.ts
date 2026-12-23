@@ -35,6 +35,7 @@ import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
 import { retailBlockLod } from '../../packages/world-geom/src/LandblockMesh.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
+import { GLSL_SHADOW_SOFT } from '../../packages/acgl2/src/shaders/shadow.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -104,6 +105,73 @@ function env(gl: WebGL2RenderingContext, errors: string[], init: Partial<Constru
       return buf;
     },
   };
+}
+
+/**
+ * `shSoft` and `shPlane` (shaders/shadow.ts) over a 64 x 64 synthetic map, rendered at 48 x 48 so the sample positions take many fractions of a texel.
+ * A sloped receiver compared with itself (bias just over one texel's rise, which the four texels of one linear fetch can differ by) must read fully lit: a tap placed half a texel off, or a plane with a flipped or transposed term, shadows it.
+ * A step edge on a flat receiver must read the tent's own cumulative share at every pixel.
+ */
+function softShadowCases(): ScenarioResult[] {
+  const gl = context();
+  if (!gl) return [{ name: 'soft shadow: a WebGL2 context', samples: [], ok: false }];
+  const N = 64, OUT = 48;
+  gl.canvas.width = OUT; gl.canvas.height = OUT;
+  const prog = gl.createProgram()!;
+  const stage = (type: number, src: string): void => { const s = gl.createShader(type)!; gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(prog, s); };
+  stage(gl.VERTEX_SHADER, '#version 300 es\nout vec2 v_uv; void main() { vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); v_uv = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }');
+  stage(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2DShadow;
+uniform sampler2DShadow u_shMap;
+uniform vec4 u_q; // z0, depth per texel along x and y, bias
+${GLSL_SHADOW_SOFT}in vec2 v_uv;
+out vec4 o_color;
+void main() {
+  vec3 sh = vec3(v_uv, u_q.x + u_q.y * (v_uv.x * 64.0 - 0.5) + u_q.z * (v_uv.y * 64.0 - 0.5));
+  vec3 dx = dFdx(sh);
+  vec3 dy = dFdy(sh);
+  vec3 c = sh;
+  c.z -= u_q.w;
+  o_color = vec4(shSoft(c, shPlane(dx, dy)), 0.0, 0.0, 1.0);
+}`);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return [{ name: 'soft shadow: the probe program links', samples: [], ok: false, note: String(gl.getProgramInfoLog(prog)) }];
+  gl.useProgram(prog);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]] as const) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const draw = (depth: (i: number, j: number) => number, q: [number, number, number, number], h: number): Uint8Array => {
+    const d = new Float32Array(N * N);
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) d[j * N + i] = depth(i, j);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT32F, N, N, 0, gl.DEPTH_COMPONENT, gl.FLOAT, d);
+    gl.uniform2f(gl.getUniformLocation(prog, 'u_shB'), h, 1);
+    gl.uniform4f(gl.getUniformLocation(prog, 'u_q'), q[0], q[1], q[2], q[3]);
+    gl.viewport(0, 0, OUT, OUT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const out = new Uint8Array(OUT * OUT * 4);
+    gl.readPixels(0, 0, OUT, OUT, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return out;
+  };
+  const results: ScenarioResult[] = [];
+  const at = (i: number): number => ((i + 0.5) * N) / OUT - 0.5; // the sample position (texels) of output pixel i
+  const inner = (i: number): boolean => at(i) > 5 && at(i) < N - 6; // clear of the map's clamped border
+  for (const h of [1.2, 2.39]) {
+    for (const [gx, gy] of [[0.002, 0.006], [0.006, -0.002]] as const) {
+      const out = draw((i, j) => 0.4 + gx * i + gy * j, [0.4, gx, gy, 1.05 * (Math.abs(gx) + Math.abs(gy))], h);
+      let worst = 255;
+      for (let y = 0; y < OUT; y++) for (let x = 0; x < OUT; x++) if (inner(x) && inner(y)) worst = Math.min(worst, out[(y * OUT + x) * 4]!);
+      results.push({ name: `soft shadow: a receiver sloped ${gx} / ${gy} a texel does not shadow itself (half width ${h})`, samples: [], ok: worst >= 253, note: `darkest ${worst} of 255` });
+    }
+    const out = draw((i) => (i < 32 ? 0.2 : 0.8), [0.5, 0, 0, 0], h);
+    const cdf = (t: number): number => { const a = Math.max(-1, Math.min(1, t / h)); return 0.5 + a * (1 - 0.5 * Math.abs(a)); };
+    let err = 0;
+    for (let y = 0; y < OUT; y++) for (let x = 0; x < OUT; x++) if (inner(x) && inner(y)) err = Math.max(err, Math.abs(out[(y * OUT + x) * 4]! - 255 * (1 - cdf(31.5 - at(x)))));
+    results.push({ name: `soft shadow: a step edge reads the tent's cumulative share at every pixel (half width ${h})`, samples: [], ok: err <= 4, note: `largest error ${err.toFixed(1)} of 255` });
+  }
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return results;
 }
 
 function main(): unknown {
@@ -558,6 +626,9 @@ function main(): unknown {
     results.push({ name: 'shadow: the pixel beside the occluder is the receiver-off pixel (only the shadowed one changes)', samples: [], ok: near(litBeside, offBeside), note: `${litBeside} vs ${offBeside}` });
     results.push({ name: 'shadow: control - with the receiver off the pixel behind the occluder is as lit as the one beside it', samples: [], ok: near(offBehind, offBeside), note: `${offBehind} vs ${offBeside}` });
   }
+
+  // 8b1. The soft shadow filter on the real GL: the shipped shSoft and shPlane in a program of their own, over synthetic depth maps.
+  results.push(...softShadowCases());
 
   // 8b2. Sun shadows on the passive grass, on the real GL: the grass program built WITH the vertex-stage receiver (one shadow-map tap at each blade's root) against the same program built without it.
   //      A flat grassland block, a side-on orthographic view of a 2 m x 2 m patch (cam 0.5 m above the ground, 1600 blades), the sun overhead. The shadow map is filled without any caster draw: cleared to

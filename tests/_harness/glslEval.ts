@@ -4,7 +4,7 @@
  * with itself). Supported: one function `<type> name( [const in] <type> arg, ... ) { ... }`; statements
  * `float|vec3 x = e;`, `x = e;` (a local declared above), `if ( e ) return e;`, `if ( e ) { ... }`, `return e;`; expressions with + - * / (scalar
  * broadcast), unary -, comparisons, && ||, ?:, member access (`light.position`), and the builtins max, min,
- * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, vec2, vec3, vec4 (float, bool, vec2, vec3 and vec4 locals), any, lessThan, greaterThan (a bool vector is a 0/1 array), unary `!`, a
+ * clamp, mix, abs, length, dot, exp, smoothstep, saturate, sin, fract, floor, float, all, equal, vec2, vec3, vec4 (float, bool, vec2, vec3 and vec4 locals), any, lessThan, greaterThan (a bool vector is a 0/1 array), unary `!`, a
  * mat4 times a vec4 (a mat4 is a 16-number column-major array, like the GL uniform), and `v.x = e;` / `v.z -= e;` on a local vector (copy on write). Anything else throws, so an unsupported edit to the
  * GLSL fails the test loudly rather than evaluating wrongly.
  *
@@ -66,6 +66,10 @@ const BUILTINS: Record<string, (...a: GVal[]) => GVal> = {
   greaterThan: (a, b) => zip(a, b, (x, y) => (x > y ? 1 : 0)),
   sin: (a) => map(a, Math.sin),
   fract: (a) => map(a, (x) => x - Math.floor(x)),
+  floor: (a) => map(a, Math.floor),
+  float: (a) => num(a),
+  all: (a) => ((a as readonly number[]).every((x) => x !== 0) ? 1 : 0),
+  equal: (a, b) => zip(a, b, (x, y) => (x === y ? 1 : 0)),
 };
 
 function swizzle(v: readonly number[], f: string): GVal {

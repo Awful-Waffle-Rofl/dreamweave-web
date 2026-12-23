@@ -22,6 +22,7 @@ import { DetailFadeHost, enhancedActive } from '../packages/renderer/src/dreamwe
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import { cameraRecordOf } from './_harness/cameraRecordOf.ts';
 import { addChain, addMesh, blockId, frame, makeRec, matrix, rig, type Rig } from './_harness/acgl2WorldRig.ts';
+import { preSoftShadow } from './_harness/preSoftShadow.ts';
 
 const TARGET = { framebuffer: null, width: 640, height: 480 };
 const OX = 60, OZ = 60;
@@ -143,7 +144,7 @@ describe('V4 detail fade: the GLSL text computes the same masks (evaluated, not 
     const got: Record<string, string> = {};
     for (const [k, extra] of Object.entries({ plain: {}, linear: { linearTex: true } })) for (const multi of [false, true]) {
       for (const s of programSources({ partsPerRow: 64, surfacesPerRow: 64, multiDraw: multi, ...extra })) {
-        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${preDistanceFog(preHighlight(preMpaDepthCut(s.vertex)))}\u0000${preDistanceFog(preHighlight(preMpaDepthCut(s.fragment)))}`).digest('hex').slice(0, 16);
+        if (['mesh', 'cell', 'meshMulti', 'cellMulti'].includes(s.name)) got[`${k}-${multi}-${s.name}`] = createHash('sha256').update(`${preDistanceFog(preHighlight(preMpaDepthCut(s.vertex)))}\u0000${preDistanceFog(preHighlight(preMpaDepthCut(preSoftShadow(s.fragment))))}`).digest('hex').slice(0, 16);
       }
     }
     expect(got).toEqual(PARENT_PLAIN_HASHES);

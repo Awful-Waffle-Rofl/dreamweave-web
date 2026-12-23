@@ -36,6 +36,7 @@ import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { addChain, addMesh, blockId, frame, matrix, rig } from './_harness/acgl2WorldRig.ts';
 import type { LayerTexMerge } from '../packages/world-geom/src/index.js';
 import { preSharedLandFragment } from './_harness/preSharedLandFragment.ts';
+import { preSoftShadow } from './_harness/preSoftShadow.ts';
 
 const PARAMS = { partsPerRow: 256, surfacesPerRow: 512 };
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
@@ -46,10 +47,10 @@ describe('OFF = E11: the level 1 programs are byte for byte what E11 shipped', (
   // tree up to and including the E11 merge (its shaders dir is the E12 merge's first parent: the E12 merge changed that dir only by E12's own hunks), run through waterProgramSources / programSources({ partsPerRow: 256, surfacesPerRow: 512 }) in a scratch worktree, never the tip's own output
   it('the landWater fragment and vertex text hash to the E11 head values, and so does the plain land program (nothing a level 2 build adds reaches level 1)', () => {
     const w = waterProgramSources(PARAMS)[0];
-    expect(sha(preSharedLandFragment(preDistanceFog(w.fragment)))).toBe('9c7d694a0417c347e0b945a7e9e4dc4e73d3862692b17d064aff873be183f12a');
+    expect(sha(preSharedLandFragment(preDistanceFog(preSoftShadow(w.fragment))))).toBe('9c7d694a0417c347e0b945a7e9e4dc4e73d3862692b17d064aff873be183f12a');
     expect(sha(preDistanceFog(w.vertex))).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
     const land = programSources(PARAMS).find((s) => s.name === 'land')!;
-    expect(sha(preSharedLandFragment(preDistanceFog(land.fragment)))).toBe('5768dde711849af7eea9b40f3e12d3201bdb8c5c8c7317e273102cc02622efa1');
+    expect(sha(preSharedLandFragment(preDistanceFog(preSoftShadow(land.fragment))))).toBe('5768dde711849af7eea9b40f3e12d3201bdb8c5c8c7317e273102cc02622efa1');
     expect(sha(preDistanceFog(land.vertex))).toBe('5c503aa4d6c3e7095e31b295078954b6cc4e772e2f7690c378d04ae95021e257');
   });
   it('waterProgramSources still makes exactly landWater, and programSources never lists a water program', () => {

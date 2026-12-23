@@ -40,6 +40,7 @@ import { NO_EFFECTS, type GfxController, type GfxState } from '../packages/rende
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { WorldCanvas } from '../packages/renderer/src/scene/WorldCanvas.ts';
+import { preSoftShadow } from './_harness/preSoftShadow.ts';
 
 type V3 = [number, number, number];
 const lumOf = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
@@ -362,7 +363,7 @@ describe('KEY OFF = TEXT FOR TEXT: every program the grade touches is what origi
   // The land family's fragment is hashed with the grass placement PR's shared-decode edits undone (tests/_harness/preSharedLandFragment.ts): any OTHER land change still fails.
   // The level 2 water fragment also has the distance-rule PR's anchor lane undone (tests/_harness/preAnchorWater.ts), and the foam strength factor (tests/_harness/preFoamStrength.ts).
   // Every program also has the hover highlight PR's edits undone first (tests/_harness/preHighlight.ts: the Highlight block, v_hl and the hl* helpers), then the distance-rule fog PR's (tests/_harness/preDistanceFog.ts: the Frame block's fogOrigin, v_fogRel and fragFog).
-  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(preHighlight(preMpaDepthCut(fragment))); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(preFoamStrength(f))) : f; }, (_name, vertex) => preDistanceFog(preHighlight(preMpaDepthCut(vertex))));
+  const now = goldenHashes((name, fragment) => { const f = preDistanceFog(preHighlight(preMpaDepthCut(preSoftShadow(fragment)))); return /^land/.test(name) ? preSharedLandFragment(preAnchorWater(preFoamStrength(f))) : f; }, (_name, vertex) => preDistanceFog(preHighlight(preMpaDepthCut(vertex))));
   it('the fixture is the full program set: some 20 programs with twins, and a vertex, fragment and (when graded) twin hash each', () => {
     expect(Object.keys(golden.programs).length).toBeGreaterThan(20);
     expect(Object.values(golden.programs).filter((x) => x.tf !== undefined).length).toBeGreaterThanOrEqual(20);

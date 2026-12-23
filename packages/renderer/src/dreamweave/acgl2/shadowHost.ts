@@ -20,7 +20,7 @@
  * the lights and camera units; this file changes only where they are read.
  */
 import { Vec3 } from '@ac/world-geom/math/vec3obj.js';
-import { type CascadeFitOptions, NearCascadeFit, SH_AIM_Y_FADE, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
+import { type CascadeFitOptions, NearCascadeFit, SH_AIM_Y_FADE, SH_DEFAULT_FIT, SH_LEGACY_FIT, SH_SOFT_WIDTHS_M, SH_STRENGTH_FLOOR, shadowStrength, shadowsActive } from '@ac/world-geom/shadowFit.js';
 import { shadowRecord, type ShadowRecord } from '@ac/world-geom/records/shadow.js';
 import type { GfxFrameContext } from '../gfx/GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../gfx/runtime.js';
@@ -66,8 +66,14 @@ export interface ShadowReport {
   strength: number;
   /** Whether the last frame that asked fitted a map. */
   fitted: boolean;
-  /** How many times the quantized sun key changed. */
+  /** How many times the held sun direction moved. */
   sunKeyChanges: number;
+  /** The held sun direction (unit, toward the sun) and the rule it follows (`sunStepDeg`: degrees, below 0 the earlier stepped rule). */
+  sun: number[];
+  sunStepDeg: number;
+  /** The soft filter in force: its penumbra width (m, 0 = one tap) and the last published half width in texels. */
+  softM: number;
+  softTexels: number;
   /** The fit in force: the view depth (m) the map covers, its side in texels, the sphere radius (m), the world size of a texel (m) and the pullback toward the sun (m). */
   reachM: number;
   mapSize: number;
@@ -99,7 +105,13 @@ export class ShadowHost implements SunAimSource {
   /** The `sunAim` debug switch: false keeps retail's direction for the cascade, the strength and the world draw. */
   aimEnabled = true;
   /** Replace the fit's map side, reach and pullback (the debug A/B; the next frame fits with them). */
-  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; }
+  setFit(o: CascadeFitOptions): void { this.fit.size = o.size; this.fit.reachM = o.reachM; this.fit.casterHeightM = o.casterHeightM; this.fit.wholeObjects = o.wholeObjects; this.fit.texelBias = o.texelBias; this.fit.sunStepDeg = o.sunStepDeg; this.fit.softM = o.softM; }
+  /** The `shadowSoft` strength (0 = one hardware tap, 1 = the 4-tap width, 2 = the 9-tap width); any other value is ignored. */
+  setSoft(v: number): void { const w = SH_SOFT_WIDTHS_M[v]; if (w !== undefined) this.fit.softM = w; }
+  /** The `shadowSoftBias` value: the soft filter's extra bias per texel of half width (0..1). */
+  setSoftBias(v: number): void { if (v >= 0 && v <= 1) this.fit.softBiasPerTexel = v; }
+  /** The `shadowSunStep` value: degrees (0 = every frame), or -1 for the earlier stepped rule. */
+  setSunStep(v: number): void { if (v === -1 || (v >= 0 && v <= 5)) this.fit.sunStepDeg = v; }
   /** The `shadowCharAnchor` debug switch: false puts the camera slice and the containment rule back for a live A/B (null and true: the anchor decides). */
   charAnchorDebug: boolean | null = null;
   /** The `shadowIndoorSkip` debug switch (null: the page switch decides). */
@@ -215,7 +227,7 @@ export class ShadowHost implements SunAimSource {
 
   /** `gfxDebug.info().shadows`. */
   report(): ShadowReport {
-    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, anchored: this.fit.anchored, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
+    return { active: this.gateOn, indoorSkip: this.indoorSkipEnabled, indoorSkipped: this.indoorSkipped, strength: this.strength, fitted: this.fitted, sunKeyChanges: this.fit.sunKeyChanges, sun: Array.from(this.fit.sunQ), sunStepDeg: this.fit.sunStepDeg, softM: this.fit.softM, softTexels: this.record.soft, reachM: this.fit.reachM, mapSize: this.fit.mapSide, radius: this.fit.radius, texel: this.fit.texel, pullback: this.fit.pullback, anchored: this.fit.anchored, half: this.fit.radius, center: Array.from(this.fit.center), map: Array.from(this.fit.map) };
   }
 }
 
@@ -234,6 +246,10 @@ export const installShadows: GfxFeatureInstaller = (rt) => {
   rt.debugSwitch(SHADOW_LEGACY_FIT_DEBUG_SWITCH, (on) => { host.setFit(on ? SH_LEGACY_FIT : SH_DEFAULT_FIT); });
   rt.debugValue?.('shadowReach', (v) => { if (v >= 1) host.fit.reachM = v; });
   rt.debugValue?.('shadowMapSize', (v) => { if (v >= 256 && v <= 8192) host.fit.size = Math.floor(v); });
+  // `shadowSoft` = 0 (one hardware tap, the earlier look), 1 or 2 (the soft filter's two widths); `shadowSunStep` = degrees the sun moves before the map follows (0 every frame, -1 the earlier steps).
+  rt.debugValue?.('shadowSoft', (v) => host.setSoft(v));
+  rt.debugValue?.('shadowSunStep', (v) => host.setSunStep(v));
+  rt.debugValue?.('shadowSoftBias', (v) => host.setSoftBias(v));
   rt.debugInfo('shadows', () => host.report());
 };
 

@@ -624,6 +624,48 @@ const shadowsFitS2048 = shadowFitArm('shadows.fit.s2048', 'keeps the shipped rea
 const shadowsFitR48 = shadowFitArm('shadows.fit.r48', 'fits a 48 m view slice (gfxDebug shadowReach 48) in the shipped 4096 map for the ablation slice: the row\'s delta is the cost of the last 16 m of reach (more casters in the map, no extra texels); the control reads the reach', `g.set('shadowLegacyFit', false); g.set('shadowReach', 48);`, 'the fit\'s reach in metres (gfxDebug.info().shadows.reachM)', 'reachM', 48);
 
 /**
+ * shadows.soft.off / shadows.soft.narrow / shadows.soft.aa: the paired A/B for the soft shadow filter and the every-frame sun (shadowHost.ts `shadowSoft`, `shadowSunStep`). The shipped state is
+ * strength 2 (9 taps), the sun followed every frame; each row's delta is (that arm) minus (shipped):
+ *   off:    one hardware tap and the earlier stepped sun, the state before the change, so the change's cost is MINUS this row's delta;
+ *   narrow: the 4-tap width;
+ *   aa:     the shipped values set again, the A/A control (its delta is the run's noise).
+ */
+function shadowSoftArm(name: string, describe: string, soft: number, step: number, softM: number): Ablation {
+  const q = JSON.stringify(name);
+  const read = `(() => { const g = window.__ac.gfxDebug; if (!g || typeof g.info !== 'function') throw new Error(${q} + ': __ac.gfxDebug is missing (Enhanced graphics is not installed on this page)'); const r = g.info().shadows; if (!r || typeof r.softM !== 'number') throw new Error(${q} + ': gfxDebug.info().shadows.softM is missing (the page predates the soft shadow)'); return r; })()`;
+  return {
+    name,
+    describe,
+    apply: `(() => {
+      const S = (window.__perfAbl ||= {}); if (S[${q}]) return { already: true, touched: [] };
+      const was = ${read}; S[${q}] = { softM: was.softM, sunStepDeg: was.sunStepDeg };
+      const g = window.__ac.gfxDebug; g.set('shadowSoft', ${soft}); g.set('shadowSunStep', ${step});
+      return { was: S[${q}], touched: [] };
+    })()`,
+    revert: `(() => {
+      const S = window.__perfAbl; const rec = S && S[${q}]; if (!rec) return { restored: false, replacedByGame: false, gameOwned: [] };
+      window.__ac.gfxDebug.set('shadowLegacyFit', false);
+      const r = ${read}; const ok = r.softM === rec.softM && r.sunStepDeg === rec.sunStepDeg;
+      delete S[${q}];
+      return { restored: ok, replacedByGame: !ok, gameOwned: [] };
+    })()`,
+    control: {
+      quantity: 'the soft filter width in metres (gfxDebug.info().shadows.softM)',
+      observe: `(async () => {
+        ${FRAMES_JS}
+        await frames(${CONTROL_FRAMES});
+        return ${read}.softM;
+      })()`,
+      expect: { kind: 'equals', value: softM, tol: 0.001 },
+    },
+  };
+}
+
+const shadowsSoftOff = shadowSoftArm('shadows.soft.off', 'puts one hardware tap and the earlier stepped sun back (gfxDebug shadowSoft 0, shadowSunStep -1) for the ablation slice: the row\'s delta is MINUS what the soft, smoothly moving shadow costs', 0, -1, 0);
+const shadowsSoftNarrow = shadowSoftArm('shadows.soft.narrow', 'draws the 4-tap soft width (gfxDebug shadowSoft 1) for the ablation slice: the row\'s delta is what the 4 taps save against the shipped 9', 1, 0, 0.08);
+const shadowsSoftAa = shadowSoftArm('shadows.soft.aa', 'sets the shipped shadow filter and sun rule again (gfxDebug shadowSoft 2, shadowSunStep 0): the A/A control of the soft shadow rows', 2, 0, 0.14);
+
+/**
  * interiors.far: the far-interior rule (dreamweave/world/farBuildingInterior.ts, retail gap 7): a building's interior (rooms, furniture, doorway punch) draws from outside only while the
  * building part's CURRENT degrade level has doorway polygons (RenderDeviceD3D::DrawBuilding @ 0059f2a0 draws part 0 portals-only through that level's drawing BSP), so past level 0's range
  * plus the Degrade Distance most buildings' interiors stop drawing. The rule is ON by default in DreamWeave, so the row opens the page with ?farinterior=0 (baseParams: off in the base arm) and this
@@ -1467,6 +1509,9 @@ export const ABLATIONS: readonly Ablation[] = [
   shadowsIndoorSkipOff,
   shadowsFitLegacy,
   shadowsFitS2048,
+  shadowsSoftOff,
+  shadowsSoftNarrow,
+  shadowsSoftAa,
   shadowsFitR48,
   remoteTransitionOff,
   chatAppendOff,
