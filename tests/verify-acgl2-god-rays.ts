@@ -692,6 +692,9 @@ describe('GodRaysStage: the strength knobs', () => {
 
   it('an input built without the knobs (a caller from before them, like the host smoke page) gets the shipped numbers', () => {
     expect(received({ gain: undefined, skyShare: undefined, reach: undefined })).toEqual(received({}));
+    // PostChain.godRays (the stage's input) is handed to the host as the record type (renderer main.ts), so the two shapes must stay assignable.
+    const asRecord: ReturnType<typeof createGodRaysRecord> = createGodRaysInput();
+    expect(Object.keys(asRecord)).toEqual(Object.keys(createGodRaysRecord()));
   });
 
   it('the host hands its debug values to the record the stage reads, and the record starts with none', () => {
