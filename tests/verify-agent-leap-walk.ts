@@ -132,6 +132,17 @@ describe('walkTo across a route leap', () => {
     expect(r.message).toMatch(/came down short/);
   });
 
+  it('a jump that drops into the gap just short of its landing came down short, not off the route', async () => {
+    world([NEAR, FAR], JOG);
+    host.onLaunch = () => {
+      const [from, to] = [...said(/walk jump from/)[0].matchAll(/\((\d+\.\d+), /g)].map((m) => Number(m[1]));
+      host.floors = (x, y) => (x <= NEAR[1] && y >= NEAR[2] && y <= NEAR[3] ? [0] : [-30]);
+      host.airborne!.vx = 0; host.airborne!.vy = 0; host.me.x += to - from - 0.5;
+    };
+    const r = await walk();
+    expect(r.message).toMatch(/came down short/);
+  });
+
   it('with stay_with, waits at the take-off for a fellow behind, though the jump lands well short of the leap point', () => {
     world([NEAR, FAR], [{ x: 59, y: 50, z: 0, leap: 3 }, { x: 66, y: 50, z: 0 }]);
     host.add({ guid: 0x500000aa, name: 'Pal', cell: DUNGEON + 0x21, x: 42, y: 50, z: 0 });

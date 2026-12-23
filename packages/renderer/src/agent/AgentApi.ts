@@ -14120,9 +14120,10 @@ export class AgentApi {
         const lp = route[0]?.leap !== undefined && (j.spec.onward || Math.hypot(route[0].x - to.x, route[0].y - to.y) < 4) ? route[0] : null;
         if (landedAt.z < j.spec.from.z - 1 && !lp) feats.drops.push(j.spec.from.z - landedAt.z);
         if (lp) {
-          // Short: not as far along the jump as planned (to a metre). A jump flown long, or aside, is off the route instead.
+          // Short: not as far along the jump as planned (to a metre; down a floor, at all: a body off the far lip and into the
+          // gap fell short). A jump flown long, or aside, is off the route instead.
           const span = Math.hypot(to.x - from.x, to.y - from.y);
-          const short = span > 0 && ((landedAt.x - from.x) * (to.x - from.x) + (landedAt.y - from.y) * (to.y - from.y)) / span < span - 1;
+          const short = span > 0 && ((landedAt.x - from.x) * (to.x - from.x) + (landedAt.y - from.y) * (to.y - from.y)) / span < span - (landedAt.z < from.z - AgentApi.FLOOR_APART_M ? 0 : 1);
           leapMissed = { width: lp.leap!, x: landedAt.x, y: landedAt.y, z: landedAt.z, short };
           if (landedAt.z < from.z - AgentApi.FLOOR_APART_M) {
             release();
