@@ -690,6 +690,10 @@ describe('GodRaysStage: the strength knobs', () => {
     expect([godRaysKnob(0.5, 9, 1, 2), godRaysKnob(3, 9, 1, 2), godRaysKnob(1.5, 9, 1, 2)]).toEqual([1, 2, 1.5]);
   });
 
+  it('an input built without the knobs (a caller from before them, like the host smoke page) gets the shipped numbers', () => {
+    expect(received({ gain: undefined, skyShare: undefined, reach: undefined })).toEqual(received({}));
+  });
+
   it('the host hands its debug values to the record the stage reads, and the record starts with none', () => {
     const r = hostRig([0.2, 0.6, -1]);
     r.run();

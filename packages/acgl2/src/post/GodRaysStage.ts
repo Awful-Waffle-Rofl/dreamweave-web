@@ -40,16 +40,16 @@ export interface GodRaysInput {
   g: number;
   b: number;
   /** The live knobs (shaders/godRays.ts): a negative or non-finite number is the shipped value, anything else is clamped to the knob's range (`godRaysKnob`). */
-  gain: number;
-  skyShare: number;
-  reach: number;
+  gain?: number;
+  skyShare?: number;
+  reach?: number;
 }
 
 export function createGodRaysInput(): GodRaysInput { return { strength: 0, x: 0.5, y: 0.5, aspect: 1, r: 1, g: 1, b: 1, gain: -1, skyShare: -1, reach: -1 }; }
 
-/** One knob's value: `dflt` for a negative or non-finite one, else clamped to `min`..`max`. */
-export function godRaysKnob(v: number, dflt: number, min: number, max: number): number {
-  return !(v >= 0) || v === Infinity ? dflt : v < min ? min : v > max ? max : v;
+/** One knob's value: `dflt` for a missing, negative or non-finite one, else clamped to `min`..`max`. */
+export function godRaysKnob(v: number | undefined, dflt: number, min: number, max: number): number {
+  return v === undefined || !(v >= 0) || v === Infinity ? dflt : v < min ? min : v > max ? max : v;
 }
 
 interface Programs {
