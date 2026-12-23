@@ -144,7 +144,7 @@ describe('the program text', () => {
   });
   it('a point that draws nothing emits one position outside the clip volume, and every early reject uses it', () => {
     expect(v).toContain('gl_Position = vec4(2.0, 2.0, 2.0, 1.0);');
-    expect((v.match(/emitNothing\(\); return;/g) ?? []).length).toBe(4); // radius, window, building cell, and road or the keep test
+    expect((v.match(/emitNothing\(\); return;/g) ?? []).length).toBe(5); // radius, window, building cell, road or the best corner's reach, and the drawn ground's reach
   });
   it('the tint chain carries every entry of the table and the default, so editing the table changes the shader', () => {
     for (const [t, c] of Object.entries(GRASS_TINTS)) expect(v).toMatch(new RegExp(`if \\(ty == ${t}\\) return vec3\\(${c.map((x) => String(x).replace('.', '\\.')).join(', ')}\\);`));
@@ -166,7 +166,7 @@ describe('the program text', () => {
 describe('the uniform slots: one table, pinned by number, shared by GrassPass.stage and the shader text', () => {
   it('the slot numbers are the documented layout (a swap of two of them on either side shows here, not only in a picture)', () => {
     expect({ ...GRASS_U }).toEqual({
-      fracX: 0, fracZ: 1, spacing: 2, radius: 3, winX: 4, winZ: 5, camY: 6, time: 7, height: 8, width: 9, farDensity: 10, wind: 11, fade: 12, anchorX: 13, anchorZ: 14,
+      fracX: 0, fracZ: 1, spacing: 2, radius: 3, winX: 4, winZ: 5, camY: 6, time: 7, height: 8, width: 9, farDensity: 10, wind: 11, fade: 12, anchorX: 13, anchorZ: 14, band: 15,
     });
     expect({ ...GRASS_I }).toEqual({ tileX: 0, tileZ: 1, side: 2, half: 3 });
     expect(new Set(Object.values(GRASS_U)).size).toBe(Object.keys(GRASS_U).length); // no two meanings share a slot
@@ -180,18 +180,17 @@ describe('the uniform slots: one table, pinned by number, shared by GrassPass.st
     has('float spacing = u_g[0].z, radius = u_g[0].w;');
     has('- u_g[0].xy) * spacing;'); // the camera fraction
     has('vec2 wl = rel - u_g[1].xy;'); // the window origin
-    has('float thin = mix(1.0, u_g[2].z, dist / radius);'); // far density
+    has('float farD = u_g[2].z, band = u_g[3].w;'); // far density and the rise band
     has('float bladeH = u_g[2].x *');
     has('float bladeW = u_g[2].y *');
     has('gy - u_g[1].z -'); // the camera height
     has('phase, u_g[1].w) * ('); // the clock into swayCore
     has('* u_g[2].w);'); // the wind gain
-    has('radius * u_g[3].x,'); // the edge fade fraction
     has('int side = u_gI.z;'); has('- u_gI.w;'); has('gHash2(u_gI.xy + ivec2(di, dj))');
   });
   it('the far-density and wind reads are not each other (the swap this table exists to catch)', () => {
     const v = grassVertex();
-    expect(v).not.toContain('mix(1.0, u_g[2].w');
+    expect(v).not.toContain('farD = u_g[2].w');
     expect(v).not.toContain('* u_g[2].z);');
   });
 });

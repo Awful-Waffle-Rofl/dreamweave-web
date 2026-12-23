@@ -147,7 +147,7 @@ export class GrassPass {
    * them, 80 B per frame, in the old `fillLattice(l, sp, lat, cam, tx, tz, height, width, farDensity, wind, fade, time)`), while a store into a double field of a long-lived object allocates nothing. Initialised with
    * non-integers so the fields are double from the start.
    */
-  private readonly tun = { height: 0.5, width: 0.5, farDensity: 0.5, wind: 0.5, fade: 0.5, time: 0.5, density: 0.5, radius: 0.5 };
+  private readonly tun = { height: 0.5, width: 0.5, farDensity: 0.5, wind: 0.5, fade: 0.5, time: 0.5, density: 0.5, radius: 0.5, band: 0.5 };
 
   /**
    * Fill the lattice part of a layer (the same numbers whatever the program): tile, fraction, spacing, radius, window offset, the centre's offset from the camera and the tunables (`this.tun`). The tile and
@@ -156,7 +156,7 @@ export class GrassPass {
   private fillLattice(l: Layer, lat: GrassLattice, cam: ArrayLike<number>, tx: number, tz: number): void {
     const field = this.d.field, ctr = this.ctr, rel = this.rel;
     const sp = lat.spacing;
-    const { height, width, farDensity, wind, fade, time } = this.tun;
+    const { height, width, farDensity, wind, fade, time, band } = this.tun;
     const u = l.uni, i = l.ints;
     i[GRASS_I.tileX] = tx; i[GRASS_I.tileZ] = tz; i[GRASS_I.side] = lat.side; i[GRASS_I.half] = lat.half;
     u[GRASS_U.fracX] = ctr[0] / sp - tx; u[GRASS_U.fracZ] = ctr[2] / sp - tz; u[GRASS_U.spacing] = sp; u[GRASS_U.radius] = lat.radius;
@@ -164,7 +164,8 @@ export class GrassPass {
     u[GRASS_U.camY] = cam[1]; u[GRASS_U.time] = time;
     u[GRASS_U.height] = Number.isFinite(height) ? Math.max(height, 0) : 0; u[GRASS_U.width] = Number.isFinite(width) ? Math.max(width, 0) : 0;
     u[GRASS_U.farDensity] = clamp01(farDensity); u[GRASS_U.wind] = Number.isFinite(wind) ? Math.max(wind, 0) : 0;
-    u[GRASS_U.fade] = clamp01(fade); u[GRASS_U.anchorX] = rel[0]; u[GRASS_U.anchorZ] = rel[2]; u[15] = 0;
+    u[GRASS_U.fade] = clamp01(fade); u[GRASS_U.anchorX] = rel[0]; u[GRASS_U.anchorZ] = rel[2];
+    u[GRASS_U.band] = Number.isFinite(band) ? Math.max(band, 0) : 0;
   }
 
   /** Fill the style part of a styled layer (u_gW, u_gS) from the table entry; the alpha mode (slot 0) is written at draw time. */
@@ -210,7 +211,7 @@ export class GrassPass {
       tun.density = input.density; tun.radius = input.radiusM;
       latticeOf(tun, lat);
       const sp = lat.spacing;
-      tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction;
+      tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction; tun.band = input.fadeBandM;
       this.fillLattice(l0, lat, cam, Math.floor(ctr[0] / sp) | 0, Math.floor(ctr[2] / sp) | 0);
       l0.prog = 'grass'; l0.styled = false; l0.soft = false; l0.verts = GRASS_VERTS_PER_BLADE; l0.n = lat.side * lat.side;
       this.layerCount = 1;
@@ -237,8 +238,8 @@ export class GrassPass {
     tun.density = shell ? 1 / (d.shellGridM * d.shellGridM) : parent ? parent.layer2Density : input!.density; tun.radius = parent ? parent.layer2RadiusM : input!.radiusM;
     latticeOf(tun, lat);
     const sp = lat.spacing;
-    if (input) { tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction; }
-    else { tun.height = d.heightM; tun.width = d.widthM; tun.farDensity = d.farDensity; tun.wind = d.wind; tun.fade = d.fadeFraction; }
+    if (input) { tun.height = input.heightM; tun.width = input.widthM; tun.farDensity = input.farDensity; tun.wind = input.wind; tun.fade = input.fadeFraction; tun.band = input.fadeBandM; }
+    else { tun.height = d.heightM; tun.width = d.widthM; tun.farDensity = d.farDensity; tun.wind = d.wind; tun.fade = d.fadeFraction; tun.band = d.fadeBandM; }
     this.fillLattice(l, lat, cam, Math.floor(this.ctr[0] / sp) | 0, Math.floor(this.ctr[2] / sp) | 0);
     this.fillStyle(l, d);
     l.prog = d.program; l.styled = true;

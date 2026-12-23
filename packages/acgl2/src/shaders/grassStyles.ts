@@ -27,7 +27,7 @@ import {
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
-import { COMP, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
+import { COMP, GLSL_GRASS_GROW, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
 
 /** The float slots of `uniform vec4 u_gS[4]` (slot = 4 * vec4 index + component): GrassPass writes by this table and the shader reads by it. */
 export const GRASS_S = {
@@ -90,7 +90,7 @@ uniform ivec4 u_gI;
 uniform ivec4 u_gW;
 uniform vec4 u_g[4];
 uniform vec4 u_gS[4];
-${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}${toneFunction()}${ground ? GLSL_GRASS_GROUND : ''}`;
+${GLSL_VERTEX_FOG}${vertexLight('1.0', true, true)}${receive ? GLSL_SHADOW_RECEIVE_GRASS : ''}${GLSL_SWAY_CORE}${GLSL_GRASS_HEIGHT}${GLSL_GRASS_SLOPE}${GLSL_GRASS_HASH}${GLSL_STYLE_HELPERS}${toneFunction()}${ground ? GLSL_GRASS_GROW + GLSL_GRASS_GROUND : ''}`;
 
 const EMIT_NOTHING = `// A point that draws nothing: a position outside the clip volume (every vertex of the instance is the same point, so no triangle survives clipping).
 void emitNothing() {
@@ -125,13 +125,16 @@ function placement(patchOn: boolean): string {
   if (dist >= radius) { emitNothing(); return; }
   vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
 ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
-  float thin = mix(1.0, ${gu(GRASS_U.farDensity)}, dist / radius);
   vec2 wpos = (vec2(wt) + jit) * spacing; // stable world metres (camera independent; float32 is plenty for a noise of metres)
   float patchW = 1.0;
 ${patchOn ? `  float period = ${gs(GRASS_S.patchPeriod)};
   if (period > 0.0) patchW = smoothstep(${gs(GRASS_S.patchLow)}, ${gs(GRASS_S.patchHigh)}, patchField(wpos, period));` : ''}
   float rnd = u01(gHash(h0 ^ 0xa511e9b3u));
-  if (road > ${f(GRASS_ROAD_CUTOFF)} || rnd >= max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * thin * patchW || rnd >= grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * thin * patchW) { emitNothing(); return; }
+  float farD = ${gu(GRASS_U.farDensity)}, band = ${gu(GRASS_U.band)};
+  if (road > ${f(GRASS_ROAD_CUTOFF)} || dist >= grassEndDist(rnd, max(max(vSW.y, vSE.y), max(vNW.y, vNE.y)) * patchW, farD, radius, band)) { emitNothing(); return; }
+  float endD = grassEndDist(rnd, grassGroundKeep(vSW, vSE, vNW, vNE, cell, fr) * patchW, farD, radius, band);
+  if (dist >= endD) { emitNothing(); return; }
+  float grow = grassGrow(dist, endD, band);
   float gy = grassTerrainHeight(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr);
   vec2 slope = grassTerrainSlope(vSW.x, vNW.x, vSE.x, vNE.x, cell.x, fr) / ${f(GRASS_CELL_M)};
   vec3 nrm = normalize(vec3(-slope.x, 1.0, -slope.y));
@@ -171,7 +174,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
   float ang = clumpYaw + (float(b) - mid) * 0.5 + (u01(hb) - 0.5) * 0.3;
   vec2 bendDir = vec2(cos(ang), sin(ang));
   vec2 right = vec2(-bendDir.y, bendDir.x);
-  float bladeH = clumpH * (0.78 + 0.4 * u01(gHash(hb ^ 0x85ebca6bu)));
+  float bladeH = clumpH * (0.78 + 0.4 * u01(gHash(hb ^ 0x85ebca6bu))) * grow;
   float bladeW = ${gu(GRASS_U.width)} * (0.85 + 0.3 * u01(gHash(hb ^ 0x297a2d39u)));
   float bend = bladeH * ${gs(GRASS_S.curve)} * (0.75 + 0.5 * outward + 0.3 * u01(gHash(hb ^ 0xc2b2ae35u)));
   vec2 rootOff = n > 1 ? bendDir * (0.02 * u01(gHash(hb ^ 0x7f4a7c15u))) : vec2(0.0);
@@ -191,7 +194,7 @@ ${placement(true)}  // The clump: which blade of how many this vertex belongs to
   v_light = ${receive ? `grassShadowLight(vertexLight(nRound), nRound, grassShadowVis(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm))` : 'vertexLight(nRound)'};
   v_rel = pos;
   v_t = t;
-  v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
+  v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
   vec3 base = colorJitter(groundTone(int(vNear.w + 0.5)), hb, ${gs(GRASS_S.jitter)});
   if (${gs(GRASS_S.patchPeriod)} > 0.0) { // per-patch colour: a drier / greener cast chosen by the patch cell
     float pc = u01(gHash2(ivec2(floor(wpos / ${gs(GRASS_S.patchPeriod)})) + ivec2(31, 57))) - 0.5;
@@ -253,7 +256,7 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   if (q >= quads) { q = quads - 1; lv = 3; }
   float yaw = 6.2831853 * u01(gHash(h0 ^ 0x2c1b3c6du)) + float(q) * 3.14159265 / float(quads);
   vec2 right = vec2(cos(yaw), sin(yaw));
-  float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u)));
+  float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u))) * grow;
   float W = ${gs(GRASS_S.k1)};
   float uu = float(lv & 1), vv = float(lv >> 1);
   vec2 horiz = relCam + right * ((uu - 0.5) * W);
@@ -266,7 +269,7 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   v_rel = pos;
   v_uv = vec2(uu, vv);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
-  v_fade = clamp((radius - dist) / max(radius * ${gu(GRASS_U.fade)}, 0.0001), 0.0, 1.0);
+  v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
   v_col = colorJitter(groundTone(int(vNear.w + 0.5)), h0, ${gs(GRASS_S.jitter)});
 }
 `;

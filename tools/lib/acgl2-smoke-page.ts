@@ -615,7 +615,7 @@ function main(): unknown {
     // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, the shipped look) and shells (6)
     for (const style of [0, 1, 5, 6]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
       const plain = build(false, progs), recv = build(true, progs);
       const tag = `style ${style} (${progs.join('+')})`;
@@ -656,7 +656,7 @@ function main(): unknown {
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
     for (const style of [0, 1, 5, 6]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.farDensity = 1;
+      input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
       const fail = set.finish();
@@ -680,6 +680,11 @@ function main(): unknown {
         const c0 = render(0, null), c1 = render(0.4, 0.1), c2 = render(0, 0), c3 = render(6, 0), c4 = render(2.5, 0);
         const n0 = count(c0, 0, W);
         results.push({ name: `grass distance ${tag}: control - with no anchor the scene draws blades (a frame of nothing would pass the identity checks)`, samples: [], ok: n0 > 200, note: `${n0} blade pixels` });
+        // The rise band reaches the shader: with a band far wider than the radius every blade is barely out of the ground, so the same scene draws a small share of the pixels (the shell has no rise).
+        if (style !== 6) {
+          input.fadeBandM = 30; const low = count(render(0, null), 0, W); input.fadeBandM = 0.3;
+          results.push({ name: `grass distance ${tag}: a 30 m rise band over a 3 m radius leaves every blade barely risen (the band reaches the program)`, samples: [], ok: low < n0 * 0.35, note: `${low} against ${n0} pixels` });
+        }
         results.push({ name: `grass distance ${tag}: the camera on the character is byte-identical to no anchor`, samples: [], ok: eq(c2, c0) });
         // (a shell's upper layers fade by their own distance from the centre, which a 0.4 m shift does change: the shell is checked by the other frames only)
         if (style !== 6) results.push({ name: `grass distance ${tag}: a character 0.4 m from the camera draws the same blades at the same world places (byte-identical to no anchor)`, samples: [], ok: eq(c1, c0), note: `${count(c1, 0, W)} blade pixels vs ${n0}` });
@@ -700,14 +705,14 @@ function main(): unknown {
   {
     const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
     const cam = [BX * 192 + 84, CAMY, BY * 192 + 96];
-    const type = (c: number): number => (c <= 3 ? 1 : 14);
+    const type = (c: number): number => (c <= 3 ? 1 : 13); // 13 SedimentaryRock: a bare type
     const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81);
     for (let c = 0; c < 9; c++) for (let r = 0; r < 9; r++) terrain[c * 9 + r] = type(c) << 2;
     const blockT: GrassBlockTerrain = { heights, terrain };
     const idOfBlock = ((BX << 24) | (BY << 16) | 0xffff) >>> 0;
     const texMerge = {
       baseTexSize: 4,
-      terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05000001 } }, { terrainType: 14, terrainTex: { texGID: 0x05000002 } }],
+      terrainDesc: [{ terrainType: 1, terrainTex: { texGID: 0x05000001 } }, { terrainType: 13, terrainTex: { texGID: 0x05000002 } }],
       cornerTerrainMaps: [{ tCode: 8, texGID: 0x05000010 }], sideTerrainMaps: [{ tCode: 9, texGID: 0x05000011 }], roadMaps: [],
     } as never;
     const built = buildTerrainGeometry({ landblockId: idOfBlock, heights, terrain }, retailBlockLod(0, 0), texMerge);
@@ -716,7 +721,7 @@ function main(): unknown {
     const header = built.words[blendCell * 8];
     const hasOverlay = ((header >>> 6) & 7) !== 0;
     const baseOf = (c: number): number => built.words[(c * 8 + 4) * 8] & 31;
-    results.push({ name: 'grass placement: control - the land\'s planner gives the blend cell a rock overlay over a grass base, and the plain cells their own type', samples: [], ok: hasOverlay && baseOf(3) === 1 && baseOf(1) === 1 && baseOf(5) === 14, note: `header 0x${header.toString(16)}, base types ${baseOf(1)} ${baseOf(3)} ${baseOf(5)}` });
+    results.push({ name: 'grass placement: control - the land\'s planner gives the blend cell a rock overlay over a grass base, and the plain cells their own type', samples: [], ok: hasOverlay && baseOf(3) === 1 && baseOf(1) === 1 && baseOf(5) === 13, note: `header 0x${header.toString(16)}, base types ${baseOf(1)} ${baseOf(3)} ${baseOf(5)}` });
     // textures: the alpha-map array (2 layers of 4 x 4, alpha constant per frame), the cell-layer texture (slot 0), and the block-offset texture through the Frame update (side 8 in w)
     const alphaTex = gl.createTexture()!;
     a.cache.unpackDefaults();
@@ -752,7 +757,7 @@ function main(): unknown {
     };
     for (const style of [0, 5]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
@@ -795,14 +800,14 @@ function main(): unknown {
   }
 
   // 8b4. Grass placement against the land's OWN cell decode, a non-constant alpha map and every rotation (shaders/land.ts GLSL_LAND_LAYER_DECODE is shared by the land fragment and the grass).
-  //      One flat block of rock (plain cells: base type 14, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
+  //      One flat block of rock (plain cells: base type 13, no overlay). Test cells carry hand-written layer words that DISAGREE with the vertices (three grass corners, one rock: the old bilinear placement grows
   //      blades over the whole cell), so only the words and the alpha map decide where blades grow: a rock base with a grass overlay in slot 0, 1 or 2 laid by a horizontal RAMP alpha map at rotations 0..3
   //      (opacity 1 - u: grass on the side the rotation maps to low u), and a grass base with a road layer (slot 0) whose ramp leaves grass on the far side. The grass side is predicted on the CPU from the
   //      same tables (landOverlayUvJs: LAND_UV / SW_C / SE_C / NW_C) and the ramp; the blades must be on that half and few on the opposite one. Control: the same cell with its rotation field changed by two
   //      puts the blades on the OTHER half, so a wrong rotation, slot or table entry cannot pass.
   {
     const BX = 100, BY = 100, CAMY = 20.5, SCALE = 1 / 24;
-    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(14 << 2);
+    const heights = new Array<number>(81).fill(10), terrain = new Array<number>(81).fill(13 << 2);
     const cells = [
       { name: 'overlay slot 0 rot 0', cx: 1, cy: 1, kind: 'overlay', slot: 0, rot: 0, axis: 0 },
       { name: 'overlay slot 1 rot 1 (v ramp)', cx: 4, cy: 1, kind: 'overlay', slot: 1, rot: 1, axis: 1 },
@@ -814,17 +819,17 @@ function main(): unknown {
     ] as const;
     for (const c of cells) { // three grass corners and one more (rock, or a second grass type for the road cell): not plain, and the old placement sees mostly grass
       terrain[c.cx * 9 + c.cy] = 1 << 2; terrain[(c.cx + 1) * 9 + c.cy] = 1 << 2; terrain[c.cx * 9 + c.cy + 1] = 1 << 2;
-      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 14) << 2;
+      terrain[(c.cx + 1) * 9 + c.cy + 1] = (c.kind === 'road' ? 3 : 13) << 2;
     }
     const blockT: GrassBlockTerrain = { heights, terrain };
     const wordsFor = (flip: number): Uint32Array => {
       const row = new Uint32Array(CELL_TEXELS_PER_ROW * 4);
-      for (let i = 0; i < 64; i++) row[i * 8] = 14; // every cell: base type 14, nothing else
+      for (let i = 0; i < 64; i++) row[i * 8] = 13; // every cell: base type 13, nothing else
       for (const c of cells) {
         const o = (c.cx * 8 + c.cy) * 8;
         const rot = (c.rot + flip) & 3;
         if (c.kind === 'overlay') {
-          row[o] = 14 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
+          row[o] = 13 | (1 << (6 + c.slot)) | (rot << (12 + 2 * c.slot));
           row[o + 1 + (c.slot === 2 ? 1 : 0)] |= c.slot === 1 ? 2 << 16 : 2;   // overlay texture layer 2 (slot 0: t0.y low, 1: t0.y high, 2: t0.z low)
           row[o + 3] = 1 | ((c.slot === 0 ? 1 : c.slot === 1 ? 1 << 5 : 1 << 10) << 16); // base layer 1; overlay terrain type 1 (grass) in the slot's 5 bits
           row[o + 4 + (c.slot === 2 ? 1 : 0)] |= (c.axis + 1) << (c.slot === 1 ? 16 : 0);     // alpha-map layer + 1: layer 0 is the u ramp, layer 1 the v ramp: slot 0: t1.x low, 1: t1.x high, 2: t1.y low
@@ -881,7 +886,7 @@ function main(): unknown {
     };
     for (const style of [0, 5]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
-      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.farDensity = 1;
+      input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }
       const progs = grassProgramsNeeded(input);
       const set = new ProgramSet(gl, a.caps, grassProgramSources(progs, false));
