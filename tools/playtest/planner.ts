@@ -1490,7 +1490,7 @@ function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
 /** True when the leaf makes an item by using one on another. */
 /** How far a leaf goes beyond the routes a first pass has: 2 when it talks an item out of an NPC, 1 when it combines, else 0. */
 function newness(l: Leaf): number {
-  if (l.actions.some((a) => a.kind === 'agent' && a.talk !== undefined)) return 2;
+  if (l.actions.some((a) => a.kind === 'agent' && a.op === 'walkUse' && a.talk !== undefined)) return 2;
   return l.actions.some((a) => a.kind === 'agent' && a.op === 'useOn') ? 1 : 0;
 }
 

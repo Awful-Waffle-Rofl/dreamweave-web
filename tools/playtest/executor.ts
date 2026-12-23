@@ -252,7 +252,7 @@ export function defaultGuideTimeoutMs(plan: Plan, strict = false): number {
   const takes = strict ? plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'takeFrom').length, 0) * TAKE_BUDGET_S : 0;
   const buys = buysOf(plan).length * BUY_BUDGET_S;
   const crafts = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.op === 'useOn').length, 0) * USE_ON_ATTEMPTS * (USE_ON_CONFIRM_MS / 1000 + 10);
-  const talks = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.talk !== undefined).length, 0) * TALK_ATTEMPTS * (TALK_CONFIRM_MS / 1000 + 10);
+  const talks = plan.steps.reduce((k, s) => k + s.actions.filter((a) => a.kind === 'agent' && a.op === 'walkUse' && a.talk !== undefined).length, 0) * TALK_ATTEMPTS * (TALK_CONFIRM_MS / 1000 + 10);
   return Math.min(TRAVEL_BUDGET_CAP_S, Math.min(1800, 120 + 90 * n) + TRAVEL_BUDGET_S * travels + waits + fights + takes + buys + crafts + talks) * 1000;
 }
 
