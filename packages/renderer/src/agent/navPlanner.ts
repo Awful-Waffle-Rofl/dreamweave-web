@@ -65,6 +65,9 @@ export interface JumpSearch {
 /** A take-off this near (m, horizontal; within half a metre of height) one in JumpSearch.skipFrom is not jumped from. */
 export const SKIP_TAKEOFF_M = 0.3;
 
+/** How far below both the take-off and the goal (m) a hop on the way to a leap's jump (JumpSearch.hops) may land. */
+export const HOP_SINK_M = 1.5;
+
 /** Whether a flight from `a` to `b` lands in, or passes over, one of `disks` (horizontal, within each one's height span). */
 export function flightCrossesDisk(a: NavPoint, b: NavPoint, disks: ReadonlyArray<{ x: number; y: number; z: number; r: number; span?: number }>): boolean {
   const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
@@ -353,7 +356,11 @@ export class PathSearch {
         }
         if (!js.hops) { this.flights += flights; continue; }
       }
-      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...accept });
+      // A hop is onto a stepping stone, never down into the gap: the search with hops found a way through the floor below
+      // (a 6 m drop) before the step-aside tries could find the single jump across.
+      const low = advance ? Math.min(p.z, this.goal.z ?? p.z) - HOP_SINK_M : -Infinity;
+      const hop = advance ? { accept: (to: NavPoint, via: NavPoint) => to.z >= low && !flightCrossesDisk(via, to, avoid) } : accept;
+      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...hop });
       this.flights += flights;
       for (const o of options) {
         const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);

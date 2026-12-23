@@ -180,6 +180,24 @@ describe('the search that may hop on the way', () => {
     expect(r.status === 'found' ? r.path.filter((q) => q.jump).map((q) => !!q.jump!.onward) : r.status).toEqual([false, true]);
   });
 
+  it('never hops down into the gap: a stone 2.5 m below both sides is no way, though a jump climbs out of it', () => {
+    // A jumper who rises 3 m, and a far side near enough to make from 2.5 m down: only the stone's depth rules it out.
+    const near: Rect[] = [NEAR, [2.5, 5, -2, 2], [7, 20, -2, 2]];
+    const deep = (stoneZ: number): JumpKit => ({
+      ...kitOf(near, 3),
+      floor: (x, y, fromZ) => (inside([near[1]], x, y) ? (fromZ >= stoneZ - 0.05 ? stoneZ : -300) : inside(near, x, y) && fromZ >= -0.05 ? 0 : -300),
+      launch: (power, walk) => ({ forward: walk ? 3.12 : 3, up: Math.sqrt(19.6 * 3 * power) }),
+    });
+    const hopping = (stoneZ: number) => {
+      const s = new PathSearch(probeOf(near), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: deep(stoneZ), maxDamage: 100, advance: makeLeapAdvance(probeOf(near), route, null), hops: true } });
+      let r = s.step(1e9);
+      while (!r) r = s.step(1e9);
+      return r.status;
+    };
+    expect(hopping(-1)).toBe('found');
+    expect(hopping(-2.5)).toBe('none');
+  });
+
   it('never ends by walking on from a hop: with no landing passing the rule there is no way', () => {
     const never = Object.assign(() => null, { key: 'never' });
     expect(search(never, true).status).toBe('none');
