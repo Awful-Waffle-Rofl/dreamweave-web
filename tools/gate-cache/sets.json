@@ -24,7 +24,8 @@
       "tests/verify-bug-dungeon-login-black.ts",
       "tests/verify-dreamweave-folder-dat-version.ts",
       "tests/verify-bug-remote-running-jump-snapback.ts",
-      "tests/verify-agent-colier-way-round.ts"
+      "tests/verify-agent-colier-way-round.ts",
+      "tests/verify-agent-leap-advance-dat.ts"
     ]
   }
 }

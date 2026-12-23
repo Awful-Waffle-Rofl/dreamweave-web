@@ -14,6 +14,7 @@
  * share frames with rendering.
  */
 
+import type { LeapAdvance } from './leapAdvance.js';
 import { dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
 
 export interface NavPoint { x: number; y: number; z: number }
@@ -49,6 +50,11 @@ export interface JumpSearch {
    * 0.3 m further along went down (0x5779, 2026-10-17 11:28:41–11:29:30Z).
    */
   skipFrom?: () => ReadonlyArray<NavPoint>;
+  /**
+   * The search is for a doorway route's leap: only a jump whose landing takes the route on (leapAdvance) is taken, every
+   * other is refused, and the first one found ends the search.
+   */
+  advance?: LeapAdvance;
 }
 
 /** A take-off this near (m, horizontal; within half a metre of height) one in JumpSearch.skipFrom is not jumped from. */
@@ -243,7 +249,7 @@ export class PathSearch {
       q(this.start.x), q(this.start.y), q(this.start.z, 2),
       q(this.goal.x), q(this.goal.y), this.goal.z === undefined ? '-' : q(this.goal.z, 2), this.goal.zTop === undefined ? '-' : q(this.goal.zTop, 2),
       this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance,
-      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}` : '-',
+      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}${js.advance ? `,a${js.advance.key}` : ''}` : '-',
     ].join(',');
   }
 
@@ -275,6 +281,10 @@ export class PathSearch {
         this.relax(k, this.key(ni, nj, this.band(got.z)), { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
       }
       if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
+      if (this.onward) {
+        const path: NavStep[] = [...this.smooth(this.trace(this.onward.k)), { ...this.onward.jump.to, jump: this.onward.jump }];
+        return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
+      }
     }
     // The open set ran dry inside the box, within the node budget and (with jumps) the flight budget: closed in.
     const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && (!this.jumps || this.flights < (this.jumps.maxFlights ?? 1500));
@@ -306,6 +316,9 @@ export class PathSearch {
    * somewhere: each landing is a node, reached by that jump. A way the body can't go even in the
    * air (a wall that stands higher than a jump) is skipped before any flight is simulated.
    */
+  /** A leap's jump that takes the route on (JumpSearch.advance), from node `k`: the search's answer. */
+  private onward: { k: number; jump: JumpSpec } | null = null;
+
   private tryJumps(k: number, p: NavPoint, stuck: Array<[number, number]>): void {
     const js = this.jumps!;
     const max = js.maxFlights ?? 1500;
@@ -323,8 +336,14 @@ export class PathSearch {
       let flights = 0;
       const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { flights++; return js.kit.launch(power, walk); } };
       const avoid = js.avoid?.() ?? [];
-      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...(avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {}) });
+      const advance = js.advance;
+      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: advance ? 1 : 2, ...(advance ? { passes: (rest: NavPoint) => advance(p, rest) !== null } : {}), ...(avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {}) });
       this.flights += flights;
+      if (advance) {
+        if (!options.length) continue;
+        this.onward = { k, jump: { ...options[0], onward: true } };
+        return;
+      }
       for (const o of options) {
         const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
         if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }

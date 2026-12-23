@@ -22,6 +22,7 @@ import { HostTickMemo, memoizedHost } from './hostTickMemo.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { WalkRouteTracker } from './walkRoute.js';
+import { judgeLeapLanding, leapWalkOn, makeLeapAdvance } from './leapAdvance.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, BODY_HEIGHT_M, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { walkMemoOver } from './straightWalkMemo.js';
 import { DoorUnlocker, doorLock, ITEM_TYPE_KEY, OBJECT_DESC_LOCKPICK, UNLOCK_TOTAL_MS, type UnlockEnv, type UnlockStatus } from './doorUnlock.ts';
@@ -31,7 +32,7 @@ import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } fr
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
-import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
+import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, judgeLanding, takeoffJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import type { CellGraph, RouteCutOff, RouteGap } from './cellPath.js';
 import { withinUseReach, type UseReach } from './useReach.js';
 import { GeoDriveWalk, GeoShadow, type GridChoice } from './geoShadow.js';
@@ -12383,6 +12384,10 @@ export class AgentApi {
     // Never a jump or drop into (or over) a portal's disk the walk wasn't sent into: a flight can't be steered out of one.
     // Take-offs a leap came down on itself from in this walk: the searches take off from another spot (JumpSearch.skipFrom).
     const stayedFrom: NavPoint[] = [];
+    // Take-offs refused when checked again from where the body stood (takeoffJump): the next search takes off elsewhere.
+    const refusedFrom: NavPoint[] = [];
+    // The leap's rule for the route as it stands (leapAdvance), while its first point is the far side of a leap.
+    const leapRule = () => (probe && route[0]?.leap !== undefined ? makeLeapAdvance(probe, route, goal()) : null);
     // The fine re-search of a tight nook (FINE_SEARCH_*), and the spots it was laid from (once each).
     let fineSearch: PathSearch | null = null;
     const fineFrom = new Set<string>();
@@ -12398,7 +12403,7 @@ export class AgentApi {
     const jumpAvoid = (): ReadonlyArray<AvoidDisk> => { const n = npcBodies(); return n.length ? [...portals(), ...n] : portals(); };
     // noDrops (DreamWeave auto-play, dungeon Patrol legs): the fallback searches take no jump and no drop either.
     const noJumps = !!opts.noDrops;
-    const jumpSearch = (): JumpSearch | null => { const js = noJumps ? null : this.jumpSearch(); return js ? { ...js, avoid: jumpAvoid, skipFrom: () => stayedFrom } : null; };
+    const jumpSearch = (): JumpSearch | null => { const js = noJumps ? null : this.jumpSearch(); return js ? { ...js, avoid: jumpAvoid, skipFrom: () => [...stayedFrom, ...refusedFrom] } : null; };
     // What a search's probe and flights see that can change during a walk (searchMemo): the doors' open state, the disks
     // kept clear (portals, NPCs, monsters, to half a metre), and the take-offs a jump already came back down on.
     const searchWorld = (): string => {
@@ -12457,6 +12462,8 @@ export class AgentApi {
       const jumps = t >= 2 ? jumpSearch() : null;
       const legCap = t === 0 && !directWide && !doorDetour && route.length > 0 && aim === route[0] && aim.drop === undefined && !fullLadder.has(aimKey(aim)) && ((this.liveMe()?.s.cell ?? 0) & 0xffff) < 0x100;
       const box = t >= 1 || directWide || doorDetour?.wide ? wideOpts : { margin: 12, maxNodes: legCap ? AgentApi.LEG_SEARCH_POINTS : 4000 };
+      // A route's leap: only a landing that takes the route on counts, and the first such jump ends the search.
+      if (jumps && aim === route[0] && aim.drop === undefined) jumps.advance = leapRule() ?? undefined;
       search = new PathSearch(probe!, from, aim, { within: legWithin(aim), ...box, ...(jumps ? { jumps } : {}) });
       ladderSearches.add(search);
       if (legCap) legCappedSearches.add(search);
@@ -13946,7 +13953,15 @@ export class AgentApi {
           // Standing at the take-off with no key held: aim the jump from exactly here, face it, leap.
           if (now < j.until) return idle('jump settle');
           const kit = this.jumpKit();
-          const spec = (kit && reaimJump(kit, here, j.spec, fallBudget(me.s.health))) ?? j.spec;
+          const rule = j.spec.onward ? leapRule() : null;
+          const spec = kit ? takeoffJump(kit, here, j.spec, fallBudget(me.s.health), rule && ((rest) => rule(here, rest) !== null)) : j.spec.onward ? null : j.spec;
+          if (!spec) {
+            // The leap as planned does not take the route on from here: not jumped. Searched again, from another take-off.
+            this.trace(`walk: the leap from (${here.x.toFixed(1)}, ${here.y.toFixed(1)}) does not hold from where you stand; not jumping, searching again`);
+            refusedFrom.push({ x: j.spec.from.x, y: j.spec.from.y, z: j.spec.from.z });
+            release(); jumping = null; legs = []; planLegs();
+            return null;
+          }
           // A drop is one way: not down among a pack not yet awake (the pit's floor), unless asked to go on anyway.
           if (packOn && !underAttack && (me.s.cell & 0xffff) >= 0x100 && !rescue()) {
             const pack = packAt(spec.to);
@@ -14002,7 +14017,7 @@ export class AgentApi {
           // until they are beside you, then jump, saying so. Bulwark's stay_with walk leapt Mountain Keep's 7.1 m gap over
           // 0x01D202A7 0.9 s in with Arcanist 10 m back; her own walk then found no take-off and the pair was split for
           // two minutes (stream, 2026-10-18 03:20:59Z).
-          const routeLeap = !isDrop(spec) && route[0]?.leap !== undefined && Math.hypot(route[0].x - spec.to.x, route[0].y - spec.to.y) < 4 ? route[0] : null;
+          const routeLeap = !isDrop(spec) && route[0]?.leap !== undefined && (spec.onward || Math.hypot(route[0].x - spec.to.x, route[0].y - spec.to.y) < 4) ? route[0] : null;
           if (opts.stayWith && routeLeap && !underAttack) {
             const f = this.fellowsAt().find((x) => x.name.toLowerCase() === opts.stayWith!.toLowerCase());
             const gap = `${routeLeap.leap!.toFixed(1)} m gap`;
@@ -14062,12 +14077,15 @@ export class AgentApi {
         const planTouch = j.spec.touch ?? j.spec.to;
         const touchedAt = driven?.touchdown?.at ?? landedAt;
         const verdict = judgeLanding(this.jumpKit(), planTouch, driven?.touchdown?.at ?? null, landedAt);
-        const { errH: touchErrH, errZ: touchErrZ, slideM, onTarget } = verdict;
+        const { errH: touchErrH, errZ: touchErrZ, slideM } = verdict;
+        // A route's leap is judged by where the body came to rest: it must take the route on, however near the touchdown was.
+        const onward = j.spec.onward ? leapRule() : null;
+        const { onTarget, flown } = judgeLeapLanding(verdict.onTarget, onward, j.spec.from, landedAt);
         const bounded = verdict.rule === 'surface';
         if (driven) driven.verdict = { rule: verdict.rule, onTarget };
         const slideText = `slid ${slideM.toFixed(2)} m to rest at (${landedAt.x.toFixed(1)}, ${landedAt.y.toFixed(1)}, z ${landedAt.z.toFixed(1)})`;
         if (onTarget) {
-          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - landedAt.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, landedAt); }
+          if (isDrop(j.spec)) feats.drops.push(j.spec.from.z - landedAt.z); else { feats.jumps++; this.noteLeapMade(j.spec.from, flown !== null ? { x: route[0].x, y: route[0].y, z: route[0].z ?? landedAt.z } : landedAt); }
           this.trace(`walk landed at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), ${touchErrH.toFixed(2)} m (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}) from the planned touchdown (${bounded ? 'on the target surface' : 'point error'}); ${slideText}`);
           mirror('landed', () => this.walkRoute.landed(routeToken, isDrop(j.spec) ? 'drop' : 'jump', planTouch, touchedAt, false));
           // Down a one-way drop with stay_with and the fellow not down here yet: wait for them at the bottom (below).
@@ -14077,6 +14095,10 @@ export class AgentApi {
             if (!downHere) { bottomWait = { since: now, dropM: j.spec.from.z - landedAt.z }; this.trace(`walk: down the ${bottomWait.dropM.toFixed(1)} m drop; waiting at the bottom for ${fb?.name ?? opts.stayWith} to come down`); }
           }
           legs.shift();
+          if (flown !== null) {
+            this.trace(`walk: the leap took the route on; ${flown} point(s) of it flown past`);
+            route = leapWalkOn(route, flown); legs = [];
+          }
           if (!legs.length) { while (route.length && passedRoute(route[0], landedAt)) route.shift(); planLegs(); }
           return null;
         }
@@ -14084,7 +14106,7 @@ export class AgentApi {
         const kind = isDrop(j.spec) ? 'drop' : 'jump';
         // The route's leap, jumped and missed: remembered for the answer; down in the gap already, the walk ends now (from the
         // floor under a pit the leap's far side is reached by no doorway; the leap was the only way, see leapFailed).
-        const lp = route[0]?.leap !== undefined && Math.hypot(route[0].x - to.x, route[0].y - to.y) < 4 ? route[0] : null;
+        const lp = route[0]?.leap !== undefined && (j.spec.onward || Math.hypot(route[0].x - to.x, route[0].y - to.y) < 4) ? route[0] : null;
         if (landedAt.z < j.spec.from.z - 1 && !lp) feats.drops.push(j.spec.from.z - landedAt.z);
         if (lp) {
           leapMissed = { width: lp.leap!, x: landedAt.x, y: landedAt.y, z: landedAt.z };
@@ -14108,7 +14130,7 @@ export class AgentApi {
         const noStamina = !!me.s.stamina && me.s.stamina.current <= 0;
         const giveUp = stayed ? noStamina || stayedN >= AgentApi.JUMP_STAYED_TRIES : misses >= AgentApi.JUMP_MISS_TRIES || offPlan >= AgentApi.JUMP_OFF_PLAN_MAX;
         mirror('landed', () => this.walkRoute.landed(routeToken, kind, planTouch, touchedAt, true));
-        this.trace(`walk ${kind} landed off the plan at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), not (${planTouch.x.toFixed(1)}, ${planTouch.y.toFixed(1)}, z ${planTouch.z.toFixed(1)}): ${touchErrH.toFixed(2)} m out (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}), ${bounded ? 'not on the target surface' : 'beyond the point tolerance'}; ${slideText}${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
+        this.trace(`walk ${kind} landed off the plan at (${touchedAt.x.toFixed(1)}, ${touchedAt.y.toFixed(1)}, z ${touchedAt.z.toFixed(1)}), not (${planTouch.x.toFixed(1)}, ${planTouch.y.toFixed(1)}, z ${planTouch.z.toFixed(1)}): ${touchErrH.toFixed(2)} m out (z ${touchErrZ >= 0 ? '+' : ''}${touchErrZ.toFixed(2)}), ${onward ? 'not a place the route goes on from' : bounded ? 'not on the target surface' : 'beyond the point tolerance'}; ${slideText}${stayed ? ', back on its take-off' : ''} (${misses} from this take-off); ${giveUp ? 'giving up' : 'planning again'}`);
         if (giveUp) {
           release();
           const st = me.s.stamina;

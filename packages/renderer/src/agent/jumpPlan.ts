@@ -132,6 +132,11 @@ export interface JumpSpec {
   touch?: NavPoint;
   /** The fall damage the planner counts on for the landing (expectedFallDamage, before resistances). */
   damage: number;
+  /**
+   * A route's leap, planned under the rule that its landing takes the route on (leapAdvance): checked again from where
+   * the body stands before take-off (takeoffJump), and judged by where it comes to rest (judgeLeapLanding).
+   */
+  onward?: boolean;
 }
 
 /** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001). */
@@ -426,13 +431,51 @@ function launchAlong(l: { forward: number; side?: number }, u: { x: number; y: n
 /** A jump must land the same way when the key is held a frame or two longer or shorter. */
 const POWER_SLOP = 0.05;
 
+/** One flight of a jump from `from` along unit `u`, taken off `shift` m farther along (never into a wall it stands against). */
+function flyJump(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, power: number, walk: boolean, mode: JumpDir, shift = 0): Landing | null {
+  const l = kit.launch(power, walk, mode);
+  const { speed } = launchAlong(l, u, mode);
+  const moved = shift ? kit.airStep({ x: from.x, y: from.y, z: from.z + 0.05 }, u.x * shift, u.y * shift) : from;
+  const at = { x: moved.x, y: moved.y, z: from.z };
+  return simulateFlight(kit, at, u.x * speed, u.y * speed, l.up);
+}
+
+/** The variations a jump must hold under: the charge a little short or long, the take-off a little short of or past the spot. */
+const slops = (power: number): Array<[number, number]> => ([[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]] as Array<[number, number]>).filter(([p]) => p > 0 && p <= 1);
+
+/** Whether every variation of the jump comes to rest where `passes` accepts, within the damage budget. */
+function jumpHolds(kit: JumpKit, from: NavPoint, u: { x: number; y: number }, power: number, walk: boolean, mode: JumpDir, maxDamage: number, passes: (rest: NavPoint) => boolean): boolean {
+  return slops(power).every(([p, shift]) => {
+    const o = flyJump(kit, from, u, p, walk, mode, shift);
+    return !!o && expectedFallDamage(o.vz, kit.fall) <= maxDamage && passes(o);
+  });
+}
+
+/**
+ * The jump to take now that the body stands at `here` for `planned`: re-aimed from exactly here (reaimJump), else the
+ * plan as it was. A leap planned under the route rule (`onward`) is never flown unchecked: it is taken only when the
+ * re-aim finds a charge and that jump and its variations come to rest where `passes` accepts from here; null otherwise.
+ */
+export function takeoffJump(kit: JumpKit, here: NavPoint, planned: JumpSpec, maxDamage: number, passes: ((rest: NavPoint) => boolean) | null): JumpSpec | null {
+  const aimed = reaimJump(kit, here, planned, maxDamage);
+  if (!planned.onward) return aimed ?? planned;
+  if (!aimed || !passes) return null;
+  const mode = planned.mode ?? 'F';
+  const nominal = flyJump(kit, here, aimed.dir, aimed.power, aimed.walk, mode);
+  if (!nominal || !passes(nominal) || !jumpHolds(kit, here, aimed.dir, aimed.power, aimed.walk, mode, maxDamage, passes)) return null;
+  return { ...aimed, onward: true };
+}
+
 /**
  * The jumps from `from` facing `dir` that land somewhere new: walking jumps first, then
  * running ones, each from the gentlest charge up. Kept only when the landing deals at most
  * `maxDamage` and a slightly shorter or longer charge lands on the same floor. At most `max`.
  */
-/** `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on. */
-export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean; dirs?: readonly JumpDir[] }): JumpSpec[] {
+/**
+ * `accept`: a leg the caller may take, to `to` from `via` (the take-off, then the touchdown for the coast after it; navPlanner: none through a portal's or an NPC's disk); a refused one is no option, and the search goes on.
+ * `passes`: where the body may come to rest (a route's leap, leapAdvance). Only a jump whose own rest and every variation's passes is an option, in place of "lands within 1.5 m of itself".
+ */
+export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: number }, opts: { maxDamage: number; max?: number; minDistance?: number; accept?: (to: NavPoint, via: NavPoint) => boolean; passes?: (rest: NavPoint) => boolean; dirs?: readonly JumpDir[] }): JumpSpec[] {
   const out: JumpSpec[] = [];
   const max = opts.max ?? 3;
   const minDistance = opts.minDistance ?? 0.6;
@@ -440,17 +483,9 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
   const u = { x: dir.x / n, y: dir.y / n };
   // The modes tried, forward alone by default: `dir` is the way the body TRAVELS, so a sidestep or backward mode turns the facing.
   const dirs = opts.dirs ?? ['F'];
-  const fly = (power: number, walk: boolean, jd: JumpDir, shift = 0): Landing | null => {
-    const l = kit.launch(power, walk, jd);
-    const { speed } = launchAlong(l, u, jd);
-    // A take-off shifted along the jump only as far as the body gets there (never into the wall it stands against).
-    const moved = shift ? kit.airStep({ x: from.x, y: from.y, z: from.z + 0.05 }, u.x * shift, u.y * shift) : from;
-    const at = { x: moved.x, y: moved.y, z: from.z };
-    return simulateFlight(kit, at, u.x * speed, u.y * speed, l.up);
-  };
   for (const jd of dirs) for (const walk of [true, false]) {
     for (const power of POWERS) {
-      const to = fly(power, walk, jd);
+      const to = flyJump(kit, from, u, power, walk, jd);
       // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
       if (!to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance) continue;
       if (opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch))) continue;
@@ -459,11 +494,12 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
       if (!stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
       if (out.some((o) => Math.hypot(o.to.x - to.x, o.to.y - to.y) < 1 && Math.abs(o.to.z - to.z) < 0.5)) continue;
       // ...and when the body takes off a little short of or past the planned spot (the walk stops within a step of it).
-      const tries: Array<[number, number]> = [[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]];
-      const steady = tries.filter(([p]) => p > 0 && p <= 1).every(([p, shift]) => {
-        const o = fly(p, walk, jd, shift);
-        return !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
-      });
+      const steady = opts.passes
+        ? opts.passes(to) && jumpHolds(kit, from, u, power, walk, jd, opts.maxDamage, opts.passes)
+        : slops(power).every(([p, shift]) => {
+          const o = flyJump(kit, from, u, p, walk, jd, shift);
+          return !!o && Math.abs(o.z - to.z) < 0.5 && Math.hypot(o.x - to.x, o.y - to.y) < 1.5 && expectedFallDamage(o.vz, kit.fall) <= opts.maxDamage;
+        });
       if (!steady) continue;
       out.push({ from, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk, ...launchAlong(kit.launch(power, walk, jd), u, jd).extra, flight: to.t, settle: to.settle, touch: to.touch, damage });
       if (out.length >= max) return out;
