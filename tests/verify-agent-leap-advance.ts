@@ -162,6 +162,30 @@ describe('a jump search under the rule', () => {
   });
 });
 
+describe('the search that may hop on the way', () => {
+  // A stepping stone in a 7.5 m gap, and a jumper whose 4.4 m reaches it but never straight across.
+  const rects: Rect[] = [NEAR, [2.5, 5, -2, 2], [7.5, 20, -2, 2]];
+  const route: LeapRoutePoint[] = [{ x: 9, y: 0, z: 0, leap: 7.5 }, { x: 18, y: 0, z: 0 }];
+  const search = (advance: ReturnType<typeof makeLeapAdvance>, hops: boolean) => {
+    const s = new PathSearch(probeOf(rects), FROM, route[0], { within: 0.6, spacing: 1, margin: 12, maxNodes: 3000, jumps: { kit: kitOf(rects, 4), maxDamage: MAX_DAMAGE, advance, hops } });
+    let r = s.step(1e9);
+    while (!r) r = s.step(1e9);
+    return r;
+  };
+  const rule = makeLeapAdvance(probeOf(rects), route, null);
+
+  it('finds the way over the stone only when hops are allowed, the last jump passing the rule', () => {
+    expect(search(rule, false).status).toBe('none');
+    const r = search(rule, true);
+    expect(r.status === 'found' ? r.path.filter((q) => q.jump).map((q) => !!q.jump!.onward) : r.status).toEqual([false, true]);
+  });
+
+  it('never ends by walking on from a hop: with no landing passing the rule there is no way', () => {
+    const never = Object.assign(() => null, { key: 'never' });
+    expect(search(never, true).status).toBe('none');
+  });
+});
+
 describe('the check again from where the body stands', () => {
   const kit = kitOf(WORLD);
   const planned = (): JumpSpec => ({ ...jumpOptions(kit, FROM, EAST, { maxDamage: MAX_DAMAGE, max: 1, passes: anywhereAcross })[0], onward: true });

@@ -1,0 +1,144 @@
+/**
+ * AGENT.leap-advances-route, the walker's side (AgentApi.walkTo), no DATs: flat floors over a pit, a route that leaps it.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { FakeHost, run } from './_harness/agentFake.ts';
+
+const DUNGEON = 0xa9b40100;
+type Rect = [number, number, number, number]; // x0 x1 y0 y1
+type Point = { x: number; y: number; z: number; leap?: number };
+
+let host: FakeHost;
+let api: AgentApi;
+let lines: string[];
+beforeEach(() => {
+  vi.useFakeTimers();
+  lines = [];
+  vi.spyOn(console, 'log').mockImplementation((m: unknown) => { lines.push(String(m)); });
+  host = new FakeHost();
+  api = new AgentApi(host);
+});
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+/** Floors at height 0 in `rects`, a pit 30 m deep elsewhere; you at (45, 50), the goal an object, the route the host's. */
+function world(rects: Rect[], route: Point[], goal = { x: 70, y: 50 }): void {
+  host.floors = (x, y) => (rects.some((r) => x >= r[0] && x <= r[1] && y >= r[2] && y <= r[3]) ? [0] : [-30]);
+  Object.assign(host.me, { cell: DUNGEON + 0x21, x: 45, y: 50, z: 0 });
+  host.add({ guid: 0x800000c0, name: 'Far Post', cell: DUNGEON + 0x22, x: goal.x, y: goal.y, z: 0 });
+  host.routeTo = route;
+}
+const NEAR: Rect = [40, 50, 48, 52];
+const FAR: Rect = [53, 72, 47, 53];
+/** The route over the 3 m gap: the leap's far side, then two points aside that a landing takes a straight way past. */
+const JOG: Point[] = [{ x: 53.5, y: 50, z: 0, leap: 3 }, { x: 58, y: 52.8, z: 0 }, { x: 62, y: 52.8, z: 0 }, { x: 66, y: 50, z: 0 }];
+/** A near side that is one spot: the only take-off there is. */
+const PILLAR: Rect = [44.8, 45.2, 49.8, 50.2];
+const PILLAR_ROUTE: Point[] = [{ x: 49.5, y: 50, z: 0, leap: 2.8 }, { x: 60, y: 50, z: 0 }, { x: 66, y: 50, z: 0 }];
+const PAST_PILLAR: Rect = [48, 72, 47, 53];
+
+const goWalking = (opts: { stayWith?: string; giveUp?: () => string | null } = {}) => api.walkTo('Far Post', { within: 1.5, timeoutMs: 300_000, ...opts });
+/** The walk run to its end, and the body's furthest aside (y) once across the gap. */
+async function walk(ms = 90_000, opts: Parameters<typeof goWalking>[0] = {}) {
+  const p = goWalking(opts);
+  let aside = 0;
+  for (let t = 0; t < ms; t += 100) { run(api, host, 100); if (host.me.x > 53 && host.me.z === 0) aside = Math.max(aside, host.me.y); }
+  return { ...(await p), aside };
+}
+const said = (re: RegExp): string[] => lines.filter((l) => re.test(l));
+/** While a take-off is being checked (a search found one, not refused yet), the jump your legs give is a feeble one. */
+function feebleAtTakeoff(refusals: number): void {
+  const real = Object.getOwnPropertyDescriptor(FakeHost.prototype, 'jumpLaunch')!.get!;
+  Object.defineProperty(host, 'jumpLaunch', {
+    get() {
+      const launch = real.call(host) as NonNullable<FakeHost['jumpLaunch']>;
+      const refused = said(/does not hold from where you stand/).length;
+      const checking = said(/walk search found/).length > refused && refused < refusals;
+      return checking ? (power: number, walkPace: boolean) => ({ ...launch(power, walkPace), up: 0.5 }) : launch;
+    },
+  });
+}
+
+describe('walkTo across a route leap', () => {
+  it('jumps once and walks on from where the landing took the route, never back to a point flown past', async () => {
+    world([NEAR, FAR], JOG);
+    const r = await walk();
+    expect(r).toMatchObject({ ok: true });
+    expect(host.launches.length).toBe(1);
+    expect(said(/the leap took the route on; [1-9]/)).toHaveLength(1);
+    expect(r.aside).toBeLessThan(51);
+  });
+
+  it('a stepping stone in the gap: nothing jumps straight across, so a last search hops over it', async () => {
+    world([NEAR, [52.5, 55, 48, 52], [57.5, 72, 47, 53]], [{ x: 59, y: 50, z: 0, leap: 7.5 }, { x: 66, y: 50, z: 0 }]);
+    const r = await walk();
+    expect(said(/hops on the way allowed/)).toHaveLength(1);
+    expect(r).toMatchObject({ ok: true });
+    expect(host.launches.length).toBe(2);
+  });
+
+  it('a landing 3 m past the planned touchdown counts by where the body came to rest', async () => {
+    world([NEAR, FAR], JOG);
+    host.onLaunch = () => { host.me.x += 3; };
+    const r = await walk();
+    expect(r).toMatchObject({ ok: true });
+    expect(said(/landed off the plan/)).toHaveLength(0);
+    expect(said(/the leap took the route on/)).toHaveLength(1);
+  });
+
+  it('a take-off refused once is not left out: the only one there is, it is taken again and jumped', async () => {
+    world([PILLAR, PAST_PILLAR], PILLAR_ROUTE);
+    feebleAtTakeoff(1);
+    const r = await walk();
+    expect(said(/does not hold/)).toHaveLength(1);
+    expect(r).toMatchObject({ ok: true });
+    expect(host.launches.length).toBe(1);
+  });
+
+  it('refused twice the take-off is left out, and a leap lost that way is remembered only briefly', async () => {
+    world([PILLAR, PAST_PILLAR], PILLAR_ROUTE);
+    feebleAtTakeoff(Infinity);
+    // The walk ends once the take-off searches are spent, as a travel's stall check ends one.
+    const r = await walk(20_000, { giveUp: () => (said(/hops on the way allowed/).length ? 'enough' : null) });
+    expect(r).toMatchObject({ ok: false });
+    expect(host.launches.length).toBe(0);
+    expect(said(/does not hold/)).toHaveLength(2);
+    expect(said(/remembering the 2.8 m leap/)).toEqual([expect.stringContaining('for 1 min')]);
+  });
+
+  it('take-offs that never hold, with room to try others: nothing is jumped and the walk gives up at its limit', async () => {
+    world([NEAR, FAR], JOG);
+    feebleAtTakeoff(Infinity);
+    const r = await walk(200_000);
+    expect(host.launches.length).toBe(0);
+    expect(r).toMatchObject({ ok: false });
+    expect(said(/does not hold/)).toHaveLength(AgentApi.LEAP_REFUSALS_MAX);
+    expect(said(/remembering the 3.0 m leap/)).toEqual([expect.stringContaining('for 1 min')]);
+  });
+
+  it('a jump flown long into the pit is said to have come down off the route, not short', async () => {
+    world([NEAR, FAR], JOG);
+    host.onLaunch = () => { host.me.x += 30; };
+    const r = await walk();
+    expect(r).toMatchObject({ ok: false });
+    expect(r.message).toMatch(/came down off the route/);
+    expect(r.message).not.toMatch(/short \(/);
+  });
+
+  it('a jump that falls in the gap is said to have come down short', async () => {
+    world([NEAR, FAR], JOG);
+    host.onLaunch = () => { host.airborne!.vx = 0; host.airborne!.vy = 0; host.me.x += 1.5; };
+    const r = await walk();
+    expect(r.message).toMatch(/came down short/);
+  });
+
+  it('with stay_with, waits at the take-off for a fellow behind, though the jump lands well short of the leap point', () => {
+    world([NEAR, FAR], [{ x: 59, y: 50, z: 0, leap: 3 }, { x: 66, y: 50, z: 0 }]);
+    host.add({ guid: 0x500000aa, name: 'Pal', cell: DUNGEON + 0x21, x: 42, y: 50, z: 0 });
+    Object.assign(host, { fellows: () => [{ guid: 0x500000aa, name: 'Pal', health: { cur: 50, max: 50 } }] });
+    void goWalking({ stayWith: 'Pal' });
+    run(api, host, 12_000);
+    expect(said(/waiting at the take-off of a 3.0 m gap for Pal/)).toHaveLength(1);
+    expect(host.launches.length).toBe(0);
+  });
+});
