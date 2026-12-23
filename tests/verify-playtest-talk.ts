@@ -3,7 +3,7 @@
  * nothing else plans; the runner checks the pack, answers Yes to the marked question only, and never gives the item itself.
  */
 import { describe, expect, it } from 'vitest';
-import { type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Recipe, type SpawnRow } from '../tools/playtest/playbook.ts';
+import { type Condition, type Guide, type GuideStep, type ItemSource, type Playbook, type Recipe } from '../tools/playtest/playbook.ts';
 import { describeAction, planGuide, type Action, type Plan } from '../tools/playtest/planner.ts';
 import { gateStampReader } from '../tools/playtest/run-data.ts';
 import { questionRegex, runPlan, TALK_ATTEMPTS, TALK_CONFIRM_MS, type ExecOptions, type ExecPorts } from '../tools/playtest/executor.ts';
@@ -15,6 +15,7 @@ const talkRow = (extra: Record<string, unknown> = {}, npc = NPC): ItemSource => 
 const plainRow: ItemSource = { kind: 'give', source: NPC };
 const drop: ItemSource = { kind: 'create', source: MOB, destination: 8, chance: 1 };
 const ground: ItemSource = { kind: 'placed', landblock: '0x0001' };
+type SpawnRow = NonNullable<Playbook['spawns']>[string][number];
 const spawn = (eventOnly = false): SpawnRow[] => [{ cell: '0x00010100', x: 1, y: 2, z: 3, realm: 0, via: 'direct', ...(eventOnly ? { eventOnly: true } : {}) } as unknown as SpawnRow];
 const step = (id: string, done: Condition, extra: Partial<GuideStep> = {}): GuideStep => ({ id, text: id, done, ...extra });
 const has = (w: number): Condition => ({ hasItem: w });
