@@ -326,14 +326,18 @@ describe('the hover text', () => {
   it.each([
     ['the server has it off', (r: ReturnType<typeof rig>) => r.connector.serverPolicy(false), (r: ReturnType<typeof rig>) => r.connector.serverPolicy(true), RYNTH_COPY.serverOff],
     ['the browser blocks it', (r: ReturnType<typeof rig>) => r.permission('denied'), (r: ReturnType<typeof rig>) => r.permission('prompt'), RYNTH_COPY.blocked],
-  ])('with the setting off says that %s, in place of click to connect, and follows', (_what, stop, restore, reason) => {
+  ])('with the setting off says that %s and what a click does then, and follows', (_what, stop, restore, reason) => {
     const r = rig({ on: false });
     const i = icon(r);
     expect(i.lines()[1]).toBe(RYNTH_COPY.iconOn);
     stop(r);
-    expect(i.lines()).toEqual([reason, RYNTH_COPY.iconAbout]);
+    expect(i.lines()).toEqual([reason, 'Click to turn on Connect Rynth. It connects once Rynth is allowed again.', RYNTH_COPY.iconAbout]);
     restore(r);
     expect(i.lines()[1]).toBe(RYNTH_COPY.iconOn);
+    stop(r);
+    i.click(); // does what the line says, and then no longer offers it
+    expect(r.connector.enabled).toBe(true);
+    expect(i.lines()).toEqual([reason, RYNTH_COPY.iconAbout]);
   });
 
   it('yellow and green say what the click asks; blocked and server-off offer no click', async () => {
