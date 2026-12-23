@@ -601,9 +601,9 @@ async function connectionSteps(page: Page, pageUrl: string): Promise<void> {
       const icon = page.locator('#hud-indicator-rynth');
       const light = (): Promise<string | null> => ev(page, "document.getElementById('hud-indicator-rynth')?.dataset.rynthLight ?? null");
       const hover = (): Promise<string | null> => ev(page, `document.querySelector('[data-ac-tooltip-for="hud-indicator-rynth"]')?.dataset.acText ?? null`);
-      const asked = async (question: string): Promise<boolean> => (await ev<string>(page, `[...document.querySelectorAll('.ac-dialog-plate')]
-        .map((e) => e.textContent + [...e.querySelectorAll('[data-ac-text]')].map((t) => t.dataset.acText).join(' ')).join(' ')`))
-        .replace(/\s/g, '').includes(question.replace(/\s/g, ''));
+      // The dialog draws its text line by line, each line's words on its run.
+      const asked = async (question: string): Promise<boolean> => (await ev<string>(page, `[...document.querySelectorAll('.ac-dialog-plate [data-ac-line]')]
+        .map((t) => t.dataset.acLine).join(' ')`)).replace(/\s/g, '').includes(question.replace(/\s/g, ''));
       const answer = (yes: boolean): Promise<void> => page.locator('.ac-dialog-button').nth(yes ? 0 : 1).click();
       /** The strip alone, the pointer away so that no hover text covers it. */
       const shoot = async (look: string): Promise<void> => {
