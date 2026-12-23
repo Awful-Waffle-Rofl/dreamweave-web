@@ -665,16 +665,16 @@ function received(p: Partial<GodRaysInput>): { gain: number; window: number; dec
 const f = Math.fround;
 
 describe('GodRaysStage: the strength knobs', () => {
-  it('untouched (and after a negative "restore"), GL receives the shipped numbers: gain 0.4, window 0.9, decay 0.95, sky share 0.3', () => {
+  it('untouched (and after a negative "restore"), GL receives the shipped numbers: gain 1.0, window 0.9, decay 0.95, sky share 0.12', () => {
     const shipped = { gain: f(GODRAYS_GAIN), window: f(GODRAYS_WINDOW), decay: f(GODRAYS_DECAY), skyShare: f(GODRAYS_SKY_SHARE) };
-    expect([GODRAYS_GAIN, GODRAYS_WINDOW, GODRAYS_DECAY, GODRAYS_SKY_SHARE]).toEqual([0.4, 0.9, 0.95, 0.3]);
+    expect([GODRAYS_GAIN, GODRAYS_WINDOW, GODRAYS_DECAY, GODRAYS_SKY_SHARE]).toEqual([1.0, 0.9, 0.95, 0.12]);
     expect(received({})).toMatchObject(shipped);
     expect(received({ gain: -1, skyShare: -5, reach: -0.5 })).toMatchObject(shipped);
   });
 
   it('each knob changes only its own number; reach lengthens the window and slows the decay by the same factor; the passes do not change', () => {
     const base = received({});
-    expect(received({ gain: 1 })).toEqual({ ...base, gain: 1 });
+    expect(received({ gain: 2 })).toEqual({ ...base, gain: 2 });
     expect(received({ skyShare: 0.75 })).toEqual({ ...base, skyShare: 0.75 });
     const long = received({ reach: 2 });
     expect(long).toEqual({ ...base, window: f(1.8), decay: f(Math.sqrt(0.95)) });
@@ -695,6 +695,29 @@ describe('GodRaysStage: the strength knobs', () => {
     // PostChain.godRays (the stage's input) is handed to the host as the record type (renderer main.ts), so the two shapes must stay assignable.
     const asRecord: ReturnType<typeof createGodRaysRecord> = createGodRaysInput();
     expect(Object.keys(asRecord)).toEqual(Object.keys(createGodRaysRecord()));
+  });
+
+  it('one stage follows the input frame after frame: reach and sky share change on a live stage and come back with -1', () => {
+    const r = rig();
+    const uploaded = (p: Partial<GodRaysInput>): number[] => {
+      on(r, { strength: 1, r: 1, g: 1, b: 1, ...p });
+      const mark = r.fake.log.length;
+      frame(r);
+      return ['u_window', 'u_decay', 'u_skyShare'].map((n) => {
+        const c = r.fake.log.slice(mark).filter((x) => x.name === 'uniform1fv' && (x.args[0] as { name?: string } | null)?.name === n).pop();
+        return c === undefined ? NaN : (c.args[1] as ArrayLike<number>)[0]!; // NaN: nothing uploaded this frame
+      });
+    };
+    const shipped = [f(GODRAYS_WINDOW), f(GODRAYS_DECAY), f(GODRAYS_SKY_SHARE)];
+    expect(uploaded({})).toEqual(shipped);
+    expect(uploaded({ reach: 2, skyShare: 0.75 })).toEqual([f(1.8), f(Math.sqrt(0.95)), 0.75]);
+    expect(uploaded({ reach: -1, skyShare: -1 })).toEqual(shipped);
+  });
+
+  it('the owner\'s shipped strength: over the sky the rays add what 0.4 x 0.3 added, over the world 2.5 times what 0.4 added', () => {
+    const { gain, skyShare } = received({});
+    near(gain * skyShare, 0.4 * 0.3, 1e-7);
+    near(gain, 2.5 * 0.4, 1e-7);
   });
 
   it('the host hands its debug values to the record the stage reads, and the record starts with none', () => {
@@ -725,7 +748,7 @@ describe('god rays shaders: the knobs left the shipped picture where it was', ()
       .toEqual(['8e966cc053b9ca2b', '89dedfac82be5acc', 'f0afcacf653a5ece']);
   });
 
-  it('the shipped helpers, run with the shipped uniform values, give the numbers of the old expressions; other values change them', () => {
+  it('the shipped helpers, run with the pre-knob uniform values, give the numbers of the old expressions; other values change them', () => {
     const names: Record<string, number | number[]> = { u_window: 0.9, u_skyShare: 0.3, u_tint: [0.4, 0.3, 0.2] };
     const mask = glslFunction(helper(GODRAYS_MASK_FRAGMENT, 'dwGrMask'), { names });
     const add = glslFunction(helper(GODRAYS_COMPOSITE_FRAGMENT, 'dwGrAdd'), { names });

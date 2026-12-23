@@ -90,7 +90,7 @@ export const installGodRays: GfxFeatureInstaller = (rt) => {
   // Not `rendersWithThree`: the record is data the acgl2 install hands the post chain.
   rt.pipeline.addFrameHook({ id: 'godRays', before: (ctx) => host.frame(ctx), after: () => host.endFrame() });
   rt.debugSwitch('godRaysTintOff', (on) => { host.tintOff = on; });
-  // The owner's strength knobs (debug pages): `__ac.gfxDebug.set('godRaysGain', 0..3)` (shipped 0.4), `set('godRaysSkyShare', 0..1)` (0.3), `set('godRaysReach', 0.25..3)` (1); a negative number restores the shipped value.
+  // The owner's strength knobs (debug pages): `__ac.gfxDebug.set('godRaysGain', 0..3)` (shipped 1.0), `set('godRaysSkyShare', 0..1)` (0.12), `set('godRaysReach', 0.25..3)` (1); a negative number restores the shipped value.
   rt.debugValue?.('godRaysGain', (v) => { host.gain = v; });
   rt.debugValue?.('godRaysSkyShare', (v) => { host.skyShare = v; });
   rt.debugValue?.('godRaysReach', (v) => { host.reach = v; });
