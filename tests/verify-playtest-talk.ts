@@ -123,9 +123,9 @@ describe('planner: talk to get it', () => {
   });
 
   it('leaves no mark from a candidate route the plan turns down', () => {
-    const p = plan({ steps: [step('s0', { anyOf: [has(P), has(C)] }), step('s1', has(P))], items: { [P]: [talkRow()], [C]: [drop] } });
+    const p = plan({ steps: [step('s0', { allOf: [{ anyOf: [has(P), has(C)] }, has(P)] }), step('s1', has(R))], items: { [P]: [talkRow()], [C]: [drop], [R]: [talkRow()] } });
     expect(talks(p)).toEqual(['agent walkUse 900 "Smith" for item 201']);
-    expect(p.steps[1].mode).not.toBe('gap');
+    expect(p.steps[0].mode).not.toBe('gap');
   });
 
   it('works inside a wrapped guide', () => {
@@ -183,7 +183,8 @@ function rig(o: { landsOn?: number; held?: boolean; popups?: Array<Array<{ text:
   const popups = {
     setPolicy: async (rules: Array<{ text: string; button: string }>) => { policies.push(rules); },
     sweep: async () => {
-      if (uses === 0) { const left = stale; stale = undefined; return { answered: left ? [left] : [], modal: null }; }
+      if (stale !== undefined && sent.some((x) => x.startsWith('assert item'))) { const left = stale; stale = undefined; return { answered: [left], modal: null }; }
+      if (uses === 0) return { answered: [], modal: null };
       const answered = o.popups?.[swept++] ?? [];
       return { answered, modal: o.modal ?? null };
     },
