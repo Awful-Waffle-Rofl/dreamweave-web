@@ -222,6 +222,71 @@ describe('ServerObjectManager.updateAnimations - the 96 m activity gate', () => 
   });
 });
 
+// ---- Missiles: the same gate on their own loop -------------------------------------------------------------------------------
+
+describe('a missile past 96 m of the player is inactive too', () => {
+  const MISSILE = 0x80000123;
+  /** A missile flying up at 15 m/s with the player `st.d` metres east of it (measured from where it is on every frame). */
+  function missileRig(gate: boolean) {
+    const som = newManager();
+    som.createObject({
+      guid: MISSILE, name: 'Blast', weenieClassId: 1499, itemType: 0, setupId: 0x02000001, motionTableId: 0,
+      position: { landblock: LB, x: 100, y: 100, z: 40, rw: 1, rx: 0, ry: 0, rz: 0 },
+      velocityX: 0, velocityY: 0, velocityZ: 15,
+      physicsState: PhysicsState.Missile, timestamps: [1, 1, 1, 1, 1, 1, 1, 1, 1],
+      subPalettes: [], textureChanges: [], animPartChanges: [], objScale: 1, useRadius: 0,
+    } as unknown as CreateObjectData);
+    const body = som.getMissileBody(MISSILE)!;
+    const st = { d: 5 };
+    som.localPlayerPosition = () => ({ x: body.pos.x + st.d, z: body.pos.y, y: body.pos.z, radius: 0.45, height: 1.8 });
+    som.activityGate = gate;
+    const sweeps = { n: 0 };
+    som.missileEnvironmentSweep = () => { sweeps.n++; return null; };
+    const run = (n: number) => { for (let i = 0; i < n; i++) som.updateAnimations(1 / 20); };
+    return { som, body, st, sweeps, run };
+  }
+
+  it('at 96.0 m it flies and is swept every frame', () => {
+    const r = missileRig(true); r.st.d = 96;
+    const z = r.body.pos.z;
+    r.run(20);
+    expect(r.sweeps.n).toBe(20);
+    expect(r.body.pos.z - z).toBeCloseTo(15, 6);
+  });
+  it('at 96.1 m it holds its place with no sweep at all, and keeps its velocity', () => {
+    const r = missileRig(true); r.st.d = 96.1;
+    const at = { ...r.body.pos };
+    r.run(20);
+    expect(r.sweeps.n).toBe(0);
+    expect(r.body.pos).toEqual(at);
+    expect(r.body.vel.z).toBe(15);
+  });
+  it('back in range it flies on from where it stopped: one ordinary step, no catch-up', () => {
+    const r = missileRig(true);
+    r.som.updateAnimations(0.22); // one 0.2 s step, and 0.02 s carried to the next frame
+    expect(r.body.carry).toBeCloseTo(0.02, 6);
+    r.st.d = 200; r.run(100);
+    expect(r.body.carry).toBe(0);
+    const z = r.body.pos.z;
+    r.st.d = 5; r.run(1);
+    expect(r.body.pos.z - z).toBeCloseTo(15 / 20, 6);
+  });
+  it('the server still stops and removes one that is out of range', () => {
+    const r = missileRig(true); r.st.d = 200; r.run(5);
+    r.som.applyVectorUpdate(MISSILE, 0, 0, 0);
+    expect(r.som.getMissileBody(MISSILE)!.vel).toEqual({ x: 0, y: 0, z: 0 });
+    r.som.deleteObject(MISSILE);
+    r.run(1);
+    expect(r.som.getMissileBody(MISSILE)).toBeUndefined();
+  });
+  it('with the gate off, or no player position yet, it flies at any distance', () => {
+    const off = missileRig(false); off.st.d = 200; off.run(20);
+    expect(off.sweeps.n).toBe(20);
+    const nobody = missileRig(true); nobody.som.localPlayerPosition = null; nobody.run(20);
+    expect(nobody.sweeps.n).toBe(20);
+  });
+});
+
 describe('installActivityGate - what main.ts hands the manager', () => {
   it('on: an object 96.1 m from the player is not stepped; off: the same object is stepped (the manager default is off)', () => {
     for (const [on, steps] of [[true, 0], [false, 30]] as const) {
