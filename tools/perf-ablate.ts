@@ -603,14 +603,14 @@ export function formatSummary(r: AblateResult): string[] {
  * the globals off).
  */
 export async function ablateGameUrl(pins: Pick<PerfScenario, 'pins'>['pins'], env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
-  const { gameUrl, paramArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
+  const { gameUrl, ownFilesBootParams, paramArgs, withToolDiagnostics } = await import('./lib/game-session.ts');
   const base = gameUrl({ role: 'perf', cb: 'perf-ablate', params: [], env });
   const user = paramArgs(argv);
   // The base arm of a doorway row must LACK its rule (the rules are on by default): each named ablation's baseParams, before the caller's own params (a repeated key: the last value wins, gameUrl's withParams).
   const ai = argv.indexOf('--ablate');
   const names = ai >= 0 && argv[ai + 1] !== undefined ? argv[ai + 1].split(',').map((x) => x.trim()).filter(Boolean) : [];
   const fromAblations = ablationBaseParams(names);
-  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...fromAblations, ...user]);
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(pins.degmul)], ['renderAdapt', String(pins.renderAdapt)], ...ownFilesBootParams(env), ...fromAblations, ...user]);
   return gameUrl({ role: 'perf', cb: 'perf-ablate', params, env });
 }
 

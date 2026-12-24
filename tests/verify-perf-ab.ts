@@ -1248,6 +1248,27 @@ describe('N4: the screening child loads the same served build and URL as the ses
   });
 });
 
+describe('fastboot=0 on the session URLs when the tool imports its own game files (AC_DW_FILES_DIR)', () => {
+  const ENV = { AC_BASE: 'http://127.0.0.1:3290/', AC_BRIDGE: 'ws://127.0.0.1:9090' } as NodeJS.ProcessEnv;
+  const OWN = { ...ENV, AC_DW_FILES_DIR: '/dw-files' } as NodeJS.ProcessEnv;
+  const builders: Array<[string, (env: NodeJS.ProcessEnv, argv: string[]) => Promise<string>]> = [
+    ['ablateGameUrl', (env, argv) => ablateGameUrl(SC[0].pins, env, argv)],
+    ['sessionGameUrl', (env, argv) => sessionGameUrl(SC[0], env, argv)],
+  ];
+  for (const [name, build] of builders) {
+    it(`${name}: fastboot=0 with the variable set`, async () => {
+      expect(new URL(await build(OWN, [])).searchParams.getAll('fastboot')).toEqual(['0']);
+    });
+    it(`${name}: no fastboot with the variable unset or empty (the page boots from the dev server's dat/)`, async () => {
+      expect(new URL(await build(ENV, [])).searchParams.has('fastboot')).toBe(false);
+      expect(new URL(await build({ ...ENV, AC_DW_FILES_DIR: '' }, [])).searchParams.has('fastboot')).toBe(false);
+    });
+    it(`${name}: a caller's --param fastboot=1 wins`, async () => {
+      expect(new URL(await build(OWN, ['--param', 'fastboot=1'])).searchParams.getAll('fastboot')).toEqual(['1']);
+    });
+  }
+});
+
 describe('N5: the screening wiring (build, serve, spawn) and its budget', () => {
   const STATIC = 'http://127.0.0.1:3290/';
   const dirs: string[] = [];

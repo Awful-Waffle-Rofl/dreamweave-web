@@ -1319,6 +1319,14 @@ describe('review round 2: R1 (RESTORE-OWED repaired by goto), N4 (no restore aft
     const own = new URL(await perfLoginUrl('perf-scenario', env, [['debug', '0']]));
     expect(own.searchParams.getAll('debug')).toEqual(['0']);
   });
+  it('perfLoginUrl: fastboot=0 only when the tool imports its own game files (AC_DW_FILES_DIR), and a caller\'s fastboot=1 wins', async () => {
+    const env = { AC_BASE: 'http://127.0.0.1:3233/', AC_BRIDGE: 'ws://127.0.0.1:9090', AC_ACCOUNT: 'perfacjs' } as NodeJS.ProcessEnv;
+    const own = { ...env, AC_DW_FILES_DIR: '/dw-files' } as NodeJS.ProcessEnv;
+    expect(new URL(await perfLoginUrl('perf-scenario', own)).searchParams.getAll('fastboot')).toEqual(['0']);
+    expect(new URL(await perfLoginUrl('perf-scenario', env)).searchParams.has('fastboot')).toBe(false);
+    expect(new URL(await perfLoginUrl('perf-scenario', { ...env, AC_DW_FILES_DIR: '' })).searchParams.has('fastboot')).toBe(false);
+    expect(new URL(await perfLoginUrl('perf-scenario', own, [['fastboot', '1']])).searchParams.getAll('fastboot')).toEqual(['1']);
+  });
   it('N4: a CrowdTargetError thrown mid-loop propagates and the restore commands are NOT sent to that page', async () => {
     const noRestore = { crowds: ['x'], sweep: false, restore: true, home: 'town-noon' };
     const r = realmWorld({ start: 1, lagWaits: 1 });
