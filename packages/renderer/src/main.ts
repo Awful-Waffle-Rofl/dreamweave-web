@@ -146,6 +146,7 @@ import { formatSpeechLine} from './chat/SpeechLine.js';
 import { formatTurbineChatLine } from './chat/TurbineChatLine.js';
 import { queryAgeLine, availableHousesLines } from './chat/ServerReplyLines.js';
 import { enchantmentExpiredLine } from './chat/EnchantmentExpiry.js';
+import { seedLoginEffects } from './player/loginEffects.js';
 import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
@@ -12788,26 +12789,9 @@ async function main() {
         // EnchantmentRegistry. Per ACE EnchantmentManager.SendRegistry, this
         // is the ONLY source for a character's Vitae/buffs/debuffs at login
         // — later MagicUpdateEnchantment(s) events only fire on CHANGE.
-        // Mirrors onMagicUpdateMultipleEnchantments's per-enchantment
-        // handling (BUG.vitae-buffs-stale-char-switch's teardownWorldState
-        // clear on character switch is re-seeded here once the new
-        // character's own PlayerDescription arrives).
+        // The description is the whole registry: it replaces what the last session left (player/loginEffects.ts).
+        seedLoginEffects(desc.enchantments, gameUI, playerState.vitae, (id) => spellTable?.spells.get(id));
         if (desc.enchantments.length > 0) {
-          for (const enchantment of desc.enchantments) {
-            if (enchantment.isVitae) {
-              const penalty = 1.0 - enchantment.statModValue;
-              playerState.vitae.setVitaePenalty(penalty);
-              gameUI.setIndicatorActive('vitae', playerState.vitae.vitaePenalty > 0);
-              // CORE.5.b.a — gmVitaeUI::RecvNotice_PlayerDescReceived stores
-              // the multiplier WITHOUT auto-opening the panel (login restore).
-              gameUI.notifyVitaeChanged(enchantment.statModValue, false);
-              console.log(`[PlayerDesc] Vitae penalty restored on login: ${Math.round(playerState.vitae.vitaePenalty * 100)}% (statMod=${enchantment.statModValue})`);
-            }
-            const sb = spellTable?.spells.get(enchantment.spellId);
-            const name = sb?.name ?? `Spell ${enchantment.spellId}`;
-            const icon = sb?.icon ?? 0;
-            gameUI.addEnchantment({ ...enchantment, name, iconId: icon });
-          }
           gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
           console.log(`[PlayerDesc] Restored ${desc.enchantments.length} active enchantment(s) from login registry`);
         }

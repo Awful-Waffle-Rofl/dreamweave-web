@@ -26,7 +26,10 @@
  * mirrors the 0x21000071 element structure, then asserts the DOM.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import type { EnchantmentData } from '@ac/network';
+import { VitaeSystem } from '@ac/shared';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
+import { seedLoginEffects } from '../packages/renderer/src/player/loginEffects.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
@@ -162,6 +165,67 @@ describe('CORE.5.b — indicator strip + setIndicatorActive (behavioral)', () =>
     ui.clearEnchantments();
     expect(ben.style.backgroundImage).toContain('600749d');
     expect(harm.style.backgroundImage).toContain('600749f');
+  });
+
+  it('a strip built after the login description is lit from what is already in force, and its icons take clicks', () => {
+    // Login order: PlayerDescription (the enchantment registry) first, the HUD at the player's CreateObject.
+    // Before the strip exists the entries have no icon to light; a dark icon is a disabled button.
+    const icon = (id: string): HTMLElement => domWindow.document.getElementById(`hud-indicator-${id}`) as HTMLElement;
+    ui.clearEnchantments();
+    ui.notifyVitaeChanged(1.0, false);
+    ui.indicatorsContainer.remove(); // no strip: the state before the HUD's first build
+    ui.indicatorTexById.clear();
+    ui.indicatorActive.clear();
+    ui.addEnchantment({ spellId: 1, layer: 1, name: 'Buff', iconId: 0, isBeneficial: true, isVitae: false, isCooldown: false, duration: -1, startTime: 0, casterGuid: 1 });
+    ui.addEnchantment({ spellId: 2, layer: 1, name: 'Debuff', iconId: 0, isBeneficial: false, isVitae: false, isCooldown: false, duration: 60, startTime: 0, casterGuid: 1 });
+    ui.notifyVitaeChanged(0.95, false);
+    expect(icon('effects-beneficial')).toBeNull();
+
+    ui.renderIndicatorsStrip();
+    expect(icon('effects-beneficial').style.backgroundImage).toContain('600749c');
+    expect(icon('effects-harmful').style.backgroundImage).toContain('600749e');
+    expect(icon('vitae').style.backgroundImage).toContain('60074a0');
+    // wireIndicatorButton's enabled() reads this map: a click on a dark icon does nothing.
+    expect(['effects-beneficial', 'effects-harmful', 'vitae'].map((id) => ui.indicatorActive.get(id))).toEqual([true, true, true]);
+
+    // A rebuild with nothing in force stays dark.
+    ui.clearEnchantments();
+    ui.notifyVitaeChanged(1.0, false);
+    ui.renderIndicatorsStrip();
+    expect(icon('effects-beneficial').style.backgroundImage).toContain('600749d');
+    expect(icon('effects-harmful').style.backgroundImage).toContain('600749f');
+    expect(icon('vitae').style.backgroundImage).toContain('60074a1');
+  });
+
+  it('the login description replaces what an earlier session left in the effects and the vitae (seedLoginEffects)', () => {
+    // A session that ended before its HUD was up runs no teardownWorldState: its entries are still here at the next login.
+    const vitae = new VitaeSystem();
+    const entry = (spellId: number, over: Partial<EnchantmentData> = {}): EnchantmentData => ({
+      spellId, layer: 1, spellCategory: spellId, hasSpellSetId: 0, powerLevel: 1, startTime: 0, duration: 60, casterGuid: 1,
+      degradeModifier: 0, degradeLimit: 0, lastTimeDegraded: 0, statModType: 0, statModKey: 0, statModValue: 0, spellSetId: 0,
+      isBeneficial: true, isVitae: false, isCooldown: false, ...over,
+    });
+    const names = (id: number): { name: string; icon: number } | undefined => (id === 11 ? { name: 'Strength Self I', icon: 7 } : undefined);
+    const held = (): Array<[number, string, number]> => [...ui.activeEnchantments.values()].map((e) => [e.spellId, e.name, e.iconId]);
+    const lit = (): boolean[] => ['effects-beneficial', 'effects-harmful', 'vitae'].map((id) => ui.indicatorActive.get(id));
+
+    seedLoginEffects([entry(11), entry(12, { isBeneficial: false }), entry(666, { isBeneficial: false, isVitae: true, statModValue: 0.95 })], ui, vitae, names);
+    expect(held()).toEqual([[11, 'Strength Self I', 7], [12, 'Spell 12', 0], [666, 'Spell 666', 0]]);
+    expect(lit()).toEqual([true, true, true]);
+    expect(vitae.vitaePenalty).toBeCloseTo(0.05);
+    expect(ui.lastVitaeMultiplier).toBe(0.95);
+
+    // The next character: one buff of its own, no vitae.
+    seedLoginEffects([entry(13)], ui, vitae, names);
+    expect(held().map(([id]) => id)).toEqual([13]);
+    expect(lit()).toEqual([true, false, false]);
+    expect(vitae.vitaePenalty).toBe(0);
+    expect(ui.lastVitaeMultiplier).toBe(1);
+
+    // A character with nothing in force.
+    seedLoginEffects([], ui, vitae, names);
+    expect(held()).toEqual([]);
+    expect(lit()).toEqual([false, false, false]);
   });
 
   it('burden indicator lights at/over carry capacity via setInventoryData', () => {

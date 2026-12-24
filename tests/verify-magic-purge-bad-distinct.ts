@@ -177,6 +177,28 @@ describe('GameUI.clearBadEnchantments removes only harmful enchantments (require
     expect(remaining).toEqual([3, 666]);
   });
 
+  it('both purges keep gear spells (duration -1): retail skips them (CEnchantmentRegistry::PurgeEnchantmentList @ 00594c50)', () => {
+    const container = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(container);
+    const ui: any = new GameUICtor(container);
+    const add = (spellId: number, isBeneficial: boolean, duration: number): void => ui.addEnchantment({
+      spellId, layer: 1, name: `Spell ${spellId}`, iconId: 0, isBeneficial, isVitae: false, isCooldown: false, duration, startTime: 0,
+    });
+    const left = (): number[] => Array.from((ui.activeEnchantments as Map<string, { spellId: number }>).values())
+      .map(e => e.spellId)
+      .sort((a: number, b: number) => a - b);
+    add(1, true, -1); // worn gear's buff
+    add(2, true, 1800); // a cast buff
+    add(3, false, -1); // a cursed item's spell
+    add(4, false, 60); // a cast debuff
+
+    ui.clearBadEnchantments();
+    expect(left()).toEqual([1, 2, 3]);
+
+    ui.purgeEnchantments();
+    expect(left()).toEqual([1, 3]);
+  });
+
   it('is a no-op when only beneficial/vitae/cooldown entries are active', () => {
     const container = domWindow.document.createElement('div');
     domWindow.document.body.appendChild(container);

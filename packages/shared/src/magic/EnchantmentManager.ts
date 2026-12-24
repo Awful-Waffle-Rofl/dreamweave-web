@@ -231,19 +231,20 @@ export class EnchantmentManager {
   /**
    * MagicPurgeEnchantments (death). Retail CEnchantmentRegistry::
    * PurgeEnchantments @ 00594de0 purges only the mult/add lists — vitae and
-   * the cooldown list survive (ACE RemoveAllEnchantments agrees: "except for
-   * vitae and item spells").
+   * the cooldown list survive - and PurgeEnchantmentList @ 00594c50 skips
+   * every _duration == -1 entry: worn gear's spells stay (ACE
+   * RemoveAllEnchantments agrees: "except for vitae and item spells").
    */
   purgeRegistry(): void {
     for (const [key, e] of this.registry) {
-      if ((e.statModType & StatModType.Cooldown) === 0) this.registry.delete(key);
+      if ((e.statModType & StatModType.Cooldown) === 0 && e.duration !== PERMANENT_ENCHANTMENT_DURATION) this.registry.delete(key);
     }
   }
 
-  /** MagicPurgeBadEnchantments — harmful entries only (ACE RemoveAllBadEnchantments). */
+  /** MagicPurgeBadEnchantments - harmful entries only, gear spells kept (PurgeBadEnchantmentList @ 00594d10; ACE RemoveAllBadEnchantments). */
   purgeBadRegistry(): void {
     for (const [key, e] of this.registry) {
-      if ((e.statModType & (StatModType.Beneficial | StatModType.Cooldown)) === 0) this.registry.delete(key);
+      if ((e.statModType & (StatModType.Beneficial | StatModType.Cooldown)) === 0 && e.duration !== PERMANENT_ENCHANTMENT_DURATION) this.registry.delete(key);
     }
   }
 
