@@ -21,7 +21,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
-  EnchantmentManager, StatModType, VITAE_SPELL_ID, EnchantmentCategory, EnchantmentStatDomain,
+  EnchantmentManager, StatModType, VITAE_SPELL_ID, PERMANENT_ENCHANTMENT_DURATION, EnchantmentCategory, EnchantmentStatDomain,
   AttributeSystem, AttributeId, VitalSystem, VitalId, SkillSystem, SkillId, SkillAdvancementClass,
   RegenStance, PropertyInt,
   getAttributeCurrent, getSkillCurrent, getSkillBaseValue, playerStatModsFromIntProps,
@@ -160,6 +160,24 @@ describe('EnchantmentManager registry — add / remove / purge / vitae slot', ()
     expect(m.getAttributeModAdditive(AttributeId.Strength)).toBe(0);
     expect(m.getVitae()).toBe(Math.fround(0.95));
     expect(m.getRegistryEntries().some((e) => e.spellId === 0x8005)).toBe(true);
+  });
+
+  it('purge and purge-bad keep gear spells: retail skips _duration == -1 (PurgeEnchantmentList @ 00594c50, PurgeBadEnchantmentList @ 00594d10)', () => {
+    const gear = { duration: PERMANENT_ENCHANTMENT_DURATION };
+    const m = new EnchantmentManager();
+    m.upsertRegistryEntry(attrBuff(AttributeId.Strength, 10, { spellId: 2, spellCategory: 2, ...gear }));
+    m.upsertRegistryEntry(attrBuff(AttributeId.Strength, 20, { spellId: 4, spellCategory: 4 }));
+    // A cursed item's spell and a timed debuff, both without the Beneficial bit.
+    const harmful = { statModType: Attribute | SingleStat | Additive, statModKey: AttributeId.Strength };
+    m.upsertRegistryEntry(ench({ spellId: 5, spellCategory: 5, ...harmful, statModValue: -3, ...gear }));
+    m.upsertRegistryEntry(ench({ spellId: 6, spellCategory: 6, ...harmful, statModValue: -4 }));
+
+    m.purgeBadRegistry();
+    expect(m.getRegistryEntries().map((e) => e.spellId).sort()).toEqual([2, 4, 5]);
+
+    m.purgeRegistry();
+    expect(m.getRegistryEntries().map((e) => e.spellId).sort()).toEqual([2, 5]);
+    expect(m.getAttributeModAdditive(AttributeId.Strength)).toBe(7);
   });
 
   it('loadRegistry replaces the previous character\'s registry', () => {

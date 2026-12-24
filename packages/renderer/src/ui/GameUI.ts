@@ -26,7 +26,7 @@ import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawD
 import { RETAIL_DEGRADE_PREFS } from '@ac/world-geom/degrade.js';
 import { horizontalListCellCount } from '../world/OpenContainerTracker.js';
 import { getFellowshipXpShareDisplayPercent, deltaTimeToString } from '@ac/shared';
-import { ChatMessageType } from '@ac/shared';
+import { ChatMessageType, PERMANENT_ENCHANTMENT_DURATION } from '@ac/shared';
 import { cooldownDecile, cooldownOverlayTextureId, cooldownRemainingSeconds } from './cooldownMeter.js';
 import { structureBarFraction, capacityBarFraction, CAPACITY_BAR_BG_TEXTURE, CAPACITY_BAR_FILL_TEXTURE, STRUCTURE_BAR_BG_TEXTURE, STRUCTURE_BAR_FILL_TEXTURE, STRUCTURE_BAR_X, STRUCTURE_BAR_Y, STRUCTURE_BAR_W, STRUCTURE_BAR_H, STRUCTURE_BAR_ICON_SIZE } from './structureBar.js';
 import { resolveHeritageDisplayName } from '../utils/heritageDisplayName.js';
@@ -12911,6 +12911,12 @@ export class GameUI {
       });
     }
     this.hudContainer.appendChild(container);
+    // The login PlayerDescription (the enchantment registry) comes before the HUD is built, so its
+    // setIndicatorActive calls found no icon: light the strip from what is in force now, as retail's
+    // gmUIElement_EffectsIndicator::RecvNotice_PlayerDescReceived @ 004e6b20 does. A dark icon is a
+    // disabled button, so until then the effects windows could not be opened from the strip either.
+    this.updateEnchantmentIndicator();
+    this.setIndicatorActive('vitae', this.lastVitaeMultiplier < 1);
   }
 
   /**
@@ -26793,12 +26799,14 @@ export class GameUI {
    * purges only the mult_list + add_list — the vitae slot and the cooldown
    * list are separate members it never touches; ACE server-side agrees
    * (EnchantmentManager.RemoveAllEnchantments: "Removes all enchantments
-   * except for vitae and item spells", excluding Duration == -1). So the
-   * purge event must SPARE vitae + cooldown entries.
+   * except for vitae and item spells", excluding Duration == -1), as does
+   * PurgeEnchantmentList @ 00594c50 (it skips _duration == -1). So the purge
+   * event must SPARE vitae, cooldown and worn-gear entries: the server sends
+   * nothing more for gear that stays on.
    */
   purgeEnchantments(): void {
     for (const [key, ench] of this.activeEnchantments) {
-      if (!ench.isVitae && !ench.isCooldown) {
+      if (!ench.isVitae && !ench.isCooldown && ench.duration !== PERMANENT_ENCHANTMENT_DURATION) {
         this.activeEnchantments.delete(key);
       }
     }
@@ -26806,9 +26814,10 @@ export class GameUI {
     this.updateEnchantmentIndicator();
   }
 
+  /** Harmful entries only, gear spells kept (CEnchantmentRegistry::PurgeBadEnchantmentList @ 00594d10). */
   clearBadEnchantments(): void {
     for (const [key, ench] of this.activeEnchantments) {
-      if (!ench.isBeneficial && !ench.isVitae && !ench.isCooldown) {
+      if (!ench.isBeneficial && !ench.isVitae && !ench.isCooldown && ench.duration !== PERMANENT_ENCHANTMENT_DURATION) {
         this.activeEnchantments.delete(key);
       }
     }
