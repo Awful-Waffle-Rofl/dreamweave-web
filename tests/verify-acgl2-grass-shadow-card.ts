@@ -36,7 +36,7 @@ function receivers(names: Record<string, GVal>, texture: (m: GVal, c: GVal) => G
   const tap = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS_CARD, 'grassShadowCardTap'), { names, fns: { texture } });
   const card = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS_CARD, 'grassShadowVisCard'), { names, fns: { grassShadowCoord: gCoord, grassShadowFactor: gFactor, grassShadowCardTap: tap } });
   const one = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS, 'grassShadowVis'), { names, fns: { grassShadowCoord: gCoord, grassShadowFactor: gFactor, texture } });
-  return { card: (rel: number[], n: number[], r = R): number => card(rel, n, r) as number, one: (rel: number[], n: number[]): number => one(rel, n) as number };
+  return { card: (rel: number[], n: number[], r = R): number => card(rel, n, r) as number, one: (rel: number[], n: number[]): number => one(rel, n) as number, coord: (rel: number[], n: number[]): number[] => gCoord(rel, n) as number[] };
 }
 
 /** A top-down sun over a 2048 map with 3.5 cm texels: map x from world x, map y from world z, depth from the height. Column-major, like the GL uniform. */
@@ -73,6 +73,22 @@ describe('the card receiver averages its taps', () => {
     expect(r.card([1, 0, 2], UP)).toBe(1);
   });
 
+  it('the root tap is the shared receiver\'s coordinate: the normal offset toward the sun, then the depth bias', () => {
+    const u = { ...names(), u_shA: [1, 1, 0.5, 0.01], u_shSun: [0.6, 0.64, 0.48] };
+    const len = Math.hypot(0.5, 1, 0.3), n = [-0.5 / len, 1 / len, 0.3 / len], rel = [1, 2, -3];
+    const plain = [0, 1, 2].map((row) => [...rel, 1].reduce((sum, v, col) => sum + MAT[col * 4 + row]! * v, 0));
+    for (const normal of [n, n.map((v) => -v)]) {
+      const seen: number[][] = [];
+      const r = receivers(u, (_m, c) => { seen.push([...(c as readonly number[])]); return 1; });
+      r.card(rel, normal);
+      const want = r.coord(rel, normal);
+      for (let i = 0; i < 3; i++) {
+        expect(seen[0]![i], `component ${i}, n ${normal[1]! > 0 ? 'up' : 'down'}`).toBeCloseTo(want[i]!, 12);
+        expect(Math.abs(want[i]! - plain[i]!), `the offset and bias move component ${i}`).toBeGreaterThan(0.001);
+      }
+    }
+  });
+
   it('a tap outside the map counts as lit and is not fetched; the taps inside still count', () => {
     const edge = SPAN / 2; // world x of the map's right edge
     let calls = 0;
@@ -83,6 +99,20 @@ describe('the card receiver averages its taps', () => {
     calls = 0;
     expect(r.card([edge + 1, 0, 0], UP)).toBe(1);
     expect(calls).toBe(0);
+    calls = 0;
+    expect(r.card([-edge, 0, 0], UP)).toBeCloseTo(2 / TAPS, 12); // the low x edge: the two taps toward -x are outside
+    expect(calls).toBe(3);
+    // the height is the map's depth here (0.004 y + 0.5), so it leaves the map past y = 125 and y = -125
+    for (const y of [126, -126]) {
+      calls = 0;
+      expect(r.card([0, y, 0], UP), `y ${y}`).toBe(1);
+      expect(calls, `y ${y}`).toBe(0);
+    }
+    for (const y of [124, -124]) {
+      calls = 0;
+      expect(r.card([0, y, 0], UP), `y ${y}`).toBe(0);
+      expect(calls, `control y ${y}`).toBe(TAPS);
+    }
   });
 });
 

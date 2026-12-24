@@ -179,8 +179,8 @@ export const GRASS_CARD_SHADOW_PAD_M = 0.07;
  * FIVE taps over the card's footprint on the ground instead: the root and four at `r` metres from it (the card passes half its width plus GRASS_CARD_SHADOW_PAD_M), so a fleck moves one tap, a fifth of
  * the way, and a shadow edge crossing the tuft fades it in steps.
  *
- * The four are the corners of a square turned by atan(1/2), so with the root the five offsets are evenly spaced along x, along z and along both diagonals: a straight edge in those directions reaches
- * one tap at a time. Each offset lies in the ground's plane (it rises with the slope of `n`), so on a slope no tap sinks under the ground and shadows itself. The light matrix is affine, so the two ground directions are transformed
+ * The four are the corners of a square turned by atan(1/2), so with the root the five offsets are evenly spaced along x and along z, and all distinct along both diagonals: a straight edge in those directions
+ * reaches one tap at a time. Each offset lies in the ground's plane (it rises with the slope of `n`), so on a slope the taps follow the root triangle's plane and sample the map at ground height, not under or over it. The light matrix is affine, so the two ground directions are transformed
  * once (w = 0) and added to the root's map coordinate, bias already applied. A tap outside the map counts as lit. Where all five taps agree the factor is exactly the one-tap one.
  */
 export const GLSL_SHADOW_RECEIVE_GRASS_CARD = `// One tap of the card's footprint: 1 lit (also outside the map), 0 shadowed.
