@@ -7,7 +7,7 @@
  *      for the old steps and for each `shadowSunStep`, with a shadows-off control;
  *   4. close views of the character's own shadow (and, with `--town`, of a town).
  *
- *   sim submit --class batch ... -- npx tsx tools/acgl2-live-shadow-soft.ts --param fastboot=0 --label shadow-soft --runs-dir runs-acgl2
+ *   sim submit --class batch ... -- npx tsx tools/acgl2-live-shadow-soft.ts --label shadow-soft --runs-dir runs-acgl2
  *
  * A measurement, not a verdict: exit 0 when the page loaded, 3 when it did not or has no acgl2 contract. Never reads or logs `location.search`.
  */

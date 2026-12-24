@@ -200,9 +200,9 @@ export interface SessionBodyArgs {
  * static build without the globals, and none is needed: the dev server always had them, so both arms carry the same cost.
  */
 export async function sessionGameUrl(first: Pick<PerfScenario, 'pins'>, env: NodeJS.ProcessEnv = process.env, argv: string[] = process.argv.slice(2)): Promise<string> {
-  const { gameUrl, paramArgs, withToolDiagnostics } = await import('./game-session.ts');
+  const { gameUrl, ownFilesBootParams, paramArgs, withToolDiagnostics } = await import('./game-session.ts');
   const base = gameUrl({ role: 'perf', cb: 'perf-ab', params: [], env });
-  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...paramArgs(argv)]);
+  const params = withToolDiagnostics(base, [['debug', '1'], ['degmul', String(first.pins.degmul)], ['renderAdapt', String(first.pins.renderAdapt)], ...ownFilesBootParams(env), ...paramArgs(argv)]);
   return gameUrl({ role: 'perf', cb: 'perf-ab', params, env });
 }
 

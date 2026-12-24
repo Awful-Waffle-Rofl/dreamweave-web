@@ -7,8 +7,9 @@
  * A dynamic import of game-session keeps this module free to import from tests.
  */
 export async function perfLoginUrl(cb: string, env: NodeJS.ProcessEnv = process.env, extra: Array<[string, string]> = []): Promise<string> {
-  const { gameUrl, withToolDiagnostics } = await import('./game-session.ts');
+  const { gameUrl, ownFilesBootParams, withToolDiagnostics } = await import('./game-session.ts');
   const base = gameUrl({ role: 'perf', cb, params: [], env });
-  const params: Array<[string, string]> = extra.some(([k]) => k === 'debug') ? extra : [...extra, ['debug', '1']];
+  const own: Array<[string, string]> = [...ownFilesBootParams(env), ...extra];
+  const params: Array<[string, string]> = own.some(([k]) => k === 'debug') ? own : [...own, ['debug', '1']];
   return gameUrl({ role: 'perf', cb, params: withToolDiagnostics(base, params), env });
 }

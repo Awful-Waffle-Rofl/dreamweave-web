@@ -281,6 +281,16 @@ export function withToolNoRender(url: string, params: Array<[string, string]>, e
 }
 
 /**
+ * `fastboot=0` for a tool that is about to import its own game files (`AC_DW_FILES_DIR` set, the condition of
+ * importDreamWeaveFilesIfRequested). The fast test boot (packages/renderer/src/boot/fastTestBoot.ts), on by default on a URL login,
+ * reads the served `dat/` instead of the imported files: a page served without one reaches neither the first-run screen nor `window.__ac`,
+ * and the import times out. With the variable unset the page keeps the fast boot. A URL builder puts these BEFORE the caller's `--param`s, so `--param fastboot=1` still wins.
+ */
+export function ownFilesBootParams(env: NodeJS.ProcessEnv = process.env): Array<[string, string]> {
+  return env.AC_DW_FILES_DIR ? [['fastboot', '0']] : [];
+}
+
+/**
  * The URL a tool actually navigates to: `url` with the tools' `tips=0` decision applied (withToolTipsOff), idempotent, and `url`
  * untouched when it already names `tips` or `AC_TIPS` opts out. enterWorld / enterCharSelect take a caller's own URL (often one
  * the tool assembled by hand), so the decision is made here, on the way to `page.goto`, and ONLY there: the account claim and
