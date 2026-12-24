@@ -35,7 +35,7 @@ import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
 import { retailBlockLod } from '../../packages/world-geom/src/LandblockMesh.js';
 import { threeEnvcellTerm, toThreeLight, type V3 } from '../../tests/_harness/acgl2CellBakeMirror.js';
 import { copyRenderTargetToImageData } from '../../packages/renderer/src/ui/CreatureViewCamera.js';
-import { GLSL_SHADOW_SOFT } from '../../packages/acgl2/src/shaders/shadow.js';
+import { GLSL_SHADOW_SOFT, GRASS_CARD_SHADOW_PAD_M } from '../../packages/acgl2/src/shaders/shadow.js';
 
 interface Sample { name: string; x: number; y: number; got: number[]; want: number[]; ok: boolean }
 interface ScenarioResult { name: string; samples: Sample[]; ok: boolean; note?: string }
@@ -691,7 +691,11 @@ function main(): unknown {
       const plain = build(false, progs), recv = build(true, progs);
       const tag = `style ${style} (${progs.join('+')})`;
       // a shell's shadow is taken at the corners of its ground quads and interpolated across each, so the unshadowed side starts one quad's width past the edge of the shadow; a blade's, at its own root
-      const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2 : 40;
+      // A card averages taps out to half its width plus GRASS_CARD_SHADOW_PAD_M from its root, and its pixels reach half its width plus its clump's lean (at most 0.16 m here) past the root: the unshadowed
+      // side starts past all of that and half a map texel (the texel is 0.25 m here), at 32 px a metre.
+      const cardW = grassStyleDef(style).cardWidthM;
+      const eastFrom = progs.includes('grassShell') ? 32 + Math.ceil(grassStyleDef(style).shellGridM * 16) + 2
+        : progs.includes('grassCard') ? 32 + Math.ceil((cardW / 2 + GRASS_CARD_SHADOW_PAD_M + 0.125 + cardW / 2 + 0.16) * 32) : 40;
       const linked = made && plain.fail === null && recv.fail === null;
       results.push({ name: `grass shadow ${tag}: both grass programs (without and with the vertex-stage receiver) link on this driver, and the map exists`, samples: [], ok: linked, note: `plain ${plain.fail ?? 'ok'}, receiver ${recv.fail ?? 'ok'}` });
       if (linked) {

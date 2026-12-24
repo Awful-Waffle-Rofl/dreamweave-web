@@ -134,7 +134,8 @@ ${GLSL_SHADOW_SOFT}vec3 shadedLight(vec3 light) {
  * the shade of a caster matches the shadowed ground beneath it. Every vertex of one blade computes the same coordinate and taps the same texel (the draw has no index buffer, so there is no
  * sharing to be had): the cost is one coherent tap per vertex. The tap is the `land` receiver's ONE-TAP form: `sampler2DShadow` on the LINEAR compare sampler object, a 2x2 hardware PCF (one
  * fetch), so a blade's factor steps from 0 to 1 over about one map texel at a shadow edge. With the soft filter on, the ground fades over up to 0.14 m instead, so inside that penumbra a blade and
- * the ground under it can differ (the grass keeps its one tap per vertex).
+ * the ground under it can differ (the blade programs keep one tap per vertex). `grassCard` averages several taps over the tuft instead, in its own constant built on this one
+ * (GLSL_SHADOW_RECEIVE_GRASS_CARD below).
  *
  * `u_shA.x` < 0.5 (shadows off this frame, or an indoor frame: ShadowPass writes the off state) returns 1 before any matrix or fetch: a uniform branch, no divergence. The pieces are split so tests
  * run the arithmetic on known inputs (`grassShadowCoord`, `grassShadowFactor`, `grassShadowLight`) and only the one `texture` call needs a GL context.
@@ -166,5 +167,36 @@ float grassShadowVis(vec3 rel, vec3 n) {
   vec4 c = grassShadowCoord(rel, n);
   if (c.w < 0.5) return 1.0;
   return grassShadowFactor(texture(u_shMap, c.xyz), u_shA.y);
+}
+`;
+
+/** How far past the card's half width the card receiver's taps reach (metres): the half width of the penumbra the `land` receiver draws at its shipped soft setting (0.14 m wide, world-geom shadowFit.ts SH_SOFT_WIDTHS_M). */
+export const GRASS_CARD_SHADOW_PAD_M = 0.07;
+
+/**
+ * The `grassCard` receiver, added after GLSL_SHADOW_RECEIVE_GRASS in that one vertex stage (receiver on only). A card is a tuft about 0.4 m wide and all 18 of its vertices carry one shadow factor, so
+ * one tap at the root (about one map texel, 3 to 4 cm) let a fleck of light that size, under a swaying tree, switch the whole tuft between lit and shadowed in one frame. `grassShadowVisCard` averages
+ * FIVE taps over the card's footprint on the ground instead: the root and four at `r` metres from it (the card passes half its width plus GRASS_CARD_SHADOW_PAD_M), so a fleck moves one tap, a fifth of
+ * the way, and a shadow edge crossing the tuft fades it in steps.
+ *
+ * The four are the corners of a square turned by atan(1/2), so with the root the five offsets are evenly spaced along x and along z, and all distinct along both diagonals: a straight edge in those directions
+ * reaches one tap at a time. Each offset lies in the ground's plane (it rises with the slope of `n`), so on a slope the taps follow the root triangle's plane and sample the map at ground height, not under or over it. The light matrix is affine, so the two ground directions are transformed
+ * once (w = 0) and added to the root's map coordinate, bias already applied. A tap outside the map counts as lit. Where all five taps agree the factor is exactly the one-tap one.
+ */
+export const GLSL_SHADOW_RECEIVE_GRASS_CARD = `// One tap of the card's footprint: 1 lit (also outside the map), 0 shadowed.
+float grassShadowCardTap(vec3 c) {
+  if (any(lessThan(c, vec3(0.0))) || any(greaterThan(c, vec3(1.0)))) return 1.0;
+  return texture(u_shMap, c);
+}
+float grassShadowVisCard(vec3 rel, vec3 n, float r) {
+  if (u_shA.x < 0.5) return 1.0;
+  vec3 c = grassShadowCoord(rel, n).xyz;
+  // r metres along x and along z ON THE GROUND (dot(offset, n) = 0), as map-space steps.
+  vec3 ex = (u_shMat * vec4(r, -r * n.x / n.y, 0.0, 0.0)).xyz;
+  vec3 ez = (u_shMat * vec4(0.0, -r * n.z / n.y, r, 0.0)).xyz;
+  vec3 a = ex * 0.894427 + ez * 0.447214; // (2, 1) / sqrt(5)
+  vec3 b = ez * 0.894427 - ex * 0.447214; // the same turned a quarter
+  float lit = grassShadowCardTap(c) + grassShadowCardTap(c + a) + grassShadowCardTap(c - a) + grassShadowCardTap(c + b) + grassShadowCardTap(c - b);
+  return grassShadowFactor(lit / 5.0, u_shA.y);
 }
 `;

@@ -101,7 +101,7 @@ export interface GrassInput {
    */
   style?: number | undefined;
   /**
-   * Receive the sun shadow (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): the grass programs are compiled WITH one shadow-map tap at each blade's root (the whole blade takes that factor), and the draw
+   * Receive the sun shadow (shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): the grass programs are compiled WITH one shadow-map tap at each blade's root (the whole blade takes that factor; a card averages five taps over its footprint), and the draw
    * runs inside the shadow pass's receiver span. Absent or false: the programs are compiled WITHOUT it (the source is what it was before the receiver existed): no receiver text, no uniform writes, no
    * sampler binds. A change compiles a replacement set while the live one keeps drawing, and swaps once it has linked (no frame without grass). The host sets it from the `shadows` effect (High). Whether a
    * given frame HAS a shadow is the shadow pass's own state (`u_shA.x`): a frame with none takes the uniform branch and pays one compare.
