@@ -195,7 +195,7 @@ export interface Acgl2Knobs {
    */
   grassStyle: number | null;
   /**
-   * Whether the passive grass receives the sun shadow (one shadow-map tap at each blade's root, acgl2 shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS): `?acgl2grassshadow=1` forces it on, `0` forces it off
+   * Whether the passive grass receives the sun shadow (one shadow-map tap at each blade's root, five over a card's footprint, acgl2 shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS and _CARD): `?acgl2grassshadow=1` forces it on, `0` forces it off
    * (the grass programs are then compiled without the receiver: the cost of grass as it was), absent or `null` follows the `shadows` Enhanced effect (High). Read every frame, so the live tools set
    * `__ac.acgl2.knobs.grassShadow` per arm. Only matters while grass is on.
    */

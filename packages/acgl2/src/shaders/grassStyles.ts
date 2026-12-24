@@ -25,7 +25,7 @@ import {
   GLSL_BLOCKS, GLSL_COLOR_FUNCS, GLSL_COLOR_PATH, GLSL_DETAIL_FADE, GLSL_FOG_COLOR_HAZE, GLSL_PRECISION, GLSL_SWAY_CORE, GLSL_VERTEX_FOG, GLSL_FRAGMENT_FOG, GLSL_VERSION, vertexLight,
 } from './common.js';
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
-import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
+import { GLSL_SHADOW_RECEIVE_GRASS, GLSL_SHADOW_RECEIVE_GRASS_CARD, GRASS_CARD_SHADOW_PAD_M } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
 import { COMP, GLSL_GRASS_GROW, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_I, GRASS_SWAY_SCALE, GRASS_U, f, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassU01 } from './grass.js';
 
@@ -232,7 +232,7 @@ export function grassVaryTint(hv: number, patch01: number, clump: number): [numb
   return [k * (1 + V.tintRgb[0]! * t), k * (1 + V.tintRgb[1]! * t), k * (1 + V.tintRgb[2]! * t)];
 }
 
-/** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS). Without it the text is what it was before the receiver existed. */
+/** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS; the card stage adds its own footprint average). Without it the text is what it was before the receiver existed. */
 const headerVs = (receive: boolean, ground = true): string => `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
   vec4 g_cell[${GRASS_CELL_VEC4}];
@@ -397,7 +397,7 @@ ${RESOLVE_ALPHA}  }
 // ---- grassCard -------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 export function grassCardVertex(receive = false): string {
-  return `${headerVs(receive)}out vec3 v_col;
+  return `${headerVs(receive)}${receive ? GLSL_SHADOW_RECEIVE_GRASS_CARD : ''}out vec3 v_col;
 out vec3 v_light;
 out vec3 v_rel;
 out vec2 v_fog;
@@ -427,7 +427,7 @@ ${placement(false, true)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   gl_Position = u_viewProj * vec4(pos, 1.0);
   v_fog = vertexFog(length(pos), gl_Position.w); v_fogRel = vec4(pos, 1.0);
   ${receive ? `vec3 nCard = normalize(nrm + vec3(0.0, 0.7, 0.0)); // a card is not a slab: light it from the ground's side, tilted up
-  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVis(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
+  v_light = grassShadowLight(vertexLight(nCard), nCard, grassShadowVisCard(vec3(relCam.x, gy - ${gu(GRASS_U.camY)}, relCam.y), nrm, 0.5 * W + ${f(GRASS_CARD_SHADOW_PAD_M)}));` : `v_light = vertexLight(normalize(nrm + vec3(0.0, 0.7, 0.0))); // a card is not a slab: light it from the ground's side, tilted up`}
   v_rel = pos;
   v_uv = vec2(uu, vv);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));

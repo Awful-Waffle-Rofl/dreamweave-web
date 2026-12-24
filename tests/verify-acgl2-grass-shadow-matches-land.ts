@@ -3,9 +3,11 @@
  * `shadowCoord`, `sunShareD` and `shadedLight`) on the same inputs over a grid and requires the same map coordinate, the same inside/outside verdict and the same light. The only stand-in is the map
  * fetch: a function of the map coordinate that changes with every coordinate component, so a coordinate that differs in the third decimal (the normal offset's sign, the depth bias) reads a different
  * tap and fails here. The grid has normals that face the sun and normals that face away from it, a positive normal offset (`u_shA.z`), and points just inside and just outside every edge of [0,1].
+ * That is the ONE-TAP receiver (the blade programs). The card's receiver averages taps over the tuft (GLSL_SHADOW_RECEIVE_GRASS_CARD), so it matches the land only away from shadow edges: the
+ * last case runs it over a map that is constant in large regions, on the grid points whose footprint stays inside one region.
  */
 import { describe, expect, it } from 'vitest';
-import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_RECEIVE_GRASS, GLSL_SHADOW_VERTEX } from '../packages/acgl2/src/shaders/shadow.ts';
+import { GLSL_SHADOW_FRAGMENT, GLSL_SHADOW_RECEIVE_GRASS, GLSL_SHADOW_RECEIVE_GRASS_CARD, GLSL_SHADOW_VERTEX } from '../packages/acgl2/src/shaders/shadow.ts';
 import { preSoftShadow } from './_harness/preSoftShadow.ts'; // the land receiver with its one hardware tap, which the grass mirrors
 import { glslFunction, type GVal } from './_harness/glslEval.ts';
 
@@ -96,6 +98,36 @@ describe('the grass receiver matches the land receiver (the shipped GLSL of both
     // and the offset really moves the coordinate (so equality above is not two zeros): a larger offset reads a different one
     const far = receivers([1, 0.7, 2, 0.002], [0, 1, 0]);
     expect(far.gCoord(rel, n)).not.toEqual(r.gCoord(rel, n));
+  });
+
+  it('the card receiver equals the land receiver wherever its whole footprint sits in one region of the map (away from shadow and map edges)', () => {
+    const RADIUS = 0.27;
+    // Map regions (constant compare results) with their borders at world x = 10.3 and z = -7.7, off every grid point; the map edges are at x, z = +-25 and y = +-125.
+    const region = (c: GVal): number => { const [x, y] = c as readonly number[]; return [1, 0, 0.25, 0.75][(x! > 0.02 * 10.3 + 0.5 ? 1 : 0) + (y! > 0.02 * -7.7 + 0.5 ? 2 : 0)]!; };
+    const texture = (_m: GVal, c: GVal): GVal => region(c);
+    let points = 0; const seen = new Set<number>();
+    for (const sun of SUNS) for (const a of SHA) {
+      const names = { u_shMat: MAT, u_shA: a, u_shSun: sun, u_shMap: 0, u_sunColor: [0.5, 0.4, 0.3, 1], u_sunDir: [...sun, 0] } as Record<string, GVal>;
+      const coord = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS, 'grassShadowCoord'), { names });
+      const factor = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS, 'grassShadowFactor'), { names });
+      const tapFn = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS_CARD, 'grassShadowCardTap'), { names, fns: { texture } });
+      const card = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS_CARD, 'grassShadowVisCard'), { names, fns: { grassShadowCoord: coord, grassShadowFactor: factor, grassShadowCardTap: tapFn } });
+      const gLight = glslFunction(fnText(GLSL_SHADOW_RECEIVE_GRASS, 'grassShadowLight'), { names });
+      const lCoord = glslFunction(fnText(GLSL_SHADOW_VERTEX, 'shadowCoord'), { names });
+      const lShare = glslFunction(fnText(GLSL_SHADOW_VERTEX, 'sunShareD'), { names });
+      // Each point is farther than the footprint plus the largest normal offset from every border.
+      for (const n of NORMALS) for (const x of [-24, -18, -6.2, 0, 4.1, 9.2, 11.4, 17.5, 24]) for (const z of [-24, -8.8, -6.6, 0, 24]) for (const y of [-120, -60, 0, 40, 120]) {
+        const rel = [x, y, z];
+        const v_sh = lCoord(rel, n), v_sunShare = lShare(n, 1);
+        const shaded = glslFunction(fnText(preSoftShadow(GLSL_SHADOW_FRAGMENT), 'shadedLight'), { names: { ...names, v_sh, v_sunShare }, fns: { texture } });
+        const f = card(rel, n, RADIUS) as number;
+        const got = gLight(LIGHT, n, f) as number[], want = shaded(LIGHT) as number[];
+        got.forEach((v, i) => expect(v, `light ${i} at ${JSON.stringify(rel)} n ${JSON.stringify(n)}`).toBeCloseTo(want[i]!, 9));
+        points++; seen.add(Math.round(f * 1000));
+      }
+    }
+    expect(points).toBe(SUNS.length * SHA.length * NORMALS.length * 9 * 5 * 5);
+    expect(seen.size).toBeGreaterThanOrEqual(5); // lit, shadowed and part-shadowed regions at several strengths, not one constant
   });
 
   it('shadows off (u_shA.x = 0) returns exactly the light on both sides: factor 1 and no change', () => {
