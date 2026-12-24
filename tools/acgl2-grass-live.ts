@@ -15,7 +15,7 @@
  * Exit 1 when an ON shot does not clearly differ from OFF (see shotVerdict) or its grass books report draws other than 1.
  * `--knob acgl2grass=<density>` (or `acgl2grass=1`) sets the URL knob's runtime form (`__ac.acgl2.knobs.grass`) on the ON shot only, to compare densities.
  *
- * `--styles 0,1,...,7` (the DEV look options, packages/acgl2/src/grass/contract.ts GRASS_STYLES): per scene and time it takes OFF, then one ON shot per style (the grass effect on and `knobs.grassStyle` = n,
+ * `--styles 0,1,...,8` (the DEV look options, packages/acgl2/src/grass/contract.ts GRASS_STYLES): per scene and time it takes OFF, then one ON shot per style (the grass effect on and `knobs.grassStyle` = n,
  * set in the page, no reload), then OFF again (the control): <scene>-<time>-s<n>.png. After the shots, for the FIRST time of each scene it records a ROUGH per-style cost (`--cost-frames`, default 120 per
  * style, in 4 interleaved chunks with OFF; 0 skips): the rAF interval and acgl2's own frame ms over consecutive live frames. NOT the paired A/B of tools/gfx-ab.ts: one page, one machine, a software
  * rasteriser, whatever else the sim runs. Each ON shot waits until the books report the style drawing (the styled programs compile on first use) and records the soft-edge resolve it got

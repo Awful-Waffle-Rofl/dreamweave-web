@@ -32,7 +32,8 @@ describe('the table row and the draw', () => {
     for (const d of GRASS_STYLES.slice(0, 8)) expect([d.varyHeight, d.varyPeriodM, d.varyShiftM, d.varyPull], d.name).toEqual([0, 0, 0, 0]);
   });
 
-  function drawn(style: number) {
+  /** One GrassPass; each call of the returned function stages and draws one frame of `style` on it. */
+  function passRig() {
     const fake = createFakeGl();
     const draws: number[][] = [], vec4s: number[][] = [], asked: string[] = [];
     const data = new Float32Array(GRASS_BLOCK_FLOATS);
@@ -47,12 +48,16 @@ describe('the table row and the draw', () => {
     const cache = { bindVertexArray() {}, bindBufferBase() {}, note() {}, setAlphaToCoverage() {}, drawArraysInstanced(...a: number[]) { draws.push(a); } } as never;
     const handle = {} as WebGLProgram;
     const p = new GrassPass({ gl, cache, executor: { applyPipeline() {} } as never, field, program: (n) => { asked.push(n ?? 'grass'); return { name: n, handle, uDraw: null, uMultiPart: null, uPass: null } as never; }, bindFrame() {} });
-    const input: GrassInput = { ...GRASS_DEFAULTS, timeSec: 3 };
-    grassInputForStyle(style, input);
-    const instances = p.stage(input, [10, 5, 20], {} as GrassTerrainSource);
-    const count = p.draw(4);
-    return { instances, count, draws, asked, sty: vec4s[0]!, uni: vec4s[1]! };
+    return (style: number) => {
+      draws.length = 0; vec4s.length = 0; asked.length = 0;
+      const input: GrassInput = { ...GRASS_DEFAULTS, timeSec: 3 };
+      grassInputForStyle(style, input);
+      const instances = p.stage(input, [10, 5, 20], {} as GrassTerrainSource);
+      const count = p.draw(4);
+      return { instances, count, draws: [...draws], asked: [...asked], sty: vec4s[0]!, uni: vec4s[1]! };
+    };
   }
+  const drawn = (style: number) => passRig()(style);
 
   it('the same instances, vertices per instance, draws, program and lattice uniforms as style 5; only the style uniforms differ (colour jitter and the variation)', () => {
     const a = drawn(5), b = drawn(8);
@@ -65,14 +70,43 @@ describe('the table row and the draw', () => {
     expect([b.sty[GRASS_S.varyHeight], b.sty[GRASS_S.varyPeriod], b.sty[GRASS_S.varyShift], b.sty[GRASS_S.varyPull]].map((x) => +x!.toFixed(4))).toEqual([0.24, 11, 11, 0.35]);
   });
 
-  it('style 5 carries 0 variation, after a style 8 frame too (the card program then takes the old path)', () => {
-    const a = drawn(5);
-    expect([a.sty[GRASS_S.varyHeight], a.sty[GRASS_S.varyPeriod], a.sty[GRASS_S.varyShift], a.sty[GRASS_S.varyPull]]).toEqual([0, 0, 0, 0]);
+  it('style 5 carries 0 variation, after a style 8 frame on the same pass too (the card program then takes the old path)', () => {
+    const slots = (s: number[]): number[] => [s[GRASS_S.varyHeight]!, s[GRASS_S.varyPeriod]!, s[GRASS_S.varyShift]!, s[GRASS_S.varyPull]!];
+    expect(slots(drawn(5).sty)).toEqual([0, 0, 0, 0]);
+    const frame = passRig();
+    expect(slots(frame(8).sty).every((x) => x > 0)).toBe(true); // control: the frame before did write them
+    expect(slots(frame(5).sty)).toEqual([0, 0, 0, 0]);
     expect(grassCardVertex()).toContain('if (hv > 0.0) { // cards in patches');
   });
 });
 
+// vnoiseG and varyPoint hash and loop, so glslEval cannot run them, and the golden hashes drop GLSL_GRASS_VARY as a whole: their text is written out here. Change it only together with the JS twins.
+const PINNED_VNOISE_G = `vec3 vnoiseG(vec2 p) {
+  vec2 i = floor(p), fr = p - i;
+  ivec2 c = ivec2(i);
+  return vnoiseBlend(u01(gHash2(c)), u01(gHash2(c + ivec2(1, 0))), u01(gHash2(c + ivec2(0, 1))), u01(gHash2(c + ivec2(1, 1))), fr);
+}`;
+const PINNED_VARY_POINT = `vec2 varyPoint(ivec2 wt, vec2 jit, vec2 w, float sp, float period, float shift, float pull, out float patch01, out uint clump) {
+  vec3 A = vnoiseR(w, vec2(0.8, 0.6), period, vec2(0.0, 0.0)), B = vnoiseR(w, vec2(0.28, -0.96), period * 0.62, vec2(17.3, 9.1));
+  patch01 = varyPatch(A.x, B.x);
+  vec2 g = 0.6 * A.yz + 0.4 / 0.62 * B.yz;
+  ivec2 cc = wt / 3;
+  float best = 1e9; vec2 to = vec2(0.0); clump = 0u;
+  for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+    ivec2 c = cc + ivec2(a, b);
+    uint h = gHash2(c + ivec2(7919, -104729));
+    vec2 d = varyClumpOffset(vec2(c * 3 - wt), vec2(u01(h), u01(gHash(h ^ 0x68bc21ebu))), jit);
+    float q = dot(d, d);
+    if (q < best) { best = q; to = d; clump = h; }
+  }
+  return varyMove(to, g, sp, period, shift, pull, u01(gHash(clump ^ 0x3c6ef372u)));
+}`;
+
 describe('the GLSL text against the JS twins', () => {
+  it('the text of vnoiseG and varyPoint is the pinned one', () => {
+    expect(fnText(GLSL_GRASS_VARY, 'vnoiseG')).toBe(PINNED_VNOISE_G);
+    expect(fnText(GLSL_GRASS_VARY, 'varyPoint')).toBe(PINNED_VARY_POINT);
+  });
   it('value noise with its gradient (vnoiseBlend) on hashed corners, and the turned frame (vnoiseR)', () => {
     const blend = glsl('vnoiseBlend');
     const vnoiseR = glsl('vnoiseR', { vnoiseG: (p) => grassVaryNoise((p as number[])[0]!, (p as number[])[1]!) });
@@ -201,6 +235,8 @@ function lineMeanVariance(strength: (x: number, z: number) => number, deg: numbe
 describe('the patch field has no bands along the map axes', () => {
   // Line means of the field ITSELF over many cells are the same at every angle for any value noise, so they cannot see a band. What the eye saw is where the field bends: its second derivative jumps at the
   // noise's cell edges, along the lattice's own lines. So the row / column check runs on the Laplacian of the patch strength.
+  // This covers the patch STRENGTH, which drives height and tint. The card density follows the divergence of the gradient field the cards move up, which uses the same two rotations and is not measured
+  // here (a review probe of it: axis / turned ratio 1.053 shipped, 1.267 for one unrotated layer).
   const bend = (f: (x: number, z: number) => number) => (x: number, z: number): number => {
     const e = 0.05;
     return (f(x + e, z) + f(x - e, z) + f(x, z + e) + f(x, z - e) - 4 * f(x, z)) / (e * e);
