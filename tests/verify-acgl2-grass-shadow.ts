@@ -19,8 +19,11 @@ import { glslFunction } from './_harness/glslEval.ts';
 import { preAnchorGrass } from './_harness/preAnchorGrass.ts';
 import { preGroundGrass } from './_harness/preGroundGrass.ts';
 import { preGrowGrass } from './_harness/preGrowGrass.ts';
+import { prePatchGrass } from './_harness/prePatchGrass.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 
+/** The cards-in-patches edits, which only the card vertex carries: undone before every other helper. */
+const unpatched = (name: string, vertex: string): string => (name === 'grassCard' ? prePatchGrass(vertex) : vertex);
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 /** `<name> <vertex hash> <fragment hash> <vertex length>` of every grass program of origin/acgl2 c421728b2 (before the receiver existed), from `grassProgramSources(GRASS_ALL_PROGRAMS)`. */
@@ -38,8 +41,9 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     // The three blade-family vertex stages read the drawn ground since the grass placement PR (shaders/grassGround.ts); the pin compares them with exactly those edits undone (tests/_harness/preGroundGrass.ts),
     // so any OTHER change to their text still fails. The shell program never got the ground read. All four vertex stages also carry the distance-rule edits (the character-centred lattice and the 9 x 9 cell window,
     // tests/_harness/preAnchorGrass.ts), undone first.
+    // The card vertex first loses the cards-in-patches edits (tests/_harness/prePatchGrass.ts).
     // The fog PR's edits (tests/_harness/preDistanceFog.ts) are undone first, then the even-grass PR's (tests/_harness/preGrowGrass.ts: the new tones and the gradual appearance).
-    for (const p of got) { const vertex = preGrowGrass(preDistanceFog(p.vertex)); expect([sha(p.name === 'grassShell' ? preAnchorGrass(vertex) : preGroundGrass(preAnchorGrass(vertex))), sha(preDistanceFog(p.fragment))], p.name).toEqual(GOLDEN_BEFORE[p.name]); }
+    for (const p of got) { const vertex = preGrowGrass(preDistanceFog(unpatched(p.name, p.vertex))); expect([sha(p.name === 'grassShell' ? preAnchorGrass(vertex) : preGroundGrass(preAnchorGrass(vertex))), sha(preDistanceFog(p.fragment))], p.name).toEqual(GOLDEN_BEFORE[p.name]); }
   });
 
   it('control: preGroundGrass is exact - one other edit to a blade-family vertex stage fails the pin, and the shell is not accepted by it', () => {
@@ -47,8 +51,8 @@ describe('the receiver-less grass programs are the ones that shipped', () => {
     for (const p of got.filter((x) => x.name !== 'grassShell')) {
       const edited = p.vertex.replace('emitNothing();', 'emitNothing(); ');
       expect(edited, p.name).not.toBe(p.vertex);
-      expect(() => sha(preGroundGrass(preAnchorGrass(preGrowGrass(edited)))), p.name).not.toThrow();
-      expect(sha(preGroundGrass(preAnchorGrass(preGrowGrass(edited)))), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
+      expect(() => sha(preGroundGrass(preAnchorGrass(preGrowGrass(unpatched(p.name, edited))))), p.name).not.toThrow();
+      expect(sha(preGroundGrass(preAnchorGrass(preGrowGrass(unpatched(p.name, edited))))), p.name).not.toBe(GOLDEN_BEFORE[p.name]![0]);
     }
     expect(() => preGroundGrass(preAnchorGrass(preGrowGrass(got.find((x) => x.name === 'grassShell')!.vertex)))).toThrow();
     // and preAnchorGrass is exact too: an edit to the anchor lines themselves is refused, not silently undone

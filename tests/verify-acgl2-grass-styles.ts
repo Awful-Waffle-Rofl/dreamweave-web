@@ -19,13 +19,13 @@ import { createFakeGl } from './_harness/acgl2FakeGl.ts';
 import { frame, rig } from './_harness/acgl2WorldRig.ts';
 import { expectedDraws, parseStyles, quantile, shotVerdict } from '../tools/acgl2-grass-live.ts';
 
-const STYLE_NAMES = ['current', 'thin blades', 'tufts', 'wispy', 'patches', 'procedural cards', 'shell fuzz', 'hybrid'];
+const STYLE_NAMES = ['current', 'thin blades', 'tufts', 'wispy', 'patches', 'procedural cards', 'shell fuzz', 'hybrid', 'cards in patches'];
 
 describe('the style table', () => {
-  it('has the eight looks in order, by name and program', () => {
-    expect(GRASS_STYLE_COUNT).toBe(8);
+  it('has the nine looks in order, by name and program', () => {
+    expect(GRASS_STYLE_COUNT).toBe(9);
     expect(GRASS_STYLES.map((s) => s.name)).toEqual(STYLE_NAMES);
-    expect(GRASS_STYLES.map((s) => s.program)).toEqual(['grass', 'grassBlade', 'grassBlade', 'grassBlade', 'grassBlade', 'grassCard', 'grassShell', 'grassShell']);
+    expect(GRASS_STYLES.map((s) => s.program)).toEqual(['grass', 'grassBlade', 'grassBlade', 'grassBlade', 'grassBlade', 'grassCard', 'grassShell', 'grassShell', 'grassCard']);
     expect(Object.isFrozen(GRASS_STYLES)).toBe(true);
   });
   it('style 0 is today: the table row equals GRASS_DEFAULTS, so the same tunables reach the unchanged program', () => {
@@ -54,7 +54,7 @@ describe('the style table', () => {
     expect([s[7]!.layer2Style, s[7]!.layer2Density < s[1]!.density, s[7]!.shells > 0]).toEqual([1, true, true]);
   });
   it('a style that is not a table index falls back to style 0 (and an input for it carries style 0)', () => {
-    for (const bad of [-1, 8, 99, 1.5, NaN, undefined]) expect(grassStyleDef(bad as number)).toBe(GRASS_STYLES[0]);
+    for (const bad of [-1, 9, 99, 1.5, NaN, undefined]) expect(grassStyleDef(bad as number)).toBe(GRASS_STYLES[0]);
     const g: GrassInput = { ...GRASS_DEFAULTS, timeSec: 0 };
     expect(grassInputForStyle(99, g).style).toBe(0);
   });
@@ -71,7 +71,7 @@ describe('the style table', () => {
 
 describe('?acgl2grassstyle', () => {
   const table: Array<[string, number | null]> = [
-    ['', null], ['?acgl2grassstyle', null], ['?acgl2grassstyle=', null], ['?acgl2grassstyle=x', null], ['?acgl2grassstyle=-1', null], ['?acgl2grassstyle=1.5', null], ['?acgl2grassstyle=8', null], ['?acgl2grassstyle=99', null],
+    ['', null], ['?acgl2grassstyle', null], ['?acgl2grassstyle=', null], ['?acgl2grassstyle=x', null], ['?acgl2grassstyle=-1', null], ['?acgl2grassstyle=1.5', null], ['?acgl2grassstyle=9', null], ['?acgl2grassstyle=99', null],
     ['?acgl2grassstyle=0', 0], ['?acgl2grassstyle=1', 1], ['?acgl2grassstyle=7', 7], ['?acgl2grassstyle= 3 ', 3], ['?acgl2grassstyle=07', 7], ['?a=1&acgl2grassstyle=5&b=2', 5], ['?acgl2grass=1', null],
   ];
   for (const [search, want] of table) it(`${JSON.stringify(search)} -> ${String(want)}`, () => { expect(acgl2GrassStyleFromSearch(search)).toBe(want); });
@@ -307,7 +307,7 @@ describe('Acgl2: a grass frame compiles only the programs it draws with', () => 
   it('which programs a look draws with: its own, plus the second layer\'s (the hybrid), in a stable order; today\'s blades, an unstyled input and an out-of-range style are the `grass` program', () => {
     expect(grassProgramsNeeded({ style: 99 })).toEqual(['grass']);
     expect(grassProgramsNeeded({ style: undefined })).toEqual(['grass']);
-    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassBlade', 'grassShell']]);
+    expect(GRASS_STYLES.map((_, k) => grassProgramsNeeded({ style: k }))).toEqual([['grass'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassBlade'], ['grassCard'], ['grassShell'], ['grassBlade', 'grassShell'], ['grassCard']]);
   });
   it('the shipped host input compiles exactly one grass program, grassCard, and draws it', () => {
     const { r, run } = session();
@@ -446,7 +446,7 @@ describe('the styled shader text', () => {
     }
   });
   it('the u_gS slot layout is pinned (the pass writes these slots, the shaders read them: GRASS_S is the one definition)', () => {
-    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15 });
+    expect(GRASS_S).toEqual({ alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3, curve: 4, tipFade: 5, heightVar: 6, jitter: 7, patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11, k0: 12, k1: 13, k2: 14, k3: 15, varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11 });
   });
 });
 
@@ -456,7 +456,7 @@ describe('tools/acgl2-grass-live.ts, the styles arm', () => {
   it('parseStyles takes distinct whole numbers inside the table and refuses the rest', () => {
     expect(parseStyles('0,1,2,3,4,5,6,7')).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(parseStyles(' 3 , 1 ')).toEqual([3, 1]);
-    for (const bad of ['', '8', '-1', '1,1', 'a', '1.5']) expect(() => parseStyles(bad), bad).toThrow();
+    for (const bad of ['', '9', '-1', '1,1', 'a', '1.5']) expect(() => parseStyles(bad), bad).toThrow();
     expect(parseStyles('1,,')).toEqual([1]);
   });
   it('shotVerdict expects one draw by default and the stated number for the hybrid, and still compares the pixel share', () => {

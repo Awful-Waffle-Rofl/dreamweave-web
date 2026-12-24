@@ -1,6 +1,6 @@
 /**
  * The DEV grass looks (GrassInput.style) cost nothing per frame beyond the frame without grass: a PAIRED reading like tests/verify-acgl2-grass-alloc.ts (whatever the frame path itself allocates in this worker
- * cancels), with a still camera and a camera walking across 24 m cells, for a soft-edged style (3, wispy: it asks the target's sample count), the shipped look (5, procedural cards: soft, one draw) and the
+ * cancels), with a still camera and a camera walking across 24 m cells, for a soft-edged style (3, wispy: it asks the target's sample count), the procedural cards (5: soft, one draw) and the
  * two-draw hybrid (7), with a positive control, plus the SHIPPED path: the input the host builds each frame (`GrassHost.input(null, t)`: no knob, no style) must also allocate nothing and draw GRASS_DEFAULT_STYLE.
  * The baseline is the grass-less frame measured warm, again after the grass frames, and the LOWER of the two is used: a one-sided pair against the first reading alone hid 136 B/frame of real grass allocation
  * (a cold baseline reads ~592 B/frame, a warm one 16 B). Causes found by it: a per-frame array and closure in the needed-programs check, doubles passed as arguments to non-inlined calls (a 16 B HeapNumber each),

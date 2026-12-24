@@ -176,7 +176,10 @@ export class GrassPass {
     s[GRASS_S.pairs] = d.pairs; s[GRASS_S.tuftMin] = d.tuftMin; s[GRASS_S.tuftMax] = d.tuftMax;
     s[GRASS_S.curve] = d.curve; s[GRASS_S.tipFade] = clamp01(d.tipFade); s[GRASS_S.heightVar] = d.heightVar; s[GRASS_S.jitter] = d.colorJitter;
     s[GRASS_S.patchPeriod] = d.patchPeriodM; s[GRASS_S.patchLow] = d.patchLow; s[GRASS_S.patchHigh] = d.patchHigh;
-    if (d.program === 'grassCard') { s[GRASS_S.k0] = d.cardQuads; s[GRASS_S.k1] = d.cardWidthM; s[GRASS_S.k2] = d.cardBlades; }
+    if (d.program === 'grassCard') {
+      s[GRASS_S.k0] = d.cardQuads; s[GRASS_S.k1] = d.cardWidthM; s[GRASS_S.k2] = d.cardBlades;
+      s[GRASS_S.varyHeight] = d.varyHeight; s[GRASS_S.varyPeriod] = d.varyPeriodM; s[GRASS_S.varyShift] = d.varyShiftM; s[GRASS_S.varyPull] = d.varyPull; // over the patch slots, which the card program does not read
+    }
     else if (d.program === 'grassShell') { s[GRASS_S.k0] = d.shells; s[GRASS_S.k1] = d.shellStepM; s[GRASS_S.k2] = d.strandM; }
   }
 

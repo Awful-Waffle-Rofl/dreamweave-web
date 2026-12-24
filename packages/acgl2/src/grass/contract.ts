@@ -116,7 +116,7 @@ export interface GrassInput {
 
 /** Blades per square metre at full density of today's blade look (style 0) and the PoC defaults. Halved from 6 on the owner's word that the grass was twice too thick (2026-12-21). */
 export const GRASS_DEFAULT_DENSITY = 3;
-/** The shipped look's lattice density (style 5, procedural cards): halved from 2.2 with the rest (owner, 2026-12-21). */
+/** The shipped look's lattice density (the procedural cards, styles 5 and 8): halved from 2.2 with the rest (owner, 2026-12-21). */
 export const GRASS_DEFAULT_CARD_DENSITY = 1.1;
 /** The shipped rise band, metres (GrassInput.fadeBandM): at a running 8 m/s a card takes a second to come up. */
 export const GRASS_DEFAULT_FADE_BAND_M = 8;
@@ -163,6 +163,14 @@ export interface GrassStyleDef {
   patchPeriodM: number;
   patchLow: number;
   patchHigh: number;
+  /**
+   * Cards in patches (the card program only; `varyHeight` 0 = off): how much the card height varies by patch and by clump, the patch noise period (m), how far a card moves up the patch field's
+   * gradient (m per unit of gradient) and how far it moves toward its clump centre (a share, scaled per clump). shaders/grassStyles.ts GLSL_GRASS_VARY.
+   */
+  varyHeight: number;
+  varyPeriodM: number;
+  varyShiftM: number;
+  varyPull: number;
   /** Crossed cards: quads per instance, quad width (m), blades the fragment shader draws per quad. */
   cardQuads: number;
   cardWidthM: number;
@@ -180,7 +188,7 @@ export interface GrassStyleDef {
 
 const NO: Omit<GrassStyleDef, 'name' | 'summary' | 'program'> = {
   density: 0, radiusM: 0, heightM: 0, widthM: 0, fadeFraction: 0.2, fadeBandM: GRASS_DEFAULT_FADE_BAND_M, farDensity: 0.25, wind: 1, pairs: 0, tuftMin: 1, tuftMax: 1, heightVar: 0, colorJitter: 0, curve: 0, tipFade: 0,
-  patchPeriodM: 0, patchLow: 0, patchHigh: 0, cardQuads: 0, cardWidthM: 0, cardBlades: 0, shells: 0, shellStepM: 0, strandM: 0, shellGridM: 0, layer2Style: -1, layer2Density: 0, layer2RadiusM: 0,
+  patchPeriodM: 0, patchLow: 0, patchHigh: 0, varyHeight: 0, varyPeriodM: 0, varyShiftM: 0, varyPull: 0, cardQuads: 0, cardWidthM: 0, cardBlades: 0, shells: 0, shellStepM: 0, strandM: 0, shellGridM: 0, layer2Style: -1, layer2Density: 0, layer2RadiusM: 0,
 };
 
 /** Number of looks, and the table (index = the `?acgl2grassstyle` value). Style 0 mirrors GRASS_DEFAULTS and draws through the unchanged `grass` program. */
@@ -200,10 +208,12 @@ export const GRASS_STYLES: readonly Readonly<GrassStyleDef>[] = Object.freeze([
     colorJitter: 0.18, shells: 8, shellStepM: 0.04, strandM: 0.028, shellGridM: 1 },
   { ...NO, name: 'hybrid', summary: 'shell fuzz (6 shells) plus sparse thin blades on top, 2 draws', program: 'grassShell', radiusM: 20, heightM: 0.3, fadeFraction: 0.3, farDensity: 1,
     colorJitter: 0.18, shells: 6, shellStepM: 0.04, strandM: 0.028, shellGridM: 1, layer2Style: 1, layer2Density: 14, layer2RadiusM: 24 },
+  { ...NO, name: 'cards in patches', summary: 'the style 5 cards moved into 11 m patches and 3 m clumps, height / lean / tint shared by clump (the shipped look)', program: 'grassCard', density: GRASS_DEFAULT_CARD_DENSITY, radiusM: 32, heightM: 0.38, widthM: 0.4, fadeFraction: 0.25, farDensity: 0.4,
+    colorJitter: 0.1, curve: 0.3, tipFade: 0.2, cardQuads: 3, cardWidthM: 0.4, cardBlades: 6, varyHeight: 0.24, varyPeriodM: 11, varyShiftM: 11, varyPull: 0.35 },
 ] as GrassStyleDef[]);
 export const GRASS_STYLE_COUNT = GRASS_STYLES.length;
-/** The look drawn when no dev style is selected: 5, procedural cards (owner pick 2026-12-16 from the 8-style render board; best look for its cost). */
-export const GRASS_DEFAULT_STYLE = 5;
+/** The look drawn when no dev style is selected: 8, the procedural cards in patches and clumps (owner pick 2026-12-24 from in-game stills; style 5 is the same cards without the variation). */
+export const GRASS_DEFAULT_STYLE = 8;
 
 /** The ground tone each terrain type reads as in the terrain texture, as gamma-space texel values. ESTIMATES (the grass shader cannot sample the terrain texture: all 16 texture units are taken), tuned by eye against the shots. */
 export const GRASS_GROUND_TONES: Readonly<Record<number, readonly [number, number, number]>> = Object.freeze({
