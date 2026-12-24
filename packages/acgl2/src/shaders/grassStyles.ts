@@ -7,7 +7,7 @@
  *                (quadratic bend along its facing), and its normal is bent across the width (a vertex on the left edge lights as if it faced left, the right edge right, the middle straight up) so a
  *                blade does not light as a flat slab. Colour = the ground tone of the nearest terrain vertex with a per-blade value / hue jitter, darker and cooler at the root, lighter and yellower at the tip.
  *   grassCard    style 5. One lattice point = `cardQuads` vertical quads crossed at equal angles; the FRAGMENT shader draws `cardBlades` thin blades per quad analytically (no texture: all 16 units are
- *                taken), alpha tested.
+ *                taken), alpha tested. Style 8 (the shipped look) is style 5's cards moved into patches and clumps (GLSL_GRASS_VARY, behind `u_gS` varyHeight > 0).
  *   grassShell   styles 6 and 7. `shells` copies of the terrain, shell k lifted k * shellStepM over the ground. One instance = one shell, the vertex id walks a world-snapped grid of quads (24 / gridM
  *                per terrain cell, so every quad lies inside one cell and its diagonal is the cell's own), heights from the same exact triangle function as the blades. A hashed per-pixel strand mask
  *                thins with shell height; the shells fade out earlier with height and distance.
@@ -27,13 +27,15 @@ import {
 import { GRASS_CELL_M, GRASS_CELL_VEC4, GRASS_GROUND_TONES, GRASS_GROUND_TONE_DEFAULT, GRASS_ROAD_CUTOFF, GRASS_VTX_VEC4, GRASS_WIN_CELLS, GRASS_WIN_VERTS, type GrassStyleDef } from '../grass/contract.js';
 import { GLSL_SHADOW_RECEIVE_GRASS } from './shadow.js';
 import { GLSL_GRASS_GROUND } from './grassGround.js';
-import { COMP, GLSL_GRASS_GROW, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_SWAY_SCALE, GRASS_U, f, grassSlot, grassSlot2 } from './grass.js';
+import { COMP, GLSL_GRASS_GROW, GLSL_GRASS_HASH, GLSL_GRASS_HEIGHT, GLSL_GRASS_SLOPE, GRASS_FADE_SOLID, GRASS_ROOT_SINK, GRASS_I, GRASS_SWAY_SCALE, GRASS_U, f, grassHash, grassHash2, grassPlacement, grassSlot, grassSlot2, grassU01 } from './grass.js';
 
 /** The float slots of `uniform vec4 u_gS[4]` (slot = 4 * vec4 index + component): GrassPass writes by this table and the shader reads by it. */
 export const GRASS_S = {
   alphaMode: 0, pairs: 1, tuftMin: 2, tuftMax: 3,
   curve: 4, tipFade: 5, heightVar: 6, jitter: 7,
   patchPeriod: 8, patchLow: 9, patchHigh: 10, edgeSpare: 11,
+  /** cards in patches (GLSL_GRASS_VARY). The card program reads no patch slot, so these share the indices the blade program's patch slots (and the spare) use. */
+  varyHeight: 8, varyPeriod: 9, varyShift: 10, varyPull: 11,
   /** cards: quads, width m, blades per quad; shells: shell count, lift per shell m, strand edge m. */
   k0: 12, k1: 13, k2: 14, k3: 15,
 } as const;
@@ -81,6 +83,155 @@ vec3 colorJitter(vec3 base, uint h, float jit) {
 }
 `;
 
+/** The constants of the cards in patches: the ONE table both GLSL_GRASS_VARY / the card vertex and their JS twins below are built from. */
+export const GRASS_VARY = Object.freeze({
+  /** The two noise layers of the patch field: each in a frame turned by (cos, sin), so no band lines up with the map grid. B's period is `periodB` times A's. */
+  rotA: [0.8, 0.6], offA: [0, 0], rotB: [0.28, -0.96], periodB: 0.62, offB: [17.3, 9.1],
+  /** The field's weights for the patch strength (smoothstepped between the two edges) and for its gradient. */
+  weightA: 0.55, weightB: 0.45, edgeLo: 0.28, edgeHi: 0.72, gradA: 0.6, gradB: 0.4,
+  /** Clumps: one jittered centre per `clumpTiles` x `clumpTiles` lattice tiles; how far a card goes to it is the style's pull times pullBase .. pullBase + pullSpan, drawn per clump. */
+  clumpTiles: 3, clumpJitter: 0.9, clumpSeed: [7919, -104729], clumpJitterHash: 0x68bc21eb, pullBase: 0.25, pullSpan: 0.75, pullHash: 0x3c6ef372,
+  /** Card height factor: (cardBase + cardSpan * u) * patch factor * clump factor. */
+  cardBase: 0.86, cardSpan: 0.28, cardHash: 0x1b873593, clumpHeightHash: 0x51ed270b,
+  /** A clump leans one way. */
+  lean: 1.1, leanAngleHash: 0x2d9f13ab, leanAmountHash: 0x6b43a9b5,
+  /** A slight drier / greener cast per clump and value drift per patch. */
+  tintDry: 0.8, tintPatch: 0.3, tintValue: 0.5, tintRgb: [0.8, 0.1, -0.9], tintDryHash: 0x12345678, tintValueHash: 0x7a1c55e3,
+});
+const V = GRASS_VARY;
+const hex = (n: number): string => `0x${n.toString(16)}u`;
+const v2 = (a: readonly number[]): string => `vec2(${f(a[0]!)}, ${f(a[1]!)})`;
+
+/**
+ * The cards in patches, the CARD vertex stage only (every other program's text is as before): value noise with its gradient, the two-layer patch field, and the move of a lattice point toward its patch
+ * and its clump. The arithmetic is in small functions tests/_harness/glslEval.ts can run against the JS twins.
+ */
+export const GLSL_GRASS_VARY = `vec3 vnoiseBlend(float a, float b, float d, float e, vec2 fr) {
+  vec2 u = fr * fr * (3.0 - 2.0 * fr);
+  vec2 du = 6.0 * fr * (1.0 - fr);
+  float k1 = b - a;
+  float k2 = d - a;
+  float k4 = a - b - d + e;
+  vec2 grad = du * vec2(k1 + k4 * u.y, k2 + k4 * u.x);
+  return vec3(a + k1 * u.x + k2 * u.y + k4 * u.x * u.y, grad.x, grad.y);
+}
+vec3 vnoiseG(vec2 p) {
+  vec2 i = floor(p), fr = p - i;
+  ivec2 c = ivec2(i);
+  return vnoiseBlend(u01(gHash2(c)), u01(gHash2(c + ivec2(1, 0))), u01(gHash2(c + ivec2(0, 1))), u01(gHash2(c + ivec2(1, 1))), fr);
+}
+// Noise in a frame turned by (c, s), so its cells never line up with the map grid: value, then the gradient times the period, back in world axes.
+vec3 vnoiseR(vec2 w, vec2 cs, float period, vec2 off) {
+  vec3 n = vnoiseG(vec2(cs.x * w.x + cs.y * w.y, -cs.y * w.x + cs.x * w.y) / period + off);
+  return vec3(n.x, cs.x * n.y - cs.y * n.z, cs.y * n.y + cs.x * n.z);
+}
+float varyPatch(float a, float b) {
+  return smoothstep(${f(V.edgeLo)}, ${f(V.edgeHi)}, ${f(V.weightA)} * a + ${f(V.weightB)} * b);
+}
+vec2 varyClumpOffset(vec2 cell, vec2 rnd, vec2 jit) {
+  return cell + ${f(V.clumpTiles)} * (0.5 + ${f(V.clumpJitter)} * (rnd - 0.5)) - jit;
+}
+vec2 varyMove(vec2 to, vec2 g, float sp, float period, float shift, float pull, float rnd) {
+  return to * sp * (pull * (${f(V.pullBase)} + ${f(V.pullSpan)} * rnd)) + g * (shift / period);
+}
+// The move of a lattice point (metres) toward its patch and its clump. Out: the patch strength 0..1 and the clump's hash.
+vec2 varyPoint(ivec2 wt, vec2 jit, vec2 w, float sp, float period, float shift, float pull, out float patch01, out uint clump) {
+  vec3 A = vnoiseR(w, ${v2(V.rotA)}, period, ${v2(V.offA)}), B = vnoiseR(w, ${v2(V.rotB)}, period * ${f(V.periodB)}, ${v2(V.offB)});
+  patch01 = varyPatch(A.x, B.x);
+  vec2 g = ${f(V.gradA)} * A.yz + ${f(V.gradB)} / ${f(V.periodB)} * B.yz;
+  ivec2 cc = wt / ${V.clumpTiles};
+  float best = 1e9; vec2 to = vec2(0.0); clump = 0u;
+  for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++) {
+    ivec2 c = cc + ivec2(a, b);
+    uint h = gHash2(c + ivec2(${V.clumpSeed[0]}, ${V.clumpSeed[1]}));
+    vec2 d = varyClumpOffset(vec2(c * ${V.clumpTiles} - wt), vec2(u01(h), u01(gHash(h ^ ${hex(V.clumpJitterHash)}))), jit);
+    float q = dot(d, d);
+    if (q < best) { best = q; to = d; clump = h; }
+  }
+  return varyMove(to, g, sp, period, shift, pull, u01(gHash(clump ^ ${hex(V.pullHash)})));
+}
+// The distance a moved point is drawn by (radius, end distance, rise): the larger of its own and the moved one. A lattice point enters at the radius with height 0, so nothing pops.
+float varyDist(float own, float moved) {
+  return max(own, moved);
+}
+float varyHeightFactor(float hv, float patch01, float card, float clump) {
+  return (${f(V.cardBase)} + ${f(V.cardSpan)} * card) * (1.0 - hv + 2.0 * hv * patch01) * (1.0 - 0.5 * hv + hv * clump);
+}
+vec3 varyTint(float hv, float patch01, float dry, float value) {
+  float t = ${f(V.tintDry)} * hv * (dry - 0.5) + ${f(V.tintPatch)} * hv * (patch01 - 0.5);
+  return (1.0 + ${f(V.tintValue)} * hv * (value - 0.5)) * vec3(1.0 + ${f(V.tintRgb[0]!)} * t, 1.0 + ${f(V.tintRgb[1]!)} * t, 1.0 + ${f(V.tintRgb[2]!)} * t);
+}
+`;
+
+// ---- the JS twins of GLSL_GRASS_VARY (for the tests; doubles where the shader has float32) ---------------------------------------------------------------------------------
+
+/** `vnoiseG`: [value, d/dx, d/dy] of the hash value noise at (px, py). */
+export function grassVaryNoise(px: number, py: number): [number, number, number] {
+  const ix = Math.floor(px), iy = Math.floor(py), fx = px - ix, fy = py - iy;
+  const r = (x: number, y: number): number => grassU01(grassHash2(x, y));
+  const a = r(ix, iy), b = r(ix + 1, iy), d = r(ix, iy + 1), e = r(ix + 1, iy + 1);
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), k1 = b - a, k2 = d - a, k4 = a - b - d + e;
+  return [a + k1 * ux + k2 * uy + k4 * ux * uy, 6 * fx * (1 - fx) * (k1 + k4 * uy), 6 * fy * (1 - fy) * (k2 + k4 * ux)];
+}
+/** `vnoiseR`: the noise in a frame turned by (c, s), the gradient (times the period) back in world axes. */
+export function grassVaryNoiseR(x: number, z: number, cs: readonly number[], period: number, off: readonly number[]): [number, number, number] {
+  const c = cs[0]!, s = cs[1]!;
+  const n = grassVaryNoise((c * x + s * z) / period + off[0]!, (-s * x + c * z) / period + off[1]!);
+  return [n[0], c * n[1] - s * n[2], s * n[1] + c * n[2]];
+}
+
+/** The patch field at world (x, z): the strength 0..1 and the gradient the cards move up. */
+export function grassVaryField(x: number, z: number, period: number): { patch01: number; gx: number; gz: number } {
+  const A = grassVaryNoiseR(x, z, V.rotA, period, V.offA), B = grassVaryNoiseR(x, z, V.rotB, period * V.periodB, V.offB);
+  const t = Math.min(1, Math.max(0, (V.weightA * A[0] + V.weightB * B[0] - V.edgeLo) / (V.edgeHi - V.edgeLo)));
+  return { patch01: t * t * (3 - 2 * t), gx: V.gradA * A[1] + (V.gradB / V.periodB) * B[1], gz: V.gradA * A[2] + (V.gradB / V.periodB) * B[2] };
+}
+
+export interface GrassVaried { dx: number; dz: number; patch01: number; clump: number }
+/** `varyPoint` for world lattice tile (tx, tz): the move in metres, the patch strength and the clump's hash. `d` is the style's table row. */
+export function grassVaryPoint(tx: number, tz: number, spacing: number, d: Pick<GrassStyleDef, 'varyPeriodM' | 'varyShiftM' | 'varyPull'>): GrassVaried {
+  const h0 = grassHash2(tx, tz), jx = grassU01(h0), jz = grassU01(grassHash((h0 ^ 0x68bc21eb) >>> 0));
+  const x = (tx + jx) * spacing, z = (tz + jz) * spacing;
+  const { patch01, gx, gz } = grassVaryField(x, z, d.varyPeriodM);
+  const cx = Math.trunc(tx / V.clumpTiles), cz = Math.trunc(tz / V.clumpTiles); // GLSL integer division
+  let best = 1e9, ox = 0, oz = 0, clump = 0;
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    const h = grassHash2(cx + a + V.clumpSeed[0]!, cz + b + V.clumpSeed[1]!);
+    const ex = (cx + a) * V.clumpTiles - tx + V.clumpTiles * (0.5 + V.clumpJitter * (grassU01(h) - 0.5)) - jx;
+    const ez = (cz + b) * V.clumpTiles - tz + V.clumpTiles * (0.5 + V.clumpJitter * (grassU01(grassHash((h ^ V.clumpJitterHash) >>> 0)) - 0.5)) - jz;
+    const q = ex * ex + ez * ez;
+    if (q < best) { best = q; ox = ex; oz = ez; clump = h; }
+  }
+  const pull = d.varyPull * (V.pullBase + V.pullSpan * grassU01(grassHash((clump ^ V.pullHash) >>> 0)));
+  const k = d.varyShiftM / d.varyPeriodM;
+  return { dx: ox * spacing * pull + gx * k, dz: oz * spacing * pull + gz * k, patch01, clump };
+}
+/** `varyDist`: the distance a moved card is drawn by. */
+export function grassVaryDist(own: number, moved: number): number { return Math.max(own, moved); }
+/**
+ * The card vertex's placement in doubles: `grassPlacement` for lattice point (di, dj), then the move when the row's `varyHeight` is above 0. `x`, `z` are metres from the lattice centre; `dist` is what the
+ * radius, the end distance and the rise read; null where the point's OWN distance is already at the radius (the early reject).
+ */
+export function grassCardPlacement(ints: ArrayLike<number>, uni: ArrayLike<number>, di: number, dj: number, d: Pick<GrassStyleDef, 'varyHeight' | 'varyPeriodM' | 'varyShiftM' | 'varyPull'>): (GrassVaried & { x: number; z: number; dist: number }) | null {
+  const p = grassPlacement(ints, uni, di, dj, [0, 0]);
+  const own = Math.hypot(p[0], p[1]);
+  if (own >= uni[GRASS_U.radius]!) return null;
+  const m = d.varyHeight > 0 ? grassVaryPoint(ints[GRASS_I.tileX]! + di, ints[GRASS_I.tileZ]! + dj, uni[GRASS_U.spacing]!, d) : { dx: 0, dz: 0, patch01: 0.5, clump: 0 };
+  const x = p[0] + m.dx, z = p[1] + m.dz;
+  return { ...m, x, z, dist: grassVaryDist(own, Math.hypot(x, z)) };
+}
+/** `varyHeightFactor` for the card of tile hash `h0` (style 5's factor is 0.8 + 0.4 * the same draw). */
+export function grassVaryHeight(hv: number, patch01: number, h0: number, clump: number): number {
+  const card = grassU01(grassHash((h0 ^ V.cardHash) >>> 0)), c = grassU01(grassHash((clump ^ V.clumpHeightHash) >>> 0));
+  return (V.cardBase + V.cardSpan * card) * (1 - hv + 2 * hv * patch01) * (1 - 0.5 * hv + hv * c);
+}
+/** `varyTint`: the factor on the card's colour. */
+export function grassVaryTint(hv: number, patch01: number, clump: number): [number, number, number] {
+  const dry = grassU01(grassHash((clump ^ V.tintDryHash) >>> 0)), value = grassU01(grassHash((clump ^ V.tintValueHash) >>> 0));
+  const t = V.tintDry * hv * (dry - 0.5) + V.tintPatch * hv * (patch01 - 0.5), k = 1 + V.tintValue * hv * (value - 0.5);
+  return [k * (1 + V.tintRgb[0]! * t), k * (1 + V.tintRgb[1]! * t), k * (1 + V.tintRgb[2]! * t)];
+}
+
 /** The vertex header; `receive` adds the shadow receiver (one tap at the instance's root, shaders/shadow.ts GLSL_SHADOW_RECEIVE_GRASS). Without it the text is what it was before the receiver existed. */
 const headerVs = (receive: boolean, ground = true): string => `${GLSL_VERSION}${GLSL_PRECISION}${GLSL_BLOCKS}layout(std140) uniform Grass {
   vec4 g_vtx[${GRASS_VTX_VEC4}];
@@ -111,8 +262,8 @@ const WINDOW_READ = `  vec2 wl = rel - ${grassSlot2(GRASS_U.winX)};
   vec4 vSW = g_vtx[vi], vSE = g_vtx[vi + 1], vNW = g_vtx[vi + ${GRASS_WIN_VERTS}], vNE = g_vtx[vi + ${GRASS_WIN_VERTS + 1}];
 `;
 
-/** The lattice point of a blade / card instance: jittered position, window, ground, density and road gates. Declares h0, jit, wt, rel, dist, cc, fr, cell, v** corners, road, patch. */
-function placement(patchOn: boolean): string {
+/** The lattice point of a blade / card instance: jittered position, window, ground, density and road gates. Declares h0, jit, wt, rel, dist, cc, fr, cell, v** corners, road, patch. `vary` (the card program) also moves the point into its patch and clump and declares patch01, clump, hv. */
+function placement(patchOn: boolean, vary = false): string {
   return `  int side = u_gI.z;
   int di = gl_InstanceID % side - u_gI.w;
   int dj = gl_InstanceID / side - u_gI.w;
@@ -123,7 +274,13 @@ function placement(patchOn: boolean): string {
   vec2 rel = (vec2(float(di), float(dj)) + jit - u_g[0].xy) * spacing;
   float dist = length(rel);
   if (dist >= radius) { emitNothing(); return; }
-  vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
+${vary ? `  float patch01 = 0.5; uint clump = 0u; float hv = ${gs(GRASS_S.varyHeight)};
+  if (hv > 0.0) { // cards in patches: every gate below reads the moved point; its distance is never less than its own
+    rel += varyPoint(wt, jit, (vec2(wt) + jit) * spacing, spacing, ${gs(GRASS_S.varyPeriod)}, ${gs(GRASS_S.varyShift)}, ${gs(GRASS_S.varyPull)}, patch01, clump);
+    dist = varyDist(dist, length(rel));
+    if (dist >= radius) { emitNothing(); return; }
+  }
+` : ''}  vec2 relCam = rel + ${grassSlot2(GRASS_U.anchorX)}; // relative to the camera, where the geometry is drawn
 ${WINDOW_READ}  float road = mix(mix(vSW.z, vSE.z, fr.x), mix(vNW.z, vNE.z, fr.x), fr.y);
   vec2 wpos = (vec2(wt) + jit) * spacing; // stable world metres (camera independent; float32 is plenty for a noise of metres)
   float patchW = 1.0;
@@ -247,8 +404,8 @@ out vec2 v_fog;
 flat out float v_fade;
 out vec2 v_uv;
 flat out uint v_seed;
-${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}void main() {
-${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
+${EMIT_NOTHING.replace('v_fade = 0.0;', 'v_fade = 0.0; v_uv = vec2(0.0); v_seed = 0u;')}${GLSL_GRASS_VARY}void main() {
+${placement(false, true)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   int stride = 6;
   int q = gl_VertexID / stride;
   int lv = gl_VertexID % stride;
@@ -257,9 +414,14 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   float yaw = 6.2831853 * u01(gHash(h0 ^ 0x2c1b3c6du)) + float(q) * 3.14159265 / float(quads);
   vec2 right = vec2(cos(yaw), sin(yaw));
   float H = ${gu(GRASS_U.height)} * (0.8 + 0.4 * u01(gHash(h0 ^ 0x1b873593u))) * grow;
+  if (hv > 0.0) H = ${gu(GRASS_U.height)} * grow * varyHeightFactor(hv, patch01, u01(gHash(h0 ^ ${hex(V.cardHash)})), u01(gHash(clump ^ ${hex(V.clumpHeightHash)})));
   float W = ${gs(GRASS_S.k1)};
   float uu = float(lv & 1), vv = float(lv >> 1);
   vec2 horiz = relCam + right * ((uu - 0.5) * W);
+  if (hv > 0.0) { // a clump leans one way
+    float la = 6.2831853 * u01(gHash(clump ^ ${hex(V.leanAngleHash)}));
+    horiz += vec2(cos(la), sin(la)) * (vv * H * hv * ${f(V.lean)} * u01(gHash(clump ^ ${hex(V.leanAmountHash)})));
+  }
   vec3 pos = vec3(horiz.x, gy - ${gu(GRASS_U.camY)} - ${f(GRASS_ROOT_SINK)} + vv * H, horiz.y);
   pos += swayCore(vv * H, H, u01(gHash(h0 ^ 0x9e3779b9u)), ${gu(GRASS_U.time)}) * (${f(GRASS_SWAY_SCALE)} * ${gu(GRASS_U.wind)});
   gl_Position = u_viewProj * vec4(pos, 1.0);
@@ -271,6 +433,7 @@ ${placement(false)}  int quads = int(${gs(GRASS_S.k0)} + 0.5);
   v_seed = gHash(h0 ^ (0x7f4a7c15u * uint(q + 1)));
   v_fade = min(1.0, grow * ${f(GRASS_FADE_SOLID)});
   v_col = colorJitter(groundTone(int(vNear.w + 0.5)), h0, ${gs(GRASS_S.jitter)});
+  if (hv > 0.0) v_col *= varyTint(hv, patch01, u01(gHash(clump ^ ${hex(V.tintDryHash)})), u01(gHash(clump ^ ${hex(V.tintValueHash)})));
 }
 `;
 }

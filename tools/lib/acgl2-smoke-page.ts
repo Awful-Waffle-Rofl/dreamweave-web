@@ -28,7 +28,7 @@ import { ProgramSet } from '../../packages/acgl2/src/gl/ProgramSet.js';
 import { landOverlayUvJs } from '../../packages/acgl2/src/shaders/grassGround.js';
 import { GrassField } from '../../packages/acgl2/src/grass/GrassField.js';
 import { GrassPass } from '../../packages/acgl2/src/grass/GrassPass.js';
-import { GRASS_DEFAULTS, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
+import { GRASS_DEFAULTS, GRASS_DEFAULT_STYLE, grassInputForStyle, grassProgramsNeeded, grassStyleDef, type GrassBlockTerrain, type GrassTerrainSource, type GrassStyleProgram } from '../../packages/acgl2/src/grass/contract.js';
 import { grassProgramSources } from '../../packages/acgl2/src/shaders/index.js';
 import { buildTerrainGeometry, remapLayers } from '../../packages/acgl2/src/world/Terrain.js';
 import { CELL_TEXELS_PER_ROW } from '../../packages/acgl2/src/world/Terrain.js';
@@ -683,8 +683,8 @@ function main(): unknown {
       return { n, mean: n ? sum / n : 0 };
     };
     const sameCols = (x: Uint8Array, y: Uint8Array, x0: number, x1: number): boolean => { for (let r = 0; r < H; r++) for (let c = x0; c < x1; c++) for (let k = 0; k < 4; k++) if (x[(r * W + c) * 4 + k] !== y[(r * W + c) * 4 + k]) return false; return true; };
-    // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, the shipped look) and shells (6)
-    for (const style of [0, 1, 5, 6]) {
+    // every look the dev switch offers that draws through a different program: blades (0), thin blades (1), cards (5, and the shipped look) and shells (6)
+    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
@@ -725,7 +725,7 @@ function main(): unknown {
     const inner = a as unknown as { executor: ConstructorParameters<typeof GrassPass>[0]['executor'] };
     const TOP_DOWN = [0.5, 0, 0, 0, 0, 0, -0.25, 0, 0, 0.5, 0, 0, 0, 0, 0, 1];
     const scene = { view: ident(), proj: ident(), sunDir: [0.3, 0.9, 0.3], sunColor: [0.8, 0.8, 0.8], ambient: [0.4, 0.4, 0.4], objectAmbientScale: 1, fog: null, outputSrgb: false, time: 0, hemi: false };
-    for (const style of [0, 1, 5, 6]) {
+    for (const style of [0, 1, 5, 6, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 400; input.radiusM = 3; input.wind = 0; input.fadeFraction = 0.1; input.fadeBandM = 0.3; input.farDensity = 1;
       const progs = grassProgramsNeeded(input);
@@ -826,7 +826,7 @@ function main(): unknown {
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (b[i] + b[i + 1] + b[i + 2] > 0) { if (x < 16) out.west++; else if (x < 48) out.blend++; else out.east++; } }
       return out;
     };
-    for (const style of [0, 5]) {
+    for (const style of [0, 5, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; } // fat blades: at 0.75 m a pixel a 6 cm blade would hardly cover one
@@ -955,7 +955,7 @@ function main(): unknown {
       }
       return out;
     };
-    for (const style of [0, 5]) {
+    for (const style of [0, 5, GRASS_DEFAULT_STYLE]) {
       const input = grassInputForStyle(style, { ...GRASS_DEFAULTS, timeSec: 0 });
       input.density = 3; input.radiusM = 40; input.wind = 0; input.fadeFraction = 0.05; input.fadeBandM = 2; input.farDensity = 1;
       if (style === 0) { input.widthM = 0.5; input.heightM = 0.6; }

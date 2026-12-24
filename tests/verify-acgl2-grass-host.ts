@@ -64,7 +64,7 @@ describe('GrassHost gate', () => {
   it('on: the defaults and the clock; a numeric knob sets the density only', () => {
     const h = new GrassHost({ record: createGrassRecord() });
     frameOf(h, 'medium', true);
-    expect(GRASS_DEFAULT_STYLE).toBe(5); // procedural cards, the owner's pick
+    expect(GRASS_DEFAULT_STYLE).toBe(8); // procedural cards in patches, the owner's pick
     expect(h.input(null, 12.5)).toEqual(shipped(12.5));
     expect(h.input(true, 13)).toEqual(shipped(13));
     expect(h.input(2.5, 14)).toEqual({ ...shipped(14), density: 2.5 });

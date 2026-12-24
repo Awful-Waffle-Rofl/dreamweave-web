@@ -619,6 +619,16 @@ describe('code-path arms (the grass shadow receiver): pseudo keys', () => {
     expect(strip(jsOff)).toBe(strip(jsOn)); // nothing but the hook's value differs between the arms
   });
 
+  it('grassPatches: the same effect vector in both arms (grass and shadows), the arms differ by the grass style alone (5 against the shipped 8), and both compile the receiver', () => {
+    expect(armEffects('grassPatches', false)).toEqual({ ...NO_EFFECTS, grass: true, shadows: true });
+    expect(armEffects('grassPatches', true)).toEqual(armEffects('grassPatches', false));
+    const jsOff = switchEffectJs('grassPatches', false), jsOn = switchEffectJs('grassPatches', true);
+    expect(jsOff).toContain('a.knobs.grassStyle = 5');
+    expect(jsOn).toContain('a.knobs.grassStyle = 8');
+    expect(jsOff.replace('a.knobs.grassStyle = 5', 'a.knobs.grassStyle = 8')).toBe(jsOn);
+    expect([grassRecvAsk('grassPatches', false), grassRecvAsk('grassPatches', true)]).toEqual([true, true]);
+  });
+
   it('grassShadowRecvNoShadow keeps the sun shadows OFF in both arms; grassUnderShadow flips grass alone with the knob back on the effect', () => {
     expect(armEffects('grassShadowRecvNoShadow', true)).toEqual({ ...NO_EFFECTS, grass: true });
     expect(armEffects('grassShadowRecvNoShadow', false)).toEqual(armEffects('grassShadowRecvNoShadow', true));
