@@ -152,6 +152,13 @@ export interface Playbook {
    */
   partSources?: Record<string, ItemSource[]>;
   /**
+   * OPTIONAL: where the keys of the exported containers come from, for the keys `items` does not list (`[]`: nothing is known to produce it). Its PRESENCE says the
+   * playbook lists key sources, and only then does a strict plan treat a chest whose key cannot be had as a gap; without it a plan is what it always was.
+   */
+  keySources?: Record<string, ItemSource[]>;
+  /** OPTIONAL: the uses of each key that unlocking uses up (absent: it is never used up). */
+  keyUses?: Record<string, number>;
+  /**
    * Optional (absent in an older playbook, which then behaves exactly as before): item wcid (decimal string) -> the quest the item's Quest string stamps when
    * it is picked up while generator-controlled or from any corpse that is not the picker's own, a creature's corpse included (ACE Player_Inventory.VerifyQuest). Already cut at the first '@' the way the server
    * stamps it; a spent one-time quest or a running timer refuses the next pickup, so a rerun erases it (run-data.ts gateStampReader).
@@ -428,6 +435,13 @@ export function playbookIssues(v: unknown): string[] {
       if (!Array.isArray(list) || !list.every((src) => isObj(src) && typeof src.kind === 'string' && src.kind !== '')) out.push(`partSources.${wcid}: an array of sources, each with a string kind, is required`);
     }
   }
+  if (v.keySources !== undefined) {
+    if (!isObj(v.keySources)) out.push('keySources: an object keyed by wcid is required');
+    else for (const [wcid, list] of Object.entries(v.keySources)) {
+      if (!Array.isArray(list) || !list.every((src) => isObj(src) && typeof src.kind === 'string' && src.kind !== '')) out.push(`keySources.${wcid}: an array of sources, each with a string kind, is required`);
+    }
+  }
+  if (v.keyUses !== undefined && !(isObj(v.keyUses) && Object.values(v.keyUses).every(isPosInt))) out.push('keyUses: an object of positive integers keyed by key wcid is required');
   if (v.pickupQuests !== undefined) {
     if (!isObj(v.pickupQuests)) out.push('pickupQuests: an object keyed by item wcid is required');
     else for (const [wcid, q] of Object.entries(v.pickupQuests)) {
@@ -524,6 +538,8 @@ export function validatePlaybook(v: unknown): Playbook {
   if (raw.items !== undefined) pb.items = raw.items as Record<string, ItemSource[]>;
   if (raw.recipes !== undefined) pb.recipes = raw.recipes as Record<string, Recipe>;
   if (raw.partSources !== undefined) pb.partSources = raw.partSources as Record<string, ItemSource[]>;
+  if (raw.keySources !== undefined) pb.keySources = raw.keySources as Record<string, ItemSource[]>;
+  if (raw.keyUses !== undefined) pb.keyUses = raw.keyUses as Record<string, number>;
   if (raw.pickupQuests !== undefined) pb.pickupQuests = raw.pickupQuests as Record<string, string>;
   if (raw.leverDoors !== undefined) pb.leverDoors = raw.leverDoors as LeverDoorMap;
   if (raw.spawns !== undefined) pb.spawns = raw.spawns as SpawnMap;
