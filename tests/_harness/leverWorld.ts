@@ -83,7 +83,7 @@ export class LeverWorld {
     this.onWalk(target, this);
     const guid = target.startsWith('#') ? parseInt(target.slice(1), 16) : NaN;
     this.now += this.walkQueue.get(guid)?.shift() ?? this.walkMs.get(guid) ?? 2000;
-    if (this.hidden.has(guid)) return { ok: false, text: `no object matching "#${guid.toString(16)}" nearby (from out here a shopkeeper or other NPC inside a building is not in view)` };
+    if (this.hidden.has(guid)) return { ok: false, text: `no object #${guid.toString(16)} in view (it died, left, or was never seen here; ac_observe lists what is)` };
     const reason = this.blockedBy(target);
     if (reason) return { ok: false, text: `stopped 12.0 m short: the doorway ahead has ${reason.doors[0].name} shut, and it won't open by hand`, reason };
     if (this.unreachable.has(target)) return { ok: false, text: 'stopped: no way there from here' };
@@ -120,6 +120,8 @@ export class LeverWorld {
     this.calls.push(`state ${guid}`);
     return this.doors.has(guid) && !this.hidden.has(guid) ? this.isOpen(guid) : null;
   };
+
+  inView = async (guid: number): Promise<boolean | null> => !this.hidden.has(guid);
 
   sleep = async (ms: number): Promise<void> => { this.now += ms; };
 

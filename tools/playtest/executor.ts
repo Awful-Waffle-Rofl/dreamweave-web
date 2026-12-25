@@ -711,6 +711,7 @@ class Attempt implements AttemptApi {
         use: (t) => this.agentCall(() => ag.use(t)),
         ...(ag.walkToPoint ? { walkToPoint: (p, w, ms) => this.agentCall(() => ag.walkToPoint!(p, w, ms)) } : {}),
         ...(ag.doorOpen ? { doorOpen: (g) => ag.doorOpen!(g) } : {}),
+        ...(ag.inView ? { inView: (g) => ag.inView!(g) } : {}),
       },
       now: this.now, sleep: this.sleep, checkDeadline: () => this.checkDeadline(label),
       note: (line) => { this.note(rec, `lever: ${line}`); this.log(`step ${label}: lever: ${line}`); },

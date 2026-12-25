@@ -14,7 +14,7 @@ import { AgentApi, toGlobal, type AgentHostObject, type LeverNote } from '../pac
 import { READ_METHODS } from '../packages/renderer/src/agent/claudeControl.ts';
 import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
-import { NOT_IN_VIEW, globalOf, guidTarget, pointTarget } from '../tools/playtest/lever-doors.ts';
+import { globalOf, pointTarget } from '../tools/playtest/lever-doors.ts';
 import { stopReasonOf } from '../tools/playtest/session.ts';
 
 type P = { x: number; y: number; z: number };
@@ -236,7 +236,7 @@ describe('a walk with the playtest\'s doors-with-an-opener set', () => {
   });
 
   // The playtest walks to a switch it cannot see by its point (lever-doors.ts): that walk must say which lever door stops it, and the guid walk must say "not in view".
-  it('with the set, a walk to a POINT behind such a door ends lever-only too, and a guid nothing answers to reads as not in view', async () => {
+  it('with the set, a walk to a POINT behind such a door ends lever-only too', async () => {
     setup({ westSeenLate: true });
     api.setDataOpenerDoors([LEVER]);
     const point = { cell: 0xa9b40105, x: 80, y: 40, z: 94 };
@@ -245,11 +245,6 @@ describe('a walk with the playtest\'s doors-with-an-opener set', () => {
     run(api, host, 120_000);
     const r = await p;
     expect(stopReasonOf({ reason: r.reason })).toEqual({ kind: 'lever-only', doors: [{ guid: LEVER, name: 'Door' }] });
-    const q = api.walkTo(guidTarget(0x70145123), {});
-    run(api, host, 2000);
-    expect((await q).message).toMatch(NOT_IN_VIEW);
-    // walkTo's other wording for an id it does not hold.
-    expect('no object #70145123 in view (it died, left, or was never seen here)').toMatch(NOT_IN_VIEW);
   });
 
   it('with the set, a door NOT in it met on the way is a wall: gone round it by the east door when that way is open', async () => {

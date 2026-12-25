@@ -59,7 +59,7 @@ function rig(): Rig {
   world.blocks.set('Edda', [G]);
   const trips: string[] = [];
   const agent: Record<string, unknown> = {
-    walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen,
+    walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen, inView: world.inView,
     use: async (t: string) => { if (t === 'Edda') { world.calls.push('use Edda'); shard.done.add('s0'); return { ok: true, text: 'done' }; } return world.use(t); },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
     // The real chain from the page's TravelOutcome to the port: travelOutput (ac_travel's tool output), parseTravelText and travelAnswer (session.ts).

@@ -365,6 +365,15 @@ describe('an opener that is not in view', () => {
     expect(w.acts).toEqual([`walk ${hex(S1)}`, point(1), `walk ${hex(S1)}`]);
   });
 
+  it('in view and not reachable (no way, or sleeping monsters) is never walked to by its point', async () => {
+    for (const text of ['stopped 8.0 m short: no way there', 'stopped: sleeping monsters stand in the only way on']) {
+      const { w, env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); useSwitch(x, S1, [G]); });
+      env.agent = { ...w, walkTo: async (t: string) => { w.calls.push(`walk ${t}`); return { ok: false, text }; }, walkToPoint: w.walkToPoint, use: w.use, doorOpen: w.doorOpen, inView: w.inView };
+      expect(await openLeverDoor(env, ref(G))).toMatchObject({ ok: false, reason: 'opener-beyond-door' });
+      expect(w.acts).toEqual([`walk ${hex(S1)}`]);
+    }
+  });
+
   it('a switch whose point cannot be walked to is opener-unreachable, not beyond the door', async () => {
     const { env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); x.unreachable.add(key(1)); });
     const r = await openLeverDoor(env, ref(G));

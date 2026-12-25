@@ -38,8 +38,6 @@ export const SWITCH_WITHIN_M = 2;
 export const DOORWAY_WITHIN_M = 2;
 /** The walk to an opener's recorded point, when its object is not in view: longer than a walk's usual 60 s, under the 240 s the daemon answers an acting call at. */
 export const OPENER_WALK_MS = 180_000;
-/** What `walkTo` answers for an object id the client does not have (far off, or gone): AgentApi's "no object matching" or "no object #.. in view". */
-export const NOT_IN_VIEW = /no object (?:matching "#[0-9a-f]+"|#[0-9a-f]+ in view)/i;
 
 /** A position as the playbook gives it: obj_Cell_Id and the landblock_instance origin (landblock-local metres). */
 export interface LeverPoint { cell: number; x: number; y: number; z: number }
@@ -57,6 +55,8 @@ export interface LeverAgent {
    * The door's state in the client's own view: true open, false shut, null not in view (or not known). `null` is read as NOT open before a pull and as open at the doorway (see openLeverDoor).
    * Not wrapped by the executor's daemon-loss check: a lost daemon reads as null and the next walk call raises the abort.
    */
+  /** Whether the client lists object `guid` now: false when it never had it, lost it or let it go; null when that cannot be read. */
+  inView?(guid: number): Promise<boolean | null>;
   doorOpen?(guid: number): Promise<boolean | null>;
 }
 
@@ -218,11 +218,13 @@ async function reachOpener(c: ReachCtx, op: LeverOpener): Promise<Reached> {
   const { agent } = env;
   const label = doorText(door);
   let outOfView = false;
+  // Asked of the client's object list, not of the walk's words: `walkTo` words an object it lacks, has let go or lost on the way in several ways.
+  const gone = async (): Promise<boolean> => (await agent.inView?.(op.guid)) === false;
   const go = async (): Promise<LeverWalkAnswer> => {
     const at = { cell: op.cell, x: op.x, y: op.y, z: op.z };
     if (op.kind !== 'use') return agent.walkToPoint!(at, PLATE_WITHIN_M);
     const w = await agent.walkTo(guidTarget(op.guid));
-    if (w.ok || !NOT_IN_VIEW.test(w.text)) return w;
+    if (w.ok || w.reason !== undefined || !(await gone())) return w;
     outOfView = true;
     env.checkDeadline();
     env.note(`opener ${op.guid} of ${label} is out of view: walking to its recorded point`);
@@ -230,7 +232,7 @@ async function reachOpener(c: ReachCtx, op: LeverOpener): Promise<Reached> {
     // A lever door in the way comes back as `p.reason`, for the loop below.
     if (!p.ok) return { ...p, text: `it is out of view, and the walk to its recorded point failed: ${p.text}` };
     const again = await agent.walkTo(guidTarget(op.guid));
-    return again.ok || !NOT_IN_VIEW.test(again.text) ? again : { ...again, text: `the walk reached its recorded point and it is not there: ${again.text}` };
+    return again.ok || !(await gone()) ? again : { ...again, text: `the walk reached its recorded point and it is not there: ${again.text}` };
   };
   let w = await go();
   for (let hops = 0; !w.ok && w.reason?.kind === 'lever-only' && hops < MAX_LEVER_DEPTH; hops++) {

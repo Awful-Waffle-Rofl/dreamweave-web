@@ -99,6 +99,8 @@ export interface AgentPort {
   /** The walking route's length in metres from the body to each point along the cell graph (the page's `routeLengths`), null for one it cannot measure. Optional: absent, spawns are ranked by straight distance. */
   routeLengths?(points: readonly LeverPoint[]): Promise<Array<number | null>>;
   doorOpen?(guid: number): Promise<boolean | null>;
+  /** Whether the client lists object `guid` now (held and not let go); null when that cannot be read (lever-doors.ts). */
+  inView?(guid: number): Promise<boolean | null>;
   /**
    * Tell the page which doors the playbook's data names an opener for (its `dataOpenerDoors`, AgentApi.setDataOpenerDoors): with the set the walker never plans through a shut
    * door that won't open by hand and is not in it (a wall), and ends lever-only at one that is. A null list clears it (sent when an attempt ends and by any run that is not strict with the map, so a set never outlives its run on a kept page). Answers the count the page holds (null: no daemon to tell); an error is the caller's to log. Optional: absent (an older page), the walker keeps its
