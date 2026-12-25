@@ -148,8 +148,10 @@ describe.skipIf(!haveDat)('the real walks on the dats', () => {
       return v(mean((p) => p.x), mean((p) => p.y), mean((p) => p.z));
     };
     // The doorway's centre is 1.1 m under the stair's aim and 0.3 m to one side of it.
-    const doorway = v(41.5, 92.5, 10.9);
-    expect(findRoute(g, 0x7d630112, stand(0x7d630112), 0x7d63010b, stand(0x7d63010b), [doorway])).not.toBeNull();
+    // `avoid` takes out a doorway within 1 cm of its centre, so the centre is the data's own, not a rounded one.
+    const doorway = [...g.doors.values()].flat().find((d) => !d.climb && Math.hypot(d.at.x - 41.5, d.at.y - 92.5, d.at.z - 10.9) < 0.1);
+    expect(doorway).toBeDefined();
+    expect(findRoute(g, 0x7d630112, stand(0x7d630112), 0x7d63010b, stand(0x7d63010b), [doorway!.at])).not.toBeNull();
   });
 
   it('a stair ruled out no longer loops: the walk goes on to the lever door and names it', { timeout: 120_000 }, async () => {

@@ -823,11 +823,14 @@ function chestRoute(ctx: Ctx, wcid: number, containers: readonly number[], selle
   return takes.find((t) => t.gap === null) ?? takes[0]!;
 }
 
-/** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote). */
-function talkGives(pb: Playbook, npc: number, saysYes = true): number[] {
+/** A use that answers Yes to `question` (none: it answers No) gets what this `give` row hands over. */
+const talkPays = (s: ItemSource, question: string | undefined): boolean => s.confirm !== true || (question !== undefined && s.question === question);
+
+/** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote) that its Yes rule gets. */
+function talkGives(pb: Playbook, npc: number, question: string | undefined): number[] {
   const out = new Set<number>();
   for (const map of [pb.items, pb.partSources])
-    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc && (saysYes || s.confirm !== true))) out.add(Number(wcid));
+    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc && talkPays(s, question))) out.add(Number(wcid));
   return [...out];
 }
 
@@ -861,7 +864,7 @@ function talkRoute(ctx: Ctx, wcid: number, n: number, got: Acquired): Acquired |
   // The mark and the NPC's other items travel in the leaf's effects, so a candidate leaf that is turned down leaves neither. The others are assumed: asserted before use.
   const effects: Effect[] = [
     { kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true },
-    ...talkGives(ctx.pb, npc).filter((w) => w !== wcid).map((w): Effect => ({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true })),
+    ...talkGives(ctx.pb, npc, talk.question).filter((w) => w !== wcid).map((w): Effect => ({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true })),
   ];
   return { actions: [...navtoTravel(`npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc), talk }], held: false, gap: null, effects };
 }
@@ -1511,16 +1514,16 @@ function keyCredits(ctx: Ctx, actions: readonly Action[], own: readonly Effect[]
     // A talk leaf carries its own mark already; a use that is not a talk must not follow an earlier one.
     const spent = a.op === 'walkUse' && ctx.held(talkedTo(npc)) >= 1;
     if (spent) continue;
-    // A use with no Yes rule answers No, so what needs a Yes is not handed over.
-    const saysYes = a.op === 'walkUse' && a.talk?.question !== undefined;
+    // A use with no Yes rule answers No, and one with a rule answers Yes to that question only.
+    const question = a.op === 'walkUse' ? a.talk?.question : undefined;
     for (const [key, rows] of Object.entries(pb.keySources)) {
-      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true && (saysYes || s.confirm !== true) : s.for === a.item?.wcid));
+      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true && talkPays(s, question) : s.for === a.item?.wcid));
       if (!earned || counted.has(Number(key))) continue;
       out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
       if (a.op !== 'walkUse') continue;
       // the use counts as the plan's one talk with this NPC, so whatever else it hands over is counted with it
       out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
-      for (const w of talkGives(pb, npc, saysYes)) if (!counted.has(w)) out.push({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true });
+      for (const w of talkGives(pb, npc, question)) if (!counted.has(w)) out.push({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true });
     }
   }
   return out;

@@ -151,6 +151,15 @@ describe('planner: where a chest key comes from', () => {
     }
   });
 
+  it('a talk that answers Yes to one question gets the key behind the same question, not one behind another', () => {
+    const behind = (keyQuestion: string): Plan => plan({
+      steps: [step('a', has(P)), step('b', has(R))], items: { [P]: [{ kind: 'give', source: GHOST, talk: true, confirm: true, question: 'Ready?' }], [R]: [inside(CHEST)] },
+      keySources: { [KEY]: [{ kind: 'give', source: GHOST, talk: true, confirm: true, question: keyQuestion }] }, keyUses: { [KEY]: 1 }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap,
+    });
+    expect(behind('Ready?').steps[1].mode).toBe('real');
+    expect(behind('Pay me?').steps[1].mode).toBe('gap');
+  });
+
   it('does not count a talk NPC key again on a later use of that NPC', () => {
     const talks = { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] };
     const base = pbOf({ steps: [step('a', has(P)), step('b', { stamp: 'Flag' }), step('c', has(R))], items: TWO.items && { [P]: [inside(CHEST)], [R]: [inside(CHEST2)] }, containers: TWO.containers, keySources: talks, keyUses: { [KEY]: 1 }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
