@@ -66,6 +66,31 @@ describe('which of several accepted items is handed in', () => {
     expect(given(pb, 'item', 'W')).toEqual([B]);
   });
 
+  it('keeps to the listed item whose reward a later step needs', () => {
+    const paid = (rows: ItemSource[]): number[] => given(pbOf([step('get', have(B)), step('hand', handAny), step('later', have(950))], {}, { 950: rows }));
+    const give = (source: number, forItem: number): ItemSource => ({ kind: 'give', source, for: forItem });
+    expect(paid([give(NPC, A)])).toEqual([A]);
+    // the held item is paid with it too, or another NPC is the one that pays: nothing is lost by handing in the held one
+    expect(paid([give(NPC, A), give(NPC, B)])[0]).toBe(B);
+    expect(paid([give(OTHER, A)])[0]).toBe(B);
+  });
+
+  it('keeps a held item that another part of the same step needs', () => {
+    expect(given(pbOf([step('get', have(B)), step('hand', { allOf: [handAny, have(B)] })]))).toEqual([A]);
+    // a stamp the same step wants may be written by this very hand-in: it claims nothing
+    const writer: Writer = { wcid: NPC, trigger: 'Give', itemWcid: B, itemName: null };
+    expect(given(pbOf([step('get', have(B)), step('hand', { allOf: [handAny, { stamp: 'done' }] })], { writers: { done: [writer] } }))[0]).toBe(B);
+  });
+
+  it('inside a wrapped step: a later step of the wrapped guide, or the wrapper itself, keeps the held item', () => {
+    const inner = pbOf([step('get', have(B)), step('hand', handAny), step('use', have(B))]);
+    inner.guides.W = guideOf('W', [{ id: 'item', text: 'item', done: { anyOf: [have(MADE), have(MADE + 1)] }, guide: { id: 'G', through: 'use' } }]);
+    expect(given(inner, 'item', 'W')[0]).toBe(A);
+    const own = pbOf([step('get', have(B)), step('hand', handAny)]);
+    own.guides.W = guideOf('W', [{ id: 'item', text: 'item', done: { allOf: [have(B), have(MADE)] }, guide: { id: 'G', through: 'hand' } }]);
+    expect(given(own, 'item', 'W')[0]).toBe(A);
+  });
+
   it('a plan that is not strict is as before: the first listed', () => {
     expect(given(pbOf([step('get', have(B)), step('hand', handAny)]), 'hand', 'G', {})).toEqual([A]);
   });
