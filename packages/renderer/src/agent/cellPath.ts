@@ -1305,7 +1305,7 @@ export function buildDoorNet(g: CellGraph, fromCell: number, from: Vec3, toCell:
   const cellsOf = new Map<string, number[]>();
   // The no-fall body-sized case of `usable` plus `passable` is also exported as walksNoFall (Patrol's dungeon tour orders its points over
   // those doors): change one, change both.
-  const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && !shutIn(d, opts.closed);
+  const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && !shutIn(d, opts.closed) && !aimRuledOut(g, d, avoid, opts.closed);
   for (const [cell, list] of g.doors) for (const d of list) {
     if (!usable(d)) continue;
     const k = key(d);
@@ -1921,6 +1921,23 @@ function counterFloor(g: CellGraph, d: CellDoor): number | undefined {
  * the blacksmith's counter and a tavern walk to the bar, 2026-10-09.
  */
 export const OPENING_MIN_HEIGHT_M = 1.83;
+
+/** climbAim by door, for aimRuledOut: one plan asks about a door many times, and the dat geometry under it does not change. */
+const stairAims = new WeakMap<CellDoor, Vec3 | null>();
+
+/**
+ * A climb opening is aimed at its stair head (climbAim), not its centre: ruling that point out rules the opening out. In both
+ * passes, as `avoid` and `closed` do for every doorway by its centre; when that leaves no way, the walker's plan without its
+ * locked doors still finds the stair and names the door in the way.
+ */
+const aimRuledOut = (g: CellGraph, d: CellDoor, avoid: Vec3[], closed: Vec3[] | undefined): boolean => {
+  if (!d.climb || Math.abs(d.normal.z) <= 0.7 || d.slanted || (!avoid.length && !closed?.length)) return false;
+  let m = stairAims.get(d);
+  if (m === undefined) stairAims.set(d, (m = climbAim(g, d)));
+  if (!m) return false;
+  const onAim = (c: Vec3): boolean => Math.hypot(c.x - m.x, c.y - m.y) <= 0.5 && Math.abs(c.z - m.z) <= 1.5;
+  return avoid.some(onAim) || !!closed?.some(onAim);
+};
 
 /** An upright portal (|normal.z| ≤ 0.7) too low for a body: a window, a counter, a vent. */
 const tooLow = (d: CellDoor): boolean => Math.abs(d.normal.z) <= 0.7 && d.height !== undefined && d.height < OPENING_MIN_HEIGHT_M;

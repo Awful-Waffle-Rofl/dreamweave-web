@@ -14351,7 +14351,9 @@ export class AgentApi {
           cutShortUnderAttack = true;
           this.trace(`walk search stopped after ${((now - timedAt) / 1000).toFixed(1)} s: under attack`);
         }
-        if (!r && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : retried ? AgentApi.RETRY_RUNG_WALL_MS : legCapped ? AgentApi.LEG_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
+        const pts = sr.progress?.expanded ?? 0;
+        const dropEdgeShort = rungCapped && legAim()?.drop !== undefined && pts > 0 && pts < AgentApi.DROP_EDGE_MIN_POINTS && now - timedAt < AgentApi.SEARCH_WALL_MS;
+        if (!r && !dropEdgeShort && now - timedAt > (sr === farSearch ? AgentApi.FAR_SEARCH_WALL_MS : rungCapped ? AgentApi.TIER_SEARCH_WALL_MS : retried ? AgentApi.RETRY_RUNG_WALL_MS : legCapped ? AgentApi.LEG_SEARCH_WALL_MS : AgentApi.SEARCH_WALL_MS)) {
           r = sr.abandon();
           fresh = true; // run its full standing time: the same search again stands as long for no more
           // Cut short, not run out: the next rung (wider) can still find more than this box did.
@@ -15426,6 +15428,8 @@ export class AgentApi {
    * points each, 46-173 points/s) before the straight wide search found the way in 71 points and 3.3 s (watched run 2026-12-18).
    */
   static readonly TIER_SEARCH_WALL_MS = 6000;
+  /** The search for the edge of a floor opening the leg drops through is not cut at a rung's wall before it has expanded this many points (SEARCH_WALL_MS still ends it). */
+  static readonly DROP_EDGE_MIN_POINTS = 100;
   /**
    * The wall (ms) of a rung's search that is a retry: the first search toward a doorway that was left out on a rung cut at TIER_SEARCH_WALL_MS and
    * is given back once no other route is left (walkTo's `rungDeferred`). Under the 20 s no-progress window, as LEG_SEARCH_WALL_MS is.
