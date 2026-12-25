@@ -824,10 +824,10 @@ function chestRoute(ctx: Ctx, wcid: number, containers: readonly number[], selle
 }
 
 /** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote). */
-function talkGives(pb: Playbook, npc: number): number[] {
+function talkGives(pb: Playbook, npc: number, saysYes = true): number[] {
   const out = new Set<number>();
   for (const map of [pb.items, pb.partSources])
-    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc)) out.add(Number(wcid));
+    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc && (saysYes || s.confirm !== true))) out.add(Number(wcid));
   return [...out];
 }
 
@@ -1480,7 +1480,7 @@ function neededLater(ctx: Ctx, wcid: number): boolean {
 function paysLess(ctx: Ctx, npcs: readonly number[], accepted: readonly number[], wcid: number): boolean {
   return Object.entries(partsView(ctx.pb).items ?? {}).some(([reward, rows]) => {
     const paidFor = rows.flatMap((s) => (s.kind === 'give' && typeof s.for === 'number' && npcs.includes(s.source as number) ? [s.for] : []));
-    return !paidFor.includes(wcid) && paidFor.some((w) => accepted.includes(w)) && neededLater(ctx, Number(reward));
+    return ctx.held(Number(reward)) < 1 && !paidFor.includes(wcid) && paidFor.some((w) => accepted.includes(w)) && neededLater(ctx, Number(reward));
   });
 }
 
@@ -1511,14 +1511,16 @@ function keyCredits(ctx: Ctx, actions: readonly Action[], own: readonly Effect[]
     // A talk leaf carries its own mark already; a use that is not a talk must not follow an earlier one.
     const spent = a.op === 'walkUse' && ctx.held(talkedTo(npc)) >= 1;
     if (spent) continue;
+    // A use with no Yes rule answers No, so what needs a Yes is not handed over.
+    const saysYes = a.op === 'walkUse' && a.talk?.question !== undefined;
     for (const [key, rows] of Object.entries(pb.keySources)) {
-      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true : s.for === a.item?.wcid));
+      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true && (saysYes || s.confirm !== true) : s.for === a.item?.wcid));
       if (!earned || counted.has(Number(key))) continue;
       out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
       if (a.op !== 'walkUse') continue;
       // the use counts as the plan's one talk with this NPC, so whatever else it hands over is counted with it
       out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
-      for (const w of talkGives(pb, npc)) if (!counted.has(w)) out.push({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true });
+      for (const w of talkGives(pb, npc, saysYes)) if (!counted.has(w)) out.push({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true });
     }
   }
   return out;

@@ -75,6 +75,21 @@ describe('which of several accepted items is handed in', () => {
     expect(paid([give(OTHER, A)])[0]).toBe(B);
   });
 
+  it('does not go for the other item again when its reward is already held', () => {
+    const steps = [step('first', { handIn: A, npc: NPC }), step('get', have(B)), step('hand', handAny), step('later', have(950))];
+    const reward: ItemSource[] = [{ kind: 'give', source: NPC, for: A }];
+    const spawns = { [OTHER]: [{ cell: '0x00010100', x: 1, y: 2, z: 3, realm: 0, via: 'direct' }] } as unknown as Playbook['spawns'];
+    // A from a one-time talk, then from a kill that can be repeated
+    const talk: ItemSource[] = [{ kind: 'give', source: OTHER, talk: true }];
+    const kill: ItemSource[] = [{ kind: 'create', source: OTHER, destination: 9, chance: 1 }];
+    for (const fromA of [talk, kill]) {
+      const pb = pbOf(steps, { spawns }, { [A]: fromA, 950: reward });
+      const hand = planGuide(pb, 'G', { strict: true }).steps[2];
+      expect(hand.mode).not.toBe('gap');
+      expect(given(pb)).toEqual([B]);
+    }
+  });
+
   it('keeps a held item that another part of the same step needs', () => {
     expect(given(pbOf([step('get', have(B)), step('hand', { allOf: [handAny, have(B)] })]))).toEqual([A]);
     // a stamp the same step wants may be written by this very hand-in: it claims nothing
