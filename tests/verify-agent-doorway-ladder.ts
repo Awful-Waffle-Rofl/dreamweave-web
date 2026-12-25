@@ -268,6 +268,53 @@ describe('the walker\'s doorway ladder', () => {
   });
 
   describe('a search cut at the rung wall is not an exhausted one', () => {
+    /** A search that expands `perSecond` points a second of simulated time and never ends: for a drop edge, or past a wall to a doorway. */
+    function slowDropSearch(perSecond: number, edge = true, searches = new Set<PathSearch>()): () => number {
+      const t0 = host.t;
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch) { searches.add(this); return null; });
+      vi.spyOn(PathSearch.prototype, 'progress', 'get').mockImplementation(() => ({ expanded: Math.floor(((host.t - t0) / 1000) * perSecond), open: 1 }));
+      host.floors = () => [94];
+      host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 94;
+      host.add({ guid: 0x8000004b, name: 'Skeleton Warrior', itemType: 0x10, cell: GOAL_ROOM, x: 80, y: 60 });
+      host.route = ((_fc: number, _f: unknown, _tc: number, to: { x: number; y: number; z: number }) =>
+        [{ x: 70, y: 30, z: 94, ...(edge ? { drop: 6, landing: 88 } : {}) }, to]) as unknown as typeof host.route;
+      if (!edge) host.wall = (x) => x > 64.5 && x < 65.5;
+      void api.walkTo('Skeleton Warrior', { within: 1.5, timeoutMs: 300_000 });
+      return () => find(/walk search stopped after \d+ s standing still \(the most one rung/);
+    }
+
+    it('a drop-edge search at 10 points a second is not cut before it has 100 points', () => {
+      const cut = slowDropSearch(10);
+      run(api, host, 9_500);
+      expect(find(/searching for the edge to drop from/)).toBeGreaterThanOrEqual(0);
+      expect(cut()).toBe(-1);
+      run(api, host, 2_000);
+      expect(cut()).toBeGreaterThanOrEqual(0);
+    });
+
+    it('a search that is not for a drop edge is still cut at 6 s, whatever its points', () => {
+      const cut = slowDropSearch(10, false);
+      run(api, host, 7_500);
+      expect(find(/searching for the edge to drop from/)).toBe(-1);
+      expect(cut(), texts2().join('\n')).toBeGreaterThanOrEqual(0);
+    });
+
+    it('one that cannot reach 100 points still ends at the 15 s retry-rung wall', () => {
+      const cut = slowDropSearch(1);
+      run(api, host, 14_000);
+      expect(cut()).toBe(-1);
+      run(api, host, 2_000);
+      expect(cut()).toBeGreaterThanOrEqual(0);
+    });
+
+    it('under 5 points a second with no edge to find, the wider search is still tried inside the 20 s no-progress window', () => {
+      const searches = new Set<PathSearch>();
+      const cut = slowDropSearch(3, true, searches);
+      run(api, host, 19_000);
+      expect(cut(), texts2().join('\n')).toBeGreaterThanOrEqual(0);
+      expect(searches.size, texts2().join('\n')).toBeGreaterThan(1);
+    });
+
     it('a floor opening whose take-off search was cut at 6 s is not given up on (dropsFailed)', () => {
       vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
       host.floors = () => [94];

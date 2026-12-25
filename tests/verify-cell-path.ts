@@ -828,4 +828,29 @@ describe('climbAim: a floor opening a stair climbs through is aimed at where a b
     const near = build([flat, ramp, landing], { z: 2.6 });
     expect(climbAim(near.g, near.open)).not.toBeNull();
   });
+
+  describe('ruling out the point an opening is aimed at rules the opening out', () => {
+    const from = v(6, 6, 0), to = v(10, 10, 3);
+
+    it('leaves it out for a closed door or a given-up doorway within 0.5 m of the aim, in both passes', () => {
+      const { g, open } = build([flat, ramp, landing]);
+      const aim = climbAim(g, open)!;
+      expect(findRoute(g, LOW, from, UP, to)).not.toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, x: aim.x + 0.4 }] })).toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [aim])).toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [aim], bodyOnly: true })).toBeNull();
+      expect(findRoute(g, UP, to, LOW, from, [], { closed: [aim] })).toBeNull();
+    });
+
+    it('keeps it for a point 1 m from the aim, or one a storey above it', () => {
+      const { g, open } = build([flat, ramp, landing]);
+      const aim = climbAim(g, open)!;
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, x: aim.x + 1 }] })).not.toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [{ ...aim, x: aim.x + 1 }])).not.toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, z: aim.z + 3 }] })).not.toBeNull();
+      // A doorway beside the stair head, ruled out at its centre: about a metre off the aim's height.
+      expect(findRoute(g, LOW, from, UP, to, [{ ...aim, z: aim.z - 1.1 }])).not.toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, z: aim.z + 1.1 }] })).not.toBeNull();
+    });
+  });
 });
