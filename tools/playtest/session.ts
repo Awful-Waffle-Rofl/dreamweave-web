@@ -97,6 +97,9 @@ export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }>
   return typeof d?.open === 'boolean' ? d.open : null;
 };
 
+/** Whether an observe answer lists object `guid`; null when there is no list. The page's observe leaves out what the client has let go. */
+export const listedIn = (o: { nearby?: Array<{ guid: number }> } | null | undefined, guid: number): boolean | null => (o?.nearby ? o.nearby.some((x) => x.guid === guid) : null);
+
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
 export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; held?: boolean; unsupported?: boolean; message?: string } => {
   const d = o.data ?? {};
@@ -218,6 +221,11 @@ export function makeAgentPort(profile: string): AgentPort {
       const d = findDaemon(profile);
       if (!d) return null;
       return doorOpenIn(await new AgentClient(d).call<{ nearby?: Array<{ guid: number; open?: boolean }> }>('observe', [{ radius: DOOR_RADIUS_M, max: DOOR_MAX_OBJECTS, filter: 'door' }]), guid);
+    },
+    inView: async (guid) => {
+      const d = findDaemon(profile);
+      if (!d) return null;
+      return listedIn(await new AgentClient(d).call<{ nearby?: Array<{ guid: number }> }>('observe', [{ radius: DOOR_RADIUS_M, max: DOOR_MAX_OBJECTS }]), guid);
     },
     // The doors the playbook's data has an opener for, told to the page (AgentApi.setDataOpenerDoors); null clears it. No daemon: nothing to tell (null).
     // An error (an older page without the call, a daemon that timed out) is thrown to the executor, which logs it: a strict run must not fall back to the normal-play walker unseen.

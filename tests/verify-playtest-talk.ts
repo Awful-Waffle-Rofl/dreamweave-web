@@ -38,6 +38,17 @@ const talks = (p: Plan): string[] => lines(p).filter((l) => / for item \d+/.test
 const why = (p: Plan): string => p.notes.join(' | ');
 
 describe('planner: talk to get it', () => {
+  it('counts another item of the same talk only when its Yes rule gets it', () => {
+    const second = (first: Record<string, unknown>, other: Record<string, unknown>): string | undefined =>
+      plan({ items: { [P]: [talkRow(first)], [R]: [talkRow(other)] }, steps: [step('a', has(P)), step('b', has(R))] }).steps[1].mode;
+    const yes = (question: string) => ({ confirm: true, question });
+    expect(second(yes('One?'), yes('One?'))).toBe('real');
+    expect(second({}, {})).toBe('real');
+    expect(second(yes('One?'), {})).toBe('real');
+    expect(second({}, yes('Two?'))).toBe('gap');
+    expect(second(yes('One?'), yes('Two?'))).toBe('gap');
+  });
+
   it('walks to the NPC and uses it, and gives nothing from setup', () => {
     const p = plan();
     expect(p.mode).toBe('full');

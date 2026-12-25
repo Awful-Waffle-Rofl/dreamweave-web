@@ -75,6 +75,11 @@ describe('which of several accepted items is handed in', () => {
     expect(paid([give(OTHER, A)])[0]).toBe(B);
   });
 
+  it('hands the held item over when no later step needs the reward the other one pays', () => {
+    const reward = { 950: [{ kind: 'give', source: NPC, for: A }] as ItemSource[] };
+    expect(given(pbOf([step('get', have(B)), step('hand', handAny)], {}, reward))).toEqual([B]);
+  });
+
   it('does not go for the other item again when its reward is already held', () => {
     const steps = [step('first', { handIn: A, npc: NPC }), step('get', have(B)), step('hand', handAny), step('later', have(950))];
     const reward: ItemSource[] = [{ kind: 'give', source: NPC, for: A }];

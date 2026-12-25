@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { openerDoorGuids } from '../tools/playtest/lever-doors.ts';
+import { OPENER_WALK_MS } from '../tools/playtest/lever-doors.ts';
 import { exitFor, runBatch, runChain, runPlan, type ChainSpec, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
@@ -58,7 +59,7 @@ function rig(): Rig {
   world.blocks.set('Edda', [G]);
   const trips: string[] = [];
   const agent: Record<string, unknown> = {
-    walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen,
+    walkTo: world.walkTo, walkToPoint: world.walkToPoint, doorOpen: world.doorOpen, inView: world.inView,
     use: async (t: string) => { if (t === 'Edda') { world.calls.push('use Edda'); shard.done.add('s0'); return { ok: true, text: 'done' }; } return world.use(t); },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
     // The real chain from the page's TravelOutcome to the port: travelOutput (ac_travel's tool output), parseTravelText and travelAnswer (session.ts).
@@ -89,6 +90,78 @@ const useEdda: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 11, name
 const MAP: LeverDoorMap = { [G]: { wcid: 5, reset: 30, openers: [{ guid: S1, wcid: 1001, kind: 'use', cell: 0x01d20114, x: 10, y: 10, z: -6, via: [] }], skipped: 0 } };
 
 describe('strict walk through a lever door', () => {
+  it('a switch out of view is walked to by its point, and the port is given the longer time limit', async () => {
+    const r = rig();
+    r.world.addOpener({ guid: S1, kind: 'use', toggles: [G], at: { cell: 0x01d20114, x: 10, y: 10, z: -6 } });
+    r.world.hidden.add(S1);
+    await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(r.world.pointLimits).toEqual([OPENER_WALK_MS]);
+    expect(r.world.acts).toContain(`use ${hex(S1)}`);
+  });
+
+  /** Switches out of view, each toggling what is listed, with the door out of view too. */
+  const farSwitches = (toggles: number[][]): { r: Rig; map: LeverDoorMap } => {
+    const r = rig();
+    r.world.hidden.add(G);
+    const openers = toggles.map((t, i) => {
+      const guid = 0x70000030 + i, at = { cell: 0x01d20114, x: 30 + i, y: 10, z: -6 };
+      r.world.addOpener({ guid, kind: 'use', toggles: t, at });
+      r.world.hidden.add(guid);
+      return { guid, wcid: 1001, kind: 'use' as const, ...at, via: [] };
+    });
+    return { r, map: { [G]: { wcid: 5, reset: 30, openers, skipped: 0 } } };
+  };
+
+  it('a dead far switch: the next stop at the same door tries the other switch', async () => {
+    const { r, map } = farSwitches([[], [G]]);
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec.failure).toBeNull();
+    expect(r.world.acts.filter((c) => c.startsWith('use #'))).toEqual([`use ${hex(0x70000030)}`, `use ${hex(0x70000031)}`]);
+  });
+
+  it('a door no swing was ever seen for ends as noswing, not timed-door', async () => {
+    const { r, map } = farSwitches([[]]);
+    // Back at the step's own walk, the switch is out of view again.
+    r.world.onWalk = (t, w) => { if (t === 'Edda') w.hidden.add(0x70000030); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec.failure?.reason).toMatch(/^stuck:noswing: "Iron Door" .*the walk was stopped at this lever door 3 times .*the door was never seen open/);
+    expect(rec.failure?.reason).not.toContain('it was opened');
+  });
+
+  /** Two steps that each walk to Edda: using her ends the step, shuts the door again and then does `between`. */
+  const twoSteps = async (r: Rig, map: LeverDoorMap, between: () => void) => {
+    const use = r.agent.use as (t: string) => Promise<{ ok: boolean; text: string }>;
+    let n = 0;
+    r.agent.use = async (t: string) => {
+      if (t !== 'Edda') return use(t);
+      r.shard.done.add(`s${n++}`);
+      r.world.doors.get(G)!.open = false;
+      between();
+      return { ok: true, text: 'done' };
+    };
+    r.shard.required = ['s0', 's1'];
+    return runPlan(planOf([stepOf('s0', [useEdda]), stepOf('s1', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+  };
+  const S_FIRST = 0x70000030, S_SECOND = 0x70000031;
+
+  it('the next step starts with the first opener again: what one step saw of a switch is not carried over', async () => {
+    const { r, map } = farSwitches([[], [G]]);
+    // The door comes into view with the second switch, so that one is confirmed and the first alone is doubted.
+    r.world.onWalk = (t, w) => { if (t === hex(G) && w.isOpen(G)) w.hidden.delete(G); };
+    const use = r.agent.use as (t: string) => Promise<{ ok: boolean; text: string }>;
+    r.agent.use = async (t: string) => { const a = await use(t); if (t === hex(S_SECOND)) r.world.hidden.delete(G); return a; };
+    await twoSteps(r, map, () => { for (const g of [G, S_FIRST, S_SECOND]) r.world.hidden.add(g); });
+    expect(r.world.acts.filter((c) => c.startsWith('use #'))).toEqual([S_FIRST, S_SECOND, S_FIRST, S_SECOND].map((g) => `use ${hex(g)}`));
+  });
+
+  it('a swing seen in one step does not turn the next step\'s noswing into timed-door', async () => {
+    const { r, map } = farSwitches([[G]]);
+    r.world.hidden.delete(G);
+    r.world.onWalk = (t, w) => { if (t === 'Edda') w.hidden.add(S_FIRST); };
+    const rec = await twoSteps(r, map, () => { r.world.openers.get(S_FIRST)!.toggles = []; r.world.hidden.add(G); r.world.hidden.add(S_FIRST); });
+    expect(rec.failure).toMatchObject({ step: 's1', reason: expect.stringMatching(/^stuck:noswing:/) });
+  });
+
   it('walk stopped lever-only: the switch is walked to and Used, the doorway walked to, then the step\'s OWN walk to Edda resumes and the Use of Edda lands; a pass, not wired', async () => {
     const { shard, world, ports } = rig();
     shard.required = ['s0'];

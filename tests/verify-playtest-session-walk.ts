@@ -79,3 +79,15 @@ describe('session walkTo: the line of fire', () => {
     });
   });
 });
+
+describe('session inView', () => {
+  it('asks observe for everything near, unfiltered, and answers listed, not listed, or unknown', async () => {
+    const port = makeAgentPort('p');
+    answers = { observe: { nearby: [{ guid: 0x70000010 }] } };
+    expect(await port.inView!(0x70000010)).toBe(true);
+    expect(calls).toEqual([{ method: 'observe', args: [{ radius: 200, max: 300 }] }]);
+    expect(await port.inView!(0x70000011)).toBe(false);
+    answers = { observe: {} };
+    expect(await port.inView!(0x70000010)).toBeNull();
+  });
+});

@@ -15,7 +15,7 @@ export interface FakeOpener {
   kind: 'use' | 'walk';
   /** The doors a working of it toggles (the link). */
   toggles: number[];
-  /** A plate's point: a walkToPoint that arrives within `within` of it steps on it. */
+  /** A plate's point (a walkToPoint that arrives steps on it), or where a switch stands (arriving there brings a hidden one into view). */
   at?: LeverPoint;
 }
 
@@ -39,6 +39,10 @@ export class LeverWorld {
   /** doors that never swing when worked (a broken link). */
   deaf = new Set<number>();
   calls: string[] = [];
+  /** Objects (openers, doors) not in the client's view: walkTo answers as AgentApi does, and a door's state reads unknown. */
+  hidden = new Set<number>();
+  /** The time limit each walkToPoint was given, in order. */
+  pointLimits: Array<number | undefined> = [];
   /** Runs at the start of every walkTo (before its cost): lets a test change the world mid-walk (something else opens a door). */
   onWalk: (target: string, w: LeverWorld) => void = () => undefined;
 
@@ -79,21 +83,27 @@ export class LeverWorld {
     this.onWalk(target, this);
     const guid = target.startsWith('#') ? parseInt(target.slice(1), 16) : NaN;
     this.now += this.walkQueue.get(guid)?.shift() ?? this.walkMs.get(guid) ?? 2000;
+    if (this.hidden.has(guid)) return { ok: false, text: `no object #${guid.toString(16)} in view (it died, left, or was never seen here; ac_observe lists what is)` };
     const reason = this.blockedBy(target);
     if (reason) return { ok: false, text: `stopped 12.0 m short: the doorway ahead has ${reason.doors[0].name} shut, and it won't open by hand`, reason };
     if (this.unreachable.has(target)) return { ok: false, text: 'stopped: no way there from here' };
     return { ok: true, text: 'arrived' };
   };
 
-  walkToPoint = async (p: LeverPoint, within: number): Promise<WalkAnswer> => {
+  walkToPoint = async (p: LeverPoint, within: number, timeoutMs?: number): Promise<WalkAnswer> => {
+    this.pointLimits.push(timeoutMs);
     const key = `point ${p.cell} ${p.x} ${p.y} ${p.z}`;
     this.calls.push(`${key} within ${within}`);
     this.now += this.pointMs;
     const reason = this.blockedBy(key);
     if (reason) return { ok: false, text: `stopped short: ${reason.doors[0].name} shut`, reason };
     if (this.unreachable.has(key)) return { ok: false, text: 'stopped: no way there from here' };
-    // Arriving steps on the plate.
-    for (const o of this.openers.values()) if (o.kind === 'walk' && o.at && o.at.cell === p.cell && o.at.x === p.x && o.at.y === p.y && o.at.z === p.z) this.work(o);
+    // Arriving brings what stands there into view, and steps on a plate.
+    for (const o of this.openers.values()) {
+      if (!o.at || o.at.cell !== p.cell || o.at.x !== p.x || o.at.y !== p.y || o.at.z !== p.z) continue;
+      this.hidden.delete(o.guid);
+      if (o.kind === 'walk') this.work(o);
+    }
     return { ok: true, text: 'arrived' };
   };
 
@@ -108,8 +118,10 @@ export class LeverWorld {
 
   doorOpen = async (guid: number): Promise<boolean | null> => {
     this.calls.push(`state ${guid}`);
-    return this.doors.has(guid) ? this.isOpen(guid) : null;
+    return this.doors.has(guid) && !this.hidden.has(guid) ? this.isOpen(guid) : null;
   };
+
+  inView = async (guid: number): Promise<boolean | null> => !this.hidden.has(guid);
 
   sleep = async (ms: number): Promise<void> => { this.now += ms; };
 
