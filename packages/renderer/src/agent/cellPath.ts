@@ -1926,7 +1926,8 @@ export const OPENING_MIN_HEIGHT_M = 1.83;
 const stairAims = new WeakMap<CellDoor, Vec3 | null>();
 
 /**
- * A climb opening is aimed at its stair head (climbAim), not its centre: ruling that point out rules the opening out. In both
+ * A climb opening is aimed at its stair head (climbAim), not its centre: ruling that point out rules the opening out. The height
+ * test is tight because a doorway beside the head is ruled out at its centre, about a metre higher or lower. In both
  * passes, as `avoid` and `closed` do for every doorway by its centre; when that leaves no way, the walker's plan without its
  * locked doors still finds the stair and names the door in the way.
  */
@@ -1935,7 +1936,7 @@ const aimRuledOut = (g: CellGraph, d: CellDoor, avoid: Vec3[], closed: Vec3[] | 
   let m = stairAims.get(d);
   if (m === undefined) stairAims.set(d, (m = climbAim(g, d)));
   if (!m) return false;
-  const onAim = (c: Vec3): boolean => Math.hypot(c.x - m.x, c.y - m.y) <= 0.5 && Math.abs(c.z - m.z) <= 1.5;
+  const onAim = (c: Vec3): boolean => Math.hypot(c.x - m.x, c.y - m.y) <= 0.5 && Math.abs(c.z - m.z) <= 0.5;
   return avoid.some(onAim) || !!closed?.some(onAim);
 };
 

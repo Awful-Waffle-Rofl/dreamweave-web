@@ -269,9 +269,9 @@ describe('the walker\'s doorway ladder', () => {
 
   describe('a search cut at the rung wall is not an exhausted one', () => {
     /** A search that expands `perSecond` points a second of simulated time and never ends: for a drop edge, or past a wall to a doorway. */
-    function slowDropSearch(perSecond: number, edge = true): () => number {
+    function slowDropSearch(perSecond: number, edge = true, searches = new Set<PathSearch>()): () => number {
       const t0 = host.t;
-      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(() => null);
+      vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch) { searches.add(this); return null; });
       vi.spyOn(PathSearch.prototype, 'progress', 'get').mockImplementation(() => ({ expanded: Math.floor(((host.t - t0) / 1000) * perSecond), open: 1 }));
       host.floors = () => [94];
       host.me.cell = ROOM; host.me.x = 60; host.me.y = 20; host.me.z = 94;
@@ -299,12 +299,20 @@ describe('the walker\'s doorway ladder', () => {
       expect(cut(), texts2().join('\n')).toBeGreaterThanOrEqual(0);
     });
 
-    it('one that cannot reach 100 points still ends at the 30 s search limit', () => {
+    it('one that cannot reach 100 points still ends at the 15 s retry-rung wall', () => {
       const cut = slowDropSearch(1);
-      run(api, host, 29_000);
+      run(api, host, 14_000);
       expect(cut()).toBe(-1);
-      run(api, host, 3_000);
+      run(api, host, 2_000);
       expect(cut()).toBeGreaterThanOrEqual(0);
+    });
+
+    it('under 5 points a second with no edge to find, the wider search is still tried inside the 20 s no-progress window', () => {
+      const searches = new Set<PathSearch>();
+      const cut = slowDropSearch(3, true, searches);
+      run(api, host, 19_000);
+      expect(cut(), texts2().join('\n')).toBeGreaterThanOrEqual(0);
+      expect(searches.size, texts2().join('\n')).toBeGreaterThan(1);
     });
 
     it('a floor opening whose take-off search was cut at 6 s is not given up on (dropsFailed)', () => {

@@ -848,6 +848,9 @@ describe('climbAim: a floor opening a stair climbs through is aimed at where a b
       expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, x: aim.x + 1 }] })).not.toBeNull();
       expect(findRoute(g, LOW, from, UP, to, [{ ...aim, x: aim.x + 1 }])).not.toBeNull();
       expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, z: aim.z + 3 }] })).not.toBeNull();
+      // A doorway beside the stair head, ruled out at its centre: about a metre off the aim's height.
+      expect(findRoute(g, LOW, from, UP, to, [{ ...aim, z: aim.z - 1.1 }])).not.toBeNull();
+      expect(findRoute(g, LOW, from, UP, to, [], { closed: [{ ...aim, z: aim.z + 1.1 }] })).not.toBeNull();
     });
   });
 });

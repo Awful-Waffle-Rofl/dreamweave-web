@@ -12,7 +12,7 @@
 import { existsSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
-import { climbAim, findRoute, type CellDoor, type CellGraph, type FloorPoly } from '../packages/renderer/src/agent/cellPath.ts';
+import { climbAim, findRoute, loadCellGraph, type CellDoor, type CellGraph, type FloorPoly } from '../packages/renderer/src/agent/cellPath.ts';
 import { partArrayCylinder } from '../packages/renderer/src/world/CreatureCollision.ts';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { DatReader } from '../packages/dat-parser/src/DatReader.js';
@@ -138,6 +138,18 @@ describe.skipIf(!haveDat)('the real walks on the dats', () => {
     const r = await host.run(cell, v(...start), (api) => api.walkTo(goal, { within: 2 }), { maxMs });
     return { r, host, seconds: (host.t - t0) / 1000 };
   }
+
+  it('a doorway ruled out beside a stair head does not take the stair with it', () => {
+    const g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x7d630000);
+    const stand = (c: number) => {
+      const pts = g.floors!.get(c)![0]!.pts;
+      const mean = (of: (p: { x: number; y: number; z: number }) => number) => pts.reduce((t, p) => t + of(p), 0) / pts.length;
+      return v(mean((p) => p.x), mean((p) => p.y), mean((p) => p.z));
+    };
+    // The doorway's centre is 1.1 m under the stair's aim and 0.3 m to one side of it.
+    const doorway = v(41.5, 92.5, 10.9);
+    expect(findRoute(g, 0x7d630112, stand(0x7d630112), 0x7d63010b, stand(0x7d63010b), [doorway])).not.toBeNull();
+  });
 
   it('a stair ruled out no longer loops: the walk goes on to the lever door and names it', { timeout: 120_000 }, async () => {
     const { r, seconds } = await walk(0x013b0000, STAIR_DUNGEON, [38.9, -15.2, -60], 1880338435, 2.5, 40_000, 1880338439);
