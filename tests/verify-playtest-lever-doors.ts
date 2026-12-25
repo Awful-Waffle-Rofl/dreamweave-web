@@ -365,6 +365,25 @@ describe('an opener that is not in view', () => {
     expect(w.acts).toEqual([`walk ${hex(S1)}`, point(1), `walk ${hex(S1)}`]);
   });
 
+  it('a walk stopped at a lever door opens that door, even when the switch is not listed: no walk by its point first', async () => {
+    const map: LeverDoorMap = { [G]: entry([far(S1, 1)]), [H]: entry([far(S2, 2)]) };
+    const { w, env } = rig(map, (x) => { x.addDoor(G, 'Iron Door'); x.addDoor(H, 'Oak Door'); useSwitch(x, S1, [G]); useSwitch(x, S2, [H]); x.blocks.set(hex(S1), [H]); });
+    w.inView = async (g) => g !== S1;
+    expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
+    expect(w.acts.some((c) => c.startsWith('point '))).toBe(false);
+    expect(w.acts.filter((c) => c.startsWith('use '))).toEqual([`use ${hex(S2)}`, `use ${hex(S1)}`]);
+  });
+
+  it('a swing not seen at the switch but seen open at the door is confirmed', async () => {
+    const { w, env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); x.hidden.add(G); x.onWalk = (t, lw) => { if (t === hex(G)) lw.hidden.delete(G); }; });
+    env.doubted = new Set();
+    const r = await openLeverDoor(env, ref(G));
+    expect(r).toMatchObject({ ok: true });
+    expect(r).not.toHaveProperty('unconfirmed');
+    expect(env.doubted.size).toBe(0);
+    expect(w.acts).toContain(`use ${hex(S1)}`);
+  });
+
   it('in view and not reachable (no way, or sleeping monsters) is never walked to by its point', async () => {
     for (const text of ['stopped 8.0 m short: no way there', 'stopped: sleeping monsters stand in the only way on']) {
       const { w, env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); useSwitch(x, S1, [G]); });

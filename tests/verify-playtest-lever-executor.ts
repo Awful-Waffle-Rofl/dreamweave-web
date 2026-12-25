@@ -124,7 +124,42 @@ describe('strict walk through a lever door', () => {
     // Back at the step's own walk, the switch is out of view again.
     r.world.onWalk = (t, w) => { if (t === 'Edda') w.hidden.add(0x70000030); };
     const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
-    expect(rec.failure?.reason).toMatch(/^stuck:noswing: "Iron Door" .*the walk was stopped at this lever door 3 times/);
+    expect(rec.failure?.reason).toMatch(/^stuck:noswing: "Iron Door" .*the walk was stopped at this lever door 3 times .*the door was never seen open/);
+    expect(rec.failure?.reason).not.toContain('it was opened');
+  });
+
+  /** Two steps that each walk to Edda: using her ends the step, shuts the door again and then does `between`. */
+  const twoSteps = async (r: Rig, map: LeverDoorMap, between: () => void) => {
+    const use = r.agent.use as (t: string) => Promise<{ ok: boolean; text: string }>;
+    let n = 0;
+    r.agent.use = async (t: string) => {
+      if (t !== 'Edda') return use(t);
+      r.shard.done.add(`s${n++}`);
+      r.world.doors.get(G)!.open = false;
+      between();
+      return { ok: true, text: 'done' };
+    };
+    r.shard.required = ['s0', 's1'];
+    return runPlan(planOf([stepOf('s0', [useEdda]), stepOf('s1', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+  };
+  const S_FIRST = 0x70000030, S_SECOND = 0x70000031;
+
+  it('the next step starts with the first opener again: what one step saw of a switch is not carried over', async () => {
+    const { r, map } = farSwitches([[], [G]]);
+    // The door comes into view with the second switch, so that one is confirmed and the first alone is doubted.
+    r.world.onWalk = (t, w) => { if (t === hex(G) && w.isOpen(G)) w.hidden.delete(G); };
+    const use = r.agent.use as (t: string) => Promise<{ ok: boolean; text: string }>;
+    r.agent.use = async (t: string) => { const a = await use(t); if (t === hex(S_SECOND)) r.world.hidden.delete(G); return a; };
+    await twoSteps(r, map, () => { for (const g of [G, S_FIRST, S_SECOND]) r.world.hidden.add(g); });
+    expect(r.world.acts.filter((c) => c.startsWith('use #'))).toEqual([S_FIRST, S_SECOND, S_FIRST, S_SECOND].map((g) => `use ${hex(g)}`));
+  });
+
+  it('a swing seen in one step does not turn the next step\'s noswing into timed-door', async () => {
+    const { r, map } = farSwitches([[G]]);
+    r.world.hidden.delete(G);
+    r.world.onWalk = (t, w) => { if (t === 'Edda') w.hidden.add(S_FIRST); };
+    const rec = await twoSteps(r, map, () => { r.world.openers.get(S_FIRST)!.toggles = []; r.world.hidden.add(G); r.world.hidden.add(S_FIRST); });
+    expect(rec.failure).toMatchObject({ step: 's1', reason: expect.stringMatching(/^stuck:noswing:/) });
   });
 
   it('walk stopped lever-only: the switch is walked to and Used, the doorway walked to, then the step\'s OWN walk to Edda resumes and the Use of Edda lands; a pass, not wired', async () => {

@@ -699,7 +699,8 @@ class Attempt implements AttemptApi {
   private async runLever(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: number): Promise<void> {
     const door = reason.doors[0];
     const fail = (why: string, detail: string): never => { throw new GuideFailure(label, 'strict', `stuck:${why}: ${doorText(door)}: ${detail}`); };
-    if (passes >= LEVER_PASSES) fail(this.leverSeen.has(door.guid) ? 'timed-door' : 'noswing', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
+    if (passes >= LEVER_PASSES && !this.leverSeen.has(door.guid)) fail('noswing', `the walk was stopped at this lever door ${passes} times and an opener was worked each time, but the door was never seen open: its link may be broken, or it shuts again before the walk gets back`);
+    if (passes >= LEVER_PASSES) fail('timed-door', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
     if (this.leverStops >= LEVER_STEP_STOPS) fail('lever-cycle', `this step's walks were stopped by lever doors ${this.leverStops} times in all (the limit is ${LEVER_STEP_STOPS}); the walk keeps meeting lever doors`);
     this.leverStops++;
     const ag = this.ports.agent;

@@ -55,9 +55,9 @@ export interface LeverAgent {
    * The door's state in the client's own view: true open, false shut, null not in view (or not known). `null` is read as NOT open before a pull and as open at the doorway (see openLeverDoor).
    * Not wrapped by the executor's daemon-loss check: a lost daemon reads as null and the next walk call raises the abort.
    */
-  /** Whether the client lists object `guid` now: false when it never had it, lost it or let it go; null when that cannot be read. */
-  inView?(guid: number): Promise<boolean | null>;
   doorOpen?(guid: number): Promise<boolean | null>;
+  /** Whether the client lists object `guid` now: false when it never had it, lost it or let it go; null with no daemon. A failed `observe` throws, as `doorOpen`'s does. */
+  inView?(guid: number): Promise<boolean | null>;
 }
 
 export interface LeverEnv {
