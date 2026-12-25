@@ -139,7 +139,8 @@ describe.skipIf(!haveDat)('the real walks on the dats', () => {
     return { r, host, seconds: (host.t - t0) / 1000 };
   }
 
-  it('a doorway ruled out beside a stair head does not take the stair with it', () => {
+  // The time limit is for opening the dats (26 s measured on a slow dat folder); the planning itself takes milliseconds.
+  it('a doorway ruled out beside a stair head does not take the stair with it', { timeout: 120_000 }, () => {
     const g = loadCellGraph(openDat(DAT_PATHS.cell), openDat(DAT_PATHS.portal), 0x7d630000);
     const stand = (c: number) => {
       const pts = g.floors!.get(c)![0]!.pts;
