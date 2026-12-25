@@ -22,7 +22,7 @@
  * `fallback:<why>` (the executor would have run a Phase 1 fallback), `notpresent` (a pickup's item never appeared on the ground), and the tokens later steps
  * add (`died`, `notdropped`, `nodropper`, `modal-left-open:<kind>`).
  * A lever door the walk could not get through (lever-doors.ts) fails `strict` with `stuck:<reason>: <door text>: <detail>`, reason one of `noopener` (the port cannot read a door), `onlytraps`, `opener-beyond-door`,
- * `timed-door`, `lever-cycle`, `noswing`. A door the world data has no opener for is NOT a strict failure: it is class `data-gap`, reason `door-unopenable` (executor.ts runLever). Working a lever is normal play: it neither marks the step wired nor counts as a fallback.
+ * `opener-unreachable`, `timed-door`, `lever-cycle`, `noswing`. A door the world data has no opener for is NOT a strict failure: it is class `data-gap`, reason `door-unopenable` (executor.ts runLever). Working a lever is normal play: it neither marks the step wired nor counts as a fallback.
  */
 import type { ShardControl } from './shard-control.ts';
 

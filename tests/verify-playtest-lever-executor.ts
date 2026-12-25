@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { openerDoorGuids } from '../tools/playtest/lever-doors.ts';
+import { OPENER_WALK_MS } from '../tools/playtest/lever-doors.ts';
 import { exitFor, runBatch, runChain, runPlan, type ChainSpec, type ExecPorts } from '../tools/playtest/executor.ts';
 import type { LeverDoorMap } from '../tools/playtest/playbook.ts';
 import type { Action, Plan, PlannedStep } from '../tools/playtest/planner.ts';
@@ -89,6 +90,15 @@ const useEdda: Action = { kind: 'agent', op: 'walkUse', target: { wcid: 11, name
 const MAP: LeverDoorMap = { [G]: { wcid: 5, reset: 30, openers: [{ guid: S1, wcid: 1001, kind: 'use', cell: 0x01d20114, x: 10, y: 10, z: -6, via: [] }], skipped: 0 } };
 
 describe('strict walk through a lever door', () => {
+  it('a switch out of view is walked to by its point, and the port is given the longer time limit', async () => {
+    const r = rig();
+    r.world.addOpener({ guid: S1, kind: 'use', toggles: [G], at: { cell: 0x01d20114, x: 10, y: 10, z: -6 } });
+    r.world.hidden.add(S1);
+    await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: MAP });
+    expect(r.world.pointLimits).toEqual([OPENER_WALK_MS]);
+    expect(r.world.acts).toContain(`use ${hex(S1)}`);
+  });
+
   it('walk stopped lever-only: the switch is walked to and Used, the doorway walked to, then the step\'s OWN walk to Edda resumes and the Use of Edda lands; a pass, not wired', async () => {
     const { shard, world, ports } = rig();
     shard.required = ['s0'];

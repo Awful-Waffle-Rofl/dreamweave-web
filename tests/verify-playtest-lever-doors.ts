@@ -5,7 +5,7 @@
  * answer. The world is tests/_harness/leverWorld.ts: doors on a fake clock, links that toggle (a second working shuts an open door).
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RESET_S, guidTarget, globalOf, openLeverDoor, pointTarget, resolveDoor, type DoorRef, type LeverEnv, type LeverPoint } from '../tools/playtest/lever-doors.ts';
+import { DEFAULT_RESET_S, OPENER_WALK_MS, guidTarget, globalOf, openLeverDoor, pointTarget, resolveDoor, type DoorRef, type LeverEnv, type LeverPoint } from '../tools/playtest/lever-doors.ts';
 import type { LeverDoorMap, LeverOpener } from '../tools/playtest/playbook.ts';
 import { hex, LeverWorld } from './_harness/leverWorld.ts';
 import { parseMapCoords, toGlobal } from '../packages/renderer/src/agent/AgentApi.ts';
@@ -316,6 +316,80 @@ describe('2b. rule 2 holds after the opener is reached, after recursion and befo
     const { env, notes } = rig({ [G]: entry([opener(S1)], 30) }, (x) => { x.addDoor(G, 'Iron Door', 30); useSwitch(x, S1, [G]); x.walkQueue.set(G, [40_000, 5_000]); });
     expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
     expect(notes.find((n) => n.includes('at the doorway'))).toContain('at the doorway 5 s after it swung');
+  });
+});
+
+describe('an opener that is not in view', () => {
+  /** Where switch `n` stands, and its walk key in the fake world. */
+  const at = (n: number): LeverPoint => ({ cell: 0x01d20114, x: n, y: 10, z: -6 });
+  const far = (guid: number, n: number): LeverOpener => opener(guid, { x: n });
+  const point = (n: number, within = 2): string => `point ${0x01d20114} ${n} 10 -6 within ${within}`;
+  const key = (n: number): string => `point ${0x01d20114} ${n} 10 -6`;
+  const hiddenSwitch = (w: LeverWorld, guid: number, n: number, toggles: number[]): void => { w.addOpener({ guid, kind: 'use', toggles, at: at(n) }); w.hidden.add(guid); };
+
+  it('is walked to by its recorded point, with the longer limit, then asked for by guid and used', async () => {
+    const { w, env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); });
+    expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
+    expect(w.acts).toEqual([`walk ${hex(S1)}`, point(1), `walk ${hex(S1)}`, `use ${hex(S1)}`, `walk ${hex(G)}`]);
+    expect(w.pointLimits).toEqual([OPENER_WALK_MS]);
+  });
+
+  it('behind a second lever door, whose opener is pulled first; the one behind that door itself is skipped; then the first opener is used', async () => {
+    const S4 = 0x70000013;
+    const map: LeverDoorMap = { [G]: entry([far(S1, 1)]), [H]: entry([far(S2, 2), far(S3, 3)]) };
+    const { w, env, notes } = rig(map, (x) => {
+      x.addDoor(G, 'Iron Door'); x.addDoor(H, 'Oak Door');
+      hiddenSwitch(x, S1, 1, [G]); hiddenSwitch(x, S2, 2, [H]); hiddenSwitch(x, S3, 3, [H]);
+      x.addDoor(S4, 'unused'); x.blocks.set(key(1), [H]); x.blocks.set(key(2), [H]);
+      x.hidden.add(G); x.hidden.add(H); // neither door is in view from the switches
+    });
+    expect((await openLeverDoor(env, ref(G))).ok).toBe(true);
+    expect(w.acts.filter((c) => c.startsWith('use '))).toEqual([`use ${hex(S3)}`, `use ${hex(S1)}`]);
+    expect(w.acts.indexOf(point(2))).toBeLessThan(w.acts.indexOf(point(3)));
+    expect(notes.some((n) => n.includes('its swing is not confirmed'))).toBe(true);
+  });
+
+  it('a door that reads shut after the far switch is noswing still; an opener in view keeps to today\'s rule for a door that reads unknown', async () => {
+    const deaf = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); x.deaf.add(G); });
+    expect(await openLeverDoor(deaf.env, ref(G))).toMatchObject({ ok: false, reason: 'noswing' });
+    const near = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); useSwitch(x, S1, [G]); x.hidden.add(G); });
+    expect(await openLeverDoor(near.env, ref(G))).toMatchObject({ ok: false, reason: 'noswing' });
+    expect(near.w.acts.some((c) => c.startsWith('point '))).toBe(false);
+  });
+
+  it('a switch that is gone costs one walk to its point, and the failure says it is not there', async () => {
+    const { w, env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); x.hidden.add(S1); });
+    const r = await openLeverDoor(env, ref(G));
+    expect(r).toMatchObject({ ok: false, reason: 'opener-unreachable' });
+    expect(!r.ok && r.detail).toContain('the walk reached its recorded point and it is not there');
+    expect(w.acts).toEqual([`walk ${hex(S1)}`, point(1), `walk ${hex(S1)}`]);
+  });
+
+  it('a switch whose point cannot be walked to is opener-unreachable, not beyond the door', async () => {
+    const { env } = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); x.unreachable.add(key(1)); });
+    const r = await openLeverDoor(env, ref(G));
+    expect(r).toMatchObject({ ok: false, reason: 'opener-unreachable' });
+    expect(!r.ok && r.detail).toContain('it is out of view, and the walk to its recorded point failed');
+    expect(!r.ok && r.detail).not.toContain('beyond');
+  });
+
+  it('on the far side of its own door is beyond it, and the next opener is tried', async () => {
+    const only = rig({ [G]: entry([far(S1, 1)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); x.blocks.set(key(1), [G]); });
+    expect(await openLeverDoor(only.env, ref(G))).toMatchObject({ ok: false, reason: 'opener-beyond-door' });
+    const two = rig({ [G]: entry([far(S1, 1), far(S2, 2)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, [G]); hiddenSwitch(x, S2, 2, [G]); x.blocks.set(key(1), [G]); });
+    expect((await openLeverDoor(two.env, ref(G))).ok).toBe(true);
+    expect(two.w.acts.filter((c) => c.startsWith('use '))).toEqual([`use ${hex(S2)}`]);
+  });
+
+  it('two doors that hold each other\'s switches end in a cycle', async () => {
+    const map: LeverDoorMap = { [G]: entry([far(S1, 1)]), [H]: entry([far(S2, 2)]) };
+    const { w, env } = rig(map, (x) => {
+      x.addDoor(G, 'Iron Door'); x.addDoor(H, 'Oak Door');
+      hiddenSwitch(x, S1, 1, [G]); hiddenSwitch(x, S2, 2, [H]); x.blocks.set(key(1), [H]); x.blocks.set(key(2), [G]);
+    });
+    expect(await openLeverDoor(env, ref(G))).toMatchObject({ ok: false, reason: 'lever-cycle' });
+    expect(w.acts.length).toBeLessThan(8);
+    expect(w.acts.some((c) => c.startsWith('use '))).toBe(false);
   });
 });
 
