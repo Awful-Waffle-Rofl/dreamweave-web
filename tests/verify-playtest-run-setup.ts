@@ -41,8 +41,14 @@ function rig(o: { held?: number[]; setproperty?: string | null | string[]; appra
 }
 
 describe('the config', () => {
-  it('the tracked run-setup.json names the gem and the Academy flag, so the runner holds no literal of its own', () => {
-    expect(loadRunSetup()).toEqual({ items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }], money: { wcid: 273, name: 'Pyreal', perBuy: 10500 } });
+  it('the tracked run-setup.json names the gem, the K\'nath Key and the Academy flag, so the runner holds no literal of its own', () => {
+    expect(loadRunSetup()).toEqual({ items: [{ wcid: 49563, name: 'Facility Hub Portal Gem' }, { wcid: 31222, name: 'K\'nath Key' }], clearFlags: [{ property: 'PropertyBool.RecallsDisabled', id: 107 }], money: { wcid: 273, name: 'Pyreal', perBuy: 10500 } });
+  });
+
+  it('every attempt is given the K\'nath Key (a 25 percent drop, granted), never the master key nothing in the game gives (597)', () => {
+    const gives = runSetupActions(loadRunSetup());
+    expect(gives).toContainEqual({ kind: 'shard', verb: 'give 31222', ifMissing: true });
+    expect(gives.map((a) => (a.kind === 'shard' ? a.verb : ''))).not.toContain('give 597');
   });
 
   it('rejects a misspelt key, a bad wcid and a flag that is not a PropertyBool, instead of silently doing nothing', () => {
@@ -327,7 +333,7 @@ describe('prepareRunSetup (the wiring main() uses)', () => {
   it('the default config is the tracked run-setup.json', async () => {
     const r = rig();
     const out = await prepareRunSetup(args(), sessions([r]), [null], io().io);
-    expect(out).toEqual({ kits: [{ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }], kitEquip: [], purse: { wcid: 273, name: 'Pyreal', perBuy: 10500 } }] });
+    expect(out).toEqual({ kits: [{ extraSetup: [{ kind: 'shard', verb: 'give 49563', ifMissing: true }, { kind: 'shard', verb: 'give 31222', ifMissing: true }], kitEquip: [], purse: { wcid: 273, name: 'Pyreal', perBuy: 10500 } }] });
   });
 
   it('a clear the server did not confirm returns exit 2 with the session tag and the reason, and no kit', async () => {
