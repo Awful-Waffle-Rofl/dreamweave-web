@@ -192,6 +192,35 @@ describe('planner: where a chest key comes from', () => {
     expect(kills(plan({ ...TWO, items: { ...TWO.items, [KEY]: [sure] }, keySources: undefined }))).toBe(2);
   });
 
+  it('takes from a later chest that only spawns at random', () => {
+    const { [CHEST2]: _gone, ...noRow } = SPAWNS as unknown as Record<number, unknown>;
+    const p = plan({ items: { [P]: [inside(CHEST), inside(CHEST2)] }, keySources: { [KEY]: [rolled], [KEY2]: [sure] }, containers: { [CHEST]: locked(KEY), [CHEST2]: locked(KEY2) }, spawns: noRow as unknown as SpawnMap, randomSpawns: [CHEST2] });
+    expect(takes(p)[0]).toMatch(/^takeFrom 501 /);
+  });
+
+  it('a plain use counted for the NPC key also gets the other things that use hands over', () => {
+    const talk = [{ kind: 'give', source: GHOST, talk: true }];
+    const base = pbOf({ steps: [step('a', { stamp: 'Flag' }), step('b', { handIn: R, npc: SELLER })], items: { [R]: talk }, keySources: { [KEY]: talk }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    const p = planGuide({ ...base, writers: { flag: [{ wcid: GHOST, trigger: 'Use', itemWcid: null, itemName: null }] } }, 'G', { strict: true });
+    expect(p.mode).toBe('full');
+    expect(lines(p)).toContain('shard assert item 203 >=1');
+  });
+
+  it('a plain use earns no key that needs a Yes: the talk is planned for it', () => {
+    const yes = [{ kind: 'give', source: GHOST, talk: true, confirm: true, question: 'take it?' }];
+    const base = pbOf({ steps: [step('a', { stamp: 'Flag' }), step('b', has(P))], keySources: { [KEY]: yes }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    const p = planGuide({ ...base, writers: { flag: [{ wcid: GHOST, trigger: 'Use', itemWcid: null, itemName: null }] } }, 'G', { strict: true });
+    expect(p.mode).toBe('full');
+    expect(p.steps[1].actions.some((a) => a.kind === 'agent' && a.op === 'walkUse' && a.talk?.question === 'take it?')).toBe(true);
+  });
+
+  it('a plain use counted for its key does not count an item that needs a Yes', () => {
+    const base = pbOf({ steps: [step('a', { stamp: 'Flag' }), step('b', { handIn: R, npc: SELLER })], items: { [R]: [{ kind: 'give', source: GHOST, talk: true, confirm: true, question: 'take it?' }] }, keySources: { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    const p = planGuide({ ...base, writers: { flag: [{ wcid: GHOST, trigger: 'Use', itemWcid: null, itemName: null }] } }, 'G', { strict: true });
+    expect(lines(p)).not.toContain('shard assert item 203 >=1');
+    expect(p.steps[1].mode).toBe('gap');
+  });
+
   it('reads keySources and keyUses as objects and refuses anything else', () => {
     expect(playbookIssues({ ...pbOf({ keyUses: { [KEY]: 1 } }) })).toEqual([]);
     expect(playbookIssues({ ...pbOf(), keySources: [] }).join()).toMatch(/keySources/);

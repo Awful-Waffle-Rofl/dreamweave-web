@@ -112,7 +112,7 @@ describe('planner: talk to get it', () => {
     const p = plan({ steps: [step('s0', { handIn: P, npc: OTHER }), step('s1', { handIn: P, npc: OTHER })] });
     expect(talks(p)).toHaveLength(1);
     expect(p.steps[1].mode).toBe('gap');
-    expect(why(p)).toMatch(/npc 900 already handed item 201 over earlier in the plan/);
+    expect(why(p)).toMatch(/npc 900 already handed item 201 over earlier in the plan: the plan talks to an NPC once, and a second use is not known to give it again/);
   });
 
   it('takes the other items of the first talk as held, and asserts them', () => {

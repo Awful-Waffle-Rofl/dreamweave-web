@@ -824,10 +824,10 @@ function chestRoute(ctx: Ctx, wcid: number, containers: readonly number[], selle
 }
 
 /** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote). */
-function talkGives(pb: Playbook, npc: number): number[] {
+function talkGives(pb: Playbook, npc: number, saysYes = true): number[] {
   const out = new Set<number>();
   for (const map of [pb.items, pb.partSources])
-    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc)) out.add(Number(wcid));
+    for (const [wcid, rows] of Object.entries(map ?? {})) if (rows.some((s) => s.kind === 'give' && s.talk === true && s.source === npc && (saysYes || s.confirm !== true))) out.add(Number(wcid));
   return [...out];
 }
 
@@ -848,9 +848,9 @@ function talkRoute(ctx: Ctx, wcid: number, n: number, got: Acquired): Acquired |
   if (rows.length === 0 || n > 1) return null;
   // The talk is certain for a character who has not had it: an item a recipe already used up is not talked for twice.
   if (ctx.held(usedUp(wcid)) >= 1) return null;
-  // One talk per NPC in a plan: the first one stamps the character, so a second use does not hand the item over again.
+  // The plan talks to an NPC once: many talks stamp the character, and a second use is not known to hand the item over again.
   const fresh = rows.filter((s) => ctx.held(talkedTo(s.source as number)) < 1);
-  if (fresh.length === 0) return { ...got, gap: `${got.gap}; npc ${String(rows[0]!.source)} already handed item ${wcid} over earlier in the plan, and using it again does not give it again` };
+  if (fresh.length === 0) return { ...got, gap: `${got.gap}; npc ${String(rows[0]!.source)} already handed item ${wcid} over earlier in the plan: the plan talks to an NPC once, and a second use is not known to give it again` };
   const row = fresh.find((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).some((r) => !isEventOnlySpawn(r)));
   if (row === undefined) {
     const eventOnly = rows.some((s) => (ctx.pb.spawns?.[String(s.source)] ?? []).length > 0);
@@ -1471,13 +1471,27 @@ function neededLater(ctx: Ctx, wcid: number): boolean {
     if ('stamp' in c) { const w = pb.writers[c.stamp.toLowerCase()] ?? []; return w.length > 0 && w.every((x) => x.itemWcid === wcid); }
     return 'allOf' in c && c.allOf.some(claims);
   };
-  return later.some((s) => claims(s.done));
+  // The step's own other parts count by what they hold: not its stamps, which the hand-in being planned may write.
+  const ownClaims = (c: Condition): boolean => ('allOf' in c ? c.allOf.some(ownClaims) : ('hasItem' in c || 'handIn' in c) && claims(c));
+  return ownClaims(ctx.step.done) || later.some((s) => claims(s.done));
 }
 
-/** The item a strict hand-in gives: of those it accepts, the first the plan has seen arrive and no later step needs; with none, the first listed. */
-function handInItem(ctx: Ctx, items: WcidOrList): number {
+/** True when one of these NPCs pays for another accepted item with something a later step needs, and does not pay that for `wcid`. */
+function paysLess(ctx: Ctx, npcs: readonly number[], accepted: readonly number[], wcid: number): boolean {
+  return Object.entries(partsView(ctx.pb).items ?? {}).some(([reward, rows]) => {
+    const paidFor = rows.flatMap((s) => (s.kind === 'give' && typeof s.for === 'number' && npcs.includes(s.source as number) ? [s.for] : []));
+    return ctx.held(Number(reward)) < 1 && !paidFor.includes(wcid) && paidFor.some((w) => accepted.includes(w)) && neededLater(ctx, Number(reward));
+  });
+}
+
+/**
+ * The item a strict hand-in gives: of those it accepts, the first the plan has seen arrive, no later step needs and whose reward is not the lesser one; with none, the
+ * first listed. The playbook does not say which of several NPCs takes which item, so the held one may be offered to an NPC that refuses it.
+ */
+function handInItem(ctx: Ctx, items: WcidOrList, npc: WcidOrList): number {
   const list = Array.isArray(items) ? items : [items];
-  return list.find((w) => (ctx.heldCertain?.(w) ?? 0) >= 1 && !neededLater(ctx, w)) ?? list[0];
+  const npcs = Array.isArray(npc) ? npc : [npc];
+  return list.find((w) => (ctx.heldCertain?.(w) ?? 0) >= 1 && !neededLater(ctx, w) && !paysLess(ctx, npcs, list, w)) ?? list[0];
 }
 
 /**
@@ -1497,11 +1511,16 @@ function keyCredits(ctx: Ctx, actions: readonly Action[], own: readonly Effect[]
     // A talk leaf carries its own mark already; a use that is not a talk must not follow an earlier one.
     const spent = a.op === 'walkUse' && ctx.held(talkedTo(npc)) >= 1;
     if (spent) continue;
+    // A use with no Yes rule answers No, so what needs a Yes is not handed over.
+    const saysYes = a.op === 'walkUse' && a.talk?.question !== undefined;
     for (const [key, rows] of Object.entries(pb.keySources)) {
-      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true : s.for === a.item?.wcid));
+      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true && (saysYes || s.confirm !== true) : s.for === a.item?.wcid));
       if (!earned || counted.has(Number(key))) continue;
       out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
-      if (a.op === 'walkUse') out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
+      if (a.op !== 'walkUse') continue;
+      // the use counts as the plan's one talk with this NPC, so whatever else it hands over is counted with it
+      out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
+      for (const w of talkGives(pb, npc, saysYes)) if (!counted.has(w)) out.push({ kind: 'item', wcid: w, n: 1, consumed: false, ifMissing: true, assumed: true });
     }
   }
   return out;
@@ -1541,7 +1560,7 @@ function planSingle(ctx: Ctx, c: Condition): Leaf {
     return leaf('real', [shard(`goto npc ${npc}`), { kind: 'agent', op: 'walkUse', target: target(ctx.pb, npc) }]);
   }
   if ('handIn' in c) {
-    const item = ctx.opts.strict ? handInItem(ctx, c.handIn) : first(c.handIn);
+    const item = ctx.opts.strict ? handInItem(ctx, c.handIn, c.npc) : first(c.handIn);
     const npc = first(c.npc);
     if (ctx.opts.strict) {
       const got = acquire(ctx, item);

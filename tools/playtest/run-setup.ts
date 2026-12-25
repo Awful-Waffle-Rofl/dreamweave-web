@@ -87,7 +87,10 @@ export function loadRunSetup(path: string | URL = DEFAULT_RUN_SETUP_FILE): RunSe
   return parseRunSetup(text);
 }
 
-/** The per-attempt setup actions: one `give` per configured item, skipped by the executor when the pack already holds it. */
+/**
+ * The per-attempt setup actions: one `give` per configured item, skipped by the executor when the pack already holds it. A chain run resets the pack only before its
+ * first guide, so a later guide keeps a part-used item (a key with uses spent) as it is and is not given a fresh one.
+ */
 export function runSetupActions(cfg: RunSetup): Action[] {
   return cfg.items.map((i): Action => ({ kind: 'shard', verb: `give ${i.wcid}`, ifMissing: true }));
 }
