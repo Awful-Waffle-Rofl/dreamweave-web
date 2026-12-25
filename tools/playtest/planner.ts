@@ -807,7 +807,13 @@ const rollsForIt = (got: Acquired): boolean => got.actions.some((a) => a.kind ==
 function chestRoute(ctx: Ctx, wcid: number, containers: readonly number[], sellers: () => number[], setupKey: boolean): Acquired {
   if (ctx.pb.keySources === undefined) return strictTakeFrom(ctx, wcid, containers[0]!, undefined, setupKey);
   const takes: Acquired[] = [];
-  for (const c of containers) {
+  // The preferred chest was chosen by where it stands. Any other must stand in the world outside events, and a locked one must list its key.
+  const usable = (c: number): boolean => {
+    const lock = ctx.pb.containers?.[String(c)];
+    if (lock?.locked === true && (lock.keys ?? []).length === 0) return false;
+    return (ctx.pb.spawns?.[String(c)] ?? []).some((r) => !isEventOnlySpawn(r)) || ctx.pb.randomSpawns?.includes(c) === true;
+  };
+  for (const c of containers.filter((x, i) => i === 0 || usable(x))) {
     const took = strictTakeFrom(ctx, wcid, c, undefined, setupKey);
     if (took.gap === null && !rollsForIt(took)) return took;
     takes.push(took);
@@ -1249,7 +1255,10 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
   const shut = inRecipe && lock?.locked === true;
   const listsKeys = ctx.pb.keySources !== undefined;
   const inPack = keys.find((k) => ctx.held(k) >= 1);
-  if (inPack !== undefined) return { actions: walk, held: false, gap: null, ...(listsKeys ? { effects: unlockWith(ctx, inPack) } : {}) };
+  if (inPack !== undefined) {
+    const assumed = listsKeys && ctx.heldCertain !== undefined && ctx.heldCertain(inPack) < 1;
+    return { actions: assumed ? [shard(`assert item ${inPack} >=1`), ...walk] : walk, held: false, gap: null, ...(listsKeys ? { effects: unlockWith(ctx, inPack) } : {}) };
+  }
   if (keys.length === 0 && !shut) return hint();
   const why: string[] = [];
   for (const k of keys) {
@@ -1473,17 +1482,26 @@ function handInItem(ctx: Ctx, items: WcidOrList): number {
 
 /**
  * The keys a leaf's own actions get on the way: one that an NPC it USES hands over for being used (a `talk` row), or pays for the item it HANDS IN (a `for` row).
- * Only keys `keySources` lists, so no other item's plan changes. Assumed, so the pack is asserted before the key is relied on.
+ * Only keys `keySources` lists, so no other item's plan changes. Assumed, so the pack is asserted before the key is relied on. A talk NPC hands its key over once:
+ * none for an NPC the plan already talked to, and the credit records the talk. A key the leaf's own effects already count (it fetched it, and may have used it up)
+ * is not credited on top.
  */
-function keyCredits(pb: Playbook, actions: readonly Action[]): Effect[] {
+function keyCredits(ctx: Ctx, actions: readonly Action[], own: readonly Effect[]): Effect[] {
+  const pb = ctx.pb;
   if (pb.keySources === undefined) return [];
+  const counted = new Set(own.flatMap((e) => (e.kind === 'item' ? [e.wcid] : [])));
   const out: Effect[] = [];
   for (const a of actions) {
     if (a.kind !== 'agent' || (a.op !== 'walkUse' && a.op !== 'give')) continue;
     const npc = a.target.wcid;
+    // A talk leaf carries its own mark already; a use that is not a talk must not follow an earlier one.
+    const spent = a.op === 'walkUse' && ctx.held(talkedTo(npc)) >= 1;
+    if (spent) continue;
     for (const [key, rows] of Object.entries(pb.keySources)) {
       const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true : s.for === a.item?.wcid));
-      if (earned) out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
+      if (!earned || counted.has(Number(key))) continue;
+      out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
+      if (a.op === 'walkUse') out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
     }
   }
   return out;
@@ -1491,7 +1509,7 @@ function keyCredits(pb: Playbook, actions: readonly Action[]): Effect[] {
 
 function planLeaf(ctx: Ctx, c: Condition): Leaf {
   const leafPlan = planSingle(ctx, c);
-  const credits = leafPlan.mode === 'gap' ? [] : keyCredits(ctx.pb, leafPlan.actions);
+  const credits = leafPlan.mode === 'gap' ? [] : keyCredits(ctx, leafPlan.actions, leafPlan.effects);
   return credits.length === 0 ? leafPlan : { ...leafPlan, effects: [...leafPlan.effects, ...credits] };
 }
 

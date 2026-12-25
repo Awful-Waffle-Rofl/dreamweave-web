@@ -131,11 +131,65 @@ describe('planner: where a chest key comes from', () => {
     expect(p.mode).toBe('full');
     expect(takes(p)).toHaveLength(1);
     expect(kills(p)).toBe(0);
+    // only assumed to have been paid: the pack is asked before the chest
+    expect(lines(p)).toContain('shard assert item 777 >=1');
   });
 
   it('does not prefer a chest over a route with no lock because opening it uses a key up', () => {
     const p = plan({ steps: [step('s0', { anyOf: [has(R), has(P)] })], items: { [P]: [inside(CHEST)], [R]: [{ kind: 'placed', landblock: '0x0001' }] }, keyUses: { [KEY]: 1 } });
     expect(takes(p)).toHaveLength(0);
+  });
+
+  it('takes from another chest only when the data puts it in the world and, if locked, lists its key', () => {
+    const items = { [P]: [inside(CHEST), inside(CHEST2)] };
+    const keySources = { [KEY]: [rolled], [KEY2]: [sure] };
+    const both = { [CHEST]: locked(KEY), [CHEST2]: locked(KEY2) };
+    const { [CHEST2]: _gone, ...nowhere } = SPAWNS as unknown as Record<number, unknown>;
+    for (const o of [{ containers: both, spawns: nowhere as unknown as SpawnMap }, { containers: both, spawns: { ...SPAWNS, [CHEST2]: row(true) } as unknown as SpawnMap }, { containers: { [CHEST]: locked(KEY), [CHEST2]: locked() } }]) {
+      const p = plan({ items, keySources, ...o });
+      expect(takes(p)[0]).toMatch(/^takeFrom 500 /);
+    }
+  });
+
+  it('does not count a talk NPC key again on a later use of that NPC', () => {
+    const talks = { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] };
+    const base = pbOf({ steps: [step('a', has(P)), step('b', { stamp: 'Flag' }), step('c', has(R))], items: TWO.items && { [P]: [inside(CHEST)], [R]: [inside(CHEST2)] }, containers: TWO.containers, keySources: talks, keyUses: { [KEY]: 1 }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    const p = planGuide({ ...base, writers: { flag: [{ wcid: GHOST, trigger: 'Use', itemWcid: null, itemName: null }] } }, 'G', { strict: true });
+    expect(p.steps[2].mode).toBe('gap');
+  });
+
+  it('records the talk with the credit: a second plain use of the NPC credits nothing', () => {
+    const talks = { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] };
+    const base = pbOf({ steps: [step('a', { stamp: 'Flag' }), step('b', has(P)), step('c', { stamp: 'Other' }), step('d', has(R))], items: { [P]: [inside(CHEST)], [R]: [inside(CHEST2)] }, containers: TWO.containers, keySources: talks, keyUses: { [KEY]: 1 }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    const use = { wcid: GHOST, trigger: 'Use', itemWcid: null, itemName: null };
+    const p = planGuide({ ...base, writers: { flag: [use], other: [use] } }, 'G', { strict: true });
+    expect(p.steps[1].mode).toBe('real');
+    expect(p.steps[3].mode).toBe('gap');
+  });
+
+  it('does not credit a key on top of the fetch that already used it up', () => {
+    const talks = { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] };
+    const p = plan({ ...TWO, keySources: talks, keyUses: { [KEY]: 1 }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    expect(p.steps[0].mode).toBe('real');
+    expect(p.steps[1].mode).toBe('gap');
+  });
+
+  it('keeps the key a PickUp-stamp carrier fetched', () => {
+    const base = pbOf({ steps: [step('s0', { stamp: 'Flag' }), step('s1', has(R))], items: { [P]: [inside(CHEST)], [R]: [inside(CHEST2)] }, containers: TWO.containers });
+    const p = planGuide({ ...base, writers: { flag: [{ wcid: P, trigger: 'PickUp', itemWcid: null, itemName: null }] } }, 'G', { strict: true });
+    expect(takes(p)).toHaveLength(2);
+    // a reusable key: one kill pays for both chests
+    expect(kills(p)).toBe(1);
+  });
+
+  it('plans a talk that only keySources lists', () => {
+    const p = plan({ keySources: { [KEY]: [{ kind: 'give', source: GHOST, talk: true }] }, spawns: { ...SPAWNS, [GHOST]: row() } as unknown as SpawnMap });
+    expect(p.mode).toBe('full');
+    expect(lines(p).some((l) => l.includes('walkUse 903'))).toBe(true);
+  });
+
+  it('an older playbook plans a key listed under items as before: fetched for each chest', () => {
+    expect(kills(plan({ ...TWO, items: { ...TWO.items, [KEY]: [sure] }, keySources: undefined }))).toBe(2);
   });
 
   it('reads keySources and keyUses as objects and refuses anything else', () => {
