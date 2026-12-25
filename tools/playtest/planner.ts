@@ -487,7 +487,7 @@ export type Effect =
    * `assumed` (strict): the item is ASSUMED to arrive, not seen to: an NPC's give-reward credited after a hand-in (see `giveRewards`). Plans may rely on it (and
    * assert it first), but a step ends early only when the done condition holds without it, or can be met by any one of several items.
    */
-  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean; spend?: true; assumed?: true };
+  | { kind: 'item'; wcid: number; n: number; consumed: boolean; ifMissing?: boolean; spend?: true; assumed?: true; unlock?: true };
 
 interface State {
   stamps: Map<string, number>;
@@ -753,6 +753,75 @@ export const MAX_RECIPE_DEPTH = 4;
 const usedUp = (wcid: number): number => -wcid;
 /** The held key that says the plan has already talked to `npc` (below every `usedUp` key). */
 const talkedTo = (npc: number): number => -(1_000_000_000 + npc);
+
+/** The held key that counts the unlocks a plan has spent from key `wcid` (below every `talkedTo` key). */
+const usesSpent = (wcid: number): number => -(2_000_000_000 + wcid);
+
+/** What opening a lock with a held `key` does to the pack: a key that is used up leaves it with its last use, so the next lock plans it again. */
+function unlockWith(ctx: Ctx, key: number): Effect[] {
+  const uses = ctx.pb.keyUses?.[String(key)];
+  if (uses === undefined) return [];
+  const spent = ctx.held(usesSpent(key));
+  if (spent + 1 < uses) return [{ kind: 'item', wcid: usesSpent(key), n: 1, consumed: false }];
+  return [{ kind: 'item', wcid: key, n: 1, consumed: true, spend: true, unlock: true }, ...(spent > 0 ? [{ kind: 'item', wcid: usesSpent(key), n: spent, consumed: true, spend: true } as Effect] : [])];
+}
+
+/** The playbook as a key is looked up in it: `keySources` under `items`. Cached per playbook. */
+const keysViewCache = new WeakMap<Playbook, Playbook>();
+function keysView(pb: Playbook): Playbook {
+  let view = keysViewCache.get(pb);
+  if (view === undefined) {
+    view = { ...pb, items: { ...pb.keySources, ...pb.items } };
+    keysViewCache.set(pb, view);
+    keysViewCache.set(view, view);
+  }
+  return view;
+}
+
+/**
+ * Why a runner cannot follow the route to a key: one of its walks is to a target the data has only while a world event runs, or nowhere at all (a target with no fixed
+ * place but a random spawn is left to the parked-guide rule). Asked only for the keys `keySources` lists: an item `items` lists plans as it always has.
+ */
+function unwalkable(pb: Playbook, actions: readonly Action[]): string | null {
+  if (pb.spawns === undefined) return null;
+  for (const a of actions) {
+    const walk = a.kind === 'shard' ? /^(?:navto|goto) (?:npc|item) ([0-9,]+)$/.exec(a.verb) : null;
+    if (walk === null) continue;
+    const wcids = walk[1]!.split(',').map(Number);
+    const rows = wcids.map((w) => pb.spawns![String(w)] ?? []);
+    if (rows.some((r) => r.some((s) => !isEventOnlySpawn(s)))) continue;
+    const named = wcids.map((w) => `${w}${target(pb, w).name ? ` "${target(pb, w).name}"` : ''}`).join(', ');
+    if (rows.some((r) => r.length > 0)) return `${named} is in the world only while an event runs`;
+    if (!wcids.some((w) => pb.randomSpawns?.includes(w))) return `the data places ${named} nowhere`;
+  }
+  return null;
+}
+
+/** True when a route only gets its key by a dice roll the test would have to grant. */
+const rollsForIt = (got: Acquired): boolean => got.actions.some((a) => a.kind === 'fightLoot' && (a.chance !== undefined || (a.candidates?.every((c) => c.chance !== undefined) ?? false)));
+
+/**
+ * The containers that hold `wcid`, in order: the first that opens with a certain key. A chest that needs a dice-roll key, or that cannot be opened at all, gives way
+ * to a shop that sells the item.
+ */
+function chestRoute(ctx: Ctx, wcid: number, containers: readonly number[], sellers: () => number[], setupKey: boolean): Acquired {
+  if (ctx.pb.keySources === undefined) return strictTakeFrom(ctx, wcid, containers[0]!, undefined, setupKey);
+  const takes: Acquired[] = [];
+  // The preferred chest was chosen by where it stands. Any other must stand in the world outside events, and a locked one must list its key.
+  const usable = (c: number): boolean => {
+    const lock = ctx.pb.containers?.[String(c)];
+    if (lock?.locked === true && (lock.keys ?? []).length === 0) return false;
+    return (ctx.pb.spawns?.[String(c)] ?? []).some((r) => !isEventOnlySpawn(r)) || ctx.pb.randomSpawns?.includes(c) === true;
+  };
+  for (const c of containers.filter((x, i) => i === 0 || usable(x))) {
+    const took = strictTakeFrom(ctx, wcid, c, undefined, setupKey);
+    if (took.gap === null && !rollsForIt(took)) return took;
+    takes.push(took);
+  }
+  const shops = sellers();
+  if (shops.length > 0) return strictBuy(ctx, wcid, shops);
+  return takes.find((t) => t.gap === null) ?? takes[0]!;
+}
 
 /** The items one use of `npc` hands over: every item with a `give` row of that NPC marked `talk` (the export marks them from one walk through its Use emote). */
 function talkGives(pb: Playbook, npc: number): number[] {
@@ -1081,7 +1150,6 @@ function directRoute(ctx: Ctx, wcid: number, n: number, scan: boolean): Acquired
   // up, whatever create rows the playbook also lists (a row whose generator is nowhere in the world is dead content). Only a guide that names no source
   // leaves the choice to the historic order above.
   const guided = stepSource(ctx, wcid);
-  if (guided?.kind === 'take') return strictTakeFrom(ctx, wcid, guided.container, undefined, false);
   if (guided?.kind === 'buy' && !scan) return strictBuy(ctx, wcid, guided.sellers);
   // The shops that sell it, the last real route before a gap. Not for the `scan` that finds give-only items (`giveOnlyItems`): an NPC's hand-back still comes before a purchase.
   const shopSellers = (): number[] => {
@@ -1089,6 +1157,7 @@ function directRoute(ctx: Ctx, wcid: number, n: number, scan: boolean): Acquired
     const unranked = [...new Set(rows.map((s) => s.source as number))].map((creature): LootCandidate => ({ creature, cap: 0 }));
     return rankDroppers(ctx, unranked, rows).map((c) => c.creature);
   };
+  if (guided?.kind === 'take') return chestRoute(ctx, wcid, [guided.container], shopSellers, false);
   const drops = guided?.kind === 'kill' ? guided.drops : guided?.kind === 'pickup' ? [] : historic.length > 0 ? historic : sources.filter((s) => isCorpseDrop(ctx.pb, s) && !sureGround);
   const drop = drops[0];
   // Several different droppers: the creature is the server's choice (`navto npc W1,W2` picks the copy with the cheapest route and replies `wcid=`), not the
@@ -1125,7 +1194,7 @@ function directRoute(ctx: Ctx, wcid: number, n: number, scan: boolean): Acquired
   if (holders.length > 0) {
     const rows = (w: number) => ctx.pb.spawns?.[String(w)] ?? [];
     const holder = holders.find((w) => rows(w).some((r) => !isEventOnlySpawn(r))) ?? holders.find((w) => rows(w).length > 0) ?? holders[0];
-    return strictTakeFrom(ctx, wcid, holder);
+    return chestRoute(ctx, wcid, [holder, ...holders.filter((w) => w !== holder)], shopSellers, true);
   }
   const sellers = shopSellers();
   if (sellers.length > 0) return strictBuy(ctx, wcid, sellers);
@@ -1184,7 +1253,12 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
   const hint = (): Acquired => { if (lock?.locked === true) (take as TakeFrom)[UNKEYED] = true; return { actions: walk, held: false, gap: null }; };
   const inRecipe = ctx.tree !== undefined;
   const shut = inRecipe && lock?.locked === true;
-  if (keys.some((k) => ctx.held(k) >= 1)) return { actions: walk, held: false, gap: null };
+  const listsKeys = ctx.pb.keySources !== undefined;
+  const inPack = keys.find((k) => ctx.held(k) >= 1);
+  if (inPack !== undefined) {
+    const assumed = listsKeys && ctx.heldCertain !== undefined && ctx.heldCertain(inPack) < 1;
+    return { actions: assumed ? [shard(`assert item ${inPack} >=1`), ...walk] : walk, held: false, gap: null, ...(listsKeys ? { effects: unlockWith(ctx, inPack) } : {}) };
+  }
   if (keys.length === 0 && !shut) return hint();
   const why: string[] = [];
   for (const k of keys) {
@@ -1193,11 +1267,16 @@ function strictTakeFrom(ctx: Ctx, wcid: number, container: number, expectStamp?:
     if (takesInProgress.has(guard)) { why.push(`key ${k}: its own route comes back to this container`); continue; }
     takesInProgress.add(guard);
     let got: Acquired;
-    try { got = acquire(ctx, k); } finally { takesInProgress.delete(guard); }
+    try { got = acquire(listsKeys ? { ...ctx, pb: keysView(ctx.pb) } : ctx, k); } finally { takesInProgress.delete(guard); }
     // A key the playbook knows no source for would be a setup give (the shard standing in for the route): no route for a lock, so a gap.
     // The generator-chest path (`setupKey`): a key with no source stays what it was before keys were planned, a hint on the lock, with no setup give added.
-    if (got.gap === null && got.setup !== undefined && setupKey && !inRecipe) return hint();
-    if (got.gap === null && got.setup === undefined) return { ...got, actions: [...got.actions, ...walk], held: false };
+    if (got.gap === null && got.setup !== undefined && setupKey && !inRecipe && !listsKeys) return hint();
+    if (got.gap === null && got.setup === undefined) {
+      const blocked = ctx.pb.keySources?.[String(k)] !== undefined ? unwalkable(ctx.pb, got.actions) : null;
+      if (blocked !== null) { why.push(`key ${k}${target(ctx.pb, k).name ? ` "${target(ctx.pb, k).name}"` : ''}: ${blocked}`); continue; }
+      const opened: Effect[] = [...(got.effects ?? []), { kind: 'item', wcid: k, n: 1, consumed: false, ifMissing: true }, ...unlockWith(ctx, k)];
+      return { ...got, actions: [...got.actions, ...walk], held: false, ...(listsKeys ? { effects: opened } : {}) };
+    }
     why.push(`key ${k}${target(ctx.pb, k).name ? ` "${target(ctx.pb, k).name}"` : ''}: ${got.gap ?? 'the playbook lists no source for it'}`);
   }
   return { actions: [], held: false, gap: `takeFrom ${container}${target(ctx.pb, container).name ? ` "${target(ctx.pb, container).name}"` : ''} for item ${wcid}: locked and ${keys.length === 0 ? 'no key is listed' : `no listed key has a route (${why.join('; ')})`}` };
@@ -1271,7 +1350,7 @@ function pickupStampLeaf(ctx: Ctx, name: string): Leaf | null {
     if (got.gap !== null || got.held) continue;
     if (!got.actions.some((a) => a.kind === 'fightLoot') && !hasGeneratedSource(ctx.pb, wcid)) continue;
     const actions = got.actions.map((a): Action => ((a.kind === 'agent' && a.op === 'pickUp') || a.kind === 'takeFrom' ? { ...a, expectStamp: name } : a));
-    return leaf('real', actions, notesOf(got), true, [stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
+    return leaf('real', actions, notesOf(got), true, [...(got.effects ?? []), stampEffect(name), { kind: 'item', wcid, n: 1, consumed: false, ifMissing: true }]);
   }
   return null;
 }
@@ -1401,7 +1480,40 @@ function handInItem(ctx: Ctx, items: WcidOrList): number {
   return list.find((w) => (ctx.heldCertain?.(w) ?? 0) >= 1 && !neededLater(ctx, w)) ?? list[0];
 }
 
+/**
+ * The keys a leaf's own actions get on the way: one that an NPC it USES hands over for being used (a `talk` row), or pays for the item it HANDS IN (a `for` row).
+ * Only keys `keySources` lists, so no other item's plan changes. Assumed, so the pack is asserted before the key is relied on. A talk NPC hands its key over once:
+ * none for an NPC the plan already talked to, and the credit records the talk. A key the leaf's own effects already count (it fetched it, and may have used it up)
+ * is not credited on top.
+ */
+function keyCredits(ctx: Ctx, actions: readonly Action[], own: readonly Effect[]): Effect[] {
+  const pb = ctx.pb;
+  if (pb.keySources === undefined) return [];
+  const counted = new Set(own.flatMap((e) => (e.kind === 'item' ? [e.wcid] : [])));
+  const out: Effect[] = [];
+  for (const a of actions) {
+    if (a.kind !== 'agent' || (a.op !== 'walkUse' && a.op !== 'give')) continue;
+    const npc = a.target.wcid;
+    // A talk leaf carries its own mark already; a use that is not a talk must not follow an earlier one.
+    const spent = a.op === 'walkUse' && ctx.held(talkedTo(npc)) >= 1;
+    if (spent) continue;
+    for (const [key, rows] of Object.entries(pb.keySources)) {
+      const earned = rows.some((s) => s.kind === 'give' && s.source === npc && (a.op === 'walkUse' ? s.talk === true : s.for === a.item?.wcid));
+      if (!earned || counted.has(Number(key))) continue;
+      out.push({ kind: 'item', wcid: Number(key), n: 1, consumed: false, ifMissing: true, assumed: true });
+      if (a.op === 'walkUse') out.push({ kind: 'item', wcid: talkedTo(npc), n: 1, consumed: false, ifMissing: true });
+    }
+  }
+  return out;
+}
+
 function planLeaf(ctx: Ctx, c: Condition): Leaf {
+  const leafPlan = planSingle(ctx, c);
+  const credits = leafPlan.mode === 'gap' ? [] : keyCredits(ctx, leafPlan.actions, leafPlan.effects);
+  return credits.length === 0 ? leafPlan : { ...leafPlan, effects: [...leafPlan.effects, ...credits] };
+}
+
+function planSingle(ctx: Ctx, c: Condition): Leaf {
   if ('stamp' in c) return planStamp(ctx, c.stamp, c.min);
   if ('stampCount' in c && ctx.opts.strict) return leaf('gap', [], [`stampCount ${c.stampCount} >= ${c.need}: no real path (strict plans never stamp)`]);
   if ('stampCount' in c) return leaf('shortcut', [stampSet(c.stampCount, c.need)], [], true, [stampEffect(c.stampCount, c.need)]);
@@ -1491,7 +1603,8 @@ function leafBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
  * emote stamps, so it never wins a tie on being kill-free, and a kill never loses one to it either (first of equals).
  */
 function tieBetter(pb: Playbook, l: Leaf, best: Leaf): boolean {
-  const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true);
+  // Using a key up on a lock is not spending an item already held: it must not make a chest beat a route with no lock.
+  const spends = (x: Leaf): boolean => x.effects.some((e) => e.kind === 'item' && e.spend === true && e.unlock !== true);
   if (spends(l) !== spends(best)) return spends(l);
   const kills = (x: Leaf): boolean => x.actions.some((a) => a.kind === 'fightLoot');
   // An item route hands in or picks up an item, with no kill: the pack holds it already (no actions, or a give of it: a Refuse writer's held item leaves no
@@ -1726,7 +1839,7 @@ const talkCache = new WeakMap<Playbook, boolean>();
 function marksTalk(pb: Playbook): boolean {
   let marked = talkCache.get(pb);
   if (marked === undefined) {
-    marked = [pb.items, pb.partSources].some((m) => Object.values(m ?? {}).some((list) => list.some((s) => s.talk === true)));
+    marked = [pb.items, pb.partSources, pb.keySources].some((m) => Object.values(m ?? {}).some((list) => list.some((s) => s.talk === true)));
     talkCache.set(pb, marked);
   }
   return marked;
