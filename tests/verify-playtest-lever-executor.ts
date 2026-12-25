@@ -99,6 +99,34 @@ describe('strict walk through a lever door', () => {
     expect(r.world.acts).toContain(`use ${hex(S1)}`);
   });
 
+  /** Switches out of view, each toggling what is listed, with the door out of view too. */
+  const farSwitches = (toggles: number[][]): { r: Rig; map: LeverDoorMap } => {
+    const r = rig();
+    r.world.hidden.add(G);
+    const openers = toggles.map((t, i) => {
+      const guid = 0x70000030 + i, at = { cell: 0x01d20114, x: 30 + i, y: 10, z: -6 };
+      r.world.addOpener({ guid, kind: 'use', toggles: t, at });
+      r.world.hidden.add(guid);
+      return { guid, wcid: 1001, kind: 'use' as const, ...at, via: [] };
+    });
+    return { r, map: { [G]: { wcid: 5, reset: 30, openers, skipped: 0 } } };
+  };
+
+  it('a dead far switch: the next stop at the same door tries the other switch', async () => {
+    const { r, map } = farSwitches([[], [G]]);
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec.failure).toBeNull();
+    expect(r.world.acts.filter((c) => c.startsWith('use #'))).toEqual([`use ${hex(0x70000030)}`, `use ${hex(0x70000031)}`]);
+  });
+
+  it('a door no swing was ever seen for ends as noswing, not timed-door', async () => {
+    const { r, map } = farSwitches([[]]);
+    // Back at the step's own walk, the switch is out of view again.
+    r.world.onWalk = (t, w) => { if (t === 'Edda') w.hidden.add(0x70000030); };
+    const rec = await runPlan(planOf([stepOf('s0', [useEdda])]), r.ports, { strict: true, retries: 0, leverDoors: map });
+    expect(rec.failure?.reason).toMatch(/^stuck:noswing: "Iron Door" .*the walk was stopped at this lever door 3 times/);
+  });
+
   it('walk stopped lever-only: the switch is walked to and Used, the doorway walked to, then the step\'s OWN walk to Edda resumes and the Use of Edda lands; a pass, not wired', async () => {
     const { shard, world, ports } = rig();
     shard.required = ['s0'];

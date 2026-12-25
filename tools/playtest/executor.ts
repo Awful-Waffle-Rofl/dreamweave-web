@@ -452,6 +452,9 @@ class Attempt implements AttemptApi {
   private current: StepRecord | null = null;
   /** Lever stops so far in the running step (LEVER_STEP_STOPS bounds them over all doors); reset when a step starts. */
   private leverStops = 0;
+  /** This step's lever doors: openers whose swing nobody saw (tried last the next time), and doors some lever step got through any other way. */
+  private readonly leverDoubted = new Set<string>();
+  private readonly leverSeen = new Set<number>();
   private inSetup = false;
   /** The ids of the steps where a travel or pickup fallback ran (or a stuck walk was re-teleported with a travel's fallback): the guide cannot be `pass`. */
   readonly fallbackSteps: string[] = [];
@@ -696,12 +699,13 @@ class Attempt implements AttemptApi {
   private async runLever(reason: WalkStopReason, label: string, rec: StepRecord | null, passes: number): Promise<void> {
     const door = reason.doors[0];
     const fail = (why: string, detail: string): never => { throw new GuideFailure(label, 'strict', `stuck:${why}: ${doorText(door)}: ${detail}`); };
-    if (passes >= LEVER_PASSES) fail('timed-door', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
+    if (passes >= LEVER_PASSES) fail(this.leverSeen.has(door.guid) ? 'timed-door' : 'noswing', `the walk was stopped at this lever door ${passes} times; each time it was opened and the walk was stopped at it again (it kept shutting, or still stopped the walk, once opened)`);
     if (this.leverStops >= LEVER_STEP_STOPS) fail('lever-cycle', `this step's walks were stopped by lever doors ${this.leverStops} times in all (the limit is ${LEVER_STEP_STOPS}); the walk keeps meeting lever doors`);
     this.leverStops++;
     const ag = this.ports.agent;
     const env: LeverEnv = {
       map: this.o.leverDoors!,
+      doubted: this.leverDoubted,
       agent: {
         walkTo: (t) => this.agentCall(() => ag.walkTo(t)),
         use: (t) => this.agentCall(() => ag.use(t)),
@@ -715,6 +719,7 @@ class Attempt implements AttemptApi {
     const r = await openLeverDoor(env, door);
     if (!r.ok && r.reason === 'door-unopenable') throw new GuideFailure(label, 'data-gap', `door-unopenable: ${doorText(r.door)}; ${this.stepIdentity(label)}: ${DOOR_UNOPENABLE_TEXT}`, 'data-gap');
     if (!r.ok) throw new GuideFailure(label, 'strict', `stuck:${r.reason}: ${doorText(r.door)}: ${r.detail}`);
+    if (!r.unconfirmed) this.leverSeen.add(door.guid);
     this.note(rec, `lever: ${r.note}`);
   }
 
@@ -2289,6 +2294,8 @@ class Attempt implements AttemptApi {
       if (step.mode === 'gap') throw new GuideFailure(step.id, 'guide-data', plannerGapMessage(step));
       this.log(`step ${step.id} (${step.mode}) ...`);
       this.leverStops = 0;
+      this.leverDoubted.clear();
+      this.leverSeen.clear();
       const pre = assertArgs(step.pre);
       const at = this.plan.steps.indexOf(step);
       if (pre !== null && at <= this.latchedUpTo) {

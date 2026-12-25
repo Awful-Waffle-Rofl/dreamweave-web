@@ -248,6 +248,8 @@ describe('a walk with the playtest\'s doors-with-an-opener set', () => {
     const q = api.walkTo(guidTarget(0x70145123), {});
     run(api, host, 2000);
     expect((await q).message).toMatch(NOT_IN_VIEW);
+    // walkTo's other wording for an id it does not hold.
+    expect('no object #70145123 in view (it died, left, or was never seen here)').toMatch(NOT_IN_VIEW);
   });
 
   it('with the set, a door NOT in it met on the way is a wall: gone round it by the east door when that way is open', async () => {

@@ -381,6 +381,16 @@ describe('an opener that is not in view', () => {
     expect(two.w.acts.filter((c) => c.startsWith('use '))).toEqual([`use ${hex(S2)}`]);
   });
 
+  it('whose swing nobody saw is tried last the next time, so a dead far switch does not keep the second one from being tried', async () => {
+    const { w, env } = rig({ [G]: entry([far(S1, 1), far(S2, 2)]) }, (x) => { x.addDoor(G, 'Iron Door'); hiddenSwitch(x, S1, 1, []); hiddenSwitch(x, S2, 2, [G]); x.hidden.add(G); });
+    env.doubted = new Set();
+    expect(await openLeverDoor(env, ref(G))).toMatchObject({ ok: true, unconfirmed: true });
+    expect(w.isOpen(G)).toBe(false);
+    expect(await openLeverDoor(env, ref(G))).toMatchObject({ ok: true });
+    expect(w.acts.filter((c) => c.startsWith('use '))).toEqual([`use ${hex(S1)}`, `use ${hex(S2)}`]);
+    expect(w.isOpen(G)).toBe(true);
+  });
+
   it('two doors that hold each other\'s switches end in a cycle', async () => {
     const map: LeverDoorMap = { [G]: entry([far(S1, 1)]), [H]: entry([far(S2, 2)]) };
     const { w, env } = rig(map, (x) => {

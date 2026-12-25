@@ -61,6 +61,8 @@ export interface LeverAgent {
 }
 
 export interface LeverEnv {
+  /** `door:opener` of swings nobody saw (the door was out of view and was not seen open after): tried last, and added to here. */
+  doubted?: Set<string>;
   map: LeverDoorMap;
   agent: LeverAgent;
   now(): number;
@@ -73,7 +75,7 @@ export interface LeverEnv {
 
 export interface DoorRef { guid: number; name: string }
 
-export type LeverResult = { ok: true; note: string } | { ok: false; reason: LeverStuck; door: DoorRef; detail: string };
+export type LeverResult = { ok: true; note: string; unconfirmed?: true } | { ok: false; reason: LeverStuck; door: DoorRef; detail: string };
 
 /** `#<guid in hex>`: how the agent tools take an object by id. */
 export const guidTarget = (guid: number): string => `#${(guid >>> 0).toString(16)}`;
@@ -141,7 +143,8 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
   let reachedAny = false;
   let unreached = false;
 
-  for (const op of entry.openers) {
+  const doubt = (op: LeverOpener): string => `${found.guid}:${op.guid}`;
+  for (const op of [...entry.openers].sort((a, b) => Number(env.doubted?.has(doubt(a)) === true) - Number(env.doubted?.has(doubt(b)) === true))) {
     const opName = `${op.kind === 'use' ? 'switch' : 'plate'} ${op.guid} (wcid ${op.wcid})`;
     // 3-4. reach it with the door still shut (a lever door in the way is opened first), re-read the door, work it, confirm the swing.
     const first = await pullOpener(ctx, op);
@@ -152,14 +155,19 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
 
     // 5. on to the doorway within `reset`: shut on arrival, work it once more.
     let openedAt = env.now();
+    let unconfirmed = first.unconfirmed === true;
     for (let pull = 1; pull <= 2; pull++) {
       const arrive = await agent.walkTo(guidTarget(door.guid));
       const after = Math.round((env.now() - openedAt) / 1000);
       // `null` here (the door is not in the client's list) counts as open: the walk just stopped at this door, so a door that is gone from the list is not one that shut. At the entry
-      // and before a pull `null` counts as NOT open, so the pull still happens: pulling an unseen door at worst fails the swing check, never shuts an open one the client can see.
-      if ((await agent.doorOpen(door.guid)) !== false) {
+      // and before a pull `null` counts as NOT open, so the pull still happens and never shuts an open door the client can see. From an opener that was out of view `null` also
+      // passes the swing check (`work`): such a swing is unconfirmed unless the door is seen open here, and its opener goes last the next time.
+      const seen = await agent.doorOpen(door.guid);
+      if (seen !== false) {
         env.note(`${doorText(door)}: opened by ${opName}; at the doorway ${after} s after it swung (it shuts after ${Math.round(resetS)} s)${arrive.ok ? '' : ` (the walk said: ${arrive.text.split('\n')[0]})`}`);
-        return { ok: true, note: `${doorText(door)} opened by ${opName}` };
+        if (!unconfirmed || seen === true) return { ok: true, note: `${doorText(door)} opened by ${opName}` };
+        env.doubted?.add(doubt(op));
+        return { ok: true, note: `${doorText(door)}: ${opName} was worked, the door was not seen to open`, unconfirmed: true };
       }
       if (pull === 2) break;
       env.note(`${doorText(door)} was shut again on arrival (${after} s after it swung, reset ${Math.round(resetS)} s): working ${opName} once more`);
@@ -168,6 +176,7 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
       if (again.kind === 'unreachable') return stuck('timed-door', door, `${doorText(door)} shut again before the walk got there (reset ${Math.round(resetS)} s) and ${opName} could not be reached to open it again: ${again.why}`);
       if (again.kind === 'noswing') return stuck('timed-door', door, `${doorText(door)} shut again before the walk got there (reset ${Math.round(resetS)} s) and ${opName} did not open it the second time: ${again.why}`);
       openedAt = env.now();
+      unconfirmed = again.unconfirmed === true;
     }
     return stuck('timed-door', door, `${doorText(door)} was shut on arrival twice, working ${opName} each time (reset ${Math.round(resetS)} s)`);
   }
@@ -181,7 +190,7 @@ export async function openLeverDoor(env: LeverEnv, door: DoorRef, stack: readonl
  * One pull of `op`: reach it, re-read the door, work it and wait for the swing. Rule 2 holds here too: the door is read again after the opener is reached (a lever door opened on the
  * way may link to this door as well) and nothing is pulled when it is open, because a second activation through a link SHUTS an open door. `swung` also covers a door found open.
  */
-async function pullOpener(c: ReachCtx, op: LeverOpener): Promise<{ kind: 'swung' } | { kind: 'noswing'; why: string } | { kind: 'unreachable'; why: string; unseen?: boolean } | { kind: 'cycle'; result: LeverResult }> {
+async function pullOpener(c: ReachCtx, op: LeverOpener): Promise<{ kind: 'swung'; unconfirmed?: boolean } | { kind: 'noswing'; why: string } | { kind: 'unreachable'; why: string; unseen?: boolean } | { kind: 'cycle'; result: LeverResult }> {
   const { env, door } = c;
   env.checkDeadline();
   const reached = await reachOpener(c, op);
@@ -193,7 +202,7 @@ async function pullOpener(c: ReachCtx, op: LeverOpener): Promise<{ kind: 'swung'
   env.checkDeadline();
   const ok = reached as { note: string; unseen?: boolean };
   const w = await work(env, op, door, ok.note, ok.unseen === true);
-  return w.swung ? { kind: 'swung' } : { kind: 'noswing', why: w.why };
+  return w.swung ? { kind: 'swung', unconfirmed: w.unconfirmed } : { kind: 'noswing', why: w.why };
 }
 
 interface ReachCtx { env: LeverEnv; door: DoorRef; stack: readonly number[]; here: ReadonlySet<number> }
@@ -253,7 +262,7 @@ async function reachOpener(c: ReachCtx, op: LeverOpener): Promise<Reached> {
  * Work an opener already stood at (use the switch; a plate is stepped on by the walk that reached it) and wait for the door to swing open in the client's view. From a
  * switch that was out of view the door may be out of view too: a door that reads unknown (not shut) is then taken as swung, and the walk on to it finds out.
  */
-async function work(env: LeverEnv, op: LeverOpener, door: DoorRef, reachedNote: string, unseen: boolean): Promise<{ swung: true } | { swung: false; why: string }> {
+async function work(env: LeverEnv, op: LeverOpener, door: DoorRef, reachedNote: string, unseen: boolean): Promise<{ swung: true; unconfirmed?: boolean } | { swung: false; why: string }> {
   const { agent } = env;
   if (op.kind === 'use') {
     const u = await agent.use(guidTarget(op.guid));
@@ -268,7 +277,7 @@ async function work(env: LeverEnv, op: LeverOpener, door: DoorRef, reachedNote: 
   }
   if (unseen && state === null) {
     env.note(`${doorText(door)} is out of view from ${op.guid}: its swing is not confirmed here`);
-    return { swung: true };
+    return { swung: true, unconfirmed: true };
   }
   return { swung: false, why: `reached and worked, but ${doorText(door)} did not swing open within ${Math.round(SWING_WAIT_MS / 1000)} s` };
 }
