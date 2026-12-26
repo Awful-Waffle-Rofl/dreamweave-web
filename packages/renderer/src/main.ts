@@ -9507,6 +9507,14 @@ async function main() {
   // ASSESS — session-loop policy (auto-enter resume, logout intent); see
   // session/SessionLifecycle.ts for the ACE Session.cs anchoring.
   const sessionLifecycle = new SessionLifecycle();
+  // What is kept per character follows the enter request, so a character entered straight after creation is scoped like one
+  // picked from the list: the chat recall buffer (BUG.chat-history-leaks-across-characters) and the DreamWeave windows'
+  // places and choices. A character with no name gets no scope rather than the last one's.
+  sessionLifecycle.onCharacter = (name) => {
+    gameUI.setChatHistoryScope(aceAccount, name);
+    pinsPanelScope = name ? `${aceAccount}:${name}` : '';
+    if (name && isDreamWeave()) dropLegacyTrackerPosition(pageStorage('local'), pinsPanelScope);
+  };
   resumingAfterDrop = () => sessionLifecycle.resumingAfterDrop;
   /**
    * BUG.logout-tunnel-over-charselect — entering or in the world (ArrivalEvents.worldSessionLive).
@@ -10255,7 +10263,8 @@ async function main() {
     },
   });
   // The Kill Tasks window (window id 24): the character's kill tasks. Its store stays empty off DreamWeave, so nothing shows there.
-  const killTasks = createKillTasks(document, document.body, {
+  // In the HUD layer, so the game's panels draw over it (they take PANEL_BASE + 1 and up).
+  const killTasks = createKillTasks(document, gameUI['hudContainer'], {
     store: killTaskStore,
     tracker: questTrackerStore,
     track: (id) => questTrackerFeed.track(id),
@@ -16295,7 +16304,7 @@ async function main() {
         console.log(`[AC] ACE: enter-world for ${slot.name} ignored: ${sessionLifecycle.inWorld ? 'already in the world' : 'an enter is already under way'}`);
         return;
       }
-      sessionLifecycle.noteEnterWorldRequested(parseInt(slot.id, 10));
+      sessionLifecycle.noteEnterWorldRequested(parseInt(slot.id, 10), slot.name);
       // UX.chargen-resume — playing a character: an unanswered draft offer is over.
       chargenDrafts.clear();
       // A new world session: the server's fellowship-pane flag starts off (GameUI re-sends what is shown / wanted).
@@ -16311,12 +16320,6 @@ async function main() {
       serverObjectManager?.setPlayerGuid(aceCharGuid);
       // CORE.17.k.b.b.c.c.a.a — gmSlumlordUI::AmIHouseOwner's comparand.
       gameUI.setPlayerGuid(aceCharGuid);
-      // BUG.chat-history-leaks-across-characters — re-scope the chat
-      // recall buffer to this character before any chat can be sent,
-      // since GameUI outlives character switches within one session.
-      gameUI.setChatHistoryScope(aceAccount, slot.name);
-      pinsPanelScope = `${aceAccount}:${slot.name}`; // DreamWeave Quests & Pins window: its geometry and choices are per character
-      if (isDreamWeave()) dropLegacyTrackerPosition(pageStorage('local'), pinsPanelScope);
       worldCharacterName = slot.name;
       // (noteEnterWorldRequested above also remembers the choice for a
       // reconnect resume and clears any pending logout intent.)
@@ -20988,7 +20991,7 @@ async function main() {
               console.log(`[AC] ACE: Requesting enter world...`);
               // Remember it as the character to resume after a drop, as a
               // character-select entry does (it never was on this path).
-              sessionLifecycle.noteEnterWorldRequested(aceCharGuid);
+              sessionLifecycle.noteEnterWorldRequested(aceCharGuid, response.characterName ?? '');
               // GDLE can refuse it (0x0D) while the new character's first save is queued: quick retries (SessionLifecycle.noteCharacterCreated).
               sessionLifecycle.noteCharacterCreated(aceCharGuid);
               gameUI.noteWorldSessionStart();

@@ -258,7 +258,7 @@ describe('kill tasks model: hiding', () => {
     const r = setup();
     let v = r.view();
     expect(names(v.active)).toEqual(['A', 'C', 'D', 'E', 'F']);
-    expect(v.undo).toEqual({ id: 'B', name: 'Hunt B' });
+    expect(v.undo).toEqual({ id: 'B', name: 'Hunt B', part: 'active', index: 1 });
     expect(v.more!.hidden).toEqual([{ id: 'B', name: 'Hunt B', count: '10 / 50' }]);
     expect(v.more!.label).toBe('1 more');
     expect(r.hiddenIds()).toEqual(['B']);
@@ -404,12 +404,17 @@ describe('kill tasks model: the row', () => {
 
   it('counts the nearest counter of an any-counter task', () => {
     const c = [{ have: 12, need: 50, label: 'Red Beast' }, { have: 9, need: 10, label: 'Blue Beast' }];
-    expect(one({ anyCounter: true, counters: c })).toMatchObject({ count: '9 / 10', fraction: 0.9, sub: 'Blue Beast 9/10' });
+    expect(one({ anyCounter: true, counters: c })).toMatchObject({ count: '9 / 10', fraction: 0.9, sub: 'Blue Beast' });
   });
 
   it('has no second line for one counter or unlabelled counters', () => {
     expect(one({}).sub).toBe('');
-    expect(one({ anyCounter: true }).sub).toBe('');
+    expect(one({ anyCounter: true }).sub).toBe('Sample Beast'); // one creature of several: its name, the count is on the right
+    const asked = rig();
+    asked.list(ktRow('N', { anyCounter: true, state: 'notTaken' }));
+    asked.model.show('N'); // a list alone gives a task not taken no slot
+    expect(asked.view().active[0]!.sub).toBe('');
+    expect(one({ anyCounter: true, counters: [{ have: 1, need: 5, label: '' }] }).sub).toBe('');
     expect(one({ counters: two.map((c) => ({ ...c, label: '' })) }).sub).toBe('');
     expect(one({ counters: [] })).toMatchObject({ count: '', fraction: 0 });
   });
@@ -763,5 +768,55 @@ describe('kill tasks model: a task that has to be taken from its NPC', () => {
     const s = rig();
     s.list(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
     expect([s.view().more!.label, s.view().more!.againLabel]).toEqual(['1 timer', '']);
+  });
+});
+
+describe('kill tasks model: where the Undo line goes', () => {
+  const where = (v: KtView) => [v.undo!.part, v.undo!.index];
+
+  it('where the hidden row was, among its neighbours', () => {
+    for (const [id, index] of [['A', 0], ['C', 2], ['E', 4]] as const) {
+      const r = rig();
+      r.list(...six());
+      r.view();
+      r.hide(id);
+      expect(where(r.view()), id).toEqual(['active', index]);
+    }
+  });
+
+  it('moves with its neighbours when a newer credit goes in at the top', () => {
+    const r = rig();
+    r.list(...six().slice(0, 4), at('G', 100));
+    r.view();
+    r.hide('C');
+    r.view();
+    r.change(at('N', 0));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['N', 'A', 'B', 'D', 'G']);
+    expect(where(v)).toEqual(['active', 3]);
+  });
+
+  it('under "more" in its place there, and at the top once that part is closed', () => {
+    const r = rig();
+    r.list(...six(), at('G', 70), at('H', 80));
+    r.view();
+    r.model.toggleMore();
+    expect(names(r.view().more!.active)).toEqual(['F', 'G', 'H']);
+    r.hide('G');
+    expect(where(r.view())).toEqual(['more', 1]);
+    r.model.toggleMore();
+    expect(where(r.view())).toEqual(['active', 0]);
+  });
+
+  it('at the top when everything round it has gone', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('C');
+    r.view();
+    r.store.clear();
+    r.view();
+    r.list(at('C', 30), at('X', 1), at('Y', 2));
+    expect(where(r.view())).toEqual(['active', 0]);
   });
 });

@@ -131,6 +131,8 @@ export class KillTasksWindow {
   private pressed = false;
   /** The task whose row the next update scrolls into the list's view. */
   private revealId: string | null = null;
+  /** The height of the row the last x was pressed on: the Undo line takes its room, so nothing below moves up. */
+  private undoHeight = 0;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: KillTasksWindowDeps) {}
 
@@ -141,6 +143,7 @@ export class KillTasksWindow {
     this.deps.model.holdFor(this.deps.directions?.activeId() ?? null);
     const view = this.deps.model.view(this.deps.store, nowMs, this.rowCap());
     if (!view.visible || !this.deps.wanted()) { this.close(); return; }
+    if (this.root && !this.root.isConnected) this.close(); // the HUD was built again, and our window went with it
     if (!this.root) this.open();
     else if (this.pressed) return;
     const route = this.deps.directions?.version() ?? 0;
@@ -148,7 +151,7 @@ export class KillTasksWindow {
       this.drawn = view;
       this.drawnRoute = route;
       this.draw(view);
-    }
+    } else if (this.lastHeight === 0) this.place(); // built while the HUD was hidden: placed once it can be measured
     if (this.revealId !== null) this.showRevealed();
   }
 
@@ -213,7 +216,8 @@ export class KillTasksWindow {
     }
     const root = this.el('div', '');
     root.id = KILL_TASKS_ROOT_ID;
-    root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
+    root.style.zIndex = zLayer(ZLayer.PANEL_BASE); // the floaty windows' tier: every game panel takes a higher one
+    root.style.pointerEvents = 'auto'; // the HUD layer it sits in lets the world be clicked through
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', KILL_TASKS_TITLE);
     root.tabIndex = -1;
@@ -401,13 +405,13 @@ export class KillTasksWindow {
   private rows(view: KtView): HTMLElement[] {
     const model = this.deps.model;
     const out: HTMLElement[] = [];
-    if (view.undo) {
-      const id = view.undo.id;
-      const line = this.el('div', 'dwkt-line');
-      line.append(this.cut('span', 'dwkt-wait', `Hidden: ${view.undo.name}`), this.button('undo', 'dwkt-show', 'Undo', () => this.act(() => model.undoHide(), `hide:${id}`)));
-      out.push(line);
-    }
-    out.push(...view.active.map((r) => this.activeRow(r)));
+    const undo = view.undo;
+    const undoLine = undo ? this.undoLine(undo.id, undo.name) : null;
+    const withUndo = (rows: HTMLElement[], part: 'active' | 'more'): HTMLElement[] => {
+      if (undoLine && undo!.part === part) rows.splice(undo!.index, 0, undoLine);
+      return rows;
+    };
+    out.push(...withUndo(view.active.map((r) => this.activeRow(r)), 'active'));
     const ready = view.ready;
     if (ready.count > 0) {
       if (ready.toggles) {
@@ -429,7 +433,8 @@ export class KillTasksWindow {
       }
       out.push(b);
       if (more.open) {
-        if (more.active.length) out.push(this.el('div', 'dwkt-head', 'Also in progress'), ...more.active.map((r) => this.activeRow(r)));
+        const waiting = withUndo(more.active.map((r) => this.activeRow(r)), 'more');
+        if (waiting.length) out.push(this.el('div', 'dwkt-head', 'Also in progress'), ...waiting);
         if (more.hidden.length) {
           out.push(this.el('div', 'dwkt-head', 'Hidden by you'));
           for (const h of more.hidden) {
@@ -447,10 +452,20 @@ export class KillTasksWindow {
     return out;
   }
 
+  private undoLine(id: string, name: string): HTMLElement {
+    const line = this.el('div', 'dwkt-line');
+    if (this.undoHeight) line.style.minHeight = `${this.undoHeight}px`;
+    line.append(this.cut('span', 'dwkt-wait', `Hidden: ${name}`), this.button('undo', 'dwkt-show', 'Undo', () => this.act(() => this.deps.model.undoHide(), `hide:${id}`)));
+    return line;
+  }
+
   private activeRow(r: KtActiveRow): HTMLElement {
     const row = this.el('div', `dwkt-row${r.tone === 'filled' ? ' dwkt-filled' : ''}${r.count ? '' : ' dwkt-nocount'}`);
     row.dataset.task = r.id;
-    const x = this.button(`hide:${r.id}`, 'dwkt-x', '\u00d7', () => this.act(() => this.deps.model.hide(r.id, this.deps.now()), 'undo'));
+    const x = this.button(`hide:${r.id}`, 'dwkt-x', '\u00d7', () => {
+      this.undoHeight = row.offsetHeight;
+      this.act(() => this.deps.model.hide(r.id, this.deps.now()), 'undo');
+    });
     x.setAttribute('aria-label', `Hide ${r.name}`);
     x.title = 'Hide';
     row.append(this.cut('span', 'dwkt-name', r.name));

@@ -18,7 +18,9 @@ export interface KtNpcRow { id: string; name: string; npc: string; directions: b
 export interface KtTimerRow { id: string; name: string; npc: string; directions: boolean; note: string; again: boolean; say: string }
 export interface KtHiddenRow { id: string; name: string; count: string }
 export interface KtView {
-  visible: boolean; undo: { id: string; name: string } | null; active: KtActiveRow[];
+  visible: boolean;
+  /** `index` is the Undo line's place among the rows of `part`: the shown ones, or those under "more". */
+  undo: { id: string; name: string; part: 'active' | 'more'; index: number } | null; active: KtActiveRow[];
   ready: { count: number; label: string; open: boolean; toggles: boolean; rows: KtNpcRow[] };
   turnedIn: KtNpcRow[];
   /** `againLabel` is the part of `label` that counts `again`, '' with none. */
@@ -35,8 +37,9 @@ interface Seen { state: KillTaskState; touched: number; turnedIn: number; haves:
 interface Undo {
   id: string;
   until: number;
-  /** Whether it had a slot, and the ids that stood below it. */
-  slotted: boolean;
+  /** Whether it had a slot or stood under "more", and the ids above and below it there. */
+  part: 'active' | 'more';
+  above: string[];
   below: string[];
   /** Local ms at which its gold was to end. */
   gold: number | undefined;
@@ -112,8 +115,10 @@ export class KillTasksModel {
   }
 
   hide(id: string, nowMs: number): void {
-    const at = this.slots.indexOf(id);
-    this.undo = { id, until: nowMs + KT_UNDO_MS, slotted: at >= 0, below: at >= 0 ? this.slots.slice(at + 1) : [], gold: this.filled.get(id), standIn: null, fresh: true };
+    const part = this.slots.includes(id) ? 'active' : 'more';
+    const list = part === 'active' ? this.slots : this.last.more?.active.map((r) => r.id) ?? [];
+    const at = list.indexOf(id);
+    this.undo = { id, until: nowMs + KT_UNDO_MS, part, above: list.slice(0, Math.max(0, at)), below: at < 0 ? [] : list.slice(at + 1), gold: this.filled.get(id), standIn: null, fresh: true };
     this.hiddenIds.set(id, this.seen.get(id)?.turnedIn ?? 0);
     this.drop(id);
     this.filled.delete(id);
@@ -308,7 +313,7 @@ export class KillTasksModel {
       .sort(newestFirst);
     for (const r of waiting.slice(0, Math.max(0, cap - this.slots.length))) {
       this.slots.push(r.id);
-      if (this.undo?.fresh && this.undo.slotted) this.undo.standIn ??= { id: r.id, touched: r.touchedAtUnix };
+      if (this.undo?.fresh && this.undo.part === 'active') this.undo.standIn ??= { id: r.id, touched: r.touchedAtUnix };
     }
     if (this.undo) this.undo.fresh = false;
     for (const id of this.filled.keys()) if (!this.slots.includes(id)) this.filled.delete(id);
@@ -321,7 +326,7 @@ export class KillTasksModel {
   private putBack(rows: ReadonlyMap<string, KillTaskRow>, nowMs: number, cap: number): void {
     const undo = this.restore;
     this.restore = null;
-    if (!undo?.slotted || this.hiddenIds.has(undo.id) || this.slots.includes(undo.id)) return;
+    if (undo?.part !== 'active' || this.hiddenIds.has(undo.id) || this.slots.includes(undo.id)) return;
     const row = rows.get(undo.id);
     const gold = row?.state === 'ready' && undo.gold !== undefined && nowMs < undo.gold;
     if (!row || (!gold && !unfinished(row.state))) return;
@@ -349,6 +354,19 @@ export class KillTasksModel {
       if (oldest === undefined || rows.get(id)!.touchedAtUnix <= rows.get(oldest)!.touchedAtUnix) oldest = id;
     }
     return oldest;
+  }
+
+  /** The Undo line goes where the hidden row was, among the rows that were round it; at the top when that place is gone. */
+  private undoPlace(active: string[], waiting: string[]): { part: 'active' | 'more'; index: number } {
+    const { part, above, below } = this.undo!;
+    const top = { part: 'active' as const, index: 0 };
+    if (part === 'more' && !this.moreOpen) return top;
+    const list = part === 'more' ? waiting : active;
+    const next = below.find((id) => list.includes(id));
+    if (next !== undefined) return { part, index: list.indexOf(next) };
+    const prev = [...above].reverse().find((id) => list.includes(id));
+    if (prev !== undefined) return { part, index: list.indexOf(prev) + 1 };
+    return above.length === 0 ? { part, index: 0 } : top;
   }
 
   private compose(rows: ReadonlyMap<string, KillTaskRow>, serverNow: number): KtView {
@@ -386,7 +404,7 @@ export class KillTasksModel {
     const undone = this.undo ? rows.get(this.undo.id) : undefined;
     return {
       visible: all.length > 0,
-      undo: undone ? { id: undone.id, name: nameOf(undone) } : null,
+      undo: undone ? { id: undone.id, name: nameOf(undone), ...this.undoPlace(this.slots, waiting.map((r) => r.id)) } : null,
       active,
       ready: { count, label: count > 1 ? `${count} ready to turn in` : count === 1 ? 'Ready to turn in' : '', open, toggles, rows: ready },
       turnedIn,
@@ -420,10 +438,11 @@ function countOf(r: KillTaskRow): { count: string; fraction: number; counted: Ki
 function activeRow(r: KillTaskRow, filled: boolean): KtActiveRow {
   const { count, fraction, counted } = countOf(r);
   const notTaken = r.state === 'notTaken';
-  const listed = notTaken || r.counters.length < 2 ? [] : counted ? [counted] : r.counters;
+  // One creature of several: its name alone, the count is on the right. All needed: each with its count, when there are two.
+  const each = notTaken || r.counters.length < 2 ? [] : r.counters.filter((c) => c.label);
   return {
     id: r.id, name: nameOf(r), count, fraction,
-    sub: listed.filter((c) => c.label).map((c) => `${c.label} ${Math.min(c.have, c.need)}/${c.need}`).join(', '),
+    sub: counted ? counted.label : each.map((c) => `${c.label} ${Math.min(c.have, c.need)}/${c.need}`).join(', '),
     text: notTaken ? `Not taken yet. ${toStart(r, 'Talk to the NPC to start the count:', 'Talk to the quest giver to start the count.')}` : r.text, npc: r.npc, directions: r.directions,
     tone: filled ? 'filled' : notTaken ? 'notTaken' : 'normal',
   };

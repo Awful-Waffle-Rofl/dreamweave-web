@@ -9,6 +9,7 @@ import { KT_HIDDEN_PREFIX, loadKillTasksHidden } from '../packages/renderer/src/
 import type { LegBoxView } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { resolveLayout, type WindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { KILL_TASKS_WINDOW_ID, isClientLocalWindowId, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -40,7 +41,7 @@ function fakeDirections() {
 
 type Box = { x: number; y: number; w: number; h: number };
 type Deps = Parameters<typeof createKillTasks>[2];
-function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear'>> = {}) {
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string>; host?: HTMLElement } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear'>> = {}) {
   const clock = { ms: 1000 };
   const store = new KillTaskStore(() => KT_NOW * 1000);
   const data = o.storage ?? new Map<string, string>();
@@ -49,7 +50,7 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
   const calls: string[] = [];
   const who = { scope: 'acct:One' };
   const net = { sends: true };
-  const kt = createKillTasks(doc, doc.body, {
+  const kt = createKillTasks(doc, o.host ?? doc.body, {
     store, tracker, storage: () => storage, scope: () => who.scope, now: () => clock.ms, directions: o.directions,
     track: (id) => { calls.push(`track ${id}`); return net.sends; },
     revealQuests: () => calls.push('reveal'),
@@ -858,5 +859,70 @@ describe('kill tasks window: the asked row is on screen', () => {
     r.kt.setWanted(false);
     r.change({ ...again, asked: true });
     expect(inView(r, 'R')).toBe(true);
+  });
+});
+
+describe('kill tasks window: the Undo line takes the hidden row\'s place', () => {
+  const tall = () => Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', { configurable: true, get(this: HTMLElement) { return this.className.includes('dwkt-row') ? 47 : 300; } });
+  /** The body's lines in order: a task's id, or 'undo'. */
+  const lines = (r: ReturnType<typeof rig>) => Array.from(r.root()!.querySelector('.dwkt-body')!.children)
+    .map((e) => (e as HTMLElement).dataset.task ?? (e.querySelector('[data-key="undo"]') ? 'undo' : null)).filter(Boolean);
+
+  it('where the row was, as high as the row, so nothing below comes up under the pointer', () => {
+    tall();
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('C', 30));
+    r.click('hide:B');
+    expect(lines(r)).toEqual(['A', 'undo', 'C']);
+    expect((r.control('undo')!.parentElement as HTMLElement).style.minHeight).toBe('47px');
+    r.click('undo');
+    expect(lines(r)).toEqual(['A', 'B', 'C']);
+  });
+
+  it('under "more" for a row hidden there', () => {
+    const r = rig();
+    r.list(...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => at(`T${n}`, n)));
+    r.click('more');
+    r.click('hide:T7');
+    expect(lines(r)).toEqual(['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'undo', 'T8']);
+    expect(r.all('.dwkt-head').map((e) => e.textContent)).toEqual(['Also in progress', 'Hidden by you']);
+  });
+
+  it('under "more" also when it was the only one there', () => {
+    const r = rig();
+    r.list(...[1, 2, 3, 4, 5, 6].map((n) => at(`T${n}`, n)));
+    r.click('more');
+    r.click('hide:T6');
+    expect(lines(r)).toEqual(['T1', 'T2', 'T3', 'T4', 'T5', 'undo']);
+    expect(r.all('.dwkt-head').map((e) => e.textContent)).toEqual(['Also in progress', 'Hidden by you']);
+  });
+});
+
+describe('kill tasks window: under the game\'s panels', () => {
+  const hud = () => {
+    const el = doc.createElement('div');
+    el.style.pointerEvents = 'none'; // the HUD layer lets the world be clicked through
+    doc.body.appendChild(el);
+    return el;
+  };
+
+  it('is a floaty window of the HUD layer: below every panel the player opens, and still clickable', () => {
+    const host = hud();
+    const r = rig({ host });
+    r.list(at('A', 10));
+    expect(r.root()!.parentElement).toBe(host);
+    expect(r.root()!.style.pointerEvents).toBe('auto');
+    // A game panel takes PANEL_BASE + 1 and up (LayoutRenderer), so this tier is under all of them and over the toolbar.
+    expect(Number(r.root()!.style.zIndex)).toBe(ZLayer.PANEL_BASE);
+  });
+
+  it('comes back after the HUD is built again', () => {
+    const host = hud();
+    const r = rig({ host });
+    r.list(at('A', 10));
+    host.innerHTML = '';
+    r.pass(16);
+    expect(r.root()!.parentElement).toBe(host);
+    expect(r.shown()).toEqual(['A']);
   });
 });
