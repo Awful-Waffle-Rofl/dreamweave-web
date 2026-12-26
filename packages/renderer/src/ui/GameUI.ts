@@ -37268,6 +37268,8 @@ export class GameUI {
   }
 
   private renderContractPanelFresh(): void {
+    // A redraw of an open panel keeps its place among the windows; an opening one comes on top, as renderPanel puts it.
+    const stacked = this.contractPanel?.style.zIndex;
     if (this.contractPanelHandle) {
       this.contractPanelHandle.close();
       this.contractPanelHandle = null;
@@ -37312,7 +37314,7 @@ export class GameUI {
     const wrapper = handle.root.parentElement as HTMLElement | null;
     if (wrapper) {
       wrapper.style.pointerEvents = 'auto';
-      wrapper.style.zIndex = '20';
+      if (stacked) wrapper.style.zIndex = stacked;
       this.clearPanelsWindowWrapper(wrapper);
     }
 

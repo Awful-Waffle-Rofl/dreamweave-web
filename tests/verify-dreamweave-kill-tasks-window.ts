@@ -1059,4 +1059,17 @@ describe('kill tasks window: a HUD scaled down below 800x600', () => {
     expect(style(r)).toEqual({ x: 460, y: 440, w: 340 });
     expect(r.root()!.style.height).toBe('600px');
   });
+
+  it('also when a row changes in the very frame the HUD appears', async () => {
+    const { host, state } = await hud(0.8);
+    state.shown = false;
+    const r = rig({ host });
+    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 440, w: 340, h: 600 });
+    r.list(...five());
+    state.shown = true;
+    r.change(at('T9', 1));
+    expect(style(r)).toEqual({ x: 460, y: 440, w: 340 });
+    expect(r.root()!.style.height).toBe('600px');
+    expect(r.shown()).toContain('T9');
+  });
 });

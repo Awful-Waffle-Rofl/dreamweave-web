@@ -16,4 +16,32 @@ describe('the character scope', () => {
     life.noteCharacterCreated(0x50000002);
     expect(names).toEqual(['Picked', 'Created']);
   });
+
+  const entered = (name: string) => {
+    const life = new SessionLifecycle();
+    const names: string[] = [];
+    life.onCharacter = (n) => names.push(n);
+    life.noteEnterWorldRequested(0x50000001, name);
+    return { life, names };
+  };
+
+  it('takes the "+" the world gives a staff character that was entered straight after creation, once', () => {
+    const { life, names } = entered('Created');
+    life.noteEnterWorldRequested(0x50000001); // a retry of the same enter names nobody
+    life.noteOwnName('+Created');
+    life.noteOwnName('+Created');
+    expect(names).toEqual(['Created', '+Created']);
+  });
+
+  it.each([
+    ['a player, whose world name is the same', 'Picked', 'Picked'],
+    ['a cloaked staff character, listed with the "+" the world leaves out', '+Staff', 'Staff'],
+    ['another character\'s name', 'Picked', '+Other'],
+    ['a longer name', 'Picked', '+Pickedtoo'],
+    ['no name to begin with', '', '+'],
+  ])('keeps the scope for %s', (_what, asked, own) => {
+    const { life, names } = entered(asked);
+    life.noteOwnName(own);
+    expect(names).toEqual([asked]);
+  });
 });

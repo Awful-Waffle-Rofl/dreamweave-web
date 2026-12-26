@@ -12385,6 +12385,8 @@ async function main() {
 
         // Set name and level
         playerState.name = desc.name;
+        // Before anything of this character's is read or written below: a new staff character gains its "+" here.
+        sessionLifecycle.noteOwnName(desc.name);
         playerState.level = desc.level;
         playerDescLevelKnown = true;
         playerState.totalXp = desc.totalExperience;

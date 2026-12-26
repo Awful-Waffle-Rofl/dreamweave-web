@@ -28,6 +28,7 @@ import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { panelsWindowPlacement } from '../packages/renderer/src/ui/PanelsWindow.js';
+import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { openDat } from './_harness/dat.js';
 
 const REPO = resolve(__dirname, '..');
@@ -249,6 +250,8 @@ describe('CORE.15 — renderContractPanel (behavioral)', () => {
   const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
   let ui: any;
   const renderCalls: Array<{ layoutId: number; options: any }> = [];
+  /** As LayoutRenderer.renderPanel stacks its wrappers: the next one above everything before it. */
+  let panelZ: number = ZLayer.PANEL_BASE;
 
   beforeAll(async () => {
     installDomGlobals(domWindow, DOM_GLOBALS, saved);
@@ -267,6 +270,7 @@ describe('CORE.15 — renderContractPanel (behavioral)', () => {
         renderCalls.push({ layoutId, options });
         const doc = domWindow.document;
         const wrapper = doc.createElement('div');
+        wrapper.style.zIndex = String(++panelZ);
         parent.appendChild(wrapper);
         const root = doc.createElement('div');
         wrapper.appendChild(root);
@@ -336,6 +340,20 @@ describe('CORE.15 — renderContractPanel (behavioral)', () => {
     expect(pane.style.backgroundColor).toBe('transparent');
     const tabs = [...panel.querySelectorAll('[data-contract-tab]')].map((el: any) => el.dataset.contractTab);
     expect(tabs.sort()).toEqual(['contracts', 'journal', 'page_list']);
+  });
+
+  it('stands where every panel the player opens stands: over the floaty tool windows at PANEL_BASE', () => {
+    expect(Number((ui.contractPanel as HTMLElement).style.zIndex)).toBe(panelZ);
+    expect(panelZ).toBeGreaterThan(ZLayer.PANEL_BASE);
+  });
+
+  it('a redraw keeps its place in the stack: new data does not lift it over a window opened since', () => {
+    const before = (ui.contractPanel as HTMLElement).style.zIndex;
+    const element = ui.contractPanel;
+    panelZ += 5; // other panels were opened
+    ui.setContractData(ui.contractData);
+    expect(ui.contractPanel).not.toBe(element);
+    expect((ui.contractPanel as HTMLElement).style.zIndex).toBe(before);
   });
 
   it('contracts pane renders rows, the Timed countdown row and detail values', () => {

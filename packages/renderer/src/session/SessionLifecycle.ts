@@ -329,11 +329,26 @@ export class SessionLifecycle {
    * in: picked from the list, or entered straight after creation.
    */
   onCharacter: ((name: string) => void) | null = null;
+  private characterName = '';
+
+  /**
+   * The player's own name as the world has it. A staff character entered straight after creation is known by the name the
+   * create response gave, without the "+" every later session reads from the character list: the scope takes the world's.
+   * Only that direction: a cloaked character's world name lacks a "+" its list name has.
+   */
+  noteOwnName(name: string): void {
+    if (!this.characterName || name !== `+${this.characterName}`) return;
+    this.characterName = name;
+    this.onCharacter?.(name);
+  }
 
   /** Player picked a character (or auto-enter fired) — remember it for
    *  reconnect resume and clear any prior logout intent. */
   noteEnterWorldRequested(guid: number, name?: string): void {
-    if (name !== undefined) this.onCharacter?.(name);
+    if (name !== undefined) {
+      this.characterName = name;
+      this.onCharacter?.(name);
+    }
     if (guid !== this.createdGuid) this.createdGuid = null;
     this.lastEnteredGuid = guid;
     this.manualLogout = false;
