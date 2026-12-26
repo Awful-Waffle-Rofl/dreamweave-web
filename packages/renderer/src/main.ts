@@ -313,7 +313,7 @@ import { pinWorld } from './dreamweave/pins/pinPlacement.js';
 import { feedPinRadar, type PinRadarFeed } from './dreamweave/pins/pinRadar.js';
 import { Dungeon3DController } from './dreamweave/dungeon3d/dungeon3dController.js';
 import { NavWaypointOverlay } from './dreamweave/nav/NavWaypointOverlay.js';
-import { navMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
+import { navRouteMapPins, navStartCell } from './dreamweave/nav/navMapPins.js';
 import { installPinPopover } from './dreamweave/pins/PinPopover.js';
 import { installChatPinLinks, teardownPinEntryPoints } from './dreamweave/pins/pinChatLink.js';
 import type { PinEntry } from './dreamweave/pins/pinWire.js';
@@ -353,7 +353,8 @@ import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
 import { dropLegacyTrackerPosition } from './dreamweave/quests/questsPinsStorage.js';
 import { QuestPinWatch, currentStepNpcWcid, npcHintGuids, parsePinHidden } from './dreamweave/quests/questPin.js';
-import { QuestDirections, isQuestRoute } from './dreamweave/quests/questDirections.js';
+import { QuestDirections } from './dreamweave/quests/questDirections.js';
+import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
 import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
 import { QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
 import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
@@ -7057,6 +7058,7 @@ async function main() {
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
     if (isDreamWeave()) { navSession?.teardown(); pinsSession?.teardown(); teardownPinEntryPoints(); } // nav first: an emptied pin store is not a vanished pin
+    killTaskDirections.reset(); // the last character's kill task route is not the next one's
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
@@ -10192,6 +10194,8 @@ async function main() {
     now: () => performance.now(),
     tripRunning: agentTripRunning,
   });
+  // Directions to a kill task's NPC (dreamweave/quests/killTaskDirections.ts): Nav-to indicator 6; while its route runs it owns the gold quest pin.
+  const killTaskDirections = new KillTaskDirections({ store: killTaskStore, nav: () => navSession, tripRunning: agentTripRunning });
   const questsPinsPanel = new QuestsPinsPanel(document, document.body, {
     untrack: () => { questTrackerFeed.untrack(); },
     done: () => questTrackerFeed.done(),
@@ -10250,6 +10254,7 @@ async function main() {
     tracker: questTrackerStore,
     track: (id) => questTrackerFeed.track(id),
     revealQuests: () => questsPinsPanel.reveal(),
+    directions: killTaskDirections,
     storage: () => pageStorage('local'),
     scope: () => pinsPanelScope,
     now: () => performance.now(),
@@ -10273,13 +10278,13 @@ async function main() {
   });
   // The quest pin to draw in the world, radar and map (null: none, hidden by the player, Disabled or untracked; an other-realm target is only its current route leg while Directions are on). DreamWeave only.
   // The watch reads the saved hide choice only while a tracker exists (so never before the character's scope is set), and its version moves only on a pin change.
-  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections });
+  const questPinWatch = new QuestPinWatch({ isDreamWeave, store: questTrackerStore, panel: questsPinsPanel, directions: questDirections, goldClaim: killTaskDirections });
   const activeQuestPin = (): TrackerPin | null => questPinWatch.get();
   // Both map hosts get the player pins plus the quest pin; redrawn when either changes.
   function refreshMapPins(): void {
     // The Nav-to route (the whole remaining route) rides the same list. The realm is not known client-side (null: unfiltered; a route may cross realms, so a step can be in another realm than the player).
     navMapPinsNow = isDreamWeave() && navSession
-      ? navMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon), null, !isQuestRoute(navSession.store.state))
+      ? navRouteMapPins(navSession.store.state, navStartCell(currentSurfaceCellId, playerInDungeon))
       : [];
     const pins = combineMapPins(mapPinSource?.pins ?? [], questMapPinNow, navMapPinsNow);
     gameUI.setMapPins(pins);

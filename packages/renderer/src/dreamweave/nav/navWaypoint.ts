@@ -7,7 +7,7 @@
  * every kind, with no target lookup (hiding the quest pin cannot hide it). Realm: a step in another realm than the player's draws nothing;
  * `playerRealm` null means the client does not know it, so no step is filtered. A route can cross realms (a Portal into another realm, then a Walk there), so a later step can be in another realm than the player until the portal is taken; the quest route's gold pin (questDirections.ts) is not realm-filtered. The gray marker is filtered only when the caller supplies a realm; main.ts currently passes null.
  */
-import { NavStepFlag, type NavStep } from './navWire.js';
+import { KILL_TASK_NAV_INDICATOR, NavStepFlag, type NavStep } from './navWire.js';
 import type { NavState } from './navStore.js';
 
 export interface NavWaypoint {
@@ -32,12 +32,15 @@ export const isIndoorCell = (cell: number): boolean => (cell & 0xffff) >= 0x100;
 /** The nav indicator of the quest pin (player pins are 1 to 5). A route for it is carried by the GOLD quest pin, never by the gray marker. */
 export const QUEST_NAV_INDICATOR = 0;
 
+/** A route whose current leg the GOLD pin carries: the tracked quest's Directions, or a kill task's route. Every other route is gray. */
+export const isGoldIndicator = (indicator: number): boolean => indicator === QUEST_NAV_INDICATOR || indicator === KILL_TASK_NAV_INDICATOR;
+
 /**
- * The waypoint the GRAY marker (world beam, radar ring) draws: nextWaypoint for a player-pin route, null for a quest route. The quest
- * route's current leg is the gold quest pin's target instead (quests/questDirections.ts), so the gray one would only duplicate it.
+ * The waypoint the GRAY marker (world beam, radar ring) draws: nextWaypoint for a player-pin route, null for a gold one. A gold route's
+ * current leg is the quest pin's target instead (quests/questPin.ts QuestPinWatch), so the gray one would only duplicate it.
  */
 export function grayWaypoint(state: NavState): NavWaypoint | null {
-  return state.kind === 'route' && state.indicator === QUEST_NAV_INDICATOR ? null : nextWaypoint(state);
+  return state.kind === 'route' && isGoldIndicator(state.indicator) ? null : nextWaypoint(state);
 }
 
 /** The held route's current step, or null with no route. */

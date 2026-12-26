@@ -10,7 +10,7 @@
  *  - `nav-jump`: a dotted arc from the step's place to where a portal, NPC teleport, recall or gem lands.
  *
  * Nothing is drawn at or to a dungeon or building end (an indoor cell, or a jump that lands indoors): the map has no place for it.
- * `dots` false (a quest route, whose waypoint is the gold quest pin) leaves out the hollow gray circles; the legs and jumps stay.
+ * `dots` false (a gold route, whose waypoint is the gold quest pin) leaves out the hollow gray circles; the legs and jumps stay.
  * Steps before the current one are done and not drawn. A step in another realm than `playerRealm` (null: unknown) is skipped.
  */
 import { gidToLcoord, getOutsideLcoord } from '../../ui/MapMarkers.js';
@@ -18,7 +18,7 @@ import { houseToMapHouse } from '../map/mapCells.js';
 import type { MapPin } from '../map/MapView.js';
 import type { Cell } from '../map/mapViewModel.js';
 import type { NavState } from './navStore.js';
-import { NAV_COLOR, isIndoorCell } from './navWaypoint.js';
+import { NAV_COLOR, isGoldIndicator, isIndoorCell } from './navWaypoint.js';
 import { NavStepFlag, NavStepKind } from './navWire.js';
 
 /** The view cell of an OUTDOOR cell id at landblock-local (x, y), or null for an indoor cell or an id no landblock owns. */
@@ -62,4 +62,9 @@ export function navMapPins(state: NavState, start: Cell | null, playerRealm: num
     from = landed;
   }
   return out;
+}
+
+/** navMapPins as the client draws it: a gold route (navWaypoint.ts isGoldIndicator) has no gray circles, its gold pin marks the leg. */
+export function navRouteMapPins(state: NavState, start: Cell | null, playerRealm: number | null = null): MapPin[] {
+  return navMapPins(state, start, playerRealm, !(state.kind === 'route' && isGoldIndicator(state.indicator)));
 }
