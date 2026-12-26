@@ -396,8 +396,8 @@ export class KillTasksModel {
 }
 
 /** How to start a task that is not running. The server drops the count at a turn-in: kills add nothing until the NPC gives a new one. */
-function toStart(r: KillTaskRow, seeNpc: string): string {
-  return r.npc ? seeNpc : r.text || 'Talk to the quest giver to start a new count.';
+function toStart(r: KillTaskRow, seeNpc: string, noName: string): string {
+  return r.npc ? seeNpc : r.text || noName;
 }
 
 /** The title without a trailing " (npc)". */
@@ -424,7 +424,7 @@ function activeRow(r: KillTaskRow, filled: boolean): KtActiveRow {
   return {
     id: r.id, name: nameOf(r), count, fraction,
     sub: listed.filter((c) => c.label).map((c) => `${c.label} ${Math.min(c.have, c.need)}/${c.need}`).join(', '),
-    text: notTaken ? toStart(r, 'Not taken yet. Talk to the NPC to start the count:') : r.text, npc: r.npc, directions: r.directions,
+    text: notTaken ? `Not taken yet. ${toStart(r, 'Talk to the NPC to start the count:', 'Talk to the quest giver to start the count.')}` : r.text, npc: r.npc, directions: r.directions,
     tone: filled ? 'filled' : notTaken ? 'notTaken' : 'normal',
   };
 }
@@ -437,5 +437,5 @@ function timerRow(r: KillTaskRow, serverNow: number): KtTimerRow {
   const again = r.state === 'readyAgain';
   const left = formatRemaining(r.availableAtUnix - serverNow);
   const note = again ? 'Ready again' : r.availableAtUnix <= 0 ? ON_COOLDOWN_TEXT : left ? `${left} left` : 'less than a minute left';
-  return { id: r.id, name: nameOf(r), npc: r.npc, directions: r.directions, note, again, say: again ? toStart(r, 'Talk to the NPC to start a new count:') : '' };
+  return { id: r.id, name: nameOf(r), npc: r.npc, directions: r.directions, note, again, say: again ? toStart(r, 'Talk to the NPC to start a new count:', 'Talk to the quest giver to start a new count.') : '' };
 }

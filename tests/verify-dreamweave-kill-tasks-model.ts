@@ -741,12 +741,18 @@ describe('kill tasks model: a task that has to be taken from its NPC', () => {
     expect(show(untaken('N')).active[0]!.text).toBe(NEVER_TAKEN);
   });
 
-  it('with no NPC name shows the server\'s own words, else who to see', () => {
+  it('with no NPC name a task never taken says so, then the server\'s own words or who to see', () => {
+    const own = 'Speak with the collector.';
+    expect(show(untaken('N', { npc: '', text: own })).active[0]!.text).toBe(`Not taken yet. ${own}`);
+    expect(show(untaken('N', { npc: '' })).active[0]!.text).toBe('Not taken yet. Talk to the quest giver to start the count.');
+  });
+
+  it('with no NPC name a ready-again task shows its note, then the server\'s own words or who to see', () => {
     const own = 'Speak with the collector again.';
-    expect(show(again('R', { npc: '', text: own })).more!.again[0]!.say).toBe(own);
-    expect(show(again('R', { npc: '' })).more!.again[0]!.say).toBe(NOBODY);
-    expect(show(untaken('N', { npc: '', text: own })).active[0]!.text).toBe(own);
-    expect(show(untaken('N', { npc: '' })).active[0]!.text).toBe(NOBODY);
+    const withOwn = show(again('R', { npc: '', text: own })).more!.again[0]!;
+    expect([withOwn.note, withOwn.say]).toEqual(['Ready again', own]);
+    const without = show(again('R', { npc: '' })).more!.again[0]!;
+    expect([without.note, without.say]).toEqual(['Ready again', NOBODY]);
   });
 
   it('counts the ready-again tasks apart from the timers, and leaves out what there is none of', () => {
