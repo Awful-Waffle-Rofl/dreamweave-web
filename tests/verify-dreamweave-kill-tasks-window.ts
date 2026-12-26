@@ -916,6 +916,17 @@ describe('kill tasks window: under the game\'s panels', () => {
     expect(Number(r.root()!.style.zIndex)).toBe(ZLayer.PANEL_BASE);
   });
 
+  it('built while the HUD is hidden, it is placed once it can be measured', () => {
+    let height = 0; // nothing in a hidden layer has a size
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height });
+    const r = rig({ host: hud(), placeFor: (_w, h) => ({ x: 100, y: 500 - h }) });
+    r.list(at('A', 10));
+    expect(r.root()!.style.top).toBe('500px');
+    height = 200;
+    r.pass(16);
+    expect(r.root()!.style.top).toBe('300px');
+  });
+
   it('comes back after the HUD is built again', () => {
     const host = hud();
     const r = rig({ host });
