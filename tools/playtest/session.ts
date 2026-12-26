@@ -126,13 +126,14 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
 /**
  * The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`.
  * No walk here avoids monsters (no detour round them outdoors, no stop short of a sleeping group indoors): `ac_walk_to` and the page's `walkTo` both do by default, so every walk
- * says false. A monster that comes at the character still stops it (stop_on_aggro, left at its default).
+ * says false. Nor does one stop for an attacker: `walkTo` and `walkToPoint` say stop_on_aggro false, which the page takes as walk on when one comes and when you are hit, and
+ * `use` says flee, the same for the walk inside it. The page's stop at critical health and its fall limit hold either way.
  */
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
-    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
-    use: (target) => tool('ac_use', { target }),
+    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, stop_on_aggro: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
+    use: (target) => tool('ac_use', { target, flee: true }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
     useOn: (item, target) => tool('ac_use_on', { item, target }),
@@ -155,7 +156,7 @@ export function makeAgentPort(profile: string): AgentPort {
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
       const client = new AgentClient(d);
-      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, avoidMonsters: false }], 320_000);
+      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, avoidMonsters: false, stopOnAggro: false }], 320_000);
       // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
       if (isStillInProgress(r)) {
         await client.call('stopMoving').catch(() => undefined);
