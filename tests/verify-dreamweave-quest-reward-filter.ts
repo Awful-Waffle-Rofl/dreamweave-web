@@ -139,6 +139,7 @@ describe('reward filter: panel (DOM)', () => {
     const doc: Document = win.document;
     const log = { tracked: [] as string[], randoms: 0, said: [] as string[], prefs: [] as Array<{ rewardMask: number }> };
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: (id) => log.tracked.push(id), random: () => { log.randoms++; }, say: (t) => log.said.push(t), rng: () => 0,
       requestList: () => true, playerLevel: () => 50, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
       savePrefs: (p) => log.prefs.push(p), ...over,

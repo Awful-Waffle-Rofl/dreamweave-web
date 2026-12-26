@@ -38,9 +38,9 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 };
 
 describe('v4 goldens (byte-exact from the contract)', () => {
-  it('the Subscribe carries the current wire version (5 since v5; v4 stays parsed)', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(6);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([6, 0, 0, 0, 0, 0, 0, 0]);
+  it('the Subscribe carries the current wire version (v4 stays parsed)', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 4', () => {
     const m = ok(G.catalogState) as QuestTrackerCatalogState;
@@ -185,6 +185,7 @@ describe('locked rows in the panel (DOM)', () => {
     const prefs: unknown[] = [];
     const tracked: string[] = [];
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: (id) => tracked.push(id), random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p), ...over,
     });
