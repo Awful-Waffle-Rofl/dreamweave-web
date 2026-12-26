@@ -147,14 +147,18 @@ export class KillTasksWindow {
     if (this.root && !this.root.isConnected) this.close(); // the HUD was built again, and our window went with it
     if (!this.root) this.open();
     else if (this.pressed) return;
+    if (this.lastHeight === 0 && this.root!.offsetHeight > 0) {
+      // Built while the HUD was hidden, when its scale could not be measured either. Before the comparison below, so that a
+      // row changing in the frame the HUD appears does not draw first and skip this.
+      this.applyGeometry(this.root!);
+      this.lastHeight = -1;
+      this.drawn = null;
+    }
     const route = this.deps.directions?.version() ?? 0;
     if (view !== this.drawn || route !== this.drawnRoute) {
       this.drawn = view;
       this.drawnRoute = route;
       this.draw(view);
-    } else if (this.lastHeight === 0 && this.root!.offsetHeight > 0) {
-      this.applyGeometry(this.root!); // built while the HUD was hidden, when its scale could not be measured either
-      this.place();
     }
     if (this.revealId !== null) this.showRevealed();
   }
