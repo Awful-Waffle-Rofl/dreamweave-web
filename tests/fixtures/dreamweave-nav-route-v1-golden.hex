@@ -11,3 +11,6 @@ req_stop: 0100000002000000
 # A Start on indicator 2 with requestId 0x1234 and its NotReady answer (ACE branch nav-answer-once, same doc).
 req_start_id: 0100000001023412
 cleared_not_ready_id: 01000000010200000000006500093412
+# The StartGuide (op 3) samples of the same doc: the request for guide SampleHunt and its Cleared TargetGone answer.
+req_start_guide: 01000000030634120a0053616d706c6548756e74
+cleared_guide_gone: 01000000010600000000006500033412

@@ -2,7 +2,8 @@
  * DreamWeave UI window snapping: the title-bar drag of a standalone DOM panel (the Quests & Pins window, the Quest List).
  * GameUI's own floaty windows have their drag inside GameUI; these panels live on the page body, so they bring the same
  * contract here: a drag that reaches the snap hooks ends with exactly one of drop or cancelDrag (snapDrag.ts).
- * Positions are page px, which equal the HUD's design px whenever the viewport meets the 800x600 minimum.
+ * Positions are page px, which equal the HUD's design px whenever the viewport meets the 800x600 minimum. A panel that sits
+ * inside the HUD layer, which is scaled down below that, passes `scale` and everything here is then in its design px.
  */
 import { clampWindowPosition } from '../../../ui/FloatyWindowModel.js';
 import type { WindowSnapHooks } from './snapController.js';
@@ -14,6 +15,8 @@ export interface SnapPanelDragOpts {
   handle: HTMLElement;
   root(): HTMLElement | null;
   windowId: number;
+  /** Page px per px of the panel's own layer, read once at each press; without it, 1. */
+  scale?(): { x: number; y: number };
   /** The snap hooks, or null while snapping is off (the drag then just moves and clamps). */
   hooks(): WindowSnapHooks | null;
   /** True for a press that must not start a drag (the close and fold buttons). */
@@ -36,15 +39,17 @@ export function wireSnapPanelDrag(o: SnapPanelDragOpts): void {
     const root = o.root();
     const w = o.doc.defaultView;
     if (!root || !w || o.ignore(ev.target as HTMLElement)) return;
-    const r = root.getBoundingClientRect();
-    const offX = ev.clientX - r.left;
-    const offY = ev.clientY - r.top;
+    const k = o.scale?.() ?? { x: 1, y: 1 };
+    const b = root.getBoundingClientRect();
+    const r = { left: b.left / k.x, top: b.top / k.y, width: b.width / k.x, height: b.height / k.y };
+    const offX = ev.clientX / k.x - r.left;
+    const offY = ev.clientY / k.y - r.top;
     const start = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
     const before = { left: root.style.left, top: root.style.top, right: root.style.right, bottom: root.style.bottom, marginLeft: root.style.marginLeft };
     const snap = beginSnapDrag(o.hooks(), o.windowId);
     let at = { x: start.x, y: start.y };
     const move = (m: MouseEvent): void => {
-      const c = clampWindowPosition(m.clientX - offX, m.clientY - offY, start.w, start.h, w.innerWidth, w.innerHeight);
+      const c = clampWindowPosition(m.clientX / k.x - offX, m.clientY / k.y - offY, start.w, start.h, w.innerWidth / k.x, w.innerHeight / k.y);
       at = c;
       placePanel(root, c.x, c.y);
       snap?.move({ x: c.x, y: c.y, w: start.w, h: start.h }, m.altKey);

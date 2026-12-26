@@ -33,7 +33,7 @@ function page(over: { storage?: MemStorage; enabled?: boolean; version?: number 
     /** How far the PC's clock is ahead of where this page started, against the server's. */
     pcAheadSec: 0,
     scope: 'acct:First',
-    /** The wire version of the session's updates (the parser does not read 8 yet, so they are applied to the store directly). */
+    /** The wire version of the session's updates (applied to the store directly). */
     version: (over.version ?? 8) as QuestWireVersion,
     sent: [] as Uint8Array[],
     storage: over.storage ?? new MemStorage(),

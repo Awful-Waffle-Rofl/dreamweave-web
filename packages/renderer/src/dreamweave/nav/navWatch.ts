@@ -11,7 +11,8 @@
  *  - `landing` is the server's teleport message (its own cell and point), never a forced-position correction; `from` is where the
  *    player stood just before it, when the host knows better than the last `position` fed;
  *  - `position` is fed only while the player is in the world: the first one after a `landing` means "the arrival is on screen";
- *  - `pin` is the trip's own pin (a player pin's slot, or the quest pin for indicator 0), null when it is not there.
+ *  - `pin` is the trip's own pin (a player pin's slot, or the quest pin for indicator 0), null when it is not there;
+ *  - a trip with a `guideId` (a kill task's, indicator 6) is judged by its route alone, and every request for it names that id.
  */
 import { ELEVATED_GOAL_M, LANDBLOCK_M } from './navFollow.js';
 import type { NavState } from './navStore.js';
@@ -82,12 +83,14 @@ export type AskReason =
   /** No answer in time. */
   | 'resend';
 
-export interface WatchRequest { indicator: number; requestId: number; reason: AskReason }
+/** `guideId`: the request is a StartGuide for this kill task; absent: a Start for the indicator. */
+export interface WatchRequest { indicator: number; requestId: number; reason: AskReason; guideId?: string }
 
 export type WatchInput =
   /** The player pressed Directions, or an agent trip began. `pin` absent: not known yet. */
   /** `testTarget`: the route goes to a target of the caller's own (`/test navto`), so no pin describes this trip. */
-  | { type: 'start'; indicator: number; autoPlay: boolean; testTarget?: boolean; pin?: WatchPin | null; now: number }
+  /** `guideId`: a kill task's route (indicator 6); it has no pin either. */
+  | { type: 'start'; indicator: number; autoPlay: boolean; testTarget?: boolean; guideId?: string; pin?: WatchPin | null; now: number }
   /** An Auto Play trip took over the held one (true) or let go of it (false). */
   | { type: 'autoPlay'; on: boolean; now: number }
   /** The trip was cancelled. */
@@ -111,6 +114,8 @@ interface Trip {
   /** Judged by the route alone: no pin is read for this trip. Lives and dies with it. */
   testTarget: boolean;
   indicator: number;
+  /** The kill task this trip goes to, or undefined. Lives and dies with the trip. */
+  guideId: string | undefined;
   autoPlay: boolean;
   /** The request awaiting its answer. */
   waiting: { requestId: number; sentAt: number; resent: boolean; reason: AskReason } | null;
@@ -324,23 +329,28 @@ function askAgain(s: WatchState, reason: AskReason, drop: boolean): void {
 }
 
 function start(s: WatchState, out: Out, input: Extract<WatchInput, { type: 'start' }>): void {
-  // A repeat press while the same target's answer is awaited is a double click.
-  if (s.trip && s.trip.indicator === input.indicator && s.trip.waiting) {
+  const testTarget = input.testTarget === true || input.guideId !== undefined;
+  // A repeat press while the same target's answer is awaited is a double click. Another kill task is another target.
+  if (s.trip && s.trip.indicator === input.indicator && s.trip.guideId === input.guideId && s.trip.waiting) {
     s.trip.autoPlay = input.autoPlay;
-    s.trip.testTarget = input.testTarget === true;
+    s.trip.testTarget = testTarget;
     if (s.trip.testTarget) s.trip.pin = s.trip.askedPin = undefined;
     return;
   }
-  const testTarget = input.testTarget === true;
   const pin = testTarget ? undefined : input.pin;
   s.trip = {
-    indicator: input.indicator, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
+    indicator: input.indicator, guideId: input.guideId, autoPlay: input.autoPlay, testTarget, waiting: null, queued: null, retry: null,
     pin: pin && copyPin(pin), askedPin: pin && copyPin(pin), pinSettleAt: null, pinAt: input.now, landedAt: null,
     lastJumpAt: null, refresh: null, gatePending: false, gateAskedAt: null, refused: '',
   };
   // A person asking again starts the automatic count over.
   s.autoAsks = [];
   send(s, out, 'start', input.now);
+}
+
+/** The request for the trip as it goes out: every send of a kill task's trip names its guide. */
+function requestOf(t: Trip, requestId: number, reason: AskReason): WatchRequest {
+  return { indicator: t.indicator, requestId, reason, ...(t.guideId !== undefined ? { guideId: t.guideId } : {}) };
 }
 
 /** Sends a request with a new id and waits for it. */
@@ -362,7 +372,7 @@ function send(s: WatchState, out: Out, reason: AskReason, now: number): void {
     t.lastJumpAt = null;
     s.route = { kind: 'pending', indicator: t.indicator };
   }
-  out.send = { indicator: t.indicator, requestId, reason };
+  out.send = requestOf(t, requestId, reason);
 }
 
 function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, now: number): void {
@@ -371,7 +381,8 @@ function answer(s: WatchState, out: Out, msg: NavRouteMsg, requestId: number, no
   // Pending is never an answer, and nothing that was not asked for is taken (an old server's step advances and replans).
   if (msg.kind === 'pending' || !t || !t.waiting || msg.indicator !== t.indicator) return;
   // An old server echoes no id; its snapshot counts only at step 0. Any other id is an answer a teleport or a newer ask overtook.
-  if (requestId !== t.waiting.requestId && requestId !== 0) return;
+  // A server that knows StartGuide always echoes, and every kill task shares indicator 6, so only the id tells their answers apart.
+  if (requestId !== t.waiting.requestId && (requestId !== 0 || t.guideId !== undefined)) return;
 
   if (msg.kind === 'snapshot') {
     if (requestId === 0 && msg.current !== 0) return;
@@ -521,7 +532,7 @@ function pump(s: WatchState, out: Out, now: number): void {
       // The same id, so a late answer to the first send still counts.
       t.waiting = { ...w, sentAt: now, resent: true };
       s.lastSentAt = now;
-      out.send = { indicator: t.indicator, requestId: w.requestId, reason: 'resend' };
+      out.send = requestOf(t, w.requestId, 'resend');
       return;
     }
     if (keptOldRoute(t)) return;

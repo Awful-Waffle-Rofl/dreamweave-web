@@ -2,7 +2,7 @@
  * DreamWeave quest tracker feed: the session glue between the wire (questTracker.ts) and the store
  * (questTrackerStore.ts). Pure apart from the injected `send` and `log`; main.ts hands it every connection event.
  *
- *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(5), the highest version this client parses) once per session; reset() re-arms it
+ *  - subscribeOnce(): sends QuestTrackerSubscribe (opcode + buildSubscribe(QUEST_TRACKER_WIRE_VERSION), the highest version this client parses) once per session; reset() re-arms it
  *    (a disconnect or a teardown), so a reconnect or a relog subscribes again.
  *  - onConnectionEvent(): feed it messages IN SESSION ORDER; a generic 'message' event with the 0x4457000D opcode is
  *    parsed and applied. A parse error keeps the state and is logged once per session. A disconnect resets.
@@ -18,11 +18,14 @@ import {
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
+import type { KillTaskStore } from './killTaskStore.js';
 import { QuestCatalogClient, webCryptoDigest, type Digest } from './questCatalog.js';
 import { createCatalogCache, type CatalogCache } from './questCatalogCache.js';
 
 export interface QuestTrackerFeedDeps {
   store: QuestTrackerStore;
+  /** v8: where the kill task rows go. Without it they are dropped. */
+  killTasks?: KillTaskStore;
   /** Sends one whole game message (opcode included). Throwing leaves the feed unsubscribed / the request unsent. */
   send: (bytes: Uint8Array) => void;
   log: (text: string) => void;
@@ -117,12 +120,17 @@ export class QuestTrackerFeed {
         else this.catalog.onStatus(msg);
         return true;
       }
+      if (msg.kind === 'killTasks') {
+        this.deps.store.noteWireVersion(msg.version);
+        this.deps.killTasks?.apply(msg);
+        return true;
+      }
       // An op 8 reply is the whole catalog as page 0 of 1: it goes to fullLog only and never replaces the paged log state.
       if (msg.kind === 'log' && this.listing?.mode === 'v2' && isWholeCatalog(msg.page, msg.pages)) this.onLogReply(msg.page, msg.pages, msg.entries);
       else {
         this.deps.store.apply(msg);
         if (msg.kind === 'log') this.onLogReply(msg.page, msg.pages, msg.entries);
-        else if (msg.kind === 'disabled') { this.dropList(); this.catalog.disable(); }
+        else if (msg.kind === 'disabled') { this.dropList(); this.catalog.disable(); this.deps.killTasks?.clear(); }
         // The character's state moved: the v3 list asks for a fresh status (at most once a second).
         else if ((msg.kind === 'tracker' || msg.kind === 'started') && msg.version >= 3) this.catalog.requestStatus();
       }
@@ -250,6 +258,7 @@ export class QuestTrackerFeed {
     this.dropList();
     this.catalog.reset();
     this.deps.store.clear();
+    this.deps.killTasks?.clear();
   }
 
   /** Op 9 or 10 with a hash tail. Never sent unless the negotiated version is 3: an older server drops them. */

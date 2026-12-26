@@ -324,9 +324,16 @@ export class SessionLifecycle {
     return this.lastEnteredGuid;
   }
 
+  /**
+   * Told the character's name with every request to enter the world, so what is kept per character follows it on every way
+   * in: picked from the list, or entered straight after creation.
+   */
+  onCharacter: ((name: string) => void) | null = null;
+
   /** Player picked a character (or auto-enter fired) — remember it for
    *  reconnect resume and clear any prior logout intent. */
-  noteEnterWorldRequested(guid: number): void {
+  noteEnterWorldRequested(guid: number, name?: string): void {
+    if (name !== undefined) this.onCharacter?.(name);
     if (guid !== this.createdGuid) this.createdGuid = null;
     this.lastEnteredGuid = guid;
     this.manualLogout = false;

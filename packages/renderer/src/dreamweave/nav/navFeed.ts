@@ -8,13 +8,14 @@
  *    answer it is waiting for. A parse error keeps the state and is logged once per session. 'disconnected' ends the session.
  *  - startNav sends the request the watch asks for (false for a bad indicator, a repeat press while the same one is awaited, or a
  *    failed send). stopNav is local: nothing goes out.
+ *  - startGuide is startNav for a kill task (op 3, indicator 6): no pin is read for it, and the watch's re-asks name the task.
  *  - An Auto Play trip (startNav `autoPlay`, or takeOver) ends by its own walk: walkArrived and portalRefused are the follower's words.
  *  - landing / pinsChanged / trackerChanged: what the watch judges the trip by (wireNav.ts connects them).
  *  - While a trip is held the feed looks every POLL_MS at where the player is (`sample`) and at the watch's next deadline.
  *    A look that changes nothing allocates and publishes nothing.
  *  - A Cleared note ("You have arrived.") expires CLEARED_NOTE_MS after it appeared: the store goes back to empty.
  */
-import { NAV_ROUTE, NavOp, buildNavRequestMessage, parseNavRoute } from './navWire.js';
+import { KILL_TASK_NAV_INDICATOR, NAV_ROUTE, NavOp, buildNavRequestMessage, isSendableGuideId, parseNavRoute } from './navWire.js';
 import {
   NOTE_TARGET_GONE, initialWatchState, positionMatters, watchDeadline, watchStep,
   type WatchInput, type WatchPin, type WatchPos, type WatchRequest, type WatchResult, type WatchState,
@@ -97,7 +98,18 @@ export class NavFeed {
   startNav(indicator: number, from = 'unknown', autoPlay = false, testTarget = false): boolean {
     if (!Number.isInteger(indicator) || indicator < 0 || indicator > 5) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
     const pin = this.deps.pinFor?.(indicator);
-    const r = watchStep(this.watch, { type: 'start', indicator, autoPlay, testTarget, ...(pin !== undefined ? { pin } : {}), now: this.now() });
+    return this.ask(indicator, from, { type: 'start', indicator, autoPlay, testTarget, ...(pin !== undefined ? { pin } : {}), now: this.now() });
+  }
+
+  /** Whether a StartGuide went out: the route to one kill task's next NPC. False for an id the wire cannot carry. */
+  startGuide(guideId: string, from = 'unknown'): boolean {
+    const indicator = KILL_TASK_NAV_INDICATOR;
+    if (!isSendableGuideId(guideId)) { this.report({ op: 'start', from, indicator, sent: false, why: 'bad-indicator' }); return false; }
+    return this.ask(indicator, from, { type: 'start', indicator, guideId, autoPlay: false, now: this.now() });
+  }
+
+  private ask(indicator: number, from: string, input: WatchInput): boolean {
+    const r = watchStep(this.watch, input);
     // A repeat press sends nothing, but the trip it joins takes the caller's way of arriving.
     if (!r.send) { this.commit(r); this.report({ op: 'start', from, indicator, sent: false, why: 'debounced' }); return false; }
     const sent = this.sendRequest(r.send);
@@ -142,7 +154,7 @@ export class NavFeed {
   /** A pin feed or the quest tracker changed: the trip's pin may have. `questMovedOn`: the tracked quest is on another step. */
   pinsChanged(questMovedOn = false): void {
     const t = this.watch.trip;
-    if (!t) return;
+    if (!t || t.guideId !== undefined) return;
     const pin = this.deps.pinFor?.(t.indicator);
     if (pin === undefined) return;
     this.look();
@@ -217,7 +229,7 @@ export class NavFeed {
     }
     this.commit(r);
     // A vanished player pin takes its panel row with it, so the note has nowhere to show. An old server says it in chat itself.
-    if (r.note === NOTE_TARGET_GONE && trip && trip.indicator > 0 && this.echoesIds) this.deps.say?.(r.note);
+    if (r.note === NOTE_TARGET_GONE && trip && trip.indicator > 0 && trip.guideId === undefined && this.echoesIds) this.deps.say?.(r.note);
     return r;
   }
 
@@ -248,7 +260,8 @@ export class NavFeed {
   }
 
   private sendRequest(q: WatchRequest): boolean {
-    return this.trySend(buildNavRequestMessage(NavOp.Start, q.indicator, q.requestId), 'start');
+    const op = q.guideId === undefined ? NavOp.Start : NavOp.StartGuide;
+    return this.trySend(buildNavRequestMessage(op, q.indicator, q.requestId, q.guideId), 'start');
   }
 
   private report(e: NavSendEvent): void {

@@ -42,9 +42,9 @@ const op11 = (id: number[], mask: number[]): number[] => [1, 0, 0, 0, 11, 0, 0, 
 const opcode = (): number[] => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, QUEST_TRACKER_REQUEST, true); return [...b]; };
 
 describe('quest tracker wire v7: the request', () => {
-  it('subscribes with version 7', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
+  it('subscribes with the current version, 8', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('carries the search text and the mask', () => {
     expect(Array.from(buildRandomFilteredRequest('ring', 0x00008001))).toEqual(op11(ascii('ring'), [0x01, 0x80, 0, 0]));
@@ -139,6 +139,12 @@ describe('quest tracker wire v7: the list Random button', () => {
     t.random();
     expect(t.sent.map((m) => Array.from(m))).toEqual([[...opcode(), ...op11(ascii('Quest b'), [0, 0x80, 0, 0])]]);
     expect(t.log).toEqual({ tracked: [], reveals: 1, said: [] });
+  });
+  it('a v8 session still has the filtered Random', async () => {
+    const t = await rig(8);
+    expect(t.feed.supportsRandomFiltered).toBe(true);
+    t.random();
+    expect(t.sent.map((m) => m[8])).toEqual([11]);
   });
   it('picks locally on a v6 session and sends nothing', async () => {
     const t = await rig(6);

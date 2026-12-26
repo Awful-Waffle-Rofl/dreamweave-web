@@ -2,7 +2,8 @@
  * DreamWeave Nav-to route feed, v1 wire (browser side, no UI).
  *
  * The contract is frozen in the ACE repo at Docs/WebClient/nav-route-v1.md:
- *  - C2S 0x44570014 NavRequest: an 8-byte body (version, op, indicator, requestId u16 at byte 6);
+ *  - C2S 0x44570014 NavRequest: an 8-byte body (version, op, indicator, requestId u16 at byte 6); op 3 (StartGuide, a kill
+ *    task's route, indicator 6) has the guide id after it as a u16 length and UTF-8;
  *  - S2C 0x44570015 NavRoute: a 16-byte header (requestId u16 echoed at byte 14), then `count` length-prefixed step entries.
  * The parse function takes the payload only (the opcode already consumed); the build function includes the opcode.
  *
@@ -28,7 +29,9 @@ export const CLIENT_ROUTE_LOST = 200;
 /** As above: the request and its resend both went unanswered. */
 export const CLIENT_NO_ANSWER = 201;
 export enum NavRouteKind { Snapshot = 0, Cleared = 1, Disabled = 2, Pending = 3 }
-export enum NavOp { Subscribe = 0, Start = 1, Stop = 2 }
+export enum NavOp { Subscribe = 0, Start = 1, Stop = 2, StartGuide = 3 }
+/** The indicator of a StartGuide (a kill task's route) and of its answers. */
+export const KILL_TASK_NAV_INDICATOR = 6;
 
 export interface NavStep {
   kind: NavStepKind;
@@ -53,7 +56,7 @@ export interface NavStep {
 
 export interface NavRouteMsg {
   kind: 'snapshot' | 'cleared' | 'disabled' | 'pending';
-  /** 0 to 5; 0 on Disabled. */
+  /** 0 to 5, or 6 as the answer to a StartGuide; 0 on Disabled. */
   indicator: number;
   serverNowUnix: number;
   /** Snapshot: index of the step the player is on; else 0. */
@@ -75,6 +78,8 @@ const HEADER_BYTES = 16;
 const MIN_ENTRY_BYTES = 1 + 1 + 4 + 12 + 2 + 4 + 4 + 12 + 2;
 const MAX_STEPS = 16;
 const MAX_INDICATOR = 5;
+/** The longest guide id a StartGuide carries, in UTF-8 bytes. */
+export const MAX_GUIDE_ID_BYTES = 48;
 const KIND_NAMES: Record<number, NavRouteMsg['kind']> = { 0: 'snapshot', 1: 'cleared', 2: 'disabled', 3: 'pending' };
 
 const bad = (reason: NavWireErrorReason, detail: string): { ok: false; error: NavWireError } => ({ ok: false, error: { reason, detail } });
@@ -101,7 +106,7 @@ function parse(bytes: Uint8Array): NavRouteParse {
   const kind = KIND_NAMES[dv.getUint8(4)];
   if (kind === undefined) return bad('kind', `unknown kind ${dv.getUint8(4)}`);
   const indicator = dv.getUint8(5);
-  if (indicator > MAX_INDICATOR) return bad('entry', `indicator ${indicator} above ${MAX_INDICATOR}`);
+  if (indicator > MAX_INDICATOR && indicator !== KILL_TASK_NAV_INDICATOR) return bad('entry', `indicator ${indicator} is not 0 to ${MAX_INDICATOR} or ${KILL_TASK_NAV_INDICATOR}`);
   const count = dv.getUint16(6, true);
   const serverNowUnix = dv.getUint32(8, true);
   const current = dv.getUint8(12);
@@ -152,14 +157,25 @@ function parse(bytes: Uint8Array): NavRouteParse {
   return { ok: true, msg: { kind, indicator, serverNowUnix, current, reason, requestId, steps } };
 }
 
-/** The full C2S NavRequest message: opcode, then version, op, indicator, requestId. Subscribe sends indicator 0. */
-export function buildNavRequestMessage(op: NavOp, indicator = 0, requestId = 0): Uint8Array {
-  const b = new Uint8Array(12);
+/** Whether a StartGuide can carry `guideId`: 1 to 48 bytes of UTF-8. */
+export function isSendableGuideId(guideId: string): boolean {
+  const n = new TextEncoder().encode(guideId).length;
+  return n >= 1 && n <= MAX_GUIDE_ID_BYTES;
+}
+
+/** The full C2S NavRequest message: opcode, then version, op, indicator, requestId, and for a StartGuide the guide id. Subscribe sends indicator 0. */
+export function buildNavRequestMessage(op: NavOp, indicator = 0, requestId = 0, guideId = ''): Uint8Array {
+  const id = op === NavOp.StartGuide ? new TextEncoder().encode(guideId) : null;
+  const b = new Uint8Array(12 + (id ? 2 + id.length : 0));
   const v = new DataView(b.buffer);
   v.setUint32(0, NAV_REQUEST, true);
   v.setUint32(4, NAV_WIRE_VERSION, true);
   v.setUint8(8, op);
   v.setUint8(9, op === NavOp.Subscribe ? 0 : indicator & 255);
   v.setUint16(10, requestId, true);
+  if (id) {
+    v.setUint16(12, id.length, true);
+    b.set(id, 14);
+  }
   return b;
 }
