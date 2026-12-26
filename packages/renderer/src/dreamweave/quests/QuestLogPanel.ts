@@ -279,11 +279,12 @@ export class QuestLogPanel {
     const waitedNow = nowMs - this.openedMs >= QUEST_LIST_WAIT_MS;
     const waitFlip = this.mode === 'loading' && waitedNow && !this.waitedOut;
     const stallFlip = stalled !== this.stalled;
+    // Kept on every frame, drawn or not: Random judges cooldowns by this clock, and the cooling rows may all be on the other tab.
+    this.lastSrc = src;
     if (revision === this.lastRevision && !tick && !levelMoved && !waitFlip && !stallFlip) return;
     this.lastRevision = revision;
     this.lastDrawMs = nowMs;
     this.lastLevel = level;
-    this.lastSrc = src;
     this.waitedOut = waitedNow;
     this.stalled = stalled;
     this.render(build());
@@ -627,8 +628,8 @@ export class QuestLogPanel {
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
     sh.level.textContent = lv > 0 ? `Level ${lv}` : '';
-    sh.tabs.permanent.textContent = `Permanent  ${view.permanentCount}`;
-    sh.tabs.daily.textContent = `Daily  ${view.dailyCount}`;
+    sh.tabs.permanent.textContent = `One-time  ${view.oneTimeCount}`;
+    sh.tabs.daily.textContent = `Repeatable  ${view.repeatableCount}`;
     for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
     sh.hideLocked.checked = this.prefs.hideLocked;

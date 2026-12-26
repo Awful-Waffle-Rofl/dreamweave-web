@@ -196,7 +196,8 @@ describe('season rows in the list model', () => {
     expect(rowOf([e({ season: WIN, outOfSeason: false })], 'q', { serverNowUnix: HOLIDAY_END + 86400 })!.subText).toBe('Seasonal');
   });
   it('a started row keeps its usual text and a Complete row shows no season text', () => {
-    expect(rowOf([e({ season: WIN, started: true })], 'q', { serverNowUnix: HOLIDAY_START + 86400 })!.subText).toBe('Ready to start');
+    expect(rowOf([e({ season: WIN, started: true })], 'q', { serverNowUnix: HOLIDAY_START + 86400 })!.subText).toBe('In progress');
+    expect(rowOf([e()], 'q')!.subText).toBe('Ready to start');
     expect(rowOf([e({ season: WIN, complete: true, outOfSeason: true })], 'q')).toMatchObject({ subText: 'Completed', dim: false, outOfSeason: false });
   });
   it('Locked wins over OutOfSeason for the text; both dim and neither can be tracked', () => {
