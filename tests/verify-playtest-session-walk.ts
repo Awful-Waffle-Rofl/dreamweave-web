@@ -1,7 +1,7 @@
 /**
  * The session port's baked-walk calls (tools/playtest/session.ts `makeAgentPort`): what `walkToPoint` sends the daemon, and how it reads the daemon's answer.
  * The daemon is faked at `AgentClient`, so these pin the wiring, not the page.
- *  - every walking call (`walkTo` through ac_walk_to, `walkToPoint`) tells the daemon not to avoid monsters, and never touches `stopOnAggro`;
+ *  - every walking call (`walkTo` through ac_walk_to, `walkToPoint`, `use`) tells the daemon not to avoid monsters and not to stop for an attacker;
  *  - the daemon's "still in progress" reply (an acting call that outlived 240 s) is NOT an arrival: not ok, and `stopMoving` is sent.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,11 +30,11 @@ const POINT = { cell: 0x72020274, x: 82, y: -30, z: 0 };
 beforeEach(() => { calls.length = 0; answers = {}; });
 
 describe('session walkToPoint', () => {
-  it('the daemon is told not to avoid monsters, and stop_on_aggro is left alone', async () => {
+  it('the daemon is told not to avoid monsters and not to stop for an attacker', async () => {
     await makeAgentPort('p').walkToPoint!(POINT, 3, 60_000);
     const opts = calls.find((c) => c.method === 'walkTo')!.args[1] as Record<string, unknown>;
     expect(opts.avoidMonsters).toBe(false);
-    expect(opts).not.toHaveProperty('stopOnAggro');
+    expect(opts.stopOnAggro).toBe(false);
     expect(opts).toMatchObject({ within: 3, timeoutMs: 60_000 });
     expect(typeof opts.z).toBe('number');
     // The point's own cell and exact global place travel with the map text, so the page does not re-derive the room from the text.
@@ -60,7 +60,7 @@ describe('session walkToPoint', () => {
 describe('session walkTo: through ac_walk_to', () => {
   /** The ac_walk_to tool runs against a caller the test hands it (the hosted connector's seam), which records the daemon call. */
   const caller = { notice: null, call: async (method: string, args: unknown[] = []): Promise<unknown> => { calls.push({ method, args }); return answers[method]; } };
-  it('every walk tells the daemon not to avoid monsters, by name, by guid and by map coordinates, and leaves stop_on_aggro alone', async () => {
+  it('every walk tells the daemon not to avoid monsters and not to stop for an attacker, by name, by guid and by map coordinates', async () => {
     await TOOL_CALLER.run(caller as never, async () => {
       answers = { walkTo: { ok: true, message: 'arrived' } };
       const port = makeAgentPort('p');
@@ -70,8 +70,16 @@ describe('session walkTo: through ac_walk_to', () => {
       expect(sent).toHaveLength(4);
       for (const o of sent) {
         expect(o.avoidMonsters).toBe(false);
-        expect(o).not.toHaveProperty('stopOnAggro');
+        expect(o.stopOnAggro).toBe(false);
       }
+    });
+  });
+
+  it('use tells the daemon to walk on through hits', async () => {
+    await TOOL_CALLER.run(caller as never, async () => {
+      answers = { use: { ok: true, message: 'used' } };
+      await makeAgentPort('p').use('#70145111');
+      expect(calls.find((c) => c.method === 'use')!.args).toEqual([0x70145111, { flee: true }]);
     });
   });
 
