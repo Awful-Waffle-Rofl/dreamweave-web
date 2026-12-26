@@ -8,6 +8,7 @@ import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTa
 import { KT_HIDDEN_PREFIX, loadKillTasksHidden } from '../packages/renderer/src/dreamweave/quests/killTasksStorage.js';
 import type { LegBoxView } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { resolveLayout, type WindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
 import { KILL_TASKS_WINDOW_ID, isClientLocalWindowId, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -37,7 +38,9 @@ function fakeDirections() {
   return d;
 }
 
-function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } = {}) {
+type Box = { x: number; y: number; w: number; h: number };
+type Deps = Parameters<typeof createKillTasks>[2];
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear'>> = {}) {
   const clock = { ms: 1000 };
   const store = new KillTaskStore(() => KT_NOW * 1000);
   const data = o.storage ?? new Map<string, string>();
@@ -51,6 +54,7 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
     track: (id) => { calls.push(`track ${id}`); return net.sends; },
     revealQuests: () => calls.push('reveal'),
     onWantedChanged: (on) => calls.push(`wanted ${on}`),
+    placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear,
   });
   const send = (parts: number, rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts, rows });
   const root = (): HTMLElement | null => doc.getElementById(KILL_TASKS_ROOT_ID);
@@ -169,7 +173,7 @@ describe('kill tasks window: what is on screen', () => {
 
   it('draws the count and the bar, gold while it has just filled', () => {
     const r = rig();
-    r.list(at('A', 10, { counters: [{ have: 34, need: 50, label: 'Sample Olthoi' }] }));
+    r.list(at('A', 10, { counters: [{ have: 34, need: 50, label: 'Sample Beast' }] }));
     expect(r.all('.dwkt-count')[0].textContent).toBe('34 / 50');
     expect((r.root()!.querySelector('.dwkt-bar i') as HTMLElement).style.width).toBe('68%');
     r.change(at('A', 0, full()));
@@ -208,7 +212,7 @@ describe('kill tasks window: what is on screen', () => {
 });
 
 describe('kill tasks window: hiding, focus and redraws', () => {
-  it('hides the row pressed and no other, and Undo brings it back, by keyboard', () => {
+  it('hides the row pressed and no other; Undo brings it back where it was and takes the focus there', () => {
     const r = rig();
     r.list(at('A', 10), at('B', 20), at('C', 30));
     r.control('hide:B')!.focus();
@@ -219,7 +223,7 @@ describe('kill tasks window: hiding, focus and redraws', () => {
     expect(r.focused()).toBe('undo');
     expect(loadKillTasksHidden(r.storage, 'acct:One').map((h) => h.id)).toEqual(['B']);
     r.click('undo');
-    expect(r.shown()).toEqual(['B', 'A', 'C']);
+    expect(r.shown()).toEqual(['A', 'B', 'C']);
     expect(r.text()).not.toContain('Hidden:');
     expect(r.focused()).toBe('hide:B');
     expect(loadKillTasksHidden(r.storage, 'acct:One')).toEqual([]);
@@ -255,8 +259,10 @@ describe('kill tasks window: hiding, focus and redraws', () => {
     const body = r.root()!.querySelector('.dwkt-body') as HTMLElement;
     r.control('hide:C')!.focus();
     body.scrollTop = 40;
+    const swap = body.replaceChildren.bind(body);
+    body.replaceChildren = (...nodes) => { body.scrollTop = 0; swap(...nodes); };
     const before = r.control('hide:C');
-    r.change(at('C', 0, { counters: [{ have: 11, need: 50, label: 'Sample Olthoi' }] }));
+    r.change(at('C', 0, { counters: [{ have: 11, need: 50, label: 'Sample Beast' }] }));
     expect(r.text()).toContain('11 / 50');
     expect(r.control('hide:C')).not.toBe(before); // it was redrawn
     expect(r.focused()).toBe('hide:C');
@@ -475,5 +481,114 @@ describe('kill tasks: Track in the Quest List', () => {
     r.kt.track('A');
     r.kt.track('SampleQuest');
     expect(r.calls).toEqual(['track A', 'track SampleQuest', 'reveal']);
+  });
+});
+
+describe('kill tasks window: docks that grow upward', () => {
+  /** A screen 1024 by 768 with the real snap resolver; `lead` is window 10, what the dock follows. */
+  const dock = (snap: WindowSnap, lead: Box = { x: 600, y: 600, w: 340, h: 120 }) => {
+    const resolve = (w: number, h: number) => resolveLayout(
+      { windows: new Map<number, WindowSnap>([[KILL_TASKS_WINDOW_ID, snap]]) },
+      new Map([[KILL_TASKS_WINDOW_ID, { w, h }], [10, { w: lead.w, h: lead.h }]]), new Map([[10, lead]]), { w: 1024, h: 768 },
+    ).get(KILL_TASKS_WINDOW_ID) ?? null;
+    return { placeFor: resolve, adjustResize: (b: Box) => ({ ...b, ...resolve(b.w, b.h) }) };
+  };
+  /** happy-dom lays nothing out: the window's height is its rows', or what it is sized to, and never above its maximum. */
+  const layOut = () => {
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const natural = parseInt(this.style.height, 10) || 60 + 40 * this.querySelectorAll('[data-task]').length;
+        return Math.min(natural, parseInt(this.style.maxHeight, 10) || Infinity);
+      },
+    });
+    win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const [left, top, width, height] = [parseInt(this.style.left, 10), parseInt(this.style.top, 10), parseInt(this.style.width, 10), this.offsetHeight];
+      return { left, top, width, height, right: left + width, bottom: top + height };
+    };
+  };
+  const box = (r: ReturnType<typeof rig>) => ({ top: parseInt(r.root()!.style.top, 10), height: r.root()!.offsetHeight });
+
+  it.each([
+    ['the bottom edge of the screen', { h: 'right', v: 'bottom', dx: 0, dy: 0 } as WindowSnap, 768],
+    ['the top of another window near the screen\'s bottom', { to: 10, edge: 'top', align: 'right' } as WindowSnap, 700],
+    ['the side of another window, bottoms aligned', { to: 10, edge: 'left', align: 'bottom' } as WindowSnap, 720],
+  ])('snapped to %s it grows with its rows', (name, snap, bottom) => {
+    layOut();
+    const r = rig(dock(snap, name.startsWith('the top') ? { x: 600, y: 700, w: 340, h: 60 } : undefined));
+    r.list(at('A', 10));
+    expect(box(r)).toEqual({ top: bottom - 100, height: 100 });
+    r.list(...[1, 2, 3, 4, 5].map((n) => at(`T${n}`, n)));
+    expect(box(r)).toEqual({ top: bottom - 260, height: 260 });
+  });
+
+  it('snapped to the bottom edge it can be made taller by its corner', () => {
+    layOut();
+    const r = rig(dock({ h: 'right', v: 'bottom', dx: 0, dy: 0 }));
+    r.list(at('A', 10), at('B', 20), at('C', 30));
+    r.root()!.querySelector('.dwkt-grip')!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 0, clientY: 200 }));
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 0, clientY: 200 }));
+    expect(box(r)).toEqual({ top: 768 - 380, height: 380 });
+  });
+
+  it('growing downward it stops above a window it is told to keep clear, and only one it is beside', () => {
+    layOut();
+    const under = dock({ to: 10, edge: 'bottom', align: 'right' }, { x: 684, y: 0, w: 340, h: 180 });
+    const rows = [1, 2, 3, 4, 5].map((n) => at(`T${n}`, n));
+    const r = rig({ ...under, keepClear: () => [{ x: 714, y: 420, w: 310, h: 132 }] });
+    r.list(...rows);
+    expect(box(r)).toEqual({ top: 180, height: 240 });
+    r.kt.endSession();
+    const s = rig({ ...under, keepClear: () => [{ x: 0, y: 420, w: 310, h: 132 }] });
+    s.list(...rows);
+    expect(box(s)).toEqual({ top: 180, height: 260 });
+  });
+});
+
+describe('kill tasks window: a press and a redraw', () => {
+  it('a redraw between mouse down and mouse up does not lose the click', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    const x = r.control('hide:B')!;
+    x.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
+    r.change(at('A', 0, { counters: [{ have: 11, need: 50, label: 'Sample Beast' }] }));
+    expect(x.isConnected).toBe(true);
+    expect(r.text()).not.toContain('11 / 50');
+    x.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    x.dispatchEvent(new win.MouseEvent('click', { detail: 1, bubbles: true }));
+    expect(r.shown()).toEqual(['A']);
+    expect(r.text()).toContain('11 / 50');
+  });
+
+  it('a press let go somewhere else holds nothing up', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.control('hide:A')!.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true }));
+    win.dispatchEvent(new win.Event('blur'));
+    r.change(at('A', 0, { counters: [{ have: 11, need: 50, label: 'Sample Beast' }] }));
+    expect(r.text()).toContain('11 / 50');
+  });
+});
+
+describe('kill tasks: a Track with no answer', () => {
+  it('opens Quests & Pins when the wait ends, as before kill tasks', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.kt.track('SampleQuest');
+    r.pass(KT_TRACK_WAIT_MS - 1);
+    expect(r.calls).toEqual(['track SampleQuest']);
+    r.pass(1);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
+  });
+
+  it('but not when the server answered with another quest (a refused Track)', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.kt.track('SampleQuest');
+    r.tracker.tracker = { quest: { hasQuest: true, questId: 'Old' } };
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['track SampleQuest']);
   });
 });

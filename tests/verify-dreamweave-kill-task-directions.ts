@@ -350,7 +350,7 @@ describe('the row it was started for', () => {
     r.say('snapshot');
     r.kt.list({ ...r.hunt }, { ...r.other });
     r.kt.part(0, 2, { ...r.other });
-    r.kt.part(1, 2, { ...r.hunt, counters: [{ have: 60, need: 50, label: 'Sample Olthoi' }] });
+    r.kt.part(1, 2, { ...r.hunt, counters: [{ have: 60, need: 50, label: 'Sample Beast' }] });
     r.kt.change({ ...r.other, state: 'turnedIn' });
     expect(r.kills.activeId()).toBe('SampleHunt');
     expect(r.state.kind).toBe('route');

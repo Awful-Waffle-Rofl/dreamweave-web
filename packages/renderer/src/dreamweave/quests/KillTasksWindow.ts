@@ -54,6 +54,8 @@ export interface KillTasksWindowDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
+  /** Windows a window growing downward stops above and scrolls instead (the toolbar). Asked at each redraw. */
+  keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
   windowOpacity?(): ChatOpacityOptions;
 }
 
@@ -125,6 +127,8 @@ export class KillTasksWindow {
   private geometry: KillTasksGeometry | null | undefined;
   /** The control that takes the focus at the next draw, when the focused one is about to go. */
   private focusNext: string | null = null;
+  /** A mouse button is down in the body: a redraw now would take the pressed control away and lose its click. */
+  private pressed = false;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: KillTasksWindowDeps) {}
 
@@ -135,6 +139,7 @@ export class KillTasksWindow {
     const view = this.deps.model.view(this.deps.store, nowMs, this.rowCap());
     if (!view.visible || !this.deps.wanted()) { this.close(); return; }
     if (!this.root) this.open();
+    else if (this.pressed) return;
     const route = this.deps.directions?.version() ?? 0;
     if (view === this.drawn && route === this.drawnRoute) return;
     this.drawn = view;
@@ -149,6 +154,7 @@ export class KillTasksWindow {
     this.opacity = null;
     this.drawn = null;
     this.focusNext = null;
+    this.pressed = false;
   }
 
   /** The session or the character ended: the window goes and the saved geometry is read afresh. */
@@ -211,12 +217,27 @@ export class KillTasksWindow {
       moved: (r) => { this.save({ x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
     });
     this.body = this.el('div', 'dwkt-body');
+    this.body.addEventListener('mousedown', () => this.holdWhilePressed());
     root.append(title, this.body, this.buildGrip());
     this.host.appendChild(root);
     this.root = root;
     this.opacity = new WindowOpacity(root, (engaged) => windowBackgroundAlpha(this.deps.windowOpacity?.() ?? {}, engaged));
     this.drawn = null;
     this.lastHeight = -1;
+  }
+
+  /** mouseup comes before click, and the redraw waits for the next frame, so the click lands. */
+  private holdWhilePressed(): void {
+    const w = this.doc.defaultView;
+    if (!w) return;
+    this.pressed = true;
+    const release = (): void => {
+      this.pressed = false;
+      w.removeEventListener('mouseup', release, true);
+      w.removeEventListener('blur', release);
+    };
+    w.addEventListener('mouseup', release, true);
+    w.addEventListener('blur', release); // not in capture: that would hear every control's own blur
   }
 
   private buildGrip(): HTMLElement {
@@ -229,10 +250,12 @@ export class KillTasksWindow {
       const r = root.getBoundingClientRect();
       const startX = ev.clientX;
       const startY = ev.clientY;
+      // Held by its bottom edge, it grows upward: the room is above that edge, not below the top.
+      const most = Math.max(HEIGHT_MIN, this.hold(root, r.width).bottom === null ? w.innerHeight - r.top : r.bottom);
       let last: { x: number; y: number; w: number; h: number } | null = null;
       const move = (m: MouseEvent): void => {
         const nw = Math.round(Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), QP_WIDTH_MAX));
-        const nh = Math.round(Math.min(Math.max(HEIGHT_MIN, r.height + m.clientY - startY), Math.max(HEIGHT_MIN, w.innerHeight - r.top)));
+        const nh = Math.round(Math.min(Math.max(HEIGHT_MIN, r.height + m.clientY - startY), most));
         // Docked to the right edge, a wider window grows to the left: the snap layout says where it goes.
         const want = { x: Math.round(Math.max(0, Math.min(r.left, w.innerWidth - nw))), y: Math.round(r.top), w: nw, h: nh };
         last = this.deps.adjustResize?.(want) ?? want;
@@ -254,18 +277,41 @@ export class KillTasksWindow {
     return grip;
   }
 
-  /** Keeps the window where the snap layout says, and an unsized one no taller than the screen under its top. */
+  /**
+   * Where the snap layout holds a window of this width: its top left at the smallest height and, when it is held by its bottom
+   * edge (a screen or window snap that puts a taller window higher), that edge.
+   */
+  private hold(root: HTMLElement, w: number): { x: number; y: number; bottom: number | null } {
+    const a = this.deps.placeFor?.(w, HEIGHT_MIN);
+    const b = this.deps.placeFor?.(w, HEIGHT_MIN + 1);
+    if (!a || !b) return { x: parseInt(root.style.left, 10) || 0, y: parseInt(root.style.top, 10) || 0, bottom: null };
+    return { x: a.x, y: a.y, bottom: a.y - b.y === 1 ? a.y + HEIGHT_MIN : null };
+  }
+
+  /** The height between a window's top and the screen's bottom, or the top of a window it has to keep clear. */
+  private roomBelow(x: number, y: number, w: number): number {
+    let floor = this.viewport().h;
+    for (const r of this.deps.keepClear?.() ?? []) if (r.x < x + w && x < r.x + r.w && r.y > y) floor = Math.min(floor, r.y);
+    return floor - y;
+  }
+
+  /** Keeps the window where the snap layout says, and an unsized one no taller than the room it has to grow into. */
   private place(): void {
     const root = this.root;
     if (!root) return;
     const w = root.offsetWidth || parseInt(root.style.width, 10) || QP_WIDTH_DEFAULT;
+    // The maximum comes first and never from the current height: a window held by its bottom edge could not grow again.
+    if (root.style.height) root.style.maxHeight = '';
+    else {
+      const held = this.hold(root, w);
+      root.style.maxHeight = `${Math.max(HEIGHT_MIN, held.bottom ?? this.roomBelow(held.x, held.y, w))}px`;
+    }
     const h = root.offsetHeight;
     if (h !== this.lastHeight) {
       this.lastHeight = h;
       const p = this.deps.placeFor?.(w, h);
       if (p) placePanel(root, p.x, p.y);
     }
-    root.style.maxHeight = root.style.height ? '' : `${Math.max(HEIGHT_MIN, this.viewport().h - (parseInt(root.style.top, 10) || 0))}px`;
   }
 
   // ---- drawing
@@ -340,7 +386,7 @@ export class KillTasksWindow {
     if (view.undo) {
       const id = view.undo.id;
       const line = this.el('div', 'dwkt-line');
-      line.append(this.cut('span', 'dwkt-wait', `Hidden: ${view.undo.name}`), this.button('undo', 'dwkt-show', 'Undo', () => this.act(() => model.show(id), `hide:${id}`)));
+      line.append(this.cut('span', 'dwkt-wait', `Hidden: ${view.undo.name}`), this.button('undo', 'dwkt-show', 'Undo', () => this.act(() => model.undoHide(), `hide:${id}`)));
       out.push(line);
     }
     out.push(...view.active.map((r) => this.activeRow(r)));
@@ -409,7 +455,10 @@ export class KillTasksWindow {
     const mine = directions.activeId() === r.id;
     const legs = mine ? directions.legs() : null;
     const running = mine && legs?.kind !== 'note';
-    const b = this.button(`go:${r.id}`, 'dwkt-go dwkt-cut', running ? `Stop directions to ${r.npc}` : r.npc, () => this.act(() => directions.toggle(r.id)));
+    const b = this.button(`go:${r.id}`, 'dwkt-go dwkt-cut', running ? `Stop directions to ${r.npc}` : r.npc, () => this.act(() => {
+      this.deps.model.keepReadyOpen(r.id);
+      directions.toggle(r.id);
+    }));
     b.title = b.textContent ?? '';
     row.appendChild(b);
     if (running) row.classList.add('dwkt-on');

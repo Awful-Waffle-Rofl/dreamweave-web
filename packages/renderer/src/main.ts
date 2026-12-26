@@ -321,7 +321,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID, TOOLBAR_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
@@ -10268,6 +10268,7 @@ async function main() {
     onWantedChanged: questWindowOptions.onKillTasksWantedChanged,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null,
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(KILL_TASKS_WINDOW_ID, r) ?? r,
+    keepClear: () => { const bar = gameUI.snapWindowRects().get(TOOLBAR_WINDOW_ID); return bar ? [bar] : []; },
     snapHooks: () => gameUI.windowSnap,
   });
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.

@@ -35,6 +35,7 @@ export interface KillTasksWiringDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
+  keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
 }
 
 interface PendingTrack { id: string; row: KillTaskRow | undefined; tracker: unknown; until: number }
@@ -51,7 +52,7 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   };
   const window = new KillTasksWindow(doc, host, {
     model, store: deps.store, wanted: () => wanted, now: () => deps.now(), directions: deps.directions, windowOpacity: deps.windowOpacity,
-    placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks,
+    placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks, keepClear: deps.keepClear,
     loadGeometry: () => loadFloatyWindowStates(deps.storage(), scope)[KILL_TASKS_WINDOW_ID] ?? null,
     saveGeometry: (g) => saveFloatyWindowState(deps.storage(), scope, KILL_TASKS_WINDOW_ID, g),
   });
@@ -73,6 +74,9 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
     } else if (t && t !== pending.tracker && t.quest.hasQuest && t.quest.questId === pending.id) {
       deps.revealQuests();
     } else if (nowMs < pending.until) return;
+    // No answer at all for what is no known kill task: Quests & Pins opens, as a Track did before there were kill tasks. (A
+    // refused Track is answered with the tracker as it is, a new object, and opens nothing.)
+    else if (!pending.row && t === pending.tracker) deps.revealQuests();
     pending = null;
   };
 

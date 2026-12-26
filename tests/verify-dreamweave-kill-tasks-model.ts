@@ -1,5 +1,5 @@
 /** DreamWeave Kill Tasks: the pure model that decides what the window shows. Made-up tasks only. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { KT_FILLED_MS, KT_FOLD_SEC, KT_ROWS, KT_UNDO_MS, KillTasksModel, type KtView } from '../packages/renderer/src/dreamweave/quests/killTasksModel.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { KT_NOW, full, ktRig, ktRow } from './_harness/killTasks.js';
@@ -272,7 +272,7 @@ describe('kill tasks model: hiding', () => {
   it('a kill does not bring it back, and a full count leaves it under hidden', () => {
     const r = setup();
     r.view();
-    r.change(at('B', 0, { counters: [{ have: 11, need: 50, label: 'Sample Olthoi' }] }));
+    r.change(at('B', 0, { counters: [{ have: 11, need: 50, label: 'Sample Beast' }] }));
     expect(names(r.view().active)).not.toContain('B');
     r.change(at('B', 0, full()));
     const v = r.view();
@@ -306,7 +306,7 @@ describe('kill tasks model: hiding', () => {
   it('forgets the hidden id when a count goes down, and shows the new run at the top', () => {
     const r = setup();
     r.view();
-    r.change(at('B', 0, { counters: [{ have: 1, need: 50, label: 'Sample Olthoi' }] }));
+    r.change(at('B', 0, { counters: [{ have: 1, need: 50, label: 'Sample Beast' }] }));
     expect(names(r.view().active)).toEqual(['B', 'A', 'C', 'D', 'E']);
     expect(r.hiddenIds()).toEqual([]);
   });
@@ -388,7 +388,7 @@ describe('kill tasks model: the row', () => {
     r.list(ktRow('X', over));
     return r.view().active[0];
   };
-  const two = [{ have: 12, need: 50, label: 'Red Gromnie' }, { have: 60, need: 50, label: 'Blue Gromnie' }];
+  const two = [{ have: 12, need: 50, label: 'Red Beast' }, { have: 60, need: 50, label: 'Blue Beast' }];
 
   it('drops the npc from the end of the title and nothing else', () => {
     expect(one({ title: 'Hunt: Sample (Hunter Sample)', npc: 'Hunter Sample' }).name).toBe('Hunt: Sample');
@@ -397,12 +397,12 @@ describe('kill tasks model: the row', () => {
   });
 
   it('sums an all-counters task and lists each creature', () => {
-    expect(one({ counters: two })).toMatchObject({ count: '62 / 100', fraction: 0.62, sub: 'Red Gromnie 12/50, Blue Gromnie 50/50' });
+    expect(one({ counters: two })).toMatchObject({ count: '62 / 100', fraction: 0.62, sub: 'Red Beast 12/50, Blue Beast 50/50' });
   });
 
   it('counts the nearest counter of an any-counter task', () => {
-    const c = [{ have: 12, need: 50, label: 'Red Gromnie' }, { have: 9, need: 10, label: 'Blue Gromnie' }];
-    expect(one({ anyCounter: true, counters: c })).toMatchObject({ count: '9 / 10', fraction: 0.9, sub: 'Blue Gromnie 9/10' });
+    const c = [{ have: 12, need: 50, label: 'Red Beast' }, { have: 9, need: 10, label: 'Blue Beast' }];
+    expect(one({ anyCounter: true, counters: c })).toMatchObject({ count: '9 / 10', fraction: 0.9, sub: 'Blue Beast 9/10' });
   });
 
   it('has no second line for one counter or unlabelled counters', () => {
@@ -464,5 +464,188 @@ describe('kill tasks model: the session', () => {
     expect(v.undo).toBeNull();
     expect(v.ready.open).toBe(false);
     expect(v.more).toBeNull();
+  });
+});
+
+describe('kill tasks model: who gets a place', () => {
+  const same = () => ['A', 'B', 'C', 'D', 'E', 'F'].map((id) => at(id, 10));
+
+  it('a gold row holds a place outside the count: no row in progress loses its place to it', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('A', 0, full()), at('F', 0));
+    for (const ms of [0, 1000, 1000, 1000, 1999]) {
+      r.pass(ms);
+      const v = r.view();
+      expect(names(v.active), `${ms}`).toEqual(['F', 'A', 'B', 'C', 'D', 'E']);
+      expect(v.active[1]!.tone).toBe('filled');
+    }
+    r.pass(1);
+    expect(names(r.view().active)).toEqual(['F', 'B', 'C', 'D', 'E']);
+  });
+
+  it('rows credited at the same time do not take each other\'s place', () => {
+    const r = rig();
+    r.list(...same());
+    expect(names(r.view().active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    for (let kill = 1; kill <= 3; kill++) {
+      r.pass(1000);
+      r.change(...same().map((x) => ({ ...x, touchedAtUnix: KT_NOW + kill, counters: [{ have: 10 + kill, need: 50, label: 'Sample Beast' }] })));
+      expect(names(r.view().active), `kill ${kill}`).toEqual(['A', 'B', 'C', 'D', 'E']);
+    }
+  });
+
+  it('what the player asked for gets a place even when every shown row is newer', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.model.show('F');
+    expect(names(r.view().active)).toEqual(['F', 'A', 'B', 'C', 'D']);
+  });
+
+  it('Undo gives the row its place back and sends the stand-in back to waiting', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('B');
+    expect(names(r.view().active)).toEqual(['A', 'C', 'D', 'E', 'F']);
+    r.model.undoHide();
+    const v = r.view();
+    expect(names(v.active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(names(v.more!.active)).toEqual(['F']);
+    expect(v.undo).toBeNull();
+    expect(r.hiddenIds()).toEqual([]);
+    expect(r.hiddenSaves).toEqual([['B'], []]);
+  });
+
+  it('Undo after a newer credit took the free place puts the row back beside its neighbour and drops the oldest plain row', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('B');
+    r.view();
+    r.change(at('G', 0));
+    expect(names(r.view().active)).toEqual(['G', 'A', 'C', 'D', 'E']);
+    r.model.undoHide();
+    expect(names(r.view().active)).toEqual(['G', 'A', 'B', 'C', 'D']);
+  });
+
+  it('Undo sends the stand-in back even when it is newer than a shown row, unless it was credited while there', () => {
+    for (const credited of [false, true]) {
+      const r = rig();
+      r.list(...six());
+      r.view();
+      r.store.clear();
+      r.list(at('A', 10), at('B', 20), at('C', 30), at('D', 40), at('E', 50), at('F', 45)); // a new list moves nothing
+      r.view();
+      r.hide('B');
+      expect(names(r.view().active)).toEqual(['A', 'C', 'D', 'E', 'F']);
+      if (credited) r.change(at('F', 0));
+      r.view();
+      r.model.undoHide();
+      expect(names(r.view().active), `${credited}`).toEqual(credited ? ['A', 'B', 'C', 'D', 'F'] : ['A', 'B', 'C', 'D', 'E']);
+    }
+  });
+
+  it('Undo never gives the place it brings back to someone else', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('E');
+    r.view();
+    r.change(at('G', 0));
+    expect(names(r.view().active)).toEqual(['G', 'A', 'B', 'C', 'D']);
+    r.model.undoHide();
+    expect(names(r.view().active)).toEqual(['G', 'A', 'B', 'C', 'E']);
+  });
+
+  it('Undo of a row that was waiting leaves the shown rows alone; of a gold row it is gold again', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('F');
+    r.view();
+    r.model.undoHide();
+    expect(names(r.view().active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    r.change(at('B', 0, full()));
+    r.view();
+    r.hide('B');
+    r.view();
+    r.pass(1000);
+    r.model.undoHide();
+    const v = r.view();
+    expect(names(v.active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(v.active[1]!.tone).toBe('filled');
+    r.pass(KT_FILLED_MS - 1000);
+    expect(names(r.view().ready.rows)).toEqual(['B']);
+  });
+});
+
+describe('kill tasks model: a hidden choice lasts', () => {
+  it('outlives an empty list', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('B');
+    r.view();
+    r.list();
+    r.view();
+    r.pass(1000);
+    r.view();
+    r.list(...six());
+    expect(names(r.view().active)).not.toContain('B');
+    expect(r.hiddenIds()).toEqual(['B']);
+  });
+
+  it('on a row with no guide outlives a new list that lacks it, but not a change that drops it', () => {
+    const r = rig();
+    r.list(at('A', 10), at('#s', 20));
+    r.view();
+    r.hide('#s');
+    r.view();
+    r.store.clear();
+    r.view();
+    r.list(at('A', 10));
+    r.view();
+    r.change(at('#s', 0));
+    expect(names(r.view().active)).toEqual(['A']);
+    expect(r.hiddenIds()).toEqual(['#s']);
+    r.change(ktRow('#s', { state: 'gone' }));
+    r.view();
+    expect(r.hiddenIds()).toEqual([]);
+  });
+});
+
+describe('kill tasks: idle frames and broken lists', () => {
+  it('a frame with no list reads nothing from the clock', () => {
+    const r = rig();
+    let reads = 0;
+    const source = { rows: r.store.rows, supported: false, listEpoch: 0, serverNowUnix: () => { reads++; return KT_NOW; } };
+    for (let i = 0; i < 3; i++) expect(r.model.view(source, i * 16).visible).toBe(false);
+    expect(reads).toBe(0);
+  });
+
+  it('a frame with nothing changed builds no list to compare', () => {
+    const r = rig();
+    r.list(...six());
+    const v = r.view();
+    const every = vi.spyOn(Array.prototype, 'every');
+    const again = r.view();
+    const calls = every.mock.calls.length;
+    every.mockRestore();
+    expect(again).toBe(v);
+    expect(calls).toBe(0);
+  });
+
+  it('parts stamped at different times are not one list', () => {
+    const r = rig();
+    r.part(0, 2, at('A', 10));
+    r.pass(5000);
+    r.part(1, 2, at('B', 20));
+    expect(r.store.supported).toBe(false);
+    r.part(0, 2, at('A', 10));
+    r.part(1, 2, at('B', 20));
+    expect([...r.store.rows.keys()]).toEqual(['A', 'B']);
   });
 });

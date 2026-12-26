@@ -4,6 +4,9 @@
  *
  * The rows in progress sit in slots with a fixed order: a shown row never moves. A row that fills stays in its slot, gold, for
  * a moment and then joins the "ready to turn in" line. Everything else is under one "more" line.
+ *
+ * Who gets a slot, in one rule: what the player asked for always gets a place; a newly credited row takes a free place, or
+ * else that of the plain row credited strictly longest ago; a gold row holds a place outside the count; nothing else moves.
  */
 import { formatRemaining, ON_COOLDOWN_TEXT } from './questTrackerPanelModel.js';
 import type { KillTaskRow, KillTaskState } from './questTracker.js';
@@ -26,6 +29,19 @@ export const KT_ROWS = 5, KT_FILLED_MS = 5000, KT_UNDO_MS = 6000, KT_FOLD_SEC = 
 type KtSource = Pick<KillTaskStore, 'rows' | 'supported' | 'listEpoch' | 'serverNowUnix'>;
 /** What the last view saw of a row, to tell what has happened to it since. */
 interface Seen { state: KillTaskState; touched: number; turnedIn: number; haves: number[] }
+/** The last x pressed, and what Undo needs to leave the window as it was before it. */
+interface Undo {
+  id: string;
+  until: number;
+  /** Whether it had a slot, and the ids that stood below it. */
+  slotted: boolean;
+  below: string[];
+  /** Local ms at which its gold was to end. */
+  gold: number | undefined;
+  /** The waiting row that came into the freed place at the next view, and its credit then. */
+  standIn: { id: string; touched: number } | null;
+  fresh: boolean;
+}
 
 const EMPTY_VIEW: KtView = { visible: false, undo: null, active: [], ready: { count: 0, label: '', open: false, toggles: false, rows: [] }, turnedIn: [], more: null };
 
@@ -45,7 +61,9 @@ export class KillTasksModel {
   private readonly readyAt = new Map<string, number>();
   /** id -> the last turn-in at the time it was hidden. */
   private hiddenIds = new Map<string, number>();
-  private undo: { id: string; until: number } | null = null;
+  private undo: Undo | null = null;
+  /** An Undo the next view has to act on. */
+  private restore: Undo | null = null;
   /** show() calls the next view has to act on. */
   private asked: string[] = [];
   /** The player's last choice for the ready line; null none. */
@@ -56,18 +74,31 @@ export class KillTasksModel {
   private revision = 0;
   private last: KtView = EMPTY_VIEW;
   private lastJson = '';
-  private lastKey: unknown[] = [];
+  /** What the last view was built from. Plain fields: view() runs every frame and builds nothing to compare them. */
+  private atRows: KtSource['rows'] | null = null;
+  private atSupported = false;
+  private atEpoch = -1;
+  private atCap = 0;
+  private atSecond = 0;
+  private atRevision = -1;
   /** Local ms at which a gold row or the Undo line ends. */
   private deadline = Infinity;
 
   view(store: KtSource, nowMs: number, rowCap: number = KT_ROWS): KtView {
+    // No list and no Undo line: there is nothing to draw, and nothing worth reading.
+    if (!store.supported && !this.undo) return EMPTY_VIEW;
     const cap = Math.max(1, Math.floor(rowCap) || 1);
     // Countdowns and the 7 day fold are read once a second of the server's clock.
-    const key = [store.rows, store.supported, store.listEpoch, cap, Math.floor(store.serverNowUnix()), this.revision];
-    if (nowMs < this.deadline && key.every((v, i) => v === this.lastKey[i])) return this.last;
+    const second = Math.floor(store.serverNowUnix());
+    if (nowMs < this.deadline && store.rows === this.atRows && store.supported === this.atSupported && store.listEpoch === this.atEpoch
+      && cap === this.atCap && second === this.atSecond && this.revision === this.atRevision) return this.last;
     const next = this.build(store, nowMs, cap);
-    key[5] = this.revision; // building may have forgotten a hidden id
-    this.lastKey = key;
+    this.atRows = store.rows;
+    this.atSupported = store.supported;
+    this.atEpoch = store.listEpoch;
+    this.atCap = cap;
+    this.atSecond = second;
+    this.atRevision = this.revision;
     const json = JSON.stringify(next);
     if (json !== this.lastJson) {
       this.last = next;
@@ -77,13 +108,32 @@ export class KillTasksModel {
   }
 
   hide(id: string, nowMs: number): void {
+    const at = this.slots.indexOf(id);
+    this.undo = { id, until: nowMs + KT_UNDO_MS, slotted: at >= 0, below: at >= 0 ? this.slots.slice(at + 1) : [], gold: this.filled.get(id), standIn: null, fresh: true };
     this.hiddenIds.set(id, this.seen.get(id)?.turnedIn ?? 0);
-    this.slots = this.slots.filter((x) => x !== id);
+    this.drop(id);
     this.filled.delete(id);
     this.asked = this.asked.filter((x) => x !== id);
-    this.undo = { id, until: nowMs + KT_UNDO_MS };
     this.revision++;
     this.onHiddenChanged?.(this.hidden());
+  }
+
+  /** The Undo line: the last x taken back, and at the next view the window as it was before it. */
+  undoHide(): void {
+    const undo = this.undo;
+    if (!undo) return;
+    this.undo = null;
+    this.restore = undo;
+    this.hiddenIds.delete(undo.id);
+    this.revision++;
+    this.onHiddenChanged?.(this.hidden());
+  }
+
+  /** A click on an NPC in the ready list is the player's choice to have the list open: the route's button stays on screen. */
+  keepReadyOpen(id: string): void {
+    if (!this.last.ready.rows.some((r) => r.id === id)) return;
+    this.readyChoice = true;
+    this.revision++;
   }
 
   /** Brings a row into view: unhides it and, at the next view, puts it at the top (or opens the part of the window holding it). */
@@ -112,6 +162,7 @@ export class KillTasksModel {
     this.hiddenIds = new Map(hidden.map((h) => [h.id, h.turnedInAtUnix]));
     this.slots = this.slots.filter((id) => !this.hiddenIds.has(id));
     this.undo = null;
+    this.restore = null;
     this.revision++;
   }
 
@@ -123,13 +174,15 @@ export class KillTasksModel {
     this.readyAt.clear();
     this.hiddenIds = new Map();
     this.undo = null;
+    this.restore = null;
     this.asked = [];
     this.readyChoice = null;
     this.moreOpen = false;
     this.epoch = null;
     this.last = EMPTY_VIEW;
     this.lastJson = '';
-    this.lastKey = [];
+    this.atRows = null;
+    this.atRevision = -1;
     this.deadline = Infinity;
     this.revision++;
   }
@@ -142,7 +195,7 @@ export class KillTasksModel {
       return EMPTY_VIEW;
     }
     const serverNow = store.serverNowUnix();
-    const newRuns = this.forgetHidden(store.rows);
+    const newRuns = this.forgetHidden(store.rows, store.listEpoch !== this.epoch);
     const incoming = this.observe(store, nowMs, serverNow, newRuns);
     this.arrange(store.rows, incoming, nowMs, serverNow, cap);
     this.deadline = Math.min(this.undo?.until ?? Infinity, ...this.filled.values());
@@ -150,7 +203,7 @@ export class KillTasksModel {
   }
 
   /** Drops the hidden ids whose run is over. Returns the ids on a new run (a count went down, or a hidden one turned in since). */
-  private forgetHidden(rows: ReadonlyMap<string, KillTaskRow>): Set<string> {
+  private forgetHidden(rows: ReadonlyMap<string, KillTaskRow>, newList: boolean): Set<string> {
     const newRuns = new Set<string>();
     for (const [id, row] of rows) {
       const prev = this.seen.get(id);
@@ -162,9 +215,12 @@ export class KillTasksModel {
       // Turned in since it was hidden (also while the player was away, and also the first time ever, hidden at 0): a new run.
       // A list is only sent once the quest data is loaded, so 0 means never; a 0 now is never above the stored one and says nothing.
       if (row && row.turnedInAtUnix > turnedIn) newRuns.add(id);
-      const over = !row || row.state === 'turnedIn' || row.state === 'onCooldown' || row.state === 'readyAgain'
+      // Absence says something only for a change that drops a row we were holding, or in a list with rows: the server sends an
+      // empty one while the character is a mule or templated, and a row with no guide ('#...') lives in one session's feed only.
+      const gone = !row && (newList ? rows.size > 0 && !id.startsWith('#') : this.seen.has(id));
+      const over = gone || row?.state === 'turnedIn' || row?.state === 'onCooldown' || row?.state === 'readyAgain'
         // A row hidden while it read "Not taken yet" stays hidden; one that has just become so is forgotten.
-        || (row.state === 'notTaken' && this.seen.has(id) && this.seen.get(id)!.state !== 'notTaken')
+        || (row?.state === 'notTaken' && this.seen.has(id) && this.seen.get(id)!.state !== 'notTaken')
         || newRuns.has(id);
       if (!over) continue;
       this.hiddenIds.delete(id);
@@ -207,7 +263,8 @@ export class KillTasksModel {
       const row = rows.get(id);
       return !!row && !this.hiddenIds.has(id) && (unfinished(row.state) || this.filled.has(id));
     });
-    while (this.slots.length > cap) this.evictOldest(rows);
+    while (this.plainCount() > cap) this.drop(this.oldestPlain(rows)!); // a smaller window
+    this.putBack(rows, nowMs, cap);
 
     const asked: string[] = [];
     for (const id of this.asked) {
@@ -219,24 +276,61 @@ export class KillTasksModel {
     }
     this.asked = [];
 
-    // What the player asked for first, then the newest credit.
+    // What the player asked for first, then the newest credit. All of them go in at the top.
     const byAge = incoming.map((id) => rows.get(id)!).sort(newestFirst).map((r) => r.id);
-    const top = [...new Set([...asked, ...byAge])].filter((id) => !this.slots.includes(id)).slice(0, cap);
-    while (this.slots.length + top.length > cap) this.evictOldest(rows);
+    const top: string[] = [];
+    for (const id of new Set([...asked, ...byAge])) {
+      if (this.slots.includes(id) || top.length >= cap) continue;
+      if (this.plainCount() + top.length >= cap) {
+        const oldest = this.oldestPlain(rows);
+        if (oldest === undefined || (!asked.includes(id) && rows.get(id)!.touchedAtUnix <= rows.get(oldest)!.touchedAtUnix)) continue;
+        this.drop(oldest);
+      }
+      top.push(id);
+    }
     this.slots = [...top, ...this.slots];
 
+    // A place still free takes the newest row waiting, at the bottom. Here a gold row counts: nothing comes in until it goes.
     const waiting = [...rows.values()]
       .filter((r) => r.state === 'inProgress' && !this.hiddenIds.has(r.id) && !this.slots.includes(r.id) && !folded(r, serverNow))
       .sort(newestFirst);
-    for (const r of waiting.slice(0, cap - this.slots.length)) this.slots.push(r.id);
+    for (const r of waiting.slice(0, Math.max(0, cap - this.slots.length))) {
+      this.slots.push(r.id);
+      if (this.undo?.fresh && this.undo.slotted) this.undo.standIn ??= { id: r.id, touched: r.touchedAtUnix };
+    }
+    if (this.undo) this.undo.fresh = false;
     for (const id of this.filled.keys()) if (!this.slots.includes(id)) this.filled.delete(id);
   }
 
-  /** Takes out the shown row touched longest ago (the lowest of equals). */
-  private evictOldest(rows: ReadonlyMap<string, KillTaskRow>): void {
-    let at = 0;
-    for (let i = 1; i < this.slots.length; i++) if (rows.get(this.slots[i])!.touchedAtUnix <= rows.get(this.slots[at])!.touchedAtUnix) at = i;
-    this.slots.splice(at, 1);
+  /** Undo: the row goes back to its place, and the one that stood in for it goes back to waiting, unless credited since. */
+  private putBack(rows: ReadonlyMap<string, KillTaskRow>, nowMs: number, cap: number): void {
+    const undo = this.restore;
+    this.restore = null;
+    if (!undo?.slotted || this.hiddenIds.has(undo.id) || this.slots.includes(undo.id)) return;
+    const row = rows.get(undo.id);
+    const gold = row?.state === 'ready' && undo.gold !== undefined && nowMs < undo.gold;
+    if (!row || (!gold && !unfinished(row.state))) return;
+    if (gold) this.filled.set(undo.id, undo.gold!);
+    const next = undo.below.find((id) => this.slots.includes(id));
+    this.slots.splice(next === undefined ? this.slots.length : this.slots.indexOf(next), 0, undo.id);
+    const standIn = undo.standIn;
+    if (standIn && !this.filled.has(standIn.id) && rows.get(standIn.id)?.touchedAtUnix === standIn.touched) this.drop(standIn.id);
+    while (this.plainCount() > cap) this.drop(this.oldestPlain(rows, undo.id)!);
+  }
+
+  private drop(id: string): void { this.slots = this.slots.filter((x) => x !== id); }
+
+  /** The shown rows that count against the cap: all but the gold ones. */
+  private plainCount(): number { return this.slots.reduce((n, id) => n + (this.filled.has(id) ? 0 : 1), 0); }
+
+  /** The plain shown row credited longest ago (the lowest of equals), passing over `keep`. */
+  private oldestPlain(rows: ReadonlyMap<string, KillTaskRow>, keep?: string): string | undefined {
+    let oldest: string | undefined;
+    for (const id of this.slots) {
+      if (id === keep || this.filled.has(id)) continue;
+      if (oldest === undefined || rows.get(id)!.touchedAtUnix <= rows.get(oldest)!.touchedAtUnix) oldest = id;
+    }
+    return oldest;
   }
 
   private compose(rows: ReadonlyMap<string, KillTaskRow>, serverNow: number): KtView {

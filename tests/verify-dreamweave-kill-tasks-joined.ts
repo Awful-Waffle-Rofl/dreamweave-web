@@ -295,3 +295,40 @@ describe('a finished main quest on a session with kill tasks', () => {
     expect(k.sent).toEqual([]);
   });
 });
+
+describe('the ready list over a running route', () => {
+  const busy = ktRow('Busy');
+  const stillThere = (r: ReturnType<typeof rig>) => {
+    expect(r.control('go:Hunt')?.textContent).toBe('Stop directions to Hunter Hunt');
+    expect(r.under('Hunt').legs).toHaveLength(3);
+  };
+
+  it('stays open when the route started on the only ready task and a second one fills', () => {
+    const r = rig();
+    r.list(hunt, busy, ktRow('Rest'));
+    r.click('go:Hunt');
+    r.say('snapshot');
+    r.change({ ...busy, ...full(), touchedAtUnix: KT_NOW });
+    r.pass(5000);
+    expect(r.control('ready')!.textContent).toContain('2 ready');
+    stillThere(r);
+  });
+
+  it('stays open when the route started with nothing in progress and a new hunt arrives', () => {
+    const r = rig();
+    r.list(hunt, other);
+    r.click('go:Hunt');
+    r.say('snapshot');
+    r.change(busy);
+    stillThere(r);
+  });
+
+  it('can still be closed by the player', () => {
+    const r = rig();
+    r.list(hunt, other);
+    r.click('go:Hunt');
+    r.say('snapshot');
+    r.click('ready');
+    expect(r.control('go:Hunt')).toBeNull();
+  });
+});

@@ -8,11 +8,11 @@ export const KT_NOW = 1795000000;
 export function ktRow(id: string, over: Partial<KillTaskRow> = {}): KillTaskRow {
   return {
     id, state: 'inProgress', anyCounter: false, directions: true, noGuide: false, touchedAtUnix: KT_NOW - 60, turnedInAtUnix: 0, availableAtUnix: 0,
-    title: `Hunt ${id}`, npc: `Hunter ${id}`, text: '', counters: [{ have: 10, need: 50, label: 'Sample Olthoi' }], ...over,
+    title: `Hunt ${id}`, npc: `Hunter ${id}`, text: '', counters: [{ have: 10, need: 50, label: 'Sample Beast' }], ...over,
   };
 }
 
-export const full = (have = 50): Partial<KillTaskRow> => ({ state: 'ready', counters: [{ have, need: 50, label: 'Sample Olthoi' }] });
+export const full = (have = 50): Partial<KillTaskRow> => ({ state: 'ready', counters: [{ have, need: 50, label: 'Sample Beast' }] });
 
 /** A store with a hand-moved clock. `skewSec` is how far the player's PC clock is BEHIND the server. */
 export function ktRig(skewSec = 0) {

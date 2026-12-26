@@ -13,7 +13,7 @@ export class KillTaskStore {
   private epoch = 0;
   private versionCount = 0;
   private skewSec = 0;
-  private pending: { parts: number; next: number; rows: KillTaskRow[] } | null = null;
+  private pending: { parts: number; next: number; serverNowUnix: number; rows: KillTaskRow[] } | null = null;
   private readonly listeners = new Set<() => void>();
 
   /** @param nowMs the local clock in ms (injected). */
@@ -48,9 +48,10 @@ export class KillTaskStore {
       if (!changed) return;
       this.rowMap = next;
     } else {
-      if (msg.part === 0) this.pending = { parts: msg.parts, next: 0, rows: [] };
+      if (msg.part === 0) this.pending = { parts: msg.parts, next: 0, serverNowUnix: msg.serverNowUnix, rows: [] };
       const p = this.pending;
-      if (!p || p.parts !== msg.parts || p.next !== msg.part) { this.pending = null; return; }
+      // The server stamps every part of one list with one time: a different one is a part of another list.
+      if (!p || p.parts !== msg.parts || p.next !== msg.part || p.serverNowUnix !== msg.serverNowUnix) { this.pending = null; return; }
       p.rows.push(...msg.rows);
       if (++p.next < p.parts) return;
       this.pending = null;
