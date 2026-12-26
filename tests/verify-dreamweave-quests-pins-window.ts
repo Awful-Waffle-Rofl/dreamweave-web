@@ -433,6 +433,7 @@ describe('Quests & Pins window DOM', () => {
       expect(b.map((x) => [(x as HTMLElement).title, x.getAttribute('aria-label'), x.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
       expect(b[0]!.querySelectorAll('circle')).toHaveLength(6); // three faces: 1, 2 and 3
       expect(b[0]!.nextElementSibling).toBeNull(); // the last button on the right
+      expect(b[0]!.classList.contains('dwqp-die')).toBe(true); // the style that keeps it from stretching
       click(b[0] as HTMLElement);
     }
     expect(calls).toEqual(['random', 'random']);
