@@ -21,8 +21,8 @@ export function ktRig(skewSec = 0) {
   const header = (): number => Math.floor(clock.ms / 1000) + skewSec;
   return {
     clock, store,
-    list: (...rows: KillTaskRow[]) => store.apply({ version: 7, kind: 'killTasks', serverNowUnix: header(), part: 0, parts: 1, rows }),
-    change: (...rows: KillTaskRow[]) => store.apply({ version: 7, kind: 'killTasks', serverNowUnix: header(), part: 0, parts: 0, rows }),
-    part: (part: number, parts: number, ...rows: KillTaskRow[]) => store.apply({ version: 7, kind: 'killTasks', serverNowUnix: header(), part, parts, rows }),
+    list: (...rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: header(), part: 0, parts: 1, rows }),
+    change: (...rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: header(), part: 0, parts: 0, rows }),
+    part: (part: number, parts: number, ...rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: header(), part, parts, rows }),
   };
 }

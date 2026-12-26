@@ -1,6 +1,6 @@
 /**
- * DreamWeave quest tracker wire v7: kind 8, the kill task rows.
- * Golden bytes come from tests/fixtures/dreamweave-kill-tasks-v7-golden.hex (copied from the ACE v7 contract doc).
+ * DreamWeave quest tracker wire v8: kind 8, the kill task rows.
+ * Golden bytes come from tests/fixtures/dreamweave-kill-tasks-v8-golden.hex (copied from the ACE v8 contract doc).
  */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { KT_NOW } from './_harness/killTasks.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const G: Record<string, Uint8Array> = {};
-for (const line of readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-kill-tasks-v7-golden.hex'), 'utf8').split('\n')) {
+for (const line of readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-kill-tasks-v8-golden.hex'), 'utf8').split('\n')) {
   const m = /^(\w+): ([0-9a-f]+)$/.exec(line.trim());
   if (m) G[m[1]] = fromHex(m[2]);
 }
@@ -48,17 +48,17 @@ const rowBytes = (r: Built = {}): number[] => {
   return [...u16(body.length), ...body];
 };
 const message = (rows: number[][], o: { version?: number; count?: number; part?: number; parts?: number } = {}): Uint8Array =>
-  Uint8Array.from([...u32(o.version ?? 7), 8, 0, ...u16(o.count ?? rows.length), ...u32(KT_NOW), o.part ?? 0, o.parts ?? 1, ...rows.flat()]);
+  Uint8Array.from([...u32(o.version ?? 8), 8, 0, ...u16(o.count ?? rows.length), ...u32(KT_NOW), o.part ?? 0, o.parts ?? 1, ...rows.flat()]);
 
-describe('quest tracker wire v7: kill tasks', () => {
-  it('asks for version 7', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
+describe('quest tracker wire v8: kill tasks', () => {
+  it('asks for version 8', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   it('parses the golden full list', () => {
     const m = kill(G.fullList);
-    expect(m).toMatchObject({ version: 7, serverNowUnix: KT_NOW, part: 0, parts: 1 });
+    expect(m).toMatchObject({ version: 8, serverNowUnix: KT_NOW, part: 0, parts: 1 });
     expect(m.rows).toEqual([
       { id: 'SampleHunt', state: 'inProgress', anyCounter: false, directions: true, noGuide: false, touchedAtUnix: KT_NOW - 60, turnedInAtUnix: 0, availableAtUnix: 0,
         title: 'Sample Hunt', npc: 'Hunter Sample', text: '', counters: [{ have: 34, need: 50, label: 'Sample Olthoi' }] },
@@ -129,11 +129,12 @@ describe('quest tracker wire v7: kill tasks', () => {
     expect(reason(message([rowBytes({ counters: [[1, 2, 'a'.repeat(49)]] })]))).toBe('entry');
   });
 
-  it('refuses a part outside its list and kind 8 below version 7', () => {
+  it('refuses a part outside its list and kind 8 below version 8', () => {
     expect(reason(message([], { part: 1, parts: 2 }))).toBe('ok');
     expect(reason(message([], { part: 2, parts: 2 }))).toBe('entry');
     expect(reason(message([], { version: 6 }))).toBe('kind');
-    expect(reason(message([], { version: 8 }))).toBe('version');
+    expect(reason(message([], { version: 7 }))).toBe('kind');
+    expect(reason(message([], { version: 9 }))).toBe('version');
   });
 
   it('a row never reads past its own length', () => {
@@ -141,10 +142,10 @@ describe('quest tracker wire v7: kill tasks', () => {
     expect(reason(message([rowBytes({ counterCount: 1 }), rowBytes()]))).toBe('entry');
   });
 
-  it('parses a tracker message with header version 7 as a v6 one', () => {
+  it.each([7, 8])('parses a tracker message with header version %i as a v6 one', (version) => {
     const v6 = fromHex(/^trackerNoSubs: ([0-9a-f]+)$/m.exec(readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-quest-tracker-v6-golden.hex'), 'utf8'))![1]);
-    const v7 = Uint8Array.from(v6);
-    v7[0] = 7;
-    expect(ok(v7)).toEqual({ ...ok(v6), version: 7 });
+    const later = Uint8Array.from(v6);
+    later[0] = version;
+    expect(ok(later)).toEqual({ ...ok(v6), version });
   });
 });

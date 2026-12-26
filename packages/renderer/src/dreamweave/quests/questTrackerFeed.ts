@@ -23,7 +23,7 @@ import { createCatalogCache, type CatalogCache } from './questCatalogCache.js';
 
 export interface QuestTrackerFeedDeps {
   store: QuestTrackerStore;
-  /** v7: where the kill task rows go. Without it they are dropped. */
+  /** v8: where the kill task rows go. Without it they are dropped. */
   killTasks?: KillTaskStore;
   /** Sends one whole game message (opcode included). Throwing leaves the feed unsubscribed / the request unsent. */
   send: (bytes: Uint8Array) => void;

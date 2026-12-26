@@ -1,5 +1,5 @@
 /**
- * DreamWeave Kill Tasks: the client-side store of the v7 kind 8 rows (see questTracker.ts). Pure: the clock is injected.
+ * DreamWeave Kill Tasks: the client-side store of the v8 kind 8 rows (see questTracker.ts). Pure: the clock is injected.
  *
  * A whole list replaces everything once its last part is in; a change adds or replaces rows by id and drops Gone rows. A change
  * that arrives before this session's list is ignored. `rows` is REPLACED on every change, never edited: KillTasksModel watches

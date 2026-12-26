@@ -1,4 +1,4 @@
-/** DreamWeave Kill Tasks: the row store, and the feed that hands it the v7 messages. Made-up tasks only. */
+/** DreamWeave Kill Tasks: the row store, and the feed that hands it the v8 messages. Made-up tasks only. */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { KT_NOW, ktRig, ktRow } from './_harness/killTasks.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const G: Record<string, Uint8Array> = {};
-for (const line of readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-kill-tasks-v7-golden.hex'), 'utf8').split('\n')) {
+for (const line of readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-kill-tasks-v8-golden.hex'), 'utf8').split('\n')) {
   const m = /^(\w+): ([0-9a-f]+)$/.exec(line.trim());
   if (m) G[m[1]] = fromHex(m[2]);
 }
@@ -28,14 +28,14 @@ function session(behindSec = 0) {
   const receive = (payload: Uint8Array) => feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } });
   return { quests, killTasks, feed, logs, sent, receive };
 }
-/** A kind 2 (Disabled) header of version 7. */
-const DISABLED = Uint8Array.from([7, 0, 0, 0, 2, 0, 0, 0, ...new Uint8Array(new Uint32Array([KT_NOW]).buffer)]);
+/** A kind 2 (Disabled) header of version 8. */
+const DISABLED = Uint8Array.from([8, 0, 0, 0, 2, 0, 0, 0, ...new Uint8Array(new Uint32Array([KT_NOW]).buffer)]);
 const ids = (s: KillTaskStore) => [...s.rows.keys()];
 
 describe('kill task store, through the feed', () => {
-  it('subscribes at version 7 and holds nothing before a list', () => {
+  it('subscribes at version 8 and holds nothing before a list', () => {
     const { killTasks, sent } = session();
-    expect(Array.from(sent[0].subarray(4, 8))).toEqual([7, 0, 0, 0]);
+    expect(Array.from(sent[0].subarray(4, 8))).toEqual([8, 0, 0, 0]);
     expect(killTasks.supported).toBe(false);
     expect(killTasks.rows.size).toBe(0);
   });
@@ -48,7 +48,7 @@ describe('kill task store, through the feed', () => {
     expect(killTasks.supported).toBe(true);
     expect(killTasks.listEpoch).toBe(1);
     expect(ids(killTasks)).toEqual(['SampleHunt', 'SampleChoice', 'SampleTrophy']);
-    expect(quests.wireVersion).toBe(7);
+    expect(quests.wireVersion).toBe(8);
     expect(quests.revision).toBe(0); // the tracker store holds nothing of it
     const before = { rows: killTasks.rows, version: killTasks.version };
     receive(G.change);
@@ -136,11 +136,12 @@ describe('kill task store, through the feed', () => {
     }
   });
 
-  it('is not supported on a v6 session', () => {
+  it.each([6, 7])('is not supported on a v%i session', (version) => {
     const { killTasks, receive, quests } = session();
     const v6 = fromHex(/^trackerNoSubs: ([0-9a-f]+)$/m.exec(readFileSync(resolve(__dirname, 'fixtures', 'dreamweave-quest-tracker-v6-golden.hex'), 'utf8'))![1]);
+    v6[0] = version;
     receive(v6);
-    expect(quests.wireVersion).toBe(6);
+    expect(quests.wireVersion).toBe(version);
     expect(killTasks.supported).toBe(false);
   });
 

@@ -86,8 +86,8 @@ const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(
 
 describe('v3 goldens (byte-exact from the contract)', () => {
   it('the wire version is 6 (v3 stays parsed) and the Subscribe carries it', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
     expect(Array.from(buildSubscribe(3))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('the two sample entries hash to the contract hash', async () => {

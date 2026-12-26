@@ -39,8 +39,8 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 
 describe('v4 goldens (byte-exact from the contract)', () => {
   it('the Subscribe carries the current wire version (5 since v5; v4 stays parsed)', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 4', () => {
     const m = ok(G.catalogState) as QuestTrackerCatalogState;
