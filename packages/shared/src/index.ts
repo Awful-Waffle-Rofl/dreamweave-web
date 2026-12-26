@@ -241,6 +241,8 @@ export {
 } from './util/RefusalTextSafety.js';
 export { SELF_EMOTE_SPEAKER, substituteEmotePronoun, composeHeardEmoteLine, composeSelfEmoteLine, isOwnSoulEmoteEcho } from './emote-lines.js';
 export * from './routines/index.js';
+// Not in routines/index: the bridge image bundles that folder's index and needs none of the item tables this imports.
+export * from './routines/vtcBuffed.js';
 export * from './goarrow/index.js';
 export * from './mapCoordsText.js';
 export * from './magtools/index.js';
