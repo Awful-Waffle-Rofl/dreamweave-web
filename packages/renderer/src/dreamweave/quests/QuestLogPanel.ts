@@ -16,6 +16,7 @@ import {
   pickFilteredRandom, rewardMaskCount, type ListPrefs, type ListRowView, type ListTab, type ListView,
 } from './questListModel.js';
 import type { LogEntry } from './questTracker.js';
+import { asRandomQuestButton } from './randomQuestButton.js';
 
 export const QUEST_LOG_ROOT_ID = 'dw-quest-log';
 const STYLE_ID = 'dw-quest-log-style';
@@ -355,7 +356,7 @@ export class QuestLogPanel {
     const go = (page: number): void => { this.request(page); };
     const parts: HTMLElement[] = [this.titleBar(), head];
     if (mode === 'loading') {
-      head.append(this.btn('Random', () => this.deps.random()));
+      head.append(asRandomQuestButton(this.btn('', () => this.deps.random())));
       if (this.stalled) {
         parts.push(this.el('div', 'dwql-note', LIST_STALLED_TEXT));
         const retry = this.btn('Retry', () => this.retryList());
@@ -364,7 +365,7 @@ export class QuestLogPanel {
       } else parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LIST_LOADING_TEXT));
     } else {
       head.append(
-        this.btn('Random', () => this.deps.random()),
+        asRandomQuestButton(this.btn('', () => this.deps.random())),
         this.btn('Prev', () => go(Math.max(0, view.page - 1)), !view.loaded || !view.hasPrev),
         this.el('span', 'dwql-page', view.pageText),
         this.btn('Next', () => go(view.page + 1), !view.loaded || !view.hasNext),
@@ -406,7 +407,7 @@ export class QuestLogPanel {
   private buildShell(root: HTMLElement): Shell {
     const level = this.el('span', 'dwql-level-head');
     const head = this.el('div', 'dwql-head');
-    head.append(level, this.btn('Random', () => this.randomClick()));
+    head.append(level, asRandomQuestButton(this.btn('', () => this.randomClick())));
     const mkTab = (t: ListTab): HTMLButtonElement => {
       const b = this.doc.createElement('button');
       b.type = 'button';

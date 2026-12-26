@@ -30,6 +30,10 @@ import {
   QP_SOURCE_TEXT, QP_SOURCE_WIKI_FALLBACK_TIP, QP_SOURCE_WIKI_TEXT,
   startedSubline, stepsExpanded, visibleSteps, type QpUiState, type StepsView,
 } from './questsPinsModel.js';
+import { asRandomQuestButton } from './randomQuestButton.js';
+
+/** One footer button: label, action, disabled, tooltip; or a button already built. */
+type ButtonDef = [string, () => void, boolean?, string?] | HTMLButtonElement;
 
 const PENDING_SLOT_MS = 5000;
 export const QUESTS_PINS_ROOT_ID = 'dw-quests-pins';
@@ -621,7 +625,7 @@ export class QuestsPinsPanel {
   private buildEmpty(): HTMLElement[] {
     return [
       this.el('div', 'dwqp-note', TRACKER_EMPTY_TEXT),
-      this.buttons([['Random', () => { this.reveal(); this.deps.random(); }], ['List', () => this.deps.openList()], ...this.pinsButton()]),
+      this.buttons([this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton()]),
     ];
   }
 
@@ -873,10 +877,10 @@ export class QuestsPinsPanel {
   }
 
   private buildFooter(view: TrackerView): HTMLElement {
-    const btns: Array<[string, () => void, boolean?, string?]> = [];
+    const btns: ButtonDef[] = [];
     if (view.wikiUrl) btns.push([QP_SOURCE_WIKI_TEXT, () => this.deps.openUrl(view.wikiUrl), false, view.attributionText ?? QP_SOURCE_WIKI_FALLBACK_TIP]);
     if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
-    btns.push(['Untrack', () => this.deps.untrack()], ['Random', () => { this.reveal(); this.deps.random(); }], ['List', () => this.deps.openList()], ...this.pinsButton());
+    btns.push(['Untrack', () => this.deps.untrack()], this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton());
     return this.buttons(btns);
   }
 
@@ -886,9 +890,15 @@ export class QuestsPinsPanel {
     return open ? [['Pins', () => open(), false, 'Open the Pins window']] : [];
   }
 
-  private buttons(defs: Array<[string, () => void, boolean?, string?]>): HTMLElement {
+  private randomButton(): HTMLButtonElement {
+    return asRandomQuestButton(this.btn('', () => { this.reveal(); this.deps.random(); }));
+  }
+
+  private buttons(defs: ButtonDef[]): HTMLElement {
     const row = this.el('div', 'dwqp-buttons');
-    for (const [label, fn, disabled, tip] of defs) {
+    for (const def of defs) {
+      if (!Array.isArray(def)) { row.appendChild(def); continue; }
+      const [label, fn, disabled, tip] = def;
       const b = this.btn(label, fn, disabled === true);
       if (tip) { b.title = tip; b.setAttribute('aria-label', `${label}: ${tip}`); } // a title alone is hover-only: the label reaches keyboard and screen-reader users
       row.appendChild(b);

@@ -20,6 +20,7 @@ import { dispatchGameAction, type ActionHost } from '../packages/renderer/src/in
 import { keyDownConsumed, routeGameKeyDown } from '../packages/renderer/src/input/GameKeyDown.js';
 import { keybindDefaultsFor, loadEraKeybinds } from '../packages/renderer/src/input/EraKeymaps.js';
 import { resetEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const NOW_MS = 1_000_000_000_000; // local clock
 const SKEW = 5000; // the server runs 5000 s ahead of the local clock
@@ -211,7 +212,7 @@ describe('QuestLogPanel DOM', () => {
     });
     return { doc, panel, pages, tracked, calls, root: () => doc.getElementById(QUEST_LOG_ROOT_ID) };
   }
-  const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label) as HTMLButtonElement;
+  const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => (b.textContent || b.title) === label) as HTMLButtonElement;
 
   it('opening asks for page 0 and shows a loading line until the page arrives', async () => {
     const { panel, pages, root } = await make();
@@ -245,7 +246,7 @@ describe('QuestLogPanel DOM', () => {
     panel.update(0, 1, () => buildLogView(lstate({ page: 1, pages: 3 }), NOW_MS), false);
     btn(root()!, 'Next').click();
     btn(root()!, 'Prev').click();
-    btn(root()!, 'Random').click();
+    btn(root()!, RANDOM_QUEST_TEXT).click();
     expect(pages.slice(1)).toEqual([2, 0]);
     expect(calls).toEqual(['random']);
     expect(root()!.querySelector('.dwql-page')!.textContent).toBe('Page 2 / 3');
