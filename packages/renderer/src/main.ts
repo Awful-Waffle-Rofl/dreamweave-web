@@ -10220,7 +10220,7 @@ async function main() {
   });
   // A finished main quest leaves the Quests & Pins window five minutes after it is first seen complete (dreamweave/quests/finishedQuestLeave.ts).
   const finishedQuestLeave = createFinishedQuestLeave({
-    enabled: isDreamWeave, store: questTrackerStore, untrack: () => questTrackerFeed.untrack(), storage: () => pageStorage('local'), scope: () => pinsPanelScope,
+    enabled: isDreamWeave, store: questTrackerStore, untrackFinished: (id) => questTrackerFeed.untrackFinished(id), storage: () => pageStorage('local'), scope: () => pinsPanelScope,
   });
   // The Pins window (window id 23): the player's pins, split out of the Quests & Pins window. Closed until a Pins button or the keybind opens it.
   const pinsOpenKey = (): string => `dw-pins-window-open:${pinsPanelScope}`;
@@ -23761,7 +23761,7 @@ async function main() {
           const qLbMoved = qPin !== null && qPin.mode === 'indoor' && (qViewerCell >>> 16) !== questMapLb;
           if (questPinWatch.version !== questMapSig || qLbMoved) { questMapSig = questPinWatch.version; questMapLb = qViewerCell >>> 16; questMapPinNow = questMapPin(qPin, qViewerCell); refreshMapPins(); }
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
-          finishedQuestLeave.frame(Date.now());
+          if (!blockingForCells()) finishedQuestLeave.frame(Date.now()); // held events may carry the quest the player has moved to
           pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
         }

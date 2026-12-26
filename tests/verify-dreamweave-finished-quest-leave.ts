@@ -1,10 +1,10 @@
 /**
  * DreamWeave quest tracker: a finished main quest leaves the Quests & Pins window by itself (finishedQuestLeave.ts).
- * Five minutes after the client first sees the tracked quest complete, on the server's clock, it sends the Untrack
- * request once. Driven through the real store and feed; quests are made up.
+ * Five minutes after the client first sees the tracked quest complete, on the server's clock, and ten seconds into the
+ * session's own view of it, it sends op 2 with the quest's id once (sessions of version 8 and up only). Driven through the real store and feed; quests are made up.
  */
 import { describe, expect, it } from 'vitest';
-import { OP_UNTRACK, type TrackerQuest, type TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { OP_UNTRACK, type QuestWireVersion, type TrackerQuest, type TrackerStep } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { QuestTrackerFeed, REQUEST_LIMIT, REQUEST_WINDOW_MS, buildRequestMessage } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { FINISHED_QUEST_LEAVE_SEC, createFinishedQuestLeave } from '../packages/renderer/src/dreamweave/quests/finishedQuestLeave.js';
@@ -27,12 +27,14 @@ class MemStorage {
 }
 
 /** One page: a clock, a store, a feed and the hook as main.ts wires it. `serverLead` is server time minus the PC's. */
-function page(over: { storage?: MemStorage; enabled?: boolean } = {}) {
+function page(over: { storage?: MemStorage; enabled?: boolean; version?: number } = {}) {
   const p = {
     nowMs: 0,
     /** How far the PC's clock is ahead of where this page started, against the server's. */
     pcAheadSec: 0,
     scope: 'acct:First',
+    /** The wire version of the session's updates (the parser does not read 8 yet, so they are applied to the store directly). */
+    version: (over.version ?? 8) as QuestWireVersion,
     sent: [] as Uint8Array[],
     storage: over.storage ?? new MemStorage(),
   };
@@ -41,7 +43,7 @@ function page(over: { storage?: MemStorage; enabled?: boolean } = {}) {
   const leave = createFinishedQuestLeave({
     enabled: () => over.enabled ?? true,
     store,
-    untrack: () => feed.untrack(),
+    untrackFinished: (id) => feed.untrackFinished(id),
     storage: () => p.storage,
     scope: () => p.scope,
   });
@@ -51,14 +53,15 @@ function page(over: { storage?: MemStorage; enabled?: boolean } = {}) {
     store, feed, leave,
     /** A Tracker update arriving now. */
     tracker(q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = []): void {
-      store.apply({ version: 6, kind: 'tracker', serverNowUnix: SERVER_AT_0 + p.nowMs / 1000 - p.pcAheadSec, quest: quest(q), steps, pin: null, subSteps: null });
+      store.apply({ version: p.version as 6, kind: 'tracker', serverNowUnix: SERVER_AT_0 + p.nowMs / 1000 - p.pcAheadSec, quest: quest(q), steps, pin: null, subSteps: null });
       leave.frame(p.nowMs);
     },
     /** Time passes to `sec` seconds and one frame runs. */
     at(sec: number): void { p.nowMs = sec * 1000; leave.frame(p.nowMs); },
+    /** The automatic requests sent: op 2 carrying a quest's id. */
     untracks(): number {
-      const want = String(buildRequestMessage(OP_UNTRACK));
-      return p.sent.filter((b) => String(b) === want).length;
+      const want = ['made-up-a', 'made-up-b'].map((id) => String(buildRequestMessage(OP_UNTRACK, 0, id)));
+      return p.sent.filter((b) => want.includes(String(b))).length;
     },
   });
 }
@@ -176,6 +179,96 @@ describe('a finished main quest leaves', () => {
   });
 });
 
+describe('version 8 and the id', () => {
+  it('the automatic request carries the id; the button sends none', () => {
+    const p = page();
+    p.tracker();
+    p.at(300);
+    expect(p.sent.map(String)).toEqual([String(buildRequestMessage(OP_UNTRACK, 0, 'made-up-a'))]);
+    p.sent.length = 0;
+    expect(p.feed.untrack()).toBe(true);
+    expect(p.sent.map(String)).toEqual([String(buildRequestMessage(OP_UNTRACK, 0, ''))]);
+  });
+
+  it('untrackFinished sends nothing unsubscribed, without an id or below version 8', () => {
+    const p = page({ version: 7 });
+    p.tracker();
+    expect(p.feed.untrackFinished('made-up-a')).toBe(false);
+    p.version = 8 as QuestWireVersion;
+    p.tracker();
+    expect(p.feed.untrackFinished('')).toBe(false);
+    expect(p.sent).toHaveLength(0);
+    expect(p.feed.untrackFinished('made-up-a')).toBe(true);
+    p.feed.reset();
+    p.tracker();
+    p.sent.length = 0;
+    expect(p.feed.untrackFinished('made-up-a')).toBe(false);
+    expect(p.sent).toHaveLength(0);
+  });
+
+  it('on version 7 and below nothing is sent, stored or cleared', () => {
+    const p = page({ version: 7 });
+    p.tracker();
+    p.at(10_000);
+    expect(p.sent).toHaveLength(0);
+    expect(p.storage.map.size).toBe(0);
+    p.storage.map.set('dw-finished-quest-leave:acct:First', 'kept');
+    p.tracker({ complete: false });
+    expect([...p.storage.map.values()]).toEqual(['kept']);
+  });
+});
+
+describe('ten seconds of this session before asking', () => {
+  /** A second page over a record that is long past its five minutes. */
+  function oldRecord() {
+    const storage = new MemStorage();
+    page({ storage }).tracker();
+    const next = page({ storage });
+    next.nowMs = 3_600_000;
+    next.tracker();
+    return next;
+  }
+
+  it('nothing at 9 s, the request at 10 s', () => {
+    const p = oldRecord();
+    p.at(3609);
+    expect(p.untracks()).toBe(0);
+    p.at(3610);
+    expect(p.untracks()).toBe(1);
+  });
+
+  it('a first update that reads complete and is corrected a second later sends nothing', () => {
+    const p = oldRecord();
+    p.at(3601);
+    p.tracker({ complete: false });
+    p.at(10_000);
+    expect(p.sent).toHaveLength(0);
+  });
+
+  it('a lost session breaks the ten seconds', () => {
+    const p = oldRecord();
+    p.at(3605);
+    p.feed.reset();
+    p.at(3606);
+    p.feed.subscribeOnce();
+    p.sent.length = 0;
+    p.at(3608);
+    p.tracker();
+    p.at(3617);
+    expect(p.untracks()).toBe(0);
+    p.at(3618);
+    expect(p.untracks()).toBe(1);
+  });
+
+  it('a server that keeps the quest is asked once', () => {
+    const p = page();
+    p.tracker();
+    p.at(300);
+    p.tracker(); p.at(400); p.tracker(); p.at(10_000);
+    expect(p.untracks()).toBe(1);
+  });
+});
+
 describe('before the first update, while disabled, and outside the edition', () => {
   it('sends nothing and keeps the record before the first tracker update of a session', () => {
     const storage = new MemStorage();
@@ -189,7 +282,7 @@ describe('before the first update, while disabled, and outside the edition', () 
   it('sends nothing while the server has the feature disabled, and keeps the record', () => {
     const p = page();
     p.tracker();
-    p.store.apply({ version: 6, kind: 'disabled', serverNowUnix: SERVER_AT_0 });
+    p.store.apply({ version: p.version as 6, kind: 'disabled', serverNowUnix: SERVER_AT_0 });
     p.at(10_000);
     expect(p.untracks()).toBe(0);
     expect(p.storage.map.size).toBe(1);
@@ -211,6 +304,9 @@ describe('the stored record', () => {
     const next = page({ storage });
     next.nowMs = 3_600_000;
     next.tracker();
+    next.at(3609);
+    expect(next.untracks()).toBe(0);
+    next.at(3610);
     expect(next.untracks()).toBe(1);
   });
 
@@ -256,6 +352,7 @@ describe('the stored record', () => {
     p.feed.subscribeOnce();
     p.sent.length = 0;
     p.tracker();
+    p.at(3610);
     expect(p.untracks()).toBe(1);
   });
 
@@ -266,6 +363,9 @@ describe('the stored record', () => {
     expect(p.untracks()).toBe(1);
     p.leave.reset(); p.feed.reset(); p.feed.subscribeOnce();
     p.tracker();
+    p.at(309);
+    expect(p.untracks()).toBe(1);
+    p.at(310);
     expect(p.untracks()).toBe(2);
   });
 
