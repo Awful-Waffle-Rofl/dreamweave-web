@@ -39,6 +39,9 @@ export interface QuestTrackerFeedDeps {
 /** A paged list walk the limiter cuts short waits for the window and tries again this many times before it gives up (still reported stalled). */
 export const LIST_RETRY_LIMIT = 5;
 
+/** The first wire version whose server reads the quest id on op 2. */
+export const FINISHED_UNTRACK_WIRE_VERSION = 8;
+
 /** The server drops a Request over 8 per rolling 2 s without an answer, so the client holds the same line. */
 export const REQUEST_LIMIT = 8;
 export const REQUEST_WINDOW_MS = 2000;
@@ -134,6 +137,14 @@ export class QuestTrackerFeed {
   track(questId: string): boolean { return this.request(OP_TRACK, 0, questId); }
   /** Stop tracking the primary quest. The reply is a Tracker update. */
   untrack(): boolean { return this.request(OP_UNTRACK, 0, ''); }
+  /**
+   * Op 2 with the id: "this finished quest may go". The server clears it only if it is still the tracked one, complete and with
+   * nothing to hand on to. Version 8 up only: an older server ignores the id and always clears, so nothing is sent there.
+   */
+  untrackFinished(questId: string): boolean {
+    if (!questId || (this.deps.store.wireVersion ?? 0) < FINISHED_UNTRACK_WIRE_VERSION) return false;
+    return this.request(OP_UNTRACK, 0, questId);
+  }
   /** Finish the tracked guide by hand (op 5). Only while the quest's ManualFinish flag is set. The reply is a Tracker update. */
   done(): boolean { return this.request(OP_DONE, 0, ''); }
   /** Mark one step done by hand (op 6; `stepIndex` is the zero-based step). Only for a step whose Markable flag is set. The reply is a Tracker update. */
