@@ -422,7 +422,7 @@ describe('Quests & Pins window DOM', () => {
     expect(calls).toEqual(['untrack', 'random', 'list', 'pins']);
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Source wiki')).toBeNull();
-    const labels = [...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent || b.title);
+    const labels = [...root()!.querySelectorAll<HTMLElement>('.dwqp-buttons button')].map((b) => b.textContent || b.title);
     expect(labels).toEqual(['Untrack', RANDOM_QUEST_TEXT, 'List', 'Pins']);
   });
   it('Random is a die with a tooltip and an accessible name, with a quest tracked and without', async () => {

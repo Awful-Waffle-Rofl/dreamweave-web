@@ -380,7 +380,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     panel.update(0, 1, none, false, () => null); // still loading
     expect(root().textContent).toContain('Loading quests');
     die();
-    const paged = () => buildLogView({ page: 0, pages: 2, entries: [e({ questId: 'pg', title: 'Paged' })] }, SERVER_NOW);
+    const paged = () => buildLogView({ page: 0, pages: 2, entries: [e({ questId: 'pg', title: 'Paged' })], serverNowUnix: SERVER_NOW, skewSec: 0 }, SERVER_NOW * 1000);
     panel.update(QUEST_LIST_WAIT_MS, 1, paged, false, () => null);
     expect(btn(root(), 'Next')).toBeDefined();
     die();
