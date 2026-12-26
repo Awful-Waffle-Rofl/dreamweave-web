@@ -230,7 +230,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
       // No press behind it: the chat command, which asks with no filter.
       const anchor: Anchor = doc.getElementById(QUESTS_PINS_ROOT_ID) ? 'pins' : doc.getElementById(QUEST_LOG_ROOT_ID) ? 'list' : null;
       die = answered ? { anchor: answered.anchor, send: answered.send } : { anchor, send: () => deps.feed.random() };
-      spot = null;
+      if (!answered) spot = null; // its own die with the window closed: the box stays under the pointer
       seen = null;
     }
     shown = o;

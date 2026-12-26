@@ -349,6 +349,20 @@ describe('the offer box: placement', () => {
     r.give();
     expect(r.at()).toEqual({ x: '306px', y: '84px' });
   });
+  it('stays put for another pick when its window is closed', () => {
+    const r = rig();
+    r.openList();
+    r.rect(QUEST_LOG_ROOT_ID, { left: 300, top: 120, right: 640 });
+    r.die(QUEST_LOG_ROOT_ID);
+    r.give();
+    const before = r.at();
+    r.list.close();
+    r.frame();
+    r.press(RANDOM_OFFER_AGAIN_TEXT);
+    r.give({ questId: 'Other', title: 'Other Quest' });
+    expect(r.text('.dwro-title')).toEqual(['Other Quest']);
+    expect(r.at()).toEqual(before);
+  });
   it('a chat offer goes beside Quests & Pins, else the Quest List, else the Quests & Pins default spot', () => {
     const both = rig();
     both.openList();
