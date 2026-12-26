@@ -19,11 +19,13 @@ export interface KtView {
   turnedIn: KtNpcRow[];
   more: { label: string; open: boolean; active: KtActiveRow[]; hidden: KtHiddenRow[]; timers: KtTimerRow[] } | null;
 }
+/** A hidden task as it is stored: its last turn-in when the player hid it, 0 none known. */
+export interface KtHiddenChoice { id: string; turnedInAtUnix: number }
 export const KT_ROWS = 5, KT_FILLED_MS = 5000, KT_UNDO_MS = 6000, KT_FOLD_SEC = 7 * 86400;
 
 type KtSource = Pick<KillTaskStore, 'rows' | 'supported' | 'listEpoch' | 'serverNowUnix'>;
 /** What the last view saw of a row, to tell what has happened to it since. */
-interface Seen { state: KillTaskState; touched: number; haves: number[] }
+interface Seen { state: KillTaskState; touched: number; turnedIn: number; haves: number[] }
 
 const EMPTY_VIEW: KtView = { visible: false, undo: null, active: [], ready: { count: 0, label: '', open: false, toggles: false, rows: [] }, turnedIn: [], more: null };
 
@@ -33,7 +35,7 @@ const newestFirst = (a: KillTaskRow, b: KillTaskRow): number => b.touchedAtUnix 
 const folded = (row: KillTaskRow, serverNow: number): boolean => row.touchedAtUnix > 0 && serverNow - row.touchedAtUnix >= KT_FOLD_SEC;
 
 export class KillTasksModel {
-  onHiddenChanged: ((ids: string[]) => void) | null = null;
+  onHiddenChanged: ((hidden: KtHiddenChoice[]) => void) | null = null;
 
   private slots: string[] = [];
   private seen = new Map<string, Seen>();
@@ -41,7 +43,8 @@ export class KillTasksModel {
   private readonly filled = new Map<string, number>();
   /** id -> server unix seconds at which this client saw it fill. */
   private readonly readyAt = new Map<string, number>();
-  private hiddenIds = new Set<string>();
+  /** id -> the last turn-in at the time it was hidden. */
+  private hiddenIds = new Map<string, number>();
   private undo: { id: string; until: number } | null = null;
   /** show() calls the next view has to act on. */
   private asked: string[] = [];
@@ -74,7 +77,7 @@ export class KillTasksModel {
   }
 
   hide(id: string, nowMs: number): void {
-    this.hiddenIds.add(id);
+    this.hiddenIds.set(id, this.seen.get(id)?.turnedIn ?? 0);
     this.slots = this.slots.filter((x) => x !== id);
     this.filled.delete(id);
     this.asked = this.asked.filter((x) => x !== id);
@@ -103,10 +106,10 @@ export class KillTasksModel {
     this.revision++;
   }
 
-  hidden(): string[] { return [...this.hiddenIds]; }
+  hidden(): KtHiddenChoice[] { return [...this.hiddenIds].map(([id, turnedInAtUnix]) => ({ id, turnedInAtUnix })); }
 
-  setHidden(ids: readonly string[]): void {
-    this.hiddenIds = new Set(ids);
+  setHidden(hidden: readonly KtHiddenChoice[]): void {
+    this.hiddenIds = new Map(hidden.map((h) => [h.id, h.turnedInAtUnix]));
     this.slots = this.slots.filter((id) => !this.hiddenIds.has(id));
     this.undo = null;
     this.revision++;
@@ -118,7 +121,7 @@ export class KillTasksModel {
     this.seen = new Map();
     this.filled.clear();
     this.readyAt.clear();
-    this.hiddenIds = new Set();
+    this.hiddenIds = new Map();
     this.undo = null;
     this.asked = [];
     this.readyChoice = null;
@@ -146,7 +149,7 @@ export class KillTasksModel {
     return this.compose(store.rows, serverNow);
   }
 
-  /** Drops the hidden ids whose run is over. Returns the ids whose counts went down: a new run. */
+  /** Drops the hidden ids whose run is over. Returns the ids on a new run (a count went down, or a hidden one turned in since). */
   private forgetHidden(rows: ReadonlyMap<string, KillTaskRow>): Set<string> {
     const newRuns = new Set<string>();
     for (const [id, row] of rows) {
@@ -154,8 +157,10 @@ export class KillTasksModel {
       if (prev && row.counters.some((c, i) => c.have < (prev.haves[i] ?? 0))) newRuns.add(id);
     }
     let forgot = false;
-    for (const id of this.hiddenIds) {
+    for (const [id, turnedIn] of this.hiddenIds) {
       const row = rows.get(id);
+      // Turned in since it was hidden (also while the player was away): a new run. 0 is unknown and says nothing.
+      if (row && turnedIn > 0 && row.turnedInAtUnix > turnedIn) newRuns.add(id);
       const over = !row || row.state === 'turnedIn' || row.state === 'onCooldown' || row.state === 'readyAgain'
         // A row hidden while it read "Not taken yet" stays hidden; one that has just become so is forgotten.
         || (row.state === 'notTaken' && this.seen.has(id) && this.seen.get(id)!.state !== 'notTaken')
@@ -177,7 +182,7 @@ export class KillTasksModel {
     const seen = new Map<string, Seen>();
     for (const [id, row] of store.rows) {
       const prev = this.seen.get(id);
-      seen.set(id, { state: row.state, touched: row.touchedAtUnix, haves: row.counters.map((c) => c.have) });
+      seen.set(id, { state: row.state, touched: row.touchedAtUnix, turnedIn: row.turnedInAtUnix, haves: row.counters.map((c) => c.have) });
       if (row.state !== 'ready') {
         this.filled.delete(id);
         this.readyAt.delete(id);
@@ -252,7 +257,7 @@ export class KillTasksModel {
 
     const waiting = shown.filter((r) => unfinished(r.state) && !this.slots.includes(r.id)).sort(newestFirst).map((r) => activeRow(r, false));
     const hidden: KtHiddenRow[] = [];
-    for (const id of this.hiddenIds) {
+    for (const id of this.hiddenIds.keys()) {
       const r = rows.get(id);
       if (r && (unfinished(r.state) || r.state === 'ready')) hidden.push({ id, name: nameOf(r), count: countOf(r).count });
     }

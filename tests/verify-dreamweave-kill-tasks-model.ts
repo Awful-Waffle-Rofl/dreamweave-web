@@ -11,9 +11,10 @@ function rig(behindSec = 0) {
   const r = ktRig(behindSec);
   const model = new KillTasksModel();
   const hiddenSaves: string[][] = [];
-  model.onHiddenChanged = (ids) => hiddenSaves.push(ids);
+  const hiddenIds = () => model.hidden().map((h) => h.id);
+  model.onHiddenChanged = (hidden) => hiddenSaves.push(hidden.map((h) => h.id));
   return {
-    ...r, model, hiddenSaves,
+    ...r, model, hiddenSaves, hiddenIds,
     view: (cap?: number): KtView => model.view(r.store, r.clock.ms, cap),
     pass: (ms: number) => { r.clock.ms += ms; },
     hide: (id: string) => model.hide(id, r.clock.ms),
@@ -258,7 +259,7 @@ describe('kill tasks model: hiding', () => {
     expect(v.undo).toEqual({ id: 'B', name: 'Hunt B' });
     expect(v.more!.hidden).toEqual([{ id: 'B', name: 'Hunt B', count: '10 / 50' }]);
     expect(v.more!.label).toBe('1 more');
-    expect(r.model.hidden()).toEqual(['B']);
+    expect(r.hiddenIds()).toEqual(['B']);
     expect(r.hiddenSaves).toEqual([['B']]);
     r.pass(5999);
     expect(r.view().undo).not.toBeNull();
@@ -278,7 +279,7 @@ describe('kill tasks model: hiding', () => {
     expect(names(v.active)).not.toContain('B');
     expect(v.ready.count).toBe(0);
     expect(v.more!.hidden).toEqual([{ id: 'B', name: 'Hunt B', count: '50 / 50' }]);
-    expect(r.model.hidden()).toEqual(['B']);
+    expect(r.hiddenIds()).toEqual(['B']);
   });
 
   it('show puts it back at the top', () => {
@@ -288,7 +289,7 @@ describe('kill tasks model: hiding', () => {
     const v = r.view();
     expect(names(v.active)).toEqual(['B', 'A', 'C', 'D', 'E']);
     expect(v.undo).toBeNull();
-    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenIds()).toEqual([]);
     expect(r.hiddenSaves).toEqual([['B'], []]);
   });
 
@@ -297,7 +298,7 @@ describe('kill tasks model: hiding', () => {
     r.view();
     r.change(at('B', 0, { state }));
     const v = r.view();
-    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenIds()).toEqual([]);
     expect(r.hiddenSaves).toEqual([['B'], []]);
     expect(v.undo).toBeNull();
   });
@@ -307,17 +308,42 @@ describe('kill tasks model: hiding', () => {
     r.view();
     r.change(at('B', 0, { counters: [{ have: 1, need: 50, label: 'Sample Olthoi' }] }));
     expect(names(r.view().active)).toEqual(['B', 'A', 'C', 'D', 'E']);
-    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenIds()).toEqual([]);
   });
 
   it('keeps stored ids over a reconnect and drops the ones the list no longer has', () => {
     const r = rig();
-    r.model.setHidden(['B', 'Stale']);
+    r.model.setHidden(['B', 'Stale'].map((id) => ({ id, turnedInAtUnix: 0 })));
     expect(r.view().visible).toBe(false);
-    expect(r.model.hidden()).toEqual(['B', 'Stale']); // no list yet: nothing is known to be gone
+    expect(r.hiddenIds()).toEqual(['B', 'Stale']); // no list yet: nothing is known to be gone
     r.list(at('A', 10), at('B', 20));
     expect(names(r.view().active)).toEqual(['A']);
-    expect(r.model.hidden()).toEqual(['B']);
+    expect(r.hiddenIds()).toEqual(['B']);
+  });
+
+  it('ends the choice when the task was turned in since it was hidden, even while away', () => {
+    const r = rig();
+    r.list(...six().map((x) => ({ ...x, turnedInAtUnix: KT_NOW - 90000 })));
+    r.view();
+    r.hide('B');
+    expect(r.model.hidden()).toEqual([{ id: 'B', turnedInAtUnix: KT_NOW - 90000 }]);
+    // Another session: the stored choice, and a list that shows the next run already under way.
+    const s = rig();
+    s.model.setHidden(r.model.hidden());
+    s.list(at('A', 10), at('B', 20, { turnedInAtUnix: KT_NOW - 100 }));
+    expect(names(s.view().active)).toEqual(['A', 'B']);
+    expect(s.model.hidden()).toEqual([]);
+    expect(s.hiddenSaves).toEqual([[]]);
+  });
+
+  it('a turn-in time of 0 on either side changes nothing', () => {
+    for (const [stored, shown] of [[0, KT_NOW - 100], [KT_NOW - 100, 0], [KT_NOW - 100, KT_NOW - 100]]) {
+      const r = rig();
+      r.model.setHidden([{ id: 'B', turnedInAtUnix: stored }]);
+      r.list(at('A', 10), at('B', 20, { turnedInAtUnix: shown }));
+      expect(names(r.view().active), `${stored} ${shown}`).toEqual(['A']);
+      expect(r.model.hidden()).toEqual([{ id: 'B', turnedInAtUnix: stored }]);
+    }
   });
 
   it('can hide a Not taken row and show it again', () => {
@@ -421,7 +447,7 @@ describe('kill tasks model: the session', () => {
     r.hiddenSaves.length = 0;
     r.model.reset();
     expect(r.hiddenSaves).toEqual([]); // the last character's stored ids are not overwritten
-    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenIds()).toEqual([]);
     r.store.clear();
     r.list(at('B', 20), at('A', 30), at('R1', 30, full()), at('R2', 40, full()));
     const v = r.view();
