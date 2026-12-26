@@ -518,6 +518,8 @@ export interface AgentResult {
    * outcome in a fight, which the tools answer as no error (ok stays false for the page's own callers).
    */
   targetGone?: boolean;
+  /** DreamWeave fork (AgentApi.loot with `leaveIfOpen`): another container was opened mid-loot; nothing more was used. */
+  foreignContainer?: true;
   [k: string]: unknown;
 }
 

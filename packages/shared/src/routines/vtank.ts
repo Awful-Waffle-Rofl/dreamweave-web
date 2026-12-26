@@ -551,7 +551,8 @@ export function parseSalvageCombineBlock(chunk: string): SalvageCombine | null {
 
 /**
  * Data lines each requirement type reads (VTClassic LootRules.cs, each class's Read(); MIT, Copyright (c)
- * 2009-2010 VirindiPlugins): what a version-0 .utl, which has no length codes, needs to read one.
+ * 2009-2010 VirindiPlugins). VTClassic reads a type it knows by these, whatever the length code says, and only skips
+ * an unknown type by its length. A version-0 .utl has no length codes at all.
  */
 export const UTL_V0_LINES: Record<number, number> = {
   0: 1, 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 1, 7: 1, 8: 1, 9: 3, 10: 1, 11: 2, 12: 2, 13: 2, 14: 5, 15: 6, 16: 6, 17: 2,
@@ -566,25 +567,23 @@ function utlRules(r: Reader): UtlRule[] {
   const count = Number(first);
   if (!Number.isInteger(count) || count < 0) throw new Error('not a VTClassic loot profile');
   const rules: UtlRule[] = [];
+  // A line a rule needs that the file doesn't have: cut short, never read as an empty one.
+  const line = (): string => { if (r.done) throw new Error('unexpected end of file'); return r.line(); };
   for (let i = 0; i < count; i++) {
-    const name = r.line();
-    if (version >= 1) r.line(); // expression (unused)
-    const big = r.line().split(';').map((x) => x.trim()).filter((x) => x !== '');
+    const name = line();
+    if (version >= 1) line(); // expression (unused)
+    const big = line().split(';').map((x) => x.trim()).filter((x) => x !== '');
     const action = Number(big[1]);
+    // Not a number: the lines above did not end where the file says, and every rule after this one would be wrong.
+    if (!Number.isInteger(action)) throw new Error(`no action for rule "${name}"`);
     const types = big.slice(2).map(Number);
     const keepCount = action === 10 ? r.int() : undefined;
     const reqs: UtlRequirement[] = types.map((type) => {
-      if (version >= 1) {
-        const len = r.int();
-        const chunk = r.chars(len);
-        return { type, lines: chunk.split('\r\n').filter((l, j, a) => j < a.length - 1 || l !== '') };
-      }
-      // Version 0 has no length codes: each requirement reads its own number of lines (UTL_V0_LINES).
+      const len = version >= 1 ? r.int() : null;
       const n = UTL_V0_LINES[type];
-      if (n === undefined) throw new Error(`version-0 VTClassic profile: requirement type ${type} is unknown, and the file gives no length to skip it`);
-      const lines: string[] = [];
-      for (let k = 0; k < n; k++) lines.push(r.line());
-      return { type, lines };
+      if (n !== undefined) return { type, lines: Array.from({ length: n }, line) };
+      if (len === null) throw new Error(`version-0 VTClassic profile: requirement type ${type} is unknown, and the file gives no length to skip it`);
+      return { type, lines: r.chars(len).split('\r\n').filter((l, j, a) => j < a.length - 1 || l !== '') };
     });
     rules.push({ name, action, ...(keepCount !== undefined ? { keepCount } : {}), reqs });
   }
@@ -726,11 +725,11 @@ const UTL_REQ_NAMES: Record<number, string> = {
  * (withPublicDescription adds them); Decal's WorldObject merged the same
  * sources. Before 2026-11-17 a rule on those CreateObject keys read 0 on ACE.
  */
-export const DECAL_INT_KEYS: Record<number, { kind: 'int' | 'did'; key: number }> = {
+export const DECAL_INT_KEYS: Record<number, { kind: 'int' | 'did' | 'wcid'; key: number }> = {
   218103814: { kind: 'int', key: 12 }, 218103842: { kind: 'int', key: 44 }, 218103850: { kind: 'did', key: 52 },
-  // Type → ItemType 1, Coverage → ClothingPriority 4, EquipableSlots → ValidLocations 9, DamageType 45;
-  // Icon → DID Icon 8, IconOverlay → DID IconOverlay 50.
-  218103808: { kind: 'int', key: 1 }, 218103821: { kind: 'int', key: 4 }, 218103822: { kind: 'int', key: 9 },
+  // Type is the weenie class id (no property: the client has it from the item's CreateObject); Coverage →
+  // ClothingPriority 4, EquipableSlots → ValidLocations 9, DamageType 45; Icon → DID Icon 8, IconOverlay → DID IconOverlay 50.
+  218103808: { kind: 'wcid', key: 0 }, 218103821: { kind: 'int', key: 4 }, 218103822: { kind: 'int', key: 9 },
   218103841: { kind: 'int', key: 45 }, 218103809: { kind: 'did', key: 8 }, 218103849: { kind: 'did', key: 50 },
 };
 export const DECAL_FLOAT_KEYS: Record<number, { kind: 'float' | 'int'; key: number }> = {
@@ -740,8 +739,41 @@ export const DECAL_FLOAT_KEYS: Record<number, { kind: 'float' | 'int'; key: numb
   167772172: { kind: 'float', key: 62 }, 167772174: { kind: 'float', key: 63 },
 };
 export const DECAL_SPELL_COUNT = 218103838;
-const intKey = (k: number): { kind: 'int' | 'did'; key: number } | null => (k < 0x10000 ? { kind: 'int', key: k } : DECAL_INT_KEYS[k] ?? null);
+/** Decal's IntValueKey.Type: the weenie class id. */
+export const DECAL_WCID = 218103808;
+const intKey = (k: number): { kind: 'int' | 'did' | 'wcid'; key: number } | null => (k < 0x10000 ? { kind: 'int', key: k } : DECAL_INT_KEYS[k] ?? null);
 const floatKey = (k: number): { kind: 'float' | 'int'; key: number } | null => (k < 0x10000 ? { kind: 'float', key: k } : DECAL_FLOAT_KEYS[k] ?? null);
+
+/** VTClassic's buffed-value requirement types, and how many data lines each has. */
+export const VTC_BUFFED_ARGS: Readonly<Record<number, number>> = { 2000: 1, 2001: 1, 2003: 2, 2005: 2, 2006: 1, 2008: 3 };
+
+/** The property a buffed int (2003) or float (2005) requirement's Decal value key reads here, or null. */
+export function vtcBuffedKey(type: 2003 | 2005, key: number): { kind: 'int' | 'float'; key: number } | null {
+  const k = type === 2003 ? intKey(key) : floatKey(key);
+  return k && (k.kind === 'int' || k.kind === 'float') ? { kind: k.kind, key: k.key } : null;
+}
+
+/** How the importer joins several name requirements into one pattern (splitNameLookaheads reads it back). */
+const NAME_JOIN = '(?=[\\s\\S]*?(?:';
+
+/**
+ * A loot rule's pattern as JavaScript compiles it with the `i` flag: without the `(?i)` it may carry for VTank, at its
+ * start or at the start of each name in a join. The rule keeps the pattern as written, so an export says it again
+ * (VTClassic compiles with no options, and would turn case-sensitive without it).
+ */
+export function jsPatternSource(pattern: string): string {
+  return pattern.split(NAME_JOIN).map((s) => s.replace(/^\(\?i\)/, '')).join(NAME_JOIN);
+}
+
+/**
+ * A .NET pattern (VTClassic's Regex) as written, or null when our rules cannot compile it. .NET's \A \Z \z \G \p{..}
+ * compile here as the plain letter, so they are refused too.
+ */
+export function vtcPattern(pattern: string): string | null {
+  const s = jsPatternSource(pattern);
+  if (/(?<!\\)(?:\\\\)*\\(?:[AZzG]|[pP]\{)/.test(s)) return null;
+  try { new RegExp(s, 'i'); return pattern; } catch { return null; }
+}
 
 const PROP_VALUE = 19;
 const PROP_BURDEN = 5;
@@ -756,20 +788,34 @@ export function utlToLoot(rules: UtlRule[]): ImportResult<LootRule[]> {
     const raw: UtlRequirement[] = [];
     const names: string[] = [];
     const props: NonNullable<LootMatch['props']> = [];
+    const buffed: NonNullable<LootMatch['buffed']> = [];
     let disabled = false;
     // Each spell requirement must hold: the first is `spells`, any more are `moreSpells` (before 2026-10-11 the last one replaced the others).
     const spell = (t: NonNullable<LootMatch['spells']>) => { if (!match.spells) match.spells = t; else (match.moreSpells ??= []).push(t); };
     const intTest = (key: number, op: 'le' | 'ge' | 'eq' | 'ne' | 'flag', value: number, label: string) => {
       if (key === DECAL_SPELL_COUNT && op === 'ge') { match.spellCountAtLeast = value; return; }
       const k = intKey(key);
-      if (k) props.push({ kind: k.kind, key: k.key, op, value }); else cant.push(`${label} on Decal key ${key}`);
+      // A class id has no flags and is never negative: kept as written, where a saved routine would be refused for it.
+      if (k && !(k.kind === 'wcid' && (op === 'flag' || !(value >= 0)))) props.push({ kind: k.kind, key: k.key, op, value });
+      else cant.push(`${label} on Decal key ${key}`);
+    };
+    const pattern = (p: string): string | null => {
+      const ok = vtcPattern(p);
+      if (ok === null) cant.push(`pattern /${p}/ (JavaScript can't read it)`);
+      return ok;
     };
     for (const q of u.reqs) {
       const [a, b] = q.lines;
       const before = cant.length;
       switch (q.type) {
-        case 0: spell({ match: a ?? '', count: 1 }); break;
-        case 1: if (Number(b) === STRING_NAME) names.push(a); else if (Number(b) < 0x10000) props.push({ kind: 'string', key: Number(b), op: 'match', value: a }); else cant.push(`string property ${b} matches /${a}/`); break;
+        case 0: { const p = pattern(a ?? ''); if (p !== null) spell({ match: p, count: 1 }); break; }
+        case 1: {
+          if (!(Number(b) < 0x10000)) { cant.push(`string property ${b} matches /${a}/`); break; }
+          const p = pattern(a ?? '');
+          if (p === null) break;
+          if (Number(b) === STRING_NAME) names.push(p); else props.push({ kind: 'string', key: Number(b), op: 'match', value: p });
+          break;
+        }
         case 2: if (Number(b) === PROP_VALUE) match.valueAtMost = Math.min(match.valueAtMost ?? Infinity, Number(a)); else if (Number(b) === PROP_BURDEN) match.burdenAtMost = Math.min(match.burdenAtMost ?? Infinity, Number(a)); else intTest(Number(b), 'le', Number(a), 'property ≤'); break;
         case 3: if (Number(b) === PROP_VALUE) match.valueAtLeast = Math.max(match.valueAtLeast ?? -Infinity, Number(a)); else intTest(Number(b), 'ge', Number(a), 'property ≥'); break;
         case 4: case 5: { const k = floatKey(Number(b)); if (k) props.push({ kind: k.kind, key: k.key, op: q.type === 4 ? 'le' : 'ge', value: Number(String(a).replace(',', '.')) }); else cant.push(`float property ${b} ${q.type === 4 ? '≤' : '≥'} ${a}`); break; }
@@ -780,7 +826,12 @@ export function utlToLoot(rules: UtlRule[]): ImportResult<LootRule[]> {
           break;
         }
         case 8: match.spellCountAtLeast = Math.max(match.spellCountAtLeast ?? -Infinity, Number(a)); break;
-        case 9: spell({ match: a ?? '', ...(b ? { notMatch: b } : {}), count: Math.max(1, Number(q.lines[2]) || 1) }); break;
+        case 9: {
+          const p = pattern(a ?? '');
+          const not = b ? pattern(b) : '';
+          if (p !== null && not !== null) spell({ match: p, ...(not ? { notMatch: not } : {}), count: Math.max(1, Number(q.lines[2]) || 1) });
+          break;
+        }
         case 11: intTest(Number(b), 'flag', Number(a), 'property flag'); break;
         case 12: intTest(Number(b), 'eq', Number(a), 'property equals'); break;
         case 13: intTest(Number(b), 'ne', Number(a), 'property not equal'); break;
@@ -795,6 +846,14 @@ export function utlToLoot(rules: UtlRule[]): ImportResult<LootRule[]> {
         }
         case 17: (match.palettes ??= []).push({ slot: Number(a), palette: Number(b) }); break;
         case 2007: match.totalRatingsAtLeast = Math.max(match.totalRatingsAtLeast ?? -Infinity, Number(String(a).replace(',', '.'))); break;
+        case 2000: case 2001: case 2003: case 2005: case 2006: case 2008: {
+          const n = VTC_BUFFED_ARGS[q.type]!;
+          const args = q.lines.slice(0, n).map((l) => (l.trim() ? Number(l.trim().replace(',', '.')) : NaN));
+          const keyed = q.type === 2003 || q.type === 2005;
+          if (args.length === n && args.every(Number.isFinite) && (!keyed || vtcBuffedKey(q.type as 2003 | 2005, args[1]!))) buffed.push({ type: q.type, args });
+          else cant.push(`${UTL_REQ_NAMES[q.type]} (${q.lines.join(', ')})`);
+          break;
+        }
         case 10: match.minDamageAtLeast = Math.max(match.minDamageAtLeast ?? -Infinity, Number(String(a).replace(',', '.'))); break;
         case 1000: (match.characterSkills ??= []).push({ skill: Number(b), atLeast: Number(a) }); break;
         case 1001: match.freeSlotsAtLeast = Math.max(match.freeSlotsAtLeast ?? -Infinity, Number(a)); break;
@@ -808,6 +867,7 @@ export function utlToLoot(rules: UtlRule[]): ImportResult<LootRule[]> {
     }
     // Several name requirements must all match: one regex with a lookahead per pattern.
     if (props.length) match.props = props;
+    if (buffed.length) match.buffed = buffed;
     if (names.length === 1) match.name = names[0];
     else if (names.length > 1) match.name = names.map((n) => `(?=[\\s\\S]*?(?:${n}))`).join('');
     const action = UTL_ACTIONS[u.action];

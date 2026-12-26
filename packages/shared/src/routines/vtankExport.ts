@@ -19,7 +19,7 @@
  */
 import type { LootMatch, LootRule, PropTest, Route, RoutineAction, RoutineCondition, RoutineProfile, RoutineRule, SalvageCombine, VtObjectRecord } from './RoutineDoc.js';
 import {
-  DECAL_FLOAT_KEYS, DECAL_INT_KEYS, OBJECT_CLASS_FLAGS, OBJECT_CLASS_TYPES, RECALL_SPELLS, VTCLASSIC_COLOR_SLOTS, type MetValue, type UtlRule,
+  DECAL_FLOAT_KEYS, DECAL_INT_KEYS, DECAL_WCID, OBJECT_CLASS_FLAGS, OBJECT_CLASS_TYPES, RECALL_SPELLS, VTCLASSIC_COLOR_SLOTS, type MetValue, type UtlRule,
 } from './vtank.js';
 import { vtToVTank } from './vtankOptions.js';
 import { encodeWindows1252 } from '../encoding/Windows1252.js';
@@ -551,6 +551,7 @@ function utlRequirements(m: LootMatch, where: string, problems: string[]): { req
   }
   for (const pl of m.palettes ?? []) reqs.push({ type: 17, lines: [String(pl.slot), String(pl.palette)] });
   if (m.totalRatingsAtLeast !== undefined) reqs.push({ type: 2007, lines: [n(m.totalRatingsAtLeast)] });
+  for (const b of m.buffed ?? []) reqs.push({ type: b.type, lines: b.args.map(n) });
   if (m.freeSlotsAtLeast !== undefined) reqs.push({ type: 1001, lines: [n(m.freeSlotsAtLeast)] });
   if (m.characterLevelAtLeast !== undefined) reqs.push({ type: 1002, lines: [n(m.characterLevelAtLeast)] });
   if (m.characterLevelAtMost !== undefined) reqs.push({ type: 1003, lines: [n(m.characterLevelAtMost)] });
@@ -566,8 +567,8 @@ function utlRequirements(m: LootMatch, where: string, problems: string[]): { req
 function propReq(p: PropTest): Array<{ type: number; lines: string[] }> | null {
   const v = typeof p.value === 'number' ? vtNumber(p.value) : p.value;
   if (p.kind === 'string') return p.op === 'match' ? [{ type: 1, lines: [String(p.value), String(p.key)] }] : null;
-  if (p.kind === 'int' || p.kind === 'did') {
-    const key = p.kind === 'did' ? DID_DECAL[p.key] : p.key < 0x10000 ? p.key : undefined;
+  if (p.kind === 'int' || p.kind === 'did' || p.kind === 'wcid') {
+    const key = p.kind === 'wcid' ? DECAL_WCID : p.kind === 'did' ? DID_DECAL[p.key] : p.key < 0x10000 ? p.key : undefined;
     if (key === undefined || typeof p.value !== 'number') return null;
     const type = { le: 2, ge: 3, eq: 12, ne: 13, flag: 11 }[p.op as 'le'];
     return type ? [{ type, lines: [v, String(key)] }] : null;

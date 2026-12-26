@@ -1,8 +1,8 @@
 /**
  * DreamWeave fork, auto-play: the routine profile Auto Fight (and Patrol) runs, built in memory each time it is
  * turned on and never stored. VirindiTank's generated [Default] macro profile (ui/automation/VTankWindow.ts: the
- * template plus generateLoadout's Items and Consumables), with buffing and looting off (design non-goals) and Monster
- * Range the largest engage range the loadout can produce; the engage filter (engage.ts) narrows it per target to the
+ * template plus generateLoadout's Items and Consumables), with buffing and looting off unless asked for (`assist`: the
+ * panel's Buff and Loot switches, agent/macro/assist.ts) and Monster Range the largest engage range the loadout can produce; the engage filter (engage.ts) narrows it per target to the
  * style in use. Navigation only with a patrol route.
  *
  * `weapon` (weaponPick.ts): the one weapon the run fights with, named on the Monsters tab's <DEFAULT> row (by name and
@@ -12,7 +12,9 @@
  * it among everything carried (combatPlan findItem), so it needs no Items-tab entry.
  */
 import { emptyVtankData, type Route, type RoutineProfile } from '@ac/shared';
+import { buffAssistSettings, lootAssistSettings } from '../../agent/macro/assist.js';
 import type { Loadout } from '../../agent/macro/defaultLoadout.js';
+import type { AutoPlayAssist } from './controller.js';
 import { MELEE_ENGAGE_M } from './engage.js';
 
 export const AUTO_PROFILE_NAME = 'DreamWeave Auto';
@@ -20,7 +22,16 @@ export const AUTO_PROFILE_NAME = 'DreamWeave Auto';
 /** The auto profile's UseSpecialAmmo: None (VTank's default), so no special ammunition is fired (weaponPick.ts counts by it). */
 export const AUTO_USE_SPECIAL_AMMO = 0;
 
-export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { combat?: boolean; maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number } } = {}): RoutineProfile {
+export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: {
+  combat?: boolean; maxEngageM?: number; weapon?: { name: string; id: number }; offhand?: { name: string; id: number };
+  /** Buff and Loot; absent: both off. */
+  assist?: AutoPlayAssist;
+  /** The caster the buff assist prefers when none is in hand (the run's own wand). */
+  buffWandId?: number;
+} = {}): RoutineProfile {
+  const buff = opts.assist?.buff === true;
+  // Loot needs kills: a run that does not fight (Nav only) loots nothing.
+  const loot = opts.combat !== false ? opts.assist?.loot ?? null : null;
   const attackDistance = Math.max(MELEE_ENGAGE_M, opts.maxEngageM ?? MELEE_ENGAGE_M);
   const vtank = emptyVtankData();
   const w = opts.weapon;
@@ -31,10 +42,10 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
   }
   return {
     name: AUTO_PROFILE_NAME,
-    modules: { buffs: false, vitals: true, combat: opts.combat !== false, looting: false, navigation: !!patrol, inventory: false, service: false },
+    modules: { buffs: buff, vitals: true, combat: opts.combat !== false, looting: !!loot, navigation: !!patrol, inventory: false, service: false },
     initialState: 'Default',
     states: [{ name: 'Default', rules: [] }],
-    loot: [],
+    loot: loot ?? [],
     buffSets: [],
     routes: patrol ? [patrol] : [],
     ...(patrol ? { navRoute: patrol.name } : {}),
@@ -56,6 +67,8 @@ export function buildAutoProfile(loadout: Loadout, patrol?: Route, opts: { comba
       DreamWeaveSteerTurn: true, DreamWeaveRollingRoute: !!patrol,
       // Health, stamina and mana kits are used from a 25% success chance (owner ruling 2026-12-22), not VTank's 95%: a failed kit is retried.
       MinimumHealKitSuccessChance: 25,
+      ...(buff ? buffAssistSettings(true, opts.buffWandId) : {}),
+      ...(loot ? lootAssistSettings(true) : {}),
     },
     vtank: { ...vtank, items: [...loadout.items], consumables: [...loadout.consumables] },
   };

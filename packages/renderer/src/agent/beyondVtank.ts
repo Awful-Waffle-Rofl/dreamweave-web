@@ -103,6 +103,8 @@ export function awayWord(from: ReadonlyArray<{ bearing: number }>): string | nul
  *     Attack), so a long fight doesn't run them out. A Force Buff round is never held. VTank casts the rebuff first:
  *     "Arcanist fights" cast Invulnerability Self VI and four banes while two Innocuous Dolls hit him at the Aerbax
  *     Laboratory portal, until he bolted them by hand (2026-10-18 18:40:05–17Z). 0 is VTank's order.
+ *     With DreamWeaveBuffAssist (macro/assist.ts) the hold has no limit (-1) and covers every monster attacking you or coming at
+ *     you, a target or not, combat on or off; a round it broke off resumes after BUFF_LULL_MS quiet. 0 still turns it off.
  *   SeekLineOfFire (on; 2026-10-19): a caster (not melee; a bow only says it) whose bolt line to a monster hitting you, running at
  *     you or on a fellow (within Monster Range) is blocked steps to the nearest spot within 3 m with an open line, else
  *     beside the fellow whose place has one (AgentApi.lineOfFireMove); two steps that open none, or no such spot, and the

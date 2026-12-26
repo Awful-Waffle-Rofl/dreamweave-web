@@ -28,11 +28,14 @@ export class FakeHost implements AgentHost {
   chats: string[] = [];
   target: number | null = null;
   dying = new Set<number>();
-  container: { guid: number; items: Array<{ guid: number; name: string; stack?: number; itemType?: number; objectDescFlags?: number }> } | null = null;
+  container: { guid: number; items: Array<{ guid: number; name: string; stack?: number; itemType?: number; objectDescFlags?: number; wcid?: number; value?: number; burden?: number; iconUnderlayDid?: number }> } | null = null;
   inv: AgentItem[] = [];
   screenName: ReturnType<AgentHost['screen']> = 'world';
 
   now = () => this.t;
+  /** AgentHost.componentsRequired: the server has told this client that casting takes components. */
+  charges = false;
+  componentsRequired = () => this.charges;
   screen = () => this.screenName;
   // NB: the real host's self() is the last SENT movement frame (MovementSync, position events about 1 Hz): its position steps in
   // metres once a second while its yaw is live. This fake's is continuous; a sim that reads speed or arrival from it should say so
@@ -74,7 +77,7 @@ export class FakeHost implements AgentHost {
   busy = () => false;
   dialogList: Array<{ text: string; buttons: string[] }> = [];
   cameraBoom = () => ({ min: 2.5, max: 2.75 });
-  buffs: Array<{ spellId?: number; name: string; remaining: number; beneficial?: boolean }> = [];
+  buffs: Array<{ spellId?: number; name: string; remaining: number; beneficial?: boolean; caster?: number }> = [];
   activeSpells = () => this.buffs;
   /** The Vitae enchantment (AgentHost.vitae); unset = no vitae. */
   vitae: AgentHost['vitae'] = undefined;
@@ -88,6 +91,8 @@ export class FakeHost implements AgentHost {
   itemSlots: AgentHost['itemSlots'] = undefined;
   /** A drop into a pack or onto a stack (AgentHost.placeItem); unset = the host can't move items. */
   placeItem: AgentHost['placeItem'] = undefined;
+  /** The drag onto one paperdoll slot (AgentHost.wieldAt); unset = the host has none. */
+  wieldAt: AgentHost['wieldAt'] = undefined;
   /** What the client last sent for an item (AgentHost.lastPlacement); unset = the host can't say. */
   lastPlacement: AgentHost['lastPlacement'] = undefined;
   burdenPercent = () => 30;

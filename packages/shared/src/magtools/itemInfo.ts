@@ -290,7 +290,7 @@ export function mtBuffedInt(item: MtItemData, id: number): number { return buffe
 export function mtBuffedFloat(item: MtItemData, id: number): number { return buffed(item, 'float', id); }
 
 /** Damage over time with 10% crits at 2×: m × (0.9 × (2 − v) / 2 + 0.1 × 2). */
-function dot(max: number, variance: number): number {
+export function mtDamageOverTime(max: number, variance: number): number {
   return max * ((1 - 0.1) * (2 - variance) / 2 + 0.1 * 2);
 }
 
@@ -308,10 +308,10 @@ export function mtBuffedTinkedDoT(item: MtItemData): number {
     if (intOf(item, PropertyInt.ImbuedEffect) === 0) left -= 1;
   }
   for (let i = 0; i < left; i++) {
-    if (dot(max + 24 + 1, v) >= dot(max + 24, v * 0.8)) max += 1;
+    if (mtDamageOverTime(max + 24 + 1, v) >= mtDamageOverTime(max + 24, v * 0.8)) max += 1;
     else v *= 0.8;
   }
-  return dot(max + 24, v);
+  return mtDamageOverTime(max + 24, v);
 }
 
 /** Mag-Tools' buffed missile damage: max + (damage mod − 1) × 100 ÷ 3 + elemental bonus, all buffed. */

@@ -31,6 +31,7 @@ import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, R
 import type { PendingTieBind } from '@ac/shared';
 import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
+import { lootListingItem } from './agent/lootListing.js';
 import { routeViewContents } from './world/ViewContentsRouter.js';
 import { closeCurrentContainer, releaseGroundObject as releaseGroundObjectState } from './world/CloseCurrentContainer.js';
 import { createLoadingOverlay, revealLoadingPlaceholder, fadeOutLoadingOverlay } from './ui/LoadingOverlay.js';
@@ -333,6 +334,7 @@ import { AgentRouteOverlay, agentRouteStartsOn, type RouteViewCtx } from './drea
 import { createApSpans } from './dreamweave/autoplay/apSpans.js';
 import { updatePatrolRibbon } from './dreamweave/autoplay/patrolRibbonUpdate.js';
 import { createAutoPlayHud, type AutoPlayHud } from './dreamweave/autoplay/AutoPlayHud.js';
+import { createLootFilterPicker, createLootFilterStore, indexedDbFilterBackend } from './dreamweave/autoplay/lootFilterStore.js';
 import { createAutoGear } from './dreamweave/autoplay/gear.js';
 import { WebLaunchCode, launchUrl, pageUrl, type WebPage } from './dreamweave/webpages/launchCode.js';
 import { WEB_PAGE_FAILURE, closeWebPagePanel } from './dreamweave/webpages/WebPagePanel.js';
@@ -609,7 +611,7 @@ import { routeObjectSubject, buildInventoryEntry, WorldObjectRecords, PendingCon
 import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWorldObjectRecords.js';
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
-import { packSlotCounts } from './agent/packCounts.js';
+import { packSlotCounts, itemSlotRow } from './agent/packCounts.js';
 import { ItemShortcutRestorer, ITEM_SHORTCUT_SLOT_COUNT, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
@@ -10442,6 +10444,9 @@ async function main() {
       gear: () => (autoPlayRuntime ? autoPlayRuntime.gear.gather() : Promise.reject(new Error('the auto-play runtime is not running'))),
       gearNow: () => autoPlayRuntime?.gear.now() ?? { items: [], quickBar: [], recipes: null },
       status: (lines) => autoPlayHud?.setStatus(lines),
+      // The weapon a buff round took off, put back after a stop or before the next weapon pick.
+      equip: async (guid, slot) => autoPlayRuntime?.agent.equip(guid, slot ?? null),
+      unequip: async (guid) => autoPlayRuntime?.agent.unequip(guid),
       // Turn-on phase timings and holds, for the strict playtest's console evidence; a player build prints nothing.
       ...(DW_AGENT_BUILD ? { trace: (text: string) => console.log(`[AC:Agent] ${text}`) } : {}),
     });
@@ -10480,7 +10485,18 @@ async function main() {
     };
     const extraIcons = buildHudIcons(document, { marketOrigin, openMarketPage: (page) => { void openMarketPage(page); }, openReport: openReportForm, openQuests: () => questsPinsPanel.reopen() });
     questsIcon = extraIcons.find((e) => e.classList.contains('dwap-quests')) ?? null;
-    const hud = createAutoPlayHud(document, document.body, { setRun: (m) => { void autoPlay?.setRun(m.attack, m.nav); }, extraIcons });
+    // The Loot switch's filter: the files are this browser's, the choice is the character's on this server (the launcher's
+    // name for the world, else the connect address).
+    const lootPicker = createLootFilterPicker({
+      store: createLootFilterStore({ files: indexedDbFilterBackend(), prefs: pageStorage('local') }),
+      who: () => (worldCharacterName ? `${launcherWorldName ?? chargenWorldKey(connectUrl)}:${worldCharacterName}` : ''),
+    });
+    const hud = createAutoPlayHud(document, document.body, {
+      setRun: (m, assist) => { void autoPlay?.setRun(m.attack, m.nav, undefined, assist); },
+      setAssist: (assist) => { autoPlay?.setAssist(assist); },
+      picker: lootPicker,
+      extraIcons,
+    });
     autoPlayHud = hud;
     if (questsIcon) setQuestsIconVisible(questsIcon, false); // shown by the window while it is closed
     autoPlay.onChange = (st) => hud.render(st);
@@ -19571,7 +19587,7 @@ async function main() {
         },
         // The effects windows' list (fed by the server's Magic update events). PlayerState's
         // EnchantmentManager.getAll() is never filled (the registry is), so reading it showed no buffs ever.
-        activeSpells: () => gameUI.agentActiveEnchantments().map((e) => ({ spellId: e.spellId, name: e.name, remaining: e.remaining, beneficial: e.beneficial, ...(e.statModType !== undefined ? { statModType: e.statModType, statModKey: e.statModKey, statModValue: e.statModValue } : {}) })),
+        activeSpells: () => gameUI.agentActiveEnchantments().map((e) => ({ spellId: e.spellId, name: e.name, remaining: e.remaining, beneficial: e.beneficial, caster: e.caster, ...(e.statModType !== undefined ? { statModType: e.statModType, statModKey: e.statModKey, statModValue: e.statModValue } : {}) })),
         // VTank's buff items wait out their shared cooldown (the item's SharedCooldown → cooldown enchantment 0x8000 + id).
         cooldownRemaining: (id) => gameUI.agentCooldownRemaining(id),
         // Side packs and foci sit in the container slots, not item slots (ACE Container.CountPackItems: !UseBackpackSlot).
@@ -19704,11 +19720,7 @@ async function main() {
         }),
         itemSlots: () => {
           const worn = new Set(playerState.equipment.getAll().map((e) => e.id >>> 0));
-          return playerState.inventory.getAll().map((i) => {
-            const o = serverObjectManager?.getObject(i.id >>> 0);
-            const container = i.containerId === aceCharGuid || i.containerId === 0 ? 0 : sidePackGuids.indexOf(i.containerId);
-            return { guid: i.id >>> 0, name: i.name, packSlot: container < 0 ? -1 : container, stack: i.stackSize || 1, maxStack: o?.maxStackSize ?? 1, wcid: o?.weenieClassId ?? 0, isPack: heldIsContainer(i), equipped: worn.has(i.id >>> 0), burden: i.burden ?? o?.burden };
-          });
+          return playerState.inventory.getAll().map((i) => itemSlotRow(i, serverObjectManager?.getObject(i.id >>> 0), { playerGuid: aceCharGuid ?? 0, sidePackGuids, worn, isPack: heldIsContainer(i) }));
         },
         // A shift-drag of part of a stack into the main pack (metaItemMove's split), as UB's actiontrysplit.
         splitStack: (guid, amount) => {
@@ -19789,12 +19801,9 @@ async function main() {
           return null;
         },
         // A corpse's or chest's item is kept with the open container, never in serverObjectManager: its ItemType and
-        // ObjectDescriptionFlags (its CreateObject, kept by worldObjectRecords) come with the listing for the loot rules
+        // ObjectDescriptionFlags, class id, value, burden and icon underlay (its CreateObject, kept by worldObjectRecords) come with the listing for the loot rules
         // (BUG.vtank-loot-wears-items: read as 0, every examined magic item passed for an unknown scroll).
-        openContainer: () => (openContainerGuid ? { guid: openContainerGuid >>> 0, items: openContainer.items().map((i) => {
-          const flags = (worldObjectRecords.sourceOf(i.guid) as { objectDescFlags?: number } | null)?.objectDescFlags;
-          return { guid: i.guid >>> 0, name: i.name, ...(i.uiEffects ? { uiEffects: i.uiEffects } : {}), ...(i.stackSize ? { stack: i.stackSize } : {}), ...(i.itemType ? { itemType: i.itemType } : {}), ...(flags ? { objectDescFlags: flags } : {}) };
-        }) } : null),
+        openContainer: () => (openContainerGuid ? { guid: openContainerGuid >>> 0, items: openContainer.items().map((i) => lootListingItem(i, worldObjectRecords.sourceOf(i.guid))) } : null),
         dialogs: () => gameUI.agentDialogs(),
         book: () => gameUI.agentBook(),
         bookPage: (index) => gameUI.agentBookPage(index),
@@ -19827,6 +19836,7 @@ async function main() {
         cancelAttack: () => { sendGameAction?.(GameActionType.CancelAttack, new Uint8Array(0)); },
         // ACCWeenieObject::attackInProgress (CommenceAttack → AttackDone): every use and item move is refused meanwhile.
         attacking: () => inventoryRequests.attackInProgress,
+        componentsRequired: () => playerState.spellComponentsRequired,
         cast: agentHostCast({
           knownSpell: (id) => magicController.knownSpells.some((s) => s.id === id),
           mode: () => combatController.mode,
@@ -20590,6 +20600,17 @@ async function main() {
         }, DW_AGENT_BUILD);
         // The server's Thread zone as the feed holds it ('unknown' until the arrival's update after every portal): the playtest executor waits for it before a baked walk.
         agentSurface.dwZoneState = () => threadZoneFeed.state;
+        // The open corpse or chest with what its CreateObjects said (class id, value, burden, underlay), TEST surface only: tools/autoplay-loot-buff-live.ts judges the loot rules against it.
+        agentSurface.dwOpenContainer = () => (openContainerGuid ? { guid: openContainerGuid >>> 0, items: openContainer.items().map((i) => {
+          const r = worldObjectRecords.sourceOf(i.guid) as { weenieClassId?: number; value?: number; burden?: number; iconUnderlayId?: number } | null;
+          return { guid: i.guid >>> 0, name: i.name, wcid: r?.weenieClassId ?? 0, value: r?.value ?? 0, burden: r?.burden ?? 0, itemType: i.itemType ?? 0, underlay: r?.iconUnderlayId ?? 0, stack: i.stackSize ?? 1 };
+        }) } : null);
+        // Whether the cast pre-check above would refuse this spell for its components (null: no such spell), TEST surface only: the live check holds its component shortage against it.
+        agentSurface.dwSpellShort = (id: number): boolean | null => {
+          const t = spellTable?.spells.get(id);
+          return t ? !spellComponentsSatisfied(playerState.spellComponentsRequired, appropriateSpellFormula({ ...appropriateFormulaInputs(t), school: t.school }),
+            spellComponentWcids, (wcid) => playerState.inventory.hasItem(wcid, 1), eraRules.componentPrecheckSlots) : null;
+        };
         if (dialogPolicy) {
           agentSurface.dwDialogPolicy = (rules: DialogRule[]) => { try { return dialogPolicy.setRules(rules); } catch (e) { return { ok: false, message: (e as Error).message }; } };
           agentSurface.dwPopupSweep = () => dialogPolicy.sweep();

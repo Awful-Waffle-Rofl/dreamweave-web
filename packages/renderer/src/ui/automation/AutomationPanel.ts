@@ -31,6 +31,7 @@ import {
   ALL_MODULES_OFF, PropertyDataId, PropertyFloat, PropertyInt, PropertyString, ROUTINE_SCHEMA_VERSION, SkillId, emptyRoutineDoc, explainProfile, importVTankFiles, mergeRoutineDocs, startingProfile, validateRoutineDoc, vtankFileKind, type VtNames,
   type BuffSet, type LootAction, type LootMatch, type LootRule, type Route, type RoutineAction, type RoutineCondition,
   type RoutineDoc, type RoutineProfile, type RoutineRule, type RoutineState,
+  jsPatternSource, vtcBuffedKey,
 } from '@ac/shared';
 import type { RoutineStats, RoutineStatus } from '../../agent/RoutineEngine.js';
 
@@ -498,15 +499,32 @@ const LOOT_REQS: Array<{ key: keyof LootMatch; label: string; op: string; type: 
 ];
 
 const words = (s: string | undefined, fallback: string) => (s ? s.replace(/([a-z])([A-Z0-9])/g, '$1 $2') : fallback);
-const PROP_ENUMS = { int: PropertyInt, float: PropertyFloat, string: PropertyString, did: PropertyDataId, bool: null } as const;
+const PROP_ENUMS = { int: PropertyInt, float: PropertyFloat, string: PropertyString, did: PropertyDataId, bool: null, wcid: null } as const;
 const PROP_OPS: Record<string, string> = { le: 'at most', ge: 'at least', eq: 'is', ne: 'is not', flag: 'has flags', match: 'matches' };
 
+/** One of VTClassic's buffed-value requirements (args in the file's line order), as a sentence. */
+function buffedText(b: NonNullable<LootMatch['buffed']>[number]): string {
+  const [want, second, third] = b.args;
+  switch (b.type) {
+    case 2000: return `Buffed median damage at least ${want}`;
+    case 2001: return `Buffed missile damage at least ${want}`;
+    case 2006: return `Buffed tinked damage over time at least ${want}`;
+    case 2008: return `Buffed damage over time ${want} is reachable by tinkering, with melee defense ${second} and attack ${third}`;
+    default: {
+      const k = vtcBuffedKey(b.type, second ?? NaN);
+      const names = (k && PROP_ENUMS[k.kind]) as Record<number, string> | null;
+      return `Buffed ${words(k ? names?.[k.key] : undefined, `Decal key ${second}`)} at least ${want}`;
+    }
+  }
+}
+
 /** Imported requirements the form has no field for (item properties, spells, your skills), as sentences. */
-export function lootExtraLines(m: LootMatch): Array<{ key: 'props' | 'spells' | 'characterSkills' | 'palettes' | 'colours'; index: number; text: string }> {
-  const out: Array<{ key: 'props' | 'spells' | 'characterSkills' | 'palettes' | 'colours'; index: number; text: string }> = [];
+export function lootExtraLines(m: LootMatch): Array<{ key: 'props' | 'buffed' | 'spells' | 'characterSkills' | 'palettes' | 'colours'; index: number; text: string }> {
+  const out: Array<{ key: 'props' | 'buffed' | 'spells' | 'characterSkills' | 'palettes' | 'colours'; index: number; text: string }> = [];
+  (m.buffed ?? []).forEach((b, i) => out.push({ key: 'buffed', index: i, text: buffedText(b) }));
   (m.props ?? []).forEach((t, i) => {
     const e = PROP_ENUMS[t.kind] as Record<number, string> | null;
-    out.push({ key: 'props', index: i, text: `${words(e?.[t.key], `${t.kind} property ${t.key}`)} ${PROP_OPS[t.op] ?? t.op} ${t.op === 'match' ? `/${t.value}/` : t.kind === 'did' ? `0x${(Number(t.value) & 0xffffff).toString(16).toUpperCase()}` : t.value}` });
+    out.push({ key: 'props', index: i, text: `${words(e?.[t.key], t.kind === 'wcid' ? 'Class id' : `${t.kind} property ${t.key}`)} ${PROP_OPS[t.op] ?? t.op} ${t.op === 'match' ? `/${t.value}/` : t.kind === 'did' ? `0x${(Number(t.value) & 0xffffff).toString(16).toUpperCase()}` : t.value}` });
   });
   (m.colours ?? []).forEach((x, i) => out.push({ key: 'colours', index: i, text: `Colour near ${x.rgb.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}${x.group ? ` on ${x.group}` : x.slots ? ` in slot ${x.slots.join(', ')}` : ''}` }));
   (m.palettes ?? []).forEach((x, i) => out.push({ key: 'palettes', index: i, text: `Colour slot ${x.slot} is palette 0x${(x.palette & 0xffffff).toString(16).toUpperCase()}` }));
@@ -1259,14 +1277,14 @@ function firstLootRule(rules: LootRule[], item: { name: string; type?: string; v
     const r = rules[i];
     const m = r.match;
     if (r.disabled || m.unsupported) continue;
-    if (m.name && !new RegExp(m.name, 'i').test(item.name)) continue;
+    if (m.name && !new RegExp(jsPatternSource(m.name), 'i').test(item.name)) continue;
     const norm = (t: string) => t.replace(/\s+/g, '').toLowerCase();
     if (m.types?.length && !(item.type && m.types.some((t) => norm(t) === norm(item.type!)))) continue;
     if (m.valueAtLeast !== undefined && !(item.value !== undefined && item.value >= m.valueAtLeast)) continue;
     if (m.valueAtMost !== undefined && !(item.value !== undefined && item.value <= m.valueAtMost)) continue;
     if (m.burdenAtMost !== undefined && !(item.burden !== undefined && item.burden <= m.burdenAtMost)) continue;
     // Needs the item examined, or you (level, skills, pack): Try it only knows what the pack shows.
-    if (m.appraisal || m.props?.length || m.palettes?.length || m.colours?.length || m.descFlags !== undefined || m.spells || m.moreSpells?.length || m.spellCountAtLeast !== undefined || m.minDamageAtLeast !== undefined || m.totalRatingsAtLeast !== undefined) continue;
+    if (m.appraisal || m.props?.length || m.buffed?.length || m.palettes?.length || m.colours?.length || m.descFlags !== undefined || m.spells || m.moreSpells?.length || m.spellCountAtLeast !== undefined || m.minDamageAtLeast !== undefined || m.totalRatingsAtLeast !== undefined) continue;
     if (m.freeSlotsAtLeast !== undefined || m.characterLevelAtLeast !== undefined || m.characterLevelAtMost !== undefined || m.characterSkills?.length) continue;
     return { rule: r, index: i };
   }

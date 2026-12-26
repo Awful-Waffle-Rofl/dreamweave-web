@@ -118,6 +118,8 @@ describe('agent fellowship (real GameUI)', () => {
     const now = Date.now() / 1000;
     const got = ui.agentActiveEnchantments(now + 10);
     expect(got.map((e: { name: string }) => e.name)).toEqual(['Armor Self I', 'Vitae']);
+    // Who cast it goes with it: the buff assist tells a wand's own enchantment from yours by it.
+    expect(got[0].caster).toBe(SELF);
     expect(got[0].remaining).toBeGreaterThan(1689);
     expect(got[0].remaining).toBeLessThan(1691); // 1800 − 100 already elapsed − 10 since applied
     expect(got[1].remaining).toBe(-1);
