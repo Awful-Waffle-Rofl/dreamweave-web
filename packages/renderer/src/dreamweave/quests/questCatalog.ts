@@ -78,6 +78,8 @@ export interface QuestCatalogDeps {
 }
 
 interface Pending { hash: string | null; at: number; asks: number }
+/** v6 and v7 send the v5 catalog entries byte for byte, so their runs are held and cached as v5. */
+const catalogWire = (v: 3 | 4 | 5 | 6 | 7): 3 | 4 | 5 => (v === 6 || v === 7 ? 5 : v);
 interface ChunkSet { chunkCount: number; totalGuides: number; wire: 3 | 4 | 5 | 6; parts: Map<number, QuestTrackerCatalogChunk> }
 interface StatusBuffer { hash: string; total: number; records: (StatusRecord | undefined)[]; filled: number; serverNowUnix: number }
 
@@ -211,8 +213,8 @@ export class QuestCatalogClient {
     } else if (this.latestHash !== null && msg.hash !== this.latestHash) return; // a stale hash
     else if (this.latestHash === null) this.latestHash = msg.hash;
     let set = this.sets.get(msg.hash);
-    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== (msg.version === 6 ? 5 : msg.version))) { this.sets.delete(msg.hash); set = undefined; }
-    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version === 6 ? 5 : msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
+    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== catalogWire(msg.version))) { this.sets.delete(msg.hash); set = undefined; }
+    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: catalogWire(msg.version), parts: new Map() }; this.sets.set(msg.hash, set); }
     set.parts.set(msg.chunkIndex, msg);
     // A download that is making progress is not re-requested: the 6 s count from the last chunk.
     if (this.pending && (this.pending.hash === null || this.pending.hash === msg.hash)) { this.pending.hash = msg.hash; this.pending.at = this.deps.nowMs(); this.arm(); }

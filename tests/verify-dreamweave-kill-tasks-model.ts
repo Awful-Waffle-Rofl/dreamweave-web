@@ -1,0 +1,433 @@
+/** DreamWeave Kill Tasks: the pure model that decides what the window shows. Made-up tasks only. */
+import { describe, expect, it } from 'vitest';
+import { KT_FILLED_MS, KT_FOLD_SEC, KT_ROWS, KT_UNDO_MS, KillTasksModel, type KtView } from '../packages/renderer/src/dreamweave/quests/killTasksModel.js';
+import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { KT_NOW, full, ktRig, ktRow } from './_harness/killTasks.js';
+
+const names = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+/** A store, a model and the two clocks moving together. */
+function rig(behindSec = 0) {
+  const r = ktRig(behindSec);
+  const model = new KillTasksModel();
+  const hiddenSaves: string[][] = [];
+  model.onHiddenChanged = (ids) => hiddenSaves.push(ids);
+  return {
+    ...r, model, hiddenSaves,
+    view: (cap?: number): KtView => model.view(r.store, r.clock.ms, cap),
+    pass: (ms: number) => { r.clock.ms += ms; },
+    hide: (id: string) => model.hide(id, r.clock.ms),
+  };
+}
+/** A task credited `ago` seconds ago: the smaller, the newer. */
+const at = (id: string, ago: number, over: Partial<KillTaskRow> = {}) => ktRow(id, { touchedAtUnix: KT_NOW - ago, ...over });
+/** Five in progress (A newest, E oldest) plus F, which has no slot. */
+const six = () => [at('A', 10), at('B', 20), at('C', 30), at('D', 40), at('E', 50), at('F', 60)];
+
+describe('kill tasks model: slots', () => {
+  it('uses the agreed numbers', () => {
+    expect([KT_ROWS, KT_FILLED_MS, KT_UNDO_MS, KT_FOLD_SEC]).toEqual([5, 5000, 6000, 604800]);
+  });
+
+  it('fills from the first list by the newest credit', () => {
+    const r = rig();
+    r.list(at('F', 60), at('C', 30), at('A', 10), at('E', 50), at('B', 20), at('D', 40));
+    const v = r.view();
+    expect(v.visible).toBe(true);
+    expect(names(v.active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(names(v.more!.active)).toEqual(['F']);
+  });
+
+  it('a shown row never moves on a kill', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('D', 0));
+    expect(names(r.view().active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+  });
+
+  it('a task credited while it has no slot goes in at the top and replaces the one touched longest ago', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('C', 100)); // C is now the oldest, and sits in the middle
+    r.view();
+    r.change(at('F', 0));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['F', 'A', 'B', 'D', 'E']);
+    expect(names(v.more!.active)).toEqual(['C']);
+  });
+
+  it('a newly taken task goes in at the top, and one asked for with Track reads Not taken yet', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    r.view();
+    r.change(at('N', 0));
+    expect(names(r.view().active)).toEqual(['N', 'A', 'B']);
+    r.change(ktRow('T', { state: 'notTaken', touchedAtUnix: 0 }));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['T', 'N', 'A', 'B']);
+    expect(v.active[0]).toMatchObject({ tone: 'notTaken', count: '', fraction: 0, sub: '', text: 'Not taken yet' });
+  });
+
+  it('one kill that credits three tasks brings all three in, newest first', () => {
+    const r = rig();
+    r.list(...six(), at('G', 70), at('H', 80));
+    r.view();
+    r.change(at('F', 0), at('G', 0), at('H', 0));
+    expect(names(r.view().active)).toEqual(['F', 'G', 'H', 'A', 'B']);
+  });
+
+  it('a free slot is taken at the bottom by the newest one waiting', () => {
+    const r = rig();
+    r.list(...six(), at('G', 55));
+    r.view();
+    r.change(ktRow('B', { state: 'gone' }));
+    expect(names(r.view().active)).toEqual(['A', 'C', 'D', 'E', 'G']);
+  });
+
+  it('a new list keeps the order of the rows that still qualify, and nothing turns gold', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('F', 0));
+    expect(names(r.view().active)).toEqual(['F', 'A', 'B', 'C', 'D']);
+    r.store.clear(); // the connection dropped
+    expect(r.view().visible).toBe(false);
+    r.pass(30000);
+    r.list(at('A', 0), at('B', 20), at('C', 30, full()), at('D', 40), at('E', 50), at('F', 5));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['F', 'A', 'B', 'D', 'E']);
+    expect(v.active.every((x) => x.tone === 'normal')).toBe(true);
+    expect(names(v.ready.rows)).toEqual(['C']);
+  });
+
+  it('follows the row cap: a smaller window keeps the newest, a bigger one fills at the bottom', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('A', 200));
+    expect(names(r.view(3).active)).toEqual(['B', 'C', 'D']);
+    expect(names(r.view(0).active)).toEqual(['B']);
+    expect(names(r.view(6).active)).toEqual(['B', 'C', 'D', 'E', 'F', 'A']);
+  });
+});
+
+describe('kill tasks model: filling and turning in', () => {
+  it('a filled row stays gold in its slot for 5 seconds, then moves to the ready line', () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.change(at('B', 0, full()));
+    let v = r.view();
+    expect(names(v.active)).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(v.active[1]).toMatchObject({ tone: 'filled', count: '50 / 50', fraction: 1 });
+    expect(v.ready.count).toBe(0);
+    r.pass(4999);
+    expect(r.view().active[1]).toMatchObject({ id: 'B', tone: 'filled' });
+    r.pass(1);
+    v = r.view();
+    expect(names(v.active)).toEqual(['A', 'C', 'D', 'E', 'F']);
+    expect(names(v.ready.rows)).toEqual(['B']);
+  });
+
+  it('a filled row turned in inside the 5 seconds leaves at once', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    r.view();
+    r.change(at('B', 0, full()));
+    r.view();
+    r.change(at('B', 0, { state: 'turnedIn' }));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['A']);
+    expect(names(v.turnedIn)).toEqual(['B']);
+  });
+
+  it('the owner example: 8 taken, 5 full', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('C', 30), at('D', 40, full()), at('E', 50, full()), at('F', 60, full()), at('G', 70, full()), at('H', 80, full()));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['A', 'B', 'C']);
+    expect(v.ready).toMatchObject({ count: 5, label: '5 ready to turn in', open: false, toggles: true });
+    expect(names(v.ready.rows)).toEqual(['D', 'E', 'F', 'G', 'H']);
+    expect(v.turnedIn).toEqual([]);
+    expect(v.more).toBeNull();
+    expect(v.undo).toBeNull();
+  });
+
+  it('lists the most recently filled first, by when the client saw it, else by the last credit', () => {
+    const r = rig();
+    r.list(at('A', 10), at('Old', 900, full()), at('New', 100, full()));
+    expect(names(r.view().ready.rows)).toEqual(['New', 'Old']);
+    r.change(at('A', 500, full())); // filled now, though its credit reads older
+    r.view();
+    r.pass(KT_FILLED_MS);
+    expect(names(r.view().ready.rows)).toEqual(['A', 'New', 'Old']);
+  });
+
+  it('one ready task needs no click', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20, full()));
+    const v = r.view();
+    expect(v.ready).toMatchObject({ count: 1, label: 'Ready to turn in', toggles: false, open: true });
+    r.model.toggleReady();
+    expect(r.view().ready.open).toBe(true);
+  });
+
+  it('opens itself only with nothing in progress, keeps the choice, and forgets it at zero', () => {
+    const r = rig();
+    r.list(at('A', 10, full()), at('B', 20, full()));
+    expect(r.view().ready.open).toBe(true);
+    r.model.toggleReady();
+    expect(r.view().ready.open).toBe(false);
+    r.change(at('C', 0));
+    expect(r.view().ready.open).toBe(false);
+    r.model.toggleReady();
+    expect(r.view().ready.open).toBe(true);
+    r.change(ktRow('A', { state: 'gone' }), ktRow('B', { state: 'gone' }));
+    expect(r.view().ready).toMatchObject({ count: 0, open: false, toggles: false });
+    r.change(at('D', 0, full()), at('E', 0, full()));
+    expect(r.view().ready.open).toBe(false); // C is in progress, so the forgotten "open" does not come back
+  });
+
+  it('writes the turned in note from the server timer', () => {
+    const r = rig(5 * 3600);
+    r.list(ktRow('A', { state: 'turnedIn', turnedInAtUnix: KT_NOW - 5, availableAtUnix: KT_NOW + 20 * 3600 }), ktRow('B', { state: 'turnedIn', turnedInAtUnix: KT_NOW - 9 }));
+    expect(r.view().turnedIn.map((x) => [x.id, x.tone, x.note])).toEqual([['A', 'turnedIn', 'Turned in, again in 20h'], ['B', 'turnedIn', 'Turned in']]);
+  });
+});
+
+describe('kill tasks model: the rest', () => {
+  it('puts waiting tasks and timers under one line', () => {
+    const r = rig();
+    r.list(...six(), at('G', 70), at('H', 80),
+      ktRow('Later', { state: 'onCooldown', availableAtUnix: KT_NOW + 20 * 3600 }), ktRow('Sooner', { state: 'onCooldown', availableAtUnix: KT_NOW + 3600 }),
+      ktRow('Back', { state: 'readyAgain', availableAtUnix: KT_NOW - 3600 }));
+    const v = r.view();
+    expect(v.more!.label).toBe('3 more, 3 timers');
+    expect(v.more!.open).toBe(false);
+    expect(v.more!.timers.map((t) => [t.id, t.note, t.again])).toEqual([['Back', 'Ready again', true], ['Sooner', '1h left', false], ['Later', '20h left', false]]);
+    r.model.toggleMore();
+    expect(r.view().more!.open).toBe(true);
+  });
+
+  it('words the line for one timer and for tasks only', () => {
+    const r = rig();
+    r.list(ktRow('A', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
+    expect(r.view().more!.label).toBe('1 timer');
+    const s = rig();
+    s.list(...six(), at('G', 70), at('H', 80));
+    expect(s.view().more!.label).toBe('3 more');
+    const t = rig();
+    t.list(at('A', 1));
+    expect(t.view().more).toBeNull();
+  });
+
+  it('gives no slot to a task untouched for 7 days by the server clock, whatever the PC clock says', () => {
+    for (const behind of [0, 10 * 3600, -10 * 3600]) {
+      const r = rig(behind);
+      r.list(at('Fresh', KT_FOLD_SEC - 2), at('Old', KT_FOLD_SEC), at('Unknown', 0, { touchedAtUnix: 0 }));
+      const v = r.view();
+      expect(names(v.active), `${behind}`).toEqual(['Fresh', 'Unknown']);
+      expect(names(v.more!.active), `${behind}`).toEqual(['Old']);
+    }
+  });
+
+  it('counts the server clock, not the PC clock, on the timers', () => {
+    const r = rig(3 * 3600);
+    r.list(ktRow('A', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
+    expect(r.view().more!.timers[0].note).toBe('2h left');
+    r.pass(3600 * 1000);
+    expect(r.view().more!.timers[0].note).toBe('1h left');
+  });
+});
+
+describe('kill tasks model: hiding', () => {
+  const setup = () => {
+    const r = rig();
+    r.list(...six());
+    r.view();
+    r.hide('B');
+    return r;
+  };
+
+  it('takes the row out, fills the slot and offers Undo for 6 seconds', () => {
+    const r = setup();
+    let v = r.view();
+    expect(names(v.active)).toEqual(['A', 'C', 'D', 'E', 'F']);
+    expect(v.undo).toEqual({ id: 'B', name: 'Hunt B' });
+    expect(v.more!.hidden).toEqual([{ id: 'B', name: 'Hunt B', count: '10 / 50' }]);
+    expect(v.more!.label).toBe('1 more');
+    expect(r.model.hidden()).toEqual(['B']);
+    expect(r.hiddenSaves).toEqual([['B']]);
+    r.pass(5999);
+    expect(r.view().undo).not.toBeNull();
+    r.pass(1);
+    v = r.view();
+    expect(v.undo).toBeNull();
+    expect(names(v.more!.hidden)).toEqual(['B']);
+  });
+
+  it('a kill does not bring it back, and a full count leaves it under hidden', () => {
+    const r = setup();
+    r.view();
+    r.change(at('B', 0, { counters: [{ have: 11, need: 50, label: 'Sample Olthoi' }] }));
+    expect(names(r.view().active)).not.toContain('B');
+    r.change(at('B', 0, full()));
+    const v = r.view();
+    expect(names(v.active)).not.toContain('B');
+    expect(v.ready.count).toBe(0);
+    expect(v.more!.hidden).toEqual([{ id: 'B', name: 'Hunt B', count: '50 / 50' }]);
+    expect(r.model.hidden()).toEqual(['B']);
+  });
+
+  it('show puts it back at the top', () => {
+    const r = setup();
+    r.view();
+    r.model.show('B');
+    const v = r.view();
+    expect(names(v.active)).toEqual(['B', 'A', 'C', 'D', 'E']);
+    expect(v.undo).toBeNull();
+    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenSaves).toEqual([['B'], []]);
+  });
+
+  it.each(['turnedIn', 'onCooldown', 'readyAgain', 'notTaken', 'gone'] as const)('forgets the hidden id when the row is %s', (state) => {
+    const r = setup();
+    r.view();
+    r.change(at('B', 0, { state }));
+    const v = r.view();
+    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenSaves).toEqual([['B'], []]);
+    expect(v.undo).toBeNull();
+  });
+
+  it('forgets the hidden id when a count goes down, and shows the new run at the top', () => {
+    const r = setup();
+    r.view();
+    r.change(at('B', 0, { counters: [{ have: 1, need: 50, label: 'Sample Olthoi' }] }));
+    expect(names(r.view().active)).toEqual(['B', 'A', 'C', 'D', 'E']);
+    expect(r.model.hidden()).toEqual([]);
+  });
+
+  it('keeps stored ids over a reconnect and drops the ones the list no longer has', () => {
+    const r = rig();
+    r.model.setHidden(['B', 'Stale']);
+    expect(r.view().visible).toBe(false);
+    expect(r.model.hidden()).toEqual(['B', 'Stale']); // no list yet: nothing is known to be gone
+    r.list(at('A', 10), at('B', 20));
+    expect(names(r.view().active)).toEqual(['A']);
+    expect(r.model.hidden()).toEqual(['B']);
+  });
+
+  it('can hide a Not taken row and show it again', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.view();
+    r.change(ktRow('T', { state: 'notTaken', touchedAtUnix: 0 }));
+    r.view();
+    r.hide('T');
+    expect(names(r.view().active)).toEqual(['A']);
+    expect(names(r.view().more!.hidden)).toEqual(['T']);
+    r.model.show('T');
+    expect(names(r.view().active)).toEqual(['T', 'A']);
+  });
+
+  it('show on a task that takes no slot opens the part of the window that holds it', () => {
+    const r = rig();
+    r.list(at('A', 10), at('R1', 20, full()), at('R2', 30, full()), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
+    r.view();
+    r.model.show('R1');
+    let v = r.view();
+    expect([v.ready.open, v.more!.open]).toEqual([true, false]);
+    r.model.show('W');
+    v = r.view();
+    expect(v.more!.open).toBe(true);
+    expect(names(v.active)).toEqual(['A']);
+  });
+});
+
+describe('kill tasks model: the row', () => {
+  const one = (over: Partial<KillTaskRow>) => {
+    const r = rig();
+    r.list(ktRow('X', over));
+    return r.view().active[0];
+  };
+  const two = [{ have: 12, need: 50, label: 'Red Gromnie' }, { have: 60, need: 50, label: 'Blue Gromnie' }];
+
+  it('drops the npc from the end of the title and nothing else', () => {
+    expect(one({ title: 'Hunt: Sample (Hunter Sample)', npc: 'Hunter Sample' }).name).toBe('Hunt: Sample');
+    expect(one({ title: 'Sample Door (Upper)', npc: 'Hunter Sample' }).name).toBe('Sample Door (Upper)');
+    expect(one({ title: 'Sample Hunt ()', npc: '' }).name).toBe('Sample Hunt ()');
+  });
+
+  it('sums an all-counters task and lists each creature', () => {
+    expect(one({ counters: two })).toMatchObject({ count: '62 / 100', fraction: 0.62, sub: 'Red Gromnie 12/50, Blue Gromnie 50/50' });
+  });
+
+  it('counts the nearest counter of an any-counter task', () => {
+    const c = [{ have: 12, need: 50, label: 'Red Gromnie' }, { have: 9, need: 10, label: 'Blue Gromnie' }];
+    expect(one({ anyCounter: true, counters: c })).toMatchObject({ count: '9 / 10', fraction: 0.9, sub: 'Blue Gromnie 9/10' });
+  });
+
+  it('has no second line for one counter or unlabelled counters', () => {
+    expect(one({}).sub).toBe('');
+    expect(one({ anyCounter: true }).sub).toBe('');
+    expect(one({ counters: two.map((c) => ({ ...c, label: '' })) }).sub).toBe('');
+    expect(one({ counters: [] })).toMatchObject({ count: '', fraction: 0 });
+  });
+
+  it('carries the npc, the directions flag and the step text', () => {
+    expect(one({ npc: 'Hunter Sample', directions: false, text: 'Bring the trophy.' })).toMatchObject({ npc: 'Hunter Sample', directions: false, text: 'Bring the trophy.' });
+  });
+});
+
+describe('kill tasks model: the session', () => {
+  it('is not visible without a list or without a row', () => {
+    const r = rig();
+    expect(r.view().visible).toBe(false);
+    r.list();
+    expect(r.view().visible).toBe(false);
+    r.change(at('A', 0));
+    expect(r.view().visible).toBe(true);
+  });
+
+  it('returns the same object until something changes', () => {
+    const r = rig();
+    r.list(...six(), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 20 * 3600 + 1800 + 30 }));
+    const v = r.view();
+    expect(r.view()).toBe(v);
+    r.pass(16);
+    expect(r.view()).toBe(v);
+    r.pass(5000); // the countdown text has not changed
+    expect(r.view()).toBe(v);
+    r.change(at('A', 10)); // the same row again
+    expect(r.view()).toBe(v);
+    r.pass(3600 * 1000);
+    expect(r.view()).not.toBe(v);
+    const w = r.view();
+    r.model.toggleMore();
+    expect(r.view()).not.toBe(w);
+  });
+
+  it('shows nothing of the last character after a reset', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('R1', 30, full()), at('R2', 40, full()));
+    r.view();
+    r.model.toggleReady();
+    r.model.toggleMore();
+    r.hide('B');
+    r.view();
+    r.hiddenSaves.length = 0;
+    r.model.reset();
+    expect(r.hiddenSaves).toEqual([]); // the last character's stored ids are not overwritten
+    expect(r.model.hidden()).toEqual([]);
+    r.store.clear();
+    r.list(at('B', 20), at('A', 30), at('R1', 30, full()), at('R2', 40, full()));
+    const v = r.view();
+    expect(names(v.active)).toEqual(['B', 'A']);
+    expect(v.undo).toBeNull();
+    expect(v.ready.open).toBe(false);
+    expect(v.more).toBeNull();
+  });
+});

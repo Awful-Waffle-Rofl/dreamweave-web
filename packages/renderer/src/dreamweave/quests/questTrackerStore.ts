@@ -96,6 +96,8 @@ export class QuestTrackerStore {
           try { fn(msg.started); } catch (e) { console.warn('quest tracker: a QuestStarted listener threw', e); } // one bad listener must not starve the rest
         }
         return;
+      case 'killTasks':
+        return; // the feed hands these to the KillTaskStore; nothing this store holds changes
       case 'stamps':
         this.stampsState = { ...msg.stamps, serverNowUnix: msg.serverNowUnix, skewSec };
         break;
