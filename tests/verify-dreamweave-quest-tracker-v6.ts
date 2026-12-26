@@ -40,8 +40,8 @@ const SUBLEN_AT = V6.trackerNoSubs.length - 2;
 
 describe('quest tracker wire v6', () => {
   it('subscribes with the current version, 8', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(9);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([9, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   it('parses the golden sub-steps block', () => {

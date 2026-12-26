@@ -33,10 +33,10 @@ export function createQuestWindowOptions(host: QuestWindowOptionsHost) {
     /** For the Kill Tasks window, when a Track turns it on: moves its checkbox. */
     onKillTasksWantedChanged: (wanted: boolean): void => host.killTasksWindowChanged(wanted),
     /** Once the windows exist: the checkboxes control their windows (DreamWeave only) and a slider move repaints them all. */
-    attach(qp: QuestsPinsWindowLike, list: QuestListWindowLike, dreamWeave: boolean, pins?: PinsWindowLike, killTasks?: KillTasksWindowControl & { refreshOpacity(): void }): void {
+    attach(qp: QuestsPinsWindowLike, list: QuestListWindowLike, dreamWeave: boolean, pins?: PinsWindowLike, killTasks?: KillTasksWindowControl & { refreshOpacity(): void }, offerBox?: { refreshOpacity(): void }): void {
       if (dreamWeave) host.setQuestsPinsWindowControl({ get wanted() { return qp.wanted; }, setWanted: (on) => qp.setWanted(on) });
       if (dreamWeave && killTasks) host.setKillTasksWindowControl(killTasks);
-      host.onWindowOpacityChanged = () => { qp.refreshOpacity(); list.refreshOpacity(); pins?.refreshOpacity(); killTasks?.refreshOpacity(); };
+      host.onWindowOpacityChanged = () => { qp.refreshOpacity(); list.refreshOpacity(); pins?.refreshOpacity(); killTasks?.refreshOpacity(); offerBox?.refreshOpacity(); };
     },
   };
 }

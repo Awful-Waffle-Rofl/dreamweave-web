@@ -159,7 +159,7 @@ export class QuestTrackerFeed {
   markStep(stepIndex: number, questId: string): boolean { return this.request(OP_MARK_STEP, stepIndex, questId); }
   /** Take the player's mark off one step (op 7). Only for a step whose Marked flag is set. The reply is a Tracker update. */
   unmarkStep(stepIndex: number, questId: string): boolean { return this.request(OP_UNMARK_STEP, stepIndex, questId); }
-  /** Ask the server to pick a quest. The reply is a Tracker update. */
+  /** Ask the server to pick a quest. The reply is a Tracker update; from v9 a pick also comes as a RandomOffer and the tracked quest stays. */
   random(): boolean { return this.request(OP_RANDOM, 0, ''); }
   /** Whether the server picks a filtered Random itself (op 11): subscribed, and the last header was version 7 or more. */
   get supportsRandomFiltered(): boolean { return this.subscribed && (this.deps.store.wireVersion ?? 0) >= 7; }

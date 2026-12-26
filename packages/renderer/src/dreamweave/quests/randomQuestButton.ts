@@ -11,7 +11,7 @@ const FACES: ReadonlyArray<{ fill: string; matrix: string; pips: ReadonlyArray<r
 ];
 
 /** Turns a window's own (empty) button into the Random button. */
-export function asRandomQuestButton(button: HTMLButtonElement): HTMLButtonElement {
+export function asRandomQuestButton(button: HTMLButtonElement, text = RANDOM_QUEST_TEXT): HTMLButtonElement {
   const doc = button.ownerDocument;
   const add = (parent: Element, tag: string, attrs: Record<string, string>): Element => {
     const e = doc.createElementNS(SVG_NS, tag);
@@ -26,7 +26,7 @@ export function asRandomQuestButton(button: HTMLButtonElement): HTMLButtonElemen
     add(face, 'rect', { width: '1', height: '1', fill });
     for (const [cx, cy] of pips) add(face, 'circle', { cx: String(cx), cy: String(cy), r: '0.14', fill: PIP });
   }
-  button.title = RANDOM_QUEST_TEXT;
-  button.setAttribute('aria-label', RANDOM_QUEST_TEXT);
+  button.title = text;
+  button.setAttribute('aria-label', text);
   return button;
 }

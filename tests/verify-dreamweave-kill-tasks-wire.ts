@@ -51,9 +51,9 @@ const message = (rows: number[][], o: { version?: number; count?: number; part?:
   Uint8Array.from([...u32(o.version ?? 8), 8, 0, ...u16(o.count ?? rows.length), ...u32(KT_NOW), o.part ?? 0, o.parts ?? 1, ...rows.flat()]);
 
 describe('quest tracker wire v8: kill tasks', () => {
-  it('asks for version 8', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
+  it('asks for version 9', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(9);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([9, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   it('parses the golden full list', () => {
@@ -134,7 +134,7 @@ describe('quest tracker wire v8: kill tasks', () => {
     expect(reason(message([], { part: 2, parts: 2 }))).toBe('entry');
     expect(reason(message([], { version: 6 }))).toBe('kind');
     expect(reason(message([], { version: 7 }))).toBe('kind');
-    expect(reason(message([], { version: 9 }))).toBe('version');
+    expect(reason(message([], { version: 10 }))).toBe('version');
   });
 
   it('a row never reads past its own length', () => {
