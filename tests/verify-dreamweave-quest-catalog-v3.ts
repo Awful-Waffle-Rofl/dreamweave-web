@@ -429,8 +429,8 @@ describe('Quest List rows show the reward lines', () => {
     const pending = buildListView(entries, { ...opts, tab: 'daily' }).groups.flatMap((g) => g.rows).find((r) => r.questId === 'Mite_Maze')!;
     expect(pending.rewardLines).toEqual([]);
     expect(pending.rewardNote).toBe('Reward being worked out');
-    expect(buildListView(entries, { ...opts, search: 'mite' }).dailyCount).toBe(1);
-    expect(buildListView(entries, { ...opts, search: 'mite' }).permanentCount).toBe(0);
+    expect(buildListView(entries, { ...opts, search: 'mite' }).repeatableCount).toBe(1);
+    expect(buildListView(entries, { ...opts, search: 'mite' }).oneTimeCount).toBe(0);
   });
   it('hints: chance, pick one, varies, partial', () => {
     const base = { status: 'derived' as const, random: false, varies: false, partial: false, lines: ['A'] };

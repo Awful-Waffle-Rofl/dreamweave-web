@@ -5,12 +5,13 @@
 import type { LogEntry, QuestReward, QuestSeason } from './questTracker.js';
 
 export type ListTab = 'permanent' | 'daily';
-export type GroupId = 'progress' | 'notStarted' | 'repeatable' | 'complete';
+/** A group as the window shows it: the server's `repeatable` group is split into Ready again and On cooldown here. */
+export type GroupId = 'progress' | 'readyAgain' | 'notStarted' | 'onCooldown' | 'complete';
 
-/** Group order, top to bottom. The middle dot in the repeatable label is intentional. */
-export const GROUP_ORDER: readonly GroupId[] = ['progress', 'notStarted', 'repeatable', 'complete'];
+/** Group order, top to bottom, on both tabs. */
+export const GROUP_ORDER: readonly GroupId[] = ['progress', 'readyAgain', 'notStarted', 'onCooldown', 'complete'];
 export const GROUP_LABELS: Readonly<Record<GroupId, string>> = {
-  progress: 'In progress', notStarted: 'Not started', repeatable: 'Complete · repeatable', complete: 'Complete',
+  progress: 'In progress', readyAgain: 'Ready again', notStarted: 'Not started', onCooldown: 'On cooldown', complete: 'Complete',
 };
 export const LIST_LOADING_TEXT = 'Loading quests...';
 export const LIST_STALLED_TEXT = 'Still loading - the server is busy';
@@ -203,8 +204,9 @@ export interface ListGroupView { id: GroupId; label: string; count: number; rows
 
 export interface ListView {
   playerLevel: number;
-  permanentCount: number;
-  dailyCount: number;
+  /** Visible rows per tab: the `permanent` tab holds one-time quests, the `daily` tab every repeatable one (the ids are the saved prefs'). */
+  oneTimeCount: number;
+  repeatableCount: number;
   /** The groups of the selected tab with rows to show, in order; the Complete group is left out while collapsed. */
   groups: ListGroupView[];
   /** Complete-group size on the selected tab (after search and level filters): the button's {n}. */
@@ -217,7 +219,16 @@ export function matchesSearch(title: string, search: string): boolean {
   return q === '' || title.toLowerCase().includes(q);
 }
 
-export function groupOf(e: LogEntry): GroupId {
+/** Whether a quest can be done more than once (the Repeatable tab). A v1 `unknown` kind counts only when the entry shows that it repeats. */
+export function isRepeatableEntry(e: LogEntry): boolean {
+  if (e.kind === 'unknown') return e.group === 'repeatable' || e.cooldown || e.availableAtUnix > 0;
+  return e.kind === 'daily' || e.kind === 'repeatable';
+}
+
+/** The one cooldown test, shared by the row and its group: at the second the timer ends the quest is no longer on cooldown. */
+const isOnCooldown = (e: LogEntry, serverNowUnix: number): boolean => e.cooldown && (e.availableAtUnix <= 0 || e.availableAtUnix - serverNowUnix > 0);
+
+export function groupOf(e: LogEntry): NonNullable<LogEntry['group']> {
   if (e.group) return e.group; // v3: the server computed it with this same rule
   // A v1 server sends kind 'unknown': only a completed quest with a cooldown is known to repeat; the rest count as done.
   if (e.complete && e.kind === 'unknown') return e.cooldown || e.availableAtUnix > 0 ? 'repeatable' : 'complete';
@@ -247,13 +258,12 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   // The walk reads the whole catalog, not the filtered rows (a hidden or searched-out prerequisite still names the reason).
   const byId = new Map<string, LogEntry>();
   for (const e of entries) byId.set(e.questId.toLowerCase(), e);
-  const isDaily = (e: LogEntry): boolean => e.kind === 'daily';
-  const mine = visible.filter((e) => (o.tab === 'daily') === isDaily(e));
+  const mine = visible.filter((e) => (o.tab === 'daily') === isRepeatableEntry(e));
 
   const rowOf = (e: LogEntry, g: GroupId): ListRowView => {
     const tracked = trackedOf(e);
     const left = e.availableAtUnix - o.serverNowUnix;
-    const onCooldown = e.cooldown && (e.availableAtUnix <= 0 || left > 0);
+    const onCooldown = isOnCooldown(e, o.serverNowUnix);
     const isAbove = above(e);
     const locked = isLockedRow(e);
     const outOfSeason = isOutOfSeasonRow(e);
@@ -276,20 +286,29 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
   };
 
   const buckets = new Map<GroupId, LogEntry[]>(GROUP_ORDER.map((g) => [g, []]));
-  for (const e of mine) buckets.get(groupOf(e))!.push(e);
+  const viewGroupOf = (e: LogEntry): GroupId => {
+    const g = groupOf(e);
+    if (g !== 'repeatable') return g;
+    if (!isRepeatableEntry(e)) return 'complete'; // a one-time quest never joins the repeat groups
+    return isOnCooldown(e, o.serverNowUnix) ? 'onCooldown' : 'readyAgain';
+  };
+  for (const e of mine) buckets.get(viewGroupOf(e))!.push(e);
   const cmp = (a: LogEntry, b: LogEntry): number =>
     Number(trackedOf(b)) - Number(trackedOf(a)) || Number(isLockedRow(a) || isOutOfSeasonRow(a)) - Number(isLockedRow(b) || isOutOfSeasonRow(b)) || Number(b.eligible) - Number(a.eligible) || a.levelMin - b.levelMin
     || (a.title < b.title ? -1 : a.title > b.title ? 1 : 0);
+  // On cooldown: the soonest back first, an unknown time last; equal times keep the usual order.
+  const backAt = (e: LogEntry): number => (e.availableAtUnix > 0 ? e.availableAtUnix : Number.MAX_SAFE_INTEGER);
+  const soonest = (a: LogEntry, b: LogEntry): number => backAt(a) - backAt(b) || cmp(a, b);
   const groups: ListGroupView[] = [];
   for (const g of GROUP_ORDER) {
-    const list = buckets.get(g)!.slice().sort(cmp);
+    const list = buckets.get(g)!.slice().sort(g === 'onCooldown' ? soonest : cmp);
     if (list.length === 0 || (g === 'complete' && !o.showCompleted)) continue;
     groups.push({ id: g, label: GROUP_LABELS[g], count: list.length, rows: list.map((e) => rowOf(e, g)) });
   }
   return {
     playerLevel: lvl,
-    permanentCount: visible.filter((e) => !isDaily(e)).length,
-    dailyCount: visible.filter(isDaily).length,
+    oneTimeCount: visible.filter((e) => !isRepeatableEntry(e)).length,
+    repeatableCount: visible.filter(isRepeatableEntry).length,
     groups, completedCount: buckets.get('complete')!.length, showCompleted: o.showCompleted,
   };
 }

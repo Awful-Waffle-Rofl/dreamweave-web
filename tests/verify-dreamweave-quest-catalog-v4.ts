@@ -150,7 +150,7 @@ describe('locked rows in the list model', () => {
     const r = view.groups.flatMap((g) => g.rows).find((x) => x.questId === 'b')!;
     expect(r).toMatchObject({ locked: false, dim: false, subText: 'Completed' });
     expect(view.groups.find((g) => g.rows.includes(r))!.id).toBe('complete');
-    const rep = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
+    const rep = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r', { tab: 'daily' })!;
     expect(rep).toMatchObject({ locked: false, dim: false, subText: 'Completed' });
   });
   it('Hide locked removes locked rows and their counts; off (the default) keeps them; Complete+bit6 stays', () => {
@@ -159,7 +159,7 @@ describe('locked rows in the list model', () => {
     const on = buildListView(list, opts({ hideLocked: true }));
     expect(off.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'b', 'c', 'd']);
     expect(on.groups.flatMap((g) => g.rows.map((r) => r.questId)).sort()).toEqual(['a', 'd']);
-    expect(on.permanentCount).toBe(2);
+    expect(on.oneTimeCount).toBe(2);
     // The reason still names a hidden or searched-out prerequisite: the walk reads the whole catalog.
     expect(rowOf(chain(), 'c', { search: 'charlie' })!.subText).toBe('Requires: Bravo - start with Alpha');
   });
@@ -351,10 +351,10 @@ describe('list rules from the review round', () => {
     const rows = v.groups.flatMap((g) => g.rows);
     expect(rows.map((r) => r.questId).sort()).toEqual(['a', 'c', 'd']);
     expect(rows.find((r) => r.questId === 'c')).toMatchObject({ tracked: true, locked: true, canTrack: false });
-    expect(v.permanentCount).toBe(3);
+    expect(v.oneTimeCount).toBe(3);
   });
   it('a Complete repeatable that re-locked keeps its Track button (the server refuses it with a chat line)', () => {
-    const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r')!;
+    const r = rowOf([e({ questId: 'r', title: 'R', complete: true, locked: true, kind: 'repeatable', group: 'repeatable', requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 'r', { tab: 'daily' })!;
     expect(r).toMatchObject({ locked: false, dim: false, subText: 'Completed', canTrack: true });
   });
 });

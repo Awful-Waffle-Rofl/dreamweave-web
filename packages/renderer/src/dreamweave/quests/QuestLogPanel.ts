@@ -627,8 +627,8 @@ export class QuestLogPanel {
     this.lastSig = sig;
     const sh = this.shell ?? (this.shell = this.buildShell(root));
     sh.level.textContent = lv > 0 ? `Level ${lv}` : '';
-    sh.tabs.permanent.textContent = `Permanent  ${view.permanentCount}`;
-    sh.tabs.daily.textContent = `Daily  ${view.dailyCount}`;
+    sh.tabs.permanent.textContent = `One-time  ${view.oneTimeCount}`;
+    sh.tabs.daily.textContent = `Repeatable  ${view.repeatableCount}`;
     for (const t of ['permanent', 'daily'] as const) sh.tabs[t].classList.toggle('dwql-on', this.prefs.tab === t);
     sh.hide.checked = this.prefs.hideAbove;
     sh.hideLocked.checked = this.prefs.hideLocked;
