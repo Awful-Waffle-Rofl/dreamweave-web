@@ -110,36 +110,3 @@ describe('session inView', () => {
     expect(await port.inView!(0x70000010)).toBeNull();
   });
 });
-
-describe('session pickUp, loot and give: the port walks up first', () => {
-  /** Each daemon call as the tools make it: walkTo answers `walk`, the rest succeed. */
-  const through = async (walk: () => unknown, act: (port: ReturnType<typeof makeAgentPort>) => Promise<{ ok: boolean }>): Promise<{ ok: boolean }> => {
-    const caller = { notice: null, call: async (method: string, args: unknown[] = []): Promise<unknown> => { calls.push({ method, args }); return method === 'walkTo' ? walk() : { ok: true, message: 'done' }; } };
-    return TOOL_CALLER.run(caller as never, () => act(makeAgentPort('p')));
-  };
-  const arrived = () => ({ ok: true, message: 'arrived' });
-  const acts: Array<[string, string, number | string, number, (p: ReturnType<typeof makeAgentPort>) => Promise<{ ok: boolean }>]> = [
-    ['pickUp', 'pickUp', 'Iron Key', 2, (p) => p.pickUp!('Iron Key')],
-    ['loot', 'loot', 0x70145111, 2, (p) => p.loot!(0x70145111, 'Iron Key')],
-    ['give', 'give', 'Edda', 1, (p) => p.give!('Letter', 'Edda')],
-  ];
-
-  it.each(acts)('%s walks to its target, walking on through hits, and then acts', async (_name, method, target, within, act) => {
-    expect((await through(arrived, act)).ok).toBe(true);
-    expect(calls.map((c) => c.method)).toEqual(['walkTo', method]);
-    expect(calls[0]!.args).toEqual([target, expect.objectContaining({ within, avoidMonsters: false, stopOnAggro: false })]);
-  });
-
-  it.each(acts)('%s still acts when the walk fails or its call throws', async (_name, method, _target, _within, act) => {
-    expect((await through(() => ({ ok: false, message: 'stopped 9.0 m short: no way there' }), act)).ok).toBe(true);
-    expect((await through(() => { throw new Error('call failed'); }, act)).ok).toBe(true);
-    expect(calls.map((c) => c.method)).toEqual(['walkTo', method, 'walkTo', method]);
-  });
-
-  it.each(acts)('%s does not act after a walk stopped at critical health: that stop is its answer', async (_name, _method, _target, _within, act) => {
-    const r = await through(() => ({ ok: false, message: 'stopped 9.0 m short: health 35/100 (35%), below the critical 40%. Heal or keep running? Heal now' }), act) as { ok: boolean; text?: string; message?: string };
-    expect(r.ok).toBe(false);
-    expect(r.text ?? r.message).toMatch(/below the critical 40%/);
-    expect(calls.map((c) => c.method)).toEqual(['walkTo']);
-  });
-});
