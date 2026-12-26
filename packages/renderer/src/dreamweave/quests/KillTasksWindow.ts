@@ -406,6 +406,10 @@ export class KillTasksWindow {
     if (more) {
       const b = this.button('more', 'dwkt-more', more.open ? 'Show less' : more.label, () => this.act(() => model.toggleMore()));
       b.setAttribute('aria-expanded', String(more.open));
+      if (!more.open && more.againLabel) {
+        const [before, after] = more.label.split(more.againLabel);
+        b.replaceChildren(before!, this.el('span', 'dwkt-ok', more.againLabel), after!);
+      }
       out.push(b);
       if (more.open) {
         if (more.active.length) out.push(this.el('div', 'dwkt-head', 'Also in progress'), ...more.active.map((r) => this.activeRow(r)));
@@ -419,6 +423,7 @@ export class KillTasksWindow {
             out.push(line);
           }
         }
+        if (more.again.length) out.push(this.el('div', 'dwkt-head', 'Ready to take again'), ...more.again.map((r) => this.timerRow(r)));
         if (more.timers.length) out.push(this.el('div', 'dwkt-head', 'Timers'), ...more.timers.map((r) => this.timerRow(r)));
       }
     }
@@ -499,6 +504,8 @@ export class KillTasksWindow {
     const row = this.el('div', 'dwkt-npc');
     row.dataset.task = r.id;
     row.append(this.cut('span', 'dwkt-name', r.name), this.el('span', `dwkt-note ${r.again ? 'dwkt-ok' : 'dwkt-wait'}`, r.note));
+    // Before the NPC and apart from it: a long name is cut off, these words never are.
+    if (r.say) row.appendChild(this.el('div', 'dwkt-sub', r.say));
     if (r.again) this.addNpc(row, r);
     return row;
   }

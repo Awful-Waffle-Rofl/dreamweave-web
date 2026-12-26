@@ -148,7 +148,7 @@ describe('kill tasks window: what is on screen', () => {
     expect(r.control('go:A')).toBeNull();
     expect(r.text()).not.toContain('Hunter A');
     expect(r.text()).toContain('Turned in, again in 20h');
-    expect(r.control('more')!.textContent).toBe('2 timers');
+    expect(r.control('more')!.textContent).toBe('1 ready to take again, 1 timer');
     r.click('more');
     expect(r.control('more')!.textContent).toBe('Show less');
     expect(r.control('go:R')!.textContent).toBe('Hunter R');
@@ -724,5 +724,54 @@ describe('kill tasks: a row the server marks as asked for', () => {
     r.kt.randomSent(true);
     r.kt.randomSent(false);
     expect(r.calls).toEqual(['reveal', 'reveal']);
+  });
+});
+
+describe('kill tasks window: a task that has to be taken from its NPC', () => {
+  const NEW_COUNT = 'Talk to the NPC to start a new count:';
+  const again = ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60, counters: [{ have: 50, need: 50, label: 'Sample Beast' }] });
+  const untaken = ktRow('N', { state: 'notTaken', touchedAtUnix: 0, counters: [{ have: 0, need: 50, label: 'Sample Beast' }], asked: true });
+  const open = () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(at('A', 10), at('B', 20), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }), again);
+    r.change(untaken);
+    r.click('more');
+    return { r, d };
+  };
+  /** The row's parts in reading order, each with its words. */
+  const parts = (r: ReturnType<typeof rig>, id: string) => Array.from(r.all(`[data-task="${id}"]`)[0]!.children).map((e) => e.textContent).filter((t) => t !== '' && t !== '\u00d7');
+
+  it('says so on its own line above the NPC link, with no count and no bar', () => {
+    const { r } = open();
+    expect(parts(r, 'R')).toEqual(['Hunt R', 'Ready again', NEW_COUNT, 'Hunter R']);
+    expect(parts(r, 'N')).toEqual(['Hunt N', 'Not taken yet. Talk to the NPC to start the count:', 'Hunter N']);
+    for (const id of ['R', 'N']) {
+      expect(r.control(`go:${id}`)!.textContent).toBe(`Hunter ${id}`);
+      expect(r.all(`[data-task="${id}"] .dwkt-bar, [data-task="${id}"] .dwkt-count`)).toHaveLength(0);
+    }
+  });
+
+  it('keeps the words above the button while the route runs', () => {
+    const { r } = open();
+    r.click('go:R');
+    expect(parts(r, 'R').slice(0, 4)).toEqual(['Hunt R', 'Ready again', NEW_COUNT, 'Stop directions to Hunter R']);
+  });
+
+  it('counts them on the closed line, in the green of the notes, and lists them above the timers', () => {
+    const { r } = open();
+    expect(r.all('.dwkt-head').map((e) => e.textContent)).toEqual(['Ready to take again', 'Timers']);
+    r.click('more');
+    expect(r.control('more')!.textContent).toBe('1 ready to take again, 1 timer');
+    expect(r.all('.dwkt-more .dwkt-ok').map((e) => e.textContent)).toEqual(['1 ready to take again']);
+  });
+
+  it('the words go when the NPC gives the new count, and the count starts at nothing', () => {
+    const { r } = open();
+    expect(parts(r, 'R')).toContain(NEW_COUNT);
+    r.change({ ...again, state: 'inProgress', touchedAtUnix: KT_NOW, counters: [{ have: 0, need: 50, label: 'Sample Beast' }] });
+    expect(r.all('[data-task="R"] .dwkt-count').map((e) => e.textContent)).toEqual(['0 / 50']);
+    expect(r.all('[data-task="R"]')[0]!.textContent).not.toContain('Talk to');
+    expect(r.all('.dwkt-head').map((e) => e.textContent)).not.toContain('Ready to take again');
   });
 });

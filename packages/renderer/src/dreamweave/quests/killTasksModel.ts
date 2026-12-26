@@ -15,13 +15,14 @@ import type { KillTaskStore } from './killTaskStore.js';
 
 export interface KtActiveRow { id: string; name: string; count: string; fraction: number; sub: string; text: string; npc: string; directions: boolean; tone: 'normal' | 'filled' | 'notTaken' }
 export interface KtNpcRow { id: string; name: string; npc: string; directions: boolean; text: string; tone: 'ready' | 'turnedIn'; note: string }
-export interface KtTimerRow { id: string; name: string; npc: string; directions: boolean; note: string; again: boolean }
+export interface KtTimerRow { id: string; name: string; npc: string; directions: boolean; note: string; again: boolean; say: string }
 export interface KtHiddenRow { id: string; name: string; count: string }
 export interface KtView {
   visible: boolean; undo: { id: string; name: string } | null; active: KtActiveRow[];
   ready: { count: number; label: string; open: boolean; toggles: boolean; rows: KtNpcRow[] };
   turnedIn: KtNpcRow[];
-  more: { label: string; open: boolean; active: KtActiveRow[]; hidden: KtHiddenRow[]; timers: KtTimerRow[] } | null;
+  /** `againLabel` is the part of `label` that counts `again`, '' with none. */
+  more: { label: string; againLabel: string; open: boolean; active: KtActiveRow[]; hidden: KtHiddenRow[]; again: KtTimerRow[]; timers: KtTimerRow[] } | null;
 }
 /** A hidden task as it is stored: its last turn-in when the player hid it, 0 never. */
 export interface KtHiddenChoice { id: string; turnedInAtUnix: number }
@@ -373,12 +374,13 @@ export class KillTasksModel {
       const r = rows.get(id);
       if (r && (unfinished(r.state) || r.state === 'ready')) hidden.push({ id, name: nameOf(r), count: countOf(r).count });
     }
-    const timers = [
-      ...shown.filter((r) => r.state === 'readyAgain').sort((a, b) => a.availableAtUnix - b.availableAtUnix),
-      ...shown.filter((r) => r.state === 'onCooldown').sort((a, b) => a.availableAtUnix - b.availableAtUnix),
-    ].map((r) => timerRow(r, serverNow));
+    const byTimer = (state: KillTaskState): KtTimerRow[] =>
+      shown.filter((r) => r.state === state).sort((a, b) => a.availableAtUnix - b.availableAtUnix).map((r) => timerRow(r, serverNow));
+    const again = byTimer('readyAgain');
+    const timers = byTimer('onCooldown');
     const others = waiting.length + hidden.length;
-    const label = [others ? `${others} more` : '', timers.length ? `${timers.length} ${timers.length === 1 ? 'timer' : 'timers'}` : ''].filter(Boolean).join(', ');
+    const againLabel = again.length ? `${again.length} ready to take again` : '';
+    const label = [others ? `${others} more` : '', againLabel, timers.length ? `${timers.length} ${timers.length === 1 ? 'timer' : 'timers'}` : ''].filter(Boolean).join(', ');
     if (!label) this.moreOpen = false;
 
     const undone = this.undo ? rows.get(this.undo.id) : undefined;
@@ -388,9 +390,14 @@ export class KillTasksModel {
       active,
       ready: { count, label: count > 1 ? `${count} ready to turn in` : count === 1 ? 'Ready to turn in' : '', open, toggles, rows: ready },
       turnedIn,
-      more: label ? { label, open: this.moreOpen, active: waiting, hidden, timers } : null,
+      more: label ? { label, againLabel, open: this.moreOpen, active: waiting, hidden, again, timers } : null,
     };
   }
+}
+
+/** How to start a task that is not running. The server drops the count at a turn-in: kills add nothing until the NPC gives a new one. */
+function toStart(r: KillTaskRow, seeNpc: string): string {
+  return r.npc ? seeNpc : r.text || 'Talk to the quest giver to start a new count.';
 }
 
 /** The title without a trailing " (npc)". */
@@ -417,7 +424,7 @@ function activeRow(r: KillTaskRow, filled: boolean): KtActiveRow {
   return {
     id: r.id, name: nameOf(r), count, fraction,
     sub: listed.filter((c) => c.label).map((c) => `${c.label} ${Math.min(c.have, c.need)}/${c.need}`).join(', '),
-    text: notTaken ? 'Not taken yet' : r.text, npc: r.npc, directions: r.directions,
+    text: notTaken ? toStart(r, 'Not taken yet. Talk to the NPC to start the count:') : r.text, npc: r.npc, directions: r.directions,
     tone: filled ? 'filled' : notTaken ? 'notTaken' : 'normal',
   };
 }
@@ -430,5 +437,5 @@ function timerRow(r: KillTaskRow, serverNow: number): KtTimerRow {
   const again = r.state === 'readyAgain';
   const left = formatRemaining(r.availableAtUnix - serverNow);
   const note = again ? 'Ready again' : r.availableAtUnix <= 0 ? ON_COOLDOWN_TEXT : left ? `${left} left` : 'less than a minute left';
-  return { id: r.id, name: nameOf(r), npc: r.npc, directions: r.directions, note, again };
+  return { id: r.id, name: nameOf(r), npc: r.npc, directions: r.directions, note, again, say: again ? toStart(r, 'Talk to the NPC to start a new count:') : '' };
 }

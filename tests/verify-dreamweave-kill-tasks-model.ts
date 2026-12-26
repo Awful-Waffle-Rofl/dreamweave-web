@@ -68,7 +68,7 @@ describe('kill tasks model: slots', () => {
     r.change(ktRow('T', { state: 'notTaken', touchedAtUnix: 0 }));
     const v = r.view();
     expect(names(v.active)).toEqual(['T', 'N', 'A', 'B']);
-    expect(v.active[0]).toMatchObject({ tone: 'notTaken', count: '', fraction: 0, sub: '', text: 'Not taken yet' });
+    expect(v.active[0]).toMatchObject({ tone: 'notTaken', count: '', fraction: 0, sub: '', text: 'Not taken yet. Talk to the NPC to start the count:' });
   });
 
   it('one kill that credits three tasks brings all three in, newest first', () => {
@@ -205,9 +205,11 @@ describe('kill tasks model: the rest', () => {
       ktRow('Later', { state: 'onCooldown', availableAtUnix: KT_NOW + 20 * 3600 }), ktRow('Sooner', { state: 'onCooldown', availableAtUnix: KT_NOW + 3600 }),
       ktRow('Back', { state: 'readyAgain', availableAtUnix: KT_NOW - 3600 }));
     const v = r.view();
-    expect(v.more!.label).toBe('3 more, 3 timers');
+    expect(v.more!.label).toBe('3 more, 1 ready to take again, 2 timers');
     expect(v.more!.open).toBe(false);
-    expect(v.more!.timers.map((t) => [t.id, t.note, t.again])).toEqual([['Back', 'Ready again', true], ['Sooner', '1h left', false], ['Later', '20h left', false]]);
+    expect(v.more!.againLabel).toBe('1 ready to take again');
+    expect(v.more!.again.map((t) => [t.id, t.note])).toEqual([['Back', 'Ready again']]);
+    expect(v.more!.timers.map((t) => [t.id, t.note])).toEqual([['Sooner', '1h left'], ['Later', '20h left']]);
     r.model.toggleMore();
     expect(r.view().more!.open).toBe(true);
   });
@@ -717,5 +719,43 @@ describe('kill tasks model: Undo with room for both', () => {
     expect(names(r.view().active)).toEqual(['A', 'B', 'F', 'G']);
     r.model.undoHide();
     expect(names(r.view().active)).toEqual(['A', 'B', 'F', 'G', 'C']);
+  });
+});
+
+describe('kill tasks model: a task that has to be taken from its NPC', () => {
+  const NEW_COUNT = 'Talk to the NPC to start a new count:';
+  const NEVER_TAKEN = 'Not taken yet. Talk to the NPC to start the count:';
+  const NOBODY = 'Talk to the quest giver to start a new count.';
+  const again = (id: string, over: Partial<KillTaskRow> = {}) => ktRow(id, { state: 'readyAgain', availableAtUnix: KT_NOW - 60, ...over });
+  const untaken = (id: string, over: Partial<KillTaskRow> = {}) => ktRow(id, { state: 'notTaken', touchedAtUnix: 0, ...over });
+  const show = (row: KillTaskRow) => {
+    const r = rig();
+    r.list();
+    r.view();
+    r.change(row);
+    return r.view();
+  };
+
+  it('says to talk to the NPC, before the NPC is named', () => {
+    expect(show(again('R')).more!.again[0]!.say).toBe(NEW_COUNT);
+    expect(show(untaken('N')).active[0]!.text).toBe(NEVER_TAKEN);
+  });
+
+  it('with no NPC name shows the server\'s own words, else who to see', () => {
+    const own = 'Speak with the collector again.';
+    expect(show(again('R', { npc: '', text: own })).more!.again[0]!.say).toBe(own);
+    expect(show(again('R', { npc: '' })).more!.again[0]!.say).toBe(NOBODY);
+    expect(show(untaken('N', { npc: '', text: own })).active[0]!.text).toBe(own);
+    expect(show(untaken('N', { npc: '' })).active[0]!.text).toBe(NOBODY);
+  });
+
+  it('counts the ready-again tasks apart from the timers, and leaves out what there is none of', () => {
+    const r = rig();
+    r.list(again('R'), again('S'));
+    expect(r.view().more!.label).toBe('2 ready to take again');
+    expect(r.view().more!.timers).toEqual([]);
+    const s = rig();
+    s.list(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
+    expect([s.view().more!.label, s.view().more!.againLabel]).toEqual(['1 timer', '']);
   });
 });
