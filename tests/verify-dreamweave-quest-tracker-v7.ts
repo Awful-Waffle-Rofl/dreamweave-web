@@ -16,6 +16,7 @@ import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/r
 import { RewardBit, bitMask } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import { loadDomWindow } from './_harness/dom.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const fromHex = (h: string): Uint8Array => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 const readGolden = (file: string): Record<string, Uint8Array> => {
@@ -127,7 +128,7 @@ async function rig(wire: number, rewardMask = RING) {
     box.value = text;
     box.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }) as unknown as Event);
   };
-  const random = (): void => { ([...root().querySelectorAll('button')].find((b) => b.textContent === 'Random') as HTMLElement).click(); };
+  const random = (): void => { ([...root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT) as HTMLElement).click(); };
   return { feed, sent, log, search, random };
 }
 

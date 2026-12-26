@@ -32,6 +32,7 @@ import { pinBeamGeometry } from '../packages/renderer/src/dreamweave/pins/PinBea
 import { linearOfHex } from '../packages/renderer/src/dreamweave/markerGeometry.js';
 import { QUEST_MARKER_HINT_SCALE, addHintMarkers, hintCandidates, questMarkersActive, type QuestMarkerObject } from '../packages/renderer/src/dreamweave/quests/questMarkers.js';
 import { QuestStatus } from '../packages/renderer/src/dreamweave/quests/questStatus.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const OUTDOOR = 0xa9b40021;
 const INDOOR = 0xa9b40105;
@@ -382,7 +383,7 @@ describe('Pin show/hide toggle (the quest row of the Pins window; the choice liv
     panel.update(0, 1, 0, () => input(tstate(qpin(), { wikiUrl: 'https://w.example/x' })));
     const rows = doc.getElementById(QUESTS_PINS_ROOT_ID)!.querySelectorAll('.dwqp-buttons');
     expect(rows).toHaveLength(1);
-    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Source wiki', 'Untrack', 'Random', 'List', 'Pins']);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent || b.title)).toEqual(['Source wiki', 'Untrack', RANDOM_QUEST_TEXT, 'List', 'Pins']);
     expect(rows[0]!.querySelector('.dwqp-eye')).toBeNull();
   });
 });
