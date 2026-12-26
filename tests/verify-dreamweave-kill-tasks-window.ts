@@ -1,0 +1,461 @@
+/** DreamWeave Kill Tasks: the window and the hookups main.ts makes, driven through a real store and model. Made-up tasks only. */
+import { beforeEach, describe, expect, it } from 'vitest';
+import { loadDomWindow } from './_harness/dom.js';
+import { KT_NOW, full, ktRow } from './_harness/killTasks.js';
+import { createKillTasks, KT_TRACK_WAIT_MS } from '../packages/renderer/src/dreamweave/quests/killTasksWiring.js';
+import { KILL_TASKS_ROOT_ID, rowsThatFit, type KillTaskDirectionsLike } from '../packages/renderer/src/dreamweave/quests/KillTasksWindow.js';
+import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTaskStore.js';
+import { KT_HIDDEN_PREFIX, loadKillTasksHidden } from '../packages/renderer/src/dreamweave/quests/killTasksStorage.js';
+import type { LegBoxView } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
+import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
+import { KILL_TASKS_WINDOW_ID, isClientLocalWindowId, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+let win: any;
+let doc: Document;
+beforeEach(async () => { win = await loadDomWindow(); doc = win.document; });
+
+const at = (id: string, ago: number, over: Partial<KillTaskRow> = {}) => ktRow(id, { touchedAtUnix: KT_NOW - ago, ...over });
+/** 8 taken, 5 of them full. */
+const example = () => [at('A', 10), at('B', 20), at('C', 30), at('D', 40, full()), at('E', 50, full()), at('F', 60, full()), at('G', 70, full()), at('H', 80, full())];
+
+function fakeDirections() {
+  const d = {
+    active: null as string | null, box: null as LegBoxView | null, ver: 0, toggled: [] as string[],
+    version: () => d.ver,
+    activeId: () => d.active,
+    legs: () => d.box,
+    toggle: (id: string) => {
+      d.toggled.push(id);
+      d.active = d.active === id ? null : id;
+      d.box = d.active ? { kind: 'route', rows: [{ label: 'a', text: 'Walk to the gate', distance: '120 m', title: 'Walk', state: 'current', locked: false }] } : null;
+      d.ver++;
+    },
+  };
+  return d;
+}
+
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string> } = {}) {
+  const clock = { ms: 1000 };
+  const store = new KillTaskStore(() => KT_NOW * 1000);
+  const data = o.storage ?? new Map<string, string>();
+  const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } };
+  const tracker: { tracker: any } = { tracker: null };
+  const calls: string[] = [];
+  const who = { scope: 'acct:One' };
+  const net = { sends: true };
+  const kt = createKillTasks(doc, doc.body, {
+    store, tracker, storage: () => storage, scope: () => who.scope, now: () => clock.ms, directions: o.directions,
+    track: (id) => { calls.push(`track ${id}`); return net.sends; },
+    revealQuests: () => calls.push('reveal'),
+    onWantedChanged: (on) => calls.push(`wanted ${on}`),
+  });
+  const send = (parts: number, rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts, rows });
+  const root = (): HTMLElement | null => doc.getElementById(KILL_TASKS_ROOT_ID);
+  const frame = () => kt.update(clock.ms);
+  const all = (sel: string): HTMLElement[] => Array.from(root()?.querySelectorAll<HTMLElement>(sel) ?? []);
+  const control = (key: string): HTMLButtonElement | null => all(`[data-key="${key}"]`)[0] as HTMLButtonElement ?? null;
+  return {
+    kt, store, tracker, calls, who, clock, data, storage, net, root, frame, all, control,
+    list: (...rows: KillTaskRow[]) => { send(1, rows); frame(); },
+    change: (...rows: KillTaskRow[]) => { send(0, rows); frame(); },
+    pass: (ms: number) => { clock.ms += ms; frame(); },
+    click: (key: string) => { const b = control(key); if (!b) throw new Error(`no control ${key}`); b.click(); },
+    /** The ids of the tasks on screen, in order. */
+    shown: () => all('[data-task]').map((e) => e.dataset.task),
+    text: () => root()?.textContent ?? '',
+    focused: () => (doc.activeElement as HTMLElement | null)?.dataset.key ?? null,
+  };
+}
+
+describe('kill tasks window: what is on screen', () => {
+  it('shows the owner example as three rows and one line, and reaches an NPC in two clicks', () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(...example());
+    expect(r.root()!.querySelector('.dwkt-title')!.textContent).toBe('Kill Tasks');
+    expect(r.root()!.querySelectorAll('.dwkt-title button')).toHaveLength(0);
+    expect(r.shown()).toEqual(['A', 'B', 'C']);
+    expect(r.control('ready')!.textContent).toBe('5 ready to turn inShow');
+    expect(r.control('ready')!.getAttribute('aria-expanded')).toBe('false');
+    expect(r.all('.dwkt-go')).toHaveLength(0);
+    expect(r.control('more')).toBeNull();
+    r.click('ready');
+    expect(r.control('ready')!.getAttribute('aria-expanded')).toBe('true');
+    expect(r.shown()).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
+    expect(r.control('go:E')!.textContent).toBe('Hunter E');
+    r.click('go:E');
+    expect(d.toggled).toEqual(['E']);
+    expect(r.control('go:E')!.textContent).toBe('Stop directions to Hunter E');
+    expect(r.all('[data-task="E"] .dwkt-leg-text').map((e) => e.textContent)).toEqual(['Walk to the gate']);
+    expect(r.control('go:D')!.textContent).toBe('Hunter D');
+    r.click('go:E');
+    expect(r.control('go:E')!.textContent).toBe('Hunter E');
+    expect(r.all('.dwkt-leg')).toHaveLength(0);
+  });
+
+  it('needs one click with one task ready', () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(at('A', 10), at('B', 20, full()));
+    expect(r.text()).toContain('Ready to turn in');
+    expect(r.control('ready')).toBeNull();
+    r.click('go:B');
+    expect(d.toggled).toEqual(['B']);
+  });
+
+  it('shows NPC names as plain text without directions, or with no way there', () => {
+    const r = rig();
+    r.list(at('B', 20, full()));
+    expect(r.text()).toContain('Hunter B');
+    expect(r.control('go:B')).toBeNull();
+    r.kt.endSession();
+    const s = rig({ directions: fakeDirections() });
+    s.who.scope = 'acct:Two';
+    s.list(at('C', 20, { ...full(), directions: false }), at('D', 30, { ...full(), npc: '', text: 'Give the trophies to the collector.' }));
+    expect(s.text()).toContain('Hunter C'); // nothing in progress, so the ready list is open
+    expect(s.text()).toContain('Give the trophies to the collector.');
+    expect(s.all('.dwkt-go')).toHaveLength(0);
+  });
+
+  it('shows a refusal under the NPC, whose button still reads the name', () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(at('B', 20, full()));
+    d.active = 'B';
+    d.box = { kind: 'note', text: 'No route from here.' };
+    d.ver++;
+    r.frame();
+    expect(r.control('go:B')!.textContent).toBe('Hunter B');
+    expect(r.all('.dwkt-legs-note')[0].textContent).toBe('No route from here.');
+  });
+
+  it('names an NPC on a task not taken and on one ready again, never on one in progress or waiting', () => {
+    const r = rig({ directions: fakeDirections() });
+    r.list(at('A', 10), ktRow('N', { state: 'notTaken', touchedAtUnix: 0 }), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }),
+      ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60 }), ktRow('T', { state: 'turnedIn', availableAtUnix: KT_NOW + 72000 }));
+    r.change(ktRow('N', { state: 'notTaken', touchedAtUnix: 0 }));
+    r.kt.model.show('N');
+    r.frame();
+    expect(r.text()).toContain('Not taken yet');
+    expect(r.control('go:N')!.textContent).toBe('Hunter N');
+    expect(r.control('go:A')).toBeNull();
+    expect(r.text()).not.toContain('Hunter A');
+    expect(r.text()).toContain('Turned in, again in 20h');
+    expect(r.control('more')!.textContent).toBe('2 timers');
+    r.click('more');
+    expect(r.control('more')!.textContent).toBe('Show less');
+    expect(r.control('go:R')!.textContent).toBe('Hunter R');
+    expect(r.control('go:W')).toBeNull();
+    expect(r.text()).not.toContain('Hunter W');
+    expect(r.text()).toContain('2h left');
+  });
+
+  it('shows server text as text, with the whole of it as a tooltip', () => {
+    const r = rig({ directions: fakeDirections() });
+    const evil = '<img src=x onerror="boom()">';
+    r.list(at('A', 10, { title: evil, npc: '', counters: [{ have: 1, need: 5, label: evil }, { have: 2, need: 5, label: '<b>b</b>' }] }),
+      at('B', 20, { ...full(), title: evil, npc: '<i>npc</i>' }));
+    expect(r.root()!.querySelector('img, b')).toBeNull();
+    expect(r.all('i').every((i) => i.parentElement!.className === 'dwkt-bar')).toBe(true);
+    expect(r.text()).toContain(evil);
+    expect(r.control('go:B')!.textContent).toBe('<i>npc</i>');
+    expect(r.control('go:B')!.title).toBe('<i>npc</i>');
+    expect(r.all('.dwkt-name')[0].title).toBe(evil);
+    expect(r.control('hide:A')!.getAttribute('aria-label')).toBe(`Hide ${evil}`);
+  });
+
+  it('draws the count and the bar, gold while it has just filled', () => {
+    const r = rig();
+    r.list(at('A', 10, { counters: [{ have: 34, need: 50, label: 'Sample Olthoi' }] }));
+    expect(r.all('.dwkt-count')[0].textContent).toBe('34 / 50');
+    expect((r.root()!.querySelector('.dwkt-bar i') as HTMLElement).style.width).toBe('68%');
+    r.change(at('A', 0, full()));
+    expect(r.all('.dwkt-row')[0].className).toContain('dwkt-filled');
+  });
+
+  it('is not there without a list or without a row', () => {
+    const r = rig();
+    r.frame();
+    expect(r.root()).toBeNull();
+    r.change(at('A', 0)); // an older server never sends a list
+    expect(r.kt.supported).toBe(false);
+    expect(r.root()).toBeNull();
+    r.list();
+    expect(r.root()).toBeNull();
+    r.change(at('A', 0));
+    expect(r.root()).not.toBeNull();
+    r.change(ktRow('A', { state: 'gone' }));
+    expect(r.root()).toBeNull();
+  });
+
+  it('follows the checkbox, saved for the character', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.kt.setWanted(false);
+    expect(r.root()).toBeNull();
+    r.frame();
+    expect(r.root()).toBeNull();
+    const again = rig({ storage: r.data });
+    again.list(at('A', 10));
+    expect(again.kt.wanted).toBe(false);
+    expect(again.root()).toBeNull();
+    again.kt.setWanted(true);
+    expect(again.root()).not.toBeNull();
+  });
+});
+
+describe('kill tasks window: hiding, focus and redraws', () => {
+  it('hides the row pressed and no other, and Undo brings it back, by keyboard', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('C', 30));
+    r.control('hide:B')!.focus();
+    r.click('hide:B');
+    expect(r.shown()).toEqual(['A', 'C']);
+    expect(r.text()).toContain('Hidden: Hunt B');
+    expect(r.control('undo')!.textContent).toBe('Undo');
+    expect(r.focused()).toBe('undo');
+    expect(loadKillTasksHidden(r.storage, 'acct:One').map((h) => h.id)).toEqual(['B']);
+    r.click('undo');
+    expect(r.shown()).toEqual(['B', 'A', 'C']);
+    expect(r.text()).not.toContain('Hidden:');
+    expect(r.focused()).toBe('hide:B');
+    expect(loadKillTasksHidden(r.storage, 'acct:One')).toEqual([]);
+  });
+
+  it('shows a hidden task again from the more part', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    r.click('hide:B');
+    r.pass(6000);
+    expect(r.control('undo')).toBeNull();
+    r.click('more');
+    expect(r.control('show:B')!.getAttribute('aria-label')).toBe('Show Hunt B');
+    r.control('show:B')!.focus();
+    r.click('show:B');
+    expect(r.shown()).toEqual(['B', 'A']);
+    expect(r.focused()).toBe('hide:B');
+  });
+
+  it('keeps no focus after a pointer click', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    const x = r.control('hide:B')!;
+    x.focus();
+    x.dispatchEvent(new win.MouseEvent('click', { detail: 1, bubbles: true }));
+    expect(r.shown()).toEqual(['A']);
+    expect(r.root()!.contains(doc.activeElement)).toBe(false);
+  });
+
+  it('keeps focus and scroll over a count update', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('C', 30));
+    const body = r.root()!.querySelector('.dwkt-body') as HTMLElement;
+    r.control('hide:C')!.focus();
+    body.scrollTop = 40;
+    const before = r.control('hide:C');
+    r.change(at('C', 0, { counters: [{ have: 11, need: 50, label: 'Sample Olthoi' }] }));
+    expect(r.text()).toContain('11 / 50');
+    expect(r.control('hide:C')).not.toBe(before); // it was redrawn
+    expect(r.focused()).toBe('hide:C');
+    expect(doc.activeElement).toBe(r.control('hide:C'));
+    expect((r.root()!.querySelector('.dwkt-body') as HTMLElement).scrollTop).toBe(40);
+  });
+
+  it('keeps focus on the ready line when it opens and when its count changes', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20, full()), at('C', 30, full()));
+    r.control('ready')!.focus();
+    r.click('ready');
+    expect(r.focused()).toBe('ready');
+    r.change(at('D', 0, full()));
+    expect(r.control('ready')!.textContent).toContain('3 ready');
+    expect(r.focused()).toBe('ready');
+  });
+
+  it('moves focus to the neighbour when the focused row goes', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20), at('C', 30));
+    r.control('hide:B')!.focus();
+    r.change(ktRow('B', { state: 'gone' }));
+    expect(r.focused()).toBe('hide:C');
+    r.change(ktRow('C', { state: 'gone' }));
+    expect(r.focused()).toBe('hide:A');
+  });
+
+  it('follows a row that moves to another part of the window', () => {
+    const r = rig({ directions: fakeDirections() });
+    r.list(at('A', 10), at('B', 20));
+    r.control('hide:B')!.focus();
+    r.change(at('B', 0, full()));
+    r.pass(5000);
+    expect(r.focused()).toBe('go:B');
+  });
+
+  it('redraws only when the view or the route changed', () => {
+    const d = fakeDirections();
+    const r = rig({ directions: d });
+    r.list(at('A', 10, full()));
+    const node = r.control('go:A');
+    r.pass(16);
+    r.pass(1000);
+    expect(r.control('go:A')).toBe(node);
+    d.ver++;
+    r.frame();
+    expect(r.control('go:A')).not.toBe(node);
+  });
+});
+
+describe('kill tasks window: size and place', () => {
+  it('opens at the right edge, 340 wide, and holds five rows', () => {
+    const r = rig();
+    r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
+    const root = r.root()!;
+    expect([root.style.width, root.style.left, root.style.top, root.style.height]).toEqual(['340px', '684px', '320px', '']);
+    expect(r.all('.dwkt-row')).toHaveLength(5);
+  });
+
+  it('holds as many rows as a resized window fits, at least one', () => {
+    expect([rowsThatFit(0), rowsThatFit(140), rowsThatFit(200), rowsThatFit(438)]).toEqual([1, 1, 3, 10]);
+    for (const [h, rows] of [[200, 3], [140, 1], [438, 7]]) {
+      const r = rig();
+      saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 10, y: 10, w: 300, h });
+      r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
+      expect(r.all('.dwkt-row'), `${h}`).toHaveLength(rows);
+      expect(r.root()!.style.width).toBe('300px');
+      r.kt.endSession();
+    }
+  });
+
+  it('a resize by the corner saves the height and changes the row count; a title drag saves no height', () => {
+    const r = rig();
+    r.list(...[1, 2, 3, 4, 5, 6, 7].map((n) => at(`T${n}`, n)));
+    const drag = (sel: string, dx: number, dy: number) => {
+      r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', { clientX: 0, clientY: 0, bubbles: true }));
+      win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: dx, clientY: dy }));
+      win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: dx, clientY: dy }));
+    };
+    const saved = () => loadFloatyWindowStates(r.storage, 'acct:One')[KILL_TASKS_WINDOW_ID];
+    drag('.dwkt-title', 30, 40);
+    expect(saved()).toMatchObject({ x: 30, y: 40 });
+    expect(saved()!.h).toBeUndefined();
+    drag('.dwkt-grip', 300, 200);
+    r.frame();
+    expect(saved()).toMatchObject({ w: 300, h: 200 });
+    expect(r.all('.dwkt-row')).toHaveLength(3);
+  });
+
+  it('is our own window id, kept out of the server options', () => {
+    expect(KILL_TASKS_WINDOW_ID).toBe(24);
+    expect(isClientLocalWindowId(KILL_TASKS_WINDOW_ID)).toBe(true);
+  });
+});
+
+describe('kill tasks window: characters and reconnects', () => {
+  it('shows nothing of the last character, and keeps each one\'s hidden tasks', () => {
+    const r = rig();
+    r.list(at('A', 10), at('B', 20));
+    r.click('hide:B');
+    r.kt.endSession();
+    expect(r.root()).toBeNull();
+    r.store.clear();
+    r.who.scope = 'acct:Two';
+    r.list(at('A', 10), at('B', 20));
+    expect(r.shown()).toEqual(['A', 'B']);
+    expect(r.control('undo')).toBeNull();
+    r.store.clear();
+    r.who.scope = 'acct:One';
+    r.list(at('A', 10), at('B', 20));
+    expect(r.shown()).toEqual(['A']);
+    expect(r.data.has(`${KT_HIDDEN_PREFIX}acct:Two`)).toBe(false);
+  });
+
+  it('keeps the row order over a reconnect of the same character', () => {
+    const r = rig();
+    const rows = [at('A', 10), at('B', 20), at('C', 30)];
+    r.list(...rows);
+    r.change(at('C', 0));
+    r.change(at('N', 0));
+    expect(r.shown()).toEqual(['N', 'A', 'B', 'C']);
+    r.kt.endSession();
+    r.store.clear();
+    r.list(...rows, at('N', 5));
+    expect(r.shown()).toEqual(['N', 'A', 'B', 'C']);
+  });
+
+  it('reads damaged saved choices as none', () => {
+    for (const bad of ['{', '3', '{"a":1}', '[1,null,{"id":5}]']) {
+      expect(loadKillTasksHidden({ getItem: () => bad, setItem: () => {} }, 'x'), bad).toEqual([]);
+    }
+  });
+});
+
+describe('kill tasks: Track in the Quest List', () => {
+  const tracked = (questId: string) => ({ quest: { hasQuest: true, questId } });
+
+  it('does what it did before on a server without kill tasks', () => {
+    const r = rig();
+    r.kt.track('SampleQuest');
+    expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
+  });
+
+  it('a kill task turns the window on and shows its row, and leaves Quests & Pins alone', () => {
+    const r = rig();
+    r.list(at('A', 10), ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 }));
+    r.kt.setWanted(false);
+    r.kt.track('W');
+    r.frame();
+    expect(r.calls).toEqual(['track W']);
+    expect(r.root()).toBeNull();
+    r.tracker.tracker = { quest: { hasQuest: false, questId: '' } };
+    r.change(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 })); // the answer: the row, unchanged
+    expect(r.calls).toEqual(['track W', 'wanted true']);
+    expect(r.kt.wanted).toBe(true);
+    r.frame();
+    expect(r.control('more')!.getAttribute('aria-expanded')).toBe('true');
+    expect(r.shown()).toContain('W');
+  });
+
+  it('a kill task not taken arrives as a new row', () => {
+    const r = rig();
+    r.list();
+    r.kt.track('N');
+    r.change(ktRow('N', { state: 'notTaken', touchedAtUnix: 0 }));
+    expect(r.shown()).toEqual(['N']);
+    expect(r.calls).toEqual(['track N']);
+  });
+
+  it('a quest reveals Quests & Pins when the tracker says so', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.tracker.tracker = tracked('Old');
+    r.kt.track('SampleQuest');
+    r.frame();
+    expect(r.calls).toEqual(['track SampleQuest']);
+    r.tracker.tracker = tracked('Old');
+    r.frame();
+    r.tracker.tracker = tracked('SampleQuest');
+    r.frame();
+    expect(r.calls).toEqual(['track SampleQuest', 'reveal']);
+  });
+
+  it('stops waiting, so a kill much later opens nothing', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.kt.setWanted(false);
+    r.kt.track('A');
+    r.pass(KT_TRACK_WAIT_MS);
+    r.change(at('A', 0));
+    expect(r.calls).toEqual(['track A']);
+    expect(r.kt.wanted).toBe(false);
+  });
+
+  it('a Track that did not go out reveals only for what is no known kill task', () => {
+    const r = rig();
+    r.list(at('A', 10));
+    r.net.sends = false;
+    r.kt.track('A');
+    r.kt.track('SampleQuest');
+    expect(r.calls).toEqual(['track A', 'track SampleQuest', 'reveal']);
+  });
+});

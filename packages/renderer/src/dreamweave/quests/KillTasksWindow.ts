@@ -1,0 +1,453 @@
+/**
+ * DreamWeave Kill Tasks window (window id 24): the character's kill tasks, needing no managing. A DOM window on the page, docked
+ * under the radar by default, dragged by its title bar and resized from its bottom-right corner; it has no close or fold button.
+ * It is on screen only while the player wants it (UI Options) and there is a row to show. What it shows is KillTasksModel's view;
+ * this file only draws it. Server text only ever reaches the DOM through textContent and attributes.
+ */
+import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
+import { KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindowModel.js';
+import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
+import type { WindowSnapHooks } from '../ui/snap/snapController.js';
+import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
+import { QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, clampQpSize } from './questsPinsModel.js';
+import { KT_ROWS, type KillTasksModel, type KtActiveRow, type KtNpcRow, type KtTimerRow, type KtView } from './killTasksModel.js';
+import type { KillTaskStore } from './killTaskStore.js';
+import type { LegBoxView } from './questDirections.js';
+
+export const KILL_TASKS_ROOT_ID = 'dw-kill-tasks';
+export const KILL_TASKS_TITLE = 'Kill Tasks';
+const STYLE_ID = 'dw-kill-tasks-style';
+/** Where the window opens with no layout and no saved spot: the right edge, under the radar. */
+const FALLBACK_TOP = 320;
+const HEIGHT_MIN = 140;
+/** A resized window holds as many rows as fit: the title, the ready line, the more line and the padding, then one pitch a row. */
+export const KT_CHROME_PX = 98;
+export const KT_ROW_PITCH_PX = 34;
+export const rowsThatFit = (height: number): number => Math.max(1, Math.floor((height - KT_CHROME_PX) / KT_ROW_PITCH_PX));
+
+/** Directions to a task's NPC (the nav side builds it). Absent: NPC names are plain text. */
+export interface KillTaskDirectionsLike {
+  /** Bumps whenever activeId() or legs() would answer differently. */
+  version(): number;
+  /** The task whose route is running, being planned or has just been refused. */
+  activeId(): string | null;
+  toggle(id: string): void;
+  /** The route's legs, the planning line, or the refusal note. */
+  legs(): LegBoxView | null;
+}
+
+export interface KillTasksGeometry { x?: number; y?: number; w?: number; h?: number }
+
+export interface KillTasksWindowDeps {
+  model: KillTasksModel;
+  store: Pick<KillTaskStore, 'rows' | 'supported' | 'listEpoch' | 'serverNowUnix'>;
+  /** The UI Options checkbox. */
+  wanted(): boolean;
+  /** The clock update() is called with, for a click between two frames. */
+  now(): number;
+  loadGeometry(): KillTasksGeometry | null;
+  saveGeometry(g: KillTasksGeometry): void;
+  directions?: KillTaskDirectionsLike;
+  placeFor?(w: number, h: number): { x: number; y: number } | null;
+  adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
+  snapHooks?(): WindowSnapHooks | null;
+  windowOpacity?(): ChatOpacityOptions;
+}
+
+function css(): string {
+  const r = `#${KILL_TASKS_ROOT_ID}`;
+  return `
+${r}{position:fixed;box-sizing:border-box;padding:8px 10px;display:flex;flex-direction:column;gap:6px;
+  background:#16140a;border:1px solid #c9a04a;border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.6);color:#e9e1c8;font:13px/1.35 Inter,system-ui,sans-serif;user-select:none}
+${r} *{box-sizing:border-box;min-width:0}
+${r} .dwkt-title{cursor:move;font-weight:600;color:#e4cc83;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwkt-body{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:2px 4px;margin:-2px -4px}
+${r} .dwkt-body>*{flex:none}
+${r} .dwkt-grip{position:absolute;right:1px;bottom:1px;width:9px;height:9px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 50%,#c9a04a 50%,#c9a04a 58%,transparent 58%,transparent 72%,#c9a04a 72%,#c9a04a 80%,transparent 80%)}
+${r} .dwkt-grip::after{content:"";position:absolute;right:-6px;bottom:-6px;width:14px;height:14px}
+${r} button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+${r} button:focus-visible{outline:2px solid #ffd24a;outline-offset:1px}
+${r} .dwkt-cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${r} .dwkt-row{display:grid;grid-template-columns:minmax(0,1fr) auto 22px;gap:2px 8px;align-items:center}
+${r} .dwkt-row.dwkt-nocount{grid-template-columns:minmax(0,1fr) 22px}
+${r} .dwkt-count{color:#cfc5a2;font-variant-numeric:tabular-nums;white-space:nowrap}
+${r} .dwkt-x{width:22px;height:22px;color:#a79c78;border-radius:4px;text-align:center}
+${r} .dwkt-x:hover{background:#3a3010;color:#ffd24a}
+${r} .dwkt-bar{grid-column:1/-1;height:4px;border-radius:2px;background:#3a3420;overflow:hidden}
+${r} .dwkt-bar i{display:block;height:100%;background:#c9a04a}
+${r} .dwkt-sub{grid-column:1/-1;font-size:12px;color:#cfc5a2;overflow-wrap:anywhere}
+${r} .dwkt-row .dwkt-go,${r} .dwkt-row .dwkt-npcname,${r} .dwkt-row .dwkt-legs{grid-column:1/-1}
+${r} .dwkt-filled .dwkt-name,${r} .dwkt-filled .dwkt-count{color:#ffd24a;font-weight:600}
+${r} .dwkt-filled .dwkt-bar i{background:#ffd24a}
+${r} .dwkt-strip{display:flex;gap:8px;align-items:center;width:100%;text-align:left;color:#ffd24a;font-weight:600;border-top:1px solid #3a3420;padding-top:7px;min-height:30px}
+${r} button.dwkt-strip{color:#ffd24a;border-top:1px solid #3a3420;padding-top:7px}
+${r} .dwkt-strip>span:first-child{flex:1}
+${r} .dwkt-npc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 8px;align-items:center}
+${r} .dwkt-npc>.dwkt-go,${r} .dwkt-npc>.dwkt-npcname,${r} .dwkt-npc>.dwkt-sub,${r} .dwkt-npc>.dwkt-legs{grid-column:1/-1}
+${r} .dwkt-go{color:#ffd24a;text-decoration:underline;text-align:left;font-size:12px;min-height:24px;max-width:100%;justify-self:start}
+${r} button.dwkt-go{color:#ffd24a}
+${r} .dwkt-npcname{font-size:12px;color:#cfc5a2}
+${r} .dwkt-done>span{color:#8fd08f}
+${r} .dwkt-note{white-space:nowrap}
+${r} .dwkt-on{background:#2c2611;box-shadow:0 0 0 4px #2c2611;border-radius:2px}
+${r} .dwkt-more{color:#e4cc83;text-align:left;font-size:12px;min-height:24px}
+${r} button.dwkt-more{color:#e4cc83;font-size:12px}
+${r} .dwkt-head{font-size:12px;color:#b9ae8a;border-top:1px solid #3a3420;padding-top:6px}
+${r} .dwkt-line{display:flex;gap:8px;align-items:center;min-height:22px}
+${r} .dwkt-line>:first-child{flex:1}
+${r} .dwkt-line .dwkt-count,${r} .dwkt-line button{flex:none}
+${r} button.dwkt-show{border:1px solid #c9a04a;border-radius:6px;padding:1px 8px;color:#e4cc83;font-size:12px}
+${r} .dwkt-ok{color:#8fd08f}
+${r} .dwkt-wait{color:#b9ae8a}
+${r} .dwkt-legs{margin:0 0 2px 6px;border-left:2px solid #ffd24a;padding:2px 0 2px 8px;font-size:12px}
+${r} .dwkt-legs-note{border-color:#7a5d2a;color:#e9d58e}
+${r} .dwkt-leg{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto;gap:6px;align-items:baseline;padding:1px 0;color:#e9e1c8}
+${r} .dwkt-leg-n{color:#b9ae8a;text-align:right}
+${r} .dwkt-leg-text{overflow-wrap:anywhere}
+${r} .dwkt-leg-d{color:#b9ae8a;white-space:nowrap}
+${r} .dwkt-leg-done{color:#8a8266;text-decoration:line-through}
+${r} .dwkt-leg-cur{color:#ffd24a;font-weight:600}
+`;
+}
+
+export class KillTasksWindow {
+  private root: HTMLElement | null = null;
+  private body: HTMLElement | null = null;
+  private opacity: WindowOpacity | null = null;
+  private drawn: KtView | null = null;
+  private drawnRoute = -1;
+  private lastHeight = -1;
+  /** The saved geometry, read once a session: the row cap asks for it every frame. */
+  private geometry: KillTasksGeometry | null | undefined;
+  /** The control that takes the focus at the next draw, when the focused one is about to go. */
+  private focusNext: string | null = null;
+
+  constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: KillTasksWindowDeps) {}
+
+  get isOpen(): boolean { return this.root !== null; }
+
+  /** The per-frame hook. The model is asked even while the window is off, so it has seen what happened when it comes back. */
+  update(nowMs: number): void {
+    const view = this.deps.model.view(this.deps.store, nowMs, this.rowCap());
+    if (!view.visible || !this.deps.wanted()) { this.close(); return; }
+    if (!this.root) this.open();
+    const route = this.deps.directions?.version() ?? 0;
+    if (view === this.drawn && route === this.drawnRoute) return;
+    this.drawn = view;
+    this.drawnRoute = route;
+    this.draw(view);
+  }
+
+  close(): void {
+    this.root?.remove();
+    this.root = null;
+    this.body = null;
+    this.opacity = null;
+    this.drawn = null;
+    this.focusNext = null;
+  }
+
+  /** The session or the character ended: the window goes and the saved geometry is read afresh. */
+  endSession(): void {
+    this.close();
+    this.geometry = undefined;
+  }
+
+  refreshOpacity(): void { this.opacity?.apply(); }
+
+  private saved(): KillTasksGeometry | null {
+    if (this.geometry === undefined) this.geometry = this.deps.loadGeometry();
+    return this.geometry;
+  }
+
+  private save(g: KillTasksGeometry): void {
+    this.geometry = { ...this.saved(), ...g };
+    this.deps.saveGeometry(this.geometry);
+  }
+
+  private viewport(): { w: number; h: number } {
+    const w = this.doc.defaultView;
+    return { w: w?.innerWidth ?? 1024, h: w?.innerHeight ?? 768 };
+  }
+
+  /** 5 until the player has resized the window, then as many as its height holds. */
+  private rowCap(): number {
+    const h = this.saved()?.h;
+    return typeof h === 'number' ? rowsThatFit(Math.min(h, this.viewport().h)) : KT_ROWS;
+  }
+
+  private open(): void {
+    if (!this.doc.getElementById(STYLE_ID)) {
+      const style = this.doc.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = css();
+      (this.doc.head ?? this.doc.body).appendChild(style);
+    }
+    const root = this.el('div', '');
+    root.id = KILL_TASKS_ROOT_ID;
+    root.style.zIndex = zLayer(ZLayer.PANEL_BASE);
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', KILL_TASKS_TITLE);
+    root.tabIndex = -1;
+    const vp = this.viewport();
+    const g = this.saved();
+    const size = clampQpSize(g?.w ?? QP_WIDTH_DEFAULT, g?.h ?? 0, vp.w, vp.h);
+    root.style.width = `${size.w}px`;
+    if (typeof g?.h === 'number') root.style.height = `${size.h}px`;
+    const at = typeof g?.x === 'number' && typeof g.y === 'number'
+      ? clampWindowPosition(g.x, g.y, size.w, HEIGHT_MIN, vp.w, vp.h)
+      : clampWindowPosition(vp.w - size.w, FALLBACK_TOP, size.w, HEIGHT_MIN, vp.w, vp.h);
+    root.style.left = `${at.x}px`;
+    root.style.top = `${at.y}px`;
+    const title = this.el('div', 'dwkt-title', KILL_TASKS_TITLE);
+    title.title = 'Drag to move';
+    wireSnapPanelDrag({
+      doc: this.doc, handle: title, root: () => this.root, windowId: KILL_TASKS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
+      ignore: () => false,
+      moved: (r) => { this.save({ x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
+    });
+    this.body = this.el('div', 'dwkt-body');
+    root.append(title, this.body, this.buildGrip());
+    this.host.appendChild(root);
+    this.root = root;
+    this.opacity = new WindowOpacity(root, (engaged) => windowBackgroundAlpha(this.deps.windowOpacity?.() ?? {}, engaged));
+    this.drawn = null;
+    this.lastHeight = -1;
+  }
+
+  private buildGrip(): HTMLElement {
+    const grip = this.el('div', 'dwkt-grip');
+    grip.title = 'Drag to resize';
+    grip.addEventListener('mousedown', (ev) => {
+      const root = this.root;
+      const w = this.doc.defaultView;
+      if (!root || !w) return;
+      const r = root.getBoundingClientRect();
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let last: { x: number; y: number; w: number; h: number } | null = null;
+      const move = (m: MouseEvent): void => {
+        const nw = Math.round(Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), QP_WIDTH_MAX));
+        const nh = Math.round(Math.min(Math.max(HEIGHT_MIN, r.height + m.clientY - startY), Math.max(HEIGHT_MIN, w.innerHeight - r.top)));
+        // Docked to the right edge, a wider window grows to the left: the snap layout says where it goes.
+        const want = { x: Math.round(Math.max(0, Math.min(r.left, w.innerWidth - nw))), y: Math.round(r.top), w: nw, h: nh };
+        last = this.deps.adjustResize?.(want) ?? want;
+        placePanel(root, last.x, last.y);
+        root.style.width = `${last.w}px`;
+        root.style.height = `${last.h}px`;
+        root.style.maxHeight = '';
+      };
+      const up = (): void => {
+        w.removeEventListener('mousemove', move);
+        w.removeEventListener('mouseup', up);
+        if (last) this.save({ x: Math.round(last.x), y: Math.round(last.y), w: Math.round(last.w), h: Math.round(last.h) });
+      };
+      w.addEventListener('mousemove', move);
+      w.addEventListener('mouseup', up);
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    return grip;
+  }
+
+  /** Keeps the window where the snap layout says, and an unsized one no taller than the screen under its top. */
+  private place(): void {
+    const root = this.root;
+    if (!root) return;
+    const w = root.offsetWidth || parseInt(root.style.width, 10) || QP_WIDTH_DEFAULT;
+    const h = root.offsetHeight;
+    if (h !== this.lastHeight) {
+      this.lastHeight = h;
+      const p = this.deps.placeFor?.(w, h);
+      if (p) placePanel(root, p.x, p.y);
+    }
+    root.style.maxHeight = root.style.height ? '' : `${Math.max(HEIGHT_MIN, this.viewport().h - (parseInt(root.style.top, 10) || 0))}px`;
+  }
+
+  // ---- drawing
+
+  private el(tag: string, cls: string, text?: string): HTMLElement {
+    const e = this.doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  /** A line that is cut with an ellipsis; the tooltip has all of it. */
+  private cut(tag: string, cls: string, text: string): HTMLElement {
+    const e = this.el(tag, `${cls} dwkt-cut`, text);
+    e.title = text;
+    return e;
+  }
+
+  private button(key: string, cls: string, text: string, fn: () => void): HTMLButtonElement {
+    const b = this.doc.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = text;
+    b.dataset.key = key;
+    b.addEventListener('click', (ev) => {
+      // A pointer click leaves no focus behind: Enter opens chat in the game, and would press the button again (or its neighbour).
+      // A keyboard press (detail 0) keeps the focus where the player is working.
+      if (ev.detail > 0) b.blur();
+      fn();
+    });
+    return b;
+  }
+
+  private controls(): HTMLElement[] { return Array.from(this.body?.querySelectorAll<HTMLElement>('[data-key]') ?? []); }
+
+  /** A click changed the model: draw it now rather than at the next frame. */
+  private act(change: () => void, focusNext: string | null = null): void {
+    this.focusNext = focusNext;
+    change();
+    this.update(this.deps.now());
+  }
+
+  private draw(view: KtView): void {
+    const body = this.body;
+    if (!body) return;
+    this.opacity?.apply();
+    const focused = this.doc.activeElement as HTMLElement | null;
+    const inside = !!focused && !!this.root?.contains(focused);
+    const key = inside ? focused.dataset.key ?? null : null;
+    const index = key === null ? -1 : this.controls().indexOf(focused!);
+    const scroll = body.scrollTop;
+    body.replaceChildren(...this.rows(view));
+    if (scroll > 0) body.scrollTop = scroll;
+    if (key !== null) this.refocus(key, index);
+    this.focusNext = null;
+    this.place();
+  }
+
+  /** The same control; else another of the same task; else whatever now sits where it was. */
+  private refocus(key: string, index: number): void {
+    const all = this.controls();
+    const id = key.slice(key.indexOf(':') + 1);
+    const by = (k: string | null): HTMLElement | undefined => (k === null ? undefined : all.find((c) => c.dataset.key === k));
+    const next = by(this.focusNext) ?? by(key) ?? (key.includes(':') ? all.find((c) => c.dataset.key!.slice(c.dataset.key!.indexOf(':') + 1) === id) : undefined)
+      ?? all[Math.min(index, all.length - 1)] ?? this.root;
+    next?.focus({ preventScroll: true });
+  }
+
+  private rows(view: KtView): HTMLElement[] {
+    const model = this.deps.model;
+    const out: HTMLElement[] = [];
+    if (view.undo) {
+      const id = view.undo.id;
+      const line = this.el('div', 'dwkt-line');
+      line.append(this.cut('span', 'dwkt-wait', `Hidden: ${view.undo.name}`), this.button('undo', 'dwkt-show', 'Undo', () => this.act(() => model.show(id), `hide:${id}`)));
+      out.push(line);
+    }
+    out.push(...view.active.map((r) => this.activeRow(r)));
+    const ready = view.ready;
+    if (ready.count > 0) {
+      if (ready.toggles) {
+        const strip = this.button('ready', 'dwkt-strip', '', () => this.act(() => model.toggleReady()));
+        strip.setAttribute('aria-expanded', String(ready.open));
+        strip.append(this.el('span', 'dwkt-cut', ready.label), this.el('span', '', ready.open ? 'Close' : 'Show'));
+        out.push(strip);
+      } else out.push(this.el('div', 'dwkt-strip', ready.label));
+      if (ready.open) out.push(...ready.rows.map((r) => this.npcRow(r)));
+    }
+    out.push(...view.turnedIn.map((r) => this.turnedInRow(r)));
+    const more = view.more;
+    if (more) {
+      const b = this.button('more', 'dwkt-more', more.open ? 'Show less' : more.label, () => this.act(() => model.toggleMore()));
+      b.setAttribute('aria-expanded', String(more.open));
+      out.push(b);
+      if (more.open) {
+        if (more.active.length) out.push(this.el('div', 'dwkt-head', 'Also in progress'), ...more.active.map((r) => this.activeRow(r)));
+        if (more.hidden.length) {
+          out.push(this.el('div', 'dwkt-head', 'Hidden by you'));
+          for (const h of more.hidden) {
+            const line = this.el('div', 'dwkt-line');
+            const show = this.button(`show:${h.id}`, 'dwkt-show', 'Show', () => this.act(() => model.show(h.id), `hide:${h.id}`));
+            show.setAttribute('aria-label', `Show ${h.name}`);
+            line.append(this.cut('span', '', h.name), this.el('span', 'dwkt-count dwkt-wait', h.count), show);
+            out.push(line);
+          }
+        }
+        if (more.timers.length) out.push(this.el('div', 'dwkt-head', 'Timers'), ...more.timers.map((r) => this.timerRow(r)));
+      }
+    }
+    return out;
+  }
+
+  private activeRow(r: KtActiveRow): HTMLElement {
+    const row = this.el('div', `dwkt-row${r.tone === 'filled' ? ' dwkt-filled' : ''}${r.count ? '' : ' dwkt-nocount'}`);
+    row.dataset.task = r.id;
+    const x = this.button(`hide:${r.id}`, 'dwkt-x', '\u00d7', () => this.act(() => this.deps.model.hide(r.id, this.deps.now()), 'undo'));
+    x.setAttribute('aria-label', `Hide ${r.name}`);
+    x.title = 'Hide';
+    row.append(this.cut('span', 'dwkt-name', r.name));
+    if (r.count) row.append(this.el('span', 'dwkt-count', r.count));
+    row.append(x);
+    if (r.count) {
+      const bar = this.el('div', 'dwkt-bar');
+      const fill = this.el('i', '');
+      fill.style.width = `${Math.round(r.fraction * 100)}%`;
+      bar.appendChild(fill);
+      row.appendChild(bar);
+    }
+    if (r.sub) row.appendChild(this.el('div', 'dwkt-sub', r.sub));
+    if (r.text) row.appendChild(this.el('div', 'dwkt-sub', r.text));
+    // Only a task not taken yet sends the player to an NPC from this list.
+    if (r.tone === 'notTaken') this.addNpc(row, r);
+    return row;
+  }
+
+  /** The NPC as the Directions button (with the route under it), or as plain text when there is no way there. */
+  private addNpc(row: HTMLElement, r: { id: string; npc: string; directions: boolean }): void {
+    if (!r.npc) return;
+    const directions = this.deps.directions;
+    if (!directions || !r.directions) { row.appendChild(this.cut('span', 'dwkt-npcname', r.npc)); return; }
+    const mine = directions.activeId() === r.id;
+    const legs = mine ? directions.legs() : null;
+    const running = mine && legs?.kind !== 'note';
+    const b = this.button(`go:${r.id}`, 'dwkt-go dwkt-cut', running ? `Stop directions to ${r.npc}` : r.npc, () => this.act(() => directions.toggle(r.id)));
+    b.title = b.textContent ?? '';
+    row.appendChild(b);
+    if (running) row.classList.add('dwkt-on');
+    if (legs) row.appendChild(this.legs(legs));
+  }
+
+  private legs(box: LegBoxView): HTMLElement {
+    const wrap = this.el('div', `dwkt-legs${box.kind === 'route' ? '' : ' dwkt-legs-note'}`);
+    if (box.kind !== 'route') { wrap.textContent = box.text; return wrap; }
+    for (const leg of box.rows) {
+      const line = this.el('div', `dwkt-leg${leg.state === 'done' ? ' dwkt-leg-done' : leg.state === 'current' ? ' dwkt-leg-cur' : ''}`);
+      if (leg.state === 'current') line.setAttribute('aria-current', 'step');
+      line.title = leg.title;
+      line.append(this.el('span', 'dwkt-leg-n', leg.label), this.el('span', 'dwkt-leg-text', leg.locked ? `${leg.text} (Locked)` : leg.text), this.el('span', 'dwkt-leg-d', leg.distance));
+      wrap.appendChild(line);
+    }
+    return wrap;
+  }
+
+  private npcRow(r: KtNpcRow): HTMLElement {
+    const row = this.el('div', 'dwkt-npc');
+    row.dataset.task = r.id;
+    row.append(this.cut('span', 'dwkt-name', r.name), this.el('span', ''));
+    if (r.npc) this.addNpc(row, r);
+    else if (r.text) row.appendChild(this.el('div', 'dwkt-sub', r.text));
+    return row;
+  }
+
+  private turnedInRow(r: KtNpcRow): HTMLElement {
+    const row = this.el('div', 'dwkt-npc dwkt-done');
+    row.dataset.task = r.id;
+    row.append(this.cut('span', 'dwkt-name', r.name), this.el('span', 'dwkt-note', r.note));
+    return row;
+  }
+
+  private timerRow(r: KtTimerRow): HTMLElement {
+    const row = this.el('div', 'dwkt-npc');
+    row.dataset.task = r.id;
+    row.append(this.cut('span', 'dwkt-name', r.name), this.el('span', `dwkt-note ${r.again ? 'dwkt-ok' : 'dwkt-wait'}`, r.note));
+    if (r.again) this.addNpc(row, r);
+    return row;
+  }
+}

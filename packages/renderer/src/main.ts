@@ -321,7 +321,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { AutoPlayController, type RoutePoint } from './dreamweave/autoplay/controller.js';
@@ -345,6 +345,9 @@ import { graphFor, graphForReady, kickLandblockCells, readRetryingOnArrival } fr
 import { createEngageFilter, createEngageRange } from './dreamweave/autoplay/engage.js';
 import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
+import { KillTaskStore } from './dreamweave/quests/killTaskStore.js';
+import { createKillTasks } from './dreamweave/quests/killTasksWiring.js';
+import { KILL_TASKS_ROOT_ID } from './dreamweave/quests/KillTasksWindow.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
 import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions.js';
 import { parseQpUi } from './dreamweave/quests/questsPinsModel.js';
@@ -7059,7 +7062,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false);
+    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession();
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
     commandList.onTeardown(); // the chat popup's server command list is the next session's to ask for
@@ -10123,8 +10126,10 @@ async function main() {
   // DreamWeave quest tracker (dreamweave/quests): the primary quest, its steps and pin, and the quest log. Subscribed at
   // LoginComplete beside the quest status feed; the tracker overlay, the quest log, the quest pin and the NPC hint read it (below).
   const questTrackerStore = new QuestTrackerStore(() => Date.now());
+  const killTaskStore = new KillTaskStore(() => Date.now());
   const questTrackerFeed = new QuestTrackerFeed({
     store: questTrackerStore,
+    killTasks: killTaskStore,
     send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
     log: (text) => console.warn(`[AC] ${text}`),
   });
@@ -10149,7 +10154,7 @@ async function main() {
   const questWindowOptions = createQuestWindowOptions(gameUI);
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
-    track: (id) => { questTrackerFeed.track(id); questsPinsPanel.reveal(); },
+    track: (id) => killTasks.track(id), // a kill task goes to its own window, a quest to Quests & Pins
     random: () => { questTrackerFeed.random(); questsPinsPanel.reveal(); },
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
@@ -10238,8 +10243,24 @@ async function main() {
       stop: () => { navSession?.feed.stopNav('questsPinsPanel'); },
     },
   });
-  // The UI Options checkbox is the Quests & Pins window's open/closed state; a slider move repaints the quest windows' and the Pins window's backgrounds.
-  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow);
+  // The Kill Tasks window (window id 24): the character's kill tasks. Its store stays empty off DreamWeave, so nothing shows there.
+  const killTasks = createKillTasks(document, document.body, {
+    store: killTaskStore,
+    tracker: questTrackerStore,
+    track: (id) => questTrackerFeed.track(id),
+    revealQuests: () => questsPinsPanel.reveal(),
+    storage: () => pageStorage('local'),
+    scope: () => pinsPanelScope,
+    now: () => performance.now(),
+    windowOpacity: questWindowOptions.windowOpacity,
+    onWantedChanged: questWindowOptions.onKillTasksWantedChanged,
+    placeFor: (w, h) => gameUI.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null,
+    adjustResize: (r) => gameUI.windowSnap?.adjustResize(KILL_TASKS_WINDOW_ID, r) ?? r,
+    snapHooks: () => gameUI.windowSnap,
+  });
+  // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
+  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks);
+  gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID));
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
   gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID));
@@ -23756,6 +23777,7 @@ async function main() {
           if (questPinWatch.version !== questMapSig || qLbMoved) { questMapSig = questPinWatch.version; questMapLb = qViewerCell >>> 16; questMapPinNow = questMapPin(qPin, qViewerCell); refreshMapPins(); }
           questsPinsPanel.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
+          killTasks.update(qNow);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
         }
         if (squareViewRadius !== null) {

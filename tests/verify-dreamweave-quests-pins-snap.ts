@@ -8,7 +8,7 @@ import { SnapController, type SnapControllerDeps } from '../packages/renderer/sr
 import {
   QUESTS_PINS_WINDOW_ID, SNAPPABLE_WINDOW_IDS, defaultLayout, parseUiLayout, resolveLayout, serializeUiLayout, type Rect,
 } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.ts';
-import { PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
 const S = { w: 1024, h: 768 };
 const CHAT: Rect = { x: 0, y: 568, w: 410, h: 200 };
@@ -38,6 +38,12 @@ function make(rects: Record<number, Rect>, fallbacks: Record<number, { x: number
 
 describe('window 23 (Pins) default dock', () => {
   const PINS: Rect = { x: 500, y: 400, w: 320, h: 120 };
+  it('docks the Kill Tasks window under the radar, right edges aligned', () => {
+    expect(SNAPPABLE_WINDOW_IDS).toContain(KILL_TASKS_WINDOW_ID);
+    expect(defaultLayout().windows.get(24)).toEqual({ to: 14, edge: 'bottom', align: 'right' });
+    const pos = resolveLayout(defaultLayout(), new Map([[14, { w: 310, h: 310 }], [24, { w: 340, h: 200 }]]), new Map(), S);
+    expect(pos.get(24)).toEqual({ x: S.w - 340, y: 310 });
+  });
   it('23 is snappable and the default layout docks it directly under 21, left-aligned', () => {
     expect(SNAPPABLE_WINDOW_IDS).toContain(PINS_WINDOW_ID);
     expect(PINS_WINDOW_ID).toBe(23);
