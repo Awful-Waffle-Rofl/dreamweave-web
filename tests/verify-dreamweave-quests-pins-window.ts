@@ -423,7 +423,7 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Source wiki')).toBeNull();
     const labels = [...root()!.querySelectorAll<HTMLElement>('.dwqp-buttons button')].map((b) => b.textContent || b.title);
-    expect(labels).toEqual(['Untrack', RANDOM_QUEST_TEXT, 'List', 'Pins']);
+    expect(labels).toEqual(['Untrack', 'List', 'Pins', RANDOM_QUEST_TEXT]);
   });
   it('Random is a die with a tooltip and an accessible name, with a quest tracked and without', async () => {
     const { panel, root, calls } = await make();
@@ -431,7 +431,8 @@ describe('Quests & Pins window DOM', () => {
       panel.update(0, rev, 0, () => view);
       const b = [...root()!.querySelectorAll('.dwqp-buttons button')].filter((x) => x.querySelector('svg'));
       expect(b.map((x) => [(x as HTMLElement).title, x.getAttribute('aria-label'), x.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
-      expect(b[0]!.querySelectorAll('circle')).toHaveLength(5);
+      expect(b[0]!.querySelectorAll('circle')).toHaveLength(6); // three faces: 1, 2 and 3
+      expect(b[0]!.nextElementSibling).toBeNull(); // the last button on the right
       click(b[0] as HTMLElement);
     }
     expect(calls).toEqual(['random', 'random']);

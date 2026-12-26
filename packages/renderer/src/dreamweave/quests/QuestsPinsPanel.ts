@@ -625,7 +625,7 @@ export class QuestsPinsPanel {
   private buildEmpty(): HTMLElement[] {
     return [
       this.el('div', 'dwqp-note', TRACKER_EMPTY_TEXT),
-      this.buttons([this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton()]),
+      this.buttons([['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()]),
     ];
   }
 
@@ -880,7 +880,7 @@ export class QuestsPinsPanel {
     const btns: ButtonDef[] = [];
     if (view.wikiUrl) btns.push([QP_SOURCE_WIKI_TEXT, () => this.deps.openUrl(view.wikiUrl), false, view.attributionText ?? QP_SOURCE_WIKI_FALLBACK_TIP]);
     if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
-    btns.push(['Untrack', () => this.deps.untrack()], this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton());
+    btns.push(['Untrack', () => this.deps.untrack()], ['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()); // the die is the last button on the right
     return this.buttons(btns);
   }
 

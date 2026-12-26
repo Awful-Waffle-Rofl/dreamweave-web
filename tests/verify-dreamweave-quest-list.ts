@@ -373,7 +373,9 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     const die = (): void => {
       const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg'));
       expect(dice.map((b) => [b.title, b.getAttribute('aria-label'), b.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
-      expect(dice[0]!.querySelectorAll('circle')).toHaveLength(5);
+      expect(dice[0]!.querySelectorAll('circle')).toHaveLength(6); // three faces: 1, 2 and 3
+      expect(dice[0]!.nextElementSibling).toBeNull(); // the last control on the right
+      expect(dice[0]!.previousElementSibling).not.toBeNull(); // alone in its row it would sit on the left
       click(dice[0]);
     };
     panel.open();

@@ -383,7 +383,7 @@ describe('Pin show/hide toggle (the quest row of the Pins window; the choice liv
     panel.update(0, 1, 0, () => input(tstate(qpin(), { wikiUrl: 'https://w.example/x' })));
     const rows = doc.getElementById(QUESTS_PINS_ROOT_ID)!.querySelectorAll('.dwqp-buttons');
     expect(rows).toHaveLength(1);
-    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent || b.title)).toEqual(['Source wiki', 'Untrack', RANDOM_QUEST_TEXT, 'List', 'Pins']);
+    expect([...rows[0]!.querySelectorAll('button')].map((b) => b.textContent || b.title)).toEqual(['Source wiki', 'Untrack', 'List', 'Pins', RANDOM_QUEST_TEXT]);
     expect(rows[0]!.querySelector('.dwqp-eye')).toBeNull();
   });
 });
