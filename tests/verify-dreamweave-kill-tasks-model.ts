@@ -649,3 +649,73 @@ describe('kill tasks: idle frames and broken lists', () => {
     expect([...r.store.rows.keys()]).toEqual(['A', 'B']);
   });
 });
+
+describe('kill tasks model: the row a route runs to', () => {
+  /** A to E in progress, and T asked for with Track: T, then the four newest. */
+  const tracked = () => {
+    const r = rig();
+    r.list(...six().slice(0, 5), ktRow('T', { state: 'notTaken', touchedAtUnix: 0 }));
+    r.view();
+    r.model.show('T');
+    expect(names(r.view().active)).toEqual(['T', 'A', 'B', 'C', 'D']);
+    return r;
+  };
+
+  it('holds a place outside the count until the route ends', () => {
+    const r = tracked();
+    r.model.holdFor('T');
+    r.change(at('F', 0));
+    expect(names(r.view().active)).toEqual(['F', 'T', 'A', 'B', 'C', 'D']);
+    expect(names(r.view(1).active)).toEqual(['F', 'T']);
+    r.view(6);
+    r.model.holdFor(null);
+    expect(names(r.view().active)).toEqual(['F', 'A', 'B', 'C', 'D']);
+    expect(names(r.view().more!.active)).toContain('T');
+  });
+
+  it('under "more" it stays there, and nothing moves when its route starts or ends', () => {
+    const r = tracked();
+    r.change(at('F', 0));
+    const before = names(r.view().active);
+    expect(names(r.view().more!.active)).toContain('T');
+    for (const id of ['T', null]) {
+      r.model.holdFor(id);
+      expect(names(r.view().active), `${id}`).toEqual(before);
+      expect(names(r.view().more!.active), `${id}`).toContain('T');
+    }
+    r.model.holdFor('T');
+    r.change(at('G', -1));
+    expect(names(r.view().active)).toEqual(['G', ...before.slice(0, 4)]);
+    expect(names(r.view().more!.active)).toContain('T');
+  });
+
+  it('costs no rebuild while the route is the same, none included', () => {
+    const r = tracked();
+    let reads = 0;
+    const source = { get rows() { return r.store.rows; }, supported: true, get listEpoch() { return r.store.listEpoch; }, serverNowUnix: () => { reads++; return KT_NOW; } };
+    for (const id of [null, 'T']) {
+      r.model.holdFor(id);
+      r.model.view(source, r.clock.ms);
+      reads = 0;
+      r.model.holdFor(id);
+      r.model.view(source, r.clock.ms);
+      expect(reads, `${id}`).toBe(1);
+    }
+  });
+});
+
+describe('kill tasks model: Undo with room for both', () => {
+  it('leaves the stand-in where it is when two rows have left since the x', () => {
+    const r = rig();
+    r.list(...six(), at('G', 70));
+    r.view();
+    r.hide('C');
+    expect(names(r.view().active)).toEqual(['A', 'B', 'D', 'E', 'F']);
+    r.change(ktRow('D', { state: 'gone' }));
+    r.view();
+    r.change(ktRow('E', { state: 'gone' }));
+    expect(names(r.view().active)).toEqual(['A', 'B', 'F', 'G']);
+    r.model.undoHide();
+    expect(names(r.view().active)).toEqual(['A', 'B', 'F', 'G', 'C']);
+  });
+});

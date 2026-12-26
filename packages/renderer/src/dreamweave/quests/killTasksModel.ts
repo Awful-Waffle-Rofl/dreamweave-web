@@ -6,7 +6,8 @@
  * a moment and then joins the "ready to turn in" line. Everything else is under one "more" line.
  *
  * Who gets a slot, in one rule: what the player asked for always gets a place; a newly credited row takes a free place, or
- * else that of the plain row credited strictly longest ago; a gold row holds a place outside the count; nothing else moves.
+ * else that of the plain row credited strictly longest ago; a gold row and the routed row hold a place outside the count;
+ * nothing else moves.
  */
 import { formatRemaining, ON_COOLDOWN_TEXT } from './questTrackerPanelModel.js';
 import type { KillTaskRow, KillTaskState } from './questTracker.js';
@@ -57,6 +58,8 @@ export class KillTasksModel {
   private seen = new Map<string, Seen>();
   /** id -> local ms at which the gold ends. */
   private readonly filled = new Map<string, number>();
+  /** The task a route (or its refusal note) is on: its row must not leave the screen while its Stop button is the way to end it. */
+  private routed: string | null = null;
   /** id -> server unix seconds at which this client saw it fill. */
   private readonly readyAt = new Map<string, number>();
   /** id -> the last turn-in at the time it was hidden. */
@@ -129,6 +132,13 @@ export class KillTasksModel {
     this.onHiddenChanged?.(this.hidden());
   }
 
+  /** The task whose route runs, or null; said before every view(). */
+  holdFor(id: string | null): void {
+    if (id === this.routed) return;
+    this.routed = id;
+    this.revision++;
+  }
+
   /** A click on an NPC in the ready list is the player's choice to have the list open: the route's button stays on screen. */
   keepReadyOpen(id: string): void {
     if (!this.last.ready.rows.some((r) => r.id === id)) return;
@@ -171,6 +181,7 @@ export class KillTasksModel {
     this.slots = [];
     this.seen = new Map();
     this.filled.clear();
+    this.routed = null;
     this.readyAt.clear();
     this.hiddenIds = new Map();
     this.undo = null;
@@ -302,7 +313,10 @@ export class KillTasksModel {
     for (const id of this.filled.keys()) if (!this.slots.includes(id)) this.filled.delete(id);
   }
 
-  /** Undo: the row goes back to its place, and the one that stood in for it goes back to waiting, unless credited since. */
+  /**
+   * Undo: the row goes back to its place. The one that stood in for it goes back to waiting if the window would now be too
+   * full, unless it has been credited since.
+   */
   private putBack(rows: ReadonlyMap<string, KillTaskRow>, nowMs: number, cap: number): void {
     const undo = this.restore;
     this.restore = null;
@@ -314,20 +328,23 @@ export class KillTasksModel {
     const next = undo.below.find((id) => this.slots.includes(id));
     this.slots.splice(next === undefined ? this.slots.length : this.slots.indexOf(next), 0, undo.id);
     const standIn = undo.standIn;
-    if (standIn && !this.filled.has(standIn.id) && rows.get(standIn.id)?.touchedAtUnix === standIn.touched) this.drop(standIn.id);
+    if (standIn && this.slots.length > cap && !this.filled.has(standIn.id) && rows.get(standIn.id)?.touchedAtUnix === standIn.touched) this.drop(standIn.id);
     while (this.plainCount() > cap) this.drop(this.oldestPlain(rows, undo.id)!);
   }
 
   private drop(id: string): void { this.slots = this.slots.filter((x) => x !== id); }
 
-  /** The shown rows that count against the cap: all but the gold ones. */
-  private plainCount(): number { return this.slots.reduce((n, id) => n + (this.filled.has(id) ? 0 : 1), 0); }
+  /** A gold row and the routed row hold a place outside the count. */
+  private outside(id: string): boolean { return this.filled.has(id) || id === this.routed; }
+
+  /** The shown rows that count against the cap. */
+  private plainCount(): number { return this.slots.reduce((n, id) => n + (this.outside(id) ? 0 : 1), 0); }
 
   /** The plain shown row credited longest ago (the lowest of equals), passing over `keep`. */
   private oldestPlain(rows: ReadonlyMap<string, KillTaskRow>, keep?: string): string | undefined {
     let oldest: string | undefined;
     for (const id of this.slots) {
-      if (id === keep || this.filled.has(id)) continue;
+      if (id === keep || this.outside(id)) continue;
       if (oldest === undefined || rows.get(id)!.touchedAtUnix <= rows.get(oldest)!.touchedAtUnix) oldest = id;
     }
     return oldest;

@@ -332,3 +332,36 @@ describe('the ready list over a running route', () => {
     expect(r.control('go:Hunt')).toBeNull();
   });
 });
+
+describe('the row of a task not taken yet, with a route to its NPC', () => {
+  const five = ['A', 'B', 'C', 'D', 'E'].map((id) => ktRow(id));
+  const routed = () => {
+    const r = rig();
+    r.list(fresh, ...five);
+    r.click('go:Fresh');
+    return r;
+  };
+  const kill = (r: ReturnType<typeof rig>) => r.change(ktRow('N', { touchedAtUnix: KT_NOW }));
+
+  it('keeps its place and its Stop button over a kill, and gives the place up when the route is stopped', () => {
+    const r = routed();
+    r.say('snapshot');
+    kill(r);
+    expect(r.control('go:Fresh')?.textContent).toBe('Stop directions to Hunter Fresh');
+    expect(r.under('Fresh').legs).toHaveLength(3);
+    expect(r.control('go:Fresh')!.closest('.dwkt-row')).not.toBeNull();
+    r.click('go:Fresh');
+    expect(r.control('go:Fresh')).toBeNull();
+    expect(r.control('more')!.textContent).toBe('2 more');
+  });
+
+  it('keeps its place for the 8 s of a refusal note', () => {
+    const r = routed();
+    r.say('cleared_guide_gone', NavClearReason.TargetGone);
+    kill(r);
+    r.pass(7900);
+    expect(r.under('Fresh').note).toBe('Target is gone.');
+    r.pass(200);
+    expect(r.control('go:Fresh')).toBeNull();
+  });
+});

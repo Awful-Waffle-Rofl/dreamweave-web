@@ -136,6 +136,7 @@ export class KillTasksWindow {
 
   /** The per-frame hook. The model is asked even while the window is off, so it has seen what happened when it comes back. */
   update(nowMs: number): void {
+    this.deps.model.holdFor(this.deps.directions?.activeId() ?? null);
     const view = this.deps.model.view(this.deps.store, nowMs, this.rowCap());
     if (!view.visible || !this.deps.wanted()) { this.close(); return; }
     if (!this.root) this.open();
