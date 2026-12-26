@@ -211,8 +211,8 @@ export class QuestCatalogClient {
     } else if (this.latestHash !== null && msg.hash !== this.latestHash) return; // a stale hash
     else if (this.latestHash === null) this.latestHash = msg.hash;
     let set = this.sets.get(msg.hash);
-    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== (msg.version === 6 ? 5 : msg.version))) { this.sets.delete(msg.hash); set = undefined; }
-    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version === 6 ? 5 : msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
+    if (set && (set.chunkCount !== msg.chunkCount || set.totalGuides !== msg.totalGuides || set.wire !== (msg.version === 6 || msg.version === 7 ? 5 : msg.version))) { this.sets.delete(msg.hash); set = undefined; }
+    if (!set) { set = { chunkCount: msg.chunkCount, totalGuides: msg.totalGuides, wire: msg.version === 6 || msg.version === 7 ? 5 : msg.version, parts: new Map() }; this.sets.set(msg.hash, set); }
     set.parts.set(msg.chunkIndex, msg);
     // A download that is making progress is not re-requested: the 6 s count from the last chunk.
     if (this.pending && (this.pending.hash === null || this.pending.hash === msg.hash)) { this.pending.hash = msg.hash; this.pending.at = this.deps.nowMs(); this.arm(); }

@@ -41,9 +41,9 @@ const ok = (b: Uint8Array): QuestTrackerUpdate => {
 };
 
 describe('v5 goldens (byte-exact from the contract)', () => {
-  it('the Subscribe carries version 5', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(6);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([6, 0, 0, 0, 0, 0, 0, 0]);
+  it('the Subscribe carries the current wire version (v5 stays parsed)', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
   });
   it('CatalogState parses with header version 5', () => {
     expect(ok(G.catalogState) as QuestTrackerCatalogState).toMatchObject({ version: 5, kind: 'catalogState', hash: GOLDEN_HASH, guideCount: 2, rewardsPending: true });
@@ -325,6 +325,7 @@ describe('out-of-season rows in the panel (DOM)', () => {
     const doc: Document = win.document;
     const prefs: unknown[] = [];
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, savePrefs: (p) => prefs.push(p), ...over,
     });

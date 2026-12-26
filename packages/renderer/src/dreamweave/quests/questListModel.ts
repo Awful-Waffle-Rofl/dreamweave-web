@@ -314,7 +314,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
 }
 
 /**
- * Random under a reward filter: one quest id picked uniformly among the rows the Track button would accept (the row's own `canTrack`, so a repeatable
+ * Random under a reward filter on a session below wire v7 (a v7 server picks itself, op 11): one quest id picked uniformly among the rows the Track button would accept (the row's own `canTrack`, so a repeatable
  * whose cooldown has elapsed counts and an out-of-season, locked, above-level, on-cooldown or Complete-group row does not), not already tracked, and passing the
  * search and the reward mask. The rows come from buildListView on both tabs, so the eligibility is never re-implemented here.
  * `rng` returns [0, 1). Null when none qualify. Known and accepted: the server refuses Track for a guide with `untrackOnLeave` while the player is

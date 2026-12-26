@@ -205,6 +205,7 @@ describe('QuestLogPanel DOM', () => {
     const tracked: string[] = [];
     const calls: string[] = [];
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: (p) => { pages.push(p); return true; }, track: (id) => tracked.push(id), random: () => calls.push('random'),
       loadPosition: () => null, savePosition: () => {}, isDisabled: over.isDisabled ?? (() => false),
     });
@@ -259,6 +260,7 @@ describe('QuestLogPanel DOM', () => {
     const sent: number[] = [];
     let accept = false;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: (p) => { sent.push(p); return accept; }, track: () => {}, random: () => {}, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     });
     const root = () => doc.getElementById(QUEST_LOG_ROOT_ID)!;

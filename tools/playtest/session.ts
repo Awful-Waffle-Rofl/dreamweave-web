@@ -123,11 +123,15 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
   return { ok: !o.isError, ...(taken ? { taken } : {}), ...(phases ? { phases } : {}), ...(typeof o.data?.listed === 'number' ? { listed: o.data.listed } : {}), ...(typeof o.data?.unnamed === 'number' ? { unnamed: o.data.unnamed } : {}), ...(notTried ? { notTried } : {}), ...(o.data?.locked === true ? { locked: true } : {}), message: o.text };
 };
 
-/** The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`. */
+/**
+ * The ac-agent tool wrappers as an AgentPort, for the daemon of `profile`.
+ * No walk here avoids monsters (no detour round them outdoors, no stop short of a sleeping group indoors): `ac_walk_to` and the page's `walkTo` both do by default, so every walk
+ * says false. A monster that comes at the character still stops it (stop_on_aggro, left at its default).
+ */
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
   return {
-    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
+    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
@@ -146,12 +150,12 @@ export function makeAgentPort(profile: string): AgentPort {
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
-    walkToPoint: async (point, within, timeoutMs = 60_000, opts) => {
+    walkToPoint: async (point, within, timeoutMs = 60_000) => {
       const d = findDaemon(profile);
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
       const client = new AgentClient(d);
-      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, ...(opts?.avoidMonsters === false ? { avoidMonsters: false } : {}) }], 320_000);
+      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, avoidMonsters: false }], 320_000);
       // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
       if (isStillInProgress(r)) {
         await client.call('stopMoving').catch(() => undefined);

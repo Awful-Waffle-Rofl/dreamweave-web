@@ -135,6 +135,7 @@ describe('Quest List window background', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 10,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, windowOpacity: opts,
     });
