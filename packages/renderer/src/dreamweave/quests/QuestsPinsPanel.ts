@@ -184,6 +184,7 @@ ${r} .dwqp-leg.dwqp-leg-done{color:#8a8266;text-decoration:line-through}
 ${r} .dwqp-leg.dwqp-leg-cur{color:#ffd24a;font-weight:600}
 ${r} .dwqp-buttons{display:flex;flex-wrap:wrap;gap:4px;justify-content:space-between;margin-top:2px}
 ${r} .dwqp-buttons .dwqp-btn{flex:1 1 auto}
+${r} .dwqp-buttons .dwqp-btn.dwqp-die{flex:none;margin-left:auto}
 ${r} .dwqp-btn{white-space:nowrap;flex:none;background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:3px 6px;font:inherit;font-size:12px;cursor:pointer}
 ${r} .dwqp-btn:disabled{opacity:.5;cursor:default}
 ${r} .dwqp-step-btn{padding:0 5px;font-size:11px}
@@ -625,7 +626,7 @@ export class QuestsPinsPanel {
   private buildEmpty(): HTMLElement[] {
     return [
       this.el('div', 'dwqp-note', TRACKER_EMPTY_TEXT),
-      this.buttons([this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton()]),
+      this.buttons([['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()]),
     ];
   }
 
@@ -880,7 +881,7 @@ export class QuestsPinsPanel {
     const btns: ButtonDef[] = [];
     if (view.wikiUrl) btns.push([QP_SOURCE_WIKI_TEXT, () => this.deps.openUrl(view.wikiUrl), false, view.attributionText ?? QP_SOURCE_WIKI_FALLBACK_TIP]);
     if (view.manualFinish) btns.push([TRACKER_MARK_COMPLETE_TEXT, () => this.sendDone(), this.doneBusy]);
-    btns.push(['Untrack', () => this.deps.untrack()], this.randomButton(), ['List', () => this.deps.openList()], ...this.pinsButton());
+    btns.push(['Untrack', () => this.deps.untrack()], ['List', () => this.deps.openList()], ...this.pinsButton(), this.randomButton()); // the die is the last button on the right
     return this.buttons(btns);
   }
 
@@ -891,7 +892,9 @@ export class QuestsPinsPanel {
   }
 
   private randomButton(): HTMLButtonElement {
-    return asRandomQuestButton(this.btn('', () => { this.reveal(); this.deps.random(); }));
+    const b = asRandomQuestButton(this.btn('', () => { this.reveal(); this.deps.random(); }));
+    b.classList.add('dwqp-die'); // never stretched, so it stays an icon when the row wraps
+    return b;
   }
 
   private buttons(defs: ButtonDef[]): HTMLElement {

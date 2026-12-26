@@ -356,7 +356,7 @@ export class QuestLogPanel {
     const go = (page: number): void => { this.request(page); };
     const parts: HTMLElement[] = [this.titleBar(), head];
     if (mode === 'loading') {
-      head.append(asRandomQuestButton(this.btn('', () => this.deps.random())));
+      head.append(this.el('span', ''), asRandomQuestButton(this.btn('', () => this.deps.random()))); // the empty span keeps the die on the right, as in the other views
       if (this.stalled) {
         parts.push(this.el('div', 'dwql-note', LIST_STALLED_TEXT));
         const retry = this.btn('Retry', () => this.retryList());
@@ -365,10 +365,10 @@ export class QuestLogPanel {
       } else parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LIST_LOADING_TEXT));
     } else {
       head.append(
-        asRandomQuestButton(this.btn('', () => this.deps.random())),
         this.btn('Prev', () => go(Math.max(0, view.page - 1)), !view.loaded || !view.hasPrev),
         this.el('span', 'dwql-page', view.pageText),
         this.btn('Next', () => go(view.page + 1), !view.loaded || !view.hasNext),
+        asRandomQuestButton(this.btn('', () => this.deps.random())),
       );
       if (!view.loaded) parts.push(this.el('div', 'dwql-note', this.pending !== null ? LOG_RETRY_TEXT : LOG_LOADING_TEXT));
       else if (view.rows.length === 0) parts.push(this.el('div', 'dwql-note', LOG_EMPTY_TEXT));

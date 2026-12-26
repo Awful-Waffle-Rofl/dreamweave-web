@@ -1,8 +1,14 @@
-/** The Random button of the Quest List and of Quests & Pins: a die showing five, with this text as its tooltip and its accessible name. */
+/** The Random button of the Quest List and of Quests & Pins: a gold die seen from a corner, with this text as its tooltip and its accessible name. */
 export const RANDOM_QUEST_TEXT = 'Pick a random quest';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const PIPS: ReadonlyArray<readonly [number, number]> = [[5, 5], [11, 5], [8, 8], [5, 11], [11, 11]];
+const PIP = '#16140a'; // the button's own background, so a pip reads as a hole
+/** The three faces that show, each a unit square laid on the cube by its matrix (owner's pick, 2026-12-26). Pips are in that square. */
+const FACES: ReadonlyArray<{ fill: string; matrix: string; pips: ReadonlyArray<readonly [number, number]> }> = [
+  { fill: '#f3dfa0', matrix: '8.31 4.8 -8.31 4.8 9 0.4', pips: [[0.5, 0.5]] },
+  { fill: '#d0a84f', matrix: '8.31 4.8 0 9.6 0.69 5.2', pips: [[0.25, 0.25], [0.75, 0.75]] },
+  { fill: '#94742f', matrix: '8.31 -4.8 0 9.6 9 10', pips: [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]] },
+];
 
 /** Turns a window's own (empty) button into the Random button. */
 export function asRandomQuestButton(button: HTMLButtonElement, text = RANDOM_QUEST_TEXT): HTMLButtonElement {
@@ -13,10 +19,13 @@ export function asRandomQuestButton(button: HTMLButtonElement, text = RANDOM_QUE
     parent.appendChild(e);
     return e;
   };
-  // The bottom alignment and the 16 px box keep the button as tall as its text neighbours.
-  const svg = add(button, 'svg', { viewBox: '0 0 16 16', width: '16', height: '16', fill: 'none', 'aria-hidden': 'true', style: 'display:inline-block;vertical-align:bottom' });
-  add(svg, 'rect', { x: '1.5', y: '1.5', width: '13', height: '13', rx: '3', stroke: 'currentColor', 'stroke-width': '1.4' });
-  for (const [cx, cy] of PIPS) add(svg, 'circle', { cx: String(cx), cy: String(cy), r: '1.35', fill: 'currentColor' });
+  // 20 px tall in a 16 px line: the margins keep the button as tall as its text neighbours.
+  const svg = add(button, 'svg', { viewBox: '0 0 18 20', width: '18', height: '20', 'aria-hidden': 'true', style: 'display:inline-block;vertical-align:bottom;margin:-2px 0' });
+  for (const { fill, matrix, pips } of FACES) {
+    const face = add(svg, 'g', { transform: `matrix(${matrix})` });
+    add(face, 'rect', { width: '1', height: '1', fill });
+    for (const [cx, cy] of pips) add(face, 'circle', { cx: String(cx), cy: String(cy), r: '0.14', fill: PIP });
+  }
   button.title = text;
   button.setAttribute('aria-label', text);
   return button;
