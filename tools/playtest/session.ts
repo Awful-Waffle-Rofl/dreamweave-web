@@ -100,6 +100,14 @@ export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }>
 /** Whether an observe answer lists object `guid`; null when there is no list. The page's observe leaves out what the client has let go. */
 export const listedIn = (o: { nearby?: Array<{ guid: number }> } | null | undefined, guid: number): boolean | null => (o?.nearby ? o.nearby.some((x) => x.guid === guid) : null);
 
+/**
+ * How near the port walks before a pick up, a loot and a give: inside the distance at which the page's own walk inside that action goes nowhere (AgentApi: `pickUp` walks
+ * when a straight line stops short of 1.5 m + the object's reach + 0.5, `loot` of 2 m + reach + 0.5, `give` when farther than GIVE_BESIDE_M 1.3 + reach).
+ */
+export const WALK_UP_M = { pickUp: 2, loot: 2, give: 1 } as const;
+/** The words of a walk the page stopped at critical health (AgentApi.walkTo). */
+const CRITICAL_STOP = /Heal or keep running\?/;
+
 /** ac_autoplay's output as the AgentPort answer: `ok` follows the tool (a refused start, an unreachable page), the rest is the page's own `data`. */
 export const autoplayAnswer = (o: { text: string; isError?: boolean; data?: Record<string, unknown> }): { ok: boolean; stopReason?: string; targetDied?: number; blows?: number; held?: boolean; unsupported?: boolean; message?: string } => {
   const d = o.data ?? {};
@@ -131,11 +139,23 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
  */
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
-  return {
+  /**
+   * Walk up first with the port's walk, which walks on through hits (the walks inside ac_pick_up, ac_loot and ac_give stop for one). Already that near, the walk answers at
+   * once. A walk that fails is not the action's failure: the action is tried all the same. One stopped at critical health is its answer, given here: the page's own walk
+   * would take the character further down. Null: go on with the action.
+   */
+  const walkUp = async (target: string, within: number): Promise<string | null> => {
+    const w = await port.walkTo(target, { within }).catch(() => null);
+    return w !== null && CRITICAL_STOP.test(w.text) ? w.text : null;
+  };
+  const port: AgentPort = {
     walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, stop_on_aggro: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
     use: (target) => tool('ac_use', { target, flee: true }),
     appraise: (target) => tool('ac_appraise', { target }),
-    give: (item, target) => tool('ac_give', { item, target }),
+    give: async (item, target) => {
+      const stop = await walkUp(target, WALK_UP_M.give);
+      return stop !== null ? { ok: false, text: stop } : tool('ac_give', { item, target });
+    },
     useOn: (item, target) => tool('ac_use_on', { item, target }),
     peace: () => tool('ac_combat_mode', { mode: 'peace' }),
     attack: (target) => tool('ac_attack', { target }, true),
@@ -253,7 +273,10 @@ export function makeAgentPort(profile: string): AgentPort {
       const r = await new AgentClient(d).call<unknown>('forgetWalkerMemory', []);
       return typeof r === 'boolean' ? r : null;
     },
-    pickUp: (item) => tool('ac_pick_up', { item }),
+    pickUp: async (item) => {
+      const stop = await walkUp(item, WALK_UP_M.pickUp);
+      return stop !== null ? { ok: false, text: stop } : tool('ac_pick_up', { item });
+    },
     waitChat: (seconds) => tool('ac_wait', { types: 'chat', timeout_s: seconds }),
     autoplay: async (opts) => {
       // An empty list must not reach the tool: it reads '' as "no list" and the run would fight everything the engage rule allows.
@@ -268,6 +291,8 @@ export function makeAgentPort(profile: string): AgentPort {
     loot: async (container, match, opts) => {
       // One options object (a bare number is the older `max`): each field becomes its ac_loot argument.
       const o = typeof opts === 'number' ? { max: opts } : opts;
+      const stop = await walkUp(`#${(container >>> 0).toString(16)}`, WALK_UP_M.loot);
+      if (stop !== null) return { ok: false, message: stop };
       const r = await TOOL_BY_NAME.get('ac_loot')!.run({ profile, target: `#${(container >>> 0).toString(16)}`, match, ...(o?.max !== undefined ? { max: o.max } : {}), ...(o?.expectItem ? { expect_item: true } : {}), ...(o?.unlock ? { unlock: true } : {}) });
       return lootAnswer(r);
     },
@@ -295,6 +320,7 @@ export function makeAgentPort(profile: string): AgentPort {
     equip: (item, slot) => tool('ac_equip', { item, ...(slot !== undefined ? { slot } : {}) }),
     characterSheet: async () => (await TOOL_BY_NAME.get('ac_character')!.run({ profile })).text,
   };
+  return port;
 }
 
 /** The page's `where` (AgentApi surface): global map metres (landblock-local plus 192 m per landblock column and row), the floor height, and the cell id. Null when not in the world. */

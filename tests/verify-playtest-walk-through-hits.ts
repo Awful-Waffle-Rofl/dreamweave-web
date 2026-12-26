@@ -29,7 +29,7 @@ describe('a playtest walk under attack', () => {
 
   const gap = (): number => Math.hypot(host.me.x - target.x, host.me.y - target.y);
 
-  /** Runs `act` with the daemon's calls going to the page surface; half a second into it a monster hits, taking health from 60 down to `health` of 100. */
+  /** Runs `act` with the daemon's calls going to the page surface; on the way a monster hits, taking health from 60 down to `health` of 100. */
   const hitOnTheWay = async <T>(health: number, act: () => Promise<T>): Promise<T> => {
     let asked = false;
     let done = false;
@@ -38,7 +38,9 @@ describe('a playtest walk under attack', () => {
     const p = TOOL_CALLER.run(caller as never, act).finally(() => { done = true; });
     for (let i = 0; i < 20 && !asked; i++) await Promise.resolve();
     expect(asked).toBe(true);
-    run(api, host, 500);
+    // The hit lands on the move: 2 m into the walk (or after 20 s for a body that never sets off).
+    const from = host.me.x;
+    for (let i = 0; i < 200 && host.me.x - from < 2 && !done; i++) { run(api, host, 100); await vi.advanceTimersByTimeAsync(0); }
     host.me.health = { current: health, max: 100 };
     api.pushChat(`Drudge Skulker hits you for ${60 - health} points of bludgeoning damage!`, 0x15);
     for (let i = 0; i < 120 && !done; i++) { run(api, host, 500); await vi.advanceTimersByTimeAsync(0); }
@@ -83,5 +85,44 @@ describe('a playtest walk under attack', () => {
     expect(r.ok).toBe(false);
     expect(r.text).toMatch(/below the critical 40%/);
     expect(host.sent).not.toContain(`use ${target.guid.toString(16)}`);
+  });
+
+  /** A quest item, a chest and an NPC 30 m off, and the act on each: what the fake host records when the action itself is sent. */
+  const actions: Array<[string, () => Promise<{ ok: boolean; text?: string; message?: string }>, RegExp]> = [
+    ['pickUp', () => makeAgentPort('p').pickUp!('Lever'), /^pickup 70145111/],
+    ['loot', () => makeAgentPort('p').loot!(0x70145111, 'Key'), /^use 70145111/],
+    ['give', () => makeAgentPort('p').give!('Letter', 'Lever'), /^give /],
+  ];
+  const asTarget = (name: string): void => {
+    host.inv = [{ guid: 0x80000001, name: 'Letter', stack: 1, itemType: 0x80, where: 'main' } as never];
+    if (name === 'give') { target.itemType = 0x10; target.objectDescFlags = 0; }
+    if (name === 'loot') target.itemType = 0x200;
+  };
+  const sent = (what: RegExp): boolean => host.sent.some((l) => what.test(l));
+
+  it.each(actions)('%s walks on through a hit to its target and then acts', async (name, act, what) => {
+    asTarget(name);
+    const r = await hitOnTheWay(45, act);
+    expect(gap(), r.text ?? r.message).toBeLessThan(4);
+    expect(sent(what), host.sent.join(',')).toBe(true);
+    expect(r.text ?? r.message).not.toMatch(/under attack/);
+  });
+
+  it.each(actions)('%s is not sent when the walk up stops at critical health', async (name, act, what) => {
+    asTarget(name);
+    const r = await hitOnTheWay(35, act);
+    expect(r.text ?? r.message).toMatch(/below the critical 40%/);
+    expect(gap()).toBeGreaterThan(10);
+    expect(sent(what)).toBe(false);
+  });
+
+  it.each(actions)('%s from beside the target moves nowhere first', async (name, act, what) => {
+    asTarget(name);
+    host.wall = () => false;
+    target.x = host.me.x + (name === 'give' ? 0.8 : 1.5);
+    const from = host.me.x;
+    await hitOnTheWay(45, act);
+    expect(host.me.x).toBe(from);
+    expect(sent(what), host.sent.join(',')).toBe(true);
   });
 });

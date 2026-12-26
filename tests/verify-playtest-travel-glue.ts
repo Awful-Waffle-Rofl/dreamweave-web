@@ -644,7 +644,11 @@ describe('the ac_travel tool and the AgentPort over it', () => {
     answer = { ok: true, message: 'picked up A torn note' };
     const port = makeAgentPort('p');
     expect(await TOOL_CALLER.run(caller, () => port.pickUp('A torn note'))).toEqual({ ok: true, text: 'picked up A torn note' });
-    expect(calls).toEqual([['pickUp', ['A torn note'], 120_000]]);
+    // The port's walk up goes first (it walks on through hits), then the pick up itself.
+    expect(calls).toEqual([
+      ['walkTo', ['A torn note', expect.objectContaining({ within: 2, stopOnAggro: false, avoidMonsters: false })], 320_000],
+      ['pickUp', ['A torn note'], 120_000],
+    ]);
   });
 });
 
