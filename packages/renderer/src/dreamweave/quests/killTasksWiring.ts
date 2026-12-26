@@ -107,17 +107,19 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
     get wanted(): boolean { return wanted; },
     setWanted,
     refreshOpacity: (): void => window.refreshOpacity(),
-    /** The Quest List's Track button. */
-    track(questId: string): void {
+    /** The Quest List's Track button and the Random offer box's Accept; false when the request did not go out. */
+    track(questId: string): boolean {
       if (!deps.store.supported) {
-        deps.track(questId);
+        const sent = deps.track(questId);
         deps.revealQuests();
-        return;
+        return sent;
       }
       const known = deps.store.rows.has(questId);
       const tracker = deps.tracker.tracker;
-      if (deps.track(questId)) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
+      const sent = deps.track(questId);
+      if (sent) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
       else if (!known) deps.revealQuests();
+      return sent;
     },
     /** A Random button of the Quest List was pressed (`sent`: the request went out). The pick may be a kill task. */
     randomSent(sent: boolean): void {

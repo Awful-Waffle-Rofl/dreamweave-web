@@ -15,6 +15,9 @@
  * v8 (ACE Docs/WebClient/quest-tracker-v8.md) adds kind 8 KillTasks: the character's kill tasks as rows, a whole list first and then
  * only the rows that changed. The catalog, its hash and the tracker body are those of v6.
  *
+ * v9 (ACE Docs/WebClient/quest-tracker-v9.md) adds kind 9 RandomOffer: a Random is answered with the picked quest for the player to accept
+ * (by Track), and the tracked quest does not change. Everything else is v8.
+ *
  * The v1 contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
@@ -36,7 +39,7 @@ export const QUEST_TRACKER_REQUEST = 0x4457000e;
 /** The version field of every Request (all ops alike). */
 export const QUEST_TRACKER_VERSION = 1;
 /** The highest wire version this reader parses; the Subscribe carries it and the server answers in min(client, server). */
-export const QUEST_TRACKER_WIRE_VERSION = 8;
+export const QUEST_TRACKER_WIRE_VERSION = 9;
 /** v8 kind 8 caps. */
 export const MAX_KILL_TASK_ROWS = 256;
 export const MAX_KILL_TASK_COUNTERS = 8;
@@ -44,6 +47,8 @@ export const MAX_KILL_TASK_ID_BYTES = 48;
 export const MAX_KILL_TASK_NAME_BYTES = 64;
 export const MAX_KILL_TASK_TEXT_BYTES = 160;
 export const MAX_KILL_TASK_LABEL_BYTES = 48;
+/** v9 kind 9: the offered title's cap. */
+export const MAX_OFFER_TITLE_BYTES = 64;
 export const MAX_STAMP_ROWS = 64;
 export const MAX_REWARD_LINES = 4;
 /** v4 entry tail: at most this many requiresGuides ids, each at most this many bytes. */
@@ -247,7 +252,7 @@ export interface StampsState {
 /** A seasonal guide (v5 catalog tail). `window` is display only (UTC unix seconds, start < end); the gate is the live event. */
 export interface QuestSeason { window?: { startUnix: number; endUnix: number } }
 
-export type QuestWireVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+export type QuestWireVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 /** v8 row state. A state this reader does not know reads 'gone'. */
 export type KillTaskState = 'gone' | 'notTaken' | 'inProgress' | 'ready' | 'turnedIn' | 'onCooldown' | 'readyAgain';
 export interface KillTaskCounter { have: number; need: number; label: string }
@@ -280,24 +285,45 @@ export function subStepPage(stepIndex: number, subIndex: number): number {
 export interface QuestTrackerTracker { version: QuestWireVersion; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null; subSteps: TrackerSubSteps | null }
 export interface QuestTrackerLog { version: QuestWireVersion; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
 export interface QuestTrackerDisabled { version: QuestWireVersion; kind: 'disabled'; serverNowUnix: number }
-export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5 | 6 | 7 | 8; kind: 'started'; serverNowUnix: number; started: QuestStarted }
-export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5 | 6 | 7 | 8; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
+export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'started'; serverNowUnix: number; started: QuestStarted }
+export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
 /** Kind 5. `hash` is the 8 hash bytes as 16 lowercase hex characters (wire order); '0000000000000000' is never a real hash. */
-export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6 | 7 | 8; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
+export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
 /** Kind 6. `raw[i]` is entry i exactly as sent (length prefix included): the catalog hash covers those bytes. */
-export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6 | 7 | 8; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
+export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
 /** Kind 7. Record i is for catalog position firstIndex + i. */
-export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6 | 7 | 8; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
+export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
 /** Kind 8. `parts` 0: a change (rows to add or replace by id, Gone rows to drop). Else message `part` of a whole list of `parts`. */
-export interface QuestTrackerKillTasks { version: 8; kind: 'killTasks'; serverNowUnix: number; part: number; parts: number; rows: KillTaskRow[] }
+/** Kind 9's body: the quest a Random picked, for the player to accept. */
+export interface RandomOffer {
+  exclusive: boolean;
+  /** Needs a fellowship. */
+  group: boolean;
+  /** Accepting it lists it as a kill task and leaves the tracked quest alone. */
+  killTask: boolean;
+  /** The same offer sent again because its reward summary is ready now. */
+  update: boolean;
+  /** 0 for none. */
+  recommended: number;
+  /** The top of the recommended range, 0 when there is none. */
+  recommendedMax: number;
+  questId: string;
+  title: string;
+  levelMin: number;
+  levelMax: number;
+  kind: QuestKind;
+  reward: QuestReward;
+}
+export interface QuestTrackerRandomOffer { version: 9; kind: 'randomOffer'; serverNowUnix: number; offer: RandomOffer }
+export interface QuestTrackerKillTasks { version: 8 | 9; kind: 'killTasks'; serverNowUnix: number; part: number; parts: number; rows: KillTaskRow[] }
 export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps
-  | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus | QuestTrackerKillTasks;
+  | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus | QuestTrackerKillTasks | QuestTrackerRandomOffer;
 
 export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count' | 'truncated' | 'entry' | 'utf8';
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 9 | 10 | 11;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
@@ -452,7 +478,7 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
   let version: QuestWireVersion = 1;
   if (bytes.length >= 4) {
     const v = dv.getUint32(0, true);
-    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6 && v !== 7 && v !== 8) return bad('version', `unsupported version ${v}`);
+    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6 && v !== 7 && v !== 8 && v !== 9) return bad('version', `unsupported version ${v}`);
     version = v;
   }
   if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
@@ -470,31 +496,35 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
       return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix, version) };
     case 3:
       if (version < 2) return bad('kind', 'kind 3 needs version 2');
-      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7 | 8) };
+      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9) };
     case 4:
       if (version < 2) return bad('kind', 'kind 4 needs version 2');
       if (count > MAX_STAMP_ROWS) return bad('count', `count ${count} exceeds ${MAX_STAMP_ROWS}`);
-      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7 | 8) };
+      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9) };
     case 5:
       if (version < 3) return bad('kind', 'kind 5 needs version 3');
-      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8) };
+      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8 | 9) };
     case 6:
       if (version < 3) return bad('kind', 'kind 6 needs version 3');
       if (count > MAX_CHUNK_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_CHUNK_ENTRIES}`);
-      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8) };
+      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8 | 9) };
     case 7:
       if (version < 3) return bad('kind', 'kind 7 needs version 3');
-      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8) };
+      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7 | 8 | 9) };
     case 8:
       if (version < 8) return bad('kind', 'kind 8 needs version 8');
       if (count > MAX_KILL_TASK_ROWS) return bad('count', `count ${count} exceeds ${MAX_KILL_TASK_ROWS}`);
-      return { ok: true, msg: parseKillTasks(dv, bytes, count, serverNowUnix) };
+      return { ok: true, msg: parseKillTasks(dv, bytes, count, serverNowUnix, version as 8 | 9) };
+    case 9:
+      if (version < 9) return bad('kind', 'kind 9 needs version 9');
+      if (count !== 1) return bad('count', `count ${count} is not 1`);
+      return { ok: true, msg: parseRandomOffer(dv, bytes, serverNowUnix) };
     default:
       return bad('kind', `unknown kind ${kindByte}`);
   }
 }
 
-function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8): QuestTrackerCatalogState {
+function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8 | 9): QuestTrackerCatalogState {
   if (bytes.length < HEADER_BYTES + 11) throw new Fail('truncated', 'catalog state: needs 11 bytes');
   return {
     version, kind: 'catalogState', serverNowUnix, hash: hex8(bytes, HEADER_BYTES),
@@ -556,7 +586,7 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
   };
 }
 
-function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8): QuestTrackerCatalogChunk {
+function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8 | 9): QuestTrackerCatalogChunk {
   if (bytes.length < HEADER_BYTES + 14) throw new Fail('truncated', 'catalog chunk: needs 14 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const chunkIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -577,7 +607,7 @@ function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serve
 
 const GROUPS: StatusRecord['group'][] = ['progress', 'notStarted', 'repeatable', 'complete'];
 
-function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8): QuestTrackerStatus {
+function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7 | 8 | 9): QuestTrackerStatus {
   if (bytes.length < HEADER_BYTES + 13) throw new Fail('truncated', 'status: needs 13 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const firstIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -714,8 +744,10 @@ function readSubSteps(dv: DataView, bytes: Uint8Array, start: number, end: numbe
   return { parentStep, currentSub: cs === NO_CURRENT_STEP ? null : cs, innerQuestId, innerTitle, steps };
 }
 
+type QuestTail = Pick<TrackerQuest, 'levelMin' | 'levelMax' | 'kind' | 'reward'>;
+
 /** The v2 quest block tail: levels, kind, reward summary. A kind or status byte this reader does not know degrades to 'unknown'. */
-function readQuestTail(q: Cursor, quest: TrackerQuest): void {
+function readQuestTail(q: Cursor, quest: QuestTail): void {
   quest.levelMin = q.u16();
   quest.levelMax = q.u16();
   quest.kind = toKind(q.u8());
@@ -730,7 +762,7 @@ function readQuestTail(q: Cursor, quest: TrackerQuest): void {
   quest.reward = { status, random: (flags & 1) !== 0, varies: (flags & 2) !== 0, partial: (flags & 4) !== 0, lines };
 }
 
-function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7 | 8): QuestTrackerStarted {
+function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9): QuestTrackerStarted {
   // Self-delimiting like every other block: a u16 length, then the fields; bytes a later version appends are skipped.
   const sp = span(dv, bytes, HEADER_BYTES, 0, 'quest started');
   const c = new Cursor(dv, bytes, sp.start, sp.end, 'quest started');
@@ -741,7 +773,7 @@ function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, ve
   return { version, kind: 'started', serverNowUnix, started: { questId, title, levelMin, kind } };
 }
 
-function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7 | 8): QuestTrackerStamps {
+function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9): QuestTrackerStamps {
   const c = new Cursor(dv, bytes, HEADER_BYTES, bytes.length, 'stamps');
   const ownCount = c.u32();
   const accountTotal = c.u32();
@@ -813,7 +845,24 @@ function parseLog(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix:
 
 const KILL_TASK_STATES: KillTaskState[] = ['gone', 'notTaken', 'inProgress', 'ready', 'turnedIn', 'onCooldown', 'readyAgain'];
 
-function parseKillTasks(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number): QuestTrackerKillTasks {
+/** Kind 9: one length-prefixed block; its quest fields end in the v2 quest tail, and bytes a later version appends are skipped. */
+function parseRandomOffer(dv: DataView, bytes: Uint8Array, serverNowUnix: number): QuestTrackerRandomOffer {
+  const sp = span(dv, bytes, HEADER_BYTES, 0, 'random offer');
+  const c = new Cursor(dv, bytes, sp.start, sp.end, 'random offer');
+  const flags = c.u8();
+  const recommended = c.u16();
+  const recommendedMax = c.u16();
+  const questId = c.str(MAX_QUEST_ID_BYTES);
+  const title = c.str(MAX_OFFER_TITLE_BYTES);
+  const tail: QuestTail = { levelMin: 0, levelMax: 0, kind: 'unknown', reward: { status: 'unknown', random: false, varies: false, partial: false, lines: [] } };
+  readQuestTail(c, tail);
+  return {
+    version: 9, kind: 'randomOffer', serverNowUnix,
+    offer: { exclusive: (flags & 1) !== 0, group: (flags & 2) !== 0, killTask: (flags & 4) !== 0, update: (flags & 8) !== 0, recommended, recommendedMax, questId, title, ...tail },
+  };
+}
+
+function parseKillTasks(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 8 | 9): QuestTrackerKillTasks {
   if (bytes.length < HEADER_BYTES + 2) throw new Fail('truncated', 'kill tasks: missing part and parts');
   const part = dv.getUint8(HEADER_BYTES);
   const parts = dv.getUint8(HEADER_BYTES + 1);
@@ -825,7 +874,7 @@ function parseKillTasks(dv: DataView, bytes: Uint8Array, count: number, serverNo
     rows.push(readKillTaskRow(new Cursor(dv, bytes, sp.start, sp.end, `kill task ${i}`)));
     pos = sp.end; // a reader skips to the end of a row by its length
   }
-  return { version: 8, kind: 'killTasks', serverNowUnix, part, parts, rows };
+  return { version, kind: 'killTasks', serverNowUnix, part, parts, rows };
 }
 
 function readKillTaskRow(c: Cursor): KillTaskRow {

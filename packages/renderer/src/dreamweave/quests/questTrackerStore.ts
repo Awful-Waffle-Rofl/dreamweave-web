@@ -6,7 +6,7 @@
  * Listeners are told after every change that altered what the store holds; they are called synchronously.
  */
 
-import type { LogEntry, QuestStarted, QuestTrackerLog, QuestTrackerTracker, QuestTrackerUpdate, QuestWireVersion, StampsState, TrackerPin, TrackerQuest, TrackerStep, TrackerSubSteps } from './questTracker.js';
+import type { LogEntry, QuestStarted, RandomOffer, QuestTrackerLog, QuestTrackerTracker, QuestTrackerUpdate, QuestWireVersion, StampsState, TrackerPin, TrackerQuest, TrackerStep, TrackerSubSteps } from './questTracker.js';
 
 export interface TrackerState {
   quest: TrackerQuest;
@@ -35,6 +35,7 @@ export class QuestTrackerStore {
   private stampsState: StampsHeld | null = null;
   private fullLogHeld: LogEntry[] | null = null;
   private listStalledHeld = false;
+  private offerHeld: RandomOffer | null = null;
   private readonly startedListeners = new Set<QuestStartedListener>();
   private readonly listeners = new Set<QuestTrackerListener>();
 
@@ -55,6 +56,15 @@ export class QuestTrackerStore {
   get fullLog(): LogEntry[] | null { return this.fullLogHeld; }
   /** True while a paged requestList is waiting on the request limiter (or gave up after its retries): the UI can say "retrying". */
   get listStalled(): boolean { return this.listStalledHeld; }
+  /**
+   * v9: the latest Random offer not yet taken, once (null when there is none). The offer box polls this; an offer is an event, so it
+   * moves no revision. Disabled and clear drop it.
+   */
+  takeOffer(): RandomOffer | null {
+    const o = this.offerHeld;
+    this.offerHeld = null;
+    return o;
+  }
   /** Bumped on every change, so a poller can compare cheaply. */
   get revision(): number { return this.revisionCount; }
 
@@ -98,6 +108,13 @@ export class QuestTrackerStore {
         return;
       case 'killTasks':
         return; // the feed hands these to the KillTaskStore; nothing this store holds changes
+      case 'randomOffer': {
+        const held = this.offerHeld;
+        const o = msg.offer;
+        if (o.update && held && held.questId !== o.questId) return; // a newer offer nobody has taken yet stands
+        this.offerHeld = o.update && held ? { ...o, update: held.update } : o; // still new to the box, with the finished rewards
+        return;
+      }
       case 'stamps':
         this.stampsState = { ...msg.stamps, serverNowUnix: msg.serverNowUnix, skewSec };
         break;
@@ -107,6 +124,7 @@ export class QuestTrackerStore {
         this.stampsState = null;
         this.fullLogHeld = null;
         this.listStalledHeld = false;
+        this.offerHeld = null;
         this.disabledFlag = true;
         break;
       case 'tracker':
@@ -124,6 +142,7 @@ export class QuestTrackerStore {
   clear(): void {
     const had = this.trackerState || this.logState || this.disabledFlag || this.stampsState || this.fullLogHeld || this.listStalledHeld;
     this.wireVersionHeld = null; // a new session negotiates again, even when nothing else was held
+    this.offerHeld = null;
     if (!had) return;
     this.trackerState = null;
     this.logState = null;

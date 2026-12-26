@@ -302,7 +302,7 @@ import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
-import { QuestTrackerFeed, filteredRandomDeps, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { TeleportHandoff, type NavBody } from './dreamweave/nav/navHost.js';
@@ -347,6 +347,7 @@ import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
 import { QuestTrackerStore } from './dreamweave/quests/questTrackerStore.js';
 import { KillTaskStore } from './dreamweave/quests/killTaskStore.js';
 import { createKillTasks } from './dreamweave/quests/killTasksWiring.js';
+import { createRandomOffer } from './dreamweave/quests/randomOfferBox.js';
 import { KILL_TASKS_ROOT_ID } from './dreamweave/quests/KillTasksWindow.js';
 import { QUESTS_PINS_ROOT_ID, QuestsPinsPanel, type QuestsPinsGeometry, type QuestsPinsInput } from './dreamweave/quests/QuestsPinsPanel.js';
 import { createQuestWindowOptions } from './dreamweave/quests/questWindowOptions.js';
@@ -7065,7 +7066,7 @@ async function main() {
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
-    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession();
+    questsPinsPanel.endSession(); questLogPanel.endSession(); pinsWindow.endSession(); questDirections.cancel(false); killTasks.endSession(); randomOffer.endSession();
     finishedQuestLeave.reset(); // the next character has its own finished-quest clock
     if (autoPlayAllowed()) threadZoneFeed.reset(); // auto-play's Thread zone is unknown again until the next session's answer
     rynthPolicy.teardown(); // DreamWeave RynthLink: the next login asks the server again
@@ -10167,8 +10168,10 @@ async function main() {
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => killTasks.track(id), // a kill task goes to its own window, a quest to Quests & Pins
-    random: () => { killTasks.randomSent(questTrackerFeed.random()); }, // the pick may be a kill task
-    ...filteredRandomDeps(questTrackerFeed, () => killTasks.randomSent(true)),
+    // The die: an offer box from v9, the pick itself before (randomOffer is made below, after the Kill Tasks it needs).
+    random: () => { randomOffer.listDeps.random(); },
+    randomFiltered: (search, mask) => randomOffer.listDeps.randomFiltered(search, mask),
+    supportsRandomFiltered: () => randomOffer.listDeps.supportsRandomFiltered(),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
     playerLevel: () => playerState.level ?? 0,
@@ -10212,7 +10215,7 @@ async function main() {
     markStep: (i, id) => questTrackerFeed.markStep(i, id),
     unmarkStep: (i, id) => questTrackerFeed.unmarkStep(i, id),
     track: (id) => questTrackerFeed.track(id),
-    random: () => { questTrackerFeed.random(); },
+    random: () => { randomOffer.pinsRandom(); },
     openList: () => { if (!questLogPanel.isOpen) questLogPanel.open(); },
     openUrl: (url) => { openWikiUrl(url, window); },
     pinRequest: (r) => { pinsSession?.feed.request(r); },
@@ -10280,8 +10283,17 @@ async function main() {
     keepClear: () => { const bar = gameUI.snapWindowRects().get(TOOLBAR_WINDOW_ID); return bar ? [bar] : []; },
     snapHooks: () => gameUI.windowSnap,
   });
+  // The Random offer box (wire v9): what a die picked, beside the window it was pressed in, until the player accepts or closes it.
+  const randomOffer = createRandomOffer(document, document.body, {
+    store: questTrackerStore,
+    feed: questTrackerFeed,
+    killTasks,
+    now: () => performance.now(),
+    hudHidden: () => gameUI['hudContainer'].style.display === 'none',
+    windowOpacity: questWindowOptions.windowOpacity,
+  });
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
-  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks);
+  questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks, randomOffer);
   gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID));
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
   gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
@@ -23796,6 +23808,7 @@ async function main() {
           pinsWindow.update(qNow, qRev, pinsSession?.store.version ?? 0, questsPinsBuild);
           killTasks.update(qNow);
           questLogPanel.update(qNow, qRev, () => buildLogView(questTrackerStore.log, Date.now(), questTrackerStore.tracker ? (questTrackerStore.tracker.quest.hasQuest ? questTrackerStore.tracker.quest.questId : '') : undefined), questTrackerStore.disabled, questListSource, questTrackerStore.listStalled);
+          randomOffer.update(); // after the windows it sits beside
         }
         if (squareViewRadius !== null) {
           // The weapon ring (a missing profile is appraised once, silently) and, in a dungeon, its map under the dots. Both read
