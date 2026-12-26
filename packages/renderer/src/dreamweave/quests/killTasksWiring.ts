@@ -1,7 +1,8 @@
 /**
  * DreamWeave Kill Tasks: the hookups main.ts makes, in one place so the tests share them. One model and one window over the row
  * store; the character's stored choices are read when the character changes (never on a reconnect of the same one); and a Track
- * from the Quest List is answered by the window that the answer belongs to.
+ * from the Quest List is answered by the window that the answer belongs to. A route never outlives its button: hiding its task,
+ * or turning the window off, ends it.
  */
 import { KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
@@ -43,7 +44,11 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   let scope = '';
   let wanted = true;
   let pending: PendingTrack | null = null;
-  model.onHiddenChanged = (hidden) => { if (scope) saveKillTasksHidden(deps.storage(), scope, hidden); };
+  model.onHiddenChanged = (hidden) => {
+    if (scope) saveKillTasksHidden(deps.storage(), scope, hidden);
+    const routed = deps.directions?.activeId();
+    if (routed && hidden.some((h) => h.id === routed)) deps.directions!.stop();
+  };
   const window = new KillTasksWindow(doc, host, {
     model, store: deps.store, wanted: () => wanted, now: () => deps.now(), directions: deps.directions, windowOpacity: deps.windowOpacity,
     placeFor: deps.placeFor, adjustResize: deps.adjustResize, snapHooks: deps.snapHooks,
@@ -53,7 +58,7 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   const setWanted = (on: boolean): void => {
     wanted = on;
     if (scope) saveKillTasksWanted(deps.storage(), scope, on);
-    if (!on) window.close();
+    if (!on) { deps.directions?.stop(); window.close(); }
     else window.update(deps.now());
   };
 

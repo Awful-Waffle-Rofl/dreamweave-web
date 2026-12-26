@@ -246,7 +246,7 @@ describe('a kill task trip', () => {
     expect(r.last()).toEqual({ op: NavOp.StartGuide, indicator: 6, id: 2, guide: 'SampleHunt' });
     r.pass(10_500);
     expect(r.requests()).toHaveLength(3);
-    expect(r.kills.legs()).toEqual({ kind: 'note', text: 'No answer from the server. Press Directions to try again.' });
+    expect(r.kills.legs()).toEqual({ kind: 'note', text: 'No answer from the server. Click the name to try again.' });
   });
 
   it('a gated leg is asked again with op 3 when the quest tracker moves', () => {

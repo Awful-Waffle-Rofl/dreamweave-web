@@ -35,6 +35,8 @@ export interface KillTaskDirectionsLike {
   toggle(id: string): void;
   /** The route's legs, the planning line, or the refusal note. */
   legs(): LegBoxView | null;
+  /** Ends the running route, or drops the note: the window calls it when it takes away the button that would. */
+  stop(): void;
 }
 
 export interface KillTasksGeometry { x?: number; y?: number; w?: number; h?: number }

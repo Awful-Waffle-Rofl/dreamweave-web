@@ -336,8 +336,17 @@ describe('kill tasks model: hiding', () => {
     expect(s.hiddenSaves).toEqual([[]]);
   });
 
-  it('a turn-in time of 0 on either side changes nothing', () => {
-    for (const [stored, shown] of [[0, KT_NOW - 100], [KT_NOW - 100, 0], [KT_NOW - 100, KT_NOW - 100]]) {
+  it('ends the choice on a task never turned in when it was hidden and turned in since', () => {
+    const r = rig();
+    r.model.setHidden([{ id: 'B', turnedInAtUnix: 0 }]);
+    r.list(at('A', 10), at('B', 20, { turnedInAtUnix: KT_NOW - 100 }));
+    expect(names(r.view().active)).toEqual(['A', 'B']);
+    expect(r.model.hidden()).toEqual([]);
+    expect(r.hiddenSaves).toEqual([[]]);
+  });
+
+  it('a turn-in time of 0 now, or the same one, changes nothing', () => {
+    for (const [stored, shown] of [[0, 0], [KT_NOW - 100, 0], [KT_NOW - 100, KT_NOW - 100]]) {
       const r = rig();
       r.model.setHidden([{ id: 'B', turnedInAtUnix: stored }]);
       r.list(at('A', 10), at('B', 20, { turnedInAtUnix: shown }));

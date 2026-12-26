@@ -3,7 +3,9 @@
  * navFeed.ts startGuide); the trip watch re-asks by itself and judges arrival by the route alone.
  *
  *  - which task's route runs, or whose refusal note shows: the held id, believed only while the nav store says the same;
- *  - the trip ends silently when the task's row leaves the state it was started in, or disappears (a new list included);
+ *  - the trip ends silently when the task's row leaves the state it was started in, or disappears (a new list included), and
+ *    through stop() when the window takes the way to stop it off the screen (the row hidden, the window turned off);
+ *  - the notes under an NPC are the route's own, worded for a click on the name (killTaskClearedText);
  *  - the gold marker: while a pending or active route is on indicator 6, this owns the quest pin (questPin.ts QuestPinWatch).
  *
  * Nothing is sent before a kill task list has arrived this session (`store.supported`): an older server has no op 3.
@@ -12,7 +14,7 @@ import { buildLegBox, legPin, samePin, type LegBoxView } from './questDirections
 import { navClearedText } from './questsPinsModel.js';
 import type { KillTaskRow, KillTaskState, TrackerPin } from './questTracker.js';
 import type { NavState } from '../nav/navStore.js';
-import { KILL_TASK_NAV_INDICATOR } from '../nav/navWire.js';
+import { CLIENT_NO_ANSWER, CLIENT_ROUTE_LOST, KILL_TASK_NAV_INDICATOR, NavClearReason } from '../nav/navWire.js';
 import { nextWaypoint, type NavWaypoint } from '../nav/navWaypoint.js';
 
 export interface KillTaskDirectionsDeps {
@@ -25,6 +27,19 @@ export interface KillTaskDirectionsDeps {
 }
 
 const NONE: NavState = { kind: 'none' };
+
+/** Where the quest panel's words (navClearedText) name a pin or the Directions button: under an NPC there is neither. */
+const NOT_READY_NOTE = 'The route planner is not ready. Click the name to try again.';
+const KILL_TASK_NOTES: Readonly<Record<number, string>> = {
+  [NavClearReason.OtherRealm]: 'This place is in another world.',
+  [NavClearReason.NotReady]: NOT_READY_NOTE,
+  [NavClearReason.TooSoon]: NOT_READY_NOTE,
+  [CLIENT_ROUTE_LOST]: 'Route lost. Click the name to try again.',
+  [CLIENT_NO_ANSWER]: 'No answer from the server. Click the name to try again.',
+};
+
+/** The note under a task's NPC for a Cleared reason, or null when there is nothing to say. */
+export const killTaskClearedText = (reason: number): string | null => KILL_TASK_NOTES[reason] ?? navClearedText(reason);
 
 /** A pending or active route on the kill task indicator. */
 const isKillTaskRoute = (s: NavState): boolean => (s.kind === 'pending' || s.kind === 'route') && s.indicator === KILL_TASK_NAV_INDICATOR;
@@ -58,14 +73,18 @@ export class KillTaskDirections {
   legs(): LegBoxView | null {
     const s = this.mine();
     if (!s) return null;
-    if (s !== this.boxFor) { this.boxFor = s; this.box = buildLegBox('', s, 'letter', KILL_TASK_NAV_INDICATOR); }
+    if (s !== this.boxFor) {
+      this.boxFor = s;
+      // mine() lets a Cleared state through only when it has something to say.
+      this.box = s.kind === 'cleared' ? { kind: 'note', text: killTaskClearedText(s.reason)! } : buildLegBox('', s, 'letter', KILL_TASK_NAV_INDICATOR);
+    }
     return this.box;
   }
 
   /** The NPC button: stops this task's running route, else asks for one (replacing whatever route is held). */
   toggle(id: string): void {
     const s = this.mine();
-    if (s && s.kind !== 'cleared' && this.held!.id === id) { this.end(); return; }
+    if (s && s.kind !== 'cleared' && this.held!.id === id) { this.stop(); return; }
     const row = this.deps.store.rows.get(id);
     const nav = this.deps.nav();
     if (!nav || !this.deps.store.supported || !row?.directions) return;
@@ -115,11 +134,11 @@ export class KillTaskDirections {
 
   private onRows(): void {
     const h = this.held;
-    if (h && (!this.deps.store.supported || this.deps.store.rows.get(h.id)?.state !== h.state)) this.end();
+    if (h && (!this.deps.store.supported || this.deps.store.rows.get(h.id)?.state !== h.state)) this.stop();
   }
 
-  /** Forgets the task and drops its running route. */
-  private end(): void {
+  /** Forgets the task and drops its running route (or its note). While a trip runs the route stays the follower's. */
+  stop(): void {
     const s = this.mine();
     if (!this.held) return;
     this.held = null;

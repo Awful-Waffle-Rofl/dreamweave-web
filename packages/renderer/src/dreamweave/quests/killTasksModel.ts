@@ -19,7 +19,7 @@ export interface KtView {
   turnedIn: KtNpcRow[];
   more: { label: string; open: boolean; active: KtActiveRow[]; hidden: KtHiddenRow[]; timers: KtTimerRow[] } | null;
 }
-/** A hidden task as it is stored: its last turn-in when the player hid it, 0 none known. */
+/** A hidden task as it is stored: its last turn-in when the player hid it, 0 never. */
 export interface KtHiddenChoice { id: string; turnedInAtUnix: number }
 export const KT_ROWS = 5, KT_FILLED_MS = 5000, KT_UNDO_MS = 6000, KT_FOLD_SEC = 7 * 86400;
 
@@ -159,8 +159,9 @@ export class KillTasksModel {
     let forgot = false;
     for (const [id, turnedIn] of this.hiddenIds) {
       const row = rows.get(id);
-      // Turned in since it was hidden (also while the player was away): a new run. 0 is unknown and says nothing.
-      if (row && turnedIn > 0 && row.turnedInAtUnix > turnedIn) newRuns.add(id);
+      // Turned in since it was hidden (also while the player was away, and also the first time ever, hidden at 0): a new run.
+      // A list is only sent once the quest data is loaded, so 0 means never; a 0 now is never above the stored one and says nothing.
+      if (row && row.turnedInAtUnix > turnedIn) newRuns.add(id);
       const over = !row || row.state === 'turnedIn' || row.state === 'onCooldown' || row.state === 'readyAgain'
         // A row hidden while it read "Not taken yet" stays hidden; one that has just become so is forgotten.
         || (row.state === 'notTaken' && this.seen.has(id) && this.seen.get(id)!.state !== 'notTaken')

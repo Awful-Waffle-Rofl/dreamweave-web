@@ -25,6 +25,8 @@ function fakeDirections() {
     version: () => d.ver,
     activeId: () => d.active,
     legs: () => d.box,
+    stops: 0,
+    stop: () => { d.stops++; d.active = null; d.box = null; d.ver++; },
     toggle: (id: string) => {
       d.toggled.push(id);
       d.active = d.active === id ? null : id;
