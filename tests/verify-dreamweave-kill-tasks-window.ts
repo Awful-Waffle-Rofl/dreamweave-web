@@ -679,6 +679,7 @@ describe('kill tasks: a row the server marks as asked for', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.change(at('B', 0));
+    r.tracker.tracker = tracked('Main'); // sent again as it was: silence still opens Quests & Pins
     r.pass(KT_TRACK_WAIT_MS - 1);
     expect(r.calls).toEqual([]);
     r.pass(1);
