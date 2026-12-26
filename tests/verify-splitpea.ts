@@ -78,7 +78,7 @@ describe('RandomizeVersion1 for a seed (SpellFormula.ts)', () => {
 });
 
 describe('the seed solver', () => {
-  it('narrowing reuses the seeds left; removing a taper rebuilds; the first scan stays well under 100 ms', () => {
+  it('narrowing reuses the seeds left; removing a taper rebuilds; the first scan stays under a second', () => {
     const r = rng(2);
     const spells = syntheticSpells(40, r).filter((s) => s.formula.length >= 7);
     const model = new SplitpeaModel(spells);
@@ -87,8 +87,9 @@ describe('the seed solver', () => {
     learn(model, acct, [spells[0].id]);
     const firstMs = performance.now() - t0;
     expect(model.solver.fullScans).toBe(1);
-    // Measured 2026-10-16 on an M-series Mac: ~10–20 ms for the 1,299,827-seed scan in Node.
-    expect(firstMs).toBeLessThan(100);
+    // About 10-20 ms for the 1,299,827-seed scan on a fast desktop, and just over 100 ms on a loaded CI runner. The limit is far above both: it is here to catch a scan that
+    // has become many times the work (the counts above and below hold the one scan), not to time the machine.
+    expect(firstMs).toBeLessThan(1000);
     const afterOne = model.keysLeft();
     expect(afterOne).toBeLessThan(VERSION1_SEED_MODULUS);
     learn(model, acct, [spells[1].id]);
