@@ -281,6 +281,14 @@ export interface QuestTrackerSession {
   onEvent(e: { type: string; data?: unknown }): void;
 }
 
+/** The Quest List panel's filtered Random deps (main.ts). `reveal` opens the tracker, only when the request was sent. */
+export function filteredRandomDeps(feed: QuestTrackerFeed, reveal: () => void): { randomFiltered(search: string, rewardMask: number): boolean; supportsRandomFiltered(): boolean } {
+  return {
+    randomFiltered: (search, rewardMask) => { const sent = feed.randomFiltered(search, rewardMask); if (sent) reveal(); return sent; },
+    supportsRandomFiltered: () => feed.supportsRandomFiltered,
+  };
+}
+
 /** The session call sites main.ts needs, behind the DreamWeave gate: with `enabled()` false nothing is ever sent. */
 export function wireQuestTrackerSession(feed: QuestTrackerFeed, enabled: () => boolean): QuestTrackerSession {
   return {

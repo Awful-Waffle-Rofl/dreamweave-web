@@ -85,7 +85,7 @@ function rig(opts: { wire?: 1 | 2 | 3 | null; cache?: CatalogCache } = {}) {
 const settle = async (cond: () => boolean): Promise<void> => { await vi.waitFor(() => { if (!cond()) throw new Error('not yet'); }, { timeout: 5000, interval: 5 }); };
 
 describe('v3 goldens (byte-exact from the contract)', () => {
-  it('the wire version is 6 (v3 stays parsed) and the Subscribe carries it', () => {
+  it('the Subscribe carries the current wire version (v3 stays parsed)', () => {
     expect(QUEST_TRACKER_WIRE_VERSION).toBe(7);
     expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([7, 0, 0, 0, 0, 0, 0, 0]);
     expect(Array.from(buildSubscribe(3))).toEqual([3, 0, 0, 0, 0, 0, 0, 0]);
@@ -475,6 +475,7 @@ describe('QuestLogPanel rows (DOM) from catalog + status', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     });
@@ -518,6 +519,7 @@ describe('F1: every give-up ends in a visible Retry', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => r.feed.requestList(), playerLevel: () => 50,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, onClose: () => r.feed.closeList(),
     });
@@ -615,6 +617,7 @@ describe('F3: closing the window stops status refreshes', () => {
     const win = await loadDomWindow();
     let closed = 0;
     const panel = new QuestLogPanel(win.document, win.document.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, onClose: () => { closed++; },
     });
     panel.close(); // not open: nothing to report
@@ -827,6 +830,7 @@ describe('F11: DOM build of 1,200 rows (happy-dom number)', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     });
@@ -869,6 +873,7 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     });
@@ -1039,6 +1044,7 @@ describe('Quest List: row cache and focus', () => {
     const win = await loadDomWindow();
     const doc: Document = win.document;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 100,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     });

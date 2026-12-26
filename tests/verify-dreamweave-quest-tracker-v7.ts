@@ -10,7 +10,7 @@ import {
   type LogEntry, type QuestTrackerUpdate,
 } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { createMemoryCatalogCache } from '../packages/renderer/src/dreamweave/quests/questCatalogCache.js';
-import { REQUEST_LIMIT, QuestTrackerFeed } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
+import { REQUEST_LIMIT, QuestTrackerFeed, filteredRandomDeps } from '../packages/renderer/src/dreamweave/quests/questTrackerFeed.js';
 import { QuestTrackerStore } from '../packages/renderer/src/dreamweave/quests/questTrackerStore.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { RewardBit, bitMask } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
@@ -113,8 +113,7 @@ async function rig(wire: number, rewardMask = RING) {
   sent.length = 0;
   const panel = new QuestLogPanel(doc, doc.body, {
     requestPage: () => true, track: (id) => { log.tracked.push(id); }, random: () => { feed.random(); log.reveals++; },
-    randomFiltered: (s, m) => { const out = feed.randomFiltered(s, m); if (out) log.reveals++; return out; },
-    supportsRandomFiltered: () => feed.supportsRandomFiltered,
+    ...filteredRandomDeps(feed, () => { log.reveals++; }),
     say: (t) => log.said.push(t), rng: () => 0, requestList: () => true, playerLevel: () => 50,
     loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,
     loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask }),
@@ -155,7 +154,7 @@ describe('quest tracker wire v7: the list Random button', () => {
     expect(t.sent).toEqual([]);
     expect(t.log).toEqual({ tracked: [], reveals: 0, said: [] });
   });
-  it('sends nothing before a subscribe and after a reset', async () => {
+  it('is unsupported and sends nothing after a reset', async () => {
     const t = await rig(7);
     t.feed.reset();
     expect(t.feed.supportsRandomFiltered).toBe(false);

@@ -302,7 +302,7 @@ import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
-import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
+import { QuestTrackerFeed, filteredRandomDeps, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
 import { wirePins, type PinsSession } from './dreamweave/pins/wirePins.js';
 import { wireNav, type NavSession } from './dreamweave/nav/wireNav.js';
 import { TeleportHandoff, type NavBody } from './dreamweave/nav/navHost.js';
@@ -10151,8 +10151,7 @@ async function main() {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => { questTrackerFeed.track(id); questsPinsPanel.reveal(); },
     random: () => { questTrackerFeed.random(); questsPinsPanel.reveal(); },
-    randomFiltered: (search, mask) => { const sent = questTrackerFeed.randomFiltered(search, mask); if (sent) questsPinsPanel.reveal(); return sent; },
-    supportsRandomFiltered: () => questTrackerFeed.supportsRandomFiltered,
+    ...filteredRandomDeps(questTrackerFeed, () => questsPinsPanel.reveal()),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
     playerLevel: () => playerState.level ?? 0,

@@ -217,6 +217,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     const log = { pages: [] as number[], tracked: [] as string[], lists: 0, randoms: 0, prefs: [] as unknown[], sizes: [] as unknown[], resizes: [] as unknown[] };
     let level = 50;
     const panel = new QuestLogPanel(doc, doc.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: (p) => { log.pages.push(p); return true; }, track: (id) => log.tracked.push(id), random: () => { log.randoms++; },
       requestList: () => { log.lists++; return true; }, playerLevel: () => level,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false,

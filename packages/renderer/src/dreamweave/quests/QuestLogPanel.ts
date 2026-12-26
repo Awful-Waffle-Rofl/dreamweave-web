@@ -40,10 +40,10 @@ export interface QuestLogPanelDeps {
   requestPage(page: number): boolean;
   track(questId: string): void;
   random(): void;
-  /** Sends a filtered Random to the server (wire v7); false when not sent. Absent: the pick is always made here. */
-  randomFiltered?(search: string, rewardMask: number): boolean;
+  /** Sends a filtered Random to the server (wire v7); false when not sent, and then the pick is made here unless supportsRandomFiltered. */
+  randomFiltered(search: string, rewardMask: number): boolean;
   /** Whether the session supports randomFiltered, so a refused send (rate limit) is not replaced by a local pick. */
-  supportsRandomFiltered?(): boolean;
+  supportsRandomFiltered(): boolean;
   /** A system chat line (the empty-pick message of a filtered Random). Absent: the message is dropped. */
   say?(text: string): void;
   /** Uniform pick for the filtered Random, [0, 1). Absent: the model's default generator. */
@@ -608,8 +608,8 @@ export class QuestLogPanel {
   private randomClick(): void {
     const src = this.lastSrc;
     if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
-    if (this.deps.randomFiltered?.(this.search.trim(), this.prefs.rewardMask >>> 0)) return;
-    if (this.deps.supportsRandomFiltered?.()) return;
+    if (this.deps.randomFiltered(this.search.trim(), this.prefs.rewardMask >>> 0)) return;
+    if (this.deps.supportsRandomFiltered()) return;
     const id = pickFilteredRandom(src.entries, {
       playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
       hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,
