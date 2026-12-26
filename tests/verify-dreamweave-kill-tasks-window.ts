@@ -370,6 +370,22 @@ describe('kill tasks window: characters and reconnects', () => {
     expect(r.data.has(`${KT_HIDDEN_PREFIX}acct:Two`)).toBe(false);
   });
 
+  it('gives the next character its own order and its own open choices', () => {
+    const r = rig();
+    const rows = [at('A', 10), at('B', 20), at('C', 30, full()), at('D', 40, full())];
+    r.list(...rows);
+    r.change(at('N', 0));
+    r.change(at('A', 0)); // a shown row does not move: N stays above A
+    r.click('ready');
+    expect(r.shown()).toEqual(['N', 'A', 'B', 'C', 'D']);
+    r.kt.endSession();
+    r.store.clear();
+    r.who.scope = 'acct:Two';
+    r.list(at('A', 1), at('B', 20), at('C', 30, full()), at('D', 40, full()), at('N', 5));
+    expect(r.shown()).toEqual(['A', 'N', 'B']);
+    expect(r.control('ready')!.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('keeps the row order over a reconnect of the same character', () => {
     const r = rig();
     const rows = [at('A', 10), at('B', 20), at('C', 30)];
