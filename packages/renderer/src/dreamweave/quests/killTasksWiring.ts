@@ -1,8 +1,9 @@
 /**
  * DreamWeave Kill Tasks: the hookups main.ts makes, in one place so the tests share them. One model and one window over the row
- * store; the character's stored choices are read when the character changes (never on a reconnect of the same one); and a Track
- * from the Quest List is answered by the window that the answer belongs to. A route never outlives its button: hiding its task,
- * or turning the window off, ends it.
+ * store; the character's stored choices are read when the character changes (never on a reconnect of the same one). A row the
+ * server marks as the answer to a Track or a Random (a chat command too) is brought into view here, and the Quest List's
+ * buttons wait for it before opening Quests & Pins. A route never outlives its button: hiding its task, or turning the window
+ * off, ends it.
  */
 import { KILL_TASKS_WINDOW_ID, loadFloatyWindowStates, saveFloatyWindowState } from '../../ui/FloatyWindowModel.js';
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
@@ -12,9 +13,8 @@ import { KillTasksWindow, type KillTaskDirectionsLike } from './KillTasksWindow.
 import { loadKillTasksHidden, loadKillTasksWanted, saveKillTasksHidden, saveKillTasksWanted } from './killTasksStorage.js';
 import type { KillTaskStore } from './killTaskStore.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
-import type { KillTaskRow } from './questTracker.js';
 
-/** How long the server has to answer a Track before a later change is just a change. */
+/** How long the server has to answer a Track or a Random. */
 export const KT_TRACK_WAIT_MS = 5000;
 
 export interface KillTasksWiringDeps {
@@ -38,13 +38,25 @@ export interface KillTasksWiringDeps {
   keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
 }
 
-interface PendingTrack { id: string; row: KillTaskRow | undefined; tracker: unknown; until: number }
+type Tracker = QuestTrackerStore['tracker'];
+/** A Track or a Random the server has not answered yet. */
+interface Wait {
+  /** The Track's task or quest; null for a Random. */
+  id: string | null;
+  /** The Track was of a kill task we hold a row for. */
+  known: boolean;
+  tracker: Tracker;
+  until: number;
+  /** Randoms sent that no row has answered. */
+  owed: number;
+}
+const questOf = (t: Tracker): string => (t?.quest.hasQuest ? t.quest.questId : '');
 
 export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTasksWiringDeps) {
   const model = new KillTasksModel();
   let scope = '';
   let wanted = true;
-  let pending: PendingTrack | null = null;
+  let wait: Wait | null = null;
   model.onHiddenChanged = (hidden) => {
     if (scope) saveKillTasksHidden(deps.storage(), scope, hidden);
     const routed = deps.directions?.activeId();
@@ -63,21 +75,26 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
     else window.update(deps.now());
   };
 
-  /** Whose answer a sent Track got: a kill task's row arrives as a change, a quest becomes the tracked one. */
-  const answerTrack = (nowMs: number): void => {
-    if (!pending) return;
-    const row = deps.store.rows.get(pending.id);
-    const t = deps.tracker.tracker;
-    if (row && row !== pending.row) {
-      model.show(pending.id);
+  /** A marked row comes into view, whoever asked: the button, or a chat command with no click here. */
+  const bringAsked = (): void => {
+    for (const id of deps.store.takeAsked()) {
+      model.show(id);
       if (!wanted) { setWanted(true); deps.onWantedChanged?.(true); }
-    } else if (t && t !== pending.tracker && t.quest.hasQuest && t.quest.questId === pending.id) {
-      deps.revealQuests();
-    } else if (nowMs < pending.until) return;
-    // No answer at all for what is no known kill task: Quests & Pins opens, as a Track did before there were kill tasks. (A
-    // refused Track is answered with the tracker as it is, a new object, and opens nothing.)
-    else if (!pending.row && t === pending.tracker) deps.revealQuests();
-    pending = null;
+      if (wait && (wait.id === id || (wait.id === null && --wait.owed === 0))) wait = null;
+    }
+  };
+
+  /** No row has answered: the pick was a quest, which Quests & Pins shows, or nothing came. */
+  const answerWait = (nowMs: number): void => {
+    if (!wait) return;
+    const t = deps.tracker.tracker;
+    // The tracker is also sent again as it was, and can arrive before the row: only another quest is an answer.
+    const quest = t !== wait.tracker && (wait.id === null ? questOf(t) !== questOf(wait.tracker) : questOf(t) === wait.id);
+    if (!quest && nowMs < wait.until) return;
+    // Silence opens Quests & Pins, as these buttons did before there were kill tasks. Not for a Track of a known kill task,
+    // nor for a refused Track, which is answered with the tracker as it is (a new object).
+    if (quest || wait.id === null || (!wait.known && t === wait.tracker)) deps.revealQuests();
+    wait = null;
   };
 
   return {
@@ -95,28 +112,35 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
         deps.revealQuests();
         return;
       }
-      const row = deps.store.rows.get(questId);
+      const known = deps.store.rows.has(questId);
       const tracker = deps.tracker.tracker;
-      if (deps.track(questId)) pending = { id: questId, row, tracker, until: deps.now() + KT_TRACK_WAIT_MS };
-      else if (!row) deps.revealQuests();
+      if (deps.track(questId)) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, owed: 0 };
+      else if (!known) deps.revealQuests();
+    },
+    /** A Random button of the Quest List was pressed (`sent`: the request went out). The pick may be a kill task. */
+    randomSent(sent: boolean): void {
+      const owed = wait?.id === null ? wait.owed : 0;
+      if (!deps.store.supported || (!sent && !owed)) { deps.revealQuests(); return; }
+      if (sent) wait = { id: null, known: false, tracker: deps.tracker.tracker, until: deps.now() + KT_TRACK_WAIT_MS, owed: owed + 1 };
     },
     /** The per-frame hook. */
     update(nowMs: number): void {
       const next = deps.scope();
       if (next && next !== scope) {
         scope = next;
-        pending = null;
+        wait = null;
         window.endSession();
         model.reset();
         model.setHidden(loadKillTasksHidden(deps.storage(), scope));
         wanted = loadKillTasksWanted(deps.storage(), scope);
       }
-      answerTrack(nowMs);
+      bringAsked();
+      answerWait(nowMs);
       window.update(nowMs);
     },
     /** The world session ended. The model keeps its rows' order for a reconnect of the same character. */
     endSession(): void {
-      pending = null;
+      wait = null;
       window.endSession();
     },
   };

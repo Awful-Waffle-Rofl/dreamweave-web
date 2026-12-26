@@ -260,6 +260,8 @@ export interface KillTaskRow {
   /** NavRequest op 3 has a place to route to. */
   directions: boolean;
   noGuide: boolean;
+  /** Flags bit3: this change answers a Track or a Random, so bring the row into view. On that one change only; the store takes it off. */
+  asked?: boolean;
   /** Server unix seconds, 0 none or unknown (all three). */
   touchedAtUnix: number;
   turnedInAtUnix: number;
@@ -841,5 +843,5 @@ function readKillTaskRow(c: Cursor): KillTaskRow {
   const text = c.str(MAX_KILL_TASK_TEXT_BYTES);
   const counters: KillTaskCounter[] = [];
   for (let i = 0; i < counterCount; i++) counters.push({ have: c.u16(), need: c.u16(), label: c.str(MAX_KILL_TASK_LABEL_BYTES) });
-  return { id, state, anyCounter: (flags & 1) !== 0, directions: (flags & 2) !== 0, noGuide: (flags & 4) !== 0, touchedAtUnix, turnedInAtUnix, availableAtUnix, title, npc, text, counters };
+  return { id, state, anyCounter: (flags & 1) !== 0, directions: (flags & 2) !== 0, noGuide: (flags & 4) !== 0, ...(flags & 8 ? { asked: true } : {}), touchedAtUnix, turnedInAtUnix, availableAtUnix, title, npc, text, counters };
 }

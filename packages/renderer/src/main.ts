@@ -10159,8 +10159,8 @@ async function main() {
   const questLogPanel = new QuestLogPanel(document, document.body, {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => killTasks.track(id), // a kill task goes to its own window, a quest to Quests & Pins
-    random: () => { questTrackerFeed.random(); questsPinsPanel.reveal(); },
-    ...filteredRandomDeps(questTrackerFeed, () => questsPinsPanel.reveal()),
+    random: () => { killTasks.randomSent(questTrackerFeed.random()); }, // the pick may be a kill task
+    ...filteredRandomDeps(questTrackerFeed, () => killTasks.randomSent(true)),
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
     playerLevel: () => playerState.level ?? 0,

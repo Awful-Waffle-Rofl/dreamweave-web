@@ -432,7 +432,7 @@ describe('kill tasks: Track in the Quest List', () => {
     expect(r.calls).toEqual(['track W']);
     expect(r.root()).toBeNull();
     r.tracker.tracker = { quest: { hasQuest: false, questId: '' } };
-    r.change(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200 })); // the answer: the row, unchanged
+    r.change(ktRow('W', { state: 'onCooldown', availableAtUnix: KT_NOW + 7200, asked: true })); // the answer: the row, marked
     expect(r.calls).toEqual(['track W', 'wanted true']);
     expect(r.kt.wanted).toBe(true);
     r.frame();
@@ -444,7 +444,7 @@ describe('kill tasks: Track in the Quest List', () => {
     const r = rig();
     r.list();
     r.kt.track('N');
-    r.change(ktRow('N', { state: 'notTaken', touchedAtUnix: 0 }));
+    r.change(ktRow('N', { state: 'notTaken', touchedAtUnix: 0, asked: true }));
     expect(r.shown()).toEqual(['N']);
     expect(r.calls).toEqual(['track N']);
   });
@@ -590,5 +590,139 @@ describe('kill tasks: a Track with no answer', () => {
     r.tracker.tracker = { quest: { hasQuest: true, questId: 'Old' } };
     r.pass(KT_TRACK_WAIT_MS);
     expect(r.calls).toEqual(['track SampleQuest']);
+  });
+});
+
+describe('kill tasks: a row the server marks as asked for', () => {
+  const tracked = (questId: string) => ({ quest: { hasQuest: true, questId } });
+  const pick = (over: Partial<KillTaskRow> = {}) => ktRow('P', { state: 'notTaken', touchedAtUnix: 0, counters: [{ have: 0, need: 50, label: 'Sample Beast' }], asked: true, ...over });
+  const five = () => ['A', 'B', 'C', 'D', 'E'].map((id, i) => at(id, 10 + i));
+  const hunting = () => {
+    const r = rig();
+    r.tracker.tracker = tracked('Main');
+    r.list(...five());
+    return r;
+  };
+
+  it('a Random pick of a kill task goes to the top of Kill Tasks and leaves Quests & Pins as it was', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.change(pick());
+    expect(r.shown()).toEqual(['P', 'A', 'B', 'C', 'D']);
+    r.pass(KT_TRACK_WAIT_MS * 2);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('turns the window on, and the checkbox follows; a chat command with no click does too', () => {
+    for (const click of [true, false]) {
+      const r = hunting();
+      r.kt.setWanted(false);
+      if (click) r.kt.randomSent(true);
+      r.change(pick());
+      expect(r.calls, `${click}`).toEqual(['wanted true']);
+      expect(r.shown()[0]).toBe('P');
+    }
+  });
+
+  it('brings a hidden task back', () => {
+    const r = hunting();
+    r.click('hide:C');
+    r.kt.randomSent(true);
+    r.change(at('C', 12, { asked: true }));
+    expect(r.shown()[0]).toBe('C');
+    expect(loadKillTasksHidden(r.storage, 'acct:One')).toEqual([]);
+  });
+
+  it('acts once: hidden again, the same row without the mark stays hidden, and the store never keeps the mark', () => {
+    const r = hunting();
+    r.change(pick());
+    expect(r.store.rows.get('P')).not.toHaveProperty('asked');
+    r.click('hide:P');
+    r.pass(16);
+    r.change(pick({ asked: false }));
+    r.pass(16);
+    expect(r.shown()).not.toContain('P');
+  });
+
+  it('a mark in a whole list is no request', () => {
+    const r = hunting();
+    r.kt.setWanted(false);
+    r.list(...five(), pick());
+    expect(r.kt.wanted).toBe(false);
+    expect(r.store.rows.get('P')).not.toHaveProperty('asked');
+  });
+
+  it('a Random pick of a main quest opens Quests & Pins, once', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.pass(16);
+    r.tracker.tracker = tracked('Other');
+    r.pass(16);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['reveal']);
+  });
+
+  it('the tracker unchanged before the row, or after it, is not the answer', () => {
+    for (const trackerFirst of [true, false]) {
+      const r = hunting();
+      r.kt.randomSent(true);
+      if (trackerFirst) { r.tracker.tracker = tracked('Main'); r.pass(16); expect(r.calls).toEqual([]); }
+      r.change(pick());
+      if (!trackerFirst) { r.tracker.tracker = tracked('Main'); r.pass(16); }
+      r.pass(KT_TRACK_WAIT_MS);
+      expect(r.calls, `${trackerFirst}`).toEqual([]);
+      expect(r.shown()[0]).toBe('P');
+    }
+  });
+
+  it('a kill for another task in between is not the answer, and silence opens Quests & Pins after 5 s', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.change(at('B', 0));
+    r.pass(KT_TRACK_WAIT_MS - 1);
+    expect(r.calls).toEqual([]);
+    r.pass(1);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['reveal']);
+  });
+
+  it('two Randoms inside the 5 s: a kill task then a quest still opens Quests & Pins, two kill tasks do not', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.pass(100);
+    r.kt.randomSent(true);
+    r.change(pick());
+    expect(r.calls).toEqual([]);
+    r.tracker.tracker = tracked('Other');
+    r.pass(16);
+    expect(r.calls).toEqual(['reveal']);
+    r.kt.endSession(); // the two rigs share one document
+    const s = hunting();
+    s.kt.randomSent(true);
+    s.kt.randomSent(true);
+    s.change(pick());
+    s.change(ktRow('P', { state: 'gone' }), pick({ id: 'Q' })); // the server drops the untaken earlier pick
+    s.pass(KT_TRACK_WAIT_MS);
+    expect(s.calls).toEqual([]);
+    expect(s.shown()[0]).toBe('Q');
+  });
+
+  it('a second Random that did not go out leaves the first one waiting; a lone one opens Quests & Pins', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.kt.randomSent(false);
+    expect(r.calls).toEqual([]);
+    r.change(pick());
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual([]);
+    r.kt.randomSent(false);
+    expect(r.calls).toEqual(['reveal']);
+  });
+
+  it('on a server without kill tasks a Random opens Quests & Pins at once, as before', () => {
+    const r = rig();
+    r.kt.randomSent(true);
+    r.kt.randomSent(false);
+    expect(r.calls).toEqual(['reveal', 'reveal']);
   });
 });

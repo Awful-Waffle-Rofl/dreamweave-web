@@ -7,11 +7,21 @@
  */
 import type { KillTaskRow, QuestTrackerKillTasks } from './questTracker.js';
 
+const NONE: readonly string[] = [];
+/** A stored row never keeps the Asked mark: it speaks of one change. */
+const unmarked = (row: KillTaskRow): KillTaskRow => {
+  if (!row.asked) return row;
+  const kept = { ...row };
+  delete kept.asked;
+  return kept;
+};
+
 export class KillTaskStore {
   private rowMap: ReadonlyMap<string, KillTaskRow> = new Map();
   private supportedFlag = false;
   private epoch = 0;
   private versionCount = 0;
+  private askedIds: string[] = [];
   private skewSec = 0;
   private pending: { parts: number; next: number; serverNowUnix: number; rows: KillTaskRow[] } | null = null;
   private readonly listeners = new Set<() => void>();
@@ -30,6 +40,11 @@ export class KillTaskStore {
   /** The server's clock now, in unix seconds, from the last header. */
   serverNowUnix(): number { return this.nowMs() / 1000 + this.skewSec; }
 
+  /** The tasks changes have marked as asked for since the last call. */
+  takeAsked(): readonly string[] {
+    return this.askedIds.length === 0 ? NONE : this.askedIds.splice(0);
+  }
+
   subscribe(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => { this.listeners.delete(fn); };
@@ -43,7 +58,11 @@ export class KillTaskStore {
       let changed = false;
       for (const row of msg.rows) {
         if (row.state === 'gone') changed = next.delete(row.id) || changed;
-        else { next.set(row.id, row); changed = true; }
+        else {
+          if (row.asked) this.askedIds.push(row.id);
+          next.set(row.id, unmarked(row));
+          changed = true;
+        }
       }
       if (!changed) return;
       this.rowMap = next;
@@ -55,7 +74,7 @@ export class KillTaskStore {
       p.rows.push(...msg.rows);
       if (++p.next < p.parts) return;
       this.pending = null;
-      this.rowMap = new Map(p.rows.filter((r) => r.state !== 'gone').map((r) => [r.id, r]));
+      this.rowMap = new Map(p.rows.filter((r) => r.state !== 'gone').map((r) => [r.id, unmarked(r)]));
       this.supportedFlag = true;
       this.epoch++;
     }
@@ -65,6 +84,7 @@ export class KillTaskStore {
   /** The session ended, or the feature was turned off. */
   clear(): void {
     this.pending = null;
+    this.askedIds = [];
     this.skewSec = 0;
     if (!this.supportedFlag) return;
     this.rowMap = new Map();

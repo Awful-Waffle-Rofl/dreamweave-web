@@ -36,11 +36,11 @@ const enc = new TextEncoder();
 const u16 = (n: number): number[] => [n & 0xff, (n >> 8) & 0xff];
 const u32 = (n: number): number[] => [...u16(n & 0xffff), ...u16(n >>> 16)];
 const str = (s: string): number[] => [...u16(enc.encode(s).length), ...enc.encode(s)];
-interface Built { state?: number; flags?: number; id?: string; title?: string; npc?: string; text?: string; counters?: [number, number, string][]; counterCount?: number; extra?: number[] }
+interface Built { times?: [number, number, number]; state?: number; flags?: number; id?: string; title?: string; npc?: string; text?: string; counters?: [number, number, string][]; counterCount?: number; extra?: number[] }
 const rowBytes = (r: Built = {}): number[] => {
   const counters = r.counters ?? [];
   const body = [
-    r.state ?? 2, r.flags ?? 0, ...u32(1), ...u32(2), ...u32(3), r.counterCount ?? counters.length, 0,
+    r.state ?? 2, r.flags ?? 0, ...(r.times ?? [1, 2, 3]).flatMap(u32), r.counterCount ?? counters.length, 0,
     ...str(r.id ?? 'SampleHunt'), ...str(r.title ?? 'Sample Hunt'), ...str(r.npc ?? ''), ...str(r.text ?? ''),
     ...counters.flatMap(([have, need, label]) => [...u16(have), ...u16(need), ...str(label)]),
     ...(r.extra ?? []),
@@ -147,5 +147,21 @@ describe('quest tracker wire v8: kill tasks', () => {
     const later = Uint8Array.from(v6);
     later[0] = version;
     expect(ok(later)).toEqual({ ...ok(v6), version });
+  });
+});
+
+describe('quest tracker wire v8: a row asked for', () => {
+  const ASKED_HEX = '0800000008000100c086fd6a00004d00010a00000000000000000000000001000a0053616d706c6548756e740b0053616d706c652048756e740d0048756e7465722053616d706c650000000032000d0053616d706c65204f6c74686f69';
+  /** A change with one row: a Track or a Random has picked a task not taken yet. Flags 10: Directions and Asked. */
+  const asked = message([rowBytes({ state: 1, flags: 10, times: [0, 0, 0], id: 'SampleHunt', title: 'Sample Hunt', npc: 'Hunter Sample', counters: [[0, 50, 'Sample Olthoi']] })], { parts: 0 });
+
+  it('reads bit3 as the mark, and leaves it off every other row', () => {
+    expect(kill(asked).rows).toEqual([{ id: 'SampleHunt', state: 'notTaken', anyCounter: false, directions: true, noGuide: false, asked: true,
+      touchedAtUnix: 0, turnedInAtUnix: 0, availableAtUnix: 0, title: 'Sample Hunt', npc: 'Hunter Sample', text: '', counters: [{ have: 0, need: 50, label: 'Sample Olthoi' }] }]);
+    for (const row of kill(G.fullList).rows) expect(row).not.toHaveProperty('asked');
+  });
+
+  it('is these bytes', () => {
+    expect(Buffer.from(asked).toString('hex')).toBe(ASKED_HEX);
   });
 });
