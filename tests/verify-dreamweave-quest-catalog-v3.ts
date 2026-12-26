@@ -1023,7 +1023,8 @@ describe('Quest List: debounced search and incremental rows (happy-dom)', () => 
     const inProgress = m.rows().slice(0, 20).map((r) => r.dataset.questId); // the first group is In progress (20 rows)
     expect(inProgress).toContain('quest_1'); // quest_1 moved into it
     expect(inProgress).not.toContain('quest_30'); // quest_30 left it
-    expect(after.get('quest_1')).toBe(before.get('quest_1')); // its row text did not change, so the element is reused
+    expect(after.get('quest_1')).not.toBe(before.get('quest_1')); // its row text changed with the start, so it is rebuilt
+    expect(after.get('quest_1')!.querySelector('.dwql-subtext')!.textContent).toBe('In progress');
   });
 });
 

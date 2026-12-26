@@ -168,7 +168,8 @@ describe('locked rows in the list model', () => {
     expect(buildListView(list, opts()).groups[0].rows.map((r) => r.questId)).toEqual(['o2', 'o', 'l']);
   });
   it('an in-progress quest that is not flagged locked is an ordinary row (the client never infers a lock)', () => {
-    expect(rowOf([e({ questId: 's', title: 'S', started: true, requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 's')).toMatchObject({ locked: false, subText: 'Ready to start' });
+    expect(rowOf([e({ questId: 's', title: 'S', started: true, requiresGuides: ['a'] }), e({ questId: 'a', title: 'A' })], 's')).toMatchObject({ locked: false, subText: 'In progress' });
+    expect(rowOf([e({ questId: 's', title: 'S' })], 's')!.subText).toBe('Ready to start');
   });
   it('the Hide locked pref is read defensively and defaults off', () => {
     expect(parseListPrefs(null).hideLocked).toBe(false);

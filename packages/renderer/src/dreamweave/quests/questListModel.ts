@@ -274,7 +274,7 @@ export function buildListView(entries: readonly LogEntry[], o: ListOptions): Lis
     else if (outOfSeason) subText = seasonRowText(e.season ?? {}, true, o.serverNowUnix);
     else if (isAbove) subText = `Requires level ${e.levelMin}`;
     else if (e.season && !e.started) subText = seasonRowText(e.season, false, o.serverNowUnix);
-    else subText = 'Ready to start';
+    else subText = e.started ? 'In progress' : 'Ready to start';
     return {
       questId: e.questId, title: e.title, tracked, exclusive: e.exclusive, subText,
       pillText: e.levelMin > 0 ? `Lv ${e.levelMin}+` : null, pillRed: isAbove, dim: isAbove || locked || outOfSeason, onCooldown, locked, outOfSeason,

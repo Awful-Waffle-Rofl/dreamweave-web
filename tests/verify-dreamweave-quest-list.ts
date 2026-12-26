@@ -7,7 +7,7 @@ import { loadDomWindow } from './_harness/dom.js';
 import type { LogEntry } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
 import { buildLogView } from '../packages/renderer/src/dreamweave/quests/questLogPanelModel.js';
 import {
-  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, buildListView, groupOf, isRepeatableEntry, parseListPrefs, pickFilteredRandom, remainingText, type ListOptions,
+  GROUP_LABELS, GROUP_ORDER, LIST_STALLED_TEXT, RewardBit, bitMask, buildListView, groupOf, isRepeatableEntry, parseListPrefs, pickFilteredRandom, remainingText, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QUEST_LIST_WAIT_MS, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { SNAPPABLE_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
@@ -336,6 +336,21 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     now = SERVER_NOW + 1;
     panel.update(1000, 1, none, false, source); // same store revision
     expect(heads()).toEqual(['Ready again  1']);
+  });
+  it('filtered Random uses the current server clock even when the open tab had nothing to redraw', async () => {
+    const mask = bitMask(RewardBit.Ring);
+    const said: string[] = [];
+    const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: mask }), say: (s) => said.push(s), rng: () => 0 });
+    t.panel.open();
+    const entries = [e({ questId: 'r', complete: true, kind: 'repeatable', cooldown: true, availableAtUnix: SERVER_NOW + 10, categories: mask })];
+    let now = SERVER_NOW;
+    const source = () => ({ entries, serverNowUnix: now });
+    t.panel.update(0, 1, t.none, false, source);
+    now = SERVER_NOW + 10;
+    t.panel.update(5000, 1, t.none, false, source); // same store revision, no cooling row on this tab
+    click(btn(t.root(), 'Random'));
+    expect(said).toEqual([]);
+    expect(t.log.tracked).toEqual(['r']);
   });
   it('server text reaches the DOM only as text', async () => {
     const { panel, root, src, none } = await make();
