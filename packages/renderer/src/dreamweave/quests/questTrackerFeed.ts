@@ -9,11 +9,12 @@
  *  - track / untrack / random / log: Requests. The server drops a Request from an unsubscribed session and rate limits
  *    to 8 per rolling 2 s, so each helper returns false (and sends nothing) before the Subscribe has gone out, and
  *    when the request would be the 9th inside 2 s.
+ *  - randomFiltered: op 11, only on a version 7 session (supportsRandomFiltered); same limiter.
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_CATALOG, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
-  buildHashRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
+  OP_CATALOG, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_RANDOM_FILTERED, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
+  buildHashRequest, buildRandomFilteredRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
@@ -141,6 +142,13 @@ export class QuestTrackerFeed {
   unmarkStep(stepIndex: number, questId: string): boolean { return this.request(OP_UNMARK_STEP, stepIndex, questId); }
   /** Ask the server to pick a quest. The reply is a Tracker update. */
   random(): boolean { return this.request(OP_RANDOM, 0, ''); }
+  /** Whether the server picks a filtered Random itself (op 11): subscribed, and the last header was version 7 or more. */
+  get supportsRandomFiltered(): boolean { return this.subscribed && (this.deps.store.wireVersion ?? 0) >= 7; }
+  /** Ask the server for a random quest under the list's search text and reward mask. False when unsupported or not sent. The reply is a Tracker update. */
+  randomFiltered(search: string, rewardMask: number): boolean {
+    if (!this.supportsRandomFiltered) return false;
+    return this.sendLimited(buildOpcodeMessage(QUEST_TRACKER_REQUEST, buildRandomFilteredRequest(search, rewardMask)), OP_RANDOM_FILTERED);
+  }
   /** Ask for a zero-based page of the quest log. The reply is a Log update. */
   log(page = 0): boolean { return this.request(OP_LOG, page, ''); }
 

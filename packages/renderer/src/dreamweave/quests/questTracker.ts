@@ -9,10 +9,14 @@
  * v3 (ACE Docs/WebClient/quest-tracker-v3.md) adds kind 5 CatalogState, kind 6 CatalogChunk, kind 7 Status and request ops 9 and 10:
  * the static guide catalog (cached by hash, questCatalog.ts) plus a per-character status indexed by catalog position.
  *
+ * v7 adds request op 11 RandomFiltered (a Random under the list's reward filter); every server message is byte-identical to v6
+ * apart from the header version.
+ *
  * The v1 contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
  *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done, 6 MarkStep, 7 UnmarkStep), u8 reserved, u16 page, string questId.
+ * Later ops: 8 List (v2), 9 Catalog and 10 Status (v3), 11 RandomFiltered (v7).
  * ClientConnection delivers every message it does not know as a generic 'message' event
  * ({ type: 'direct', opcode, payload } with the opcode consumed), so the parser takes the payload only.
  *
@@ -26,10 +30,10 @@
 export const QUEST_TRACKER_SUBSCRIBE = 0x4457000c;
 export const QUEST_TRACKER_UPDATE = 0x4457000d;
 export const QUEST_TRACKER_REQUEST = 0x4457000e;
-/** The version field of every Request (ops 1 to 8 alike, per the v2 contract). */
+/** The version field of every Request (all ops alike). */
 export const QUEST_TRACKER_VERSION = 1;
 /** The highest wire version this reader parses; the Subscribe carries it and the server answers in min(client, server). */
-export const QUEST_TRACKER_WIRE_VERSION = 6;
+export const QUEST_TRACKER_WIRE_VERSION = 7;
 export const MAX_STAMP_ROWS = 64;
 export const MAX_REWARD_LINES = 4;
 /** v4 entry tail: at most this many requiresGuides ids, each at most this many bytes. */
@@ -231,7 +235,7 @@ export interface StampsState {
 /** A seasonal guide (v5 catalog tail). `window` is display only (UTC unix seconds, start < end); the gate is the live event. */
 export interface QuestSeason { window?: { startUnix: number; endUnix: number } }
 
-export type QuestWireVersion = 1 | 2 | 3 | 4 | 5 | 6;
+export type QuestWireVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 /** v6: the inner guide's steps of the current wrapped step (3a, 3b, ...). Always null below v6, and null when the block is empty or damaged. */
 export interface TrackerSubSteps { parentStep: number; currentSub: number | null; innerQuestId: string; innerTitle: string; steps: TrackerStep[] }
 /** v6 MarkStep/UnmarkStep `page` for a sub-step: the wrapped step's index in the low byte, subIndex + 1 in the high byte. */
@@ -241,14 +245,14 @@ export function subStepPage(stepIndex: number, subIndex: number): number {
 export interface QuestTrackerTracker { version: QuestWireVersion; kind: 'tracker'; serverNowUnix: number; quest: TrackerQuest; steps: TrackerStep[]; pin: TrackerPin | null; subSteps: TrackerSubSteps | null }
 export interface QuestTrackerLog { version: QuestWireVersion; kind: 'log'; serverNowUnix: number; page: number; pages: number; entries: LogEntry[] }
 export interface QuestTrackerDisabled { version: QuestWireVersion; kind: 'disabled'; serverNowUnix: number }
-export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5 | 6; kind: 'started'; serverNowUnix: number; started: QuestStarted }
-export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5 | 6; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
+export interface QuestTrackerStarted { version: 2 | 3 | 4 | 5 | 6 | 7; kind: 'started'; serverNowUnix: number; started: QuestStarted }
+export interface QuestTrackerStamps { version: 2 | 3 | 4 | 5 | 6 | 7; kind: 'stamps'; serverNowUnix: number; stamps: StampsState }
 /** Kind 5. `hash` is the 8 hash bytes as 16 lowercase hex characters (wire order); '0000000000000000' is never a real hash. */
-export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
+export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6 | 7; kind: 'catalogState'; serverNowUnix: number; hash: string; guideCount: number; rewardsPending: boolean }
 /** Kind 6. `raw[i]` is entry i exactly as sent (length prefix included): the catalog hash covers those bytes. */
-export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
+export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6 | 7; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
 /** Kind 7. Record i is for catalog position firstIndex + i. */
-export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
+export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6 | 7; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
 export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps
   | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus;
 
@@ -256,7 +260,7 @@ export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count'
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
@@ -273,6 +277,8 @@ export const OP_LIST = 8;
 export const OP_CATALOG = 9;
 /** v3: StatusRequest, with the held catalog hash as an 8-byte tail. Send it only after a version 3 header. */
 export const OP_STATUS = 10;
+/** v7: a Random limited to a reward mask and the list's search text, picked by the server. Send it only after a version 7 header. */
+export const OP_RANDOM_FILTERED = 11;
 export const NO_HASH = '0000000000000000';
 /** Most entries a catalog chunk may claim (the guide count is a u16). */
 export const MAX_CHUNK_ENTRIES = 0xffff;
@@ -320,6 +326,18 @@ export function buildHashRequest(op: typeof OP_CATALOG | typeof OP_STATUS, hash:
   const b = new Uint8Array(18);
   b.set(buildRequest(op), 0);
   if (/^[0-9a-f]{16}$/.test(hash)) for (let i = 0; i < 8; i++) b[10 + i] = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
+  return b;
+}
+
+/**
+ * The C2S body of op 11: the request body with the search text in the id field (cut to 48 bytes, may be empty; page 0), then
+ * u32 rewardMask (bit 31 may be set).
+ */
+export function buildRandomFilteredRequest(search: string, rewardMask: number): Uint8Array {
+  const head = buildRequest(OP_RANDOM_FILTERED, 0, search);
+  const b = new Uint8Array(head.length + 4);
+  b.set(head, 0);
+  new DataView(b.buffer).setUint32(head.length, rewardMask >>> 0, true);
   return b;
 }
 
@@ -397,7 +415,7 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
   let version: QuestWireVersion = 1;
   if (bytes.length >= 4) {
     const v = dv.getUint32(0, true);
-    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6) return bad('version', `unsupported version ${v}`);
+    if (v !== 1 && v !== 2 && v !== 3 && v !== 4 && v !== 5 && v !== 6 && v !== 7) return bad('version', `unsupported version ${v}`);
     version = v;
   }
   if (bytes.length < HEADER_BYTES) return bad('too_short', `header needs ${HEADER_BYTES} bytes`);
@@ -415,27 +433,27 @@ function parse(bytes: Uint8Array): QuestTrackerParse {
       return { ok: true, msg: parseLog(dv, bytes, count, serverNowUnix, version) };
     case 3:
       if (version < 2) return bad('kind', 'kind 3 needs version 2');
-      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5 | 6) };
+      return { ok: true, msg: parseStarted(dv, bytes, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7) };
     case 4:
       if (version < 2) return bad('kind', 'kind 4 needs version 2');
       if (count > MAX_STAMP_ROWS) return bad('count', `count ${count} exceeds ${MAX_STAMP_ROWS}`);
-      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5 | 6) };
+      return { ok: true, msg: parseStamps(dv, bytes, count, serverNowUnix, version as 2 | 3 | 4 | 5 | 6 | 7) };
     case 5:
       if (version < 3) return bad('kind', 'kind 5 needs version 3');
-      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5 | 6) };
+      return { ok: true, msg: parseCatalogState(dv, bytes, serverNowUnix, version as 3 | 4 | 5 | 6 | 7) };
     case 6:
       if (version < 3) return bad('kind', 'kind 6 needs version 3');
       if (count > MAX_CHUNK_ENTRIES) return bad('count', `count ${count} exceeds ${MAX_CHUNK_ENTRIES}`);
-      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6) };
+      return { ok: true, msg: parseCatalogChunk(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7) };
     case 7:
       if (version < 3) return bad('kind', 'kind 7 needs version 3');
-      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6) };
+      return { ok: true, msg: parseStatus(dv, bytes, count, serverNowUnix, version as 3 | 4 | 5 | 6 | 7) };
     default:
       return bad('kind', `unknown kind ${kindByte}`);
   }
 }
 
-function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerCatalogState {
+function parseCatalogState(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7): QuestTrackerCatalogState {
   if (bytes.length < HEADER_BYTES + 11) throw new Fail('truncated', 'catalog state: needs 11 bytes');
   return {
     version, kind: 'catalogState', serverNowUnix, hash: hex8(bytes, HEADER_BYTES),
@@ -497,7 +515,7 @@ export function readCatalogEntry(dv: DataView, bytes: Uint8Array, pos: number, w
   };
 }
 
-function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerCatalogChunk {
+function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7): QuestTrackerCatalogChunk {
   if (bytes.length < HEADER_BYTES + 14) throw new Fail('truncated', 'catalog chunk: needs 14 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const chunkIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -518,7 +536,7 @@ function parseCatalogChunk(dv: DataView, bytes: Uint8Array, count: number, serve
 
 const GROUPS: StatusRecord['group'][] = ['progress', 'notStarted', 'repeatable', 'complete'];
 
-function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6): QuestTrackerStatus {
+function parseStatus(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 3 | 4 | 5 | 6 | 7): QuestTrackerStatus {
   if (bytes.length < HEADER_BYTES + 13) throw new Fail('truncated', 'status: needs 13 body bytes');
   const hash = hex8(bytes, HEADER_BYTES);
   const firstIndex = dv.getUint16(HEADER_BYTES + 8, true);
@@ -671,7 +689,7 @@ function readQuestTail(q: Cursor, quest: TrackerQuest): void {
   quest.reward = { status, random: (flags & 1) !== 0, varies: (flags & 2) !== 0, partial: (flags & 4) !== 0, lines };
 }
 
-function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6): QuestTrackerStarted {
+function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7): QuestTrackerStarted {
   // Self-delimiting like every other block: a u16 length, then the fields; bytes a later version appends are skipped.
   const sp = span(dv, bytes, HEADER_BYTES, 0, 'quest started');
   const c = new Cursor(dv, bytes, sp.start, sp.end, 'quest started');
@@ -682,7 +700,7 @@ function parseStarted(dv: DataView, bytes: Uint8Array, serverNowUnix: number, ve
   return { version, kind: 'started', serverNowUnix, started: { questId, title, levelMin, kind } };
 }
 
-function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6): QuestTrackerStamps {
+function parseStamps(dv: DataView, bytes: Uint8Array, count: number, serverNowUnix: number, version: 2 | 3 | 4 | 5 | 6 | 7): QuestTrackerStamps {
   const c = new Cursor(dv, bytes, HEADER_BYTES, bytes.length, 'stamps');
   const ownCount = c.u32();
   const accountTotal = c.u32();

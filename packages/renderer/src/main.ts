@@ -10151,6 +10151,8 @@ async function main() {
     requestPage: (page) => questTrackerFeed.log(page),
     track: (id) => { questTrackerFeed.track(id); questsPinsPanel.reveal(); },
     random: () => { questTrackerFeed.random(); questsPinsPanel.reveal(); },
+    randomFiltered: (search, mask) => { const sent = questTrackerFeed.randomFiltered(search, mask); if (sent) questsPinsPanel.reveal(); return sent; },
+    supportsRandomFiltered: () => questTrackerFeed.supportsRandomFiltered,
     say: (t) => gameUI.addSystemMessage(t, chatColorFor(ChatMessageType.System), ChatMessageType.System),
     requestList: () => questTrackerFeed.requestList(),
     playerLevel: () => playerState.level ?? 0,
