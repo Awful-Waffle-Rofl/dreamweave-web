@@ -807,6 +807,8 @@ describe('kill tasks window: the asked row is on screen', () => {
   const layOut = () => {
     win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
       const parent = this.parentElement;
+      // The rig's HUD is the page body: not scaled, so its rect is its layout size.
+      if (this.tagName === 'BODY') return { left: 0, top: 0, width: this.offsetWidth, height: this.offsetHeight, right: this.offsetWidth, bottom: this.offsetHeight };
       const top = parent?.className === 'dwkt-body' ? TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop : TOP;
       return { left: 0, top, width: 300, height: PITCH, right: 300, bottom: top + PITCH };
     };
@@ -935,5 +937,126 @@ describe('kill tasks window: under the game\'s panels', () => {
     r.pass(16);
     expect(r.root()!.parentElement).toBe(host);
     expect(r.shown()).toEqual(['A']);
+  });
+});
+
+describe('kill tasks window: a HUD scaled down below 800x600', () => {
+  const W = 800, H = 600, TOP = 100, PITCH = 40;
+  /**
+   * The HUD of an 800x600 design screen drawn at `s`: the window, the pointer and every rect are in page px, styles and
+   * scrollTop in design px. happy-dom lays nothing out, so a window is as high as it is sized to or as its rows.
+   */
+  const hud = async (s: number) => {
+    win = await loadDomWindow({ innerWidth: W * s, innerHeight: H * s });
+    doc = win.document;
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const state = { shown: true };
+    Object.defineProperty(host, 'offsetWidth', { configurable: true, get: () => (state.shown ? W : 0) });
+    Object.defineProperty(host, 'offsetHeight', { configurable: true, get: () => (state.shown ? H : 0) });
+    host.getBoundingClientRect = () => (state.shown ? { left: 0, top: 0, width: W * s, height: H * s } : { left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+    Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!state.shown) return 0;
+        const natural = parseInt(this.style.height, 10) || 60 + PITCH * this.querySelectorAll('[data-task]').length;
+        return Math.min(natural, parseInt(this.style.maxHeight, 10) || Infinity);
+      },
+    });
+    win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const parent = this.parentElement;
+      let left = parseInt(this.style.left, 10) || 0;
+      let top = parseInt(this.style.top, 10) || 0;
+      let height = this.offsetHeight;
+      if (parent?.className === 'dwkt-body') { top = TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop; height = PITCH; }
+      else if (this.className === 'dwkt-body') top = TOP;
+      const width = parseInt(this.style.width, 10) || 300;
+      return { left: left * s, top: top * s, width: width * s, height: height * s, right: (left + width) * s, bottom: (top + height) * s };
+    };
+    return { host: host as HTMLElement, state };
+  };
+  const style = (r: ReturnType<typeof rig>) => {
+    const t = r.root()!.style;
+    return { x: parseInt(t.left, 10), y: parseInt(t.top, 10), w: parseInt(t.width, 10) };
+  };
+  /** A press on `sel` at a design point, the pointer moved by (dx, dy) design px, then released. */
+  const drag = (r: ReturnType<typeof rig>, s: number, sel: string, dx: number, dy: number) => {
+    const from = style(r);
+    const at = (x: number, y: number) => ({ clientX: (from.x + 10 + x) * s, clientY: (from.y + 5 + y) * s, bubbles: true });
+    r.root()!.querySelector(sel)!.dispatchEvent(new win.MouseEvent('mousedown', at(0, 0)));
+    win.dispatchEvent(new win.MouseEvent('mousemove', at(dx, dy)));
+    win.dispatchEvent(new win.MouseEvent('mouseup', at(dx, dy)));
+  };
+  const saved = (r: ReturnType<typeof rig>) => loadFloatyWindowStates(r.storage, 'acct:One')[KILL_TASKS_WINDOW_ID];
+  const five = () => [1, 2, 3, 4, 5].map((n) => at(`T${n}`, n));
+
+  it.each([1, 0.8])('at scale %s a title drag follows the pointer, by a little and to the right and bottom edges', async (s) => {
+    const { host } = await hud(s);
+    const r = rig({ host });
+    r.list(...five());
+    expect(style(r)).toEqual({ x: 460, y: 320, w: 340 });
+    drag(r, s, '.dwkt-title', -2, -2);
+    expect(style(r)).toEqual({ x: 458, y: 318, w: 340 });
+    drag(r, s, '.dwkt-title', -100, -100);
+    expect(saved(r)).toMatchObject({ x: 358, y: 218, w: 340 });
+    drag(r, s, '.dwkt-title', 5000, 5000);
+    expect(style(r)).toEqual({ x: W - 340, y: H - 260, w: 340 });
+  });
+
+  it.each([1, 0.8])('at scale %s the corner grip sizes by what the pointer moved, down to the bottom edge', async (s) => {
+    const { host } = await hud(s);
+    const r = rig({ host });
+    r.list(...five());
+    drag(r, s, '.dwkt-title', -100, -200);
+    drag(r, s, '.dwkt-grip', -30, 0);
+    expect(saved(r)).toMatchObject({ x: 360, y: 120, w: 310, h: 260 });
+    drag(r, s, '.dwkt-grip', 0, 40);
+    expect(saved(r)).toMatchObject({ w: 310, h: 300 });
+    drag(r, s, '.dwkt-grip', 0, 5000);
+    expect(saved(r)).toMatchObject({ y: 120, h: H - 120 });
+  });
+
+  it.each([1, 0.8])('at scale %s a window with no saved height grows as far as the design screen goes', async (s) => {
+    const { host } = await hud(s);
+    const r = rig({ host });
+    r.list(...five());
+    expect(r.root()!.style.maxHeight).toBe(`${H - 320}px`);
+  });
+
+  it.each([1, 0.8])('at scale %s an asked row is scrolled to the top of the list exactly', async (s) => {
+    const { host } = await hud(s);
+    const r = rig({ host });
+    const again = ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60 });
+    r.list(...Array.from({ length: 11 }, (_, i) => at(`T${i}`, 10 + i)), again);
+    r.change({ ...again, asked: true });
+    const body = r.root()!.querySelector('.dwkt-body') as HTMLElement;
+    body.scrollTop = 800;
+    r.change({ ...again, asked: false });
+    r.change({ ...again, asked: true });
+    const row = r.all('[data-task="R"]')[0]!;
+    expect(row.getBoundingClientRect().top).toBeCloseTo(body.getBoundingClientRect().top, 6);
+    expect(body.scrollTop).toBe(Array.from(body.children).indexOf(row) * PITCH);
+  });
+
+  it('a place and a height saved on a bigger screen are brought onto the design screen, and kept as saved', async () => {
+    const { host } = await hud(0.8);
+    const r = rig({ host });
+    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 1000, y: 500, w: 340, h: 900 });
+    r.list(...five());
+    expect(style(r)).toEqual({ x: W - 340, y: H - 140, w: 340 });
+    expect(r.root()!.style.height).toBe(`${H}px`);
+    expect(saved(r)).toMatchObject({ x: 1000, y: 500, h: 900 });
+  });
+
+  it.each([1, 0.8])('at scale %s a window built while the HUD is hidden takes its saved place when shown', async (s) => {
+    const { host, state } = await hud(s);
+    state.shown = false;
+    const r = rig({ host });
+    saveFloatyWindowState(r.storage, 'acct:One', KILL_TASKS_WINDOW_ID, { x: 460, y: 440, w: 340, h: 600 });
+    r.list(...five());
+    state.shown = true;
+    r.frame();
+    expect(style(r)).toEqual({ x: 460, y: 440, w: 340 });
+    expect(r.root()!.style.height).toBe('600px');
   });
 });

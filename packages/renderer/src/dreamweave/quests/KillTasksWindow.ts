@@ -9,6 +9,7 @@ import { KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindow
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
+import { hudDesignScale } from '../map/worldMapHost.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
 import { QP_WIDTH_DEFAULT, QP_WIDTH_MAX, QP_WIDTH_MIN, clampQpSize } from './questsPinsModel.js';
 import { KT_ROWS, type KillTasksModel, type KtActiveRow, type KtNpcRow, type KtTimerRow, type KtView } from './killTasksModel.js';
@@ -151,7 +152,10 @@ export class KillTasksWindow {
       this.drawn = view;
       this.drawnRoute = route;
       this.draw(view);
-    } else if (this.lastHeight === 0) this.place(); // built while the HUD was hidden: placed once it can be measured
+    } else if (this.lastHeight === 0 && this.root!.offsetHeight > 0) {
+      this.applyGeometry(this.root!); // built while the HUD was hidden, when its scale could not be measured either
+      this.place();
+    }
     if (this.revealId !== null) this.showRevealed();
   }
 
@@ -163,7 +167,7 @@ export class KillTasksWindow {
     const body = this.body;
     if (!body) return;
     const row = (Array.from(body.children) as HTMLElement[]).find((e) => e.dataset.task === this.revealId);
-    if (row) body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    if (row) body.scrollTop += (row.getBoundingClientRect().top - body.getBoundingClientRect().top) / hudDesignScale(this.host).y;
     this.revealId = null;
   }
 
@@ -196,15 +200,26 @@ export class KillTasksWindow {
     this.deps.saveGeometry(this.geometry);
   }
 
-  private viewport(): { w: number; h: number } {
+  private page(): { w: number; h: number } {
     const w = this.doc.defaultView;
     return { w: w?.innerWidth ?? 1024, h: w?.innerHeight ?? 768 };
+  }
+
+  /**
+   * The screen in the HUD's design px, which everything here is in: styles, saved places and the snap layout. Below 800x600
+   * the HUD is drawn scaled down, so the pointer and every measured rect are divided by the scale first.
+   */
+  private viewport(k = hudDesignScale(this.host)): { w: number; h: number } {
+    const p = this.page();
+    return { w: p.w / k.x, h: p.h / k.y };
   }
 
   /** 5 until the player has resized the window, then as many as its height holds. */
   private rowCap(): number {
     const h = this.saved()?.h;
-    return typeof h === 'number' ? rowsThatFit(Math.min(h, this.viewport().h)) : KT_ROWS;
+    if (typeof h !== 'number') return KT_ROWS;
+    // The design screen is never smaller than the page, so the HUD is measured (every frame here) only when it matters.
+    return rowsThatFit(h <= this.page().h ? h : Math.min(h, this.viewport().h));
   }
 
   private open(): void {
@@ -221,21 +236,13 @@ export class KillTasksWindow {
     root.setAttribute('role', 'group');
     root.setAttribute('aria-label', KILL_TASKS_TITLE);
     root.tabIndex = -1;
-    const vp = this.viewport();
-    const g = this.saved();
-    const size = clampQpSize(g?.w ?? QP_WIDTH_DEFAULT, g?.h ?? 0, vp.w, vp.h);
-    root.style.width = `${size.w}px`;
-    if (typeof g?.h === 'number') root.style.height = `${size.h}px`;
-    const at = typeof g?.x === 'number' && typeof g.y === 'number'
-      ? clampWindowPosition(g.x, g.y, size.w, HEIGHT_MIN, vp.w, vp.h)
-      : clampWindowPosition(vp.w - size.w, FALLBACK_TOP, size.w, HEIGHT_MIN, vp.w, vp.h);
-    root.style.left = `${at.x}px`;
-    root.style.top = `${at.y}px`;
+    this.applyGeometry(root);
     const title = this.el('div', 'dwkt-title', KILL_TASKS_TITLE);
     title.title = 'Drag to move';
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: KILL_TASKS_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: () => false,
+      scale: () => hudDesignScale(this.host),
       moved: (r) => { this.save({ x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
     });
     this.body = this.el('div', 'dwkt-body');
@@ -246,6 +253,20 @@ export class KillTasksWindow {
     this.opacity = new WindowOpacity(root, (engaged) => windowBackgroundAlpha(this.deps.windowOpacity?.() ?? {}, engaged));
     this.drawn = null;
     this.lastHeight = -1;
+  }
+
+  /** The saved size and place, or the default ones, brought onto the screen. */
+  private applyGeometry(root: HTMLElement): void {
+    const vp = this.viewport();
+    const g = this.saved();
+    const size = clampQpSize(g?.w ?? QP_WIDTH_DEFAULT, g?.h ?? 0, vp.w, vp.h);
+    root.style.width = `${size.w}px`;
+    if (typeof g?.h === 'number') root.style.height = `${size.h}px`;
+    const at = typeof g?.x === 'number' && typeof g.y === 'number'
+      ? clampWindowPosition(g.x, g.y, size.w, HEIGHT_MIN, vp.w, vp.h)
+      : clampWindowPosition(vp.w - size.w, FALLBACK_TOP, size.w, HEIGHT_MIN, vp.w, vp.h);
+    root.style.left = `${at.x}px`;
+    root.style.top = `${at.y}px`;
   }
 
   /** mouseup comes before click, and the redraw waits for the next frame, so the click lands. */
@@ -269,17 +290,20 @@ export class KillTasksWindow {
       const root = this.root;
       const w = this.doc.defaultView;
       if (!root || !w) return;
-      const r = root.getBoundingClientRect();
+      const k = hudDesignScale(this.host);
+      const b = root.getBoundingClientRect();
+      const r = { left: b.left / k.x, top: b.top / k.y, width: b.width / k.x, height: b.height / k.y, bottom: b.bottom / k.y };
+      const screen = this.viewport(k);
       const startX = ev.clientX;
       const startY = ev.clientY;
       // Held by its bottom edge, it grows upward: the room is above that edge, not below the top.
-      const most = Math.max(HEIGHT_MIN, this.hold(root, r.width).bottom === null ? w.innerHeight - r.top : r.bottom);
+      const most = Math.max(HEIGHT_MIN, this.hold(root, r.width).bottom === null ? screen.h - r.top : r.bottom);
       let last: { x: number; y: number; w: number; h: number } | null = null;
       const move = (m: MouseEvent): void => {
-        const nw = Math.round(Math.min(Math.max(QP_WIDTH_MIN, r.width + m.clientX - startX), QP_WIDTH_MAX));
-        const nh = Math.round(Math.min(Math.max(HEIGHT_MIN, r.height + m.clientY - startY), most));
+        const nw = Math.round(Math.min(Math.max(QP_WIDTH_MIN, r.width + (m.clientX - startX) / k.x), QP_WIDTH_MAX));
+        const nh = Math.round(Math.min(Math.max(HEIGHT_MIN, r.height + (m.clientY - startY) / k.y), most));
         // Docked to the right edge, a wider window grows to the left: the snap layout says where it goes.
-        const want = { x: Math.round(Math.max(0, Math.min(r.left, w.innerWidth - nw))), y: Math.round(r.top), w: nw, h: nh };
+        const want = { x: Math.round(Math.max(0, Math.min(r.left, screen.w - nw))), y: Math.round(r.top), w: nw, h: nh };
         last = this.deps.adjustResize?.(want) ?? want;
         placePanel(root, last.x, last.y);
         root.style.width = `${last.w}px`;
