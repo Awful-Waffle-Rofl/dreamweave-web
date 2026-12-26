@@ -18,6 +18,7 @@ import { PinFlag, PinOp, type PinEntry, type PinRequestArgs } from '../packages/
 import { setQuestsIconVisible, buildHudIcons } from '../packages/renderer/src/dreamweave/reportissue/ReportIssueForm.js';
 import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
 import { ZLayer, zLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const NOW_MS = 1_000_000_000_000; // local clock
 const SKEW = 5000; // the server runs 5000 s ahead of the local clock
@@ -83,7 +84,7 @@ const qpinFor = (mode: 'beam' | 'unreachable' = 'beam'): NonNullable<TrackerStat
 const questView = (q: Partial<TrackerQuest> = {}, steps: TrackerStep[] = [step({ state: 'current', text: 'Find the lever', counter: { have: 7, need: 10 } })], pin: TrackerState['pin'] = null): QuestsPinsInput =>
   input(tstate(q, steps, pin));
 const click = (el: Element | null) => (el as HTMLElement).click();
-const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label) ?? null;
+const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => (b.textContent || b.title) === label) ?? null;
 const FIVE = [
   step({ state: 'done', text: 'one' }), step({ state: 'done', text: 'two' }), step({ state: 'current', text: 'three' }),
   step({ state: 'todo', text: 'four' }), step({ state: 'hidden' }),
@@ -396,7 +397,7 @@ describe('Quests & Pins window DOM', () => {
     expect(panel.isOpen).toBe(true);
     const r = root()!;
     expect(r.textContent).toContain('No quest tracked');
-    click(btn(r, 'Random'));
+    click(btn(r, RANDOM_QUEST_TEXT));
     click(btn(r, 'List'));
     click(btn(r, 'Pins')); // the pins stay reachable with no quest tracked
     expect(calls).toEqual(['random', 'list', 'pins']);
@@ -416,13 +417,24 @@ describe('Quests & Pins window DOM', () => {
     panel.update(0, 1, 0, () => questView({ attributed: true, attribution: "Source: Asheron's Call Community Wiki (CC-BY-SA)" }));
     const r = root()!;
     expect(btn(r, 'Source wiki')!.title).toBe("Source: Asheron's Call Community Wiki (CC-BY-SA)");
-    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, 'Random')); click(btn(r, 'List')); click(btn(r, 'Pins'));
+    click(btn(r, 'Source wiki')); click(btn(r, 'Untrack')); click(btn(r, RANDOM_QUEST_TEXT)); click(btn(r, 'List')); click(btn(r, 'Pins'));
     expect(urls).toEqual(['https://wiki.example/Mite_Maze']);
     expect(calls).toEqual(['untrack', 'random', 'list', 'pins']);
     panel.update(0, 2, 0, () => questView({ wikiUrl: 'javascript:alert(1)' }));
     expect(btn(root()!, 'Source wiki')).toBeNull();
-    const labels = [...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent);
-    expect(labels).toEqual(['Untrack', 'Random', 'List', 'Pins']);
+    const labels = [...root()!.querySelectorAll('.dwqp-buttons button')].map((b) => b.textContent || b.title);
+    expect(labels).toEqual(['Untrack', RANDOM_QUEST_TEXT, 'List', 'Pins']);
+  });
+  it('Random is a die with a tooltip and an accessible name, with a quest tracked and without', async () => {
+    const { panel, root, calls } = await make();
+    for (const [rev, view] of [[1, questView()], [2, input(null)]] as const) {
+      panel.update(0, rev, 0, () => view);
+      const b = [...root()!.querySelectorAll('.dwqp-buttons button')].filter((x) => x.querySelector('svg'));
+      expect(b.map((x) => [(x as HTMLElement).title, x.getAttribute('aria-label'), x.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
+      expect(b[0]!.querySelectorAll('circle')).toHaveLength(5);
+      click(b[0] as HTMLElement);
+    }
+    expect(calls).toEqual(['random', 'random']);
   });
   it('Source wiki without an attribution has a plain tooltip; a credit with no link rides a bare "Source" label', async () => {
     const { panel, root } = await make();

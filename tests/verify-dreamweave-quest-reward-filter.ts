@@ -11,6 +11,7 @@ import {
   NO_REWARD_MATCH_TEXT, REWARD_GROUPS, RewardBit, bitMask, buildListView, groupMask, parseListPrefs, passesRewardMask, pickFilteredRandom, rewardMaskCount, type ListOptions,
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const NOW = 2_000_000_000;
 const B = (...bits: number[]): number => bits.reduce((m, b) => (m | bitMask(b)) >>> 0, 0);
@@ -254,7 +255,7 @@ describe('reward filter: panel (DOM)', () => {
   it('Random with no chips is the server random, unchanged', async () => {
     const t = await make();
     t.open(all);
-    click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
+    click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.randoms).toBe(1);
     expect(t.log.tracked).toEqual([]);
   });
@@ -262,7 +263,7 @@ describe('reward filter: panel (DOM)', () => {
     const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false } as never) });
     t.open(all);
     expect(t.rewardsBtn().textContent).toBe('Rewards');
-    click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
+    click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.randoms).toBe(1);
     expect(t.log.tracked).toEqual([]);
   });
@@ -273,7 +274,7 @@ describe('reward filter: panel (DOM)', () => {
     ];
     const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
     t.open(rows);
-    click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
+    click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.tracked).toEqual(['good']);
     expect(t.log.randoms).toBe(0);
     expect(t.log.said).toEqual([]);
@@ -281,7 +282,7 @@ describe('reward filter: panel (DOM)', () => {
   it('Random with a filter and no qualifying row says so and tracks nothing', async () => {
     const t = await make({ loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: B(RewardBit.Ring) }) });
     t.open([e({ questId: 'l', categories: B(RewardBit.Ring), locked: true }), e({ questId: 'x', categories: B(RewardBit.Xp) })]);
-    click([...t.root().querySelectorAll('button')].find((b) => b.textContent === 'Random'));
+    click([...t.root().querySelectorAll('button')].find((b) => b.title === RANDOM_QUEST_TEXT));
     expect(t.log.said).toEqual([NO_REWARD_MATCH_TEXT]);
     expect(NO_REWARD_MATCH_TEXT).toBe('No open quests match the reward filter.');
     expect(t.log.tracked).toEqual([]);

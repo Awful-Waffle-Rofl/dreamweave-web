@@ -11,6 +11,7 @@ import {
 } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { QUEST_LOG_ROOT_ID, QUEST_LIST_WAIT_MS, QuestLogPanel, type ListSource, type QuestLogPanelDeps } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 import { SNAPPABLE_WINDOW_IDS } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 
 const SERVER_NOW = 2_000_000_000;
 
@@ -230,7 +231,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     return { win, doc, panel, log, root, src, none, setLevel: (n: number) => { level = n; } };
   }
   const click = (el: Element | null | undefined) => (el as HTMLElement).click();
-  const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label);
+  const btn = (root: HTMLElement, label: string) => [...root.querySelectorAll('button')].find((b) => (b.textContent || b.title) === label);
   const list = [
     e({ questId: 'c', title: 'Done One', complete: true }), e({ questId: 'n', title: 'Fresh', levelMin: 10 }), e({ questId: 'p', title: 'Going', started: true }),
     e({ questId: 'd', title: 'Daily Dig', kind: 'daily' }), e({ questId: 'hi', title: 'Too High', levelMin: 99, exclusive: true }),
@@ -349,7 +350,7 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     t.panel.update(0, 1, t.none, false, source);
     now = SERVER_NOW + 10;
     t.panel.update(5000, 1, t.none, false, source); // same store revision, no cooling row on this tab
-    click(btn(t.root(), 'Random'));
+    click(btn(t.root(), RANDOM_QUEST_TEXT));
     expect(said).toEqual([]);
     expect(t.log.tracked).toEqual(['r']);
   });
@@ -364,8 +365,29 @@ describe('QuestLogPanel as the Quest List (DOM)', () => {
     const { panel, log, root, src, none } = await make();
     panel.open();
     panel.update(0, 1, none, false, src(list));
-    click(btn(root(), 'Random'));
+    click(btn(root(), RANDOM_QUEST_TEXT));
     expect(log.randoms).toBe(1);
+  });
+  it('Random is a die with a tooltip and an accessible name, and it picks, in all three views', async () => {
+    const { panel, log, root, src, none } = await make();
+    const die = (): void => {
+      const dice = [...root().querySelectorAll('button')].filter((b) => b.querySelector('svg'));
+      expect(dice.map((b) => [b.title, b.getAttribute('aria-label'), b.textContent])).toEqual([['Pick a random quest', 'Pick a random quest', '']]);
+      expect(dice[0]!.querySelectorAll('circle')).toHaveLength(5);
+      click(dice[0]);
+    };
+    panel.open();
+    panel.update(0, 1, none, false, () => null); // still loading
+    expect(root().textContent).toContain('Loading quests');
+    die();
+    const paged = () => buildLogView({ page: 0, pages: 2, entries: [e({ questId: 'pg', title: 'Paged' })] }, SERVER_NOW);
+    panel.update(QUEST_LIST_WAIT_MS, 1, paged, false, () => null);
+    expect(btn(root(), 'Next')).toBeDefined();
+    die();
+    panel.update(QUEST_LIST_WAIT_MS + 1000, 2, none, false, src(list));
+    expect(root().textContent).toContain('Fresh');
+    die();
+    expect(log.randoms).toBe(3);
   });
   it('a level change redraws the header without a store change', async () => {
     const { panel, root, src, none, setLevel } = await make();
