@@ -63,7 +63,7 @@ export interface AgentPort {
    * Strict lever doors (tools/playtest/lever-doors.ts; optional, a port without them cannot work a lever): walk to a playbook position (landblock-local, with its cell), stopping
    * within `within` metres, and read a door's state in the client's own view (true open, false shut, null not in view).
    */
-  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number, opts?: { avoidMonsters?: boolean }): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
+  walkToPoint?(point: LeverPoint, within: number, timeoutMs?: number): Promise<{ ok: boolean; text: string; reason?: WalkStopReason }>;
   /**
    * Wait until the world is up and stable after a portal (screen `world`, position still, zone known), at most `timeoutMs`. Optional: absent, a baked walk starts at once. The
    * server's navto is used when this says the world is not ready (the body is still in portal space, or the zone feed has not answered).

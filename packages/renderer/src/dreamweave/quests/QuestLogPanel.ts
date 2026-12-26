@@ -40,6 +40,10 @@ export interface QuestLogPanelDeps {
   requestPage(page: number): boolean;
   track(questId: string): void;
   random(): void;
+  /** Sends a filtered Random to the server (wire v7); false when not sent, and then the pick is made here unless supportsRandomFiltered. */
+  randomFiltered(search: string, rewardMask: number): boolean;
+  /** Whether the session supports randomFiltered, so a refused send (rate limit) is not replaced by a local pick. */
+  supportsRandomFiltered(): boolean;
   /** A system chat line (the empty-pick message of a filtered Random). Absent: the message is dropped. */
   say?(text: string): void;
   /** Uniform pick for the filtered Random, [0, 1). Absent: the model's default generator. */
@@ -597,12 +601,15 @@ export class QuestLogPanel {
   }
 
   /**
-   * Random in the list. With no reward filter the server picks (unchanged). With one, the pick is made here among the rows that pass every active
-   * filter and could be tracked, and goes through the Track button's path (deps.track also reveals the tracker, as the server's Random does).
+   * Random in the list. With no reward filter the server picks (op 3). With one, a version 7 session asks the server too (op 11, which also carries the
+   * search text); a refused send does nothing, never a local pick. Below version 7 the pick is made here among the rows that pass every active filter
+   * and could be tracked, and goes through the Track button's path (deps.track also reveals the tracker, as the server's Random does).
    */
   private randomClick(): void {
     const src = this.lastSrc;
     if (!this.prefs.rewardMask || !src) { this.deps.random(); return; }
+    if (this.deps.randomFiltered(this.search.trim(), this.prefs.rewardMask >>> 0)) return;
+    if (this.deps.supportsRandomFiltered()) return;
     const id = pickFilteredRandom(src.entries, {
       playerLevel: this.deps.playerLevel?.() ?? 0, trackedId: src.trackedId, serverNowUnix: src.serverNowUnix, tab: this.prefs.tab,
       hideAbove: this.prefs.hideAbove, hideLocked: this.prefs.hideLocked, hideOutOfSeason: this.prefs.hideOutOfSeason, rewardMask: this.prefs.rewardMask, showCompleted: this.showCompleted, search: this.search,

@@ -33,6 +33,7 @@ const settle = async (): Promise<void> => { await frame(); await frame(); };
     document.body.innerHTML = '';
     let entries = make(0);
     const panel = new QuestLogPanel(document, document.body, {
+      randomFiltered: () => false, supportsRandomFiltered: () => false,
       requestPage: () => true, track: () => {}, random: () => {}, requestList: () => true, playerLevel: () => 60,
       loadPosition: () => null, savePosition: () => {}, isDisabled: () => false, loadPrefs: () => ({ tab: 'permanent', hideAbove: false, hideLocked: false, rewardMask: 0 }),
     });

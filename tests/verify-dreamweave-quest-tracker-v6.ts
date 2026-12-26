@@ -39,7 +39,7 @@ const tracker = (b: Uint8Array): QuestTrackerTracker => {
 const SUBLEN_AT = V6.trackerNoSubs.length - 2;
 
 describe('quest tracker wire v6', () => {
-  it('speaks version 8 and builds the Subscribe body for it', () => {
+  it('subscribes with the current version, 8', () => {
     expect(QUEST_TRACKER_WIRE_VERSION).toBe(8);
     expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([8, 0, 0, 0, 0, 0, 0, 0]);
   });

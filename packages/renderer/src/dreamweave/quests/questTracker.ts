@@ -9,14 +9,17 @@
  * v3 (ACE Docs/WebClient/quest-tracker-v3.md) adds kind 5 CatalogState, kind 6 CatalogChunk, kind 7 Status and request ops 9 and 10:
  * the static guide catalog (cached by hash, questCatalog.ts) plus a per-character status indexed by catalog position.
  *
+ * v7 adds request op 11 RandomFiltered (a Random under the list's reward filter); every server message is byte-identical to v6
+ * apart from the header version.
+ *
  * v8 (ACE Docs/WebClient/quest-tracker-v8.md) adds kind 8 KillTasks: the character's kill tasks as rows, a whole list first and then
  * only the rows that changed. The catalog, its hash and the tracker body are those of v6.
- * (v7 changed a request only: every server message of a v7 session reads as v6.)
  *
  * The v1 contract is frozen in the ACE repo at Docs/WebClient/quest-tracker-v1.md:
  *  - C2S 0x4457000C QuestTrackerSubscribe: u32 version, u32 flags (0);
  *  - S2C 0x4457000D QuestTrackerUpdate: a 12-byte header, then a body by kind (0 Tracker, 1 Log, 2 Disabled);
  *  - C2S 0x4457000E QuestTrackerRequest: u32 version, u8 op (1 Track, 2 Untrack, 3 Random, 4 Log, 5 Done, 6 MarkStep, 7 UnmarkStep), u8 reserved, u16 page, string questId.
+ * Later ops: 8 List (v2), 9 Catalog and 10 Status (v3), 11 RandomFiltered (v7).
  * ClientConnection delivers every message it does not know as a generic 'message' event
  * ({ type: 'direct', opcode, payload } with the opcode consumed), so the parser takes the payload only.
  *
@@ -30,7 +33,7 @@
 export const QUEST_TRACKER_SUBSCRIBE = 0x4457000c;
 export const QUEST_TRACKER_UPDATE = 0x4457000d;
 export const QUEST_TRACKER_REQUEST = 0x4457000e;
-/** The version field of every Request (ops 1 to 8 alike, per the v2 contract). */
+/** The version field of every Request (all ops alike). */
 export const QUEST_TRACKER_VERSION = 1;
 /** The highest wire version this reader parses; the Subscribe carries it and the server answers in min(client, server). */
 export const QUEST_TRACKER_WIRE_VERSION = 8;
@@ -292,7 +295,7 @@ export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count'
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;
@@ -309,6 +312,8 @@ export const OP_LIST = 8;
 export const OP_CATALOG = 9;
 /** v3: StatusRequest, with the held catalog hash as an 8-byte tail. Send it only after a version 3 header. */
 export const OP_STATUS = 10;
+/** v7: a Random limited to a reward mask and the list's search text, picked by the server. Send it only after a version 7 header. */
+export const OP_RANDOM_FILTERED = 11;
 export const NO_HASH = '0000000000000000';
 /** Most entries a catalog chunk may claim (the guide count is a u16). */
 export const MAX_CHUNK_ENTRIES = 0xffff;
@@ -356,6 +361,18 @@ export function buildHashRequest(op: typeof OP_CATALOG | typeof OP_STATUS, hash:
   const b = new Uint8Array(18);
   b.set(buildRequest(op), 0);
   if (/^[0-9a-f]{16}$/.test(hash)) for (let i = 0; i < 8; i++) b[10 + i] = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
+  return b;
+}
+
+/**
+ * The C2S body of op 11: the request body with the search text in the id field (cut to 48 bytes, may be empty; page 0), then
+ * u32 rewardMask (bit 31 may be set).
+ */
+export function buildRandomFilteredRequest(search: string, rewardMask: number): Uint8Array {
+  const head = buildRequest(OP_RANDOM_FILTERED, 0, search);
+  const b = new Uint8Array(head.length + 4);
+  b.set(head, 0);
+  new DataView(b.buffer).setUint32(head.length, rewardMask >>> 0, true);
   return b;
 }
 
