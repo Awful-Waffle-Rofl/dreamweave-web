@@ -129,6 +129,8 @@ export class KillTasksWindow {
   private focusNext: string | null = null;
   /** A mouse button is down in the body: a redraw now would take the pressed control away and lose its click. */
   private pressed = false;
+  /** The task whose row the next update scrolls into the list's view. */
+  private revealId: string | null = null;
 
   constructor(private readonly doc: Document, private readonly host: HTMLElement, private readonly deps: KillTasksWindowDeps) {}
 
@@ -142,10 +144,24 @@ export class KillTasksWindow {
     if (!this.root) this.open();
     else if (this.pressed) return;
     const route = this.deps.directions?.version() ?? 0;
-    if (view === this.drawn && route === this.drawnRoute) return;
-    this.drawn = view;
-    this.drawnRoute = route;
-    this.draw(view);
+    if (view !== this.drawn || route !== this.drawnRoute) {
+      this.drawn = view;
+      this.drawnRoute = route;
+      this.draw(view);
+    }
+    if (this.revealId !== null) this.showRevealed();
+  }
+
+  /** Asks for this task's row to be brought into the list's view, once, at the next update. */
+  reveal(id: string): void { this.revealId = id; }
+
+  /** By the body's own scroll: scrollIntoView could scroll the page under the game. */
+  private showRevealed(): void {
+    const body = this.body;
+    if (!body) return;
+    const row = (Array.from(body.children) as HTMLElement[]).find((e) => e.dataset.task === this.revealId);
+    if (row) body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    this.revealId = null;
   }
 
   close(): void {
@@ -156,6 +172,7 @@ export class KillTasksWindow {
     this.drawn = null;
     this.focusNext = null;
     this.pressed = false;
+    this.revealId = null;
   }
 
   /** The session or the character ended: the window goes and the saved geometry is read afresh. */

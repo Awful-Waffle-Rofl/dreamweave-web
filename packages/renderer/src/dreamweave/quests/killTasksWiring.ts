@@ -47,8 +47,8 @@ interface Wait {
   known: boolean;
   tracker: Tracker;
   until: number;
-  /** Randoms sent that no row has answered. */
-  owed: number;
+  /** A Random only: a row has answered it. One row can answer two presses, so this is no count. */
+  answered: boolean;
 }
 const questOf = (t: Tracker): string => (t?.quest.hasQuest ? t.quest.questId : '');
 
@@ -78,22 +78,24 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
   /** A marked row comes into view, whoever asked: the button, or a chat command with no click here. */
   const bringAsked = (): void => {
     for (const id of deps.store.takeAsked()) {
+      window.reveal(id);
       model.show(id);
       if (!wanted) { setWanted(true); deps.onWantedChanged?.(true); }
-      if (wait && (wait.id === id || (wait.id === null && --wait.owed === 0))) wait = null;
+      if (wait?.id === id) wait = null;
+      else if (wait && wait.id === null) wait.answered = true; // a quest pick may still come: the wait runs on
     }
   };
 
-  /** No row has answered: the pick was a quest, which Quests & Pins shows, or nothing came. */
+  /** The pick was a quest, which Quests & Pins shows, or the wait is over. */
   const answerWait = (nowMs: number): void => {
     if (!wait) return;
     const t = deps.tracker.tracker;
     // The tracker is also sent again as it was, and can arrive before the row: only another quest is an answer.
     const quest = t !== wait.tracker && (wait.id === null ? questOf(t) !== questOf(wait.tracker) : questOf(t) === wait.id);
     if (!quest && nowMs < wait.until) return;
-    // Silence opens Quests & Pins, as these buttons did before there were kill tasks. Not for a Track of a known kill task,
-    // nor for a refused Track, which is answered with the tracker as it is (a new object).
-    if (quest || wait.id === null || (!wait.known && t === wait.tracker)) deps.revealQuests();
+    // Silence (no tracker, no row) opens Quests & Pins, as these buttons did before there were kill tasks, except for a Track
+    // of a known kill task. The tracker sent again as it was is an answer: a refused Track, or a Random with nothing to pick.
+    if (quest || (t === wait.tracker && (wait.id === null ? !wait.answered : !wait.known))) deps.revealQuests();
     wait = null;
   };
 
@@ -114,14 +116,13 @@ export function createKillTasks(doc: Document, host: HTMLElement, deps: KillTask
       }
       const known = deps.store.rows.has(questId);
       const tracker = deps.tracker.tracker;
-      if (deps.track(questId)) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, owed: 0 };
+      if (deps.track(questId)) wait = { id: questId, known, tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
       else if (!known) deps.revealQuests();
     },
     /** A Random button of the Quest List was pressed (`sent`: the request went out). The pick may be a kill task. */
     randomSent(sent: boolean): void {
-      const owed = wait?.id === null ? wait.owed : 0;
-      if (!deps.store.supported || (!sent && !owed)) { deps.revealQuests(); return; }
-      if (sent) wait = { id: null, known: false, tracker: deps.tracker.tracker, until: deps.now() + KT_TRACK_WAIT_MS, owed: owed + 1 };
+      if (!deps.store.supported || (!sent && wait?.id !== null)) { deps.revealQuests(); return; }
+      if (sent) wait = { id: null, known: false, tracker: deps.tracker.tracker, until: deps.now() + KT_TRACK_WAIT_MS, answered: false };
     },
     /** The per-frame hook. */
     update(nowMs: number): void {

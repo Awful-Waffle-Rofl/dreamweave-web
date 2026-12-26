@@ -679,10 +679,33 @@ describe('kill tasks: a row the server marks as asked for', () => {
     const r = hunting();
     r.kt.randomSent(true);
     r.change(at('B', 0));
-    r.tracker.tracker = tracked('Main'); // sent again as it was: silence still opens Quests & Pins
     r.pass(KT_TRACK_WAIT_MS - 1);
     expect(r.calls).toEqual([]);
     r.pass(1);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual(['reveal']);
+  });
+
+  it('an unchanged tracker and no row (nothing to pick) opens nothing', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.pass(16);
+    r.tracker.tracker = tracked('Main');
+    r.pass(KT_TRACK_WAIT_MS);
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual([]);
+  });
+
+  it('two presses answered by one row open nothing; a press after an answered one still needs its own answer', () => {
+    const r = hunting();
+    r.kt.randomSent(true);
+    r.kt.randomSent(true);
+    r.change(pick());
+    r.pass(KT_TRACK_WAIT_MS);
+    expect(r.calls).toEqual([]);
+    r.kt.randomSent(true);
+    r.change(pick({ id: 'Q' }));
+    r.kt.randomSent(true);
     r.pass(KT_TRACK_WAIT_MS);
     expect(r.calls).toEqual(['reveal']);
   });
@@ -774,5 +797,66 @@ describe('kill tasks window: a task that has to be taken from its NPC', () => {
     expect(r.all('[data-task="R"] .dwkt-count').map((e) => e.textContent)).toEqual(['0 / 50']);
     expect(r.all('[data-task="R"]')[0]!.textContent).not.toContain('Talk to');
     expect(r.all('.dwkt-head').map((e) => e.textContent)).not.toContain('Ready to take again');
+  });
+});
+
+describe('kill tasks window: the asked row is on screen', () => {
+  const TOP = 100, HIGH = 400, PITCH = 40;
+  /** happy-dom lays nothing out: each child of the body is one pitch high, moved by the body's scroll. */
+  const layOut = () => {
+    win.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      const parent = this.parentElement;
+      const top = parent?.className === 'dwkt-body' ? TOP + Array.from(parent.children).indexOf(this) * PITCH - parent.scrollTop : TOP;
+      return { left: 0, top, width: 300, height: PITCH, right: 300, bottom: top + PITCH };
+    };
+  };
+  const body = (r: ReturnType<typeof rig>) => r.root()!.querySelector('.dwkt-body') as HTMLElement;
+  const inView = (r: ReturnType<typeof rig>, id: string) => {
+    const at = r.all(`[data-task="${id}"]`)[0]!.getBoundingClientRect().top - TOP;
+    return at >= 0 && at + PITCH <= HIGH;
+  };
+  const many = () => Array.from({ length: 11 }, (_, i) => at(`T${i}`, 10 + i));
+  const again = ktRow('R', { state: 'readyAgain', availableAtUnix: KT_NOW - 60 });
+
+  it('under "more", which opens for it', () => {
+    layOut();
+    const r = rig();
+    r.list(...many(), again);
+    r.change({ ...again, asked: true });
+    expect(r.control('more')!.getAttribute('aria-expanded')).toBe('true');
+    expect(inView(r, 'R')).toBe(true);
+  });
+
+  it('at the top, when the list was scrolled down, and also when nothing but the mark is new', () => {
+    layOut();
+    const r = rig();
+    r.list(...many());
+    r.click('more');
+    body(r).scrollTop = 300;
+    r.change(ktRow('P', { state: 'notTaken', touchedAtUnix: 0, asked: true }));
+    expect(inView(r, 'P')).toBe(true);
+    body(r).scrollTop = 300;
+    r.change(at('T0', 10, { asked: true }));
+    expect(inView(r, 'T0')).toBe(true);
+  });
+
+  it('once: the list then stays where the player scrolls it', () => {
+    layOut();
+    const r = rig();
+    r.list(...many(), again);
+    r.change({ ...again, asked: true });
+    body(r).scrollTop = 120;
+    r.pass(16);
+    r.change(at('T1', 0));
+    expect(body(r).scrollTop).toBe(120);
+  });
+
+  it('in a window that was turned off', () => {
+    layOut();
+    const r = rig();
+    r.list(...many(), again);
+    r.kt.setWanted(false);
+    r.change({ ...again, asked: true });
+    expect(inView(r, 'R')).toBe(true);
   });
 });
