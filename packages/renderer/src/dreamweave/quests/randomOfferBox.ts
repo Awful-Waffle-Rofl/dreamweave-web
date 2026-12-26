@@ -27,6 +27,8 @@ export const RANDOM_OFFER_GAP = 8;
 export const RANDOM_OFFER_WIRE_VERSION = 9;
 /** How long an offer is still taken as the answer to a die press; a later one is treated as from the chat command. */
 export const RANDOM_OFFER_PRESS_MS = 30_000;
+/** With nothing seen to move, how often the open box measures again anyway. */
+export const RANDOM_OFFER_REMEASURE_MS = 200;
 const STYLE_ID = 'dw-random-offer-style';
 
 /**
@@ -47,7 +49,7 @@ export function recommendedText(o: Pick<RandomOffer, 'recommended' | 'recommende
 }
 
 export interface RandomOfferDeps {
-  store: Pick<QuestTrackerStore, 'takeOffer' | 'wireVersion' | 'disabled'>;
+  store: Pick<QuestTrackerStore, 'takeOffer' | 'offerEpoch' | 'wireVersion' | 'disabled'>;
   feed: Pick<QuestTrackerFeed, 'random' | 'randomFiltered' | 'supportsRandomFiltered'>;
   /** The Quest List's Track path (false: not sent), and what a die press tells it below v9. */
   killTasks: { track(questId: string): boolean; randomSent(sent: boolean): void };
@@ -88,15 +90,22 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
   let shown: RandomOffer | null = null;
   /** The die behind the box shown: its window, and what its own die sends. */
   let die: Die | null = null;
-  /** A press whose offer has not arrived. */
-  let pressed: (Die & { until: number }) | null = null;
-  let placed = false;
+  /** The latest press, with how many presses still have no offer. */
+  let pressed: (Die & { until: number; owed: number }) | null = null;
+  /** Where the box was last put; null before it has been. */
+  let spot: { x: number; y: number } | null = null;
+  /** What was seen at the last measure, all read without layout: the window's element and inline geometry, and the viewport. */
+  let seen: { beside: HTMLElement | null; key: string; atMs: number } | null = null;
+  let epoch = deps.store.offerEpoch;
 
   const offers = (): boolean => (deps.store.wireVersion ?? 0) >= RANDOM_OFFER_WIRE_VERSION;
   /** A die press on a v9 session: it only sends. Nothing opens until the server's offer arrives. */
   const press = (from: Die): boolean => {
     const sent = from.send();
-    if (sent) pressed = { ...from, until: deps.now() + RANDOM_OFFER_PRESS_MS };
+    if (sent) {
+      const owed = pressed && deps.now() <= pressed.until ? pressed.owed : 0;
+      pressed = { anchor: from.anchor, send: from.send, until: deps.now() + RANDOM_OFFER_PRESS_MS, owed: owed + 1 };
+    }
     return sent;
   };
 
@@ -106,7 +115,8 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     opacity = null;
     shown = null;
     die = null;
-    placed = false;
+    spot = null;
+    seen = null;
   };
 
   const el = (tag: string, cls: string, text?: string): HTMLElement => {
@@ -158,6 +168,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     root.replaceChildren(...parts);
     if (key) root.querySelector<HTMLElement>(`[data-key="${key}"]`)?.focus();
     opacity?.apply();
+    seen = null; // its size may have changed
   };
 
   const open = (): void => {
@@ -173,6 +184,7 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     root.style.zIndex = zLayer(ZLayer.PANEL_BASE); // the quest windows' layer; added after them, so it draws over them
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-label', RANDOM_OFFER_TITLE);
+    root.setAttribute('aria-live', 'polite'); // before it is filled: a new offer is announced
     // Only a key typed with the focus inside the box arrives here.
     root.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
@@ -184,18 +196,27 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     opacity = new WindowOpacity(root, (engaged) => windowBackgroundAlpha(deps.windowOpacity?.() ?? {}, engaged));
   };
 
-  /** Beside its window while that is open; where it was once the window closes; the Quests & Pins default spot with no window at all. */
+  /**
+   * Beside its window while that is open; where it was once the window closes; the Quests & Pins default spot with no window at all.
+   * Always inside the viewport. It reads layout only after a redraw, when what it can see without layout changed, or every
+   * RANDOM_OFFER_REMEASURE_MS; it writes the position only when that changes.
+   */
   const place = (): void => {
     if (!root) return;
     const w = doc.defaultView;
     const viewport = { w: w?.innerWidth ?? 1024, h: w?.innerHeight ?? 768 };
-    const box = { w: root.offsetWidth || RANDOM_OFFER_WIDTH, h: root.offsetHeight };
     const beside = die?.anchor ? doc.getElementById(ANCHOR_IDS[die.anchor]) : null;
-    let at: { x: number; y: number };
-    if (beside) at = placeOfferBox(beside.getBoundingClientRect(), box, viewport);
-    else if (!placed) at = clampWindowPosition(QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY, box.w, box.h, viewport.w, viewport.h);
-    else return;
-    placed = true;
+    const s = beside?.style;
+    const key = `${viewport.w},${viewport.h},${s?.left},${s?.top},${s?.width},${s?.marginLeft}`;
+    const nowMs = deps.now();
+    if (seen && seen.beside === beside && seen.key === key && nowMs - seen.atMs < RANDOM_OFFER_REMEASURE_MS) return;
+    seen = { beside, key, atMs: nowMs };
+    const box = { w: root.offsetWidth || RANDOM_OFFER_WIDTH, h: root.offsetHeight };
+    const at = beside
+      ? placeOfferBox(beside.getBoundingClientRect(), box, viewport)
+      : clampWindowPosition(spot?.x ?? QUESTS_PINS_DEFAULT_DX, spot?.y ?? QUESTS_PINS_DEFAULT_DY, box.w, box.h, viewport.w, viewport.h);
+    if (spot && spot.x === at.x && spot.y === at.y) return;
+    spot = at;
     root.style.left = `${at.x}px`;
     root.style.top = `${at.y}px`;
   };
@@ -205,11 +226,12 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
       if (shown?.questId !== o.questId) return; // the box is closed or has moved on
     } else {
       const answered = pressed && deps.now() <= pressed.until ? pressed : null;
-      pressed = null;
+      if (!answered || --answered.owed <= 0) pressed = null;
       // No press behind it: the chat command, which asks with no filter.
       const anchor: Anchor = doc.getElementById(QUESTS_PINS_ROOT_ID) ? 'pins' : doc.getElementById(QUEST_LOG_ROOT_ID) ? 'list' : null;
       die = answered ? { anchor: answered.anchor, send: answered.send } : { anchor, send: () => deps.feed.random() };
-      placed = false;
+      spot = null;
+      seen = null;
     }
     shown = o;
     open();
@@ -239,12 +261,18 @@ export function createRandomOffer(doc: Document, host: HTMLElement, deps: Random
     refreshOpacity: (): void => opacity?.apply(),
     /** The per-frame hook: takes a new offer, follows the window, hides with the HUD. */
     update(): void {
+      if (deps.store.offerEpoch !== epoch) { // Disabled since the last frame, whatever came after it
+        epoch = deps.store.offerEpoch;
+        pressed = null;
+        close();
+      }
       const o = deps.store.takeOffer();
       if (o) take(o);
       if (!root) return;
       if (deps.store.disabled || !offers()) { close(); return; }
       const hidden = deps.hudHidden();
-      root.style.display = hidden ? 'none' : '';
+      const display = hidden ? 'none' : '';
+      if (root.style.display !== display) root.style.display = display;
       if (!hidden) place();
     },
     /** The world session ended. */

@@ -293,7 +293,6 @@ export interface QuestTrackerCatalogState { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; 
 export interface QuestTrackerCatalogChunk { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'catalogChunk'; serverNowUnix: number; hash: string; chunkIndex: number; chunkCount: number; totalGuides: number; entries: CatalogEntry[]; raw: Uint8Array[] }
 /** Kind 7. Record i is for catalog position firstIndex + i. */
 export interface QuestTrackerStatus { version: 3 | 4 | 5 | 6 | 7 | 8 | 9; kind: 'status'; serverNowUnix: number; hash: string; firstIndex: number; total: number; records: StatusRecord[] }
-/** Kind 8. `parts` 0: a change (rows to add or replace by id, Gone rows to drop). Else message `part` of a whole list of `parts`. */
 /** Kind 9's body: the quest a Random picked, for the player to accept. */
 export interface RandomOffer {
   exclusive: boolean;
@@ -315,6 +314,7 @@ export interface RandomOffer {
   reward: QuestReward;
 }
 export interface QuestTrackerRandomOffer { version: 9; kind: 'randomOffer'; serverNowUnix: number; offer: RandomOffer }
+/** Kind 8. `parts` 0: a change (rows to add or replace by id, Gone rows to drop). Else message `part` of a whole list of `parts`. */
 export interface QuestTrackerKillTasks { version: 8 | 9; kind: 'killTasks'; serverNowUnix: number; part: number; parts: number; rows: KillTaskRow[] }
 export type QuestTrackerUpdate = QuestTrackerTracker | QuestTrackerLog | QuestTrackerDisabled | QuestTrackerStarted | QuestTrackerStamps
   | QuestTrackerCatalogState | QuestTrackerCatalogChunk | QuestTrackerStatus | QuestTrackerKillTasks | QuestTrackerRandomOffer;
@@ -323,7 +323,7 @@ export type QuestTrackerErrorReason = 'too_short' | 'version' | 'kind' | 'count'
 export interface QuestTrackerError { reason: QuestTrackerErrorReason; detail: string }
 export type QuestTrackerParse = { ok: true; msg: QuestTrackerUpdate } | { ok: false; error: QuestTrackerError };
 
-export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 9 | 10 | 11;
+export type QuestTrackerOp = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 export const OP_TRACK = 1;
 export const OP_UNTRACK = 2;
 export const OP_RANDOM = 3;

@@ -17,7 +17,7 @@ import { parseQpUi } from '../packages/renderer/src/dreamweave/quests/questsPins
 import { RewardBit, bitMask } from '../packages/renderer/src/dreamweave/quests/questListModel.js';
 import { RANDOM_QUEST_TEXT } from '../packages/renderer/src/dreamweave/quests/randomQuestButton.js';
 import {
-  RANDOM_OFFER_AGAIN_TEXT, RANDOM_OFFER_PRESS_MS, RANDOM_OFFER_ROOT_ID, createRandomOffer, placeOfferBox,
+  RANDOM_OFFER_AGAIN_TEXT, RANDOM_OFFER_PRESS_MS, RANDOM_OFFER_REMEASURE_MS, RANDOM_OFFER_ROOT_ID, createRandomOffer, placeOfferBox,
 } from '../packages/renderer/src/dreamweave/quests/randomOfferBox.js';
 import { loadDomWindow } from './_harness/dom.js';
 import { offerBytes, type OfferBytes } from './_harness/randomOffer.js';
@@ -85,13 +85,21 @@ function rig(o: { wire?: number; rewardMask?: number } = {}) {
   const die = (windowId: string): void => { (Array.from(el(windowId)!.querySelectorAll('button')).find((b) => b.title === RANDOM_QUEST_TEXT) as HTMLElement).click(); };
   const press = (label: string): void => { (Array.from(box()!.querySelectorAll('button')).find((b) => (b.getAttribute('aria-label') ?? b.textContent) === label) as HTMLElement).click(); };
   const give = (b: OfferBytes = {}): void => { receive(offerBytes(b)); frame(); };
-  const rect = (windowId: string, r: { left: number; top: number; right: number }): void => { el(windowId)!.getBoundingClientRect = () => r as DOMRect; };
+  let rectReads = 0;
+  /** A window at this place, as a drag leaves it: the inline position and the rect. */
+  const rect = (windowId: string, r: { left: number; top: number; right: number }): void => {
+    const w = el(windowId)!;
+    w.style.left = `${r.left}px`;
+    w.style.top = `${r.top}px`;
+    w.getBoundingClientRect = () => { rectReads++; return r as DOMRect; };
+  };
   const at = (): { x: string; y: string } => ({ x: box()!.style.left, y: box()!.style.top });
   frame(); // the app's frames run before any press: the first one reads the character's choices and drops any wait
   return {
     sent, reveals, store, feed, killStore, offer, list, pins, receive, frame, openList, openPins, el, box, text, die, press, give, rect, at,
     ops: (): number[] => sent.map((m) => m[8]!),
     pass: (ms: number): void => { now += ms; frame(); },
+    rectReads: (): number => rectReads,
     setHud: (h: boolean): void => { hud = h; },
   };
 }
@@ -111,6 +119,7 @@ describe('the offer box: content', () => {
     expect((r.box()!.querySelector('.dwro-again') as HTMLElement).title).toBe(RANDOM_OFFER_AGAIN_TEXT);
     expect(r.box()!.querySelector('.dwro-x')!.getAttribute('aria-label')).toBe('Close');
     expect(r.box()!.getAttribute('aria-label')).toBe('Random quest');
+    expect(r.box()!.getAttribute('aria-live')).toBe('polite');
     expect(r.sent).toEqual([]);
   });
   it('shows a group offer with a recommended range, and server text only as text', () => {
@@ -189,6 +198,24 @@ describe('the offer box: the die presses', () => {
     r.give({ questId: 'Second', title: 'Second' });
     expect(r.text('.dwro-title')).toEqual(['Second']);
     expect(doc.querySelectorAll(`#${RANDOM_OFFER_ROOT_ID}`).length).toBe(1);
+  });
+  it('two quick presses: both offers stay at that window, with its filter', () => {
+    const r = rig({ rewardMask: bitMask(RewardBit.Ring) });
+    r.openPins();
+    r.openList();
+    r.rect(QUEST_LOG_ROOT_ID, { left: 100, top: 120, right: 440 });
+    r.rect(QUESTS_PINS_ROOT_ID, { left: 8, top: 84, right: 298 });
+    r.die(QUEST_LOG_ROOT_ID);
+    r.die(QUEST_LOG_ROOT_ID);
+    r.give({ questId: 'First', title: 'First' });
+    r.give({ questId: 'Second', title: 'Second' });
+    expect(r.text('.dwro-title')).toEqual(['Second']);
+    expect(r.at()).toEqual({ x: '448px', y: '120px' });
+    r.press(RANDOM_OFFER_AGAIN_TEXT);
+    expect(r.ops()).toEqual([11, 11, 11]);
+    r.give({ questId: 'Third' });
+    r.give({ questId: 'FromChat' }); // nothing is owed any more
+    expect(r.at()).toEqual({ x: '306px', y: '84px' });
   });
   it('the box die after a Quests & Pins press sends op 3', () => {
     const r = rig();
@@ -271,6 +298,17 @@ describe('the offer box: updates and session end', () => {
       expect(r.box()).toBeNull();
     }
   });
+  it('closes when Disabled and a tracker update both arrive before the next frame', () => {
+    const r = rig();
+    r.give();
+    r.receive(header(9, 2));
+    r.store.apply({ version: 9, kind: 'tracker', serverNowUnix: NOW, quest: { hasQuest: false, questId: '' }, steps: [], pin: null, subSteps: null } as never);
+    expect(r.store.disabled).toBe(false);
+    r.frame();
+    expect(r.box()).toBeNull();
+    r.give({ questId: 'Later', title: 'Later' }); // a new offer after it shows
+    expect(r.text('.dwro-title')).toEqual(['Later']);
+  });
   it('hides with the HUD and comes back', () => {
     const r = rig();
     r.give();
@@ -329,6 +367,47 @@ describe('the offer box: placement', () => {
     expect(both.at()).toEqual({ x: '8px', y: '84px' });
     both.press(RANDOM_OFFER_AGAIN_TEXT);
     expect(both.ops()).toEqual([3]);
+  });
+  it('reads no layout and writes no style while nothing moves, and follows a drag on the next frame', () => {
+    const r = rig();
+    r.openList();
+    r.rect(QUEST_LOG_ROOT_ID, { left: 100, top: 120, right: 440 });
+    r.die(QUEST_LOG_ROOT_ID);
+    r.give();
+    const root = r.box()!;
+    const real = root.style;
+    let writes = 0;
+    Object.defineProperty(root, 'style', { configurable: true, value: new Proxy(real, {
+      get: (t, p) => Reflect.get(t, p),
+      set: (t, p, v) => { writes++; return Reflect.set(t, p, v); },
+    }) });
+    let before = r.rectReads();
+    for (let i = 0; i < 100; i++) r.frame();
+    expect(r.rectReads() - before).toBe(0);
+    before = r.rectReads();
+    for (let i = 0; i < 100; i++) r.pass(16); // the fallback alone: 1.6 s
+    expect(r.rectReads() - before).toBeGreaterThan(0);
+    expect(r.rectReads() - before).toBeLessThanOrEqual(1600 / RANDOM_OFFER_REMEASURE_MS);
+    expect(writes).toBe(0);
+    r.rect(QUEST_LOG_ROOT_ID, { left: 130, top: 140, right: 470 });
+    r.frame();
+    expect(r.at()).toEqual({ x: '478px', y: '140px' });
+    expect(writes).toBe(2);
+  });
+  it('a box that stays put is clamped again when the viewport shrinks or the box grows', () => {
+    const r = rig();
+    r.openList();
+    r.rect(QUEST_LOG_ROOT_ID, { left: 100, top: 600, right: 440 });
+    r.die(QUEST_LOG_ROOT_ID);
+    r.give();
+    expect(r.at()).toEqual({ x: '448px', y: '600px' });
+    r.list.close();
+    Object.defineProperty(win, 'innerWidth', { configurable: true, value: 500 });
+    r.frame();
+    expect(r.at()).toEqual({ x: '260px', y: '600px' });
+    Object.defineProperty(r.box()!, 'offsetHeight', { configurable: true, value: 300 });
+    r.give({ flags: 8, lines: ['a', 'b', 'c', 'd'] }); // the finished rewards make it taller
+    expect(r.at()).toEqual({ x: '260px', y: '468px' });
   });
   it('an offer long after a press that got none is not tied to that press', () => {
     const r = rig();

@@ -36,6 +36,7 @@ export class QuestTrackerStore {
   private fullLogHeld: LogEntry[] | null = null;
   private listStalledHeld = false;
   private offerHeld: RandomOffer | null = null;
+  private offerEpochCount = 0;
   private readonly startedListeners = new Set<QuestStartedListener>();
   private readonly listeners = new Set<QuestTrackerListener>();
 
@@ -65,6 +66,8 @@ export class QuestTrackerStore {
     this.offerHeld = null;
     return o;
   }
+  /** Bumped on every Disabled: an offer taken before it is void, even when a Tracker clears `disabled` before anyone looked. */
+  get offerEpoch(): number { return this.offerEpochCount; }
   /** Bumped on every change, so a poller can compare cheaply. */
   get revision(): number { return this.revisionCount; }
 
@@ -125,6 +128,7 @@ export class QuestTrackerStore {
         this.fullLogHeld = null;
         this.listStalledHeld = false;
         this.offerHeld = null;
+        this.offerEpochCount++;
         this.disabledFlag = true;
         break;
       case 'tracker':
