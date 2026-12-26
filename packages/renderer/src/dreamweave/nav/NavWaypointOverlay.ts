@@ -95,7 +95,7 @@ export class NavWaypointOverlay {
     state: NavState, viewer: Vec3, viewerIndoors: boolean, viewerCellId: number,
     playerRealm: number | null, camera: CameraLike,
   ): void {
-    const w = grayWaypoint(state); // a quest route (indicator 0) draws nothing here: the gold quest pin carries it
+    const w = grayWaypoint(state); // a quest or kill task route draws nothing here: the gold quest pin carries it
     if (!w || !waypointInRealm(w, playerRealm)) { this.hide(); return; }
     if (w.indoor) {
       if (!viewerIndoors || (w.cell >>> 16) !== (viewerCellId >>> 16)) { this.hide(); return; }

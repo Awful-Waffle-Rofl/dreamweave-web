@@ -51,8 +51,8 @@ export type LegBoxView =
  * planning line or a no-route note; null when nothing does. 'letter' labels legs "2a", "2b"; 'number' labels them "3b.1", "3b.2" so a leg
  * label never collides with a sub-step label.
  */
-export function buildLegBox(stepLabel: string, state: NavState, legStyle: 'letter' | 'number' = 'letter'): LegBoxView | null {
-  if (state.kind === 'none' || state.kind === 'disabled' || state.indicator !== QUEST_NAV_INDICATOR) return null;
+export function buildLegBox(stepLabel: string, state: NavState, legStyle: 'letter' | 'number' = 'letter', indicator: number = QUEST_NAV_INDICATOR): LegBoxView | null {
+  if (state.kind === 'none' || state.kind === 'disabled' || state.indicator !== indicator) return null;
   if (state.kind === 'pending') return { kind: 'pending', text: NAV_PENDING_TEXT };
   if (state.kind === 'cleared') {
     const text = navClearedText(state.reason);
@@ -77,14 +77,15 @@ export function isQuestRoute(state: NavState): boolean {
   return (state.kind === 'pending' || state.kind === 'route') && state.indicator === QUEST_NAV_INDICATOR;
 }
 
-function legPin(w: NavWaypoint): TrackerPin {
+/** The gold pin standing at a route's current leg. */
+export function legPin(w: NavWaypoint): TrackerPin {
   return {
     mode: w.indoor ? 'indoor' : 'beam', gated: false, routeWaypoint: true, otherRealm: false,
     cellId: w.cell >>> 0, x: w.x, y: w.y, z: w.z, realmId: w.step.realm, label: w.step.label, place: '',
   };
 }
 
-const samePin = (a: TrackerPin, b: TrackerPin): boolean =>
+export const samePin = (a: TrackerPin, b: TrackerPin): boolean =>
   a.mode === b.mode && a.cellId === b.cellId && a.x === b.x && a.y === b.y && a.z === b.z && a.realmId === b.realmId && a.label === b.label;
 
 // ---------------------------------------------------------------- the local toggle
@@ -117,15 +118,24 @@ export class QuestDirections {
   private lastPin: TrackerPin | null = null;
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
-  /** Directions are on (asked for and not yet ended). */
-  get active(): boolean { return this.req !== null; }
+  /** Directions are on (asked for and not yet ended). Off at once when another route took over, before any sync has run. */
+  get active(): boolean { return this.req !== null && !this.takenOver(); }
   /** The step Directions were asked for, or null. */
   get step(): { questId: string; stepIndex: number; subIndex: number } | null {
-    return this.req ? { questId: this.req.questId, stepIndex: this.req.stepIndex, subIndex: this.req.subIndex } : null;
+    return this.req && !this.takenOver() ? { questId: this.req.questId, stepIndex: this.req.stepIndex, subIndex: this.req.subIndex } : null;
+  }
+
+  /** The held route is another indicator's, asked for since this request (a player pin's, or a kill task's). */
+  private takenOver(): boolean {
+    const r = this.req;
+    if (!r) return false;
+    const nav = this.deps.nav();
+    return (nav.kind === 'route' || nav.kind === 'pending') && nav.indicator !== QUEST_NAV_INDICATOR && nav !== r.stateAtSend;
   }
 
   /** The Directions button: on starts the route to the quest pin for this step, on again turns it off and stops the route. */
   toggle(questId: string, stepIndex: number, subIndex = -1): void {
+    if (this.takenOver()) this.cancel(false); // the button reads off: this press asks for the quest's route
     if (this.req) { this.cancel(true); return; }
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
@@ -136,13 +146,13 @@ export class QuestDirections {
 
   /**
    * Ends Directions; `dropRoute` also drops the quest's route when it is held OR its request has gone out and not been answered. Nothing is
-   * dropped while a trip runs (the route is the follower's).
+   * dropped when another route has taken over, or while a trip runs (the route is the follower's).
    */
   cancel(dropRoute: boolean): void {
     const r = this.req;
     if (!r) return;
     const live = isQuestRoute(this.deps.nav());
-    const unanswered = !r.seen && !live;
+    const unanswered = !r.seen && !live && !this.takenOver();
     this.req = null;
     this.lastPin = null;
     this.version++;
