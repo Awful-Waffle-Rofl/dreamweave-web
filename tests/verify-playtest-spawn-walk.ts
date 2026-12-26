@@ -57,7 +57,6 @@ interface Rig {
   routeAsks: LeverPoint[][];
   /** Every call that matters to order, in order: settle, body, route, walk. */
   order: string[];
-  walkOpts: Array<{ avoidMonsters?: boolean } | undefined>;
   stops: number;
 }
 interface RigOpts {
@@ -81,7 +80,7 @@ interface RigOpts {
 function rig(o: RigOpts = {}): Rig {
   const shard = new Shard();
   let t = 0;
-  const r: Rig = { shard, ports: null as never, walks: [], trips: 0, used: [], bodyReads: 0, routeAsks: [], order: [], walkOpts: [], stops: 0 };
+  const r: Rig = { shard, ports: null as never, walks: [], trips: 0, used: [], bodyReads: 0, routeAsks: [], order: [], stops: 0 };
   const body = o.body === undefined ? { cell: ROOM_A, x: 10, y: -10, z: 0 } : o.body;
   const answers = [...(o.walkAnswers ?? [])];
   const trips = [...(o.travelAnswers ?? [])];
@@ -90,7 +89,7 @@ function rig(o: RigOpts = {}): Rig {
     use: async (t: string) => { r.used.push(t); shard.done.add('s0'); return { ok: true, text: 'done' }; },
     give: async () => ({ ok: true, text: 'done' }), attack: async () => ({ ok: true, text: 'done' }), waitChat: async () => ({ ok: true, text: '' }),
     travel: async () => { r.trips++; return trips.shift() ?? { ok: true, text: 'travel arrived after 1.0 s (3 steps)', elapsedMs: 1000 }; },
-    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number, opts?: { avoidMonsters?: boolean }) => { r.order.push('walk'); r.walkOpts.push(opts); r.walks.push({ point, within, timeoutMs }); t += o.walkMs ?? 0; return answers.shift() ?? { ok: true, text: 'arrived' }; },
+    walkToPoint: async (point: LeverPoint, within: number, timeoutMs?: number) => { r.order.push('walk'); r.walks.push({ point, within, timeoutMs }); t += o.walkMs ?? 0; return answers.shift() ?? { ok: true, text: 'arrived' }; },
     ...(o.noBodyAt ? {} : { bodyAt: async () => { r.order.push('body'); r.bodyReads++; return body; } }),
     ...(o.settled ? { waitSettled: async () => { r.order.push('settle'); return o.settled; } } : {}),
     stopMoving: async () => { r.stops++; },
@@ -469,12 +468,6 @@ describe('executor: walking to a baked spawn', () => {
     expect(r.walks).toEqual([]);
     expect(r.shard.navtos()).toEqual(['navto npc 1273']);
     expect(notes(rec)).toContain('server navto (the world is not settled: the screen is portal-space, not the world)');
-  });
-
-  it('a baked walk to a creature does not stop short of a sleeping pack: avoidMonsters is off', async () => {
-    const r = rig();
-    await run(r, 'navto npc 1273', { spawns: RAT });
-    expect(r.walkOpts).toEqual([{ avoidMonsters: false }]);
   });
 
   it('only a `navto npc` is walked by spawn: a set, a step and an item keep the server', async () => {

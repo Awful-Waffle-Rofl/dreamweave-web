@@ -1024,8 +1024,7 @@ class Attempt implements AttemptApi {
       const walkMs = Math.max(1000, Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS, bakedDeadline - this.now()));
       const tTry = this.now();
       for (;;) {
-        // The target is a creature (a `navto npc`): a pack asleep round it must not stop the walk short (avoidMonsters off); a monster coming at the body still stops it.
-        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs, { avoidMonsters: false }));
+        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
         if (r.ok && STILL_RUNNING.test(r.text)) {
           // Not an arrival: the walk is running on. Stop it before anything else moves the body.
           await ag.stopMoving?.().catch(() => undefined);
