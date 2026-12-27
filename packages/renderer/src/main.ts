@@ -322,7 +322,7 @@ import { MapPinSource, combineMapPins, openMapPopover, questMapPin } from './dre
 import { worldMapPinListSource } from './dreamweave/pins/pinMapList.js';
 import type { MapPin } from './dreamweave/map/MapView.js';
 import { pinSelectedTarget, pinsPanelRows, type PinsPanelRow } from './dreamweave/pins/pinsPanelModel.js';
-import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID, TOOLBAR_WINDOW_ID } from './ui/FloatyWindowModel.js';
+import { loadFloatyWindowStates, saveFloatyWindowState, KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID, QUEST_LOG_WINDOW_ID, QUEST_TRACKER_WINDOW_ID } from './ui/FloatyWindowModel.js';
 import { ThreadZoneFeed } from './dreamweave/autoplay/threadZone.js';
 import { wireCommandList } from './dreamweave/chat/commandListWiring.js';
 import { TellPartners } from './dreamweave/chat/tellPartners.js';
@@ -361,6 +361,8 @@ import { KILL_TASK_PIN_COLOR, QuestPinWatch, currentStepNpcWcid, npcHintGuids, p
 import { QuestDirections } from './dreamweave/quests/questDirections.js';
 import { KillTaskDirections } from './dreamweave/quests/killTaskDirections.js';
 import { PinsWindow, PINS_WINDOW_ROOT_ID } from './dreamweave/pins/PinsWindow.js';
+import { keepClearOf } from './dreamweave/ui/snap/snapHeight.js';
+import { KILL_TASKS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from './dreamweave/ui/snap/keepClearIds.js';
 import { createRadarPinsButton, hookRadarPinsButton } from './dreamweave/pins/radarPinsButton.js';
 import { KILL_TASK_DIRECTION_STYLE, QuestDirectionMarker } from './dreamweave/quests/QuestDirectionMarker.js';
 import { questDirectionTarget, questDirectionPlace } from './dreamweave/quests/questDirectionFrame.js';
@@ -10251,13 +10253,8 @@ async function main() {
   // In the HUD layer, so the game's panels draw over it, as Kill Tasks does.
   const radarPinsButton = createRadarPinsButton(() => togglePinsWindow());
   const togglePinsWindow = (): void => { if (isDreamWeave() && pinsSession) pinsWindow.toggle(); };
-  // What Kill Tasks and Pins stop above when they grow downward.
-  const keepClearRects = (): Array<{ x: number; y: number; w: number; h: number }> => {
-    const rects = gameUI.snapWindowRects();
-    return [TOOLBAR_WINDOW_ID, MAIN_CHAT_WINDOW_ID].flatMap((id) => rects.get(id) ?? []);
-  };
   const pinsWindow = new PinsWindow(document, gameUI['hudContainer'], {
-    keepClear: keepClearRects,
+    keepClear: () => keepClearOf(gameUI.snapWindowRects(), PINS_KEEP_CLEAR_IDS),
     resized: () => gameUI.windowSnap?.placeFollowers(PINS_WINDOW_ID),
     onOpenChanged: (open) => radarPinsButton.setOpen(open),
     pinRequest: (r) => { pinsSession?.feed.request(r); },
@@ -10294,7 +10291,7 @@ async function main() {
     onWantedChanged: questWindowOptions.onKillTasksWantedChanged,
     placeFor: (w, h) => gameUI.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null,
     adjustResize: (r) => gameUI.windowSnap?.adjustResize(KILL_TASKS_WINDOW_ID, r) ?? r,
-    keepClear: keepClearRects,
+    keepClear: () => keepClearOf(gameUI.snapWindowRects(), KILL_TASKS_KEEP_CLEAR_IDS),
     resized: () => gameUI.windowSnap?.placeFollowers(KILL_TASKS_WINDOW_ID),
     snapHooks: () => gameUI.windowSnap,
   });
@@ -10309,7 +10306,7 @@ async function main() {
   });
   // The UI Options checkboxes; a slider move repaints the quest windows' and the Pins window's backgrounds.
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks, randomOffer);
-  gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID));
+  gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID), () => killTasks.window.forgetPosition());
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
   gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
   gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID));

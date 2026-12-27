@@ -316,7 +316,7 @@ describe('Pins window DOM', () => {
     const log: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: (id) => log.push(`move ${id}`), drop: (id, r) => { log.push(`drop ${id}`); return r; }, cancelDrag: () => log.push('cancel'),
-      adjustResize: (_id, r) => r, placeFollowers: () => {}, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, positions } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => withPins());

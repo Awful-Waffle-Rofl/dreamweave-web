@@ -218,6 +218,19 @@ function resolveFollow(s: FollowSnap, size: Size, lead: Rect, screen: Screen): P
   return clampWindowPosition(x, y, size.w, size.h, screen.w, screen.h);
 }
 
+/** The edge of a window that its layout entry holds, and where that edge is. */
+export type HeightAnchor = { top: number } | { bottom: number };
+
+/** null when the entry holds neither edge, or it follows a window that is not on screen. */
+export function heightAnchor(s: WindowSnap, leader: Rect | undefined, screen: Screen): HeightAnchor | null {
+  if (!isFollow(s)) return s.v === 'bottom' ? { bottom: screen.h - (s.dy ?? 0) } : s.v === 'top' ? { top: s.dy ?? 0 } : null;
+  if (!leader || isNonLeader(s.to)) return null;
+  if (s.edge === 'top') return { bottom: leader.y };
+  if (s.edge === 'bottom') return { top: leader.y + leader.h };
+  if (s.align === 'bottom') return { bottom: leader.y + leader.h };
+  return { top: leader.y + (s.align === 'top' ? 0 : s.o ?? 0) };
+}
+
 // ---------------------------------------------------------------- detect
 
 interface WinCand { id: number; lead: Rect; edge: Side; gap: number }

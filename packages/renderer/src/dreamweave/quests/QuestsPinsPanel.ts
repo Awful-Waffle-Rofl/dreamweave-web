@@ -439,7 +439,8 @@ export class QuestsPinsPanel {
     const view = this.effectiveView(input.tracker);
     const just = this.justStarted(view);
     const sig = JSON.stringify([this.ui, this.doneBusy, input.tracker, input.pins.enabled, just, this.trackBusy(), this.deps.nav?.state() ?? null, this.deps.directions?.active ?? false]);
-    if (sig === this.lastSig) { this.syncStepButtons(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
+    // place(): a height that changed under a drag is taken up here when the drag ends without a move.
+    if (sig === this.lastSig) { this.syncStepButtons(); this.place(); return; } // the busy flag is not in the sig of the buttons: flip disabled in place
     this.lastSig = sig;
     const parts: HTMLElement[] = [this.buildTitle(view)];
     let prevSteps = 0;
@@ -567,7 +568,8 @@ export class QuestsPinsPanel {
     wireSnapPanelDrag({
       doc: this.doc, handle: title, root: () => this.root, windowId: QUEST_TRACKER_WINDOW_ID, hooks: () => this.deps.snapHooks?.() ?? null,
       ignore: (t) => t.classList.contains('dwqp-x') || t.classList.contains('dwqp-fold'),
-      moved: (r) => this.deps.saveGeometry({ ...this.deps.loadGeometry(), x: r.x, y: r.y, w: r.w }),
+      // The drop placed the followers for the height at the press; the content may have changed under the drag.
+      moved: (r) => { this.deps.saveGeometry({ ...this.deps.loadGeometry(), x: r.x, y: r.y, w: r.w }); this.lastHeight = -1; this.place(); },
     });
     return title;
   }

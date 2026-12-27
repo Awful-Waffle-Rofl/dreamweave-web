@@ -57,8 +57,8 @@ export interface PinsWindowDeps {
   savePosition(p: { x: number; y: number }): void;
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   snapHooks?(): WindowSnapHooks | null;
-  /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat). Asked at each redraw. */
-  keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
+  /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat, the panels). Asked at each redraw. */
+  keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
   /** The window changed its height by itself: whatever is docked to it has to follow. */
   resized?(): void;
   /** The window opened or closed, by whatever means. */
@@ -301,8 +301,8 @@ export class PinsWindow {
     if (!root || this.deps.snapHooks?.()?.isDragging(PINS_WINDOW_ID)) return;
     const w = root.offsetWidth || PINS_WINDOW_WIDTH;
     capHeight({
-      root, w, minH: HEIGHT_MIN, screenH: () => this.viewport().h, keepClear: this.deps.keepClear,
-      placeFor: this.deps.placeFor,
+      root, windowId: PINS_WINDOW_ID, w, minH: HEIGHT_MIN, screenH: () => this.viewport().h,
+      placeFor: this.deps.placeFor, snapHooks: this.deps.snapHooks, keepClear: this.deps.keepClear,
     });
     const h = root.offsetHeight;
     const resized = h !== this.lastHeight;

@@ -20,7 +20,11 @@ import { PINS_WINDOW_ROOT_ID, PINS_WINDOW_WIDTH, PinsWindow } from '../packages/
 import { createRadarPinsButton, hookRadarPinsButton } from '../packages/renderer/src/dreamweave/pins/radarPinsButton.js';
 import { mountDungeon3dButton } from '../packages/renderer/src/dreamweave/dungeon3d/radarButton.js';
 import { RADAR_SIZE_DEFAULT } from '../packages/renderer/src/ui/radar/RadarView.js';
-import { RADAR_WINDOW_ID, TOOLBAR_WIDTH } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { KILL_TASKS_WINDOW_ID, RADAR_WINDOW_ID, TOOLBAR_WIDTH, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
+import { keepClearOf } from '../packages/renderer/src/dreamweave/ui/snap/snapHeight.js';
+import { KILL_TASKS_KEEP_CLEAR_IDS, PINS_KEEP_CLEAR_IDS } from '../packages/renderer/src/dreamweave/ui/snap/keepClearIds.js';
+import { pinsPanelRows } from '../packages/renderer/src/dreamweave/pins/pinsPanelModel.js';
+import { QuestLogPanel } from '../packages/renderer/src/dreamweave/quests/QuestLogPanel.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const S = { w: 1024, h: 768 };
@@ -36,7 +40,7 @@ function layOut(): () => void {
   Object.defineProperty(win.HTMLElement.prototype, 'offsetHeight', {
     configurable: true,
     get(this: HTMLElement) {
-      const natural = parseInt(this.style.height, 10) || 60 + 40 * this.querySelectorAll('[data-task], .dwqp-step').length;
+      const natural = parseInt(this.style.height, 10) || 60 + 40 * this.querySelectorAll('[data-task], .dwqp-step, .dwqp-ind-row, .dwql-list > *').length;
       return Math.min(natural, parseInt(this.style.maxHeight, 10) || Infinity);
     },
   });
@@ -70,7 +74,7 @@ describe('windows docked to a window whose content changes height', () => {
   afterAll(() => undo());
 
   /** Quests (21), Kill Tasks under it (24) and window 5 under Kill Tasks, all real DOM, the controller reading and writing it. */
-  async function rig(layout: string, questsClosed = false) {
+  async function rig(layout: string, questsClosed = false, screen = S) {
     const doc: Document = win.document;
     doc.body.replaceChildren();
     const saves: string[] = [];
@@ -80,7 +84,7 @@ describe('windows docked to a window whose content changes height', () => {
     const elements = (): Array<[number, HTMLElement]> => ([[21, doc.getElementById(QUESTS_PINS_ROOT_ID)], [24, doc.getElementById(KILL_TASKS_ROOT_ID)], [CHAIN_ID, chain]] as Array<[number, HTMLElement | null]>)
       .filter((e): e is [number, HTMLElement] => e[1] !== null);
     const deps: SnapControllerDeps = {
-      screen: () => S,
+      screen: () => screen,
       rects: () => new Map(elements().map(([id, el]) => [id, box(el)])),
       fallback: () => null,
       applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; } } },
@@ -165,6 +169,60 @@ describe('windows docked to a window whose content changes height', () => {
     r.quests.reopen();
     const q = r.at(21), k = r.at(24);
     expect([k.x, k.y]).toEqual([q.x, q.y + q.h]);
+  });
+
+  it('under a tall quest Kill Tasks stays at its minimum height, never over more of it, and grows back', async () => {
+    // Quests is 460 tall at ten steps: its bottom is at 680 of an 800 screen.
+    const tall = '{"v":1,"windows":{"21":{"h":"left","v":"top","dx":8,"dy":220},"24":{"to":"21","edge":"bottom","align":"left"}}}';
+    const r = await rig(tall, false, { w: 1280, h: 800 });
+    const h = win.innerHeight;
+    win.innerHeight = 800;
+    try {
+      r.quest(10);
+      r.tasks(10);
+      r.killTasks.update(0);
+      expect(r.at(21).y + r.at(21).h).toBe(680);
+      expect([r.at(24).h, r.at(24).y]).toEqual([140, 660]);
+      r.quest(1);
+      r.killTasks.update(0);
+      expect(r.at(24).y).toBe(r.at(21).y + r.at(21).h);
+      expect(r.at(24).h).toBe(260);
+    } finally { win.innerHeight = h; }
+  });
+
+  it('a quest that advances while Quests is dragged leaves nothing behind at the drop', async () => {
+    const r = await rig(DOCKED);
+    const title = r.doc.querySelector('.dwqp-title') as HTMLElement;
+    title.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 20, clientY: 90 }));
+    win.dispatchEvent(new win.MouseEvent('mousemove', { clientX: 320, clientY: 120, altKey: true }));
+    r.quest(5);
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 320, clientY: 120, altKey: true }));
+    expect(stacked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('a press on the title with no move takes up the new height at the next refresh', async () => {
+    const r = await rig(DOCKED);
+    const title = r.doc.querySelector('.dwqp-title') as HTMLElement;
+    title.dispatchEvent(new win.MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: 20, clientY: 90 }));
+    r.quest(5);
+    win.dispatchEvent(new win.MouseEvent('mouseup', { clientX: 20, clientY: 90 }));
+    r.quest(5);
+    expect(stacked(r)).toEqual([0, 0, 0]);
+  });
+
+  it('Kill Tasks takes up a new viewport height though its top stays', async () => {
+    const r = await rig(DOCKED);
+    r.tasks(5);
+    const k = r.doc.getElementById(KILL_TASKS_ROOT_ID)!;
+    const full = k.offsetHeight, h = win.innerHeight;
+    try {
+      win.innerHeight = 400;
+      r.killTasks.update(0);
+      expect(k.offsetHeight).toBeLessThan(full);
+      win.innerHeight = h;
+      r.killTasks.update(0);
+      expect(k.offsetHeight).toBe(full);
+    } finally { win.innerHeight = h; }
   });
 
   it('a follower being dragged is left where the player holds it', async () => {
@@ -349,6 +407,53 @@ describe('the radar default size and the pin button', () => {
     expect(other.storedFloatyWindowGeometry(RADAR_WINDOW_ID)).toEqual({ x: 600, y: 20, w: 200, h: 200 });
   });
 
+  it('the Kill Tasks step forgets the old stored spot, so with Quests closed the open window goes to its default spot', () => {
+    const ui = makeUI();
+    const storage = () => win.localStorage as Storage;
+    saveFloatyWindowState(storage(), 'acct:A', KILL_TASKS_WINDOW_ID, { x: 700, y: 190, w: 340 });
+    const wired = wireWindowSnap({ gameUI: ui, hudContainer: ui.hudContainer, send: () => {}, log: () => {}, ...docksRevStore(storage, () => 'acct:A') });
+    const store = new KillTaskStore(() => 0);
+    const killTasks = createKillTasks(win.document, ui.hudContainer, {
+      store, tracker: { tracker: null }, track: () => true, revealQuests: () => {}, storage, scope: () => 'acct:A', now: () => 0,
+      placeFor: (w, h) => ui.windowSnap?.placeFor(KILL_TASKS_WINDOW_ID, w, h) ?? null, snapHooks: () => ui.windowSnap,
+    });
+    ui.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => win.document.getElementById(KILL_TASKS_ROOT_ID), () => killTasks.window.forgetPosition());
+    store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts: 1, rows: [ktRow('A', { touchedAtUnix: KT_NOW })] });
+    killTasks.update(0);
+    const root = win.document.getElementById(KILL_TASKS_ROOT_ID) as HTMLElement;
+    expect([root.style.left, root.style.top]).toEqual(['684px', '190px']);
+    wired.controller.onLayoutLoaded('{"v":1,"windows":{"24":{"to":"14","edge":"bottom","align":"right"}}}');
+    expect([root.style.left, root.style.top]).toEqual(['8px', '84px']);
+    expect(loadFloatyWindowStates(storage(), 'acct:A')[KILL_TASKS_WINDOW_ID]).toEqual({ w: 340 });
+    root.remove(); // the HUD is built again: the next window reads what is stored now, not what it held
+    killTasks.update(0);
+    expect((win.document.getElementById(KILL_TASKS_ROOT_ID) as HTMLElement).style.top).toBe('84px');
+  });
+
+  it('a Quest List redraw that changes its height tells its followers', () => {
+    const undoLayout = layOut();
+    try {
+      let heard = 0;
+      const list = new QuestLogPanel(win.document, win.document.body, {
+        requestPage: () => true, track: () => true, random: () => {}, say: () => {}, loadPosition: () => null, savePosition: () => {},
+        isDisabled: () => false, resized: () => { heard++; },
+      } as unknown as ConstructorParameters<typeof QuestLogPanel>[2]);
+      const view = (n: number) => ({
+        loaded: true, page: 0, pages: 1, pageText: '1/1', hasPrev: false, hasNext: false,
+        rows: Array.from({ length: n }, (_, i) => ({ questId: `q${i}`, title: `q${i}`, name: `q${i}`, badges: [], solves: '', cooldownText: null, canTrack: false, tracked: false })),
+      }) as unknown as Parameters<QuestLogPanel['render']>[0];
+      list.open();
+      heard = 0;
+      list.render(view(3));
+      expect(heard).toBe(1);
+      list.render(view(3));
+      expect(heard).toBe(1);
+      list.render(view(1));
+      expect(heard).toBe(2);
+      list.close();
+    } finally { undoLayout(); }
+  });
+
   it('the pin button opens and closes the Pins window, shows its state, and survives a radar rebuild', () => {
     const ui = makeUI();
     let want = false;
@@ -421,6 +526,70 @@ describe('the Pins window in the right column', () => {
   let undo = (): void => {};
   beforeAll(() => { undo = layOut(); });
   afterAll(() => undo());
+
+  /** The real controller: Pins under the radar, the toolbar docked under Pins, and the panels window when it is open. */
+  function column() {
+    const doc: Document = win.document;
+    doc.body.replaceChildren();
+    const div = (at: Rect): HTMLElement => {
+      const el = doc.createElement('div');
+      Object.assign(el.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${at.w}px`, height: `${at.h}px` });
+      return el;
+    };
+    const radar = div({ x: 714, y: 0, w: 310, h: 310 });
+    const bar = div({ x: 714, y: 668, w: 310, h: 100 });
+    const panels = new Map<number, HTMLElement>();
+    const elements = (): Array<[number, HTMLElement]> => {
+      const pins = doc.getElementById(PINS_WINDOW_ROOT_ID);
+      return [[14, radar], [10, bar], ...panels, ...(pins ? [[23, pins] as [number, HTMLElement]] : [])];
+    };
+    const rects = (): Map<number, Rect> => new Map(elements().map(([id, el]) => [id, { ...box(el), w: parseInt(el.style.width, 10) || 310 }]));
+    const ctl = new SnapController({
+      screen: () => S, rects, fallback: () => null,
+      applyPositions: (p) => { for (const [id, el] of elements()) { const at = p.get(id); if (at) { el.style.left = `${at.x}px`; el.style.top = `${at.y}px`; } } },
+      clearGeometry: () => {}, showGuides: () => {}, save: () => {}, docksRev: () => 2,
+    });
+    const pins = new PinsWindow(doc, doc.body, {
+      pinRequest: () => {}, selectedGuid: () => 0, say: () => {}, questPinHidden: () => false, setQuestPinHidden: () => {},
+      loadOpen: () => true, saveOpen: () => {}, loadPosition: () => null, savePosition: () => {},
+      placeFor: (w, h) => ctl.placeFor(23, w, h), snapHooks: () => ctl, resized: () => ctl.placeFollowers(23),
+      keepClear: () => keepClearOf(rects(), PINS_KEEP_CLEAR_IDS),
+    });
+    let rev = 0;
+    const rows = (n: number): number => {
+      rev++;
+      pins.update(rev * 2000, rev, 0, () => ({
+        tracker: { mode: 'empty', title: '', pinLine: null },
+        pins: { rows: pinsPanelRows(Array.from({ length: n }, (_, i) => ({ slot: i + 1, flags: 0, cellId: 0xa9b40001, x: 1, y: 1, z: 1, realmId: 0, label: `p${i}`, place: '' })), true, { x: 0, y: 0, z: 0 }, false), enabled: true },
+      }));
+      return doc.getElementById(PINS_WINDOW_ROOT_ID)!.offsetHeight;
+    };
+    return { ctl, rows, panels, div, bar, radar };
+  }
+
+  it('a window docked below Pins does not cap it, and follows it up and down', () => {
+    const c = column();
+    c.ctl.onLayoutLoaded('{"v":1,"windows":{"14":{"h":"right","v":"top","dx":0,"dy":0},"23":{"to":"14","edge":"bottom","align":"right"},"10":{"to":"23","edge":"bottom","align":"right"}}}');
+    const heights: number[] = [];
+    for (const n of [2, 6, 1, 6]) {
+      heights.push(c.rows(n));
+      expect(parseInt(c.bar.style.top, 10)).toBe(310 + heights.at(-1)!);
+    }
+    expect(heights).toEqual([140, 260, 100, 260]); // five pin slots: six asked for shows five
+  });
+
+  it('it stops above the panels window while that is open, and grows back when it closes', () => {
+    const c = column();
+    c.ctl.onLayoutLoaded('{"v":1,"windows":{"23":{"to":"14","edge":"bottom","align":"right"}}}');
+    expect(c.rows(6)).toBe(260);
+    c.panels.set(9, c.div({ x: 714, y: 480, w: 310, h: 188 }));
+    expect(c.rows(6)).toBe(170);
+    c.panels.set(9, c.div({ x: 714, y: 280, w: 310, h: 388 })); // taller: it starts above Pins
+    expect(c.rows(6)).toBe(120);
+    c.panels.clear();
+    expect(c.rows(6)).toBe(260);
+    expect(KILL_TASKS_KEEP_CLEAR_IDS).not.toContain(9);
+  });
 
   it('growing downward it stops above the toolbar, and its followers hear of a new height only', () => {
     const doc: Document = win.document;

@@ -11879,10 +11879,13 @@ export class GameUI {
 
   /** Standalone DOM panels on the page body (DreamWeave's Quests, Quest List and Pins windows) that take part in window snapping, by WindowID. */
   private readonly snapPagePanels = new Map<number, () => HTMLElement | null>();
+  /** What a page panel does when its stored position is forgotten (it places itself; GameUI cannot). */
+  private readonly snapPageForgets = new Map<number, () => void>();
 
   /** Lets a standalone page panel snap: `get` returns its root while it is open, else null. Registering again replaces the getter. */
-  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null): void {
+  registerSnapPagePanel(windowId: number, get: () => HTMLElement | null, forgotten?: () => void): void {
     this.snapPagePanels.set(windowId, get);
+    if (forgotten) this.snapPageForgets.set(windowId, forgotten);
   }
 
   /** Every snappable window that is on screen right now, keyed by WindowID (the element list reclampFloatyWindowsToScreen walks). */
@@ -11968,6 +11971,7 @@ export class GameUI {
       const live = this.serverChatOptions?.chatWindows.get(id);
       if (live) { delete live.x; delete live.y; }
       this.markChatOptionsDirty();
+      this.snapPageForgets.get(id)?.();
       const chat = this.floatyChatInstances.find((i) => i.def.windowId === id);
       if (chat) {
         const r = chat.def.defaultRect;

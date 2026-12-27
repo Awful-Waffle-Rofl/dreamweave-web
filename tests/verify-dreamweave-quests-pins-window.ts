@@ -873,7 +873,7 @@ describe('Quests window DOM', () => {
     const calls: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: (id) => { calls.push(`move ${id}`); }, drop: (id, r) => { calls.push(`drop ${id}`); return { ...r, x: 50, y: 60 }; },
-      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, geoms } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => questView());
@@ -895,7 +895,7 @@ describe('Quests window DOM', () => {
     const calls: string[] = [];
     const hooks: WindowSnapHooks = {
       placeFor: () => null, dragMove: () => { calls.push('move'); }, drop: (_id, r) => { calls.push('drop'); return r; },
-      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
+      cancelDrag: () => { calls.push('cancel'); }, adjustResize: (_id, r) => r, placeFollowers: () => {}, heightAnchor: () => null, followsChain: () => false, screenResized: () => {}, resetLayout: () => {}, isDragging: () => false,
     };
     const { doc, panel, root, geoms } = await make({ snapHooks: () => hooks });
     panel.update(0, 1, 0, () => questView());

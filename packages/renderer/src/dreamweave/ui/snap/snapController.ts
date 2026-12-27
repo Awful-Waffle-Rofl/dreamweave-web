@@ -5,8 +5,8 @@
  */
 import {
   DOCKS_REV, KILL_TASKS_OLD_DEFAULT_DOCKS, LATE_DEFAULT_DOCK_IDS, PINS_OLD_DEFAULT_DOCKS, QUESTS_PINS_OLD_DEFAULT_DOCK, QUESTS_PINS_WINDOW_ID, isExactDock, SNAPPABLE_WINDOW_IDS, defaultLayout, deriveFromPositions, detectSnap, convertOrphans, isFollow,
-  parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
-  type FollowSnap, type Rect, type Screen, type UiLayout, type WindowSnap,
+  heightAnchor, parseUiLayout, resolveLayout, serializeUiLayout, wouldLoop,
+  type FollowSnap, type HeightAnchor, type Rect, type Screen, type UiLayout, type WindowSnap,
 } from './snapModel.ts';
 import { KILL_TASKS_WINDOW_ID, PINS_WINDOW_ID } from '../../../ui/FloatyWindowModel.ts';
 
@@ -26,6 +26,10 @@ export interface WindowSnapHooks {
    * goes where the layout puts it now. Saves nothing.
    */
   placeFollowers(windowId: number): void;
+  /** The edge of the window that the layout holds, and where it is; null when it has no entry or its leader is away. */
+  heightAnchor(windowId: number): HeightAnchor | null;
+  /** True when `id` follows `leader`, directly or through a chain. */
+  followsChain(id: number, leader: number): boolean;
   screenResized(): void;
   resetLayout(): void;
   isDragging(windowId: number): boolean;
@@ -108,6 +112,12 @@ export class SnapController implements WindowSnapHooks {
     return this.resolve(over).get(windowId) ?? null;
   }
 
+  heightAnchor(windowId: number): HeightAnchor | null {
+    if (!this.isLoaded && !this.touched.has(windowId)) return null;
+    const s = this.layout.windows.get(windowId);
+    return s ? heightAnchor(s, isFollow(s) ? this.deps.rects().get(s.to) : undefined, this.deps.screen()) : null;
+  }
+
   onLayoutLoaded(json: string | null): void {
     const rev = this.docksRev();
     if (rev < 2) this.deps.adoptRadarDefaultSize?.();
@@ -136,6 +146,8 @@ export class SnapController implements WindowSnapHooks {
         const d = defaults.windows.get(id)!;
         if (isFollow(d) && wouldLoop(base, id, d.to)) continue; // the player's own docks hang from this window: theirs stay
         base.windows.set(id, d); mustSave = true;
+        // Its stored spot is the old default's, under the radar: with the Quests window closed it would open there.
+        if (id === KILL_TASKS_WINDOW_ID) this.deps.clearGeometry([id]);
       }
     } else {
       const rects = this.deps.rects();
@@ -220,8 +232,7 @@ export class SnapController implements WindowSnapHooks {
     this.deps.showGuides([]);
   }
 
-  /** True when `id` follows `leader`, directly or through a chain. */
-  private followsChain(id: number, leader: number): boolean {
+  followsChain(id: number, leader: number): boolean {
     let cur = id;
     for (let i = 0; i <= this.layout.windows.size; i++) {
       const s = this.layout.windows.get(cur);

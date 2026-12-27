@@ -8,7 +8,8 @@ import { KillTaskStore } from '../packages/renderer/src/dreamweave/quests/killTa
 import { KT_HIDDEN_PREFIX, loadKillTasksHidden } from '../packages/renderer/src/dreamweave/quests/killTasksStorage.js';
 import type { LegBoxView } from '../packages/renderer/src/dreamweave/quests/questDirections.js';
 import type { KillTaskRow } from '../packages/renderer/src/dreamweave/quests/questTracker.js';
-import { resolveLayout, type WindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
+import type { WindowSnapHooks } from '../packages/renderer/src/dreamweave/ui/snap/snapController.js';
+import { heightAnchor, resolveLayout, type WindowSnap } from '../packages/renderer/src/dreamweave/ui/snap/snapModel.js';
 import { ZLayer } from '../packages/renderer/src/ui/ZIndexRegistry.js';
 import { KILL_TASKS_WINDOW_ID, isClientLocalWindowId, loadFloatyWindowStates, saveFloatyWindowState } from '../packages/renderer/src/ui/FloatyWindowModel.js';
 
@@ -41,7 +42,7 @@ function fakeDirections() {
 
 type Box = { x: number; y: number; w: number; h: number };
 type Deps = Parameters<typeof createKillTasks>[2];
-function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string>; host?: HTMLElement } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear'>> = {}) {
+function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, string>; host?: HTMLElement } & Partial<Pick<Deps, 'placeFor' | 'adjustResize' | 'keepClear' | 'snapHooks'>> = {}) {
   const clock = { ms: 1000 };
   const store = new KillTaskStore(() => KT_NOW * 1000);
   const data = o.storage ?? new Map<string, string>();
@@ -55,7 +56,7 @@ function rig(o: { directions?: KillTaskDirectionsLike; storage?: Map<string, str
     track: (id) => { calls.push(`track ${id}`); return net.sends; },
     revealQuests: () => calls.push('reveal'),
     onWantedChanged: (on) => calls.push(`wanted ${on}`),
-    placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear,
+    placeFor: o.placeFor, adjustResize: o.adjustResize, keepClear: o.keepClear, snapHooks: o.snapHooks,
   });
   const send = (parts: number, rows: KillTaskRow[]) => store.apply({ version: 8, kind: 'killTasks', serverNowUnix: KT_NOW, part: 0, parts, rows });
   const root = (): HTMLElement | null => doc.getElementById(KILL_TASKS_ROOT_ID);
@@ -492,7 +493,8 @@ describe('kill tasks window: docks that grow upward', () => {
       { windows: new Map<number, WindowSnap>([[KILL_TASKS_WINDOW_ID, snap]]) },
       new Map([[KILL_TASKS_WINDOW_ID, { w, h }], [10, { w: lead.w, h: lead.h }]]), new Map([[10, lead]]), { w: 1024, h: 768 },
     ).get(KILL_TASKS_WINDOW_ID) ?? null;
-    return { placeFor: resolve, adjustResize: (b: Box) => ({ ...b, ...resolve(b.w, b.h) }) };
+    const hooks = { heightAnchor: () => heightAnchor(snap, lead, { w: 1024, h: 768 }), followsChain: () => false, isDragging: () => false };
+    return { placeFor: resolve, adjustResize: (b: Box) => ({ ...b, ...resolve(b.w, b.h) }), snapHooks: () => hooks as unknown as WindowSnapHooks };
   };
   /** happy-dom lays nothing out: the window's height is its rows', or what it is sized to, and never above its maximum. */
   const layOut = () => {

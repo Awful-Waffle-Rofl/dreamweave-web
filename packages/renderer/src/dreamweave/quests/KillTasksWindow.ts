@@ -10,7 +10,7 @@ import { KILL_TASKS_WINDOW_ID, clampWindowPosition } from '../../ui/FloatyWindow
 import type { ChatOpacityOptions } from '../../ui/FloatyChatModel.js';
 import type { WindowSnapHooks } from '../ui/snap/snapController.js';
 import { placePanel, wireSnapPanelDrag } from '../ui/snap/snapPanelDrag.js';
-import { capHeight, heldSpot } from '../ui/snap/snapHeight.js';
+import { capHeight } from '../ui/snap/snapHeight.js';
 import { QUESTS_PINS_DEFAULT_DX, QUESTS_PINS_DEFAULT_DY } from '../ui/snap/snapModel.js';
 import { hudDesignScale } from '../map/worldMapHost.js';
 import { WindowOpacity, windowBackgroundAlpha } from '../ui/windowOpacity.js';
@@ -57,7 +57,7 @@ export interface KillTasksWindowDeps {
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
   /** Windows a window growing downward stops above and scrolls instead (the toolbar, the main chat). Asked at each redraw. */
-  keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
+  keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
   windowOpacity?(): ChatOpacityOptions;
   /** The window changed its height by itself: whatever is docked to it has to follow. */
   resized?(): void;
@@ -129,6 +129,8 @@ export class KillTasksWindow {
   private lastHeight = -1;
   /** The top the window was last placed for: another one means a leader moved it, and its height cap is stale. */
   private placedTop = '';
+  /** The viewport height it was last placed for: the room below changes with it, whether or not the top does. */
+  private placedViewH = 0;
   /** The saved geometry, read once a session: the row cap asks for it every frame. */
   private geometry: KillTasksGeometry | null | undefined;
   /** The control that takes the focus at the next draw, when the focused one is about to go. */
@@ -165,7 +167,7 @@ export class KillTasksWindow {
       this.drawnRoute = route;
       this.draw(view);
     }
-    if (this.root!.style.top !== this.placedTop) this.place();
+    if (this.root!.style.top !== this.placedTop || this.page().h !== this.placedViewH) this.place();
     if (this.revealId !== null) this.showRevealed();
   }
 
@@ -190,6 +192,15 @@ export class KillTasksWindow {
     this.focusNext = null;
     this.pressed = false;
     this.revealId = null;
+  }
+
+  /** The stored position was forgotten: an open window goes where one with none goes. */
+  forgetPosition(): void {
+    this.geometry = undefined;
+    if (!this.root) return;
+    this.applyGeometry(this.root);
+    this.lastHeight = -1;
+    this.place();
   }
 
   /** The session or the character ended: the window goes and the saved geometry is read afresh. */
@@ -307,8 +318,8 @@ export class KillTasksWindow {
       const startX = ev.clientX;
       const startY = ev.clientY;
       // Held by its bottom edge, it grows upward: the room is above that edge, not below the top.
-      const held = heldSpot({ root, w: r.width, minH: HEIGHT_MIN, placeFor: this.deps.placeFor });
-      const most = Math.max(HEIGHT_MIN, held.bottom === null ? screen.h - r.top : r.bottom);
+      const anchor = this.deps.snapHooks?.()?.heightAnchor(KILL_TASKS_WINDOW_ID);
+      const most = Math.max(HEIGHT_MIN, anchor && 'bottom' in anchor ? r.bottom : screen.h - r.top);
       let last: { x: number; y: number; w: number; h: number } | null = null;
       const move = (m: MouseEvent): void => {
         const nw = Math.round(Math.min(Math.max(QP_WIDTH_MIN, r.width + (m.clientX - startX) / k.x), QP_WIDTH_MAX));
@@ -340,7 +351,12 @@ export class KillTasksWindow {
     if (!root || this.deps.snapHooks?.()?.isDragging(KILL_TASKS_WINDOW_ID)) return;
     const w = root.offsetWidth || parseInt(root.style.width, 10) || QP_WIDTH_DEFAULT;
     if (root.style.height) root.style.maxHeight = '';
-    else capHeight({ root, w, minH: HEIGHT_MIN, screenH: () => this.viewport().h, placeFor: this.deps.placeFor, keepClear: this.deps.keepClear });
+    else {
+      capHeight({
+        root, windowId: KILL_TASKS_WINDOW_ID, w, minH: HEIGHT_MIN, screenH: () => this.viewport().h,
+        placeFor: this.deps.placeFor, snapHooks: this.deps.snapHooks, keepClear: this.deps.keepClear,
+      });
+    }
     const h = root.offsetHeight;
     const resized = h !== this.lastHeight;
     if (resized) {
@@ -349,6 +365,7 @@ export class KillTasksWindow {
       if (p) placePanel(root, p.x, p.y);
     }
     this.placedTop = root.style.top;
+    this.placedViewH = this.page().h;
     if (resized) this.deps.resized?.();
   }
 

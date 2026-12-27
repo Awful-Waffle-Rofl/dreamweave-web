@@ -65,7 +65,7 @@ export interface QuestLogPanelDeps {
   snapHooks?(): WindowSnapHooks | null;
   /** Where the snap layout puts this window at this size, or null when it has no layout entry. Read once, when the window opens. */
   placeFor?(w: number, h: number): { x: number; y: number } | null;
-  /** The window opened: whatever is docked to it has to follow. */
+  /** The window opened or a redraw changed its height: whatever is docked to it has to follow. */
   resized?(): void;
   /** The shared window-opacity options (the two chat opacity options, present once set). Absent: fully opaque. */
   windowOpacity?(): ChatOpacityOptions;
@@ -213,9 +213,19 @@ export class QuestLogPanel {
     this.lastSrc = null;
     this.listView = null;
     this.requestInitial();
+    this.lastHeight = -1;
     this.render(this.lastView ?? { loaded: false, page: 0, pages: 0, pageText: '', hasPrev: false, hasNext: false, rows: [] });
     const at = this.deps.placeFor?.(root.offsetWidth || width, root.offsetHeight);
     if (at) placePanel(root, at.x, at.y);
+    this.lastHeight = root.offsetHeight;
+    this.deps.resized?.();
+  }
+
+  /** A redraw changed the window's height: whatever is docked to it has to follow. */
+  private syncHeight(): void {
+    const h = this.root?.offsetHeight;
+    if (h === undefined || this.lastHeight < 0 || h === this.lastHeight) return;
+    this.lastHeight = h;
     this.deps.resized?.();
   }
 
@@ -300,6 +310,8 @@ export class QuestLogPanel {
   }
 
   private renderedRows = 0;
+  /** The height the followers were last told about; -1 until the window is placed. */
+  private lastHeight = -1;
   private waitedOut = false;
   private stalled = false;
 
@@ -313,6 +325,7 @@ export class QuestLogPanel {
     if (mode !== this.mode) { this.closeRewards(false); this.mode = mode; this.shell = null; this.lastSig = ''; }
     if (mode === 'list') this.renderList(root, src!);
     else this.renderPaged(root, view, mode);
+    this.syncHeight();
   }
 
   private el(tag: string, cls: string, text?: string): HTMLElement {
@@ -625,7 +638,7 @@ export class QuestLogPanel {
   private totalRows(): number { return this.listView ? this.listView.groups.reduce((n, g) => n + g.rows.length, 0) : 0; }
 
   private redrawList(): void {
-    if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); }
+    if (this.root && this.lastSrc) { this.lastSig = ''; this.renderList(this.root, this.lastSrc); this.syncHeight(); }
   }
 
   private renderList(root: HTMLElement, src: ListSource): void {

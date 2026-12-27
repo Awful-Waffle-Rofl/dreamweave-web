@@ -35,7 +35,7 @@ export interface KillTasksWiringDeps {
   placeFor?(w: number, h: number): { x: number; y: number } | null;
   adjustResize?(rect: { x: number; y: number; w: number; h: number }): { x: number; y: number; w: number; h: number };
   snapHooks?(): WindowSnapHooks | null;
-  keepClear?(): ReadonlyArray<{ x: number; y: number; w: number; h: number }>;
+  keepClear?(): ReadonlyArray<{ id?: number; x: number; y: number; w: number; h: number }>;
   resized?(): void;
 }
 
