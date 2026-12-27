@@ -36,7 +36,7 @@ being built into it by its author.
 | Yellow | Rynth is on this PC, but not connected yet. With today's separate bridge: the bridge answered. | Offers to log out to character select, where it connects. |
 | Green | Connected. | Offers to disconnect. |
 
-Point at the icon to read what is going on. Once you have connected, the page checks in the game whether RynthHost is
+Point at the icon to read what is going on. Once you have clicked it, the page checks in the game whether RynthHost is
 there, at world entry and every half minute while the page is on screen: it opens the connection and closes it again
 without sending anything.
 
@@ -54,24 +54,27 @@ without sending anything.
   account name, your character list, your character's position, what you have selected, and what kinds of action your
   character takes.
 
-## Settings, the other way
+## What the icon says
 
-The **Connect Rynth** box in Settings is the same switch as the icon, with a line under it:
+Point at the icon. The first line of its text is one of these:
 
 | It says | What to do |
 |---|---|
-| Not connected. | Start RynthHost, then click the icon or tick the box. |
+| Not connected. | Start RynthHost, then click the icon. |
 | Rynth is turned off by the server right now. | Nothing. When it is allowed again, log out to character select. |
-| Rynth connects at the next character select. | Log out to character select. |
+| Rynth connects at the next character select. | Log out to character select. A yellow icon does it with a click. |
 | Connecting to Rynth... | Wait. If your browser asks, choose Allow. |
-| Waiting for your browser... | Choose Allow if asked. If no question is showing, click the Rynth icon. |
+| Waiting for your browser... | Choose Allow if asked. If no question is showing, click the icon. |
 | Connected. | Nothing. |
-| No answer from Rynth... or Rynth was not found... | Start RynthHost, then click the Rynth icon. At character select, starting it is enough where your browser has already allowed it. |
+| No answer from Rynth. or Rynth was not found on this PC. | Start RynthHost, then click the icon. At character select, starting it is enough where your browser has already allowed it. |
 | Your browser is blocking Rynth... | See below. |
 | Rynth disconnected... or Rynth connected too late... | Log out to character select. |
 | Rynth did not answer as expected... | Update Rynth, then log out to character select. |
 
-To disconnect, click the green icon and answer Yes, or untick the box.
+## Turning it off
+
+Click the green icon and answer Yes. While it is not connected, right-click the icon: the page then stops looking for
+Rynth, and stops saying at each login that it is not connected.
 
 ## If your browser blocks it
 

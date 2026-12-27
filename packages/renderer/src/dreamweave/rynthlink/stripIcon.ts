@@ -1,6 +1,7 @@
 /**
  * DreamWeave fork, RynthLink: Rynth's icon in the status strip, in the slot retail's mini-game icon has
- * (GameUI.renderIndicatorsStrip). Its look and its words come from the connector; a click asks for what the look offers.
+ * (GameUI.renderIndicatorsStrip). Its look and its words come from the connector; a click asks for what the look offers,
+ * a right-click turns the setting off. It is the setting's only control (owner 2026-12-27: no Config row).
  * The emblem is RynthCore's (MIT; NOTICE.md).
  */
 import type { RynthConnector, RynthLight } from './connector.js';
@@ -44,7 +45,8 @@ export function rynthIconText(connector: RynthConnector): string {
     : light === 'ready' ? RYNTH_COPY.iconLogOut
     : !connector.canLook ? null
     : short === null ? RYNTH_COPY.iconLook : RYNTH_COPY.iconLookAgain;
-  return [short ?? connector.status().text, click, RYNTH_COPY.iconAbout].filter((line) => line !== null).join('\n');
+  const off = connector.enabled && light !== 'connected' ? RYNTH_COPY.iconOff : null;
+  return [short ?? connector.status().text, click, off, RYNTH_COPY.iconAbout].filter((line) => line !== null).join('\n');
 }
 
 /** The last icon mounted for a connector leaves when the next is: the strip is rebuilt without telling what it held. */
@@ -71,7 +73,7 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
   slot.replaceChildren();
   slot.id = 'hud-indicator-rynth';
   slot.setAttribute('role', 'button');
-  slot.setAttribute('aria-label', RYNTH_COPY.rowLabel);
+  slot.setAttribute('aria-label', RYNTH_COPY.iconLabel);
   // Clipped to the slot: the emblem's shadow must not paint over the strip's border lines.
   Object.assign(slot.style, { pointerEvents: 'auto', cursor: 'pointer', overflow: 'hidden' });
   // 17 in the 20 px slot, from an 80 px picture, so that it stays sharp at the larger UI scales.
@@ -98,20 +100,36 @@ export function mountRynthStripIcon(slot: HTMLElement, connector: RynthConnector
   // The press stays here: the world behind does not get it, and the focused field and any held key are left alone.
   slot.addEventListener('pointerdown', (e) => e.stopPropagation());
   slot.addEventListener('mousedown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  const show = (): void => {
+    host.tag(slot, rynthIconText(connector));
+    host.show(slot, at.x, at.y);
+  };
+  const askDisconnect = (): void => {
+    withdrawOnChange(connector, host.confirm(RYNTH_COPY.askDisconnect, (yes) => { if (yes) connector.setEnabled(false); }));
+  };
+  slot.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!connector.enabled) return;
+    keep(e);
+    // A link in use is asked about, as a click does.
+    if (connector.light() === 'connected') { askDisconnect(); return; }
+    connector.setEnabled(false);
+    show();
+  });
   slot.addEventListener('click', (e) => {
     e.stopPropagation();
     keep(e);
     const light = connector.light();
     if (!connector.enabled) connector.setEnabled(true);
     else if (light === 'connected') {
-      withdrawOnChange(connector, host.confirm(RYNTH_COPY.askDisconnect, (yes) => { if (yes) connector.setEnabled(false); }));
+      askDisconnect();
       return;
     } else if (light === 'ready') {
       withdrawOnChange(connector, host.logOut(RYNTH_COPY.askLogOut));
       return;
     } else connector.lookAgain();
-    host.tag(slot, rynthIconText(connector));
-    host.show(slot, at.x, at.y);
+    show();
   });
 
   const leave = connector.onChange(() => {

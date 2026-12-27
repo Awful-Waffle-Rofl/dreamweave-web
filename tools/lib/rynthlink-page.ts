@@ -1,6 +1,6 @@
 /**
  * What the two RynthLink live tools read from the page and do there as the player: chat, objects, the pack, Auto Play
- * and the Connect Rynth row. No state of its own.
+ * and Rynth's icon in the status strip. No state of its own.
  */
 import type { Page } from 'playwright';
 
@@ -16,9 +16,9 @@ export const chat = (page: Page, line: string): Promise<void> => ev(page, `windo
 /** How often `text` is on the page, whatever the chat window's line wrapping did to its spaces. */
 export const lineCount = (page: Page, text: string): Promise<number> =>
   ev(page, `document.body.textContent.replace(/\\s/g, '').split(${JSON.stringify(text.replace(/\s/g, ''))}).length - 1`);
-/** Chat lines holding `text`, the Settings row's own status left out. */
+/** Chat lines holding `text`, the hover text of Rynth's icon left out. */
 export const chatCount = async (page: Page, text: string): Promise<number> => (await lineCount(page, text))
-  - (await ev<number>(page, `[...document.querySelectorAll('.dw-rynth-status')].filter((e) => e.textContent.includes(${JSON.stringify(text)})).length`));
+  - (await ev<number>(page, `[...document.querySelectorAll('[data-ac-tooltip-for="hud-indicator-rynth"]')].filter((e) => e.textContent.replace(/\\s/g, '').includes(${JSON.stringify(text.replace(/\s/g, ''))})).length`));
 /** Sends a command and waits for the server to answer it with `answer`: whether it did. */
 export async function answered(page: Page, command: string, answer: string): Promise<boolean> {
   const before = await lineCount(page, answer);
@@ -47,19 +47,11 @@ export const autoPressed = (page: Page): Promise<string | null> => ev(page, "(()
 export const zone = (page: Page): Promise<string | null> => ev(page, 'window.__ac.autoPlayZone ? String(window.__ac.autoPlayZone()) : null');
 export const autoRunHook = (page: Page, on: boolean): Promise<unknown> => ev(page, `window.__ac.autoPlayRun ? window.__ac.autoPlayRun(${on}, false) : 'no hook'`);
 
-/** The Connect Rynth row that is on screen, with the Options panel's Config page opened if need be. */
-export async function settingsRow(page: Page) {
-  // Only a row that shows: an earlier build of the panel can leave a hidden one behind, which no longer updates.
-  const row = page.locator('.dw-rynth-wrap:visible').last();
-  for (let attempt = 0; attempt < 3 && !(await row.count()); attempt++) {
-    await ev(page, "window.__ac.gameUI.toggleOptionsPage('config')");
-    await sleep(page, 1500);
-  }
-  if (!(await row.count())) {
-    const state = await ev<string>(page, "JSON.stringify({ optionsPage: window.__ac.gameUI.optionsPanelPage, rows: document.querySelectorAll('.dw-rynth-wrap').length, setting: localStorage.getItem('dw.rynthLink') })");
-    throw new Error(`no Connect Rynth row on screen: ${state}`);
-  }
-  await row.scrollIntoViewIfNeeded({ timeout: 5000 });
-  return row;
-}
-export const rowStatus = (page: Page): Promise<string> => page.locator('.dw-rynth-status:visible').last().textContent({ timeout: 5000 }).then((t) => t ?? '');
+/** Rynth's icon in the status strip, the one control of the Connect Rynth setting. */
+export const rynthIcon = (page: Page) => page.locator('#hud-indicator-rynth');
+/** What the link is doing: the first line of the icon's hover text, shown or not. */
+export const iconStatus = (page: Page): Promise<string> => ev(page, `(() => { const text = document.getElementById('hud-indicator-rynth')?.dataset.acTooltipText;
+  if (!text) throw new Error('no Rynth icon with a hover text on the page');
+  return text.split('\\n')[0]; })()`);
+/** Yes or No on the client's own question. */
+export const answerDialog = (page: Page, yes: boolean): Promise<void> => page.locator('.ac-dialog-button').nth(yes ? 0 : 1).click();

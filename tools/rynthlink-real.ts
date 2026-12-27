@@ -45,7 +45,7 @@ import { assertLocalCrowdPage, assertLocalCrowdTarget } from './lib/crowd-spawn.
 import { ensureRequiredState, formatStateResult, parseRequirements } from './lib/required-state.ts';
 import { RynthProcess, portFree } from './lib/rynth-process.ts';
 import {
-  allowLocalNetwork, answered, autoPressed, autoRunHook, carried, chat as sendChat, chatCount, ev, objects, rowStatus, settingsRow, sleep, until, worn, zone,
+  allowLocalNetwork, answered, autoPressed, autoRunHook, carried, chat as sendChat, chatCount, ev, iconStatus, objects, sleep, until, worn, zone,
 } from './lib/rynthlink-page.ts';
 import { cleanupVerdict, exitCode, pickCreated, round, takeSignals, verdictOf, withoutSecrets, type StepResult } from './lib/rynthlink-live-lib.ts';
 import {
@@ -729,12 +729,6 @@ async function relink(page: Page): Promise<number> {
   shownAtEntry = await connectedShown(page);
   return open;
 }
-const rowNow = async (page: Page): Promise<string> => {
-  await settingsRow(page);
-  const text = await rowStatus(page);
-  await ev(page, "window.__ac.gameUI.toggleOptionsPage('gameplay')");
-  return text;
-};
 
 async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, pageUrl: string): Promise<void> {
   const origin = new URL(pageUrl).origin;
@@ -797,7 +791,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   // R1 and the lock-down are what the rest stands on: they always run.
   try {
     await noManaStones(page);
-    const before = { openSockets: await openSockets(page), row: await rowNow(page) };
+    const before = { openSockets: await openSockets(page), row: await iconStatus(page) };
     const connectedBefore = (await connectedShown(page)).inLog;
     const added = (): Promise<Array<Record<string, unknown>>> => ev(page, `window.__rlChat.filter((c) => c.text.replace(/\\s/g, '').includes(${JSON.stringify(LINE.connected.replace(/\s/g, ''))})).map((c) => ({
       atMs: c.at, linesInLogThen: c.linesThen, inWorldThen: c.inWorld, lineStillInItsLog: c.node.parentNode === c.log, logStillOnPage: c.log.isConnected,
@@ -808,7 +802,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     const shown = await connectedShown(page);
     const connectedLines = shown.inLog - connectedBefore;
     const connectedAdded = (await added()).slice(addedBefore);
-    const row = await rowNow(page);
+    const row = await iconStatus(page);
     const verdict = linkVerdict({ before, openAtSelect: up.openAtSelect, row, connectedLines });
     record('R1', 'the page links itself to the real Rynth', verdict, {
       before, readyAfterS: up.seconds, openAtSelect: up.openAtSelect, row, connectedLines, connectedLinesInViewNow: shown.inView, connectedAtEntry: shownAtEntry, connectedLinesEverAdded: connectedAdded.length, connectedLine: connectedAdded[0] ?? null,
@@ -1000,7 +994,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
   });
 
   await step(page, 'R9', 'Auto Fight refuses while Rynth is linked', async () => {
-    const row = await rowNow(page);
+    const row = await iconStatus(page);
     const before = await chatCount(page, LINE.blocked);
     await autoRunHook(page, true);
     await sleep(page, 1500);
@@ -1026,7 +1020,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     await ev(page, 'window.acDebug.cancelAttack()');
     // Started again: the suite folder is new, so the files are written and the lock-down typed once more.
     const again = await startAndLink();
-    const linkedAgain = again.ok && again.openAtSelect === 1 && (await rowNow(page)) === 'Connected.';
+    const linkedAgain = again.ok && again.openAtSelect === 1 && (await iconStatus(page)) === 'Connected.';
     const lockdown = { asked: again.asked, confirmed: again.confirmed };
     if (again.ok && again.confirmed !== again.asked) {
       // RynthAi may be doing things by itself: it is stopped, and no later step runs.
@@ -1355,11 +1349,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
     };
     const socketsMade = (): Promise<number> => ev(page, '(window.__rlSockets ?? []).length');
     const closedWithin = async (from: number): Promise<number | null> => (await until(page, async () => (await openSockets(page)) === 0, 10_000)) ? Date.now() - from : null;
-    const ticked = async (): Promise<boolean> => {
-      const box = await (await settingsRow(page)).locator('input').isChecked();
-      await ev(page, "window.__ac.gameUI.toggleOptionsPage('gameplay')");
-      return box;
-    };
+    const settingOn = async (): Promise<boolean> => (await ev<string | null>(page, `localStorage.getItem('${SETTING}')`)) === '1';
     // Fresh creatures every time, made after any jump: Rynth's headless host forgets every object but the player and
     // carried items at a PlayerTeleport (0xF751), and the server does not send creatures again after a jump inside a
     // landblock. Stopped first, so they are made while it is stopped.
@@ -1393,8 +1383,8 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await sleep(page, Math.max(0, t0 + 2000 - Date.now()));
       const after = activity(await watch(page, 10_000));
       const aliveAfter = (await alive(page, DUMMY.name)).length;
-      const row = await rowNow(page);
-      const boxKept = await ticked();
+      const row = await iconStatus(page);
+      const settingKept = await settingOn();
       const hitsBefore = hits;
       await autoRunHook(page, true);
       const autoStarted = await until(page, async () => (await autoPressed(page)) === 'true', 5000);
@@ -1403,7 +1393,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const autoStopped = await until(page, async () => (await autoPressed(page)) === 'false', 5000);
       await ev(page, "window.acDebug.cancelAttack(); window.acDebug.combatMode('peace')");
       const w1 = { fought, rising: ready.rising, autoHit, openAtFlip, closedMs, after, aliveAfter, row, offRow: LINE.serverOff, offLines: (await chatCount(page, LINE.serverOff)) - offBefore,
-        lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: boxKept, autoStarted, autoStopped };
+        lostLines: (await chatCount(page, LINE.lost)) - lostBefore, ticked: settingKept, autoStarted, autoStopped };
       record('W1', 'off in the middle of a fight', offVerdict(w1), { ...w1, offAnswer, targets: aimedSince(wFrom) });
 
       // W2
@@ -1428,7 +1418,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       await lockDown();
       const from3 = Date.now();
       const foughtAgain = await fights();
-      const w3 = { onLines, socketsInWorld, openAtSelect, row: await rowNow(page), foughtAgain };
+      const w3 = { onLines, socketsInWorld, openAtSelect, row: await iconStatus(page), foughtAgain };
       record('W3', 'on again: nothing in the world, linked at character select', onAgainVerdict(w3), { ...w3, onAnswer, targets: aimedSince(from3) });
       await stopRynthAi();
 
@@ -1475,7 +1465,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
           const reopened = await until(page, async () => (await openSockets(page)) === 1, 20_000);
           const w4 = { openBefore, serverHasIt, closedMs: closedMs4, reopened, row: '' };
           await enterAgain(page);
-          w4.row = await rowNow(page);
+          w4.row = await iconStatus(page);
           record('W4', 'off and on at character select', atSelectVerdict(w4), w4);
         }
         if (inTheWay) await enterAgain(page);
@@ -1512,7 +1502,7 @@ async function steps_(page: Page, cmds: RynthCommands, rynth: RynthProcess, page
       const byType = (fromPage: boolean): Record<string, number> => frames.filter((f) => f.fromPage === fromPage).reduce<Record<string, number>>(
         (out, f) => ({ ...out, [`0x${f.type.toString(16).padStart(2, '0')}`]: (out[`0x${f.type.toString(16).padStart(2, '0')}`] ?? 0) + 1 }), {});
       const w5 = {
-        fought: fought5 && ready5.rising, socketsMade: sockets.length, newAnswers: policySeen.policyAnswers - answersFrom, row: await rowNow(page), offRow: SWITCH_LINES.off,
+        fought: fought5 && ready5.rising, socketsMade: sockets.length, newAnswers: policySeen.policyAnswers - answersFrom, row: await iconStatus(page), offRow: SWITCH_LINES.off,
         rynthRunning: rynth.running, after: quietAfter, openAtEnd: await openSockets(page), attacksSinceEntry: attacks - attacksFrom,
       };
       record('W5', 'a fresh page with the switch off', freshPageVerdict(w5), {

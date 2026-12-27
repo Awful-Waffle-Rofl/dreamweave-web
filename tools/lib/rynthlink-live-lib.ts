@@ -144,12 +144,6 @@ export function castVerdict(v: { knowsSpell: boolean; accepted: boolean; manaSpe
   return verdictOf(v.accepted && v.enchantmentEvents > 0);
 }
 
-/** The row's status and hint are readable on the dark panel: light grey, not faded by themselves or anything around them. */
-export const ROW_TEXT = 'rgb(229, 229, 229) opacity 1';
-export function rowTextVerdict(row: { status?: string; hint?: string; statusChars?: number; hintChars?: number }): Verdict {
-  return verdictOf(row.status === ROW_TEXT && row.hint === ROW_TEXT && (row.statusChars ?? 0) > 0 && (row.hintChars ?? 0) > 0);
-}
-
 // -- step 12: the status strip icon ----------------------------------------------------------------------------------
 
 type Light = string | null;

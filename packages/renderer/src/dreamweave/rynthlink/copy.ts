@@ -14,8 +14,7 @@ export const RYNTH_COPY = {
   zoneSlow: 'Rynth is waiting for the server to say whether you are in a Thread.',
   autoPlayStopped: 'Auto Fight and Patrol stopped: Rynth is connected.',
   autoPlayBlocked: 'Auto Fight and Patrol are off while Rynth is connected.',
-  rowLabel: 'Connect Rynth',
-  rowHint: 'Links the characters you play in this browser to the Rynth program running on this PC. It connects at character select. Your browser may ask to reach this device: choose Allow. Any program on that port could take Rynth\'s place, so connect only while you run Rynth.',
+  iconLabel: 'Connect Rynth',
   statusOff: 'Not connected.',
   statusConnecting: 'Connecting to Rynth. If your browser asks to reach this device, choose Allow.',
   statusWaiting: 'Rynth connects at the next character select.',
@@ -26,15 +25,17 @@ export const RYNTH_COPY = {
   iconOnRefused: 'Click to turn on Connect Rynth. It connects once Rynth is allowed again.',
   iconLook: 'Click to look for Rynth.',
   iconLookAgain: 'Start RynthHost, then click to look again.',
-  // The icon's hover where the Settings row's line says what to do, which the icon says for itself.
+  // The status line on the icon's hover, where the full one also says what to do: the icon's next line says that.
   iconNotFound: 'Rynth was not found on this PC.',
   iconNoAnswer: 'No answer from Rynth.',
   iconAbout: 'Links the characters you play in this browser to the Rynth program running on this PC. It connects at character select. Any program on that port could take Rynth\'s place, so connect only while you run Rynth.',
   iconLogOut: 'Click to log out to character select and connect.',
   iconDisconnect: 'Click to disconnect.',
+  // While it is on and not connected: the only way to stop the looks and the chat line of each login.
+  iconOff: 'Right-click to turn Connect Rynth off.',
   askLogOut: 'Log out to character select to connect Rynth?',
   askDisconnect: 'Disconnect Rynth?',
-  // The server's switch (policy.ts): the row and the chat line.
+  // The server's switch (policy.ts): the icon's status line and the chat line.
   serverOff: 'Rynth is turned off by the server right now.',
   serverOnAgain: 'Rynth is allowed again. Log out to character select to connect.',
   // What the browser says about reaching this PC picks the line (permission.ts).

@@ -109,7 +109,7 @@ export function agentTestApiAllowed(build: boolean = DW_AGENT_BUILD): boolean { 
  */
 export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
-/** RynthLink is released to players: the "Connect Rynth" Settings row is there, off until the player ticks it. */
+/** RynthLink is released to players: its icon is in the status strip, and "Connect Rynth" is off until the player clicks it. */
 const RYNTH_LINK_RELEASED: boolean = true;
 
 /**
