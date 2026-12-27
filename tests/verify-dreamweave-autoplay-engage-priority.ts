@@ -586,7 +586,7 @@ describe('why a monster in range is left alone', () => {
     expect(asked).toEqual([1, 2]);
   });
 
-  it('the status section gains one line naming the monster and the reason, and loses it when it is gone', async () => {
+  it('the status lines gain one line naming the monster and the reason, and lose it when it is gone', async () => {
     const c = mk((g) => (g === 0x80006001 ? { dist: 6, blockedAt: 3 } : { dist: 0, blockedAt: null }));
     host.add({ guid: 0x80006001, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 26 });
     await c.setFight(true);

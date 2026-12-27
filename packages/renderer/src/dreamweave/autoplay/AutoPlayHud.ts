@@ -9,7 +9,7 @@
  *
  * The master button is the one switch: a click starts auto-play with the enabled modules, or stops it. The details panel
  * (the arrow's click pins it; an outside pointerdown or Escape closes it) is a row of four icon switches, Attack, Nav, Buff
- * and Loot (owner 2026-12-27: icons, no status section; the circling light says whether auto-play runs). Lit is on, dim off.
+ * and Loot (owner 2026-12-27: these icons, no status section; the circling light says whether auto-play runs). Lit is on, dim off.
  * They are PREFERENCES (localStorage `dw-autoplay-attack` / `-nav` / `-buff` / `-loot`; Nav off and the others on at first,
  * any other stored value ignored): they choose what the master button runs, and a stop the controller makes (takeover,
  * portal, death, a Thread) never changes them. Changing Attack or Nav while auto-play runs restarts the run with the new set
@@ -79,8 +79,8 @@ const toggleSvg = (body: string): string =>
   `<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 /** Attack: crossed swords. */
 const ATTACK_SVG = toggleSvg('<path d="M5.5 5.5l21 21M26.5 5.5l-21 21"/><path stroke-width="2.6" d="M18.8 24.2l5.4-5.4M13.2 24.2l-5.4-5.4"/>');
-/** Nav: a compass. */
-const NAV_SVG = toggleSvg('<circle cx="16" cy="16" r="12"/><path fill="currentColor" stroke-width="1.4" d="M21.8 10.2l-3.4 8.2-8.2 3.4 3.4-8.2z"/>');
+/** Nav: a route between two points. */
+const NAV_SVG = toggleSvg('<circle cx="7.5" cy="25" r="3.2"/><circle cx="24.5" cy="7" r="3.2"/><path d="M11 25h9.5a4.5 4.5 0 0 0 0-9h-9a4.5 4.5 0 0 1 0-9H21"/>');
 /** Buff: a shield with an arrow up. */
 const BUFF_SVG = toggleSvg('<path d="M16 3.5l10.5 3.8v8.2c0 6.2-4.3 10.7-10.5 13-6.2-2.3-10.5-6.8-10.5-13V7.3z"/><path d="M16 21.5v-10M11.6 15.6l4.4-4.4 4.4 4.4"/>');
 /** Loot: a chest. */
@@ -151,6 +151,7 @@ ${r} .dwap-toggle{width:34px}
 ${r} .dwap-toggle[aria-checked="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.5),inset 0 0 6px rgba(228,204,131,.2)}
 ${r} .dwap-toggle:hover,${r} .dwap-filter-btn:hover{color:var(--dw-text);border-color:var(--dw-edge)}
 ${r} .dwap-toggle[aria-checked="true"]:hover{color:#fff3c4}
+${r} .dwap-toggle[aria-checked="false"]:hover{color:rgba(233,225,200,.6)}
 ${r} .dwap-hint{width:0;min-width:100%;font-size:11px;color:var(--dw-edge-hi)}
 ${r} .dwap-hint[hidden]{display:none}
 ${r} .dwap-loot-slot{position:relative;display:flex}
