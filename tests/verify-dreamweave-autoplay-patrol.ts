@@ -172,9 +172,20 @@ describe('Patrol on the real engine', () => {
     expect(said).toEqual([AUTO_COPY.thread]);
   });
 
-  it('a refused plan: one line, nothing started', async () => {
+  it('a refused plan: one line, and the run fights without a route (Nav is on at first)', async () => {
     const c = controller({ patrolPlan: async () => ({ refused: 'No patrol here.' }) });
-    await c.setPatrol(true);
+    await c.setRun(true, true);
+    expect(c.state).toEqual({ fight: true, patrol: false });
+    expect(api.routine.loadedProfile?.name).toBe(AUTO_PROFILE_NAME);
+    expect(api.routine.loadedProfile?.navRoute).toBeUndefined();
+    expect(said).toEqual(['No patrol here.']);
+    await c.setRun(false, false);
+    expect(c.state).toEqual({ fight: false, patrol: false });
+  });
+
+  it('a refused plan with Attack off: one line, nothing started', async () => {
+    const c = controller({ patrolPlan: async () => ({ refused: 'No patrol here.' }) });
+    await c.setRun(false, true);
     expect(c.state).toEqual({ fight: false, patrol: false });
     expect(api.routine.loadedProfile).toBeNull();
     expect(said).toEqual(['No patrol here.']);

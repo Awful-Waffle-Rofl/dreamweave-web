@@ -9,7 +9,7 @@
  *   start cell's area covered; the points walked as a short circular route; an incomplete graph and a one-cell graph are
  *   refused, a dungeon one point covers whole still gets a 2-point walk.
  * - tourRoute: circular, global map coordinates, heights in z (metres / 240).
- * - The controller: an incomplete graph's refusal is one [Auto] line and nothing starts; a tour's heights reach the
+ * - The controller: an incomplete graph's refusal is one [Auto] line and the run fights without a tour; a tour's heights reach the
  *   ground markers as finite y (metres), so dungeon markers sit on each point's own floor.
  * - On the cell DAT (skipped without dats): a real dungeon's tour has at least 10 points, all inside its landblock, and
  *   covers every cell the no-drop walk reaches.
@@ -598,15 +598,17 @@ describe('the controller with a dungeon plan', () => {
     return { api, c, said, calls };
   };
 
-  it('an incomplete graph: one [Auto] line, nothing started', async () => {
+  it('an incomplete graph: one [Auto] line, and it fights without a tour', async () => {
     const g = fixture();
     g.complete = false;
     const { api, c, said, calls } = setup(() => dungeonPatrolPlan(g, cellId(1), START, []));
     await c.setPatrol(true);
     expect(said).toEqual([AUTO_COPY.patrolTourIncomplete]);
-    expect(c.state).toEqual({ fight: false, patrol: false });
-    expect(api.routine.loadedProfile).toBeNull();
+    expect(c.state).toEqual({ fight: true, patrol: false });
+    expect(api.routine.loadedProfile).not.toBeNull();
+    expect(api.routine.loadedProfile?.navRoute).toBeUndefined();
     expect(calls).toEqual([]);
+    c.stop('player');
   });
 
   it('the session ends while the plan is pending: nothing starts when it arrives', async () => {

@@ -8,7 +8,7 @@ import { createLootFilterPicker, createLootFilterStore, memoryFilterBackend, typ
 import { LOOT_PRESETS } from '../packages/renderer/src/dreamweave/autoplay/lootPresets.js';
 import { fakeFilterFile, fakeParse, fakePrefs, fakeRead } from './_harness/lootFilterFakes.js';
 
-const STARTER = LOOT_PRESETS.starter.rules;
+const QUEST = LOOT_PRESETS.quest.rules;
 /** The picker's file reads and storage are promises; a few macrotasks let them land. */
 const settle = async (): Promise<void> => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
 
@@ -67,15 +67,15 @@ describe('auto-play HUD', () => {
     expect(cs.bottom === '' || cs.bottom === 'auto').toBe(true);
   });
 
-  it('the master button is one click: it starts with the preferences (Attack only at first), a second click stops; it never opens the details', async () => {
+  it('the master button is one click: it starts with the preferences (all four at first), a second click stops; it never opens the details', async () => {
     const { hud, icon, tray, setRun } = await setup();
     icon.click();
-    expect(setRun).toHaveBeenLastCalledWith({ attack: true, nav: false, buff: true, loot: true }, { buff: true, loot: STARTER });
+    expect(setRun).toHaveBeenLastCalledWith({ attack: true, nav: true, buff: true, loot: true }, { buff: true, loot: QUEST });
     expect(tray.hidden).toBe(true);
     hud.render({ fight: true, patrol: false });
     expect(icon.getAttribute('aria-pressed')).toBe('true');
     icon.click();
-    expect(setRun).toHaveBeenLastCalledWith({ attack: false, nav: false, buff: true, loot: true }, { buff: true, loot: STARTER });
+    expect(setRun).toHaveBeenLastCalledWith({ attack: false, nav: false, buff: true, loot: true }, { buff: true, loot: QUEST });
     expect(setRun).toHaveBeenCalledTimes(2);
     expect(tray.hidden).toBe(true);
   });
@@ -156,6 +156,7 @@ describe('auto-play HUD', () => {
     const { icon, attack, nav, more, tray, setRun, hud, hint } = await setup();
     expect(hint()).toBeNull();
     attack.click();
+    nav.click();
     icon.click();
     expect(setRun).not.toHaveBeenCalled();
     expect(tray.hidden).toBe(false);
@@ -174,11 +175,18 @@ describe('auto-play HUD', () => {
     expect(hint()).toBeNull();
   });
 
-  it('Attack and Nav default to on and off, toggle, and persist under the dw-autoplay- keys', async () => {
+  it('Attack and Nav are on at first, toggle, and persist under the dw-autoplay- keys', async () => {
     const a = await setup();
-    expect(a.hud.modules()).toEqual({ attack: true, nav: false, buff: true, loot: true });
+    expect(a.hud.modules()).toEqual({ attack: true, nav: true, buff: true, loot: true });
     expect(a.attack.getAttribute('aria-checked')).toBe('true');
-    expect(a.nav.getAttribute('aria-checked')).toBe('false');
+    expect(a.nav.getAttribute('aria-checked')).toBe('true');
+    a.nav.click();
+    expect(a.hud.modules()).toEqual({ attack: true, nav: false, buff: true, loot: true });
+    expect(a.win.localStorage.getItem('dw-autoplay-nav')).toBe('0');
+    // Turned off, it stays off: a new HUD in the same page does not go back to the default.
+    const kept = createAutoPlayHud(a.doc, a.doc.body, { setRun: a.setRun, setAssist: a.setAssist, picker: a.picker });
+    expect(kept.modules().nav).toBe(false);
+    kept.dispose();
     a.nav.click();
     a.attack.click();
     expect(a.hud.modules()).toEqual({ attack: false, nav: true, buff: true, loot: true });
@@ -195,9 +203,9 @@ describe('auto-play HUD', () => {
 
   it('missing or garbage stored values fall back to the defaults', async () => {
     const g = await setup({ store: { 'dw-autoplay-attack': 'maybe', 'dw-autoplay-nav': '{}' } });
-    expect(g.hud.modules()).toEqual({ attack: true, nav: false, buff: true, loot: true });
-    const h = await setup({ store: { 'dw-autoplay-attack': '0', 'dw-autoplay-nav': '1' } });
-    expect(h.hud.modules()).toEqual({ attack: false, nav: true, buff: true, loot: true });
+    expect(g.hud.modules()).toEqual({ attack: true, nav: true, buff: true, loot: true });
+    const h = await setup({ store: { 'dw-autoplay-attack': '1', 'dw-autoplay-nav': '0' } });
+    expect(h.hud.modules()).toEqual({ attack: true, nav: false, buff: true, loot: true });
   });
 
   it('Nav only starts with attack off and nav on; both enabled with both', async () => {
@@ -210,7 +218,7 @@ describe('auto-play HUD', () => {
   });
 
   it('changing a switch while running restarts with the new set; the last one off stops the run', async () => {
-    const { hud, attack, nav, setRun } = await setup();
+    const { hud, attack, nav, setRun } = await setup({ store: { 'dw-autoplay-nav': '0' } });
     hud.render({ fight: true, patrol: false });
     nav.click();
     expect(setRun).toHaveBeenLastCalledWith({ attack: true, nav: true, buff: true, loot: true }, expect.anything());
@@ -292,9 +300,9 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
       expect(b.textContent, b.className).toBe('');
     }
     expect(new Set(row.map((b) => b.innerHTML)).size).toBe(4);
-    expect(row.map((b) => b.title)).toEqual(['Attack: on', 'Nav: off', 'Buff: on', 'Loot: on']);
+    expect(row.map((b) => b.title)).toEqual(['Attack: on', 'Nav: on', 'Buff: on', 'Loot: on']);
     a.nav.click();
-    expect(a.nav.title).toBe('Nav: on');
+    expect(a.nav.title).toBe('Nav: off');
     // The filter's arrow follows Loot, the last thing in the row.
     const buttons = [...a.q('.dwap-toggles').querySelectorAll('button')].filter((b) => !a.q('.dwap-filter').contains(b));
     expect(buttons.slice(-2)).toEqual([a.loot, a.q('.dwap-filter-btn')]);
@@ -310,7 +318,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     a.hud.render({ fight: true, patrol: false });
     expect(point(a.buff)).toBe('Buff: on\nNo buffs: no wand you can use');
     expect(point(a.loot)).toBe('Loot: on\nNot looting: pack is full');
-    expect([point(a.attack), point(a.nav)]).toEqual(['Attack: on', 'Nav: off']);
+    expect([point(a.attack), point(a.nav)]).toEqual(['Attack: on', 'Nav: on']);
     a.problems.loot = [];
     expect(point(a.loot), 'room again').toBe('Loot: on');
     a.problems.loot = ['Not looting: carrying too much'];
@@ -337,17 +345,18 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect(a.setRun).not.toHaveBeenCalled();
     expect(a.setAssist).not.toHaveBeenCalled();
     a.icon.click();
-    expect(a.setRun).toHaveBeenLastCalledWith({ attack: true, nav: false, buff: false, loot: false }, { buff: false, loot: null });
+    expect(a.setRun).toHaveBeenLastCalledWith({ attack: true, nav: true, buff: false, loot: false }, { buff: false, loot: null });
     // A new HUD in the same page reads them back.
     a.hud.dispose();
     const b = createAutoPlayHud(a.doc, a.doc.body, { setRun: a.setRun });
-    expect(b.modules()).toEqual({ attack: true, nav: false, buff: false, loot: false });
+    expect(b.modules()).toEqual({ attack: true, nav: true, buff: false, loot: false });
     b.dispose();
   });
 
   it('only Buff or Loot on: the button starts nothing and says to enable Attack or Nav', async () => {
     const a = await setup();
     a.attack.click();
+    a.nav.click();
     a.icon.click();
     expect(a.setRun).not.toHaveBeenCalled();
     expect(a.hint()).toBe(AUTO_PICK_MODULE);
@@ -357,42 +366,42 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     const a = await setup();
     a.hud.render({ fight: true, patrol: false });
     a.buff.click();
-    expect(a.setAssist).toHaveBeenLastCalledWith({ buff: false, loot: STARTER });
+    expect(a.setAssist).toHaveBeenLastCalledWith({ buff: false, loot: QUEST });
     a.loot.click();
     expect(a.setAssist).toHaveBeenLastCalledWith({ buff: false, loot: null });
     a.loot.click();
-    expect(a.setAssist).toHaveBeenLastCalledWith({ buff: false, loot: STARTER });
-    expect(a.setAssist.mock.lastCall![0].loot).toBe(STARTER);
+    expect(a.setAssist).toHaveBeenLastCalledWith({ buff: false, loot: QUEST });
+    expect(a.setAssist.mock.lastCall![0].loot).toBe(QUEST);
     await a.openFilter();
-    a.options()[1].click();
+    a.options()[2].click();
     await settle();
     // By identity: the two presets may hold equal rules.
     expect(a.setAssist.mock.lastCall![0].loot).toBe(LOOT_PRESETS.light.rules);
-    expect(a.setAssist.mock.lastCall![0].loot).not.toBe(STARTER);
+    expect(a.setAssist.mock.lastCall![0].loot).not.toBe(QUEST);
     expect(a.setRun).not.toHaveBeenCalled();
   });
 
   it('a filter change while not running tells nobody; the next start carries it', async () => {
     const a = await setup();
     await a.openFilter();
-    a.options()[1].click();
+    a.options()[2].click();
     await settle();
     expect(a.setAssist).not.toHaveBeenCalled();
     a.icon.click();
     expect(a.setRun.mock.lastCall![1].loot).toBe(LOOT_PRESETS.light.rules);
-    expect(a.setRun.mock.lastCall![1].loot).not.toBe(STARTER);
+    expect(a.setRun.mock.lastCall![1].loot).not.toBe(QUEST);
   });
 
-  it('the arrow on Loot opens a list of Starter, Light, the loaded files and Load a file..., and closes it', async () => {
+  it('the arrow on Loot opens a list of Quest Items, Starter, Light, the loaded files and Load a file..., and closes it', async () => {
     const a = await setup();
     expect(a.q('.dwap-filter').hidden).toBe(true);
     expect(a.q('.dwap-filter-btn').getAttribute('aria-expanded')).toBe('false');
-    expect(a.filterName()).toBe('Starter');
+    expect(a.filterName()).toBe('Quest Items');
     await a.filters.save('mine.utl', '3,0,mine');
     await a.openFilter();
     expect(a.q('.dwap-filter').hidden).toBe(false);
     expect(a.q('.dwap-filter-btn').getAttribute('aria-expanded')).toBe('true');
-    expect(a.optionNames()).toEqual(['Starter', 'Light', 'mine.utl']);
+    expect(a.optionNames()).toEqual(['Quest Items', 'Starter', 'Light', 'mine.utl']);
     expect(a.q('.dwap-filter-load').textContent).toBe('Load a file...');
     a.q('.dwap-filter-btn').click();
     expect(a.q('.dwap-filter').hidden).toBe(true);
@@ -403,8 +412,8 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     const a = await setup();
     await a.openFilter();
     const marked = (): Array<string | null> => a.options().filter((o) => o.getAttribute('aria-selected') === 'true').map((o) => o.textContent);
-    expect(marked()).toEqual(['Starter']);
-    a.options()[1].click();
+    expect(marked()).toEqual(['Quest Items']);
+    a.options()[2].click();
     await settle();
     expect(a.q('.dwap-filter').hidden).toBe(false);
     expect(marked()).toEqual(['Light']);
@@ -438,7 +447,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     a.hud.render({ fight: true, patrol: false });
     await a.loadFile(null);
     expect(a.pick.opened).toBe(1);
-    expect(a.filterName()).toBe('Starter');
+    expect(a.filterName()).toBe('Quest Items');
     expect(a.notes()).toEqual([]);
     expect(a.setAssist).not.toHaveBeenCalled();
     expect(a.setRun).not.toHaveBeenCalled();
@@ -470,7 +479,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect(a.notes()).toEqual(['"mine.utl" won\'t be remembered after this visit']);
   });
 
-  it('a file can be removed, and removing the one in use falls back to Starter', async () => {
+  it('a file can be removed, and removing the one in use falls back to Quest Items', async () => {
     const a = await setup();
     a.hud.render({ fight: true, patrol: false });
     await a.loadFile(fakeFilterFile('mine.utl', '3,0,mine'));
@@ -479,22 +488,22 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     expect(remove.map((b) => b.getAttribute('aria-label'))).toEqual(['Remove mine.utl']);
     remove[0].click();
     await settle();
-    expect(a.optionNames()).toEqual(['Starter', 'Light']);
-    expect(a.filterName()).toBe('Starter');
-    expect(a.setAssist.mock.lastCall![0].loot).toBe(STARTER);
+    expect(a.optionNames()).toEqual(['Quest Items', 'Starter', 'Light']);
+    expect(a.filterName()).toBe('Quest Items');
+    expect(a.setAssist.mock.lastCall![0].loot).toBe(QUEST);
   });
 
   it('the panel follows a character switch without a new HUD', async () => {
     let who = 'Srv:Ann';
     const a = await setup({ who: () => who });
     await a.openFilter();
-    a.options()[1].click();
+    a.options()[2].click();
     await settle();
     who = 'Srv:Bo';
     a.hud.setVisible(false);
     a.hud.setVisible(true);
     await settle();
-    expect(a.filterName()).toBe('Starter');
+    expect(a.filterName()).toBe('Quest Items');
     who = 'Srv:Ann';
     a.hud.setVisible(false);
     a.hud.setVisible(true);
@@ -537,7 +546,7 @@ describe('auto-play HUD: Buff, Loot and the loot filter', () => {
     broken = true;
     const again = await setup({ files: { ...files, get: async (n) => { if (broken) throw new Error('x'); return files.get(n); } } });
     await again.picker.choose({ kind: 'file', name: 'mine.utl' });
-    expect(again.filterName()).toBe('Starter');
+    expect(again.filterName()).toBe('Quest Items');
     broken = false;
     await again.openFilter();
     expect(again.filterName()).toBe('mine.utl');

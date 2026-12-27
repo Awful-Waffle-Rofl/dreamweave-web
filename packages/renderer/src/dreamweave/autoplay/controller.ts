@@ -569,7 +569,6 @@ export class AutoPlayController {
     this.flushPortalLine();
     if (!this.zoneAllows()) return;
     const gen = ++this.gen;
-    const wasFight = this.fight;
     this.setState(true, true);
     let plan: PatrolPlan | { refused: string };
     try {
@@ -580,15 +579,11 @@ export class AutoPlayController {
     }
     if (gen !== this.gen || !this.patrol) return;
     if ('refused' in plan) {
-      // Nothing changes but Patrol: Fight that was on stays on (its gather, if this bumped it, is begun again).
-      if (wasFight) {
-        this.setState(true, false);
-        this.deps.say(plan.refused);
-        if (!this.running) await this.launch(gen, null);
-      } else {
-        this.end('player');
-        this.deps.say(plan.refused);
-      }
+      // Nothing is lost but Patrol: Fight that was on stays on (its gather, if this bumped it, is begun again), and one asked
+      // for together with Patrol starts without it. Nav is on at first, so a first press where no route fits still fights.
+      this.setState(true, false);
+      this.deps.say(plan.refused);
+      if (!this.running) await this.launch(gen, null);
       return;
     }
     await this.launch(gen, plan);
