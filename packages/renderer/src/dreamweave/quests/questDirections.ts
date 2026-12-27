@@ -104,17 +104,26 @@ export interface QuestDirectionsDeps {
    * while this holds, a cancel does not stop it (a stopped route reads as Cleared(Stopped), which the follower takes as the trip's failure).
    */
   tripRunning(): boolean;
+  /** Asks the server to make a part of an any-order step the current one; false when nothing went out. */
+  choosePart?(stepIndex: number, partIndex: number, questId: string): boolean;
+}
+
+interface DirectionsRequest {
+  questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState;
+  /** A part was chosen and the tracker does not yet say it is current: no route has been started. */
+  waiting: boolean;
 }
 
 /**
  * Directions for the tracked quest's current step: local state only (no wire field). `request` is the toggle's "on", with the step it was
  * asked for; every later `sync` (the pin watch calls it each frame with the tracker's current step) ends it when the step or quest changed,
  * the route ended or was replaced by another indicator's, or the server never answered. `version` bumps on every change, so a panel can
- * tell a redraw is due.
+ * tell a redraw is due. A press on a part of an any-order step that is not current (`pressPart`) first chooses it and WAITS: the route
+ * starts on the first sync whose current sub-step is that part.
  */
 export class QuestDirections {
   version = 0;
-  private req: { questId: string; stepIndex: number; subIndex: number; sentMs: number; seen: boolean; stateAtSend: NavState } | null = null;
+  private req: DirectionsRequest | null = null;
   private lastPin: TrackerPin | null = null;
   constructor(private readonly deps: QuestDirectionsDeps) {}
 
@@ -125,12 +134,20 @@ export class QuestDirections {
     return this.req && !this.takenOver() ? { questId: this.req.questId, stepIndex: this.req.stepIndex, subIndex: this.req.subIndex } : null;
   }
 
+  /** The part whose choice is awaiting the tracker, or null. */
+  get waitingFor(): { questId: string; stepIndex: number; subIndex: number } | null {
+    return this.req?.waiting ? this.step : null;
+  }
+
   /** The held route is another indicator's, asked for since this request (a player pin's, or a kill task's). */
   private takenOver(): boolean {
     const r = this.req;
     if (!r) return false;
     const nav = this.deps.nav();
-    return (nav.kind === 'route' || nav.kind === 'pending') && nav.indicator !== QUEST_NAV_INDICATOR && nav !== r.stateAtSend;
+    if (!((nav.kind === 'route' || nav.kind === 'pending') && nav.indicator !== QUEST_NAV_INDICATOR && nav !== r.stateAtSend)) return false;
+    // While waiting, a route held since before the press is still held and still moves: only a new request, or another indicator's, takes over.
+    const before = r.stateAtSend;
+    return !(r.waiting && nav.kind === 'route' && (before.kind === 'route' || before.kind === 'pending') && before.indicator === nav.indicator);
   }
 
   /** The Directions button: on starts the route to the quest pin for this step, on again turns it off and stops the route. */
@@ -140,7 +157,29 @@ export class QuestDirections {
     const sentMs = this.deps.now();
     const stateAtSend = this.deps.nav();
     if (!this.deps.start()) return; // nothing went out (a debounced repeat or a failed send): the button stays off
-    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend };
+    this.req = { questId, stepIndex, subIndex, sentMs, seen: false, stateAtSend, waiting: false };
+    this.version++;
+  }
+
+  /**
+   * The Directions button of a part of an any-order step. On the part already asked for: off. Else the old route is dropped, and the
+   * current part starts at once while another part is chosen first (`waiting`). `current`: the tracker says this part is current.
+   * While another part's choice is on its way, a press on the current part does nothing: a choice sent is not taken back.
+   */
+  pressPart(questId: string, stepIndex: number, partIndex: number, current: boolean): void {
+    if (this.takenOver()) this.cancel(false);
+    const r = this.req;
+    const here = !!r && r.questId === questId && r.stepIndex === stepIndex;
+    if (current && here && r!.waiting) return;
+    if (r) {
+      this.cancel(true);
+      if (here && r.subIndex === partIndex) return;
+    }
+    if (current) { this.toggle(questId, stepIndex, partIndex); return; }
+    const sentMs = this.deps.now();
+    const stateAtSend = this.deps.nav();
+    if (!this.deps.choosePart?.(stepIndex, partIndex, questId)) return;
+    this.req = { questId, stepIndex, subIndex: partIndex, sentMs, seen: false, stateAtSend, waiting: true };
     this.version++;
   }
 
@@ -153,10 +192,11 @@ export class QuestDirections {
     if (!r) return;
     const live = isQuestRoute(this.deps.nav());
     const unanswered = !r.seen && !live && !this.takenOver();
+    const waiting = r.waiting; // no route was started for it
     this.req = null;
     this.lastPin = null;
     this.version++;
-    if (!dropRoute || !(live || unanswered)) return;
+    if (!dropRoute || waiting || !(live || unanswered)) return;
     if (this.deps.tripRunning()) return;
     this.deps.stop();
   }
@@ -168,7 +208,9 @@ export class QuestDirections {
   sync(questId: string, stepIndex: number, subIndex = -1): void {
     const r = this.req;
     if (!r) return;
-    if (questId !== r.questId || stepIndex !== r.stepIndex || subIndex !== r.subIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
+    if (questId !== r.questId || stepIndex !== r.stepIndex) { this.cancel(true); return; } // the step completed, or another quest is tracked
+    if (r.waiting) { this.syncWaiting(r, subIndex); return; }
+    if (subIndex !== r.subIndex) { this.cancel(true); return; }
     const nav = this.deps.nav();
     if (isQuestRoute(nav)) { r.seen = true; return; }
     // Not (or no longer) the quest's route: another route took over, the feature went off, the route ended, or the answer never came.
@@ -177,6 +219,20 @@ export class QuestDirections {
     if (r.seen) { this.cancel(false); return; } // arrived or stopped
     if (nav !== r.stateAtSend && nav.kind === 'cleared') { this.cancel(false); return; } // the server refused it outright (the note stays in the store)
     if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
+  }
+
+  /** A chosen part: the route starts once the tracker says it is current; no such update within START_WAIT_MS ends the request. */
+  private syncWaiting(r: DirectionsRequest, subIndex: number): void {
+    if (this.takenOver() || this.deps.nav().kind === 'disabled') { this.cancel(false); return; }
+    if (subIndex !== r.subIndex) {
+      if (this.deps.now() - r.sentMs >= START_WAIT_MS) this.cancel(false);
+      return;
+    }
+    const sentMs = this.deps.now();
+    const stateAtSend = this.deps.nav();
+    if (!this.deps.start()) { this.cancel(false); return; }
+    this.req = { ...r, sentMs, stateAtSend, waiting: false };
+    this.version++;
   }
 
   /**
@@ -191,7 +247,8 @@ export class QuestDirections {
     // A target in another realm has no pin of its own (the server sends it as mode 'unreachable' + otherRealm); only a route leg can show it.
     const shown = base.otherRealm ? null : base;
     // Any other unreachable pin (no route, "use a portal gem or recall") is never replaced.
-    if (!this.req || (base.mode === 'unreachable' && !base.otherRealm)) return shown;
+    // While a part's choice is awaited the pin stays on the server's.
+    if (!this.req || this.req.waiting || (base.mode === 'unreachable' && !base.otherRealm)) return shown;
     const nav = this.deps.nav();
     // The server re-plans with a Pending (a teleport off the route): keep the gold pin on the last known leg until the new route lands.
     if (nav.kind === 'pending' && nav.indicator === QUEST_NAV_INDICATOR && this.lastPin) return this.lastPin;

@@ -482,9 +482,10 @@ export interface EraClientRules {
    * set by SetProficiencyPoints @ 0x00545ed0 to (pp − XpTable[rank]) / (XpTable[rank + 1] −
    * XpTable[rank]), 0 when pp ≤ XpTable[rank]. The local DAT keeps that row as the meter footer
    * 0x21000045:0x10000247 (page state 0x10000013, meter 0x10000247, fill child 0x2). End of retail:
-   * no. gmSkillUI::DisplaySelectionFooter_Trained @ 0049b860 sets the same fraction through
-   * GetFooterMeter @ 004f0260, but only page states 0x10000011 / 0x10000012 are ever set and the
-   * button footer 0x10000241 has no meter child, so nothing draws.
+   * yes. gmSkillUI::UpdateSelection @ 0049c0a0 sets page state 0x10000013 for a trained or
+   * specialized skill (the push at 0049c1c6; the decompiled C drops that branch as unreachable, the
+   * disassembly has it) and DisplaySelectionFooter_Trained @ 0049b860 sets the same fraction
+   * through GetFooterMeter @ 004f0260.
    */
   skillFooterMeter: boolean;
   /**
@@ -1278,7 +1279,7 @@ const EOR_CLIENT_RULES: EraClientRules = Object.freeze({
   equipSlotMask: 0xffffffff,
   statFooterText: EOR_STAT_FOOTER_TEXT,
   statRaiseTen: true,
-  skillFooterMeter: false,
+  skillFooterMeter: true, // gmSkillUI::UpdateSelection @ 0049c0a0
   trainSkillConfirm: EOR_TRAIN_SKILL_CONFIRM,
   combatBarOptions: Object.freeze(['repeatAttacks', 'autoTarget', 'keepCombatTargetsInView'] as const),
   // gmSpellbookUI::DeleteSpell @ 0048bd50 (.rdata 0x7a3ea8, its only reference @ 0048bdb6).

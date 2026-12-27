@@ -13,8 +13,8 @@
  *  - wireQuestTrackerSession(): the main.ts call sites (login complete, teardown, events) behind the edition gate.
  */
 import {
-  OP_CATALOG, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_RANDOM_FILTERED, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
-  buildHashRequest, buildRandomFilteredRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, type LogEntry, type QuestTrackerOp,
+  OP_CATALOG, OP_CHOOSE_PART, OP_DONE, OP_LIST, OP_LOG, OP_MARK_STEP, OP_RANDOM, OP_RANDOM_FILTERED, OP_STATUS, OP_TRACK, OP_UNMARK_STEP, OP_UNTRACK, QUEST_TRACKER_REQUEST, QUEST_TRACKER_SUBSCRIBE, QUEST_TRACKER_UPDATE, QUEST_TRACKER_VERSION, QUEST_TRACKER_WIRE_VERSION,
+  buildHashRequest, buildRandomFilteredRequest, buildRequest, buildSubscribe, parseQuestTrackerUpdate, subStepPage, type LogEntry, type QuestTrackerOp,
 } from './questTracker.js';
 import { buildOpcodeMessage } from './feedMessage.js';
 import type { QuestTrackerStore } from './questTrackerStore.js';
@@ -159,6 +159,11 @@ export class QuestTrackerFeed {
   markStep(stepIndex: number, questId: string): boolean { return this.request(OP_MARK_STEP, stepIndex, questId); }
   /** Take the player's mark off one step (op 7). Only for a step whose Marked flag is set. The reply is a Tracker update. */
   unmarkStep(stepIndex: number, questId: string): boolean { return this.request(OP_UNMARK_STEP, stepIndex, questId); }
+  /** Choose the current part of an any-order step (op 12; both indexes zero-based). Version 10 up only: an older server has no parts to choose. The reply is a Tracker update. */
+  choosePart(stepIndex: number, partIndex: number, questId: string): boolean {
+    if ((this.deps.store.wireVersion ?? 0) < 10) return false;
+    return this.request(OP_CHOOSE_PART, subStepPage(stepIndex, partIndex), questId);
+  }
   /** Ask the server to pick a quest. The reply is a Tracker update; from v9 a pick also comes as a RandomOffer and the tracked quest stays. */
   random(): boolean { return this.request(OP_RANDOM, 0, ''); }
   /** Whether the server picks a filtered Random itself (op 11): subscribed, and the last header was version 7 or more. */

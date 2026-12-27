@@ -27,9 +27,9 @@ const reason = (b: Uint8Array): string => { const r = parseQuestTrackerUpdate(b)
 const noReward = { random: false, varies: false, partial: false };
 
 describe('quest tracker wire v9: kind 9', () => {
-  it('asks for version 9', () => {
-    expect(QUEST_TRACKER_WIRE_VERSION).toBe(9);
-    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([9, 0, 0, 0, 0, 0, 0, 0]);
+  it('asks for version 10', () => {
+    expect(QUEST_TRACKER_WIRE_VERSION).toBe(10);
+    expect(Array.from(buildSubscribe(QUEST_TRACKER_WIRE_VERSION))).toEqual([10, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   it('reads the golden Exclusive offer', () => {
@@ -62,7 +62,7 @@ describe('quest tracker wire v9: kind 9', () => {
     expect(reason(offerBytes({ version: 3 }))).toBe('kind');
     expect(reason(offerBytes({ count: 2 }))).toBe('count');
     expect(reason(offerBytes().slice(0, -1))).toBe('truncated');
-    expect(reason(offerBytes({ version: 10 }))).toBe('version');
+    expect(reason(offerBytes({ version: 11 }))).toBe('version');
   });
 });
 

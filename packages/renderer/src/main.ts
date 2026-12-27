@@ -22,7 +22,7 @@ import { readDualDidMapper } from '@ac/dat-parser/file-types/DualDidMapper.js';
 import { SpellTable, isProjectileSpellType } from '@ac/dat-parser/file-types/SpellTable.js';
 // FAITHFUL.476 — `SpellBase` type import dropped; never referenced
 // in this file. Sibling of the orphan-helper cleanup audit.
-import { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
+import type { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
 import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
@@ -153,6 +153,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, edition, equipAutoReplace, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { readXpTable } from './dreamweave/levelChart.js';
 import { installPageArtPolicy } from './dreamweave/ui/art/artRendering.js';
 import { autoSortWieldOptions, runWearStep, wearReplaceRefusal } from './dreamweave/inventory/equipReplace.js';
 import { diagnosticsOn, reporterMode } from './dreamweave/diagnostics.js';
@@ -301,6 +302,7 @@ import { MarkerRecord } from '@ac/world-geom/records/markers.js';
 import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
 import { bindCombatPointer } from './dreamweave/combat/combatPointer.js';
 import { CombatOverlayWiring } from './dreamweave/combat/CombatOverlayWiring.js';
+import { healthFeedCovers } from './dreamweave/combat/healthBars.js';
 import { headLiftM } from './dreamweave/combat/headAnchor.js';
 import { applyMatrix4Point, worldToNdcInto, worldToViewInto, type CameraMatrices } from '@ac/world-geom/cameraMatrices.js';
 import { QuestTrackerFeed, wireQuestTrackerSession } from './dreamweave/quests/questTrackerFeed.js';
@@ -2486,7 +2488,7 @@ async function main() {
   try {
     const xpData = worldPortalDb.getFileData(0x0E000018);
     if (xpData) {
-      xpTable = new XpTable(new DatReader(xpData));
+      xpTable = readXpTable(xpData); // DreamWeave levels run past the dat's 275
       console.log(`[AC] XpTable: ${xpTable.characterLevelXpList.length} level thresholds loaded`);
     }
   } catch (err) {
@@ -7066,6 +7068,7 @@ async function main() {
     killTaskDirections.reset(); // the last character's kill task route is not the next one's
     if (isDreamWeave()) windowSnapWiring?.teardown(); // window snap: a held layout save and the dropped intents must not reach the next character
     itemPopover?.reset(); // item hover popover: the cached appraisals are the last character's
+    if (isDreamWeave()) gameUI.endRaise();
     if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     if (isDreamWeave()) combatOverlay?.teardown(); // combat overlays: the numbers and rows end with the session, and the next one subscribes again
     questTrackerSession.onTeardown(); // so does the quest tracker's
@@ -10211,6 +10214,7 @@ async function main() {
     stop: () => { navSession?.feed.stopNav('questDirections'); },
     now: () => performance.now(),
     tripRunning: agentTripRunning,
+    choosePart: (i, p, id) => questTrackerFeed.choosePart(i, p, id),
   });
   // Directions to a kill task's NPC (dreamweave/quests/killTaskDirections.ts): Nav-to indicator 6; its route has a cyan pin of its own beside the gold quest pin.
   const killTaskDirections = new KillTaskDirections({ store: killTaskStore, nav: () => navSession, tripRunning: agentTripRunning });
@@ -22424,6 +22428,17 @@ async function main() {
       },
       iconUrl: (id) => gameUI.getSpellIconURL(id),
       spellName: (id) => gameUI.getSpellName(id),
+      // Health bars (dreamweave/combat/healthBars.ts): where a value comes from, and the fellows' vitals while they are on.
+      health: {
+        selectionHealth: (guid) => {
+          const t = gameUI.hudState.target;
+          return t?.healthReceived && (t.id >>> 0) === guid ? t.healthFraction : undefined;
+        },
+        fellows: () => gameUI.fellowship?.fellows ?? null,
+        isPet: (guid) => !!serverObjectManager?.getObject(guid)?.petOwner,
+        feedCovers: (guid) => healthFeedCovers(serverObjectManager?.getObject(guid)),
+        wantFellowVitals: (on) => gameUI.setFellowVitalsWanted(on, 'healthBars'),
+      },
       send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
       log: (text) => console.warn(`[AC] ${text}`),
       now: () => performance.now(),
@@ -24469,10 +24484,21 @@ async function main() {
       dbg.navLinesProbe = (spec: { half?: number; radius?: number } | null) => { navLinesProbe = spec ? { half: spec.half ?? 8, radius: spec.radius ?? 1.5 } : null; navLinesAt = 0; };
       /**
        * `acDebug.overlayProbe({ questEast, questNorth, combat })` (null clears): a quest pin that many metres east / north of the player (the quest direction marker and the beam), and with
-       * `combat` a damage number over the nearest named object (the combat overlay's head anchor). Returns what it used.
+       * `combat` a damage number over the nearest named object (the combat overlay's head anchor), and with `health` made-up health on the nearest
+       * drawn creatures (the health bars; their Options switch must be on). Returns what it used.
        */
-      dbg.overlayProbe = (spec: { questEast?: number; questNorth?: number; combat?: boolean } | null) => {
-        if (!spec) { questPinProbe = null; return null; }
+      dbg.overlayProbe = (spec: { questEast?: number; questNorth?: number; combat?: boolean; health?: boolean | null } | null) => {
+        if (!spec) { questPinProbe = null; combatOverlay?.probeHealth(null); return null; }
+        let healthTargets = 0;
+        if (spec.health === null || spec.health === false) combatOverlay?.probeHealth(null);
+        else if (spec.health && serverObjectManager) {
+          const near = [...serverObjectManager.getAllObjects().values()]
+            .filter((o) => o.record?.drawn && (o.itemType & ItemType.Creature) && !((o.objectDescFlags ?? 0) & 0x8) && o.guid !== aceCharGuid)
+            .sort((a, b) => Math.hypot(a.record!.pos[0] - playerWorldX, a.record!.pos[2] - playerWorldZ) - Math.hypot(b.record!.pos[0] - playerWorldX, b.record!.pos[2] - playerWorldZ))
+            .slice(0, 8);
+          combatOverlay?.probeHealth(near.map((o) => o.guid));
+          healthTargets = near.length;
+        }
         const cell = currentSurfaceCellId >>> 0;
         let combatTarget: string | null = null;
         if (spec.questEast !== undefined || spec.questNorth !== undefined) {
@@ -24488,7 +24514,7 @@ async function main() {
           }
           if (combatTarget) combatOverlay?.onAttacker({ defenderName: combatTarget, damage: 123, critical: true });
         }
-        return { cell, questPin: questPinProbe !== null, combatTarget };
+        return { cell, questPin: questPinProbe !== null, combatTarget, healthTargets };
       };
     }
   }

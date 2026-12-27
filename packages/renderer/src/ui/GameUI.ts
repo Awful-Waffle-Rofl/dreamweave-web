@@ -81,8 +81,8 @@ import { FAR_LOD_SCHEMES, farLodSchemeFromSetting } from '../terrain/farLod.js';
 import { gfxUiEnabled } from '../dreamweave/gfx/GfxSettings.js';
 import type { GfxController, GfxPreset } from '../dreamweave/gfx/contract.js';
 import {
-  readCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
-  COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL,
+  currentCombatOverlayToggles, setDebuffIconsEnabled, setCombatTextEnabled, DEBUFF_ICONS_OPTION_KEY, DEBUFF_ICONS_OPTION_LABEL,
+  COMBAT_TEXT_OPTION_KEY, COMBAT_TEXT_OPTION_LABEL, setHealthBarsEnabled, HEALTH_BARS_OPTION_KEY, HEALTH_BARS_OPTION_LABEL,
 } from '../dreamweave/combat/combatOverlaySettings.js';
 import { HOVER_HIGHLIGHT_OPTION_KEY, HOVER_HIGHLIGHT_OPTION_LABEL, clearHoverHighlightChoice, hoverHighlightChoice, isHoverHighlightEnabled, restoreHoverHighlightChoice, setHoverHighlightEnabled } from '../dreamweave/hover/hoverHighlightSettings.js';
 import { markItemPopoverCell, itemPopoverReplacesTooltip } from '../dreamweave/ui/itemPopover/markCell.js';
@@ -581,6 +581,7 @@ import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { findNameInLines, markChatStamp, parseNameRange, senderLinkName, wrapChatRun, PLAIN_SENDER, type ChatSender, type NameRange } from '../dreamweave/ui/chatTextLayer.js';
 import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
+import { RaiseInFlight, type RaiseKind } from '../dreamweave/ui/raiseInFlight.js';
 import { SPELLBOOK_SEARCH_HEIGHT, createSpellbookSearchField, spellMatchesSearch, spellbookDoubleClickAction } from '../dreamweave/ui/spellbookSearch.js';
 import { createSpellbookVirtualList, type SpellbookVirtualList } from '../dreamweave/ui/spellbookVirtualList.js';
 import { CHAT_TABS_ENABLED } from '../dreamweave/ui/chatTabs/flag.js';
@@ -3932,6 +3933,10 @@ export class GameUI {
   private selectedStatRow: { kind: 'attribute' | 'vital'; id: number } | null = null;
   private selectedSkillId: number | null = null;
   private statRaiseAwaiting = false;
+  /** DreamWeave: the XP raise statRaiseAwaiting waits on, until the server's answer shows it (dreamweave/ui/raiseInFlight.ts). */
+  private readonly raiseInFlight = new RaiseInFlight(() => { this.statRaiseAwaiting = false; this.refreshCharPanel(); });
+  /** The session ended: a raise it never answered must not hold the next character's buttons. */
+  endRaise(): void { this.raiseInFlight.reset(); this.statRaiseAwaiting = false; }
   /** m_bAwaitingRaise: a raise is in flight and the raise buttons ignore clicks. */
   get raiseAwaiting(): boolean { return this.statRaiseAwaiting; }
   /**
@@ -24271,8 +24276,7 @@ export class GameUI {
    * hosted in the list region 0x1000023d, and the footer region via
    * renderStatPaneFooter (CORE.7 — prompt footer 0x10000240 when idle,
    * button footer 0x10000241 with the raise buttons when a row is
-   * selected; the meter footer 0x10000247 stays hidden — the EoL client
-   * never sets its page state 0x10000013). CORE.6.b — the
+   * selected, the meter footer 0x10000247 for a trained skill). CORE.6.b - the
    * luminance rows 0x100005c5/0x100005c6 show only for a level-200+
    * character with luminance (gate + strings per UpdateExperience, see
    * inline comment below). CORE.6.a
@@ -24429,9 +24433,9 @@ export class GameUI {
 
     // CORE.7 — footer page-state swap (gmStatManagementUI::GetFooter* @
     // 004f0170+: page state 0x10000011 → prompt footer 0x10000240,
-    // 0x10000012 → button footer 0x10000241 with the raise buttons; the
-    // meter footer 0x10000247 / state 0x10000013 has no setter in the EoL
-    // client and stays hidden).
+    // 0x10000012 -> button footer 0x10000241 with the raise buttons;
+    // 0x10000013, a trained skill -> meter footer 0x10000247, the same plus
+    // the meter of XP already banked toward the next rank).
     this.renderStatPaneFooter(body, kind);
   }
 
@@ -24938,11 +24942,13 @@ export class GameUI {
     raiseEnabled: boolean; raise10Visible: boolean; raise10Enabled: boolean;
     onRaise: () => void; onRaise10: () => void;
     /**
-     * BUG.ac1999-skill-xp-bar — the fill of the line-one meter (0..1), set only where the era draws
-     * one (EraClientRules.skillFooterMeter: the 1999 SkillInfoBox); the footer then shows the meter
-     * footer 0x10000247 in place of the button footer 0x10000241.
+     * BUG.ac1999-skill-xp-bar - the fill of the line-one meter (0..1), set for a trained skill where
+     * the era draws one (EraClientRules.skillFooterMeter); the footer then shows the meter footer
+     * 0x10000247 in place of the button footer 0x10000241.
      */
     meterFraction?: number;
+    /** The rank the raise prices start from (none for training). */
+    rank?: number;
   } | null {
     // BUG.ac1999-eor-ui-values — the era client's footer wording (EraClientRules.statFooterText).
     const T = this.clientRules.statFooterText;
@@ -24959,6 +24965,7 @@ export class GameUI {
       if (!sel) return null;
       let name: string; let value = 0; let tone: 'normal' | 'buffed' | 'debuffed' = 'normal';
       let costs: { cost1: number; cost10: number };
+      let rank: number;
       // The 1999 wording of the same line (eraClientRules().statLineText; InfoBox::SetBase @ 0x00544a70).
       let titleRuns: TextRun[] | undefined;
       if (sel.kind === 'attribute') {
@@ -24969,6 +24976,7 @@ export class GameUI {
         value = data.buffed;
         tone = data.buffed > data.base ? 'buffed' : data.buffed < data.base ? 'debuffed' : 'normal';
         costs = GameUI.statRaiseCosts(this.xpCostTables.attribute, data.raises, data.xp);
+        rank = data.raises;
         // BUG.dw-stat-footer-title - end of retail titles an attribute the way it titles a
         // trained skill, "Endurance: 420 (+80)" (owner's retail capture 2026-12-01), not
         // "Endurance 420+". Vitae never touches primaries.
@@ -24983,6 +24991,7 @@ export class GameUI {
         name = getString(vitalStrs[key]) ?? key[0].toUpperCase() + key.slice(1);
         value = data.max;
         costs = GameUI.statRaiseCosts(this.xpCostTables.vital, data.raises, data.xp);
+        rank = data.raises;
         if (this.statLineMode === 'ac1999') {
           titleRuns = statLineRuns1999({
             kind: 'vital', name, value: data.current, max: data.max, base: data.baseMax ?? data.max,
@@ -24994,6 +25003,7 @@ export class GameUI {
         }
       }
       const send = (cost: number): void => {
+        this.holdForRaise(sel.kind, sel.id, cost);
         if (sel.kind === 'attribute') this.raiseCallbacks.onRaiseAttribute?.(sel.id, cost);
         else this.raiseCallbacks.onRaiseVital?.(sel.id, cost);
       };
@@ -25007,6 +25017,7 @@ export class GameUI {
         raise10Enabled: costs.cost10 > 0 && costs.cost10 <= availXp,
         onRaise: () => send(costs.cost1),
         onRaise10: () => send(costs.cost10),
+        rank,
       };
     }
 
@@ -25033,8 +25044,9 @@ export class GameUI {
         raiseEnabled: costs.cost1 > 0 && costs.cost1 <= availXp,
         raise10Visible: raiseTen,
         raise10Enabled: costs.cost10 > 0 && costs.cost10 <= availXp,
-        onRaise: () => this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost1),
-        onRaise10: () => this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost10),
+        onRaise: () => { this.holdForRaise('skill', skill.id, costs.cost1); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost1); },
+        onRaise10: () => { this.holdForRaise('skill', skill.id, costs.cost10); this.raiseCallbacks.onRaiseSkill?.(skill.id, costs.cost10); },
+        rank: skill.raises,
         ...(this.clientRules.skillFooterMeter
           ? { meterFraction: GameUI.skillPartFraction(table, skill.raises, skill.pp) } : {}),
       };
@@ -25064,6 +25076,9 @@ export class GameUI {
       // BUG.ac1999-eor-ui-values — the 1999 Raise press trains at once (0x005471f9 sends 0x47;
       // EraClientRules.trainSkillConfirm null).
       onRaise: () => {
+        // Retail holds no raise guard for training (gmSkillUI::RaiseSelection @ 0049c8c0 returns from TrainSkill first),
+        // so answering No must not leave the raise buttons dead.
+        if (isDreamWeave()) this.statRaiseAwaiting = false;
         const confirm = this.clientRules.trainSkillConfirm;
         if (confirm === null) { this.raiseCallbacks.onTrainSkill?.(skill.id, trainCost); return; }
         this.showConfirmationDialog(
@@ -25073,6 +25088,35 @@ export class GameUI {
       },
       onRaise10: () => {},
     };
+  }
+
+  /** The XP a stat's record says is spent on it (ExperienceSpent; without one, exactly its rank's), or undefined for no record. */
+  private raiseSpent(kind: RaiseKind, id: number): number | undefined {
+    const T = this.xpCostTables;
+    if (kind === 'skill') {
+      const s = this.charInfo.skills.find((k) => k.id === id);
+      return s && (s.pp ?? (s.status === 'Specialized' ? T.specializedSkill : T.trainedSkill)?.[s.raises]);
+    }
+    const ids = kind === 'attribute' ? GameUI.ATTR_WIRE_IDS : GameUI.VITAL_WIRE_IDS;
+    const key = Object.keys(ids).find((k) => ids[k] === id);
+    const rec = key ? (kind === 'attribute' ? this.charInfo.attributes : this.charInfo.vitals)[key] : undefined;
+    return rec && (rec.xp ?? (kind === 'attribute' ? T.attribute : T.vital)?.[rec.raises]);
+  }
+
+  /** DreamWeave: a raise of `cost` is about to go out; no other may until the server's answer shows it. */
+  private holdForRaise(kind: RaiseKind, id: number, cost: number): void {
+    if (isDreamWeave()) this.raiseInFlight.sent(kind, id, this.raiseSpent(kind, id) ?? 0, cost);
+  }
+
+  /**
+   * A press on a raise button drawn from `drawn`. DreamWeave prices it again from the records as they are now: an update
+   * that lands while the mouse is down redraws the panel only after the click (PanelPressGuard), so the button under it
+   * still carries the older cost. If the stat has changed rank meanwhile the press buys nothing: its price was never shown.
+   */
+  private pressRaise(kind: 'attributes' | 'skills', drawn: NonNullable<ReturnType<GameUI['statFooterModel']>>, ten: boolean): void {
+    const m = isDreamWeave() ? this.statFooterModel(kind) : drawn;
+    if (!m || m.rank !== drawn.rank || !(ten ? m.raise10Enabled : m.raiseEnabled)) { this.statRaiseAwaiting = false; return; }
+    if (ten) m.onRaise10(); else m.onRaise();
   }
 
   /** gmSkillUI::TrainSkill's prompt (.rdata 0x7a7864, a literal: no string-table entry). */
@@ -25096,7 +25140,8 @@ export class GameUI {
     // BUG.ac1999-skill-xp-bar — a model with a meter fill uses the DAT's meter footer 0x10000247
     // (page state 0x10000013: the button footer's children plus the line-one meter 0x10000247,
     // track 0x060011a6 under fill child 0x2, 0x06000f8a), the 1999 SkillInfoBox's row. Without
-    // one it stays hidden (end of retail never sets that state).
+    // one it stays hidden. End of retail sets that state for a trained skill too (gmSkillUI::
+    // UpdateSelection @ 0049c0a0, the push at 0049c1c6 the decompiled C drops).
     const meterFooter = this.datChild(body, 0x10000247);
     const useMeter = model?.meterFraction !== undefined && meterFooter !== null;
     if (meterFooter) meterFooter.style.display = useMeter ? 'block' : 'none';
@@ -25175,8 +25220,8 @@ export class GameUI {
       this.setDatLabel(buttonFooter, 0x10000244, model.line2Label, { justify: 'near' });
       this.setDatLabel(buttonFooter, 0x10000245, model.line2Value, { justify: 'far' });
       // DisplaySelectionFooter_Untrained @ 0049b350 SetVisible(0)s the +10.
-      this.bindDatRaiseButton(buttonFooter, 0x100005eb, model.raise10Visible, model.raise10Enabled, () => model.onRaise10());
-      this.bindDatRaiseButton(buttonFooter, 0x10000246, true, model.raiseEnabled, () => model.onRaise());
+      this.bindDatRaiseButton(buttonFooter, 0x100005eb, model.raise10Visible, model.raise10Enabled, () => this.pressRaise(kind, model, true));
+      this.bindDatRaiseButton(buttonFooter, 0x10000246, true, model.raiseEnabled, () => this.pressRaise(kind, model, false));
       return;
     }
     // Template children absent (a hand scaffold) — build the same boxes at
@@ -25241,11 +25286,11 @@ export class GameUI {
     };
     if (model.raise10Visible) {
       mkRaiseBtn(0x100005eb, 0, 0x0600712b, 0x0600712c, model.raise10Enabled,
-        'Raise 10 times', () => model.onRaise10());
+        'Raise 10 times', () => this.pressRaise(kind, model, true));
     }
     mkRaiseBtn(0x10000246, 26, 0x06004cb6, 0x06004cb7, model.raiseEnabled,
       model.line1Label === this.clientText(this.clientRules.statFooterText.creditsToTrain) ? 'Train this skill' : 'Raise once',
-      () => model.onRaise());
+      () => this.pressRaise(kind, model, false));
   }
 
   /**
@@ -26480,22 +26525,33 @@ export class GameUI {
    * (nothing drawn). Without it the agent's `fellows:` line and fellow-low froze at the join's full update: Bulwark
    * read Arcanist at 98% through the three Olthoi Arcade deaths (2026-10-15, "your health bar never moved on my end").
    */
-  private fellowVitalsWanted = false;
-  /** The agent's request for the fellows' updates (see {@link fellowVitalsWanted}); idempotent. */
-  setFellowVitalsWanted(on: boolean): void {
-    if (this.fellowVitalsWanted === on) return;
-    this.fellowVitalsWanted = on;
+  private readonly fellowVitalsWanters = new Set<'agent' | 'healthBars'>();
+  private get fellowVitalsWanted(): boolean { return this.fellowVitalsWanters.size > 0; }
+  /**
+   * A request for the fellows' updates with the pane closed (see above): the agent's, or the health bars'. Each asks and
+   * lets go on its own, so one letting go never cancels the other. Idempotent.
+   */
+  setFellowVitalsWanted(on: boolean, who: 'agent' | 'healthBars' = 'agent'): void {
+    if (this.fellowVitalsWanters.has(who) === on) return;
+    if (on) this.fellowVitalsWanters.add(who);
+    else this.fellowVitalsWanters.delete(who);
     this.syncFellowshipPaneVisibility();
   }
   /**
-   * A new world session: the server's flag starts false (a new Player object), so the next want is sent again.
-   * main.ts calls it as it enters the world.
+   * A new world session: the server's flag starts false (a new Player object), so the next want is sent again. The last
+   * session's fellowship goes too: a dropped link never delivers its Quit, and the health bars would draw those fellows
+   * with frozen health. No chat line and nothing sent; the new session's own FellowshipFullUpdate fills it again.
+   * main.ts calls it as it enters the world, before the enter request.
    */
   noteWorldSessionStart(): void {
     this.fellowshipPaneShownSent = false;
+    this.fellowshipData = null;
+    this.selectedFellowGuid = null;
+    this.fellowAppraisedVitals.clear();
+    if (this.socialPanelVisible && this.socialTab === 'fellowship') this.renderSocialPanel();
   }
   private syncFellowshipPaneVisibility(): void {
-    // The pane shown, or an agent wanting its updates while in a fellowship (a want with no fellowship waits for the
+    // The pane shown, or a requester wanting its updates while in a fellowship (a want with no fellowship waits for the
     // join's full update: setFellowshipData syncs again).
     const shown = (this.socialPanelVisible && this.socialTab === 'fellowship') || (this.fellowVitalsWanted && !!this.fellowshipData);
     if (shown === this.fellowshipPaneShownSent) return;
@@ -32131,7 +32187,7 @@ export class GameUI {
       if (isDreamWeave()) this.optionsSettings[MAP_OPTION_KEY] = isEnhancedMapEnabled();
       if (this.questsPinsControl) this.optionsSettings[QP_OPTION_KEY] = this.questsPinsControl.wanted;
       if (this.killTasksControl) this.optionsSettings[KT_OPTION_KEY] = this.killTasksControl.wanted;
-      if (isDreamWeave()) { const co = readCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
+      if (isDreamWeave()) { const co = currentCombatOverlayToggles(); this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons; this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText; this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars; this.optionsSettings[QUICK_MOVE_OPTION_KEY] = readQuickMoveEnabled(); this.optionsSettings[QUEST_DIRECTION_OPTION_KEY] = readQuestDirectionEnabled(); this.optionsSettings[HOVER_HIGHLIGHT_OPTION_KEY] = this.hoverHighlightShown(); }
       if (isDreamWeave()) { const ip = getItemPopoverSettings(); this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY] = ip.enabled; this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY] = ip.dwellMs; }
       // VISUAL.24 — capture the baseline for the footer "Reset" button.
       this.optionsSnapshot = { ...this.optionsSettings };
@@ -32903,7 +32959,7 @@ export class GameUI {
       const word = rules.characterDefaultsWord;
       return {
         ...GameUI.OPTIONS_DEFAULTS, ...GameUI.CHARACTER_PAGE_DEFAULTS,
-        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true } : {}), // Combat Overlays rows live on this page
+        ...(isDreamWeave() ? { [DEBUFF_ICONS_OPTION_KEY]: true, [COMBAT_TEXT_OPTION_KEY]: true, [HEALTH_BARS_OPTION_KEY]: false } : {}), // Combat Overlays rows live on this page
         ...(word !== null && rules.characterOptionsPage ? eraCharacterPageDefaults(rules.characterOptionsPage, word) : {}),
       };
     }
@@ -32960,6 +33016,7 @@ export class GameUI {
     if (isDreamWeave() && MAP_OPTION_KEY in target) setEnhancedMapEnabled(!!this.optionsSettings[MAP_OPTION_KEY]);
     if (isDreamWeave() && DEBUFF_ICONS_OPTION_KEY in target) setDebuffIconsEnabled(!!this.optionsSettings[DEBUFF_ICONS_OPTION_KEY]);
     if (isDreamWeave() && COMBAT_TEXT_OPTION_KEY in target) setCombatTextEnabled(!!this.optionsSettings[COMBAT_TEXT_OPTION_KEY]);
+    if (isDreamWeave() && HEALTH_BARS_OPTION_KEY in target) setHealthBarsEnabled(!!this.optionsSettings[HEALTH_BARS_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_ENABLED_OPTION_KEY in target) setItemPopoverEnabled(!!this.optionsSettings[ITEM_POPOVER_ENABLED_OPTION_KEY]);
     if (isDreamWeave() && ITEM_POPOVER_DWELL_OPTION_KEY in target) setItemPopoverDwellMs(Number(this.optionsSettings[ITEM_POPOVER_DWELL_OPTION_KEY]));
     if (isDreamWeave() && QUICK_MOVE_OPTION_KEY in target) setQuickMoveEnabled(!!this.optionsSettings[QUICK_MOVE_OPTION_KEY]);
@@ -33619,7 +33676,7 @@ export class GameUI {
   ): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [QP_OPTION_KEY]: _qp, [KT_OPTION_KEY]: _kt, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, [MAP_OPTION_KEY]: _map, [DEBUFF_ICONS_OPTION_KEY]: _debuff, [COMBAT_TEXT_OPTION_KEY]: _ctext, [HEALTH_BARS_OPTION_KEY]: _hpBars, [QP_OPTION_KEY]: _qp, [KT_OPTION_KEY]: _kt, [QUICK_MOVE_OPTION_KEY]: _quickMove, [QUEST_DIRECTION_OPTION_KEY]: _questDir, [HOVER_HIGHLIGHT_OPTION_KEY]: _hoverHl, [ITEM_POPOVER_ENABLED_OPTION_KEY]: _ipOn, [ITEM_POPOVER_DWELL_OPTION_KEY]: _ipDwell, ...shared } = settings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -34137,11 +34194,13 @@ export class GameUI {
 
   /** DreamWeave combat overlay toggles (Character tab): own store, not the shared options save. */
   private addCombatOverlayRows(container: HTMLElement): void {
-    const co = readCombatOverlayToggles();
+    const co = currentCombatOverlayToggles();
     this.optionsSettings[DEBUFF_ICONS_OPTION_KEY] = co.debuffIcons;
     this.optionsSettings[COMBAT_TEXT_OPTION_KEY] = co.combatText;
+    this.optionsSettings[HEALTH_BARS_OPTION_KEY] = co.healthBars;
     this.addToggleRow(container, DEBUFF_ICONS_OPTION_LABEL, DEBUFF_ICONS_OPTION_KEY, (on) => setDebuffIconsEnabled(on));
     this.addToggleRow(container, COMBAT_TEXT_OPTION_LABEL, COMBAT_TEXT_OPTION_KEY, (on) => setCombatTextEnabled(on));
+    this.addToggleRow(container, HEALTH_BARS_OPTION_LABEL, HEALTH_BARS_OPTION_KEY, (on) => setHealthBarsEnabled(on));
   }
 
   /**
@@ -40141,8 +40200,9 @@ export class GameUI {
     // CORE.7 — server ack of a raise/train lands here as a change in the
     // spendable pools (AvailableExperience / AvailableSkillCredits); that
     // clears the awaiting-raise click guard (retail msg 0x10000004 path in
-    // gmStatManagementUI::ListenToElementMessage @ 004efbe0).
-    if (this.statRaiseAwaiting
+    // gmStatManagementUI::ListenToElementMessage @ 004efbe0). A DreamWeave raise
+    // waits for its own answer instead (raiseInFlight, below).
+    if (this.statRaiseAwaiting && !this.raiseInFlight.pending
         && (this.charInfo.unassignedXp !== Number(state.xp.availableXp)
           || this.charInfo.skillCredits !== (state.xp.availableSkillCredits ?? 0))) {
       this.statRaiseAwaiting = false;
@@ -40187,6 +40247,7 @@ export class GameUI {
       },
       skills: skillList,
     };
+    if (this.raiseInFlight.landed(state.xp.availableXp, (kind, id) => this.raiseSpent(kind, id))) this.statRaiseAwaiting = false;
 
     // STATS.burden-capacity-augs-buffs — burdenMax is owned by setBurden /
     // setInventoryData (fed PlayerState.encumbranceCapacity: buffed Strength
