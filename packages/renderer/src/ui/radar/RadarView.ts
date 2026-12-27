@@ -4,6 +4,8 @@
  * heading in compass radians (0 = north, clockwise), canvas y grows down.
  */
 
+import { TOOLBAR_WIDTH } from '../FloatyWindowModel.js';
+
 export const RADAR_ZOOM_MIN = 10;
 export const RADAR_ZOOM_MAX = 200;
 export const RADAR_ZOOM_DEFAULT = 75;
@@ -11,7 +13,10 @@ export const RADAR_ZOOM_STEP = 1.15;
 
 export const RADAR_SIZE_MIN = 120;
 export const RADAR_SIZE_MAX = 480;
-export const RADAR_SIZE_DEFAULT = 180;
+/** As wide as the toolbar and the panels, so the lower-right column lines up. */
+export const RADAR_SIZE_DEFAULT = TOOLBAR_WIDTH;
+/** The side at which the zoom is the view radius. It fixes the map scale, whatever the default side is. */
+export const RADAR_ZOOM_REF_SIZE = 180;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
