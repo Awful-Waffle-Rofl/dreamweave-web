@@ -8,11 +8,11 @@
 import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
 import { objectModelReach, type ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
-import { CrowdShapeLender, floorListAdd, floorListOf, type FloorList, type StandingShapes } from '../dreamweave/world/standingCollision.js';
+import { beyondMove, CrowdShapeLender, floorListAdd, floorListOf, type FloorList, type StandingShapes } from '../dreamweave/world/standingCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
 import { landCellAt, MAX_PHYSICS_DISTANCE, RemotePhysicsObject, type PhysPosition, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
-  remoteBodyShape, remoteCollider, remoteTransition, remoteLandingFloorZ, moverBlockedBy, REMOTE_FLOOR_RANGE_MARGIN, REMOTE_TRANSITION_RANGE,
+  remoteBodyShape, remoteCollider, remoteTransition, remoteLandingFloorZ, moverBlockedBy, type CollisionParty, REMOTE_FLOOR_RANGE_MARGIN, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteTransitionWorld,
 } from './RemoteTransition.js';
 import { floorObjectRegistrar } from './outdoorGround.js';
@@ -2045,6 +2045,7 @@ export class ServerObjectManager {
     }
 
     this.objects.delete(guid);
+    this.lender?.forget();
     this.doorGuids.delete(guid);
     if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
@@ -2085,6 +2086,7 @@ export class ServerObjectManager {
       }
     }
     this.objects.delete(guid);
+    this.lender?.forget();
     this.doorGuids.delete(guid);
     if (obj.record !== undefined) dropHeldRecordsOf(obj.record, this.onHeldCopyReleased ?? undefined); // the holder is gone: its copies' scripts stop, then their records go back before the holder's is pooled
     this.records.remove(guid);
@@ -3890,13 +3892,7 @@ export class ServerObjectManager {
       }
       const blockers: CreatureBlocker[] = [];
       for (const obj of this.objectsNear(x, z, reach)) {
-        if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
-        if (this.projectiles.has(obj.guid)) continue;
-        if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) continue;
-        const dx = obj.worldX - x, dz = obj.worldZ - z;
-        const near = Math.min(range, reach + Math.max(obj.blockRadius, obj.collisionRadius));
-        if (dx * dx + dz * dz > near * near) continue;
-        if (!moverBlockedBy(moverParty, obj)) continue;
+        if (!this.moverMeets(mover, moverParty, obj, x, z, range, reach)) continue;
         blockers.push(this.blockerOf(obj));
       }
       const keys = addCreatureObstacles(collision, blockers, physics);
@@ -3915,6 +3911,19 @@ export class ServerObjectManager {
       }
       return () => { for (const k of keys) collision.removeKey(k); };
     };
+  }
+  /**
+   * Whether `obj` stops `mover`'s move near (x, z): the one neighbour test of moverObstacles' registered path and of the
+   * lender (crowdShapes).
+   */
+  private moverMeets(
+    mover: ServerObject, moverParty: CollisionParty, obj: ServerObject, x: number, z: number, range: number, reach: number,
+  ): boolean {
+    if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) return false;
+    if (this.projectiles.has(obj.guid)) return false;
+    if ((obj.itemType & ItemType.Creature) && obj.blockRadius <= 0) return false;
+    if (beyondMove(obj, x, z, range, reach)) return false;
+    return moverBlockedBy(moverParty, obj);
   }
   /**
    * The objects within `reach` m plus their own radius of render (x, z): moverObstacles' candidates, from a grid
@@ -3957,7 +3966,8 @@ export class ServerObjectManager {
   }
   /**
    * floorBlockersFor's candidates with crowdShapes on: objectsNear's, in its order, without the objects that have no
-   * physics BSP and so can supply no floor. The list is derived from the grid once, on the frame's first floor query.
+   * physics BSP and so can supply no floor. The list is derived from the grid on the frame's first floor query, and again
+   * after an object gains a physics BSP (setPhysicsState).
    */
   private floorObjectsNear(x: number, z: number, reach: number): Iterable<ServerObject> {
     if (this.objects.size < this.objectGridMinObjects) return this.objects.values();
@@ -3978,7 +3988,7 @@ export class ServerObjectManager {
   /** The gather behind crowdShapes, made on first use. */
   get crowdLender(): CrowdShapeLender {
     return (this.lender ??= new CrowdShapeLender({
-      isProjectile: (guid) => this.projectiles.has(guid),
+      meets: (mover, moverParty, obj, x, z, range, reach) => this.moverMeets(mover, moverParty, obj, x, z, range, reach),
       blockerOf: (obj) => this.blockerOf(obj),
       localPhysicsState: () => this.localPhysicsState(),
       localDescFlags: () => this.localDescFlags,

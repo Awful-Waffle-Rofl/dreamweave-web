@@ -10,7 +10,7 @@
  * Objects collided by their part BSPs (CPhysicsObj::FindObjCollisions @ 0050f050 with HasPhysicsBSP: doors) keep the
  * registered path.
  */
-import { ItemType, ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
+import { ObjectDescriptionFlag, PhysicsState } from '@ac/shared';
 import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import { DungeonCollision, type CollisionKey, type CylinderObstacle, type SphereObstacle } from '../../world/DungeonCollision.js';
 import { addCreatureObstacles, type CreatureBlocker } from '../../world/CreatureCollision.js';
@@ -111,9 +111,20 @@ function refresh(s: StandingShapes, obj: ServerObject, model: ObjectPhysicsModel
   s.sphereCount = spheres;
 }
 
+/**
+ * Whether `obj` is too far from (x, z) for the move to touch it (moverObstacles' distance test). Two subtractions turn most
+ * candidates away, so the gather asks this before anything else.
+ */
+export function beyondMove(obj: ServerObject, x: number, z: number, range: number, reach: number): boolean {
+  const dx = obj.worldX - x, dz = obj.worldZ - z;
+  const near = Math.min(range, reach + Math.max(obj.blockRadius, obj.collisionRadius));
+  return dx * dx + dz * dz > near * near;
+}
+
 /** What the gather asks of its manager. */
 export interface CrowdHost {
-  isProjectile(guid: number): boolean;
+  /** Whether `obj` stops `mover` near (x, z): the registered path's own test (ServerObjectManager.moverMeets). */
+  meets(mover: ServerObject, moverParty: CollisionParty, obj: ServerObject, x: number, z: number, range: number, reach: number): boolean;
   /** An object posed for the registered path (ServerObjectManager.blockerOf). */
   blockerOf(obj: ServerObject): CreatureBlocker;
   localPhysicsState(): number;
@@ -138,6 +149,15 @@ export class CrowdShapeLender {
   constructor(private readonly host: CrowdHost) {}
 
   /**
+   * Drop the candidates of the last move: between moves they are scratch, and a removed object must not stay held by
+   * them (with few objects left, objectsNear no longer writes the list, so nothing else would empty it). The other reused
+   * lists hold shape entries only, never an object.
+   */
+  forget(): void {
+    if (this.candidates.length > 0) this.candidates.length = 0;
+  }
+
+  /**
    * Gather what stops `mover` near (x, z) - the same objects, in the same order, as the registered path - and lend it to
    * `collision`. Returns the release, which takes it back. `guests` is set last, so a throw part-way leaves nothing behind.
    */
@@ -150,14 +170,9 @@ export class CrowdShapeLender {
     let cylinders = 0, spheres = 0;
     let bsp: CreatureBlocker[] | null = null;
     for (const obj of near) {
-      // The distance first: it turns most candidates away for two subtractions.
-      const dx = obj.worldX - x, dz = obj.worldZ - z;
-      const limit = Math.min(range, reach + Math.max(obj.blockRadius, obj.collisionRadius));
-      if (dx * dx + dz * dz > limit * limit) continue;
-      if (obj === mover || !obj.record?.geometry || obj.outOfWorld || obj.wielderId || !obj.physics?.inCell) continue;
-      if (this.host.isProjectile(obj.guid)) continue;
-      if ((obj.itemType & ItemTypeCreature) && obj.blockRadius <= 0) continue;
-      if (!moverBlockedBy(moverParty, obj)) continue;
+      // The distance first; meets() asks it again, in its place among the other tests.
+      if (beyondMove(obj, x, z, range, reach)) continue;
+      if (!this.host.meets(mover, moverParty, obj, x, z, range, reach)) continue;
       const s = (obj.standing ??= new StandingShapes());
       if (s.taken === gather) continue;
       s.taken = gather;
@@ -203,7 +218,6 @@ export class CrowdShapeLender {
   }
 }
 
-const ItemTypeCreature = ItemType.Creature;
 const DEFAULT_HEIGHTS = [DungeonCollision.LOWER_SPHERE_HEIGHT, DungeonCollision.UPPER_SPHERE_HEIGHT] as const;
 
 /**

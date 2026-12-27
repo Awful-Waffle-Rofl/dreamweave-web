@@ -58,6 +58,7 @@ const MOVER_SETUPS = [0x02000a01, 0x02000a01, 0x02000a01, 0x02000a02, 0x02000a03
 const DOOR = 0x02000a10; // a BSP wall: collided by its parts, registered
 const SLAB = 0x02000a11; // a BSP platform: the floor search's object
 const LATE = 0x02000a12; // its model is not there at first
+const WIDE = 0x02000a13; // a BSP platform wider than a grid cell: it is in the grid's `large` list
 
 type V = [number, number, number];
 function quad(v: V[]): PhysicsPolygon {
@@ -97,7 +98,7 @@ function model(id: number): ObjectPhysicsModel {
 }
 function buildModel(id: number): ObjectPhysicsModel {
   const identity = { origin: at(0, 0, 0), orientation: { w: 1, x: 0, y: 0, z: 0 } };
-  if (id === DOOR || id === SLAB) {
+  if (id === DOOR || id === SLAB || id === WIDE) {
     return {
       parts: [{ gfx: id === DOOR ? DOOR_GFX : SLAB_GFX, frame: identity }], hasPhysicsBSP: true,
       cylSpheres: [], spheres: [], sortingSphere: { origin: at(0, 0, 0), radius: 4 },
@@ -114,6 +115,7 @@ function buildModel(id: number): ObjectPhysicsModel {
 function setup(id: number): unknown {
   if (id === DOOR) return { ...fakeSetup(1), radius: 0.4, height: 2 };
   if (id === SLAB) return { ...fakeSetup(1), radius: 0.4, height: 0.3 };
+  if (id === WIDE) return { ...fakeSetup(1), radius: 6, height: 0.3 };
   const s = SHAPES[id] ?? SHAPES[0x02000a01];
   return {
     ...fakeSetup(1), radius: s.radius, height: s.height, stepUpHeight: 0.62, stepDownHeight: 1.4,
@@ -207,7 +209,8 @@ function spawn(r: Rig, guid: number, o: SpawnOpts): void {
   const b: Body = { heading, turn: o.turn ?? 0, speed: o.speed ?? 0, dungeon: !!o.dungeon };
   r.bodies.set(guid, b);
   r.som.registerAnimatedEntity(guid, {
-    motionManager: { activeMotionTable: null, currentStyleId: 0, getPartTransforms: () => null, getKeyframeTransforms: () => null },
+    // isDead: a landing or a jump asks the sequence nothing (there is none to play).
+    motionManager: { activeMotionTable: null, currentStyleId: 0, isDead: true, getPartTransforms: () => null, getKeyframeTransforms: () => null },
     update: (dt: number, motion?: { frame: { origin: unknown; orientation: unknown } }) => {
       r.midFrame.get(guid)?.();
       if (!motion) return;
@@ -322,6 +325,13 @@ function snapshot(r: Rig): unknown[] {
 
 interface Seen { blocked: number; slides: number; raised: number; pairs: number; door: number; dungeon: number; lends: number }
 
+/** Nothing is left lent, and the same cells, cylinders and spheres stay registered in both colliders. */
+function expectSameRegistered(on: Rig, off: Rig, label: string): void {
+  const counts = (r: Rig): number[] => [r.world.outdoor, r.world.dungeon!].flatMap((c) => [c.cellCount, c.cylinderCount, c.sphereCount]);
+  expect(counts(on), `registered after ${label}`).toEqual(counts(off));
+  for (const c of [on.world.outdoor, on.world.dungeon!]) expect(c.guests).toBeNull();
+}
+
 /** Run both paths over `scene` in lockstep, comparing after every frame; what the lent path met. */
 function compare(scene: Scene, flip = false): Seen {
   const off = rig(scene, false);
@@ -333,7 +343,7 @@ function compare(scene: Scene, flip = false): Seen {
     if (flip) installCrowdShapes(on.som, f % 3 !== 0);
     for (const r of [off, on]) { events(r, f, scene); r.som.updateAnimations(dt); }
     expect(snapshot(on), `frame ${f} of seed ${scene.seed}`).toEqual(snapshot(off));
-    for (const c of [on.world.outdoor, on.world.dungeon!]) expect(c.guests).toBeNull();
+    expectSameRegistered(on, off, `frame ${f} of seed ${scene.seed}`);
     const creatures = [...on.bodies.keys()].map((g) => on.som.getObject(g)).filter((o) => !!o?.physics);
     for (const o of creatures) {
       const p = o!.physics!.pos;
@@ -396,13 +406,15 @@ describe('the floor search over the floor-capable objects only', () => {
     const same = (label: string, has: number[]): void => {
       const [on, off] = ask();
       expect(on, label).toEqual(off);
-      expect([...on].sort(), label).toEqual([...has].sort());
+      expect([...on].sort(), label).toEqual([...has, BIG].sort());
     };
     const DOOR1 = 0x70000001, OPEN = 0x70000002, SLAB1 = 0x70000003, ITEM = 0x70000004, FAR = 0x70000005;
     const place = (guid: number, x: number, y: number, seq: number): void => r.som.updatePosition({
       guid, flags: 0x4, landblock: (0xa9b40000 | (Math.floor(x / 24) * 8 + Math.floor(y / 24) + 1)) >>> 0, x, y, z: GROUND,
       rw: 1, rx: 0, ry: 0, rz: 0, positionSequence: seq, teleportSequence: seq,
     } as unknown as UpdatePositionData);
+    const BIG = 0x70000006;
+    spawn(r, BIG, { setupId: WIDE, x: 92, y: 86, state: PhysicsState.HasPhysicsBSP | PhysicsState.Static, itemType: ItemType.Misc });
     // A second door far outside the query's cells, in the grid since the frame began.
     spawn(r, FAR, { setupId: DOOR, x: 30, y: 30, state: PhysicsState.HasPhysicsBSP | PhysicsState.Static, itemType: ItemType.Misc });
     r.som.updateAnimations(1 / 60);
@@ -519,6 +531,183 @@ describe('the lent list is seen by a remote move and by nothing else', () => {
     const probe = r.som.placementProbe(a, { cell: a.physics!.cell, pos: a.physics!.pos, orient: a.physics!.orient }, 4)!;
     expect(probe.bodyFree(b.physics!.pos.x, b.physics!.pos.y)).toBe(false);
     probe.done();
+  });
+});
+
+describe('a lent shape is the registered one, whatever changed since it was built', () => {
+  /** What moverObstacles gives the collider, in order, on either path. */
+  function shapes(r: Rig, mover: unknown, lend: boolean, x: number, z: number): { cylinders: unknown[]; spheres: unknown[] } {
+    type Undo = () => void;
+    const som = r.som as unknown as { moverObstacles(m: unknown, me: null, reach: number, lend: boolean): (c: DungeonCollision, x: number, z: number, range: number) => Undo };
+    const c = new DungeonCollision();
+    const release = som.moverObstacles(mover, null, 10, lend)(c, x, z, 15);
+    const registered = c as unknown as { cylinders: Map<unknown, CylinderObstacle>; spheres: Map<unknown, SphereObstacle> };
+    const from = lend ? (c.guests ?? { cylinders: [], spheres: [] }) : { cylinders: [...registered.cylinders.values()], spheres: [...registered.spheres.values()] };
+    const out = {
+      cylinders: from.cylinders.map((e) => [e.x, e.z, e.radius, e.bottomY, e.topY, e.inCell, e.landCell, e.envCellId].map((v) => Number(v) + 0)),
+      spheres: from.spheres.map((e) => [e.x, e.y, e.z, e.radius, e.landCell, e.envCellId].map((v) => Number(v) + 0)),
+    };
+    release();
+    expect(c.guests).toBeNull();
+    expect([c.cylinderCount, c.sphereCount]).toEqual([0, 0]);
+    return out;
+  }
+
+  const OFF_AXIS = [0x02000a02, 0x02000a03, 0x02000a04];
+
+  it.each([21, 22, 23])('seed %i: full rotations, one input changed at a time', (seed) => {
+    const rand = mulberry(seed);
+    const r = rig({ n: 0, spread: 0, frames: 0, seed, minObjects: 1e9 }, true);
+    for (let i = 0; i < 12; i++) spawn(r, 0x80002000 + i, { setupId: OFF_AXIS[i % 3], x: 89 + rand() * 2, y: 89 + rand() * 2 });
+    const mover = r.som.getObject(0x80002000)!;
+    const others = Array.from({ length: 11 }, (_, i) => r.som.getObject(0x80002001 + i)!);
+    for (const o of others) {
+      const q = [rand() - 0.5, rand() - 0.5, rand() - 0.5, rand() - 0.5];
+      const len = Math.hypot(...q);
+      o.record!.quat.set(q.map((v) => v / len));
+      o.record!.objScale = 0.5 + rand();
+    }
+    const check = (label: string): unknown => {
+      const registered = shapes(r, mover, false, OX + 90, OY + 90);
+      expect(shapes(r, mover, true, OX + 90, OY + 90), label).toEqual(registered);
+      expect(registered.cylinders.length + registered.spheres.length, label).toBeGreaterThan(8);
+      return registered;
+    };
+    let last = check('at first');
+    const changes: [string, (o: ReturnType<typeof r.som.getObject> & object) => void][] = [
+      ['worldX', (o) => { o.worldX += 0.17; }],
+      ['worldY', (o) => { o.worldY += 0.23; }],
+      ['worldZ', (o) => { o.worldZ += 0.19; }],
+      ['quat x', (o) => { o.record!.quat[0] += 0.31; }],
+      ['quat y', (o) => { o.record!.quat[1] += 0.29; }],
+      ['quat z', (o) => { o.record!.quat[2] += 0.27; }],
+      ['quat w', (o) => { o.record!.quat[3] += 0.33; }],
+      ['scale', (o) => { o.record!.objScale *= 1.3; }],
+      ['setupId', (o) => { o.setupId = OFF_AXIS[(OFF_AXIS.indexOf(o.setupId) + 1) % 3]; }],
+    ];
+    for (let round = 0; round < 2; round++) {
+      for (const [label, change] of changes) {
+        for (const o of others) change(o);
+        const now = check(`${label} changed`);
+        expect(now, `${label} matters`).not.toEqual(last);
+        last = now;
+      }
+    }
+  });
+});
+
+describe('both paths ask one neighbour test', () => {
+  const neighbours = (r: Rig, lend: boolean, mover: unknown): number => {
+    type Undo = () => void;
+    const som = r.som as unknown as { moverObstacles(m: unknown, me: null, reach: number, lend: boolean): (c: DungeonCollision, x: number, z: number, range: number) => Undo };
+    const c = new DungeonCollision();
+    const release = som.moverObstacles(mover, null, 10, lend)(c, OX + 90, OY + 90, 15);
+    const n = c.cellCount + c.cylinderCount + c.sphereCount + (c.guests ? c.guests.cylinders.length + c.guests.spheres.length : 0);
+    release();
+    return n;
+  };
+  const pair = (): Rig => {
+    const r = rig({ n: 0, spread: 0, frames: 0, seed: 31, minObjects: 1e9 }, true);
+    // The rig's own doors, platform and item are not this test's.
+    for (const guid of [0x70000001, 0x70000002, 0x70000003, 0x70000004]) r.som.deleteObject(guid);
+    spawn(r, 0x80003000, { setupId: 0x02000a01, x: 90, y: 90 });
+    return r;
+  };
+
+  it('a projectile that has a body is no neighbour (a VectorUpdate on an object that gained Missile)', () => {
+    const r = pair();
+    spawn(r, 0x80003001, { setupId: 0x02000a01, x: 91, y: 90 });
+    const mover = r.som.getObject(0x80003000)!;
+    for (const lend of [false, true]) expect(neighbours(r, lend, mover)).toBe(2);
+    r.som.setPhysicsState(0x80003001, PhysicsState.Gravity | PhysicsState.Missile);
+    expect(r.som.applyVectorUpdate(0x80003001, 1, 0, 0)).toBe(true);
+    expect(r.som.isProjectile(0x80003001)).toBe(true);
+    expect(r.som.getObject(0x80003001)!.physics!.inCell).toBe(true);
+    for (const lend of [false, true]) expect(neighbours(r, lend, mover), `lend ${lend}`).toBe(0);
+  });
+
+  it('a creature with no blocking radius is no neighbour, even with a physics BSP', () => {
+    const r = pair();
+    spawn(r, 0x80003002, { setupId: DOOR, x: 91, y: 90, state: PhysicsState.HasPhysicsBSP | PhysicsState.Static });
+    expect(r.som.getObject(0x80003002)!.blockRadius).toBe(0);
+    for (const lend of [false, true]) expect(neighbours(r, lend, r.som.getObject(0x80003000)!), `lend ${lend}`).toBe(0);
+  });
+});
+
+describe('the lender holds no removed object', () => {
+  it('its candidate list is empty after an object is removed and after clear()', () => {
+    const r = rig({ n: 60, spread: 12, frames: 0, seed: 32 }, true);
+    r.som.updateAnimations(1 / 60);
+    const lender = r.som.crowdLender;
+    expect(lender.candidates.length).toBeGreaterThan(0);
+    r.som.deleteObject(0x80001000);
+    expect(lender.candidates).toHaveLength(0);
+    r.som.updateAnimations(1 / 60);
+    expect(lender.candidates.length).toBeGreaterThan(0);
+    r.som.clear();
+    expect(lender.candidates).toHaveLength(0);
+  });
+});
+
+describe('airborne and edge-slide movers', () => {
+  const LEDGE = GROUND + 3;
+  it('jumpers and creatures crowding the edge of a ledge end every frame where the registered path puts them', () => {
+    const make = (on: boolean): Rig => {
+      const world = worlds();
+      // A 10 m square top 3 m up: its edges drop further than any step down.
+      world.outdoor.addGfxObjCollision('st:ledge', gfx([quad([[125, 40, 3], [135, 40, 3], [135, 50, 3], [125, 50, 3]])]),
+        { x: OX, y: OY, z: GROUND }, { w: 1, x: 0, y: 0, z: 0 }, 0, 0);
+      const r = rig({ n: 0, spread: 0, frames: 0, seed: 33, minObjects: 0 }, on, world);
+      const rand = mulberry(34);
+      for (let i = 0; i < 24; i++) {
+        const state = PhysicsState.Gravity | (i % 2 === 0 ? PhysicsState.EdgeSlide : 0);
+        const x = 127.5 + (i % 6) * 1.0 + rand() * 0.2, y = 42.5 + Math.floor(i / 6) * 1.5;
+        spawn(r, 0x80004000 + i, {
+          setupId: 0x02000a01, x, y, z: LEDGE + 0.05, state, speed: 1 + rand() * 2,
+          heading: Math.atan2(-(x - 130), y - 45), turn: (rand() - 0.5) * 0.6,
+        });
+      }
+      for (let i = 0; i < 24; i++) spawn(r, 0x80004100 + i, { setupId: MOVER_SETUPS[i % 4], x: 88 + rand() * 4, y: 88 + rand() * 4, speed: 2, heading: rand() * 6 });
+      return r;
+    };
+    const off = make(false), on = make(true);
+    const met = { airborne: 0, airborneBlocked: 0, edge: 0, edgeBlocked: 0, heldOnLedge: 0 };
+    type Transition = (obj: { guid: number; physics: { state: number; pos: { z: number } } }, to: unknown, opts: { airborne: boolean }) => { blocked: boolean } | null;
+    const som = on.som as unknown as { transitionFor: Transition };
+    const real = som.transitionFor.bind(on.som);
+    som.transitionFor = (obj, to, opts) => {
+      const out = real(obj, to, opts);
+      if (!out) return out;
+      if (opts.airborne) { met.airborne++; if (out.blocked) met.airborneBlocked++; }
+      if (obj.physics.state & PhysicsState.EdgeSlide) {
+        met.edge++;
+        if (out.blocked) { met.edgeBlocked++; if (obj.physics.pos.z > LEDGE - 0.1) met.heldOnLedge++; }
+      }
+      return out;
+    };
+    const rand = mulberry(35);
+    for (let f = 0; f < 180; f++) {
+      if (f % 12 === 6) {
+        const jumpers = [...on.bodies.keys()].filter(() => rand() < 0.25);
+        for (const r of [off, on]) {
+          for (const guid of jumpers) {
+            const body = r.som.getObject(guid)!.physics!;
+            if (!body.contact) continue;
+            body.contact = false; body.onWalkable = false; body.calcAcceleration();
+            body.setVelocity({ x: (guid % 5) - 2, y: (guid % 3) - 1, z: 4 });
+          }
+        }
+      }
+      for (const r of [off, on]) r.som.updateAnimations(1 / 60);
+      expect(snapshot(on), `frame ${f}`).toEqual(snapshot(off));
+      expectSameRegistered(on, off, `frame ${f}`);
+    }
+    expect(met.airborne).toBeGreaterThan(100);
+    expect(met.airborneBlocked).toBeGreaterThan(10);
+    expect(met.edge).toBeGreaterThan(100);
+    expect(met.edgeBlocked).toBeGreaterThan(10);
+    expect(met.heldOnLedge).toBeGreaterThan(0);
+    expect(on.som.crowdLender.lends).toBeGreaterThan(100);
   });
 });
 
