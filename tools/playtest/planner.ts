@@ -401,11 +401,14 @@ function travelize(actions: Action[], strict = false): Action[] {
 
 const hasAgentOp = (actions: Action[], op: AgentOp): boolean => actions.some((a) => a.kind === 'agent' && a.op === op);
 
-/** README "Locations": a step has a place when it has a pin, an npc, or exactly one coordinate pair in its text. */
+/**
+ * README "Locations": a step has a place when it has a pin, an npc, or exactly one coordinate pair in its text. A step without one takes
+ * its first part that has one (`/test goto step` goes there), so such a step has a place too.
+ */
 const COORD_RE = /(\d+(?:\.\d+)?)\s*\u00b0?\s*([NS])\s*,?\s*(\d+(?:\.\d+)?)\s*\u00b0?\s*([EW])/g;
+const hasOwnPlace = (s: Pick<GuideStep, 'pin' | 'npc' | 'text'>): boolean => s.pin !== undefined || s.npc !== undefined || (s.text.match(COORD_RE) ?? []).length === 1;
 export function stepHasPlace(step: GuideStep): boolean {
-  if (step.pin !== undefined || step.npc !== undefined) return true;
-  return (step.text.match(COORD_RE) ?? []).length === 1;
+  return hasOwnPlace(step) || (step.parts ?? []).some(hasOwnPlace);
 }
 
 function pinWcid(pin: Pin | undefined): number | null {

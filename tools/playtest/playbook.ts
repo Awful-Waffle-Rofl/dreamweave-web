@@ -54,6 +54,15 @@ export type Pin =
   | { set: string; cell: string; x: number; y: number; z: number }
   | { cell: string; x: number; y: number; z: number; realm?: number };
 
+/** One part of a step whose `done` is an allOf: part i is child i. */
+export interface GuidePart {
+  id: string;
+  text: string;
+  npc?: number;
+  pin?: Pin;
+  via?: Pin[];
+}
+
 export interface GuideStep {
   id: string;
   text: string;
@@ -61,6 +70,7 @@ export interface GuideStep {
   npc?: number;
   pin?: Pin;
   via?: Pin[];
+  parts?: GuidePart[];
   optional?: boolean;
   bypassable?: boolean;
   guided?: boolean;
@@ -315,6 +325,14 @@ function checkPin(p: unknown, path: string, out: string[]): void {
   if ('set' in p && typeof p.set !== 'string') out.push(`${path}.set: a string is required`);
 }
 
+function checkPart(p: unknown, path: string, out: string[]): void {
+  if (!isObj(p)) { out.push(`${path}: a part must be an object`); return; }
+  if (typeof p.id !== 'string' || !ID_RE.test(p.id)) out.push(`${path}.id: must match ${ID_RE}`);
+  if (typeof p.text !== 'string') out.push(`${path}.text: a string is required`);
+  if (p.npc !== undefined && !isPosInt(p.npc)) out.push(`${path}.npc: a wcid is required`);
+  if (p.pin !== undefined) checkPin(p.pin, `${path}.pin`, out);
+}
+
 function checkGuide(key: string, g: unknown, out: string[]): void {
   const at = `guides.${key}`;
   if (!isObj(g)) { out.push(`${at}: a guide must be an object`); return; }
@@ -356,6 +374,10 @@ function checkGuide(key: string, g: unknown, out: string[]): void {
     if (s.via !== undefined) {
       if (!Array.isArray(s.via)) out.push(`${sp}.via: an array is required`);
       else s.via.forEach((p, j) => checkPin(p, `${sp}.via[${j}]`, out));
+    }
+    if (s.parts !== undefined) {
+      if (!Array.isArray(s.parts)) out.push(`${sp}.parts: an array is required`);
+      else s.parts.forEach((p, j) => checkPart(p, `${sp}.parts[${j}]`, out));
     }
     for (const flag of ['optional', 'bypassable', 'guided']) if (s[flag] !== undefined && typeof s[flag] !== 'boolean') out.push(`${sp}.${flag}: a boolean is required`);
     if (s.guide !== undefined) {

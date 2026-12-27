@@ -114,6 +114,12 @@ describe('playbook validation', () => {
     ['a weenie without a type', (pb: any) => { pb.weenies['5'] = { name: 'x' }; }, /integer type/],
     ['a weenie name that is a number', (pb: any) => { pb.weenies['5'] = { type: 1, name: 5 }; }, /string or null name/],
     ['dropped that is not an array', (pb: any) => { pb.dropped = {}; }, /dropped/],
+    ['parts that are not an array', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = {}; }, /parts: an array is required/],
+    ['a part that is not an object', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = [5]; }, /parts\[0\]: a part must be an object/],
+    ['a part without an id', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = [{ text: 't' }]; }, /parts\[0\]\.id/],
+    ['a part without text', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = [{ id: 'a' }]; }, /parts\[0\]\.text/],
+    ['a part with a bad npc', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = [{ id: 'a', text: 't', npc: 'x' }]; }, /parts\[0\]\.npc/],
+    ['a part with a bad pin', (pb: any) => { pb.guides.FacilityHub.steps[0].parts = [{ id: 'a', text: 't', pin: {} }]; }, /parts\[0\]\.pin/],
   ])('rejects %s', (_label, f, re) => {
     expect(mutate(f).join('\n')).toMatch(re);
   });
@@ -127,6 +133,14 @@ describe('playbook validation', () => {
     } catch (e) {
       expect((e as PlaybookError).issues).toHaveLength(2);
     }
+  });
+
+  it('accepts well-formed parts and keeps them; a playbook without parts parses as before', () => {
+    const parts = [{ id: 'a', text: 't', npc: 5 }, { id: 'b', text: 't', pin: { wcid: 6 } }];
+    const pb = good() as any;
+    expect(validatePlaybook(good()).guides.FacilityHub.steps[0].parts).toBeUndefined();
+    pb.guides.FacilityHub.steps[0].parts = parts;
+    expect(validatePlaybook(pb).guides.FacilityHub.steps[0].parts).toEqual(parts);
   });
 
   it('accepts a null weenie name', () => {
@@ -356,6 +370,18 @@ describe('enter', () => {
     expect(verbs(enter({}, undefined, 'Go to 48.2\u00b0N, 88.5\u00b0W'))).toEqual(['shard goto step G e']);
     expect(verbs(enter({}, undefined, 'From 48.2N, 88.5W to 12.3S, 45.6E'))).toEqual(['shard goto set G dungeon']);
     expect(stepHasPlace(step('x', { manual: true }, { text: 'no place here' }))).toBe(false);
+  });
+
+  it('a step whose only places are in its parts counts as having a place', () => {
+    const none = { id: 'a', text: 'no place' };
+    for (const placedPart of [{ id: 'b', text: 'Walk to 48.2N, 88.5W' }, { id: 'b', text: 'x', npc: 77 }, { id: 'b', text: 'x', pin: { wcid: 500 } }]) {
+      expect(verbs(enter({ parts: [none, placedPart] }))).toEqual(['shard goto step G e']);
+    }
+  });
+
+  it('parts without any place do not count', () => {
+    const parts = [{ id: 'a', text: 'no place' }, { id: 'b', text: 'From 48.2N, 88.5W to 12.3S, 45.6E' }];
+    expect(verbs(enter({ parts }))).toEqual(['shard goto set G dungeon']);
   });
 
   it('no pin, npc or coordinate: goto set <guide> <key>; real', () => {
