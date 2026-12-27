@@ -243,6 +243,21 @@ export class QuestLogPanel {
     this.grip = null;
   }
 
+  /** The stored position was forgotten: an open window goes back to the stylesheet's centred place. */
+  forgetPosition(): void {
+    if (!this.root) return;
+    this.root.style.left = this.root.style.top = this.root.style.marginLeft = '';
+  }
+
+  /** The stored size was forgotten: an open window takes the default width and sizes to its content. */
+  resetSize(): void {
+    if (!this.root) return;
+    this.root.style.width = this.root.style.height = '';
+    this.root.classList.remove('dwql-sized');
+    // A window never dragged is centred by the stylesheet's own margin, which a restored size had replaced.
+    if (this.root.style.left === '') this.root.style.marginLeft = '';
+  }
+
   /** The world session ended: the window goes and the previous character's page is forgotten. */
   endSession(): void {
     this.close();

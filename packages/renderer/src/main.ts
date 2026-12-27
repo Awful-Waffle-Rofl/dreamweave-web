@@ -10312,10 +10312,13 @@ async function main() {
   questWindowOptions.attach(questsPinsPanel, questLogPanel, isDreamWeave(), pinsWindow, killTasks, randomOffer);
   gameUI.registerSnapPagePanel(KILL_TASKS_WINDOW_ID, () => document.getElementById(KILL_TASKS_ROOT_ID), {
     placed: () => killTasks.window.markPlaced(), forgotten: () => killTasks.window.forgetPosition(),
+    resetSize: () => killTasks.window.resetSize(),
   });
   // The standalone panels take part in window snapping (GameUI only knows the windows it is told about).
-  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID));
-  gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID));
+  gameUI.registerSnapPagePanel(QUEST_TRACKER_WINDOW_ID, () => document.getElementById(QUESTS_PINS_ROOT_ID), { resetSize: () => questsPinsPanel.resetSize() });
+  gameUI.registerSnapPagePanel(QUEST_LOG_WINDOW_ID, () => document.getElementById(QUEST_LOG_ROOT_ID), {
+    forgotten: () => questLogPanel.forgetPosition(), resetSize: () => questLogPanel.resetSize(),
+  });
   gameUI.registerSnapPagePanel(PINS_WINDOW_ID, () => document.getElementById(PINS_WINDOW_ROOT_ID), { placed: () => pinsWindow.markPlaced() });
   // The radar's pin button, beside the dungeon 3D button, on each rebuilt radar.
   if (isDreamWeave()) {

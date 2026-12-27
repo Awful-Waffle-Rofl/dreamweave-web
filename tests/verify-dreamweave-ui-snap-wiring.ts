@@ -33,6 +33,7 @@ function makeFixture(host: HTMLElement, rects: Map<number, Rect>) {
     snapWindowRects: () => new Map(rects),
     applySnapPositions: (p: ReadonlyMap<number, Pos>) => { applied.push(new Map(p)); },
     resetSnapWindowGeometry: (_ids: readonly number[]) => {},
+    resetSnapWindowSizes: (_ids: readonly number[]) => {},
     hudScreen: () => ({ ...SCREEN }),
     adoptRadarDefaultSize: () => {},
     storedWindowPosition: (_id: number): Pos | null => null,

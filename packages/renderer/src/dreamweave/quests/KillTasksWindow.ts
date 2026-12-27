@@ -210,6 +210,17 @@ export class KillTasksWindow {
     this.place();
   }
 
+  /** The stored size was forgotten: an open window takes the default width, and its height follows its rows again. */
+  resetSize(): void {
+    this.geometry = undefined;
+    if (!this.root) return;
+    this.root.style.width = `${QP_WIDTH_DEFAULT}px`;
+    this.root.style.height = '';
+    this.lastHeight = -1;
+    this.drawn = null; // the row count goes back to the unresized one
+    this.stale = true;
+  }
+
   /** The session or the character ended: the window goes and the saved geometry is read afresh. */
   endSession(): void {
     this.close();
