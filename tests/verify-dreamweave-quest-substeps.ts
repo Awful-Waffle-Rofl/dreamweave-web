@@ -1,5 +1,5 @@
 /**
- * DreamWeave quests: a wrapped step's sub-steps (3a, 3b ...) in the Quests & Pins window. The sub-rows under the wrapped step, the
+ * DreamWeave quests: a wrapped step's sub-steps (3a, 3b ...) in the Quests window. The sub-rows under the wrapped step, the
  * Directions button and the leg box on the current sub-row only (legs read 3b.1, never a bare letter), a sub-step change ending Directions,
  * the collapsed view, and the v6 mark address. The route is the contract's golden snapshot re-labelled as the quest's indicator.
  */
@@ -72,7 +72,7 @@ async function make(expanded: boolean, markStep: (page: number, id: string) => b
 }
 const rowKey = (e: HTMLElement): string | undefined => (e.classList.contains('dwqp-sub') ? `s${e.dataset.sub}` : e.dataset.step);
 
-describe('sub-steps in the Quests & Pins window', () => {
+describe('sub-steps in the Quests window', () => {
   it('sub-rows render 3a 3b under step 3 and the current one is marked current', async () => {
     const { redraw, q } = await make(true);
     redraw(wrapped());

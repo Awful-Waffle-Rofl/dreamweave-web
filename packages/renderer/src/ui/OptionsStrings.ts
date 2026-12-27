@@ -309,7 +309,7 @@ export const CHAT_OPACITY_OPTION_DESCS = {
 } as const;
 
 /**
- * The two sliders drive every DreamWeave window that takes the shared opacity (chat, Quests & Pins, Quest List), so the Chat
+ * The two sliders drive every DreamWeave window that takes the shared opacity (chat, Quests, Quest List), so the Chat
  * tab shows them under these visible labels; the DAT name stays in CHAT_OPACITY_OPTION_DESCS and the DAT tooltip stays on the slider.
  */
 export const WINDOW_OPACITY_LABELS = {
@@ -317,7 +317,7 @@ export const WINDOW_OPACITY_LABELS = {
   chatActiveOpacity: 'Window opacity: active',
 } as const;
 /** The muted one-line note under the pair. */
-export const WINDOW_OPACITY_NOTE = 'Applies to chat, Quests & Pins, Pins and Quest List.';
+export const WINDOW_OPACITY_NOTE = 'Applies to chat, Quests, Pins and Quest List.';
 
 /** An opacity slider's 0xd4 name from CHAT_OPTIONS_STRING_TABLE. */
 export function chatOpacityLabel(key: keyof typeof CHAT_OPACITY_OPTION_DESCS): string {

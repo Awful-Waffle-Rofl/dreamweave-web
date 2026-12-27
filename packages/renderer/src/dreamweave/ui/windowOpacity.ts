@@ -1,5 +1,5 @@
 /**
- * The shared window-opacity rule for DreamWeave's own windows (Quests & Pins, Quest List). It reuses the two chat
+ * The shared window-opacity rule for DreamWeave's own windows (Quests, Quest List). It reuses the two chat
  * opacity options (0x10000080 inactive, 0x10000081 active) and chat's own resolution (FloatyChatModel.resolveChatOpacity),
  * but applies the value to the window's BACKGROUND colour only, so text, buttons and borders stay fully opaque.
  *

@@ -1,5 +1,5 @@
 /**
- * DreamWeave Random offer box: the shipped factory over the real feed, store, Kill Tasks wiring, Quest List and Quests & Pins,
+ * DreamWeave Random offer box: the shipped factory over the real feed, store, Kill Tasks wiring, Quest List and Quests,
  * wired as main.ts wires them. A server that says only what the test makes it say, a hand-moved clock, made-up quests only.
  */
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -45,7 +45,7 @@ function rig(o: { wire?: number; rewardMask?: number } = {}) {
   const feed = new QuestTrackerFeed({ store, killTasks: killStore, send: (b) => { sent.push(b); }, log: () => {}, nowMs: () => now, catalogCache: createMemoryCatalogCache(), schedule: () => () => {} });
   const receive = (payload: Uint8Array): void => { feed.onConnectionEvent({ type: 'message', data: { type: 'direct', opcode: QUEST_TRACKER_UPDATE, payload } }); };
   feed.subscribeOnce();
-  // A kill task list of no rows: the server does kill tasks, so a die that told the Kill Tasks wiring would open Quests & Pins after its wait.
+  // A kill task list of no rows: the server does kill tasks, so a die that told the Kill Tasks wiring would open Quests after its wait.
   killStore.apply({ version: 8, kind: 'killTasks', serverNowUnix: NOW, part: 0, parts: 1, rows: [] });
   store.noteWireVersion(wire as 8 | 9);
   sent.length = 0;
@@ -175,7 +175,7 @@ describe('the offer box: the die presses', () => {
     expect(r.reveals.length).toBe(1);
     expect(r.box()).toBeNull();
   });
-  it('a v8 filtered press is unchanged too, and the v8 Quests & Pins die sends op 3', () => {
+  it('a v8 filtered press is unchanged too, and the v8 Quests die sends op 3', () => {
     const r = rig({ wire: 8, rewardMask: bitMask(RewardBit.Ring) });
     r.openList();
     r.die(QUEST_LOG_ROOT_ID);
@@ -217,7 +217,7 @@ describe('the offer box: the die presses', () => {
     r.give({ questId: 'FromChat' }); // nothing is owed any more
     expect(r.at()).toEqual({ x: '306px', y: '84px' });
   });
-  it('the box die after a Quests & Pins press sends op 3', () => {
+  it('the box die after a Quests press sends op 3', () => {
     const r = rig();
     r.openPins();
     r.die(QUESTS_PINS_ROOT_ID);
@@ -363,7 +363,7 @@ describe('the offer box: placement', () => {
     expect(r.text('.dwro-title')).toEqual(['Other Quest']);
     expect(r.at()).toEqual(before);
   });
-  it('a chat offer goes beside Quests & Pins, else the Quest List, else the Quests & Pins default spot', () => {
+  it('a chat offer goes beside Quests, else the Quest List, else the Quests default spot', () => {
     const both = rig();
     both.openList();
     both.openPins();

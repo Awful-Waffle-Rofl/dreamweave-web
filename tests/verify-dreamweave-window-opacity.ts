@@ -1,5 +1,5 @@
 /**
- * DreamWeave shared window opacity and the Quests & Pins UI Options row: the alpha rule (inactive, hover, focus, options absent),
+ * DreamWeave shared window opacity and the Quests UI Options row: the alpha rule (inactive, hover, focus, options absent),
  * the two quest windows applying it to their background only, the Chat tab labels, and the checkbox that is the window's open state.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -39,7 +39,7 @@ describe('window opacity rule', () => {
     expect(windowBackgroundAlpha({ defaultOpacity: -2, activeOpacity: 7 }, false)).toBe(0);
     expect(windowBackgroundAlpha({ defaultOpacity: -2, activeOpacity: 7 }, true)).toBe(1);
   });
-  it('the Quests & Pins hook is the same rule and the colour keeps the shared dark olive', () => {
+  it('the Quests hook is the same rule and the colour keeps the shared dark olive', () => {
     expect(questsPinsBackgroundAlpha(SET, false)).toBe(0.3);
     expect(questsPinsBackgroundAlpha(SET, true)).toBe(0.9);
     expect(windowBackground(0.5)).toBe('rgba(22,20,10,0.5)');
@@ -64,7 +64,7 @@ async function makeQp(opts: () => ChatOpacityOptions, ui: QpUiState = { ...DEFAU
   return { win, doc, panel, root, shown, saved: () => saved };
 }
 
-describe('Quests & Pins window background', () => {
+describe('Quests window background', () => {
   it('inactive on open, active on hover, back on leave', async () => {
     const { win, root } = await makeQp(() => SET);
     expect(alphaOf(root())).toBe(0.3);
@@ -166,7 +166,7 @@ describe('Quest List window background', () => {
   });
 });
 
-describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
+describe('UI Options: Quests checkbox and Window opacity labels', () => {
   let H: GameUIFixture;
   const OPT_IDS = [
     0x10000208, 0x10000210, 0x10000211, 0x10000212, 0x10000213, 0x10000216, 0x10000217,
@@ -280,14 +280,14 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     H.ui.onWindowOpacityChanged!();
     expect(calls).toEqual(['list', 'pins']);
   });
-  it('DreamWeave: a "Show Quests & Pins window" row with a muted (Ctrl+K) hint, ticked while the window is open', async () => {
+  it('DreamWeave: a "Show Quests window" row with a muted (Ctrl+K) hint, ticked while the window is open', async () => {
     dw();
     await wired();
     openConfig();
     const r = row(QP_OPTION_KEY);
     expect(r).not.toBeNull();
     expect(r!.dataset.optionOn).toBe('1');
-    expect(QP_OPTION_LABEL).toBe('Show Quests & Pins window');
+    expect(QP_OPTION_LABEL).toBe('Show Quests window');
     expect(r!.querySelector('.option-toggle-hint')!.textContent).toBe(QP_OPTION_HINT);
     expect(QP_OPTION_HINT).toBe('(Ctrl+K)');
   });
@@ -348,7 +348,7 @@ describe('UI Options: Quests & Pins checkbox and Window opacity labels', () => {
     expect(WINDOW_OPACITY_LABELS.chatActiveOpacity).toBe('Window opacity: active');
     expect(labels).not.toContain('Inactive Opacity');
     expect(H.ui.optionsPanel.textContent).toContain(WINDOW_OPACITY_NOTE);
-    expect(WINDOW_OPACITY_NOTE).toBe('Applies to chat, Quests & Pins, Pins and Quest List.');
+    expect(WINDOW_OPACITY_NOTE).toBe('Applies to chat, Quests, Pins and Quest List.');
   });
   it('other editions keep the DAT labels and show no note', () => {
     setEdition({ edition: 'webac', features: { automation: true } });

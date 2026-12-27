@@ -143,7 +143,7 @@ describe('the DreamWeave combat text overlay (owner decision 2026-12-05)', () =>
   });
 
   it('applies in every era: both toggles ON with no era input', () => {
-    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: true, combatText: true });
+    expect(readCombatOverlayToggles()).toEqual({ debuffIcons: true, combatText: true, healthBars: false });
   });
 });
 

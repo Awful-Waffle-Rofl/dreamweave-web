@@ -1,7 +1,7 @@
 /**
  * DreamWeave quest tracker C2: the quest view model (steps, counters, cooldown, states), the quest log's view model
- * (paging, badges), the Quest List window on a happy-dom document, and the two keybinds (Ctrl+K Quests & Pins, Ctrl+J list).
- * The Quests & Pins window itself is covered by verify-dreamweave-quests-pins-window.ts.
+ * (paging, badges), the Quest List window on a happy-dom document, and the two keybinds (Ctrl+K Quests, Ctrl+J list).
+ * The Quests window itself is covered by verify-dreamweave-quests-pins-window.ts.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
@@ -335,7 +335,7 @@ describe('quest tracker keybinds', () => {
     const ids = CLIENT_KEYBIND_ACTIONS.map((a) => a.id);
     expect(ids).toContain(QUEST_TRACKER_ACTION);
     expect(ids).toContain(QUEST_LOG_ACTION);
-    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_TRACKER_ACTION)?.name).toBe('Show/Hide Quests & Pins');
+    expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_TRACKER_ACTION)?.name).toBe('Show/Hide Quests');
     expect(CLIENT_KEYBIND_ACTIONS.find((a) => a.id === QUEST_LOG_ACTION)?.name).toBe('Show/Hide quest list');
     expect(CLIENT_ACTION_INPUT_MAP[QUEST_TRACKER_ACTION]).toBe(0x10000009);
     expect(CLIENT_ACTION_INPUT_MAP[QUEST_LOG_ACTION]).toBe(0x10000009);

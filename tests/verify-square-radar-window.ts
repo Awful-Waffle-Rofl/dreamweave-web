@@ -195,7 +195,7 @@ describe('SquareRadar window: position, grip, lock', () => {
     const h = build({ geo: {} });
     expect(h.radar.root.style.top).toBe('0px');
     expect(h.radar.root.style.right).toBe('0px');
-    expect(h.radar.root.style.width).toBe('180px');
+    expect(h.radar.root.style.width).toBe('310px');
   });
 
   it('grip drag by (-60, +10) from 180 at left 1000 gives 240, left 940, top fixed, and saves x/y/w/h', () => {

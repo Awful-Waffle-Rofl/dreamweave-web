@@ -171,6 +171,6 @@ describe('applyFirstPlayDefaults (real GameUI)', () => {
     const { ui } = makeUI();
     ui.showGame();
     expect(toggles).toEqual([]);
-    expect(ui.squareRadar.side).toBe(180);
+    expect(ui.squareRadar.side).toBe(310);
   });
 });

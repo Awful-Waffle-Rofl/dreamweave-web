@@ -10,7 +10,7 @@ export const SNAP_THRESHOLD_PX = 12;
 export const GUIDE_PX = 3;
 export const LAYOUT_VERSION = 1;
 export const LAYOUT_MAX_BYTES = 8192;
-/** The Quests & Pins window: pinned to the screen's top-left, just under the HUD button row, by default. */
+/** The Quests window: pinned to the screen's top-left, just under the HUD button row, by default. */
 export const QUESTS_PINS_WINDOW_ID = 21;
 /** The HUD icon row (AutoPlayHud) sits at top 36px with 36px icons, so its bottom edge is y = 72px. */
 export const QUESTS_PINS_HUD_ROW_BOTTOM_PX = 72;
@@ -19,10 +19,18 @@ export const QUESTS_PINS_DEFAULT_DX = 8;
 export const QUESTS_PINS_DEFAULT_DY = QUESTS_PINS_HUD_ROW_BOTTOM_PX + QUESTS_PINS_HUD_GAP_PX;
 /** The new default dock: a screen snap anchored at the top, so the window grows downward. */
 export const QUESTS_PINS_DEFAULT_SNAP: ScreenSnap = { h: 'left', v: 'top', dx: QUESTS_PINS_DEFAULT_DX, dy: QUESTS_PINS_DEFAULT_DY };
-/** The Pins window's default dock: a follower under the Quests & Pins window, left-aligned. */
-export const PINS_DEFAULT_DOCK: FollowSnap = { to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' };
-/** The Kill Tasks window's default dock: under the radar, right edges aligned. */
-export const KILL_TASKS_DEFAULT_DOCK: FollowSnap = { to: 14, edge: 'bottom', align: 'right' };
+/** The Pins window's default dock: under the radar, right edges aligned. */
+export const PINS_DEFAULT_DOCK: FollowSnap = { to: 14, edge: 'bottom', align: 'right' };
+/** The Kill Tasks window's default dock: a follower under the Quests window, left-aligned. */
+export const KILL_TASKS_DEFAULT_DOCK: FollowSnap = { to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' };
+/** Earlier defaults of the two (a saved entry exactly equal to one moves to the new default): Pins under Quests or under Kill Tasks, Kill Tasks under the radar. */
+export const PINS_OLD_DEFAULT_DOCKS: readonly FollowSnap[] = [
+  { to: QUESTS_PINS_WINDOW_ID, edge: 'bottom', align: 'left' },
+  { to: KILL_TASKS_WINDOW_ID, edge: 'bottom', align: 'left' },
+];
+export const KILL_TASKS_OLD_DEFAULT_DOCKS: readonly FollowSnap[] = [{ to: 14, edge: 'bottom', align: 'right' }];
+/** The revision of the default docks (and of the radar's default size). A character migrates once per step. */
+export const DOCKS_REV = 2;
 /** The earlier default (docked above the chat); a saved entry exactly equal to it migrates to the new default. */
 export const QUESTS_PINS_OLD_DEFAULT_DOCK: FollowSnap = { to: 8, edge: 'top', align: 'left' };
 /**
@@ -33,6 +41,8 @@ export const LATE_DEFAULT_DOCK_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 
 export const SNAPPABLE_WINDOW_IDS: readonly number[] = [2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23, 24];
 /** Window 9 is never a follow leader; a stored `to: 9` resolves as a missing leader. */
 export const NON_LEADER_WINDOW_IDS: readonly number[] = [9];
+/** The panels the player opens and closes (Quests, Quest List, Pins, Kill Tasks): a dock to one of them is kept while it is closed. */
+export const PLAYER_CLOSED_LEADER_IDS: readonly number[] = [QUESTS_PINS_WINDOW_ID, 22, PINS_WINDOW_ID, KILL_TASKS_WINDOW_ID];
 
 export type HEdge = 'left' | 'right';
 export type VEdge = 'top' | 'bottom';
@@ -150,16 +160,15 @@ export function defaultLayout(): UiLayout {
       [12, { h: 'left', v: 'top', dx: 0, dy: 0 }],
       [14, { h: 'right', v: 'top', dx: 0, dy: 0 }],
       [QUESTS_PINS_WINDOW_ID, { ...QUESTS_PINS_DEFAULT_SNAP }],
-      // The Pins window docks directly under the Quests & Pins window, left edges aligned (it is closed until opened).
+      // The Pins window docks under the radar (it is closed until opened); Kill Tasks docks under the Quests window.
       [PINS_WINDOW_ID, { ...PINS_DEFAULT_DOCK }],
       [KILL_TASKS_WINDOW_ID, { ...KILL_TASKS_DEFAULT_DOCK }],
     ]),
   };
 }
 
-/** True when `s` is exactly the old Quests & Pins default dock (no extra offset, same edge and alignment). */
-export function isOldQuestsPinsDock(s: WindowSnap | undefined): boolean {
-  const o = QUESTS_PINS_OLD_DEFAULT_DOCK;
+/** True when `s` is exactly the dock `o` (no extra offset, same leader, edge and alignment). */
+export function isExactDock(s: WindowSnap | undefined, o: FollowSnap): boolean {
   return !!s && isFollow(s) && s.to === o.to && s.edge === o.edge && s.align === o.align && (s.o === undefined || s.o === 0);
 }
 
@@ -207,6 +216,19 @@ function resolveFollow(s: FollowSnap, size: Size, lead: Rect, screen: Screen): P
     y = s.align === 'top' ? lead.y : s.align === 'bottom' ? lead.y + lead.h - size.h : lead.y + (s.o ?? 0);
   }
   return clampWindowPosition(x, y, size.w, size.h, screen.w, screen.h);
+}
+
+/** The edge of a window that its layout entry holds, and where that edge is. */
+export type HeightAnchor = { top: number } | { bottom: number };
+
+/** null when the entry holds neither edge, or it follows a window that is not on screen. */
+export function heightAnchor(s: WindowSnap, leader: Rect | undefined, screen: Screen): HeightAnchor | null {
+  if (!isFollow(s)) return s.v === 'bottom' ? { bottom: screen.h - (s.dy ?? 0) } : s.v === 'top' ? { top: s.dy ?? 0 } : null;
+  if (!leader || isNonLeader(s.to)) return null;
+  if (s.edge === 'top') return { bottom: leader.y };
+  if (s.edge === 'bottom') return { top: leader.y + leader.h };
+  if (s.align === 'bottom') return { bottom: leader.y + leader.h };
+  return { top: Math.max(0, leader.y + (s.align === 'top' ? 0 : s.o ?? 0)) };
 }
 
 // ---------------------------------------------------------------- detect
@@ -348,14 +370,15 @@ export function resolveLayout(
 // ---------------------------------------------------------------- orphans / derivation
 
 /**
- * Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap.
+ * Followers whose leader is not in `visible` become a single screen-edge snap, keeping the current gap. A leader the player
+ * opens and closes (PLAYER_CLOSED_LEADER_IDS) keeps its followers' entries: they use their fallback until it is back.
  * A follower that is itself not in `visible` is kept unchanged: resolveLayout falls back while the leader
  * is missing, and a later run with the follower visible converts it.
  */
 export function convertOrphans(layout: UiLayout, visible: ReadonlyMap<number, Rect>, screen: Screen): UiLayout {
   const windows = new Map<number, WindowSnap>();
   for (const [id, s] of layout.windows) {
-    if (!isFollow(s) || (visible.has(s.to) && !isNonLeader(s.to))) { windows.set(id, s); continue; }
+    if (!isFollow(s) || ((visible.has(s.to) || PLAYER_CLOSED_LEADER_IDS.includes(s.to)) && !isNonLeader(s.to))) { windows.set(id, s); continue; }
     const r = visible.get(id);
     if (!r) { windows.set(id, s); continue; }
     const gaps: Array<[Side, number]> = [

@@ -24,7 +24,7 @@ import { watchDragAbort, type SnapDrag } from '../../dreamweave/ui/snap/snapDrag
 import type { Rect } from '../../dreamweave/ui/snap/snapModel.js';
 import type { DungeonRadarLayer, DungeonRadarView } from './DungeonRadarLayer.js';
 import {
-  RADAR_SIZE_DEFAULT, RADAR_SIZE_MAX, RADAR_SIZE_MIN, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN,
+  RADAR_SIZE_DEFAULT, RADAR_SIZE_MAX, RADAR_SIZE_MIN, RADAR_ZOOM_DEFAULT, RADAR_ZOOM_MAX, RADAR_ZOOM_MIN, RADAR_ZOOM_REF_SIZE,
   compassEdgeInto, projectBlipRotatedInto, resizeFromBottomLeft, zoomAfterNotches,
 } from './RadarView.js';
 
@@ -310,9 +310,9 @@ export class SquareRadar {
 
   /**
    * The view radius: metres from the centre to the square's edge. The zoom fixes the map scale (it is the radius at
-   * the default size), so a resize changes the range shown, never the scale.
+   * RADAR_ZOOM_REF_SIZE), so a resize changes the range shown, never the scale.
    */
-  get viewRadius(): number { return this.zoom * this.size / RADAR_SIZE_DEFAULT; }
+  get viewRadius(): number { return this.zoom * this.size / RADAR_ZOOM_REF_SIZE; }
 
   /** Window side (the canvas's CSS px), design px. */
   get side(): number { return this.size; }

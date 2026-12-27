@@ -34,6 +34,7 @@ function makeFixture(host: HTMLElement, rects: Map<number, Rect>) {
     applySnapPositions: (p: ReadonlyMap<number, Pos>) => { applied.push(new Map(p)); },
     resetSnapWindowGeometry: (_ids: readonly number[]) => {},
     hudScreen: () => ({ ...SCREEN }),
+    adoptRadarDefaultSize: () => {},
     storedWindowPosition: (_id: number): Pos | null => null,
   };
   const wiring = wireWindowSnap({ gameUI, hudContainer: host, send: (b) => { sent.push(b); }, log: (t) => { logs.push(t); } });
