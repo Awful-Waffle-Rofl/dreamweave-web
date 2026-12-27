@@ -164,6 +164,7 @@ import { DW_AGENT_BUILD } from './dreamweave/agentBuild.js';
 // in the graph references, and tools/check-built-assets.mjs fails the image build for a source font that is not emitted. Remove when used.
 import './dreamweave/ui/vectorText/faces.js';
 import { makeAgentTravel, traceConsoleLine } from './dreamweave/autoplay/agentTravel.js';
+import { makeAgentBlockerFight } from './dreamweave/autoplay/blockerFight.js';
 import { publishRunning as publishAgentTripRunning, tripRunning as agentTripRunning } from './dreamweave/autoplay/agentTripState.js';
 import { createDialogPolicy, type DialogRule } from './dreamweave/dialogPolicy.js';
 import { makeAgentAutoplay } from './dreamweave/autoplay/agentAutoplay.js';
@@ -20610,6 +20611,7 @@ async function main() {
         }, DW_AGENT_BUILD);
         // The server's Thread zone as the feed holds it ('unknown' until the arrival's update after every portal): the playtest executor waits for it before a baked walk.
         agentSurface.dwZoneState = () => threadZoneFeed.state;
+        agentSurface.dwClearBlocker = makeAgentBlockerFight(agentApi);
         // The open corpse or chest with what its CreateObjects said (class id, value, burden, underlay), TEST surface only: tools/autoplay-loot-buff-live.ts judges the loot rules against it.
         agentSurface.dwOpenContainer = () => (openContainerGuid ? { guid: openContainerGuid >>> 0, items: openContainer.items().map((i) => {
           const r = worldObjectRecords.sourceOf(i.guid) as { weenieClassId?: number; value?: number; burden?: number; iconUnderlayId?: number } | null;

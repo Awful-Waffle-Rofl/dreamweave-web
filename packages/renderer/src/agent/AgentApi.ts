@@ -15226,8 +15226,9 @@ export class AgentApi {
             return null;
           }
           release();
-          const hemmedBy = underAttack ? [] : hem.filter((o) => this.clearableMonster(o.guid)).sort((a, b) => a.dist - b.dist).map((o) => ({ guid: o.guid, name: o.name, dist: o.dist }));
-          return { ok: false, ...(underAttack ? { attacked: true } : hemmedBy.length ? { hemmedBy } : {}), message: `stopped ${d.toFixed(1)} m short: hemmed in, ${hemText.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
+          // Named when hit too (under attack `hem` holds every creature beside the body, the walk's own goal among them: that one is not cleared).
+          const hemmedBy = hem.filter((o) => o.guid !== targetGuid && this.clearableMonster(o.guid)).sort((a, b) => a.dist - b.dist).map((o) => ({ guid: o.guid, name: o.name, dist: o.dist }));
+          return { ok: false, ...(underAttack ? { attacked: true } : {}), ...(hemmedBy.length ? { hemmedBy } : {}), message: `stopped ${d.toFixed(1)} m short: hemmed in, ${hemText.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
         }
       }
       if (stalls > 5) {

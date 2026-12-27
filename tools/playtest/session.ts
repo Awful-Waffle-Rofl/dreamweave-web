@@ -14,13 +14,14 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { AgentClient, findDaemon, startDaemon } from '../ac-agent/client.ts';
 import type { WalkStopReason } from '../../packages/renderer/src/agent/types.ts';
+import { HEMMED_FIGHT_MS, walkClearingBlockers, type Blocker, type BlockerFight } from '../../packages/renderer/src/dreamweave/autoplay/blockerFight.ts';
 import { globalOf, pointTarget, type LeverPoint } from './lever-doors.ts';
 import { callerFor, isStillInProgress, parseTravelText, TOOL_BY_NAME, TOOL_CALLER } from '../ac-agent/tools.ts';
 import { waitSettled } from './spawn-walk.ts';
 import { attachCrashAlarms, claimOnGoto, gameUrl, importDreamWeaveFilesIfRequested, IN_WORLD_JS, isTrue, openSession, REPO } from '../lib/game-session.ts';
 import { envProfileDir, type TempProfile } from '../lib/temp-profile.ts';
 import { DEVTOOLS_PORT_ARG, devToolsUrl, waitForDevToolsPort } from './devtools-port.ts';
-import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity, type ShopView } from './runner-core.ts';
+import { ATTACH_CONNECT_TIMEOUT_MS, collectAttachDiagnostics, redactSecrets, EXIT, type AgentPort, type BuildIdentity, type ShopView, type WalkHooks } from './runner-core.ts';
 import { PortBusyError } from './bundle.ts';
 import type { FightScene, LootPhases } from './fight.ts';
 import { bootPage, datLinkProblem, IDENTITY_JS, shardTargetProblem, waitForHttp } from './phase0-gate-lib.ts';
@@ -85,11 +86,23 @@ export const travelAnswer = (o: { text: string; isError?: boolean; data?: Record
   return { ok: !o.isError && t !== null && t.arrived, text: o.text, reason: t?.reason ?? null, ...(t?.elapsedMs != null ? { elapsedMs: t.elapsedMs } : {}), ...(blocker ? { blocker } : {}) };
 };
 
-/** ac_walk_to's output as the AgentPort answer: `agentAnswer`, plus the walk's structured stop (`reason`) when it ended stuck at a door. */
-export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean } => {
+/** The monsters a walk's answer names as holding the body (AgentApi.walkTo `hemmedBy`), or undefined when none. */
+export function hemmedByOf(v: unknown): Blocker[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const held = v.filter((h): h is Blocker => !!h && typeof (h as Blocker).guid === 'number' && typeof (h as Blocker).dist === 'number')
+    .map((h) => ({ guid: h.guid, name: typeof h.name === 'string' ? h.name : '', dist: h.dist }));
+  return held.length > 0 ? held : undefined;
+}
+
+/** ac_walk_to's output as the AgentPort answer: `agentAnswer`, plus the walk's structured stop (`reason`) when it ended stuck at a door, and who held the body (`hemmedBy`). */
+export const walkAnswer = (o: { text: string; isError?: boolean; targetGone?: boolean; data?: Record<string, unknown> }): { ok: boolean; text: string; reason?: WalkStopReason; noLine?: boolean; hemmedBy?: Blocker[] } => {
   const reason = stopReasonOf(o.data);
-  return { ...agentAnswer(o), ...(reason ? { reason } : {}), ...(o.data?.noLine === true ? { noLine: true } : {}) };
+  const hemmedBy = hemmedByOf(o.data?.hemmedBy);
+  return { ...agentAnswer(o), ...(reason ? { reason } : {}), ...(o.data?.noLine === true ? { noLine: true } : {}), ...(hemmedBy ? { hemmedBy } : {}) };
 };
+
+/** What the fight call is given over the fight's own limit before the daemon or its client gives up on it (ms). */
+export const FIGHT_CALL_SPARE_MS = 30_000;
 
 /** The doors of an observe answer (`filter: 'door'`) as the state of door `guid`: true open, false shut, null not listed (out of view) or no `open` flag. */
 export const doorOpenIn = (o: { nearby?: Array<{ guid: number; open?: boolean }> } | null | undefined, guid: number): boolean | null => {
@@ -128,11 +141,42 @@ export const lootAnswer = (o: { text: string; isError?: boolean; data?: Record<s
  * No walk here avoids monsters (no detour round them outdoors, no stop short of a sleeping group indoors): `ac_walk_to` and the page's `walkTo` both do by default, so every walk
  * says false. Nor does one stop for an attacker: `walkTo` and `walkToPoint` say stop_on_aggro false, which the page takes as walk on when one comes and when you are hit, and
  * `use` says flee, the same for the walk inside it. The page's stop at critical health and its fall limit hold either way.
+ * A `walkTo` or `walkToPoint` that creatures hold (its answer names them) has them cleared and the same walk run again: the loop and the fight are the
+ * route follower's (dreamweave/autoplay/blockerFight.ts), the fight run on the page (`dwClearBlocker`). A page without that call answers the walk as it was.
  */
 export function makeAgentPort(profile: string): AgentPort {
   const tool = (name: string, a: Record<string, unknown>, goneIsOk = false) => TOOL_BY_NAME.get(name)!.run({ ...a, profile }).then((o) => agentAnswer(o, goneIsOk));
+  let hooks: WalkHooks | null = null;
+  const clearAndWalk = <T extends { ok: boolean; hemmedBy?: Blocker[] }>(first: T, walkAgain: () => Promise<T>, toward: string, onFight?: (maxMs: number) => void): Promise<T> => {
+    const left = (): number => hooks?.leftMs() ?? Number.POSITIVE_INFINITY;
+    return walkClearingBlockers(first, {
+      walkAgain, toward,
+      alive: () => left() > 0,
+      note: (line) => hooks?.note(line),
+      fight: async (hemmedBy) => {
+        const maxMs = Math.min(HEMMED_FIGHT_MS, left());
+        onFight?.(maxMs);
+        const caller = callerFor(profile);
+        try {
+          const r = await caller.call<(BlockerFight & { ok?: boolean; message?: string }) | null>('dwClearBlocker', [hemmedBy, { maxMs }], maxMs + FIGHT_CALL_SPARE_MS);
+          // A reply deadline shorter than the fight (AC_AGENT_REPLY_S): the fight goes on in the page and ends by itself; no walk is run over it.
+          if (r && isStillInProgress(r as { ok: boolean; message: string })) { hooks?.note(`clearing a blocker on the way to ${toward}: the daemon answered before the fight ended`); return null; }
+          return r?.foe ? r : null;
+        } catch (e) {
+          // An older page has no such call: the walk answers as it did.
+          if (/unknown (agent )?method/i.test(e instanceof Error ? e.message : String(e))) return null;
+          throw e;
+        }
+      },
+    });
+  };
   return {
-    walkTo: (target, opts) => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, stop_on_aggro: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer),
+    walkHooks: (h) => { hooks = h; },
+    walkTo: async (target, opts) => {
+      const walk = () => TOOL_BY_NAME.get('ac_walk_to')!.run({ target, within: opts?.within ?? 3, timeout_s: opts?.timeoutS ?? 60, avoid_monsters: false, stop_on_aggro: false, ...(opts?.line === true ? { line: true } : {}), profile }).then(walkAnswer);
+      const first = await walk();
+      return opts?.clear === false ? first : clearAndWalk(first, walk, target, opts?.onFight);
+    },
     use: (target) => tool('ac_use', { target, flee: true }),
     appraise: (target) => tool('ac_appraise', { target }),
     give: (item, target) => tool('ac_give', { item, target }),
@@ -151,19 +195,23 @@ export function makeAgentPort(profile: string): AgentPort {
       return travelAnswer(o, t);
     },
     // Strict lever doors: the page's own walkTo with a playbook position (map coordinates and a height, as ac_walk_to takes them but exact to ~2 cm), and the door states of observe.
-    walkToPoint: async (point, within, timeoutMs = 60_000) => {
+    walkToPoint: async (point, within, timeoutMs = 60_000, opts) => {
       const d = findDaemon(profile);
       if (!d) return { ok: false, text: 'no agent daemon for this profile' };
       const { target, z } = pointTarget(point);
       const client = new AgentClient(d);
-      const r = await client.call<{ ok: boolean; message: string; reason?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, avoidMonsters: false, stopOnAggro: false }], 320_000);
-      // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
-      if (isStillInProgress(r)) {
-        await client.call('stopMoving').catch(() => undefined);
-        return { ok: false, text: `the walk was still running when the daemon answered and was stopped: ${String(r.message ?? '').slice(0, 160)}` };
-      }
-      const reason = stopReasonOf({ reason: r.reason });
-      return { ok: r.ok === true, text: String(r.message ?? ''), ...(reason ? { reason } : {}) };
+      const walk = async (): Promise<{ ok: boolean; text: string; reason?: WalkStopReason; hemmedBy?: Blocker[] }> => {
+        const r = await client.call<{ ok: boolean; message: string; reason?: unknown; hemmedBy?: unknown }>('walkTo', [target, { within, z, timeoutMs, knownGoal: { cell: point.cell, ...globalOf(point), z }, avoidMonsters: false, stopOnAggro: false }], 320_000);
+        // The daemon answers an acting call after 240 s with ok and "still in progress ... keeps going": the walk has NOT arrived and is still running. Not arrived, and stopped.
+        if (isStillInProgress(r)) {
+          await client.call('stopMoving').catch(() => undefined);
+          return { ok: false, text: `the walk was still running when the daemon answered and was stopped: ${String(r.message ?? '').slice(0, 160)}` };
+        }
+        const reason = stopReasonOf({ reason: r.reason });
+        const hemmedBy = hemmedByOf(r.hemmedBy);
+        return { ok: r.ok === true, text: String(r.message ?? ''), ...(reason ? { reason } : {}), ...(hemmedBy ? { hemmedBy } : {}) };
+      };
+      return clearAndWalk(await walk(), walk, target, opts?.onFight);
     },
     stopMoving: async () => {
       const d = findDaemon(profile);

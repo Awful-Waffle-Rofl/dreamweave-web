@@ -473,6 +473,8 @@ class Attempt implements AttemptApi {
     this.walkTries = o.walkTries ?? DEFAULT_WALK_TRIES;
     this.gate = o.strict === true ? new StrictGate() : null;
     this.control = this.gate === null ? ports.control : this.gate.wrap(ports.control);
+    // A walk that creatures hold clears them inside the port (AgentPort.walkHooks): the run's deadline bounds those fights, and each is noted on the running step.
+    ports.agent?.walkHooks?.({ leftMs: () => this.deadline - this.now(), note: (line) => { this.note(this.current, `walk: ${line}`); this.log(`walk: ${line}`); } });
   }
 
   private log(line: string): void { this.ports.log(redactSecrets(`[run] ${this.plan.guideId} ${line}`)); }
@@ -1017,14 +1019,14 @@ class Attempt implements AttemptApi {
     if (ranked.length === 0) return server(`no nearby baked spawn is reachable on foot (${routes.filter((r) => r === ROUTE_UNREACHABLE).length} with no route this body can take (none in the cell graph, or one that needs a drop or leap it cannot make); the rest unmeasured indoors, or more than ${UNMEASURED_DZ_M} m above or below the body on the landscape)`);
     const failures: string[] = [];
     // One budget for the whole baked attempt, both tries: the second try gets what the first left, and none when nothing is left.
-    const bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
+    let bakedDeadline = this.now() + BAKED_WALK_MAX_MS;
     for (const best of ranked.slice(0, BAKED_TRIES)) {
       if (failures.length > 0 && this.now() >= bakedDeadline) break;
       const cell = `0x${best.point.cell.toString(16).toUpperCase().padStart(8, '0')}`;
       const walkMs = Math.max(1000, Math.min(a.timeoutMs, best.routeM !== null ? BAKED_WALK_MAX_MS : UNMEASURED_WALK_MS, bakedDeadline - this.now()));
       const tTry = this.now();
       for (;;) {
-        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs));
+        let r = await this.fallibleAgentCall(() => ag.walkToPoint!(best.point, SPAWN_WITHIN_M, walkMs, { onFight: (ms) => { bakedDeadline += ms; } }));
         if (r.ok && STILL_RUNNING.test(r.text)) {
           // Not an arrival: the walk is running on. Stop it before anything else moves the body.
           await ag.stopMoving?.().catch(() => undefined);
@@ -1953,8 +1955,9 @@ class Attempt implements AttemptApi {
       let walked: { ok: boolean; text: string; noLine?: boolean } | undefined;
       let thrown: unknown;
       // Any error the walk throws ends the step the way an agent call's error does anywhere else (`agentCall` rethrows it; a lost daemon is an AbortBatch): only a walk that ANSWERS not-ok is a failed walk.
+      // `clear: false`: this walk clears nothing on the way (the fight step has its own clearing and counts its kills; a creature of its kind killed by a walk would be outside that count).
       // `line: true` (this walk only): the walker keeps closing in until the line of fire to the creature is open, so "2 m from it" on the far side of a house wall is not an arrival.
-      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true })); } catch (e) { thrown = e; }
+      try { walked = await this.agentCall(() => ag2.walkTo(guidTarget(near.guid), { within: FIGHT_WALKIN_WITHIN_M, timeoutS: walkInTimeoutS(this.deadline - this.now()), line: true, clear: false })); } catch (e) { thrown = e; }
       // Auto Fight goes on whatever the walk did (a failed walk may still have come nearer, and a creature that woke up comes to the player), with a fresh engage window.
       try { await resume('after a walk-in'); } catch (e) { thrown ??= e; }
       if (thrown !== undefined) throw thrown;

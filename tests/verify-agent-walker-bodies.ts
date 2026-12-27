@@ -16,6 +16,9 @@ import { AutoPlayController } from '../packages/renderer/src/dreamweave/autoplay
 import type { LoadoutInput } from '../packages/renderer/src/agent/macro/defaultLoadout.ts';
 import { createAgentTravelHost, HEMMED_FIGHTS_MAX, HEMMED_FIGHT_MS } from '../packages/renderer/src/dreamweave/autoplay/travelHost.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
+import { makeAgentBlockerFight } from '../packages/renderer/src/dreamweave/autoplay/blockerFight.ts';
+import { TOOL_CALLER } from '../tools/ac-agent/tools.ts';
+import { makeAgentPort } from '../tools/playtest/session.ts';
 
 const LB_X = 0xa9 * 192, LB_Y = 0xb4 * 192;
 
@@ -157,6 +160,48 @@ describe('B and C: bodies that only stand in a corridor', () => {
     expect(r.result).toBe('stuck');
     expect(api.clearableMonster(QUARTER)).toBe(false);
     expect(api.clearableMonster(OFFICER)).toBe(false);
+  }, 120_000);
+
+  /** A monster's hit half a second into the walk: from then on the walk is "under attack" (it walks on: walkThroughHits). */
+  const hitSoon = (): void => { host.me.health = { current: 90, max: 100 }; setTimeout(() => { host.me.health = { current: 85, max: 100 }; api.pushChat('Tumerok Officer hits you for 5 points of bludgeoning damage!', 0x15); }, 500); };
+  const throughHits = { within: 2, timeoutMs: 120_000, stopOnAggro: false, walkThroughHits: true } as const;
+
+  it('H1: hit on the way and held: the answer says attacked AND names the monster that holds the body', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    hitSoon();
+    const r = await drive(api.walkTo(GOAL, throughHits));
+    expect(r.ok, r.message).toBe(false);
+    expect(r.attacked, r.message).toBe(true);
+    expect(r.hemmedBy?.map((o) => o.name), r.message).toEqual(['Tumerok Officer']);
+  }, 120_000);
+
+  it('H2: hit on the way and NOT held: the walk ends as before, nobody named', async () => {
+    hitSoon();
+    const r = await drive(api.walkTo(GOAL, throughHits));
+    expect(r.ok, r.message).toBe(true);
+    expect(r.hemmedBy).toBeUndefined();
+  }, 120_000);
+
+  it('H3: hit and held by an NPC only: nobody named, nobody attacked', async () => {
+    host.add({ guid: QUARTER, name: 'Tumerok Quartermaster', itemType: 0x10, objectDescFlags: 0, x: 80, y: 21.1 });
+    hitSoon();
+    const r = await drive(api.walkTo(GOAL, throughHits));
+    expect(r.ok, r.message).toBe(false);
+    expect(r.hemmedBy).toBeUndefined();
+  }, 120_000);
+
+  it('H4: the runner\'s walkTo, hit and held, on the real page surface: the page fights (dwClearBlocker) and the walk arrives', async () => {
+    host.add({ guid: OFFICER, name: 'Tumerok Officer', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.1 });
+    const attacked = killOnSwing();
+    hitSoon();
+    const surface = api.surface() as unknown as Record<string, (...a: unknown[]) => unknown>;
+    surface.dwClearBlocker = makeAgentBlockerFight(api) as never;
+    const asked: string[] = [];
+    const caller = { notice: null, call: async (method: string, args: unknown[] = []): Promise<unknown> => { asked.push(method); return surface[method]!(...args); } };
+    const r = await drive(TOOL_CALLER.run(caller as never, () => makeAgentPort('p').walkTo(`#${GOAL.toString(16)}`, { within: 2 })));
+    expect(attacked, r.text).toEqual(['Tumerok Officer']);
+    expect(asked).toEqual(['walkTo', 'dwClearBlocker', 'walkTo']);
+    expect(r.ok, r.text).toBe(true);
   }, 120_000);
 
   it('F2: with Auto Fight running the macro owns the fight: the host sends no attack order (no double order) and the engage rule is asked', async () => {

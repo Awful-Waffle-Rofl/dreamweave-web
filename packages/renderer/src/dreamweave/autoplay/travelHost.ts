@@ -19,6 +19,7 @@ import type { AgentApi, WalkProgress } from '../../agent/AgentApi.js';
 import { runRecall, runUseStep, type NodeCtx } from '../../agent/routeNodes.js';
 import type { AgentItem, AgentObject, WalkStopReason } from '../../agent/types.js';
 import { type FollowMe, type FollowResult, type GlobalPoint } from '../nav/navFollow.js';
+import { BODY_NEAR_M, fightBlocker, HEMMED_FIGHT_MS, walkClearingBlockers, type Blocker } from './blockerFight.js';
 import type { ActionControl, GemAction, HostResult, PortalAction, RecallAction, TalkAction, TravelHost, WalkAction } from './travelController.js';
 
 export interface AgentTravelHostOptions {
@@ -119,12 +120,7 @@ export const HOPPABLE = /no way out of here on foot|no way on foot|no nearer the
  * noProgress() and the walk's own hemmed-in answer both say "creatures beside" / "hemmed in" when creatures within BODY_NEAR_M stand round the body.
  */
 export const NOT_HOPPABLE = /stands in the doorway|\bA .{1,60} lies \d+ m away|creatures beside|hemmed in/;
-/** Creatures within this of the body when a walk stalls are what holds it (AgentApi's stall trace lists the same radius). */
-export const BODY_NEAR_M = 2.5;
-/** How many hemming monsters one walk step fights before it hands back stuck. */
-export const HEMMED_FIGHTS_MAX = 4;
-/** The longest one fight with a hemming monster is waited for (ms). */
-export const HEMMED_FIGHT_MS = 60_000;
+export { BODY_NEAR_M, HEMMED_FIGHTS_MAX, HEMMED_FIGHT_MS } from './blockerFight.js';
 /**
  * Whether a hop through a portal that lands in `toCell` stays in the goal's landblock. A known landing decides (never the name: a portal called "Surface"
  * is no match for a name list, DangerousCave, 2026-12-20). A landing the nav does not say (null) is allowed unless the name carries a generic exit word
@@ -206,7 +202,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
    * A walk by map coordinates, to the step's place. `cell` is the step's own cell (0 or absent: unknown): with it the walk is handed the cell and the exact
    * point as its goal (WalkOptions.knownGoal), so a room in the next landblock is not lost to map text that walkTo can place only in the body's own.
    */
-  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated = false, cell = 0): Promise<WalkAnswer> {
+  async function walkOnce(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated: boolean, cell: number): Promise<WalkAnswer> {
     // A dungeon in landblock column or row 0 has negative global metres: map-coordinate text cannot say them and walkTo
     // answers "off the map", so say so here instead of making two doomed attempts.
     if (point.x < 0 || point.y < 0) return { ok: false, message: 'step lies outside the map-coordinate range' };
@@ -290,6 +286,28 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
       ...(opts.runPastAttackers ? { flee: true, stopOnAggro: false, walkThroughHits: true } : { stopOnAggro: true }),
       onAwayKeepGoing: true,
     });
+  }
+
+  /** One fight on the way to `point`: the step's deadline and progress window are told first, so neither cuts it (the trip's own budget still holds). */
+  async function fightOnTheWay(hemmedBy: Blocker[], ctl: ActionControl, toward: string): ReturnType<typeof fightBlocker> {
+    let fighting = false;
+    try {
+      return await fightBlocker(api, hemmedBy, { now, sleep, alive: () => ctl.alive(), onFoe: (foe) => {
+        fighting = true;
+        ctl.note?.(`clearing blocker ${foe.name} ${foe.dist.toFixed(1)} m, on the way to ${toward}`);
+        ctl.extend?.(HEMMED_FIGHT_MS);
+        ctl.expectIdle?.(HEMMED_FIGHT_MS);
+      } });
+    } finally { if (fighting) ctl.expectIdle?.(0); }
+  }
+
+  /** Every walk of this host: walkTo, and when creatures hold the body (hit on the way or not), blockerFight.ts clears them and the same walk runs again. */
+  async function walkRequest(point: GlobalPoint, within: number, indoor: boolean, distanceM: number | null, ctl: ActionControl, elevated = false, cell = 0): Promise<WalkAnswer> {
+    const walk = (): Promise<WalkAnswer> => walkOnce(point, within, indoor, distanceM, ctl, elevated, cell);
+    const first = await walk();
+    if (first.ok || !first.hemmedBy?.length) return first;
+    const toward = mapCoordsText(point);
+    return walkClearingBlockers(first, { walkAgain: walk, alive: () => ctl.alive(), toward, fight: (hemmedBy) => fightOnTheWay(hemmedBy, ctl, toward), note: (line) => ctl.note?.(line) });
   }
 
   /**
@@ -431,39 +449,6 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     return used > 0 || tooLate ? { result: 'stuck', message: `${last} (after ${used} portal hop${used === 1 ? '' : 's'})` } : null;
   }
 
-  /**
-   * A walk that monsters hem in (they stand there, attacking or not): clear the nearest of them and walk again.
-   *  - Only monsters the walk named (AgentApi.clearableMonster: the Attackable flag on the object itself, no pet, no player, no vendor; never the
-   *    FreePK-derived `monster` kind) and only those the macro's own engage rule accepts (the routine's targetFilter, when one is installed).
-   *  - With Auto Fight running (a filter installed and the routine on) the macro owns the fight: this host sends no order, it only waits for the monster to go,
-   *    so the two never both order an attack. Without it, the order is `api.attack`, the one the macro sends.
-   * Waits at most HEMMED_FIGHT_MS per monster, and fights at most HEMMED_FIGHTS_MAX.
-   */
-  async function walkThroughHemmers(a: WalkAction, ctl: ActionControl, first: WalkAnswer): Promise<WalkAnswer> {
-    let r = first;
-    for (let fights = 0; fights < HEMMED_FIGHTS_MAX && !r.ok && r.hemmedBy?.length && ctl.alive(); fights++) {
-      const filter = api.routine.targetFilter;
-      const macroOwnsFight = !!filter && api.routine.status().running;
-      const foe = r.hemmedBy.find((h) => {
-        const o = api.nearby(BODY_NEAR_M + 1).find((x) => x.guid === h.guid);
-        return !!o && (!filter || filter({ guid: o.guid, dist: o.dist, bearing: o.bearing }));
-      });
-      if (!foe) break;
-      const mark = api.currentSeq();
-      if (!macroOwnsFight) {
-        const sent = api.attack(foe.guid, { far: true });
-        if (!sent.ok) break;
-      }
-      const over = (): boolean => api.eventsSince(mark).some((e) => ((e.type === 'target-died' || e.type === 'target-lost') && e.guid === foe.guid) || e.type === 'death') || !api.nearby(BODY_NEAR_M + 1).some((x) => x.guid === foe.guid && !x.dying);
-      const done = await until(ctl, over, HEMMED_FIGHT_MS);
-      if (!macroOwnsFight) api.stopAttacking();
-      if (!done) break;
-      if (api.eventsSince(mark).some((e) => e.type === 'death')) break;
-      r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated, a.cell ?? 0);
-    }
-    return r;
-  }
-
   /** The landblock the character's cell (`0x01E20103`) is in, once the world screen is up (null in portal space). */
   const landblock = (): number | null => {
     // In portal space the cell may already be the arrival's while the world is not: a trip for a set of landblocks is not done there.
@@ -480,8 +465,7 @@ export function createAgentTravelHost(api: AgentApi, opts: AgentTravelHostOption
     groundZ: (x, y) => api.groundZAt?.(x, y) ?? null,
 
     async walk(a: WalkAction, ctl: ActionControl): Promise<HostResult> {
-      let r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated, a.cell ?? 0);
-      if (!r.ok && r.hemmedBy?.length && !r.attacked && !r.aggro) r = await walkThroughHemmers(a, ctl, r);
+      const r = await walkRequest(a.point, a.within, a.indoor, a.distanceM, ctl, a.elevated, a.cell ?? 0);
       if (!r.ok && a.indoor && !r.attacked && !r.aggro && HOPPABLE.test(r.message) && !NOT_HOPPABLE.test(r.message) && ctl.alive()) {
         const hopped = await walkViaPortals(a, ctl, r.message);
         if (hopped) return hopped;

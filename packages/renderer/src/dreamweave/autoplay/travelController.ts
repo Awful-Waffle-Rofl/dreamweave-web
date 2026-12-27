@@ -65,6 +65,8 @@ export interface ActionControl {
    * `walkBaseMs` from now. The caller's trip budget still holds. Only ever called for a new best, so it cannot go on for ever.
    */
   gained?(): void;
+  /** The host is about to spend up to `ms` on something the action's deadline did not count (a fight with what holds the body): the deadline moves that much later. The trip's budget still holds. */
+  extend?(ms: number): void;
   /** What the host is doing that the trip's log and status should say (a wait). */
   note?(text: string): void;
 }
@@ -602,6 +604,12 @@ export class TravelController {
         endsAt = till;
         cancelDeadline();
         cancelDeadline = after(() => f.trip('timeout'), till - now);
+      },
+      extend: (ms: number) => {
+        if (f.why !== null || !(ms > 0)) return;
+        endsAt += ms;
+        cancelDeadline();
+        cancelDeadline = after(() => f.trip('timeout'), endsAt - this.deps.now());
       },
       expectIdle: (ms: number) => {
         if (ms <= 0) this.progressAt = Math.min(this.progressAt, this.deps.now());

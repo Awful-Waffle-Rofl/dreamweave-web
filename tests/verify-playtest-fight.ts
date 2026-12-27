@@ -1406,7 +1406,7 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
   const TARGET = 0x500;
   const NEAR = { name: GOLEM_NAME, kind: 'monster' };
   const notes = (rec: { steps: Array<{ actions: string[] }> }): string => rec.steps[0].actions.join('\n');
-  interface Walk { target: string; within?: number; timeoutS?: number; line?: boolean; at: number }
+  interface Walk { target: string; within?: number; timeoutS?: number; line?: boolean; clear?: boolean; at: number }
 
   /**
    * A scene with the golem standing 6 m off, never engaged by Auto Fight. `verdict(now)` is the page's engage verdict for it (a refusal text, or null for "would engage"). A walk to it
@@ -1427,9 +1427,9 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
     if (!o.noVerdictPort) {
       a.engageVerdicts = async (g: number[]) => { asked.push(g); return o.wholeNull || runOff() ? null : Object.fromEntries(g.map((x) => [String(x), verdict(w.now, x)])); };
     }
-    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number; line?: boolean }) => {
+    a.walkTo = async (target: string, opts?: { within?: number; timeoutS?: number; line?: boolean; clear?: boolean }) => {
       agent.calls.push(`walk ${target}`);
-      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), ...(opts?.line !== undefined ? { line: opts.line } : {}), at: w.now });
+      walks.push({ target, ...(opts?.within !== undefined ? { within: opts.within } : {}), ...(opts?.timeoutS !== undefined ? { timeoutS: opts.timeoutS } : {}), ...(opts?.line !== undefined ? { line: opts.line } : {}), ...(opts?.clear !== undefined ? { clear: opts.clear } : {}), at: w.now });
       w.now += 4000;
       if (o.throwText !== undefined) throw new Error(o.throwText);
       if (o.failText !== undefined) return { ok: false, text: o.failText };
@@ -1531,6 +1531,8 @@ describe('walk-in: a creature that stands there but that Auto Fight\'s engage ru
       const { ports, walks } = scene(() => LOS);
       await runPlan(planOf([fightLoot(3)]), ports, OPTS);
       expect(walks[0].line).toBe(true);
+      // The walk-in clears nothing on the way: the fight step counts its own kills (AgentPort.walkHooks).
+      expect(walks[0].clear).toBe(false);
       // The runner's other walkTo calls (executor.ts: a guide's walk, the lever doors, the npc walk) pass no options at all, so no `line`.
       const src = readFileSync(new URL('../tools/playtest/executor.ts', import.meta.url), 'utf8');
       const withLine = src.split('\n').filter((l) => /walkTo\(/.test(l) && /line:\s*true/.test(l));
